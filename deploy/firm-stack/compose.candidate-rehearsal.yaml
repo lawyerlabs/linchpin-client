@@ -1,0 +1,31 @@
+# Offline test only: real edge daemons with no identity, and one-shot helpers.
+x-fixture: &fixture
+  pull_policy: never
+  user: "10001:10001"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  network_mode: none
+
+services:
+  staff-namespace:
+    <<: *fixture
+    image: ${REHEARSAL_BASE:?}
+    command: []
+    tmpfs: ["/var/lib/tailscale:uid=10001,gid=10001,mode=0700"]
+    volumes:
+      - ${REHEARSAL_STAFF_MODE:?}:/etc/linchpin-edge/mode:ro
+  recipient-namespace:
+    <<: *fixture
+    image: ${REHEARSAL_BASE:?}
+    tmpfs: [/tmp, "/var/lib/tailscale:uid=10001,gid=10001,mode=0700"]
+    volumes:
+      - ${REHEARSAL_RECIPIENT_MODE:?}:/etc/linchpin-edge/mode:ro
+  init:
+    <<: *fixture
+    image: ${REHEARSAL_INIT:?}
+    tmpfs: ["/scratch:uid=10001,gid=10001,mode=0700"]
+  backup:
+    <<: *fixture
+    image: ${REHEARSAL_BACKUP:?}
+    tmpfs: ["/tmp:uid=10001,gid=10001,mode=0700"]

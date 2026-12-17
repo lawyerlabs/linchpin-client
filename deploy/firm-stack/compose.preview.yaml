@@ -1,0 +1,58 @@
+# #342 topology preview; never pass this file to the release installer.
+# No real image references or launch commands are supplied by this preview.
+x-preview: &preview
+  profiles: [topology-preview]
+  pull_policy: never
+  entrypoint: ["/__firm_stack_preview_not_runnable__"]
+  user: "10001:10001"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+services:
+  linchpin-web:
+    <<: *preview
+    image: ${FIRM_IMAGE_LINCHPIN_WEB:?Preview requires a linchpin-web image}
+    network_mode: service:staff-edge
+  auth:
+    <<: *preview
+    image: ${FIRM_IMAGE_AUTH:?Preview requires an Auth image}
+    network_mode: service:staff-edge
+  share:
+    <<: *preview
+    image: ${FIRM_IMAGE_SHARE:?Preview requires a Share image}
+    network_mode: service:staff-edge
+  init:
+    <<: *preview
+    image: ${FIRM_IMAGE_INIT:?Preview requires an init image}
+    network_mode: none
+  backup:
+    <<: *preview
+    image: ${FIRM_IMAGE_BACKUP:?Preview requires a backup image}
+    network_mode: none
+  staff-edge:
+    <<: *preview
+    image: ${FIRM_IMAGE_TAILSCALE:?Preview requires a Tailscale image}
+    networks:
+      - staff-egress
+      - share-recipient-transit
+    volumes:
+      - staff-edge-state:/var/lib/tailscale
+  recipient-edge:
+    <<: *preview
+    image: ${FIRM_IMAGE_TAILSCALE:?Preview requires a Tailscale image}
+    networks:
+      - recipient-egress
+      - share-recipient-transit
+    volumes:
+      - recipient-edge-state:/var/lib/tailscale
+
+networks:
+  staff-egress: {}
+  recipient-egress: {}
+  share-recipient-transit:
+    internal: true
+
+volumes:
+  staff-edge-state: {}
+  recipient-edge-state: {}

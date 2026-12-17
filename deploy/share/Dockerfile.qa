@@ -1,0 +1,6 @@
+# External QA tooling only; never use this image for the Share service.
+FROM mcr.microsoft.com/playwright@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
+RUN apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends python3-pip libnss3-tools \
+    && python3 -m pip install --quiet --break-system-packages --target /qa-tools playwright==1.65.1 \
+    && rm -rf /var/lib/apt/lists/*

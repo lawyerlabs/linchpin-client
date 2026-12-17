@@ -1,0 +1,3 @@
+# Firm release v2 interoperability vector
+
+`release-v2-envelope.json` is original synthetic test data, covered by this repository's MIT or Apache-2.0 licence. Regenerate from this directory with `go run release-v2-fixture/main.go > release-v2-envelope.json`. The source uses Go's standard Ed25519 implementation and a deliberately public test seed (32 copies of byte 42), unrelated to any release signing key. Neither the generated image references nor the release exist. The whitespace inside `manifest` is part of the signed message after `linchpin-release-v2\0`; the Go authority and Rust verifier consume the same unmodified bytes.

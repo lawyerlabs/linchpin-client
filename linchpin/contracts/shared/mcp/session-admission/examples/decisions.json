@@ -1,0 +1,6 @@
+[
+  {"decision":"allowed","reason":"policy_enabled","contract_version":1},
+  {"decision":"denied","reason":"policy_disabled","contract_version":1},
+  {"decision":"denied","reason":"wrong_credential_type","contract_version":1},
+  {"decision":"unavailable","reason":"policy_unreadable","contract_version":1}
+]

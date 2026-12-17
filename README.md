@@ -1,10 +1,7 @@
 # Linchpin Core
 
-Public release repository for Linchpin Core.
+Source snapshot for the synthetic Windows pilot. This pilot is for synthetic data only. The local Share server is distributed separately as an official image.
 
-## Windows synthetic pilot
+See `deploy/firm/windows/PILOT.md` for pilot setup.
 
-The Windows pilot is under preparation. No installer is available in this repository yet.
-The pilot uses synthetic data and is not intended for firm or client information.
-
-Release artifacts and their installation instructions will be published here after review.
+The public workspace's tests do not cover every Share integration. Tests that compile against the proprietary Share server remain in the private integration workspace, including the Share client, CLI and app commands, and the Admin verification fixture. A successful public test run does not establish their results.

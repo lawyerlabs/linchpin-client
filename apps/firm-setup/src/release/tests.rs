@@ -1,0 +1,301 @@
+//! Original synthetic manifest data generated in these tests; no release keys or feed captures.
+
+use super::{ReleaseState, VerifiedRelease, VerifyError, verify_envelope, verify_with_keys};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ed25519_dalek::{Signer as _, SigningKey};
+
+const KEY_ID: &str = "synthetic-release-test";
+
+fn test_signer() -> SigningKey {
+    // Deterministic test-only input, unrelated to any embedded trust root.
+    SigningKey::from_bytes(&[42; 32])
+}
+
+fn manifest(revision: u64) -> String {
+    let images: Vec<_> = ["staff-web", "auth", "share", "signing"]
+        .into_iter()
+        .map(|role| {
+            serde_json::json!({
+                "role": role,
+                "reference": format!("ghcr.io/lawyerlabs/linchpin/{role}@sha256:{}", "a".repeat(64)),
+            })
+        })
+        .collect();
+    format!(
+        "{{\n  \"schema\": 1, \"product\": \"linchpin\", \"release_id\": \"test-release\",\n  \"revision\": {revision}, \"release_type\": \"feature\", \"state\": \"published\",\n  \"images\": {}\n}}",
+        serde_json::to_string(&images).unwrap(),
+    )
+}
+
+fn signed(raw: &str, signer: &SigningKey) -> String {
+    signed_with_context(raw, signer, b"linchpin-release-v1\0")
+}
+
+fn signed_with_context(raw: &str, signer: &SigningKey, context: &[u8]) -> String {
+    let mut message = context.to_vec();
+    message.extend_from_slice(raw.as_bytes());
+    let signature = STANDARD.encode(signer.sign(&message).to_bytes());
+    format!("{{\"key_id\":\"{KEY_ID}\",\"manifest\":{raw},\"signature\":\"{signature}\"}}")
+}
+
+fn verify(raw: &str) -> Result<VerifiedRelease, VerifyError> {
+    verify_with_keys(raw.as_bytes(), &[(KEY_ID, test_signer().verifying_key().to_bytes())])
+}
+
+#[cfg(feature = "windows-pilot")]
+#[test]
+fn pilot_and_release_signatures_and_repositories_are_isolated() {
+    let pilot_signer = test_signer();
+    let production_signer = SigningKey::from_bytes(&[43; 32]);
+    let pilot_keys = &[(KEY_ID, pilot_signer.verifying_key().to_bytes())];
+    let production_keys = &[(KEY_ID, production_signer.verifying_key().to_bytes())];
+    let mut value: serde_json::Value = serde_json::from_str(&manifest_v2()).unwrap();
+    value["release_id"] = "synthetic-windows-pilot-d30e51910".into();
+    for image in value["images"].as_array_mut().unwrap() {
+        let reference = image["reference"].as_str().unwrap().replace("/linchpin/", "/linchpin-core/");
+        image["reference"] = reference.into();
+    }
+    let sign = |value: &serde_json::Value, key: &SigningKey| signed_with_context(&value.to_string(), key, b"linchpin-release-v2\0");
+    let pilot = sign(&value, &pilot_signer);
+    assert!(super::verify_windows_pilot_with(pilot.as_bytes(), pilot_keys).is_ok());
+    assert!(verify_with_keys(pilot.as_bytes(), production_keys).is_err());
+    assert!(verify_with_keys(sign(&value, &production_signer).as_bytes(), production_keys).is_err());
+    assert!(super::verify_windows_pilot_with(sign(&value, &production_signer).as_bytes(), pilot_keys).is_err());
+
+    let production = value.to_string().replace("/linchpin-core/", "/linchpin/");
+    let production = signed_with_context(&production, &production_signer, b"linchpin-release-v2\0");
+    assert!(verify_with_keys(production.as_bytes(), production_keys).is_ok());
+    assert!(super::verify_windows_pilot_with(production.as_bytes(), pilot_keys).is_err());
+    assert!(
+        super::verify_windows_pilot_with(
+            sign(&serde_json::from_str(&value.to_string().replace("/linchpin-core/", "/linchpin/")).unwrap(), &pilot_signer).as_bytes(),
+            pilot_keys
+        )
+        .is_err()
+    );
+    value["release_id"] = "another-release".into();
+    assert!(super::verify_windows_pilot_with(sign(&value, &pilot_signer).as_bytes(), pilot_keys).is_err());
+    value["release_id"] = "synthetic-windows-pilot-d30e51910".into();
+    value["state"] = "withdrawn".into();
+    assert!(super::verify_windows_pilot_with(sign(&value, &pilot_signer).as_bytes(), pilot_keys).is_err());
+}
+
+#[cfg(feature = "windows-pilot")]
+#[test]
+fn configured_pilot_key_verifies_only_the_synthetic_release() {
+    let envelope = include_bytes!("../../tests/fixtures/synthetic-windows-pilot-release.json");
+    assert!(super::verify_windows_pilot(envelope).is_ok());
+    assert!(verify_envelope(envelope).is_err());
+    assert!(super::KEYS.iter().all(|(_, key)| super::PILOT_KEYS.iter().all(|(_, pilot)| key != pilot)));
+    let mut tampered = envelope.to_vec();
+    let index = tampered.windows(9).position(|part| part == b"published").unwrap();
+    tampered[index] = b'P';
+    assert!(super::verify_windows_pilot(&tampered).is_err());
+}
+
+pub(crate) fn synthetic_envelope(revision: u64, release_id: &str, state: &str) -> Vec<u8> {
+    let raw = manifest(revision).replace("test-release", release_id).replace("published", state);
+    signed(&raw, &test_signer()).into_bytes()
+}
+
+pub(crate) fn verify_synthetic(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {
+    verify_with_keys(raw, &[(KEY_ID, test_signer().verifying_key().to_bytes())])
+}
+
+pub(crate) fn synthetic_v2(state: &str) -> Vec<u8> {
+    synthetic_v2_release(5, "test-release", state)
+}
+
+pub(crate) fn synthetic_v2_release(revision: u64, release_id: &str, state: &str) -> Vec<u8> {
+    let mut raw: serde_json::Value = serde_json::from_str(&manifest_v2()).unwrap();
+    raw["revision"] = revision.into();
+    raw["release_id"] = release_id.into();
+    raw["state"] = state.into();
+    signed_with_context(&raw.to_string(), &test_signer(), b"linchpin-release-v2\0").into_bytes()
+}
+
+fn manifest_v2() -> String {
+    let images: Vec<_> = ["linchpin-web", "auth", "share", "init", "backup", "tailscale"]
+        .into_iter()
+        .map(|role| {
+            serde_json::json!({
+                "role": role,
+                "reference": format!("ghcr.io/lawyerlabs/linchpin/{role}@sha256:{}", "a".repeat(64)),
+            })
+        })
+        .collect();
+    let mut value: serde_json::Value = serde_json::from_str(&manifest(5)).unwrap();
+    value["schema"] = 2.into();
+    value["images"] = images.into();
+    serde_json::to_string_pretty(&value).unwrap()
+}
+
+#[test]
+fn v2_interoperates_with_the_go_authority_and_deployment_proposal() {
+    use crate::deployment;
+
+    let raw = include_str!("../../../../linchpin/contracts/firm-apps/fixtures/release-v2-envelope.json");
+    let release = verify(raw).unwrap();
+    assert_eq!(release.manifest().release_id, "synthetic-stack-interop");
+    let artifact = deployment::propose_verified(&release, r"C:\FirmData", r"D:\FirmBackup").unwrap();
+    assert!(artifact.services().iter().all(|service| service.role() != "signing"));
+    assert!(!artifact.is_ready_to_apply());
+    let changed = raw.replacen("\"schema\": 2", "\"schema\":  2", 1);
+    assert!(matches!(verify(&changed), Err(VerifyError::Signature)));
+}
+
+/// Opt-in: runs only Docker Compose's offline config renderer, never Docker run or pull.
+#[cfg(feature = "compose-rehearsal")]
+#[test]
+fn v2_verified_fixture_renders_inert_compose() {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let raw = include_str!("../../../../linchpin/contracts/firm-apps/fixtures/release-v2-envelope.json");
+    let changed = raw.replacen("\"schema\": 2", "\"schema\":  2", 1);
+    assert!(matches!(verify(&changed), Err(VerifyError::Signature)));
+    let wrong_key = SigningKey::from_bytes(&[43; 32]).verifying_key().to_bytes();
+    assert!(matches!(verify_with_keys(raw.as_bytes(), &[(KEY_ID, wrong_key)]), Err(VerifyError::Signature)));
+    let release = verify(raw).unwrap();
+    assert!(release.is_published_v2());
+    let images: Vec<_> =
+        release.manifest().images.iter().map(|image| serde_json::json!({"role": image.role, "reference": image.reference})).collect();
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/firm/rehearsal/render_verified.py");
+    let mut child = Command::new("python3").arg(script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(serde_json::to_string(&images).unwrap().as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "renderer failed: {}", String::from_utf8_lossy(&output.stderr));
+    let message = String::from_utf8_lossy(&output.stdout);
+    assert!(message.contains("NON-READY"));
+    eprintln!("{message}");
+}
+
+// The caller can consume only these verified references, never an unverified manifest.
+#[cfg(feature = "compose-rehearsal")]
+fn verified_local_rehearsal_refs(raw: &[u8]) -> Result<Vec<serde_json::Value>, VerifyError> {
+    let release = verify_with_keys(raw, &[(KEY_ID, test_signer().verifying_key().to_bytes())])?;
+    let manifest = release.manifest();
+    let digests: std::collections::HashSet<_> =
+        manifest.images.iter().filter_map(|image| image.reference.split_once("@sha256:").map(|(_, digest)| digest)).collect();
+    if !release.is_published_v2()
+        || manifest.release_id != "synthetic-local-rehearsal"
+        || manifest.revision != 1
+        || manifest.release_type != super::ReleaseType::Feature
+        || digests.len() != 6
+    {
+        return Err(VerifyError::Manifest);
+    }
+    Ok(manifest.images.iter().map(|image| serde_json::json!({"role": image.role, "reference": image.reference})).collect())
+}
+
+#[cfg(feature = "compose-rehearsal")]
+#[test]
+fn local_rehearsal_verifier_rejects_untrusted_envelopes() {
+    let mut manifest: serde_json::Value = serde_json::from_str(&manifest_v2()).unwrap();
+    manifest["release_id"] = "synthetic-local-rehearsal".into();
+    manifest["revision"] = 1.into();
+    for (index, image) in manifest["images"].as_array_mut().unwrap().iter_mut().enumerate() {
+        image["reference"] = format!(
+            "ghcr.io/lawyerlabs/linchpin/{}@sha256:{}",
+            image["role"].as_str().unwrap(),
+            char::from(b'a' + index as u8).to_string().repeat(64)
+        )
+        .into();
+    }
+    let raw = manifest.to_string();
+    let envelope = signed_with_context(&raw, &test_signer(), b"linchpin-release-v2\0");
+    assert_eq!(verified_local_rehearsal_refs(envelope.as_bytes()).unwrap().len(), 6);
+    assert!(verified_local_rehearsal_refs(envelope.replace("published", "withdrawn").as_bytes()).is_err());
+    assert!(verified_local_rehearsal_refs(signed_with_context(&manifest_v2(), &test_signer(), b"linchpin-release-v2\0").as_bytes()).is_err());
+    assert!(
+        verified_local_rehearsal_refs(signed_with_context(&raw, &SigningKey::from_bytes(&[43; 32]), b"linchpin-release-v2\0").as_bytes()).is_err()
+    );
+    assert!(verified_local_rehearsal_refs(&vec![b' '; super::MAX_ENVELOPE_BYTES + 1]).is_err());
+    assert!(verified_local_rehearsal_refs(b"not json").is_err());
+    let withdrawn = raw.replace("published", "withdrawn");
+    assert!(verified_local_rehearsal_refs(signed_with_context(&withdrawn, &test_signer(), b"linchpin-release-v2\0").as_bytes()).is_err());
+}
+
+/// Explicit opt-in test seam; emits only verified ordered rows when a path is supplied.
+#[cfg(feature = "compose-rehearsal")]
+#[test]
+fn verify_supplied_local_rehearsal_envelope() {
+    use std::io::Read as _;
+    let Some(path) = std::env::var_os("LINCHPIN_REHEARSAL_ENVELOPE") else { return };
+    let mut raw = Vec::new();
+    std::fs::File::open(path).unwrap().take((super::MAX_ENVELOPE_BYTES + 1) as u64).read_to_end(&mut raw).unwrap();
+    let refs = verified_local_rehearsal_refs(&raw).expect("untrusted rehearsal envelope");
+    println!("LINCHPIN_VERIFIED_REHEARSAL_REFS={}", serde_json::to_string(&refs).unwrap());
+}
+
+#[test]
+fn v2_verifies_exact_bytes_and_exposes_only_published_v2_eligibility() {
+    let raw = manifest_v2();
+    let envelope = signed_with_context(&raw, &test_signer(), b"linchpin-release-v2\0");
+    assert!(verify(&envelope).unwrap().is_published_v2());
+    assert!(!verify(&signed(&manifest(5), &test_signer())).unwrap().is_published_v2());
+    let withdrawn = raw.replace("published", "withdrawn");
+    assert!(!verify(&signed_with_context(&withdrawn, &test_signer(), b"linchpin-release-v2\0")).unwrap().is_published_v2());
+    assert!(matches!(verify(&envelope.replacen("\"schema\": 2", "\"schema\":  2", 1)), Err(VerifyError::Signature)));
+    assert!(verify(&signed(&raw, &test_signer())).is_err());
+    assert!(verify(&signed_with_context(&manifest(5), &test_signer(), b"linchpin-release-v2\0")).is_err());
+}
+
+#[test]
+fn v2_rejects_wrong_roles_order_and_image_references() {
+    let raw = manifest_v2();
+    let mut value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    value["images"].as_array_mut().unwrap().swap(0, 1);
+    let mut missing: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    missing["images"].as_array_mut().unwrap().pop();
+    for invalid in [
+        value.to_string(),
+        missing.to_string(),
+        raw.replace("linchpin/init@", "linchpin/auth@"),
+        raw.replace("linchpin/backup@sha256:", "linchpin/backup:latest@sha256:"),
+        raw.replace("\"tailscale\"", "\"signing\""),
+        raw.replace("\"schema\": 2", "\"schema\": 3"),
+    ] {
+        assert!(verify(&signed_with_context(&invalid, &test_signer(), b"linchpin-release-v2\0")).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn exact_signed_bytes_are_required_even_when_json_means_the_same_thing() {
+    let envelope = signed(&manifest(5), &test_signer());
+    let release = verify(&envelope).unwrap();
+    assert_eq!(release.manifest().revision, 5);
+    let changed = envelope.replace("\n  \"schema\"", "\n    \"schema\"");
+    assert!(matches!(verify(&changed), Err(VerifyError::Signature)));
+    assert!(verify_envelope(envelope.as_bytes()).is_err());
+}
+
+#[test]
+fn accepts_the_authoritys_shared_v1_vector() {
+    let raw = include_str!("../../../../linchpin/contracts/firm-apps/fixtures/release-v1-envelope.json");
+    let release = verify(raw).unwrap();
+    assert_eq!(release.manifest().release_id, "synthetic-interop");
+    let changed = raw.replacen("\"schema\": 1", "\"schema\":  1", 1);
+    assert!(matches!(verify(&changed), Err(VerifyError::Signature)));
+}
+
+#[test]
+fn a_correct_signature_does_not_excuse_an_ambiguous_or_unsafe_manifest() {
+    let original = manifest(5);
+    for invalid in [
+        original.replace("\"revision\": 5", "\"revision\": 4, \"revision\": 5"),
+        original.replace("\"schema\": 1", "\"Schema\": 1"),
+        original.replace("\"state\": \"published\"", "\"state\": \"draft\""),
+        original.replace("linchpin/staff-web@", "linchpin/auth@"),
+        manifest(1 << 53),
+    ] {
+        assert!(verify(&signed(&invalid, &test_signer())).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn a_signed_withdrawal_is_distinct_from_an_invalid_release() {
+    let raw = manifest(9).replace("\"published\"", "\"withdrawn\"");
+    let release = verify(&signed(&raw, &test_signer())).unwrap();
+    assert_eq!(release.manifest().state, ReleaseState::Withdrawn);
+}

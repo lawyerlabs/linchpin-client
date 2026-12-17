@@ -1,0 +1,9 @@
+[
+  {"name":"enabled agent","mcp_access":"enabled","credential_type":"agent","credential_verified":true,"expected":{"decision":"allowed","reason":"policy_enabled"}},
+  {"name":"disabled agent","mcp_access":"disabled","credential_type":"agent","credential_verified":true,"expected":{"decision":"denied","reason":"policy_disabled"}},
+  {"name":"user credential","mcp_access":"enabled","credential_type":"user","credential_verified":true,"expected":{"decision":"denied","reason":"wrong_credential_type"}},
+  {"name":"missing policy","credential_type":"agent","credential_verified":true,"expected":{"decision":"unavailable","reason":"policy_missing"}},
+  {"name":"unreadable policy","policy_error":"unreadable","credential_type":"agent","credential_verified":true,"expected":{"decision":"unavailable","reason":"policy_unreadable"}},
+  {"name":"malformed policy","policy_error":"malformed","credential_type":"agent","credential_verified":true,"expected":{"decision":"unavailable","reason":"policy_malformed"}},
+  {"name":"unverified agent","mcp_access":"enabled","credential_type":"agent","credential_verified":false,"expected":{"decision":"unavailable","reason":"credential_unverifiable"}}
+]

@@ -1,0 +1,11 @@
+{
+	admin off
+	log default {
+		output discard
+	}
+}
+
+{$SHARE_HOST} {
+	tls internal
+	import /etc/share-proxy/proxy.conf
+}

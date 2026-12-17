@@ -1,0 +1,29 @@
+[
+  {
+    "recipient": 0,
+    "type": "signature",
+    "page": 1,
+    "x": 10,
+    "y": 20,
+    "width": 30,
+    "height": 10
+  },
+  {
+    "recipient": 1,
+    "type": "initials",
+    "page": 2,
+    "x": 10,
+    "y": 20,
+    "width": 30,
+    "height": 10
+  },
+  {
+    "recipient": 1,
+    "type": "date",
+    "page": 2,
+    "x": 33.34,
+    "y": 50,
+    "width": 66.66,
+    "height": 10
+  }
+]

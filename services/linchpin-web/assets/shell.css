@@ -1,0 +1,243 @@
+@font-face { font-family: Geist; font-weight: 400; font-display: swap; src: url(/app/fonts/Geist-Regular.woff2) format('woff2'); }
+@font-face { font-family: Geist; font-weight: 500; font-display: swap; src: url(/app/fonts/Geist-Medium.woff2) format('woff2'); }
+@font-face { font-family: Geist; font-weight: 600; font-display: swap; src: url(/app/fonts/Geist-SemiBold.woff2) format('woff2'); }
+:root { color-scheme: light dark; --fg: #1a1a1a; --bg: #fff; --muted: #4a4a4a; --accent: #0b4f9c; --bad: #9c1c1c; --focus: #0b4f9c; --surface: #f8f9fa; --surface-raised: #f0f2f4; --surface-alert: #fff4cc; --rail-ink: #16324d; --rail-active: #e6edf4; --edge: #788695; --rule: #d5dee7; --secondary: #52677e; --canvas: #fff; --on-ink: #fff; }
+@media (prefers-color-scheme: dark) { :root { --fg: #edf2f8; --bg: #0b1521; --muted: #bac7d6; --accent: #91b6d9; --bad: #ffb8c3; --focus: #91c5ff; --surface: #182433; --surface-raised: #1c2c3d; --surface-alert: #3b321d; --rail-ink: #91b6d9; --rail-active: #2c4765; --edge: #8197ad; --rule: #3d5269; --secondary: #bac7d6; --canvas: #182433; --on-ink: #0b1521; } }
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.5 Geist, system-ui, sans-serif; color: var(--fg); background: var(--bg); }
+a { color: var(--accent); }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.skip { position: absolute; left: -999px; }
+.skip:focus { left: 8px; top: 8px; background: var(--canvas); padding: 8px; z-index: 2; }
+.brand { font-weight: 700; }
+nav ul { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
+nav a { display: flex; align-items: center; min-height: 2.75rem; padding: 8px 12px; border-radius: 4px; text-decoration: none; }
+nav a[aria-current="page"] { background: var(--fg); color: var(--bg); }
+main { max-width: 60rem; margin: 0 auto; padding: 16px; }
+#net:empty { margin: 0; }
+#update, #net:not(:empty) { margin: 0; padding: 8px 16px; background: var(--surface-alert); border-bottom: 1px solid var(--rule); }
+.card { border: 1px solid var(--rule); border-radius: 6px; padding: 12px 16px; margin: 0 0 16px; }
+.error { color: var(--bad); font-weight: 600; }
+button, textarea { font: inherit; }
+textarea { width: 100%; min-height: 6rem; }
+button { min-height: 2.75rem; padding: 8px 14px; }
+
+/* Sign: the page raster is drawn at device pixels; show it at the viewer width. */
+.sign-page { display: block; width: 100%; height: auto; border: 1px solid var(--rule); }
+
+/* Sign: overlay wrapper positions field buttons absolutely over the canvas. */
+.sign-overlay { position: relative; display: inline-block; }
+
+/* Sign error line under the recipient form. */
+.sign-error { color: var(--bad); font-weight: 700; }
+
+/* Sign field buttons: absolute over canvas, labelled by kind text, bordered.
+   Colour is not the only signal: selected state also uses a dashed border and bold text. */
+.sign-field {
+    position: absolute;
+    cursor: pointer;
+    background: #fff;
+    border: 2px solid #0b4f9c;
+    border-radius: 3px;
+    color: #0b4f9c;
+    font: inherit;
+    font-size: 0.75rem;
+    overflow: hidden;
+    padding: 0 2px;
+    text-align: center;
+    /* Small boxes show one line; the full label stays in the accessible name. */
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+/* Sign overlay boxes are sized over the page raster; keep them out of the 44px control floor. */
+.sign-field { min-height: 0; touch-action: none; }
+.sign-field:focus-visible { outline-color: #0b4f9c; }
+.sign-field--selected {
+    background: #e6eefa;
+    border: 3px dashed #0b4f9c;
+    font-weight: 700;
+    outline: 3px solid #0b4f9c;
+    outline-offset: 2px;
+}
+
+/* Staff workspace: native disclosures retain keyboard and no-script operation. */
+.staff-shell { display: flex; min-height: 100vh; align-items: stretch; }
+.staff-shell :is(input, select, canvas, img, fieldset, .sign-overlay) { min-width: 0; max-width: 100%; }
+.app-rail { flex: 0 0 3.625rem; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px 5px; background: var(--surface); border-right: 1px solid var(--rule); }
+.app-rail .brand { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; color: var(--on-ink); background: var(--rail-ink); border-radius: 6px; }
+.app-rail ul { display: flex; flex-direction: column; }
+.app-rail a { display: grid; place-items: center; width: 2.75rem; min-height: 2.75rem; height: 2.75rem; padding: 0; border: 1px solid transparent; border-radius: 6px; color: var(--rail-ink); }
+.app-rail a:hover, .app-rail a[aria-current="page"] { background: var(--rail-active); }
+.app-rail a[aria-current="page"] { border-color: var(--rail-ink); color: var(--rail-ink); }
+.app-rail svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.rail-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.app-rail .rail-account { margin-top: auto; }
+/* Firm name is too long for the 58px rail. It stays in the accessibility tree; Admin shows and edits it. */
+.app-rail .firm-name { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.shell-panel, .tools-panel { flex: 0 0 auto; background: var(--surface); }
+.workspace-panel { border-right: 1px solid var(--rule); }
+.tools-panel { border-left: 1px solid var(--rule); width: 15rem; }
+.workspace-panel[open] { width: 15rem; }
+.shell-panel > summary, .assistant > summary { cursor: pointer; padding: 16px; font-weight: 600; }
+.assistant p { padding: 0 16px 16px; }
+.staff-shell main { flex: 1 1 0; min-width: 0; width: 100%; max-width: 60rem; overflow-wrap: anywhere; }
+/* Product controls remain in their original forms and fieldsets. Native disclosures
+   offer keyboard-operable sections without taking over product event handling. */
+.staff-shell main.product-main { max-width: none; }
+.product-grid { --workspace-width: minmax(14rem, 19rem); --tools-width: minmax(14rem, 19rem); display: grid; grid-template-columns: var(--workspace-width) minmax(16rem, 1fr) var(--tools-width); gap: 12px; align-items: start; }
+.product-grid:has(> .product-workspace[data-collapsed="yes"]) { --workspace-width: 3.5rem; }
+.product-grid:has(> .product-tools[data-collapsed="yes"]) { --tools-width: 3.5rem; }
+.product-panel-heading { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 4px; }
+.product-rail-icon { display: grid; place-items: center; min-width: 2.75rem; min-height: 2.75rem; padding: 0; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--rail-ink); }
+.product-rail-icon:hover { background: var(--rail-active); }
+.product-rail-icon svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.product-panel[data-collapsed="yes"] .product-panel-heading h2 { display: none; }
+.product-rail-context:not([hidden]) { position: relative; display: flex; min-height: 2.75rem; }
+.product-context-tip { position: absolute; z-index: 3; inset-block-start: 100%; inset-inline-end: 0; width: min(16rem, calc(100vw - 1rem)); padding: 8px 10px; background: var(--bg); color: var(--fg); border: 1px solid var(--rule); border-radius: 6px; box-shadow: 0 3px 8px #10203024; }
+.product-shortcuts:not([hidden]) { display: flex; flex-direction: column; gap: 4px; border-top: 1px solid var(--rule); padding-top: 4px; }
+.product-grid > * { min-width: 0; }
+.product-panel h2, .product-preview h2 { margin: 0 0 12px; font-size: 1rem; }
+.product-panel details { padding: 10px 0; }
+.product-panel summary { font-weight: 600; }
+.product-panel .assistant p { padding: 0; }
+.product-panel fieldset { margin: 0 0 16px; }
+.product-panel :is(input:not([type=checkbox]), select) { max-width: 100%; }
+.product-tablist { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--rule); margin: 0 0 12px; padding-bottom: 4px; }
+.product-tablist button { min-height: 2.75rem; padding: 4px 8px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--rail-ink); }
+#share-file-preview { display: block; width: auto; max-width: 100%; max-height: 55vh; margin: 0 auto; object-fit: contain; }
+#share-file-preview[hidden] { display: none; }
+#share-file-list { padding-inline-start: 0; list-style: none; }
+#share-file-list button { display: flex; align-items: center; gap: .6rem; max-width: 100%; overflow-wrap: anywhere; text-align: start; }
+#share-file-list button > span:last-child { min-width: 0; }
+#share-file-list button small { display: block; font-weight: normal; }
+#share-file-list .share-file-icon { display: grid; place-items: end center; flex: none; width: 2.2rem; height: 2.7rem; padding-bottom: .2rem; border: 1px solid currentColor; border-radius: .2rem; font-size: .6rem; font-weight: 700; }
+.preview-navigator button[aria-pressed="true"] { border: 2px solid var(--rail-ink); font-weight: 600; }
+#sign-page-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-block: 6px; }
+#sign-page-list button { max-width: 100%; width: 100%; }
+.sign-recip-card { border: 1px solid var(--edge); border-radius: 6px; padding: 8px; background: var(--canvas); list-style: none; }
+.sign-recip-card strong, .sign-recip-meta { display: block; overflow-wrap: anywhere; }
+.sign-recip-meta { color: var(--secondary); font-size: 12px; }
+#sign-page-numbers button[aria-pressed="true"] { border: 2px solid var(--rail-ink); font-weight: 600; }
+#sign-recip-list { display: flex; flex-direction: column; gap: 6px; padding-inline-start: 0; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#sign-page-list canvas { display: block; max-width: 100%; max-height: 160px; width: auto; height: auto; margin: auto; }
+#sign-page-list small { display: block; font-weight: normal; }
+@media (max-width: 700px) {
+ .product-grid { display: flex; flex-direction: column; }
+ .product-grid > * { width: 100%; }
+ .product-panel[data-collapsed="yes"] { display: flex; align-items: start; flex-wrap: wrap; gap: 4px; }
+ .product-rail-context:empty { display: none; }
+ .product-context-tip { inset-inline-end: auto; inset-inline-start: 0; width: min(16rem, calc(100vw - 8rem)); }
+ .product-shortcuts:not([hidden]) { flex-direction: row; flex-wrap: wrap; border-top: 0; border-inline-start: 1px solid var(--rule); padding-top: 0; padding-inline-start: 4px; }
+}
+@media (max-width: 1000px) {
+ .staff-shell { flex-wrap: wrap; align-content: flex-start; }
+ .app-rail { flex-basis: 100%; flex-direction: row; align-items: center; border-bottom: 1px solid var(--rule); }
+ .app-rail ul { flex-direction: row; }
+ .app-rail .rail-account { margin: 0 0 0 auto; }
+ .workspace-panel, .tools-panel, .staff-shell main { flex-basis: 100%; }
+ .workspace-panel, .tools-panel { border: 0; }
+ .workspace-panel[open], .tools-panel { width: 100%; }
+}
+@media (max-width: 600px) {
+ .app-rail { flex-wrap: wrap; }
+ .app-rail .rail-account { margin-left: auto; }
+ .tools-panel { max-width: 100%; }
+}
+
+/* Integrated staff product surface, shared by Sign and Share. */
+body:has(.product-grid) { font: 14px/1.5 Geist, system-ui, sans-serif; color: var(--fg); }
+.staff-shell:has(.product-grid) { flex-wrap: nowrap; align-content: stretch; }
+.staff-shell:has(.product-grid) .app-rail {
+ flex: 0 0 58px; flex-direction: column; flex-wrap: nowrap; align-items: center;
+ align-self: flex-start; position: sticky; top: 0; height: 100dvh; overflow-y: auto;
+ border-right: 1px solid var(--rule); border-bottom: 0;
+}
+.staff-shell:has(.product-grid) .app-rail ul { flex-direction: column; }
+.staff-shell:has(.product-grid) .app-rail .rail-account { margin: auto 0 0; }
+.staff-shell main.product-main:has(.product-grid) { padding: 0; }
+/* The taskbar title is the page h1 while the workspace shows; display:none also removes the outer h1 from the accessibility tree. */
+.product-main:has(#share-compose:not([hidden])) > h1, .product-main:has(#sign-workspace:not([hidden])) > h1 { display: none; }
+.product-grid { --workspace-width: minmax(14rem, 264px); --tools-width: minmax(14rem, 264px); gap: 0; align-items: stretch; min-height: 100vh; }
+.product-panel { background: var(--surface); border: 0; border-radius: 0; padding: 12px 16px; }
+.product-workspace { border-right: 1px solid var(--rule); display: flex; flex-direction: column; }
+.product-tools { border-left: 1px solid var(--rule); }
+.product-panel-heading { min-height: 36px; }
+.product-panel-heading h2 { margin: 0; font-size: 15px; }
+.product-panel p { margin: 12px 0; }
+.product-panel details { border: 0; }
+.product-preview { border: 0; border-radius: 0; background: var(--surface-raised); padding: 0; min-height: 100vh; }
+.product-preview-content { padding: 16px; }
+.product-tablist { flex-wrap: nowrap; gap: 0; margin: 12px -16px 0; padding: 0 16px; }
+.product-tablist button { flex: 1; border: 0; border-bottom: 2px solid transparent; border-radius: 0; }
+.product-tablist button[aria-selected="true"] { border: 0; border-bottom: 2px solid var(--rail-ink); background: transparent; }
+.product-panel[data-collapsed="yes"] { padding: 4px; }
+.product-panel[data-collapsed="yes"] .product-panel-heading { min-height: 44px; }
+.product-rail-context:not([hidden]) { min-height: 44px; }
+.product-signed-in { margin-top: auto; font-size: 12px; color: var(--secondary); }
+.product-taskbar { min-height: 60px; padding: 8px 24px; background: var(--canvas); border-bottom: 1px solid var(--rule); display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.product-taskbar h1, .product-taskbar h2 { margin: 0; font-size: 18px; line-height: 25px; }
+.product-taskbar p { margin: 0; color: var(--secondary); font-size: 12px; }
+.product-taskbar button, #share-empty-add { border: 1px solid var(--edge); border-radius: 5px; background: var(--canvas); color: var(--rail-ink); font: inherit; cursor: pointer; }
+#share-open-review, .product-taskbar [data-panel-tab="sign-tools-view-1-tab"] { background: var(--rail-ink); color: var(--on-ink); border-color: var(--rail-ink); font-weight: 600; }
+.share-preview-content { margin: 16px auto; max-width: 720px; padding: 24px; background: var(--canvas); }
+.share-preview-content h2 { font-size: 18px; }
+.share-preview-content p { color: var(--secondary); }
+@media (max-width: 1100px) {
+ .product-grid { --workspace-width: minmax(11rem, 15rem); --tools-width: minmax(11rem, 15rem); grid-template-columns: var(--workspace-width) minmax(0, 1fr) var(--tools-width); }
+}
+@media (max-width: 700px) {
+ .staff-shell:has(.product-grid) .app-rail { flex-basis: 52px; }
+ .product-grid { display: flex; min-height: 100vh; }
+ .product-grid > * { width: 100%; }
+ .product-panel { border: 0; border-bottom: 1px solid var(--rule); }
+ .product-panel[data-collapsed="yes"] { padding: 0 4px; flex-wrap: nowrap; }
+ .product-preview { min-height: 60vh; flex: 1; }
+ .product-taskbar { flex-wrap: wrap; padding: 8px 16px; }
+ .product-taskbar > div { width: 100%; }
+ .share-preview-content { margin: 12px; padding: 16px; }
+}
+
+/* Share drop zone: drag state uses border weight and style, not colour alone. No motion. */
+[data-share-drop] { padding: 8px 10px; border: 2px dashed var(--edge); border-radius: 6px; }
+[data-share-drop].is-dragging { border: 3px solid var(--rail-ink); outline: 3px solid var(--focus); outline-offset: 2px; background: var(--surface-raised); }
+
+/* Control layer. Zero-specificity (:where) so every existing class or id rule still wins.
+   Borders have three roles: --rule divides regions, --edge outlines controls, --rail-ink marks selection. */
+:where(button, input, select, textarea) { font: inherit; }
+:where(button) { min-height: 2.75rem; padding: 8px 14px; border: 1px solid var(--edge); border-radius: 5px; background: var(--canvas); color: var(--rail-ink); cursor: pointer; }
+:where(button:hover:not(:disabled)) { background: var(--rail-active); }
+:where(button:disabled) { cursor: not-allowed; opacity: .6; }
+button[type="submit"], #share-publish, #sign-send { background: var(--rail-ink); border-color: var(--rail-ink); color: var(--on-ink); font-weight: 600; }
+button[type="submit"]:hover:not(:disabled), #share-publish:hover:not(:disabled), #sign-send:hover:not(:disabled) { background: var(--rail-ink); filter: brightness(1.15); }
+:where(input:not([type="checkbox"], [type="radio"], [type="file"], [type="hidden"]), select, textarea) { min-height: 2.75rem; padding: 7px 10px; border: 1px solid var(--edge); border-radius: 5px; background-color: var(--canvas); color: var(--fg); max-width: 100%; }
+:where(textarea) { min-height: 6rem; resize: vertical; }
+:where(input:disabled, select:disabled, textarea:disabled) { opacity: .6; cursor: not-allowed; }
+:where(input[aria-invalid="true"], input:user-invalid, textarea:user-invalid) { border-color: var(--bad); }
+:where(select) { appearance: none; padding-inline-end: 2rem; background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%); background-position: calc(100% - 17px) 50%, calc(100% - 12px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
+:where(input[type="checkbox"], input[type="radio"]) { appearance: none; flex: none; display: inline-grid; place-content: center; width: 1.25rem; height: 1.25rem; margin: 0 .5rem 0 0; vertical-align: middle; border: 1px solid var(--edge); background: var(--canvas); cursor: pointer; }
+:where(input[type="checkbox"]) { border-radius: 3px; }
+:where(input[type="radio"]) { border-radius: 50%; }
+:where(input[type="checkbox"]:checked, input[type="radio"]:checked) { background: var(--rail-ink); border-color: var(--rail-ink); }
+:where(input[type="checkbox"]:checked)::after { content: ""; width: .35rem; height: .65rem; margin-top: -2px; border: solid var(--on-ink); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+:where(input[type="radio"]:checked)::after { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: var(--on-ink); }
+:where(input[type="file"]) { max-width: 100%; color: var(--fg); font-size: .875rem; }
+input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-end: 6px; padding: 6px 8px; border: 1px solid var(--edge); border-radius: 5px; background: var(--canvas); color: var(--rail-ink); font: inherit; cursor: pointer; }
+:where(fieldset) { min-width: 0; margin: 0; padding: 0; border: 0; }
+:where(legend) { padding: 0; margin-bottom: 8px; font-weight: 600; }
+.product-panel summary, .shell-panel > summary, .assistant > summary { display: flex; align-items: center; gap: .5rem; min-height: 2.75rem; list-style: none; cursor: pointer; }
+.product-panel summary::-webkit-details-marker, .shell-panel > summary::-webkit-details-marker, .assistant > summary::-webkit-details-marker { display: none; }
+.product-panel summary::before, .shell-panel > summary::before, .assistant > summary::before { content: ""; flex: none; width: .45rem; height: .45rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.product-panel details[open] > summary::before, .shell-panel[open] > summary::before, .assistant[open] > summary::before { transform: rotate(45deg); }
+@media (forced-colors: active) {
+  :where(input[type="checkbox"], input[type="radio"]) { appearance: auto; }
+  :where(select) { appearance: auto; }
+}
+
+:where(table) { border-collapse: collapse; }
+:where(th, td) { padding: 8px 12px; text-align: start; border-bottom: 1px solid var(--rule); }
+
+/* Reduced motion: remove nonessential transitions, animations and smooth scroll. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}

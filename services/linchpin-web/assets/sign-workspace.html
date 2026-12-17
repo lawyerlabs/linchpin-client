@@ -1,0 +1,76 @@
+<h1>Sign</h1>
+<p id="sign-needs-js">Sign needs JavaScript and WebAssembly. Turn them on, or use the Sign desktop app.</p>
+<section id="sign-workspace" hidden>
+  <div class="product-grid sign-product-grid">
+  <section class="product-panel product-workspace" aria-label="Workspace">
+  <h2>Workspace</h2>
+  <section aria-labelledby="sign-drafts-h">
+    <h2 id="sign-drafts-h">Saved drafts</h2>
+    <p>Drafts are saved to the firm service when you choose Save draft. They are not stored on this device.</p>
+    <fieldset id="sign-draft-controls"><legend>Open a saved draft</legend>
+      <button type="button" id="sign-refresh">Refresh drafts</button>
+      <ul id="sign-drafts" aria-label="Saved drafts"></ul>
+    </fieldset>
+  </section>
+  <fieldset id="sign-editor" data-product-tabs="sign-workspace" aria-label="Sign workspace views">
+    <legend>Prepare request</legend>
+    <details open data-product-tab><summary>Request</summary>
+    <section aria-labelledby="sign-pkg-h">
+      <h2 id="sign-pkg-h">Package details</h2>
+      <p><label for="sign-pkg-title">Title</label><br><input type="text" id="sign-pkg-title" maxlength="255"></p>
+      <p><label for="sign-pkg-message">Message to recipients (optional)</label><br><textarea id="sign-pkg-message" maxlength="5000" rows="3"></textarea></p>
+      <p><label for="sign-pkg-order">Signing order</label><br><select id="sign-pkg-order"><option value="parallel">All at once (parallel)</option><option value="sequential">One at a time (sequential)</option></select></p>
+    </section>
+    <section aria-labelledby="sign-recip-h">
+      <h2 id="sign-recip-h">Recipients</h2>
+      <p><label for="sign-recip-name">Name</label><br><input type="text" id="sign-recip-name" autocomplete="off"> <label for="sign-recip-email">Email</label><br><input type="email" id="sign-recip-email" autocomplete="off"> <button type="button" id="sign-recip-add"><span aria-hidden="true">+</span> Add recipient</button></p>
+      <p id="sign-recip-error" class="sign-error" hidden></p>
+      <ol id="sign-recip-list" aria-label="Recipients in signing order"></ol>
+    </section>
+    </details>
+    <details open data-product-tab><summary>Document</summary>
+    <p><label for="sign-file">PDF to send for signing</label><br><input type="file" id="sign-file" accept="application/pdf,.pdf"></p>
+    <nav id="sign-thumbnails" class="preview-navigator" aria-label="Page navigator" hidden>
+      <p>Select a page to show its thumbnail. Use Previous and Next to reach other pages.</p>
+      <button type="button" id="sign-thumb-prev">Previous page</button>
+      <strong id="sign-thumb-label"></strong>
+      <div id="sign-page-list"></div>
+      <button type="button" id="sign-thumb-next">Next page</button>
+    </nav></details>
+  </fieldset>
+  <p id="sign-destination">Loading destination…</p>
+  <p class="product-signed-in">Signed in</p>
+  </section>
+  <section class="product-preview" aria-label="Document preview">
+    <header class="product-taskbar"><div><h1 id="sign-task-title">Untitled request</h1><p id="sign-task-meta">Draft request</p></div><div><button type="button" id="sign-open-pdf" hidden>Open PDF</button> <button type="button" data-panel-tab="sign-tools-view-1-tab" hidden>Review draft</button></div></header>
+    <div class="product-preview-content"><h2>Document preview</h2>
+    <p id="sign-mail-state" role="status" aria-live="polite"></p>
+    <button type="button" id="sign-check" hidden>Check status</button>
+    <button type="button" id="sign-invitations" hidden>Send pending invitations</button>
+    <p id="sign-empty-instruction">Select a PDF to view its pages and place fields.</p>
+    <section id="sign-viewer" hidden aria-labelledby="sign-page-label" tabindex="-1">
+      <p><button type="button" id="sign-prev">Previous page</button> <span id="sign-page-numbers" role="group" aria-label="Pages"></span> <span id="sign-page-label"></span> <button type="button" id="sign-next">Next page</button></p>
+      <div id="sign-overlay" class="sign-overlay" role="group" aria-label="Field placement canvas"><canvas id="sign-page" class="sign-page" role="img"></canvas></div>
+    </section></div>
+  </section>
+  <section class="product-panel product-tools" aria-label="Tools" data-product-tabs="sign-tools"><h2>Tools</h2>
+  <p id="sign-tool-context" aria-live="polite" hidden></p>
+  <details open data-product-tab><summary>Fields</summary>
+  <fieldset id="sign-field-editor"><legend>Field placement</legend>
+    <p><label for="sign-field-kind">Type</label><br><select id="sign-field-kind"><option value="signature">Signature</option><option value="initials">Initials</option><option value="date">Date</option></select> <label for="sign-field-recip">Recipient</label><br><select id="sign-field-recip"></select> <button type="button" id="sign-field-add">Add field at centre</button> <button type="button" id="sign-field-delete" disabled>Delete selected field</button></p>
+    <p>Select a field, then use arrow keys to move it or Ctrl and arrow keys to resize it.</p>
+  </fieldset></details>
+  <details open data-product-tab><summary>Review</summary>
+  <p><button type="button" id="sign-save">Save draft</button> <button type="button" id="sign-review">Review saved draft</button> <button type="button" id="sign-delete">Delete saved draft</button></p>
+  <section id="sign-reviewed" hidden aria-labelledby="sign-review-h">
+    <h2 id="sign-review-h">Review before sending</h2>
+    <p>Review the PDF above and these saved request details. Sending is a separate action.</p>
+    <div id="sign-summary"></div>
+    <p><button type="button" id="sign-send">Send</button> <button type="button" id="sign-edit">Edit request</button></p>
+  </section>
+  </details>
+  <details class="assistant" data-product-tab><summary>Ask Assistant</summary><p>Assistant is currently unavailable.</p></details>
+  </section></div>
+</section>
+<p id="sign-status" role="status" aria-live="polite"></p>
+<script type="module" src="/app/sign/boot.js"></script>

@@ -1,0 +1,108 @@
+//! Explicitly confirmed, image-only preparation. No container operations are available here.
+//!
+//! An engine must return the canonical repository-qualified digest it actually obtained,
+//! not merely echo its input. Multi-platform resolution and registry authentication are
+//! deliberately outside this core; an adapter must establish that exact identity.
+
+use crate::release::{VerifiedRelease, VerifyError};
+
+pub mod docker;
+pub mod feed;
+#[cfg(target_os = "linux")]
+pub mod operation;
+#[cfg(target_os = "linux")]
+pub mod outcome;
+#[cfg(windows)]
+pub mod staff_pilot;
+pub mod tailscale;
+pub mod tailscale_auth;
+#[cfg(windows)]
+pub mod tailscale_device;
+pub mod wslc;
+
+/// Narrow image interface. Implementations must not start or change containers.
+/// Errors are deliberately opaque so credentials or engine output cannot escape.
+pub trait ImageEngine {
+    fn pull(&mut self, reference: &str) -> Result<String, PullError>;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PullError;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Failure {
+    InvalidRelease(VerifyError),
+    NotPublishedV2,
+    EnvelopeChanged,
+    PullFailed,
+    ImageMismatch,
+}
+
+/// Verified images completed before a failure; the failed pull may also have changed the image cache.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PrepareFailure {
+    pub reason: Failure,
+    pub verified_roles: Vec<String>,
+    pub failed_role: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Prepared {
+    pub verified_roles: Vec<String>,
+}
+
+/// A verified candidate to display before asking the operator to confirm.
+/// This is not confirmation and cannot itself perform a pull.
+pub struct Candidate {
+    envelope: Vec<u8>,
+    release: VerifiedRelease,
+}
+
+impl Candidate {
+    pub fn release(&self) -> &VerifiedRelease {
+        &self.release
+    }
+}
+
+type Verify = fn(&[u8]) -> Result<VerifiedRelease, VerifyError>;
+
+fn inspect_with(envelope: &[u8], verify: Verify) -> Result<Candidate, Failure> {
+    let release = verify(envelope).map_err(Failure::InvalidRelease)?;
+    if !release.is_published_v2() {
+        return Err(Failure::NotPublishedV2);
+    }
+    Ok(Candidate { envelope: envelope.to_vec(), release })
+}
+
+#[cfg(test)]
+fn prepare_with(candidate: Candidate, current: &[u8], engine: &mut impl ImageEngine, verify: Verify) -> Result<Prepared, PrepareFailure> {
+    let fail = |reason| PrepareFailure { reason, verified_roles: Vec::new(), failed_role: None };
+    if current != candidate.envelope {
+        return Err(fail(Failure::EnvelopeChanged));
+    }
+    // Reverify immediately after confirmation, before any engine access.
+    let release = verify(current).map_err(|error| fail(Failure::InvalidRelease(error)))?;
+    if !release.is_published_v2() {
+        return Err(fail(Failure::NotPublishedV2));
+    }
+    pull_verified(&release, engine)
+}
+
+fn pull_verified(release: &VerifiedRelease, engine: &mut impl ImageEngine) -> Result<Prepared, PrepareFailure> {
+    let mut verified_roles = Vec::new();
+    for image in &release.manifest().images {
+        let reason = match engine.pull(&image.reference) {
+            Err(PullError) => Some(Failure::PullFailed),
+            Ok(actual) if actual != image.reference => Some(Failure::ImageMismatch),
+            Ok(_) => None,
+        };
+        if let Some(reason) = reason {
+            return Err(PrepareFailure { reason, verified_roles, failed_role: Some(image.role.clone()) });
+        }
+        verified_roles.push(image.role.clone());
+    }
+    Ok(Prepared { verified_roles })
+}
+
+#[cfg(test)]
+mod tests;

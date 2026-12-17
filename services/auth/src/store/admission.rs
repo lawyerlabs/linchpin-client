@@ -1,0 +1,678 @@
+//! Online admission for product management operations (ADR 0013).
+//!
+//! Auth owns identity, device validity, the administrator role and operation
+//! policy. A signed-in native device obtains a short-lived delegated credential
+//! for exactly one audience. A product installation then asks Auth, with its
+//! own service credential, to decide one operation for one typed target in one
+//! phase. The model is product-neutral: only the [`Registry`] differs per
+//! audience. Every decision is one read transaction and nothing is cached.
+
+use super::Store;
+use super::challenge::sha256_hex;
+use super::native::{is_token, lookup_access};
+use crate::error::AuthError;
+use crate::ids;
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+/// Delegated credential lifetime in seconds, capped by the device family.
+pub const DELEGATED_TTL: i64 = 300;
+/// Live delegated credentials one device may hold; bounds table growth.
+const DELEGATED_PER_DEVICE: i64 = 32;
+const DELEGATED_PER_SESSION_AUDIENCE: i64 = 32;
+/// Expired delegated rows are purgeable a day after expiry.
+const RETENTION: i64 = 86_400;
+/// Live service credentials per binding: one in use, one for rotation.
+const CREDENTIALS_PER_BINDING: i64 = 2;
+pub const PROTOCOL_VERSION: u32 = 1;
+pub const POLICY_VERSION: u32 = 3;
+/// The local firm key. It never identifies a firm alone.
+const FIRM_KEY: &str = "firm";
+/// The only target allowed to disclose a fixed error code.
+pub const ERROR_TARGET: &str = "operation_error";
+const MAX_ID: usize = 128;
+
+/// Why a check is made: before preparing, before writing, before disclosing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Admission,
+    Effect,
+    Disclosure,
+}
+
+/// One registered operation of an audience.
+#[derive(Debug, Clone)]
+pub struct Operation {
+    pub name: String,
+    pub phases: Vec<Phase>,
+    pub target_types: Vec<String>,
+    /// The target names an Auth user, which Auth must find active.
+    pub target_user: bool,
+    /// `auth_user_id` is required at EVERY phase, including Admission.
+    /// Used for operations where the owner is known from the first check.
+    pub all_phases_user: bool,
+    /// The target names the subject's own Auth user, required in every phase.
+    pub owner: bool,
+}
+
+impl Operation {
+    fn new(name: &str, phases: &[Phase], target_types: &[&str], target_user: bool, all_phases_user: bool) -> Self {
+        Self {
+            name: name.to_owned(),
+            phases: phases.to_vec(),
+            target_types: target_types.iter().map(|t| (*t).to_owned()).collect(),
+            target_user,
+            all_phases_user,
+            owner: false,
+        }
+    }
+
+    /// A read: `admission` and `disclosure` only. No owner required.
+    pub fn read(name: &str, target_types: &[&str]) -> Self {
+        Self::new(name, &[Phase::Admission, Phase::Disclosure], target_types, false, false)
+    }
+
+    /// A read requiring an owner at Effect and Disclosure phases only.
+    pub fn read_user(name: &str, target_types: &[&str]) -> Self {
+        Self::new(name, &[Phase::Admission, Phase::Disclosure], target_types, true, false)
+    }
+
+    /// A read requiring an owner in every phase including Admission.
+    pub fn read_user_all(name: &str, target_types: &[&str]) -> Self {
+        Self::new(name, &[Phase::Admission, Phase::Disclosure], target_types, true, true)
+    }
+
+    /// A mutation: all three phases, no owner.
+    pub fn mutation(name: &str, target_types: &[&str], target_user: bool) -> Self {
+        Self::new(name, &[Phase::Admission, Phase::Effect, Phase::Disclosure], target_types, target_user, false)
+    }
+
+    /// A mutation requiring an owner in every phase including Admission.
+    pub fn mutation_user_all(name: &str, target_types: &[&str]) -> Self {
+        Self::new(name, &[Phase::Admission, Phase::Effect, Phase::Disclosure], target_types, true, true)
+    }
+
+    /// A read of a record the subject owns: `admission` and `disclosure`, with
+    /// the subject's Auth user as target in each phase.
+    pub fn owned_read(name: &str, target_types: &[&str]) -> Self {
+        Self { owner: true, ..Self::read(name, target_types) }
+    }
+
+    /// A mutation of a record the subject owns: all three phases, with the
+    /// subject's Auth user as target in each phase.
+    pub fn owned_mutation(name: &str, target_types: &[&str]) -> Self {
+        Self { owner: true, ..Self::mutation(name, target_types, false) }
+    }
+}
+
+/// The audiences this service admits, each with its fixed operations.
+#[derive(Debug, Clone, Default)]
+pub struct Registry {
+    audiences: Vec<(String, Vec<Operation>)>,
+}
+
+impl Registry {
+    /// Registers an audience and its operations.
+    pub fn with_audience(mut self, audience: &str, operations: Vec<Operation>) -> Self {
+        self.audiences.push((audience.to_owned(), operations));
+        self
+    }
+
+    /// Product management registrations for policy version 1.
+    pub fn builtin() -> Self {
+        Self::default()
+            .with_audience(
+                SHARE_AUDIENCE,
+                vec![
+                    Operation::read("share.readiness.read", &["share_installation"]),
+                    Operation::read("share.sender.list", &["share_installation"]),
+                    Operation::mutation("share.sender.add", &["auth_user"], true),
+                    Operation::mutation("share.sender.disable", &["share_sender"], false),
+                    Operation::mutation("share.sender.enable", &["share_sender"], false),
+                    Operation::mutation("share.enrolment_code.issue", &["share_sender"], true),
+                    Operation::read("share.device.list", &["share_installation", "share_sender"]),
+                    Operation::mutation("share.device.revoke", &["share_device"], false),
+                    Operation::mutation("share.verification.synthetic", &["share_installation"], false),
+                    Operation::read("share.plan.read", &["plan_installation"]),
+                    Operation::mutation("share.plan.activate", &["plan_installation"], false),
+                ],
+            )
+            .with_audience(
+                SIGN_AUDIENCE,
+                vec![
+                    Operation::read("sign.plan.read", &["plan_installation"]),
+                    Operation::mutation("sign.plan.activate", &["plan_installation"], false),
+                ],
+            )
+            .with_audience(
+                SHARE_STAFF_AUDIENCE,
+                vec![
+                    Operation::mutation("share.own.publish", &["share"], false),
+                    Operation::read("share.own.list", &["share_installation"]),
+                    Operation::mutation("share.own.delete", &["share"], false),
+                ],
+            )
+            .with_audience(
+                SIGN_STAFF_AUDIENCE,
+                vec![
+                    Operation::owned_mutation("sign.submission.send", &["sign_submission"]),
+                    Operation::owned_read("sign.submission.read", &["sign_submission"]),
+                    // create: the draft is new; the product assigns its owner.
+                    // Owner is not known at Admission; required at Effect/Disclosure.
+                    Operation::mutation("sign.draft.create", &["sign_draft"], true),
+                    // save/read/delete/list: the draft belongs to an owner
+                    // already known at Admission. Owner required in every phase.
+                    Operation::mutation_user_all("sign.draft.save", &["sign_draft"]),
+                    Operation::read_user_all("sign.draft.read", &["sign_draft"]),
+                    // list: target is the installation; owner is the member whose
+                    // drafts are listed and must be supplied in every phase.
+                    Operation::read_user_all("sign.draft.list", &["sign_installation"]),
+                    Operation::mutation_user_all("sign.draft.delete", &["sign_draft"]),
+                ],
+            )
+            // linchpin-web's session gate: a token proves only a live session and admits no operation.
+            .with_audience(LINCHPIN_WEB_SESSION_AUDIENCE, vec![])
+    }
+
+    pub fn has_audience(&self, audience: &str) -> bool {
+        self.audiences.iter().any(|(name, _)| name == audience)
+    }
+
+    fn operation(&self, audience: &str, operation: &str) -> Option<&Operation> {
+        self.audiences.iter().find(|(name, _)| name == audience)?.1.iter().find(|o| o.name == operation)
+    }
+}
+
+/// The audience of Share staff management (admin operations).
+pub const SHARE_AUDIENCE: &str = "linchpin:share:management";
+/// The audience of Sign staff management (admin operations).
+pub const SIGN_AUDIENCE: &str = "linchpin:sign:management";
+/// The audience of Share staff PWA sender operations.
+pub const SHARE_STAFF_AUDIENCE: &str = "linchpin:share:staff";
+/// The audience of Sign staff PWA submission operations.
+pub const SIGN_STAFF_AUDIENCE: &str = "linchpin:sign:staff";
+/// The audience linchpin-web exchanges a browser session for, to check it is live (ADR 0014).
+pub const LINCHPIN_WEB_SESSION_AUDIENCE: &str = "linchpin:web:session";
+
+/// A delegated credential as issued. Debug never shows the token.
+pub struct Delegated {
+    pub token: Zeroizing<String>,
+    pub audience: String,
+    pub auth_installation_id: String,
+    pub expires_at: i64,
+}
+
+impl std::fmt::Debug for Delegated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Delegated").field("audience", &self.audience).field("expires_at", &self.expires_at).finish_non_exhaustive()
+    }
+}
+
+/// A session-derived delegated credential plus the user it was issued for.
+/// `user_id` is returned only to the trusted server caller, never a browser.
+/// `is_admin` reflects the user's administrator role at delegation time.
+pub struct SessionDelegated {
+    pub delegated: Delegated,
+    pub user_id: String,
+    pub is_admin: bool,
+}
+
+/// The typed target of a check. Auth never interprets product IDs.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_user_id: Option<String>,
+}
+
+/// One admission check request, exactly as the product sends it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckRequest {
+    pub version: u32,
+    pub request_id: String,
+    pub audience: String,
+    pub product_installation_id: String,
+    pub operation: String,
+    pub phase: Phase,
+    pub target: Target,
+    pub subject_token: String,
+}
+
+/// Why a check was denied. The wire spelling is the contract's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DenyReason {
+    NotAuthenticated,
+    WrongAudience,
+    Expired,
+    DeviceRevoked,
+    AccountDisabled,
+    UnknownOperation,
+    InvalidTarget,
+    TargetUserInactive,
+    NotPermitted,
+}
+
+/// The decision body. A deny never discloses identity.
+#[derive(Debug, Serialize)]
+pub struct Decision {
+    pub version: u32,
+    pub request_id: String,
+    pub decision: &'static str,
+    pub deny_reason: Option<DenyReason>,
+    pub auth_installation_id: String,
+    pub firm_id: Option<String>,
+    pub user_id: Option<String>,
+    /// Set only when the caller acts through a member link: the owner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_user_id: Option<String>,
+    pub device_id: Option<String>,
+    pub audience: String,
+    pub product_installation_id: String,
+    pub operation: String,
+    pub phase: Phase,
+    pub target: Target,
+    pub policy_version: u32,
+    pub decided_at: i64,
+}
+
+/// What the check API answers. Only `Decided` is HTTP 200.
+#[derive(Debug)]
+pub enum CheckOutcome {
+    /// The service credential is unknown or revoked: no decision.
+    Unauthenticated,
+    /// The request names another audience or product installation than the
+    /// credential's binding: no decision.
+    Forbidden,
+    Decided(Box<Decision>),
+}
+
+struct Subject {
+    audience: String,
+    expires_at: i64,
+    device_id: String,
+    device_revoked: bool,
+    family_expires_at: i64,
+    user_id: String,
+    active: bool,
+    is_admin: bool,
+}
+
+fn lower_hex(value: &str, len: usize) -> bool {
+    value.len() == len && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// `prefix` plus 32 lowercase hex characters.
+pub fn is_installation_id(value: &str, prefix: &str) -> bool {
+    value.strip_prefix(prefix).is_some_and(|rest| lower_hex(rest, 32))
+}
+
+fn plain_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= MAX_ID && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+}
+
+pub(super) fn insert_installation(conn: &rusqlite::Connection, id: &str, now: i64) -> Result<(), AuthError> {
+    conn.execute("INSERT INTO installation (id, auth_installation_id, created_at) VALUES (1, ?1, ?2)", params![id, now])?;
+    conn.execute("INSERT INTO audit_events (at, event, outcome) VALUES (?1, 'installation_initialized', 'succeeded')", params![now])?;
+    Ok(())
+}
+
+impl Store {
+    /// Mints the installation identity once. Refuses when one exists.
+    pub fn init_installation(&mut self) -> Result<String, AuthError> {
+        let id = format!("lpa_{}", ids::random_id()?);
+        let now = self.clock.now();
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing: i64 = tx.query_row("SELECT COUNT(*) FROM installation", [], |r| r.get(0))?;
+        if existing > 0 {
+            return Err(AuthError::AlreadyInstalled);
+        }
+        insert_installation(&tx, &id, now)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// The installation identity, if the operator has minted one.
+    pub fn installation_id(&self) -> Result<Option<String>, AuthError> {
+        Ok(self.conn.query_row("SELECT auth_installation_id FROM installation WHERE id = 1", [], |r| r.get(0)).optional()?)
+    }
+
+    /// Issues a delegated credential for one registered audience to the device
+    /// behind a live native access token. Only its hash is stored.
+    pub fn native_delegate(&mut self, access_token: &str, audience: &str) -> Result<Delegated, AuthError> {
+        let Some(installation) = self.installation_id()? else { return Err(AuthError::AdmissionUnavailable) };
+        if !self.registry.has_audience(audience) {
+            return Err(AuthError::InvalidRequest);
+        }
+        let token = Zeroizing::new(ids::random_token()?);
+        let now = self.clock.now();
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (principal, family) = lookup_access(&tx, access_token, now)?;
+        tx.execute("DELETE FROM delegated_tokens WHERE expires_at + ?2 <= ?1", params![now, RETENTION])?;
+        let live: i64 =
+            tx.query_row("SELECT COUNT(*) FROM delegated_tokens WHERE device_id = ?1 AND expires_at > ?2", params![principal.device_id, now], |r| {
+                r.get(0)
+            })?;
+        if live >= DELEGATED_PER_DEVICE {
+            return Err(AuthError::RateLimited);
+        }
+        let expires_at = (now + DELEGATED_TTL).min(family);
+        tx.execute(
+            "INSERT INTO delegated_tokens (hash, device_id, user_id, audience, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![sha256_hex(token.as_bytes()), principal.device_id, principal.user_id, audience, expires_at, now],
+        )?;
+        tx.execute(
+            "INSERT INTO audit_events (at, event, outcome, actor_id, subject_id) VALUES (?1, 'delegation_issued', 'succeeded', ?2, ?3)",
+            params![now, principal.device_id, principal.user_id],
+        )?;
+        tx.commit()?;
+        Ok(Delegated { token, audience: audience.to_owned(), auth_installation_id: installation, expires_at })
+    }
+
+    /// Issues a delegated credential for one registered audience from a live
+    /// browser session token (ADR 0014). Like `native_delegate`, but keyed on
+    /// `sessions`; expiry is capped by the session's absolute expiry.
+    pub fn session_delegate(&mut self, session_token: &str, audience: &str) -> Result<SessionDelegated, AuthError> {
+        let Some(installation) = self.installation_id()? else { return Err(AuthError::AdmissionUnavailable) };
+        if !self.registry.has_audience(audience) || !is_token(session_token) {
+            return Err(AuthError::InvalidRequest);
+        }
+        let token = Zeroizing::new(ids::random_token()?);
+        let now = self.clock.now();
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let token_hash = sha256_hex(session_token.as_bytes());
+        // Look up a live, unrevoked session for an active user.
+        let row: Option<(String, String, i64, bool)> = tx
+            .query_row(
+                "SELECT s.id, u.id, s.absolute_expires_at, u.is_admin \
+                 FROM sessions s JOIN users u ON u.id = s.user_id \
+                 WHERE s.id = ?1 AND s.revoked = 0 \
+                   AND s.absolute_expires_at > ?2 AND s.idle_expires_at > ?2 \
+                   AND u.active = 1",
+                params![token_hash, now],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3).map(|v| v != 0)?)),
+            )
+            .optional()?;
+        let Some((session_id, user_id, abs_exp, is_admin)) = row else { return Err(AuthError::ChallengeRejected) };
+        // Management audiences require an administrator.
+        let management_audience = matches!(audience, SHARE_AUDIENCE | SIGN_AUDIENCE);
+        if management_audience && !is_admin {
+            return Err(AuthError::AdminRequired);
+        }
+        // A protected request is activity: slide the idle window as `authorize_session` does.
+        tx.execute(
+            "UPDATE sessions SET last_used_at = ?2, idle_expires_at = ?2 + ?3 WHERE id = ?1",
+            params![session_id, now, super::challenge::SESSION_IDLE_TTL],
+        )?;
+        tx.execute("DELETE FROM delegated_tokens WHERE expires_at + ?2 <= ?1", params![now, RETENTION])?;
+        // Shell checks and other workspaces must not consume Sign's recovery budget.
+        // Audience names are limited by the registry and the caller's service binding.
+        let live: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM delegated_tokens WHERE session_id = ?1 AND audience = ?2 AND expires_at > ?3",
+            params![session_id, audience, now],
+            |r| r.get(0),
+        )?;
+        if live >= DELEGATED_PER_SESSION_AUDIENCE {
+            return Err(AuthError::RateLimited);
+        }
+        let expires_at = (now + DELEGATED_TTL).min(abs_exp);
+        tx.execute(
+            "INSERT INTO delegated_tokens (hash, device_id, session_id, user_id, audience, expires_at, created_at) \
+             VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6)",
+            params![sha256_hex(token.as_bytes()), session_id, user_id, audience, expires_at, now],
+        )?;
+        tx.execute(
+            "INSERT INTO audit_events (at, event, outcome, actor_id, subject_id) VALUES (?1, 'session_delegation_issued', 'succeeded', ?2, ?3)",
+            params![now, session_id, user_id],
+        )?;
+        tx.commit()?;
+        Ok(SessionDelegated {
+            delegated: Delegated { token, audience: audience.to_owned(), auth_installation_id: installation, expires_at },
+            user_id,
+            is_admin,
+        })
+    }
+
+    /// Mints a service credential for one audience and one product
+    /// installation, returning its record ID and the value, shown once.
+    pub fn mint_service_credential(&mut self, audience: &str, product_installation_id: &str) -> Result<(String, Zeroizing<String>), AuthError> {
+        if !self.registry.has_audience(audience) || !plain_id(product_installation_id) || product_installation_id.len() > 64 {
+            return Err(AuthError::InvalidRequest);
+        }
+        if self.installation_id()?.is_none() {
+            return Err(AuthError::AdmissionUnavailable);
+        }
+        let secret = Zeroizing::new(ids::random_token()?);
+        let id = ids::random_id()?;
+        let now = self.clock.now();
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let live: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM service_credentials WHERE audience = ?1 AND product_installation_id = ?2 AND revoked_at IS NULL",
+            params![audience, product_installation_id],
+            |r| r.get(0),
+        )?;
+        if live >= CREDENTIALS_PER_BINDING {
+            return Err(AuthError::CredentialLimit);
+        }
+        tx.execute(
+            "INSERT INTO service_credentials (id, hash, audience, product_installation_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, sha256_hex(secret.as_bytes()), audience, product_installation_id, now],
+        )?;
+        tx.execute(
+            "INSERT INTO audit_events (at, event, outcome, subject_id) VALUES (?1, 'service_credential_minted', 'succeeded', ?2)",
+            params![now, id],
+        )?;
+        tx.commit()?;
+        Ok((id, secret))
+    }
+
+    /// Revokes one service credential by its record ID.
+    pub fn revoke_service_credential(&mut self, id: &str) -> Result<(), AuthError> {
+        let now = self.clock.now();
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute("UPDATE service_credentials SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL", params![id, now])?;
+        if changed != 1 {
+            return Err(AuthError::CredentialNotFound);
+        }
+        tx.execute(
+            "INSERT INTO audit_events (at, event, outcome, subject_id) VALUES (?1, 'service_credential_revoked', 'succeeded', ?2)",
+            params![now, id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Returns `true` when the service-credential bearer matches a live
+    /// credential bound to `audience`. Used by the session-delegate handler
+    /// before it touches session rows.
+    pub fn service_credential_bound(&self, service_token: &str, audience: &str) -> Result<bool, AuthError> {
+        if !is_token(service_token) {
+            return Ok(false);
+        }
+        let found: Option<bool> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM service_credentials WHERE hash = ?1 AND audience = ?2 AND revoked_at IS NULL",
+                params![sha256_hex(service_token.as_bytes()), audience],
+                |_| Ok(true),
+            )
+            .optional()?;
+        Ok(found.unwrap_or(false))
+    }
+
+    /// Decides one check in one read transaction. The order of the denials is
+    /// the contract's, except that a disabled account is reported before a
+    /// revoked or expired device: disabling a user revokes the user's devices
+    /// in the same transaction, and `/native/session` reports that case as
+    /// `account_disabled` too.
+    pub fn admission_check(&mut self, service_token: &str, request: &CheckRequest) -> Result<CheckOutcome, AuthError> {
+        let Some(installation) = self.installation_id()? else { return Err(AuthError::AdmissionUnavailable) };
+        if request.version != PROTOCOL_VERSION
+            || !lower_hex(&request.request_id, 32)
+            || !is_installation_id(&request.product_installation_id, "lps_")
+            || !is_token(service_token)
+        {
+            return Err(AuthError::InvalidRequest);
+        }
+        let now = self.clock.now();
+        let millis = self.clock.now_millis();
+        let registry = self.registry.clone();
+        let tx = self.conn.transaction()?;
+        let binding: Option<(String, String)> = tx
+            .query_row(
+                "SELECT audience, product_installation_id FROM service_credentials WHERE hash = ?1 AND revoked_at IS NULL",
+                params![sha256_hex(service_token.as_bytes())],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((bound_audience, bound_product)) = binding else { return Ok(CheckOutcome::Unauthenticated) };
+        if bound_audience != request.audience || bound_product != request.product_installation_id {
+            return Ok(CheckOutcome::Forbidden);
+        }
+        let deny = |reason| Ok(CheckOutcome::Decided(Box::new(decision(request, &installation, Err(reason), millis))));
+        if !is_token(&request.subject_token) {
+            return deny(DenyReason::NotAuthenticated);
+        }
+        let subject: Option<Subject> = tx
+            .query_row(
+                "SELECT t.audience, t.expires_at, COALESCE(d.id, s.id), COALESCE(d.revoked, s.revoked), \
+                        COALESCE(d.family_expires_at, s.absolute_expires_at), u.id, u.active, u.is_admin \
+                 FROM delegated_tokens t LEFT JOIN devices d ON d.id = t.device_id LEFT JOIN sessions s ON s.id = t.session_id \
+                 JOIN users u ON u.id = t.user_id WHERE t.hash = ?1",
+                params![sha256_hex(request.subject_token.as_bytes())],
+                |r| {
+                    Ok(Subject {
+                        audience: r.get(0)?,
+                        expires_at: r.get(1)?,
+                        device_id: r.get(2)?,
+                        device_revoked: r.get::<_, i64>(3)? != 0,
+                        family_expires_at: r.get(4)?,
+                        user_id: r.get(5)?,
+                        active: r.get::<_, i64>(6)? != 0,
+                        is_admin: r.get::<_, i64>(7)? != 0,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(subject) = subject else { return deny(DenyReason::NotAuthenticated) };
+        if subject.audience != bound_audience {
+            return deny(DenyReason::WrongAudience);
+        }
+        if !subject.active {
+            return deny(DenyReason::AccountDisabled);
+        }
+        if subject.device_revoked {
+            return deny(DenyReason::DeviceRevoked);
+        }
+        if now >= subject.expires_at || now >= subject.family_expires_at {
+            return deny(DenyReason::Expired);
+        }
+        let Some(operation) = registry.operation(&bound_audience, &request.operation) else { return deny(DenyReason::UnknownOperation) };
+        if !operation.phases.contains(&request.phase) {
+            return deny(DenyReason::InvalidTarget);
+        }
+        let target = &request.target;
+        let error_target = target.kind == ERROR_TARGET;
+        if error_target {
+            if request.phase != Phase::Disclosure || target.id != bound_product || target.auth_user_id.is_some() {
+                return deny(DenyReason::InvalidTarget);
+            }
+        } else {
+            let mut link_owner = None;
+            // user_phase: operations with target_user=true only validate the
+            // owner at Effect and Disclosure unless all_phases_user is set.
+            let user_phase = operation.all_phases_user || matches!(request.phase, Phase::Effect | Phase::Disclosure);
+            let shape_ok = operation.target_types.contains(&target.kind)
+                && plain_id(&target.id)
+                && (target.kind != "plan_installation" || target.id == bound_product);
+            let user_ok = if operation.owner {
+                target.auth_user_id.as_deref() == Some(subject.user_id.as_str())
+            } else {
+                match (&target.auth_user_id, operation.target_user && user_phase) {
+                    (Some(user), true) => plain_id(user) && (target.kind != "auth_user" || *user == target.id),
+                    (None, true) => false,
+                    (Some(_), false) => false,
+                    (None, false) => true,
+                }
+            };
+            if !shape_ok || !user_ok {
+                return deny(DenyReason::InvalidTarget);
+            }
+            if let Some(user) = &target.auth_user_id {
+                let found: Option<(bool, String)> = tx
+                    .query_row("SELECT active, firm_id FROM users WHERE id = ?1", params![user], |r| Ok((r.get::<_, i64>(0)? != 0, r.get(1)?)))
+                    .optional()?;
+                if !found.is_some_and(|(active, firm)| active && firm == FIRM_KEY) {
+                    return deny(DenyReason::TargetUserInactive);
+                }
+                // Policy version 3: on Sign staff, a member acts on another
+                // member's target only through a live administrator-granted
+                // link. An administrator has no implicit link. The link check
+                // runs whenever auth_user_id is validated (all phases for
+                // all_phases_user operations; Effect/Disclosure for others).
+                if bound_audience == SIGN_STAFF_AUDIENCE && *user != subject.user_id {
+                    let link: Option<(String, String)> = tx
+                        .query_row(
+                            "SELECT id, created_by FROM member_links \
+                             WHERE caller_id = ?1 AND owner_id = ?2 AND revoked_at IS NULL",
+                            params![subject.user_id, user],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()?;
+                    let Some((link_id, link_admin)) = link else { return deny(DenyReason::NotPermitted) };
+                    link_owner = Some((user.clone(), link_id, link_admin));
+                }
+            }
+            if let Some((owner, link_id, link_admin)) = link_owner {
+                tx.execute(
+                    "INSERT INTO audit_events \
+                     (at, event, outcome, actor_id, subject_id, related_id, link_id) \
+                     VALUES (?1, 'member_link_used', 'succeeded', ?2, ?3, ?4, ?5)",
+                    params![now, subject.user_id, owner, link_admin, link_id],
+                )?;
+                tx.commit()?;
+                let mut linked = decision(request, &installation, Ok((&subject.user_id, &subject.device_id)), millis);
+                linked.owner_user_id = Some(owner);
+                return Ok(CheckOutcome::Decided(Box::new(linked)));
+            }
+        }
+        // Policy version 2: management audiences require an administrator;
+        // staff audiences allow any active firm member.
+        let staff_audience = matches!(bound_audience.as_str(), SIGN_STAFF_AUDIENCE | SHARE_STAFF_AUDIENCE);
+        if !subject.is_admin && !staff_audience {
+            return deny(DenyReason::NotPermitted);
+        }
+        Ok(CheckOutcome::Decided(Box::new(decision(request, &installation, Ok((&subject.user_id, &subject.device_id)), millis))))
+    }
+}
+
+fn decision(request: &CheckRequest, installation: &str, outcome: Result<(&str, &str), DenyReason>, millis: i64) -> Decision {
+    let (decision, deny_reason, firm_id, user_id, device_id) = match outcome {
+        Ok((user, device)) => ("allow", None, Some(FIRM_KEY.to_owned()), Some(user.to_owned()), Some(device.to_owned())),
+        Err(reason) => ("deny", Some(reason), None, None, None),
+    };
+    Decision {
+        version: PROTOCOL_VERSION,
+        request_id: request.request_id.clone(),
+        decision,
+        deny_reason,
+        auth_installation_id: installation.to_owned(),
+        firm_id,
+        user_id,
+        owner_user_id: None,
+        device_id,
+        audience: request.audience.clone(),
+        product_installation_id: request.product_installation_id.clone(),
+        operation: request.operation.clone(),
+        phase: request.phase,
+        target: request.target.clone(),
+        policy_version: POLICY_VERSION,
+        decided_at: millis,
+    }
+}

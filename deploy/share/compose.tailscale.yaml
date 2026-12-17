@@ -1,0 +1,19 @@
+# Override for a Tailscale edge: `tailscale serve --bg --https=<port>` (or
+# `--service=svc:<name>`) ends TLS on the host and proxies to the loopback
+# HTTP port. The public URL is then https://<node>.<tailnet>.ts.net:<port>. Use with
+# compose.yaml and SHARE_CADDYFILE=.../Caddyfile.tailscale. No HTTPS port is
+# published; the host must not expose SHARE_HTTP_PORT beyond loopback.
+services:
+  proxy:
+    environment:
+      SHARE_EDGE_IP: ${SHARE_EDGE_IP:?Set the frontend network gateway address}
+    ports: !override
+      - 127.0.0.1:${SHARE_HTTP_PORT:?Set the loopback port Tailscale Serve proxies to}:80
+    volumes:
+      - ./proxy-tailscale.conf:/etc/share-proxy/proxy-tailscale.conf:ro
+
+networks:
+  frontend:
+    ipam:
+      config:
+        - subnet: ${SHARE_FRONTEND_SUBNET:?Choose an unused dedicated frontend subnet}

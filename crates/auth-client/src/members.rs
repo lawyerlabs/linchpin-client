@@ -1,0 +1,220 @@
+//! Server-side member administration for the staff browser PWA (#381).
+//! `linchpin-web` holds the `linchpin:web:session` service credential and passes the
+//! administrator's live browser session token on every call; Auth re-checks that session
+//! as an active administrator inside each operation, so the credential alone grants nothing.
+
+use crate::{
+    Error, Result, Secret,
+    secret::is_hex64,
+    session_bridge::is_user_id,
+    transport::{Server, Transport, Trust},
+};
+use serde::de::IgnoredAny;
+use serde_json::json;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Member {
+    pub id: String,
+    pub email: String,
+    pub display_name: String,
+    pub is_admin: bool,
+    pub active: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemberDevice {
+    pub id: String,
+    pub name: String,
+    pub created_at: i64,
+}
+
+/// A live link letting `caller_id` act on the owner's resources.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemberLink {
+    pub caller_id: String,
+    pub display_name: String,
+    pub email: String,
+    pub created_at: i64,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Members {
+    members: Vec<Member>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Devices {
+    devices: Vec<MemberDevice>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Links {
+    links: Vec<MemberLink>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Added {
+    id: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Recovery {
+    code: Secret,
+}
+
+/// A stateless, thread-safe client for `POST /internal/v1/members/*`. Create once at startup.
+/// Callers own the session token and drop it after the call; it is zeroed on drop.
+/// Errors: `Denied` (not an active administrator), `Rejected` (bad service credential or
+/// request), `NotFound`, `LastActiveAdmin`, `Conflict(reason)`, `Unreachable`/`Unavailable`,
+/// and `Protocol` for any reply that fails validation.
+pub struct MembersClient {
+    transport: Transport,
+    credential: Secret,
+}
+
+impl MembersClient {
+    /// Construct from a validated Auth server URL, TLS trust and the service credential
+    /// bound to `linchpin:web:session`. Replies carry no installation id, so none is compared.
+    pub fn new(server: Server, trust: &Trust, credential: Secret) -> Result<Self> {
+        Ok(Self { transport: Transport::new(server, trust)?, credential })
+    }
+
+    pub fn list(&self, session_token: &Secret) -> Result<Vec<Member>> {
+        let reply: Members = self.call("list", session_token, &json!({}))?;
+        reply.members.iter().all(valid_member).then_some(reply.members).ok_or(Error::Protocol)
+    }
+
+    /// Creates an active member and returns the new user id.
+    pub fn add(&self, session_token: &Secret, email: &str, display_name: &str, is_admin: bool) -> Result<String> {
+        let reply: Added = self.call("add", session_token, &json!({ "email": email, "display_name": display_name, "is_admin": is_admin }))?;
+        is_user_id(&reply.id).then_some(reply.id).ok_or(Error::Protocol)
+    }
+
+    pub fn set_active(&self, session_token: &Secret, user_id: &str, active: bool) -> Result<()> {
+        self.done("set-active", session_token, &json!({ "user_id": user_id, "active": active }))
+    }
+
+    pub fn set_admin(&self, session_token: &Secret, user_id: &str, is_admin: bool) -> Result<()> {
+        self.done("set-admin", session_token, &json!({ "user_id": user_id, "is_admin": is_admin }))
+    }
+
+    pub fn devices(&self, session_token: &Secret, user_id: &str) -> Result<Vec<MemberDevice>> {
+        let reply: Devices = self.call("devices", session_token, &json!({ "user_id": user_id }))?;
+        reply.devices.iter().all(valid_device).then_some(reply.devices).ok_or(Error::Protocol)
+    }
+
+    pub fn revoke_device(&self, session_token: &Secret, device_id: &str) -> Result<()> {
+        self.done("revoke-device", session_token, &json!({ "device_id": device_id }))
+    }
+
+    /// Grants a one-time recovery code for the member. Show it once; never log it.
+    pub fn recovery(&self, session_token: &Secret, user_id: &str) -> Result<Secret> {
+        let reply: Recovery = self.call("recovery", session_token, &json!({ "user_id": user_id }))?;
+        is_hex64(reply.code.expose()).then_some(reply.code).ok_or(Error::Protocol)
+    }
+
+    pub fn links(&self, session_token: &Secret, owner_id: &str) -> Result<Vec<MemberLink>> {
+        let reply: Links = self.call("links", session_token, &json!({ "owner_id": owner_id }))?;
+        reply.links.iter().all(valid_link).then_some(reply.links).ok_or(Error::Protocol)
+    }
+
+    pub fn grant_link(&self, session_token: &Secret, caller_id: &str, owner_id: &str) -> Result<()> {
+        self.done("links/grant", session_token, &json!({ "caller_id": caller_id, "owner_id": owner_id }))
+    }
+
+    pub fn revoke_link(&self, session_token: &Secret, caller_id: &str, owner_id: &str) -> Result<()> {
+        self.done("links/revoke", session_token, &json!({ "caller_id": caller_id, "owner_id": owner_id }))
+    }
+
+    fn call<T: serde::de::DeserializeOwned>(&self, operation: &str, session_token: &Secret, fields: &serde_json::Value) -> Result<T> {
+        self.transport.members(&self.credential, operation, session_token, fields)?.ok_or(Error::Protocol)
+    }
+
+    /// For operations whose success is an empty 204; a body is a protocol error.
+    fn done(&self, operation: &str, session_token: &Secret, fields: &serde_json::Value) -> Result<()> {
+        match self.transport.members::<IgnoredAny>(&self.credential, operation, session_token, fields)? {
+            None => Ok(()),
+            Some(_) => Err(Error::Protocol),
+        }
+    }
+}
+
+fn text_ok(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+}
+
+fn email_ok(value: &str) -> bool {
+    value.len() <= 254
+        && value.is_ascii()
+        && !value.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        && value.split_once('@').is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty())
+}
+
+fn valid_member(m: &Member) -> bool {
+    is_user_id(&m.id) && email_ok(&m.email) && text_ok(&m.display_name, 128) && m.created_at >= 0
+}
+
+fn valid_device(d: &MemberDevice) -> bool {
+    is_user_id(&d.id) && text_ok(&d.name, 128) && d.created_at >= 0
+}
+
+fn valid_link(l: &MemberLink) -> bool {
+    is_user_id(&l.caller_id) && email_ok(&l.email) && text_ok(&l.display_name, 128) && l.created_at >= 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::map_status;
+
+    fn member(id: &str, email: &str) -> serde_json::Value {
+        json!({"id": id, "email": email, "display_name": "Synthetic", "is_admin": true, "active": true, "created_at": 1})
+    }
+
+    fn parse(value: serde_json::Value) -> Result<Vec<Member>> {
+        let reply: Members = serde_json::from_value(value).map_err(|_| Error::Protocol)?;
+        reply.members.iter().all(valid_member).then_some(reply.members).ok_or(Error::Protocol)
+    }
+
+    #[test]
+    fn a_well_formed_member_list_parses() {
+        let list = parse(json!({"members": [member(&"a".repeat(32), "ada@example.invalid")]})).unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].is_admin && list[0].active);
+    }
+
+    #[test]
+    fn malformed_replies_are_protocol_errors() {
+        let id = "a".repeat(32);
+        for bad in [
+            json!({"members": [member("short", "ada@example.invalid")]}),
+            json!({"members": [member(&id, "ada@example.invalid\r\nBcc:x")]}),
+            json!({"members": [member(&id, "no-at-sign")]}),
+            json!({"members": [], "extra": 1}),
+            json!({"members": [{"id": id}]}),
+        ] {
+            assert_eq!(parse(bad).unwrap_err(), Error::Protocol);
+        }
+        assert!(is_hex64(&"0".repeat(64)) && !is_hex64("short") && !is_hex64(&"G".repeat(64)));
+    }
+
+    #[test]
+    fn conflicts_and_lookups_map_to_specific_errors() {
+        assert_eq!(map_status(409, br#"{"error":"last_active_admin"}"#), Error::LastActiveAdmin);
+        assert_eq!(map_status(409, br#"{"error":"email_in_use"}"#), Error::Conflict("email_in_use"));
+        assert_eq!(map_status(409, br#"{"error":"staff_limit_reached"}"#), Error::Conflict("staff_limit_reached"));
+        assert_eq!(map_status(404, br#"{"error":"not_found"}"#), Error::NotFound);
+        assert_eq!(map_status(403, br#"{"error":"not_permitted"}"#), Error::Denied);
+        assert_eq!(map_status(401, br#"{"error":"rejected"}"#), Error::Rejected);
+        assert_eq!(map_status(200, br#"{"error":"last_active_admin"}"#), Error::Protocol, "the status must match the code");
+    }
+}

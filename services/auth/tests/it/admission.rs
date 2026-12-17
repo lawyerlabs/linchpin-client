@@ -1,0 +1,1616 @@
+//! Online admission (ADR 0013): installation identity, audience-bound
+//! delegation, service-credential binding and the check API's phases, denials
+//! and wire shape. Synthetic identities, temporary storage, injected time.
+
+use super::*;
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode, header},
+};
+use base64::Engine as _;
+use linchpin_auth_server::{
+    mail::{FakeSink, MailTransport},
+    router,
+    store::admission::{
+        CheckOutcome, CheckRequest, Decision, DenyReason, LINCHPIN_WEB_SESSION_AUDIENCE, Operation, Phase, Registry, SHARE_AUDIENCE,
+        SHARE_STAFF_AUDIENCE, SIGN_AUDIENCE, SIGN_STAFF_AUDIENCE, Target,
+    },
+};
+use sha2::{Digest, Sha256};
+use std::net::{IpAddr, Ipv4Addr};
+use tower::ServiceExt;
+
+const URI: &str = "http://127.0.0.1:49152/callback";
+const STATE: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const VERIFIER: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+const PRODUCT: &str = "lps_00000000000000000000000000000001";
+const AI: &str = "linchpin:ai:management";
+
+fn challenge() -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER.as_bytes()))
+}
+
+fn registry() -> Registry {
+    Registry::builtin().with_audience(AI, vec![Operation::read("ai.activity.read", &["ai_installation"])])
+}
+
+struct W {
+    store: Store,
+    clock: Arc<ManualClock>,
+    _dir: tempfile::TempDir,
+    data: PathBuf,
+}
+
+fn world() -> W {
+    let dir = temp_root();
+    let data = dir.path().join("data");
+    let clock = Arc::new(ManualClock::new(T0));
+    let mut store = Store::open(&data, clock.clone()).unwrap().with_registry(registry());
+    store.bootstrap("ada@example.invalid", "Ada").unwrap();
+    store.init_installation().unwrap();
+    W { store, clock, _dir: dir, data }
+}
+
+fn signed_in(store: &mut Store, email: &str) -> native::DeviceTokens {
+    let started = store.start_login(email, IpAddr::V4(Ipv4Addr::new(10, 9, 0, 1))).unwrap();
+    let s = store.verify_code(&started.transaction_id, &started.csrf_token, &started.code.unwrap()).unwrap();
+    let code = store.native_authorize(&s.token, &s.csrf_token, URI, STATE, &challenge()).unwrap();
+    store.native_exchange(&code, STATE, URI, VERIFIER, "laptop").unwrap()
+}
+
+use linchpin_auth_server::store::native;
+
+/// A member created by Ada; returns the user id.
+fn add_member(store: &mut Store, email: &str, admin: bool) -> String {
+    let started = store.start_login("ada@example.invalid", IpAddr::V4(Ipv4Addr::new(10, 9, 0, 2))).unwrap();
+    let s = store.verify_code(&started.transaction_id, &started.csrf_token, &started.code.unwrap()).unwrap();
+    store.create_user(ActorProof::Browser { token: &s.token, csrf: &s.csrf_token }, email, "Member", admin).unwrap().id
+}
+
+fn raw(data: &Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(data.join("auth.db")).unwrap()
+}
+
+fn user_id(w: &W, email: &str) -> String {
+    raw(&w.data).query_row("SELECT id FROM users WHERE email = ?1", [email], |r| r.get(0)).unwrap()
+}
+
+fn service(w: &mut W, audience: &str) -> String {
+    w.store.mint_service_credential(audience, PRODUCT).unwrap().1.to_string()
+}
+
+fn delegated(w: &mut W, pair: &native::DeviceTokens, audience: &str) -> String {
+    w.store.native_delegate(&pair.access_token, audience).unwrap().token.to_string()
+}
+
+fn req(token: &str, operation: &str, phase: Phase, kind: &str, id: &str, user: Option<&str>) -> CheckRequest {
+    CheckRequest {
+        version: 1,
+        request_id: "a".repeat(32),
+        audience: SHARE_AUDIENCE.into(),
+        product_installation_id: PRODUCT.into(),
+        operation: operation.into(),
+        phase,
+        target: Target { kind: kind.into(), id: id.into(), auth_user_id: user.map(str::to_owned) },
+        subject_token: token.into(),
+    }
+}
+
+fn decide(w: &mut W, svc: &str, request: &CheckRequest) -> Decision {
+    match w.store.admission_check(svc, request).unwrap() {
+        CheckOutcome::Decided(d) => *d,
+        other => panic!("expected a decision, got {other:?}"),
+    }
+}
+
+fn denied(d: &Decision, reason: DenyReason) {
+    assert_eq!(d.decision, "deny");
+    assert_eq!(d.deny_reason, Some(reason));
+    assert!(d.user_id.is_none() && d.device_id.is_none() && d.firm_id.is_none(), "a deny discloses no identity");
+}
+
+fn install_check(w: &mut W, token: &str, svc: &str, phase: Phase) -> Decision {
+    decide(w, svc, &req(token, "share.readiness.read", phase, "share_installation", PRODUCT, None))
+}
+
+#[test]
+fn installation_is_minted_once_with_a_stable_random_format() {
+    let dir = temp_root();
+    let mut store = Store::open(&dir.path().join("data"), Arc::new(ManualClock::new(T0))).unwrap();
+    assert_eq!(store.installation_id().unwrap(), None);
+    let id = store.init_installation().unwrap();
+    assert!(id.starts_with("lpa_") && id.len() == 36 && id[4..].bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    assert!(matches!(store.init_installation(), Err(AuthError::AlreadyInstalled)));
+    assert_eq!(store.installation_id().unwrap(), Some(id));
+}
+
+#[test]
+fn two_installations_with_the_same_firm_key_do_not_accept_each_others_credentials() {
+    let mut a = world();
+    let mut b = world();
+    assert_ne!(a.store.installation_id().unwrap(), b.store.installation_id().unwrap());
+    let pair_b = signed_in(&mut b.store, "ada@example.invalid");
+    let token_b = delegated(&mut b, &pair_b, SHARE_AUDIENCE);
+    let svc_a = service(&mut a, SHARE_AUDIENCE);
+    let d = install_check(&mut a, &token_b, &svc_a, Phase::Admission);
+    denied(&d, DenyReason::NotAuthenticated);
+    assert_eq!(d.auth_installation_id, a.store.installation_id().unwrap().unwrap());
+    // A service credential from B is unknown to A.
+    let svc_b = service(&mut b, SHARE_AUDIENCE);
+    let pair_a = signed_in(&mut a.store, "ada@example.invalid");
+    let token_a = delegated(&mut a, &pair_a, SHARE_AUDIENCE);
+    let request = req(&token_a, "share.readiness.read", Phase::Admission, "share_installation", PRODUCT, None);
+    assert!(matches!(a.store.admission_check(&svc_b, &request).unwrap(), CheckOutcome::Unauthenticated));
+}
+
+#[test]
+fn delegation_needs_installation_registered_audience_and_a_live_native_token() {
+    let dir = temp_root();
+    let clock = Arc::new(ManualClock::new(T0));
+    let mut store = Store::open(&dir.path().join("data"), clock.clone()).unwrap();
+    store.bootstrap("ada@example.invalid", "Ada").unwrap();
+    let pair = signed_in(&mut store, "ada@example.invalid");
+    assert!(matches!(store.native_delegate(&pair.access_token, SHARE_AUDIENCE), Err(AuthError::AdmissionUnavailable)));
+    store.init_installation().unwrap();
+    assert!(matches!(store.native_delegate(&pair.access_token, "linchpin:unknown"), Err(AuthError::InvalidRequest)));
+    assert!(matches!(store.native_delegate(&"0".repeat(64), SHARE_AUDIENCE), Err(AuthError::ChallengeRejected)));
+    let d = store.native_delegate(&pair.access_token, SHARE_AUDIENCE).unwrap();
+    assert_eq!(d.expires_at, T0 + 300);
+    assert_eq!(d.audience, SHARE_AUDIENCE);
+    assert_eq!(d.auth_installation_id, store.installation_id().unwrap().unwrap());
+    assert_eq!(d.token.len(), 64);
+    // The refresh credential and the native access token are not delegated tokens.
+    let c = raw(&dir.path().join("data"));
+    let stored: i64 = c.query_row("SELECT COUNT(*) FROM delegated_tokens WHERE hash = ?1", [hex_sha(&d.token)], |r| r.get(0)).unwrap();
+    assert_eq!(stored, 1);
+    let plain: i64 = c.query_row("SELECT COUNT(*) FROM delegated_tokens WHERE hash = ?1", [d.token.as_str()], |r| r.get(0)).unwrap();
+    assert_eq!(plain, 0, "only the hash is stored");
+    clock.advance(601);
+    assert!(matches!(store.native_delegate(&pair.access_token, SHARE_AUDIENCE), Err(AuthError::Expired)));
+}
+
+fn hex_sha(value: &str) -> String {
+    Sha256::digest(value.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn delegated_tokens_per_device_are_bounded() {
+    let mut w = world();
+    let pair = signed_in(&mut w.store, "ada@example.invalid");
+    for _ in 0..32 {
+        w.store.native_delegate(&pair.access_token, SHARE_AUDIENCE).unwrap();
+    }
+    assert!(matches!(w.store.native_delegate(&pair.access_token, SHARE_AUDIENCE), Err(AuthError::RateLimited)));
+}
+
+#[test]
+fn an_administrator_is_allowed_every_registered_share_operation_in_its_phases() {
+    let mut w = world();
+    let bob = add_member(&mut w.store, "bob@example.invalid", false);
+    let pair = signed_in(&mut w.store, "ada@example.invalid");
+    let token = delegated(&mut w, &pair, SHARE_AUDIENCE);
+    let svc = service(&mut w, SHARE_AUDIENCE);
+    let ada = user_id(&w, "ada@example.invalid");
+    let cases: Vec<(&str, &str, &str, bool)> = vec![
+        ("share.readiness.read", "share_installation", PRODUCT, false),
+        ("share.sender.list", "share_installation", PRODUCT, false),
+        ("share.sender.add", "auth_user", &bob, true),
+        ("share.sender.disable", "share_sender", "snd_1", false),
+        ("share.sender.enable", "share_sender", "snd_1", false),
+        ("share.enrolment_code.issue", "share_sender", "snd_1", true),
+        ("share.device.list", "share_sender", "snd_1", false),
+        ("share.device.revoke", "share_device", "dev_1", false),
+        ("share.verification.synthetic", "share_installation", PRODUCT, false),
+    ];
+    for (op, kind, id, user) in cases {
+        let mutation = !op.contains(".read") && !op.contains(".list");
+        let phases: &[Phase] = if mutation { &[Phase::Admission, Phase::Effect, Phase::Disclosure] } else { &[Phase::Admission, Phase::Disclosure] };
+        for &phase in phases {
+            let with_user = user && phase != Phase::Admission;
+            let target_user = if with_user { Some(if kind == "auth_user" { id } else { bob.as_str() }) } else { None };
+            let d = decide(&mut w, &svc, &req(&token, op, phase, kind, id, target_user));
+            assert_eq!(d.decision, "allow", "{op} {phase:?}: {:?}", d.deny_reason);
+            assert_eq!((d.user_id.as_deref(), d.firm_id.as_deref()), (Some(ada.as_str()), Some("firm")));
+            assert_eq!(d.device_id.as_deref(), Some(pair.device_id.as_str()));
+            assert_eq!((d.operation.as_str(), d.phase, d.policy_version), (op, phase, 3));
+        }
+        // A phase the operation does not have is refused, not widened.
+        if !mutation {
+            denied(&decide(&mut w, &svc, &req(&token, op, Phase::Effect, kind, id, None)), DenyReason::InvalidTarget);
+        }
+    }
+}
+
+#[test]
+fn a_member_who_is_not_an_administrator_is_denied_in_every_phase_including_error_disclosure() {
+    let mut w = world();
+    add_member(&mut w.store, "bob@example.invalid", false);
+    let pair = signed_in(&mut w.store, "bob@example.invalid");
+    let token = delegated(&mut w, &pair, SHARE_AUDIENCE);
+    let svc = service(&mut w, SHARE_AUDIENCE);
+    for phase in [Phase::Admission, Phase::Disclosure] {
+        denied(&install_check(&mut w, &token, &svc, phase), DenyReason::NotPermitted);
+    }
+    denied(
+        &decide(&mut w, &svc, &req(&token, "share.sender.disable", Phase::Disclosure, "operation_error", PRODUCT, None)),
+        DenyReason::NotPermitted,
+    );
+}
+
+#[test]
+fn audience_isolation_in_both_directions() {
+    let mut w = world();
+    let pair = signed_in(&mut w.store, "ada@example.invalid");
+    let ai_token = delegated(&mut w, &pair, AI);
+    let share_token = delegated(&mut w, &pair, SHARE_AUDIENCE);
+    let share_svc = service(&mut w, SHARE_AUDIENCE);
+    let ai_svc = w.store.mint_service_credential(AI, PRODUCT).unwrap().1.to_string();
+    // An AI token presented to Share is denied; a Share token presented as AI too.
+    denied(&install_check(&mut w, &ai_token, &share_svc, Phase::Admission), DenyReason::WrongAudience);
+    let mut ai_req = req(&share_token, "ai.activity.read", Phase::Admission, "ai_installation", PRODUCT, None);
+    ai_req.audience = AI.into();
+    denied(&decide(&mut w, &ai_svc, &ai_req), DenyReason::WrongAudience);
+    // The same model admits the AI audience with its own operation.
+    ai_req.subject_token = ai_token.clone();
+    assert_eq!(decide(&mut w, &ai_svc, &ai_req).decision, "allow");
+    // A Share service credential that names the AI audience gets no decision.
+    let mut forged = req(&ai_token, "ai.activity.read", Phase::Admission, "ai_installation", PRODUCT, None);
+    forged.audience = AI.into();
+    assert!(matches!(w.store.admission_check(&share_svc, &forged).unwrap(), CheckOutcome::Forbidden));
+    // Nor may a Share operation run under the AI audience.
+    let mut cross = req(&ai_token, "share.readiness.read", Phase::Admission, "share_installation", PRODUCT, None);
+    cross.audience = AI.into();
+    denied(&decide(&mut w, &ai_svc, &cross), DenyReason::UnknownOperation);
+}
+
+#[test]
+fn staff_audiences_allow_their_own_operations_and_deny_the_other_audiences_operations() {
+    let mut w = world();
+    let pair = signed_in(&mut w.store, "ada@example.invalid");
+
+    // Sign staff audience: sign.submission.send + sign.submission.read.
+    let sign_token = delegated(&mut w, &pair, SIGN_STAFF_AUDIENCE);
+    let sign_svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+    let sub_id = "sub_00000000000000000000000000000001";
+    let ada = user_id(&w, "ada@example.invalid");
+    let mut r = req(&sign_token, "sign.submission.send", Phase::Admission, "sign_submission", sub_id, Some(&ada));
+    r.audience = SIGN_STAFF_AUDIENCE.into();
+    let d = decide(&mut w, &sign_svc, &r);
+    assert_eq!(d.decision, "allow", "sign.submission.send admission: {:?}", d.deny_reason);
+    r.operation = "sign.submission.read".into();
+    let d = decide(&mut w, &sign_svc, &r);
+    assert_eq!(d.decision, "allow", "sign.submission.read admission: {:?}", d.deny_reason);
+    // A sign-staff credential presented with a share-management audience gets Forbidden (wrong binding).
+    let cross = req(&sign_token, "share.readiness.read", Phase::Admission, "share_installation", PRODUCT, None);
+    // audience stays SHARE_AUDIENCE (default from req()), but svc is bound to SIGN_STAFF_AUDIENCE.
+    assert!(matches!(w.store.admission_check(&sign_svc, &cross).unwrap(), CheckOutcome::Forbidden));
+
+    // Share staff audience: share.own.publish / list / delete.
+    let share_token = delegated(&mut w, &pair, SHARE_STAFF_AUDIENCE);
+    let share_svc = service(&mut w, SHARE_STAFF_AUDIENCE);
+    let share_id = "shr_00000000000000000000000000000001";
+    let mut r2 = req(&share_token, "share.own.publish", Phase::Admission, "share", share_id, None);
+    r2.audience = SHARE_STAFF_AUDIENCE.into();
+    let d = decide(&mut w, &share_svc, &r2);
+    assert_eq!(d.decision, "allow", "share.own.publish admission: {:?}", d.deny_reason);
+    r2.operation = "share.own.list".into();
+    r2.target = Target { kind: "share_installation".into(), id: PRODUCT.into(), auth_user_id: None };
+    let d = decide(&mut w, &share_svc, &r2);
+    assert_eq!(d.decision, "allow", "share.own.list admission: {:?}", d.deny_reason);
+    r2.operation = "share.own.delete".into();
+    r2.target = Target { kind: "share".into(), id: share_id.into(), auth_user_id: None };
+    let d = decide(&mut w, &share_svc, &r2);
+    assert_eq!(d.decision, "allow", "share.own.delete admission: {:?}", d.deny_reason);
+    // A share-staff token cannot name a sign-management operation: UnknownOperation.
+    r2.operation = "sign.plan.read".into();
+    r2.target = Target { kind: "plan_installation".into(), id: PRODUCT.into(), auth_user_id: None };
+    denied(&decide(&mut w, &share_svc, &r2), DenyReason::UnknownOperation);
+    // A share-staff credential presented with a sign-staff audience gets Forbidden.
+    r2.audience = SIGN_STAFF_AUDIENCE.into();
+    assert!(matches!(w.store.admission_check(&share_svc, &r2).unwrap(), CheckOutcome::Forbidden));
+
+    // Token-audience isolation: a sign-staff token presented to a correctly bound sign-staff
+    // service but naming a share-staff audience is WrongAudience.
+    let mut wrong = req(&share_token, "sign.submission.send", Phase::Admission, "sign_submission", sub_id, None);
+    wrong.audience = SIGN_STAFF_AUDIENCE.into();
+    denied(&decide(&mut w, &sign_svc, &wrong), DenyReason::WrongAudience);
+
+    // Policy v2: non-admin is admitted for staff audiences.
+    let bob = add_member(&mut w.store, "bob@example.invalid", false);
+    let bob_pair = signed_in(&mut w.store, "bob@example.invalid");
+    let bob_sign = delegated(&mut w, &bob_pair, SIGN_STAFF_AUDIENCE);
+    let mut bob_r = req(&bob_sign, "sign.submission.send", Phase::Admission, "sign_submission", sub_id, Some(&bob));
+    bob_r.audience = SIGN_STAFF_AUDIENCE.into();
+    assert_eq!(decide(&mut w, &sign_svc, &bob_r).decision, "allow", "policy v2: non-admin admitted on staff audience");
+
+    // Effect and Disclosure phases are admitted for mutations.
+    r.operation = "sign.submission.send".into();
+    for phase in [Phase::Effect, Phase::Disclosure] {
+        r.phase = phase;
+        let d = decide(&mut w, &sign_svc, &r);
+        assert_eq!(d.decision, "allow", "sign.submission.send {phase:?}: {:?}", d.deny_reason);
+    }
+    r2.audience = SHARE_STAFF_AUDIENCE.into();
+    r2.operation = "share.own.publish".into();
+    r2.target = Target { kind: "share".into(), id: share_id.into(), auth_user_id: None };
+    for phase in [Phase::Effect, Phase::Disclosure] {
+        r2.phase = phase;
+        let d = decide(&mut w, &share_svc, &r2);
+        assert_eq!(d.decision, "allow", "share.own.publish {phase:?}: {:?}", d.deny_reason);
+    }
+    // Reads have no Effect phase: InvalidTarget.
+    r.operation = "sign.submission.read".into();
+    r.phase = Phase::Effect;
+    denied(&decide(&mut w, &sign_svc, &r), DenyReason::InvalidTarget);
+}
+
+#[test]
+fn sign_submissions_are_admitted_only_for_the_owner_who_is_a_live_member() {
+    let mut w = world();
+    let bob = add_member(&mut w.store, "bob@example.invalid", false);
+    let ada = user_id(&w, "ada@example.invalid");
+    let ada_pair = signed_in(&mut w.store, "ada@example.invalid");
+    let ada_token = delegated(&mut w, &ada_pair, SIGN_STAFF_AUDIENCE);
+    let bob_pair = signed_in(&mut w.store, "bob@example.invalid");
+    let bob_token = delegated(&mut w, &bob_pair, SIGN_STAFF_AUDIENCE);
+    let svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+    let sub = "sub_00000000000000000000000000000002";
+    let check = |w: &mut W, token: &str, op: &str, phase, owner: Option<&str>| {
+        let mut r = req(token, op, phase, "sign_submission", sub, owner);
+        r.audience = SIGN_STAFF_AUDIENCE.into();
+        decide(w, &svc, &r)
+    };
+    for (op, phases) in [
+        ("sign.submission.send", &[Phase::Admission, Phase::Effect, Phase::Disclosure][..]),
+        ("sign.submission.read", &[Phase::Admission, Phase::Disclosure][..]),
+    ] {
+        for &phase in phases {
+            let d = check(&mut w, &ada_token, op, phase, Some(&ada));
+            assert_eq!(d.decision, "allow", "{op} {phase:?} owner: {:?}", d.deny_reason);
+            assert_eq!(d.user_id.as_deref(), Some(ada.as_str()));
+            let d = check(&mut w, &bob_token, op, phase, Some(&bob));
+            assert_eq!(d.decision, "allow", "{op} {phase:?} linked member: {:?}", d.deny_reason);
+            assert_eq!(d.user_id.as_deref(), Some(bob.as_str()));
+            denied(&check(&mut w, &bob_token, op, phase, Some(&ada)), DenyReason::InvalidTarget);
+            denied(&check(&mut w, &bob_token, op, phase, None), DenyReason::InvalidTarget);
+        }
+    }
+    // A disabled member is refused for the own submission too.
+    raw(&w.data).execute("UPDATE users SET active = 0 WHERE id = ?1", [&bob]).unwrap();
+    denied(&check(&mut w, &bob_token, "sign.submission.read", Phase::Admission, Some(&bob)), DenyReason::AccountDisabled);
+}
+
+#[test]
+fn service_credentials_bind_to_one_product_installation_and_are_limited_and_revocable() {
+    let mut w = world();
+    let pair = signed_in(&mut w.store, "ada@example.invalid");
+    let token = delegated(&mut w, &pair, SHARE_AUDIENCE);
+    let (id1, s1) = w.store.mint_service_credential(SHARE_AUDIENCE, PRODUCT).unwrap();
+    let (_, s2) = w.store.mint_service_credential(SHARE_AUDIENCE, PRODUCT).unwrap();
+    assert!(matches!(w.store.mint_service_credential(SHARE_AUDIENCE, PRODUCT), Err(AuthError::CredentialLimit)));
+    assert!(matches!(w.store.mint_service_credential("linchpin:unknown", PRODUCT), Err(AuthError::InvalidRequest)));
+    let mut other = req(&token, "share.readiness.read", Phase::Admission, "share_installation", PRODUCT, None);
+    other.product_installation_id = "lps_00000000000000000000000000000002".into();
+    assert!(matches!(w.store.admission_check(&s1, &other).unwrap(), CheckOutcome::Forbidden));
+    assert_eq!(install_check(&mut w, &token, &s1, Phase::Admission).decision, "allow");
+    w.store.revoke_service_credential(&id1).unwrap();
+    let request = req(&token, "share.readiness.read", Phase::Admission, "share_installation", PRODUCT, None);
+    assert!(matches!(w.store.admission_check(&s1, &request).unwrap(), CheckOutcome::Unauthenticated));
+    assert!(matches!(w.store.revoke_service_credential(&id1), Err(AuthError::CredentialNotFound)));
+    assert_eq!(install_check(&mut w, &token, &s2, Phase::Admission).decision, "allow");
+    assert!(w.store.mint_service_credential(SHARE_AUDIENCE, PRODUCT).is_ok(), "revoking frees a rotation slot");
+    let c = raw(&w.data);
+    let plain: i64 = c.query_row("SELECT COUNT(*) FROM service_credentials WHERE hash = ?1", [s2.as_str()], |r| r.get(0)).unwrap();
+    assert_eq!(plain, 0, "only the hash is stored");
+}
+
+#[test]
+fn every_revocation_denies_in_every_phase_and_leaves_other_devices() {
+    for case in ["disabled", "device", "role", "expired"] {
+        let mut w = world();
+        let bob = add_member(&mut w.store, "bob@example.invalid", true);
+        let pair = signed_in(&mut w.store, "bob@example.invalid");
+        let second = signed_in(&mut w.store, "bob@example.invalid");
+        let token = delegated(&mut w, &pair, SHARE_AUDIENCE);
+        let other_token = delegated(&mut w, &second, SHARE_AUDIENCE);
+        let svc = service(&mut w, SHARE_AUDIENCE);
+        for phase in [Phase::Admission, Phase::Disclosure] {
+            assert_eq!(install_check(&mut w, &token, &svc, phase).decision, "allow", "{case} before");
+        }
+        let c = raw(&w.data);
+        let expect = match case {
+            "disabled" => {
+                c.execute("UPDATE users SET active = 0 WHERE id = ?1", [&bob]).unwrap();
+                DenyReason::AccountDisabled
+            }
+            "device" => {
+                w.store.native_revoke(&pair.refresh_token).unwrap();
+                DenyReason::DeviceRevoked
+            }
+            "role" => {
+                c.execute("UPDATE users SET is_admin = 0 WHERE id = ?1", [&bob]).unwrap();
+                DenyReason::NotPermitted
+            }
+            _ => {
+                w.clock.advance(301);
+                DenyReason::Expired
+            }
+        };
+        for phase in [Phase::Admission, Phase::Disclosure] {
+            denied(&install_check(&mut w, &token, &svc, phase), expect);
+        }
+        // Mutation phases deny the same way.
+        denied(&decide(&mut w, &svc, &req(&token, "share.sender.disable", Phase::Effect, "share_sender", "snd_1", None)), expect);
+        let other = install_check(&mut w, &other_token, &svc, Phase::Admission);
+        match case {
+            "device" => assert_eq!(other.decision, "allow", "another device of the user is unaffected"),
+            "expired" => denied(&other, DenyReason::Expired),
+            _ => denied(&other, expect),
+        }
+    }
+}
+
+#[test]
+fn disabling_through_the_store_reports_account_disabled_not_a_revoked_device() {
+    let mut w = world();
+    let bob = add_member(&mut w.store, "bob@example.invalid", true);
+    let pair = signed_in(&mut w.store, "bob@example.invalid");
+    let token = delegated(&mut w, &pair, SHARE_AUDIENCE);
+    let svc = service(&mut w, SHARE_AUDIENCE);
+    let started = w.store.start_login("ada@example.invalid", IpAddr::V4(Ipv4Addr::new(10, 9, 0, 3))).unwrap();
+    let s = w.store.verify_code(&started.transaction_id, &started.csrf_token, &started.code.unwrap()).unwrap();
+    w.store.set_user_active(ActorProof::Browser { token: &s.token, csrf: &s.csrf_token }, &bob, false).unwrap();
+    denied(&install_check(&mut w, &token, &svc, Phase::Admission), DenyReason::AccountDisabled);
+}
+
+#[test]
+fn target_rules_for_users_and_the_error_disclosure_target() {
+    let mut w = world();
+    let bob = add_member(&mut w.store, "bob@example.invalid", false);
+    let pair = signed_in(&mut w.store, "ada@example.invalid");
+    let token = delegated(&mut w, &pair, SHARE_AUDIENCE);
+    let svc = service(&mut w, SHARE_AUDIENCE);
+    let check = |w: &mut W, op: &str, phase, kind: &str, id: &str, user: Option<&str>| decide(w, &svc, &req(&token, op, phase, kind, id, user));
+    // 6: an unknown or inactive target user is denied at effect and disclosure.
+    denied(&check(&mut w, "share.sender.add", Phase::Effect, "auth_user", "ghost", Some("ghost")), DenyReason::TargetUserInactive);
+    raw(&w.data).execute("UPDATE users SET active = 0 WHERE id = ?1", [&bob]).unwrap();
+    for phase in [Phase::Effect, Phase::Disclosure] {
+        denied(&check(&mut w, "share.sender.add", phase, "auth_user", &bob, Some(&bob)), DenyReason::TargetUserInactive);
+        denied(&check(&mut w, "share.enrolment_code.issue", phase, "share_sender", "snd_1", Some(&bob)), DenyReason::TargetUserInactive);
+    }
+    // The admission phase never looks at the target user.
+    assert_eq!(check(&mut w, "share.sender.add", Phase::Admission, "auth_user", &bob, None).decision, "allow");
+    // 7: a missing user at effect is never a principal-only check; a user at admission is refused.
+    denied(&check(&mut w, "share.enrolment_code.issue", Phase::Effect, "share_sender", "snd_1", None), DenyReason::InvalidTarget);
+    denied(&check(&mut w, "share.enrolment_code.issue", Phase::Disclosure, "share_sender", "snd_1", None), DenyReason::InvalidTarget);
+    denied(&check(&mut w, "share.enrolment_code.issue", Phase::Admission, "share_sender", "snd_1", Some(&bob)), DenyReason::InvalidTarget);
+    // A user ID on an operation without a target user, and a mismatched auth_user ID, are refused.
+    denied(&check(&mut w, "share.sender.disable", Phase::Effect, "share_sender", "snd_1", Some(&bob)), DenyReason::InvalidTarget);
+    denied(&check(&mut w, "share.sender.enable", Phase::Effect, "share_sender", "snd_1", Some(&bob)), DenyReason::InvalidTarget);
+    let ada = user_id(&w, "ada@example.invalid");
+    denied(&check(&mut w, "share.sender.add", Phase::Effect, "auth_user", &ada, Some(&bob)), DenyReason::InvalidTarget);
+    // Wrong type for the operation, and an unknown operation.
+    denied(&check(&mut w, "share.sender.disable", Phase::Effect, "share_device", "snd_1", None), DenyReason::InvalidTarget);
+    denied(&check(&mut w, "share.sender.enable", Phase::Effect, "share_device", "snd_1", None), DenyReason::InvalidTarget);
+    denied(&check(&mut w, "share.nothing", Phase::Admission, "share_installation", PRODUCT, None), DenyReason::UnknownOperation);
+    denied(&check(&mut w, "share.sender.disable", Phase::Admission, "share_sender", "bad id!", None), DenyReason::InvalidTarget);
+    denied(&check(&mut w, "share.sender.enable", Phase::Admission, "share_sender", "bad id!", None), DenyReason::InvalidTarget);
+    // 20: the error-disclosure target works for every operation, only in disclosure,
+    // only for the bound product installation, and carries no user.
+    for op in ["share.readiness.read", "share.sender.add", "share.enrolment_code.issue", "share.device.revoke"] {
+        assert_eq!(check(&mut w, op, Phase::Disclosure, "operation_error", PRODUCT, None).decision, "allow", "{op}");
+        for phase in [Phase::Admission, Phase::Effect] {
+            denied(&check(&mut w, op, phase, "operation_error", PRODUCT, None), DenyReason::InvalidTarget);
+        }
+        denied(&check(&mut w, op, Phase::Disclosure, "operation_error", "lps_00000000000000000000000000000009", None), DenyReason::InvalidTarget);
+        denied(&check(&mut w, op, Phase::Disclosure, "operation_error", PRODUCT, Some(&ada)), DenyReason::InvalidTarget);
+    }
+}
+
+#[test]
+fn malformed_requests_are_errors_and_garbage_subjects_are_unauthenticated() {
+    let mut w = world();
+    let pair = signed_in(&mut w.store, "ada@example.invalid");
+    let token = delegated(&mut w, &pair, SHARE_AUDIENCE);
+    let svc = service(&mut w, SHARE_AUDIENCE);
+    let good = || req(&token, "share.readiness.read", Phase::Admission, "share_installation", PRODUCT, None);
+    for bad in [
+        CheckRequest { version: 2, ..good() },
+        CheckRequest { request_id: "A".repeat(32), ..good() },
+        CheckRequest { request_id: "a".repeat(31), ..good() },
+        CheckRequest { product_installation_id: "lps_short".into(), ..good() },
+    ] {
+        assert!(matches!(w.store.admission_check(&svc, &bad), Err(AuthError::InvalidRequest)));
+    }
+    assert!(matches!(w.store.admission_check("not-a-token", &good()), Err(AuthError::InvalidRequest)));
+    for subject in ["junk", &"0".repeat(64), &pair.access_token, &pair.refresh_token] {
+        denied(&decide(&mut w, &svc, &CheckRequest { subject_token: subject.to_string(), ..good() }), DenyReason::NotAuthenticated);
+    }
+}
+
+#[test]
+fn without_an_installation_the_check_is_unavailable() {
+    let dir = temp_root();
+    let mut store = Store::open(&dir.path().join("data"), Arc::new(ManualClock::new(T0))).unwrap();
+    let request = req(&"0".repeat(64), "share.readiness.read", Phase::Admission, "share_installation", PRODUCT, None);
+    assert!(matches!(store.admission_check(&"1".repeat(64), &request), Err(AuthError::AdmissionUnavailable)));
+    assert!(matches!(store.mint_service_credential(SHARE_AUDIENCE, PRODUCT), Err(AuthError::AdmissionUnavailable)));
+}
+
+// ---- HTTP wire ----
+
+fn http(admission: bool) -> (Router, W, String, String) {
+    http_with_tls(admission, false)
+}
+
+fn http_with_tls(admission: bool, private_tls: bool) -> (Router, W, String, String) {
+    let mut w = world();
+    let pair = signed_in(&mut w.store, "ada@example.invalid");
+    let svc = service(&mut w, SHARE_AUDIENCE);
+    let store = Store::open(&w.data, w.clock.clone()).unwrap();
+    let sink = Arc::new(FakeSink::new());
+    let transport: Arc<dyn MailTransport> = sink;
+    let browser = router::Browser::new(store, "https://auth.example.invalid".into(), "example.invalid".into(), transport)
+        .unwrap()
+        .with_admission(admission)
+        .with_private_tls(private_tls);
+    (router::routes(browser), w, pair.access_token, svc)
+}
+
+async fn call(router: &Router, mut request: Request<Body>) -> (StatusCode, header::HeaderMap, String) {
+    request.extensions_mut().insert(axum::extract::ConnectInfo(std::net::SocketAddr::from(([10, 8, 0, 1], 4000))));
+    let response = router.clone().oneshot(request).await.unwrap();
+    let (status, headers) = (response.status(), response.headers().clone());
+    (status, headers, String::from_utf8(to_bytes(response.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap())
+}
+
+fn post(path: &str, bearer: Option<&str>, content_type: &str, body: String) -> Request<Body> {
+    let mut b = Request::builder().method("POST").uri(path).header(header::CONTENT_TYPE, content_type);
+    if let Some(token) = bearer {
+        b = b.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    b.body(Body::from(body)).unwrap()
+}
+
+fn check_body(token: &str) -> serde_json::Value {
+    serde_json::json!({
+        "version": 1, "request_id": "b".repeat(32), "audience": SHARE_AUDIENCE, "product_installation_id": PRODUCT,
+        "operation": "share.readiness.read", "phase": "admission",
+        "target": {"type": "share_installation", "id": PRODUCT}, "subject_token": token
+    })
+}
+
+#[tokio::test]
+async fn the_admission_endpoints_are_off_unless_the_operator_enables_them() {
+    let (app, _w, access, svc) = http(false);
+    let (status, ..) = call(&app, post("/native/delegate", Some(&access), "application/json", format!(r#"{{"audience":"{SHARE_AUDIENCE}"}}"#))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let (status, ..) =
+        call(&app, post("/internal/v1/admission/check", Some(&svc), "application/json", check_body(&"0".repeat(64)).to_string())).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn delegate_then_check_over_http_has_the_contract_shape() {
+    let (app, w, access, svc) = http(true);
+    let (status, headers, body) =
+        call(&app, post("/native/delegate", Some(&access), "application/json", format!(r#"{{"audience":"{SHARE_AUDIENCE}"}}"#))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    let d: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let mut keys: Vec<_> = d.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    assert_eq!(keys, ["audience", "auth_installation_id", "delegated_token", "expires_at"]);
+    assert_eq!(d["auth_installation_id"], w.store.installation_id().unwrap().unwrap());
+    let token = d["delegated_token"].as_str().unwrap();
+    let (status, headers, body) =
+        call(&app, post("/internal/v1/admission/check", Some(&svc), "application/json", check_body(token).to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert!(body.len() <= 4096);
+    let r: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let mut keys: Vec<_> = r.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    let mut want = vec![
+        "version",
+        "request_id",
+        "decision",
+        "deny_reason",
+        "auth_installation_id",
+        "firm_id",
+        "user_id",
+        "device_id",
+        "audience",
+        "product_installation_id",
+        "operation",
+        "phase",
+        "target",
+        "policy_version",
+        "decided_at",
+    ];
+    want.sort();
+    assert_eq!(keys, want);
+    assert_eq!(
+        (r["decision"].as_str(), r["request_id"].as_str(), r["phase"].as_str()),
+        (Some("allow"), Some("b".repeat(32).as_str()), Some("admission"))
+    );
+    assert!(r["deny_reason"].is_null() && r["decided_at"].as_i64().unwrap() > 0);
+    // A denial is HTTP 200 and nulls identity.
+    let (status, _, body) =
+        call(&app, post("/internal/v1/admission/check", Some(&svc), "application/json", check_body(&"0".repeat(64)).to_string())).await;
+    assert_eq!(status, StatusCode::OK);
+    let r: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((r["decision"].as_str(), r["deny_reason"].as_str()), (Some("deny"), Some("not_authenticated")));
+    assert!(r["user_id"].is_null() && r["device_id"].is_null() && r["firm_id"].is_null());
+}
+
+#[tokio::test]
+async fn the_check_endpoint_rejects_bad_callers_and_bad_bodies_without_a_decision() {
+    let (app, _w, access, svc) = http(true);
+    let ok = check_body(&"0".repeat(64));
+    let url = "/internal/v1/admission/check";
+    // A native access token or an unknown secret is not a service credential.
+    for bearer in [Some(access.as_str()), Some(&"9".repeat(64)[..]), None] {
+        let (status, ..) = call(&app, post(url, bearer, "application/json", ok.to_string())).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let mut other = ok.clone();
+    other["audience"] = AI.into();
+    assert_eq!(call(&app, post(url, Some(&svc), "application/json", other.to_string())).await.0, StatusCode::FORBIDDEN);
+    let mut unknown = ok.clone();
+    unknown["extra"] = 1.into();
+    assert_eq!(call(&app, post(url, Some(&svc), "application/json", unknown.to_string())).await.0, StatusCode::BAD_REQUEST);
+    let mut phase = ok.clone();
+    phase["phase"] = "later".into();
+    assert_eq!(call(&app, post(url, Some(&svc), "application/json", phase.to_string())).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&app, post(url, Some(&svc), "text/plain", ok.to_string())).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&app, post(url, Some(&svc), "application/json", "{".into())).await.0, StatusCode::BAD_REQUEST);
+    let mut big = ok.clone();
+    big["subject_token"] = "x".repeat(5000).into();
+    assert_eq!(call(&app, post(url, Some(&svc), "application/json", big.to_string())).await.0, StatusCode::BAD_REQUEST);
+    let get = Request::builder().method("GET").uri(url).body(Body::empty()).unwrap();
+    assert_eq!(call(&app, get).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn delegation_over_http_rejects_bad_callers_and_audiences() {
+    let (app, _w, access, _svc) = http(true);
+    let url = "/native/delegate";
+    let body = format!(r#"{{"audience":"{SHARE_AUDIENCE}"}}"#);
+    assert_eq!(call(&app, post(url, None, "application/json", body.clone())).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&app, post(url, Some(&"9".repeat(64)), "application/json", body.clone())).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&app, post(url, Some(&access), "application/json", r#"{"audience":"nope"}"#.into())).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&app, post(url, Some(&access), "application/json", r#"{"audience":"x","extra":1}"#.into())).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&app, post(url, Some(&access), "text/plain", body)).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[test]
+fn plan_management_requires_the_bound_installation_audience_and_admin() {
+    use linchpin_auth_server::store::admission::SIGN_AUDIENCE;
+    let mut world = world();
+    add_member(&mut world.store, "pat@example.invalid", false);
+    let admin = signed_in(&mut world.store, "ada@example.invalid");
+    let staff = signed_in(&mut world.store, "pat@example.invalid");
+    for (audience, read, activate) in
+        [(SHARE_AUDIENCE, "share.plan.read", "share.plan.activate"), (SIGN_AUDIENCE, "sign.plan.read", "sign.plan.activate")]
+    {
+        let product_secret = service(&mut world, audience);
+        let subject = delegated(&mut world, &admin, audience);
+        let non_admin = delegated(&mut world, &staff, audience);
+        let operation = |token, name, phase, installation| {
+            let mut request = req(token, name, phase, "plan_installation", installation, None);
+            request.audience = audience.to_owned();
+            request
+        };
+        for phase in [Phase::Admission, Phase::Effect, Phase::Disclosure] {
+            assert_eq!(decide(&mut world, &product_secret, &operation(&subject, activate, phase, PRODUCT)).decision, "allow");
+        }
+        assert_eq!(decide(&mut world, &product_secret, &operation(&subject, read, Phase::Disclosure, PRODUCT)).decision, "allow");
+        denied(&decide(&mut world, &product_secret, &operation(&subject, read, Phase::Effect, PRODUCT)), DenyReason::InvalidTarget);
+        denied(
+            &decide(&mut world, &product_secret, &operation(&subject, activate, Phase::Effect, "lps_00000000000000000000000000000009")),
+            DenyReason::InvalidTarget,
+        );
+        denied(&decide(&mut world, &product_secret, &operation(&non_admin, read, Phase::Admission, PRODUCT)), DenyReason::NotPermitted);
+    }
+}
+
+/// A live browser session for `email`; returns the session cookie token.
+fn browser_session(store: &mut Store, email: &str) -> String {
+    let started = store.start_login(email, IpAddr::V4(Ipv4Addr::new(10, 9, 0, 3))).unwrap();
+    store.verify_code(&started.transaction_id, &started.csrf_token, &started.code.unwrap()).unwrap().token
+}
+
+mod session_bridge {
+    use super::*;
+
+    #[test]
+    fn live_session_yields_delegated_token_accepted_by_admission_check() {
+        let mut w = world();
+        let session = browser_session(&mut w.store, "ada@example.invalid");
+        let svc = service(&mut w, SHARE_AUDIENCE);
+        let d = w.store.session_delegate(&session, SHARE_AUDIENCE).unwrap().delegated;
+        assert!(d.expires_at <= T0 + 300);
+        let request = req(&d.token, "share.readiness.read", Phase::Admission, "share_installation", PRODUCT, None);
+        assert_eq!(decide(&mut w, &svc, &request).decision, "allow");
+    }
+
+    // linchpin-web's gate audience proves a live session but admits no operation.
+    #[test]
+    fn linchpin_web_session_audience_delegates_but_admits_nothing() {
+        let mut w = world();
+        let session = browser_session(&mut w.store, "ada@example.invalid");
+        let svc = service(&mut w, LINCHPIN_WEB_SESSION_AUDIENCE);
+        let d = w.store.session_delegate(&session, LINCHPIN_WEB_SESSION_AUDIENCE).unwrap().delegated;
+        let mut request = req(&d.token, "share.readiness.read", Phase::Admission, "share_installation", PRODUCT, None);
+        request.audience = LINCHPIN_WEB_SESSION_AUDIENCE.into();
+        denied(&decide(&mut w, &svc, &request), DenyReason::UnknownOperation);
+    }
+
+    #[test]
+    fn revoked_expired_unknown_malformed_session_is_refused() {
+        let mut w = world();
+        let session = browser_session(&mut w.store, "ada@example.invalid");
+        assert!(w.store.session_delegate(&"0".repeat(64), SHARE_AUDIENCE).is_err());
+        assert!(w.store.session_delegate("short", SHARE_AUDIENCE).is_err());
+        raw(&w.data).execute("UPDATE sessions SET revoked = 1", []).unwrap();
+        assert!(w.store.session_delegate(&session, SHARE_AUDIENCE).is_err());
+    }
+
+    #[test]
+    fn idle_expired_session_is_refused() {
+        let mut w = world();
+        let session = browser_session(&mut w.store, "ada@example.invalid");
+        w.clock.advance(1801);
+        assert!(w.store.session_delegate(&session, SHARE_AUDIENCE).is_err());
+    }
+
+    #[test]
+    fn exchanges_slide_the_idle_window_but_inactivity_and_absolute_expiry_still_end_it() {
+        let mut w = world();
+        let session = browser_session(&mut w.store, "ada@example.invalid");
+        // Active use every 20 minutes outlasts the 30-minute idle window.
+        for _ in 0..3 {
+            w.clock.advance(1200);
+            w.store.session_delegate(&session, SHARE_AUDIENCE).unwrap();
+        }
+        // Inactivity past the idle window still ends the session.
+        w.clock.advance(1801);
+        assert!(w.store.session_delegate(&session, SHARE_AUDIENCE).is_err());
+    }
+
+    #[test]
+    fn sliding_never_extends_past_the_absolute_lifetime() {
+        let mut w = world();
+        let session = browser_session(&mut w.store, "ada@example.invalid");
+        // Stay active every 20 minutes until the 12-hour absolute limit passes.
+        let mut refused = false;
+        for _ in 0..40 {
+            w.clock.advance(1200);
+            if w.store.session_delegate(&session, SHARE_AUDIENCE).is_err() {
+                refused = true;
+                break;
+            }
+        }
+        assert!(refused);
+    }
+
+    #[test]
+    fn unregistered_audience_is_refused() {
+        let mut w = world();
+        let session = browser_session(&mut w.store, "ada@example.invalid");
+        assert!(w.store.session_delegate(&session, "linchpin:nope").is_err());
+    }
+
+    #[test]
+    fn staff_audiences_are_registered_separately_from_management() {
+        let mut w = world();
+        let session = browser_session(&mut w.store, "ada@example.invalid");
+        for audience in [SHARE_STAFF_AUDIENCE, SIGN_STAFF_AUDIENCE] {
+            assert_ne!(audience, SHARE_AUDIENCE);
+            assert_ne!(audience, SIGN_AUDIENCE);
+            w.store.session_delegate(&session, audience).unwrap();
+        }
+    }
+
+    #[test]
+    fn revoked_session_after_issue_causes_device_revoked_denial() {
+        let mut w = world();
+        let session = browser_session(&mut w.store, "ada@example.invalid");
+        let svc = service(&mut w, SHARE_AUDIENCE);
+        let d = w.store.session_delegate(&session, SHARE_AUDIENCE).unwrap().delegated;
+        raw(&w.data).execute("UPDATE sessions SET revoked = 1", []).unwrap();
+        let request = req(&d.token, "share.readiness.read", Phase::Admission, "share_installation", PRODUCT, None);
+        denied(&decide(&mut w, &svc, &request), DenyReason::DeviceRevoked);
+    }
+
+    #[test]
+    fn non_admin_session_denied_by_policy() {
+        // Delegation for a management audience is refused at token-issue time for non-admins
+        // (#380: admin gate moved to delegation so the token is never issued).
+        let mut w = world();
+        add_member(&mut w.store, "bo@example.invalid", false);
+        let session = browser_session(&mut w.store, "bo@example.invalid");
+        assert!(
+            matches!(w.store.session_delegate(&session, SHARE_AUDIENCE), Err(linchpin_auth_server::error::AuthError::AdminRequired)),
+            "non-admin must not get a management-audience delegated token"
+        );
+        // Staff-audience delegation succeeds for non-admins.
+        let _ = w.store.session_delegate(&session, SHARE_STAFF_AUDIENCE).unwrap();
+    }
+
+    #[test]
+    fn delegations_per_browser_session_and_audience_are_bounded_at_32() {
+        let mut w = world();
+        let session = browser_session(&mut w.store, "ada@example.invalid");
+        for _ in 0..32 {
+            w.store.session_delegate(&session, SHARE_AUDIENCE).unwrap();
+        }
+        assert!(matches!(w.store.session_delegate(&session, SHARE_AUDIENCE), Err(linchpin_auth_server::error::AuthError::RateLimited)));
+    }
+
+    #[tokio::test]
+    async fn http_endpoint_needs_bound_service_credential_and_session_token_never_echoed() {
+        let (app, mut w, _access, svc) = http(true);
+        let session = browser_session(&mut w.store, "ada@example.invalid");
+        let body = format!(r#"{{"session_token":"{session}","audience":"{SHARE_AUDIENCE}"}}"#);
+        let (status, headers, text) = call(&app, post("/internal/v1/session/delegate", Some(&svc), "application/json", body.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        // The session token must never appear in the response body.
+        assert!(!text.contains(&session), "session token leaked into response");
+        let reply: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let user_id = reply["user_id"].as_str().unwrap();
+        assert_eq!(user_id.len(), 32);
+        assert!(user_id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        // No bearer => 401.
+        let (status, ..) = call(&app, post("/internal/v1/session/delegate", None, "application/json", body.clone())).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // Wrong/unknown service credential => 401.
+        let (status, ..) = call(&app, post("/internal/v1/session/delegate", Some(&"1".repeat(64)), "application/json", body.clone())).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn sign_session_profile_is_audience_bound_and_rejects_invalid_mailbox() {
+        let (app, mut w, _, share_svc) = http(true);
+        let sign_svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        let gate_svc = service(&mut w, LINCHPIN_WEB_SESSION_AUDIENCE);
+        let session = browser_session(&mut w.store, "ada@example.invalid");
+        for (audience, svc) in [(SIGN_STAFF_AUDIENCE, &sign_svc), (SHARE_AUDIENCE, &share_svc), (LINCHPIN_WEB_SESSION_AUDIENCE, &gate_svc)] {
+            let body = format!(r#"{{"session_token":"{session}","audience":"{audience}"}}"#);
+            let (status, _, text) = call(&app, post("/internal/v1/session/delegate", Some(svc), "application/json", body)).await;
+            assert_eq!(status, StatusCode::OK);
+            let reply: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if audience == SIGN_STAFF_AUDIENCE {
+                assert_eq!(reply["sign_profile"]["display_name"], "Ada");
+                assert_eq!(reply["sign_profile"]["email"], "ada@example.invalid");
+                assert_eq!(reply["user_id"], user_id(&w, "ada@example.invalid"));
+            } else {
+                assert!(reply.get("sign_profile").is_none());
+            }
+        }
+        let body = format!(r#"{{"session_token":"{session}","audience":"{SIGN_STAFF_AUDIENCE}"}}"#);
+        let (status, _, _) = call(&app, post("/internal/v1/session/delegate", Some(&share_svc), "application/json", body.clone())).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        raw(&w.data).execute("UPDATE users SET email = 'bad<addr>@example.invalid'", []).unwrap();
+        let (status, _, text) = call(&app, post("/internal/v1/session/delegate", Some(&sign_svc), "application/json", body.clone())).await;
+        assert_ne!(status, StatusCode::OK);
+        assert!(!text.contains("bad<addr>"));
+        raw(&w.data).execute("UPDATE users SET email = 'ada@example.invalid', display_name = ?1", ["bad\nname"]).unwrap();
+        let (status, _, text) = call(&app, post("/internal/v1/session/delegate", Some(&sign_svc), "application/json", body)).await;
+        assert_ne!(status, StatusCode::OK);
+        assert!(!text.contains("bad"));
+    }
+
+    #[tokio::test]
+    async fn delegation_cap_answers_429_rate_limited_not_503() {
+        let (app, mut w, _access, svc) = http(true);
+        let session = browser_session(&mut w.store, "ada@example.invalid");
+        let body = format!(r#"{{"session_token":"{session}","audience":"{SHARE_AUDIENCE}"}}"#);
+        for _ in 0..32 {
+            let (status, ..) = call(&app, post("/internal/v1/session/delegate", Some(&svc), "application/json", body.clone())).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        let (status, _, text) = call(&app, post("/internal/v1/session/delegate", Some(&svc), "application/json", body)).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{text}");
+        assert!(text.contains("rate_limited"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn other_staff_audiences_do_not_starve_sign_status_recovery() {
+        let (app, mut w, _, management) = http(true);
+        let gate = service(&mut w, LINCHPIN_WEB_SESSION_AUDIENCE);
+        let share = service(&mut w, SHARE_STAFF_AUDIENCE);
+        let sign = service(&mut w, SIGN_STAFF_AUDIENCE);
+        let session = browser_session(&mut w.store, "ada@example.invalid");
+        let target_user = user_id(&w, "ada@example.invalid");
+        // One browser session checks the shell and uses several workspaces before recovering Sign.
+        for (audience, credential, count) in
+            [(LINCHPIN_WEB_SESSION_AUDIENCE, &gate, 16), (SHARE_STAFF_AUDIENCE, &share, 8), (SHARE_AUDIENCE, &management, 8)]
+        {
+            let body = serde_json::json!({"session_token": session, "audience": audience}).to_string();
+            for _ in 0..count {
+                let (status, ..) = call(&app, post("/internal/v1/session/delegate", Some(credential), "application/json", body.clone())).await;
+                assert_eq!(status, StatusCode::OK);
+            }
+        }
+        let body = serde_json::json!({"session_token": session, "audience": SIGN_STAFF_AUDIENCE}).to_string();
+        let (status, _, text) = call(&app, post("/internal/v1/session/delegate", Some(&sign), "application/json", body)).await;
+        assert_eq!(status, StatusCode::OK, "Sign recovery needs its own live delegation budget");
+        let response: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let token = response["delegated_token"].as_str().unwrap();
+        let mut request = req(token, "sign.submission.read", Phase::Admission, "sign_submission", "synthetic-submission", Some(&target_user));
+        request.audience = SIGN_STAFF_AUDIENCE.into();
+        assert_eq!(decide(&mut w, &sign, &request).decision, "allow");
+    }
+
+    #[tokio::test]
+    async fn endpoint_is_off_without_admission_flag() {
+        let (app_off, mut w, _access, svc) = http(false);
+        let session = browser_session(&mut w.store, "ada@example.invalid");
+        let body = format!(r#"{{"session_token":"{session}","audience":"{SHARE_AUDIENCE}"}}"#);
+        let (status, ..) = call(&app_off, post("/internal/v1/session/delegate", Some(&svc), "application/json", body)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn tls_mode_reports_startup_mode_only_to_bound_service() {
+        let body = format!(r#"{{"audience":"{SHARE_AUDIENCE}"}}"#);
+        for (private_tls, expected) in [(false, "reverse_proxy"), (true, "private_firm")] {
+            let (app, mut w, _, svc) = http_with_tls(true, private_tls);
+            let (status, headers, text) = call(&app, post("/internal/v1/tls/mode", Some(&svc), "application/json", body.clone())).await;
+            assert_eq!(status, StatusCode::OK, "{text}");
+            assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+            let reply: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(reply["tls"], expected);
+            assert_eq!(reply["auth_installation_id"], w.store.installation_id().unwrap().unwrap());
+            assert_eq!(reply.as_object().unwrap().len(), 2, "no paths, keys or certificates: {text}");
+            let unbound = service(&mut w, SIGN_STAFF_AUDIENCE);
+            let (status, ..) = call(&app, post("/internal/v1/tls/mode", Some(&unbound), "application/json", body.clone())).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            let (status, ..) = call(&app, post("/internal/v1/tls/mode", None, "application/json", body.clone())).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    #[tokio::test]
+    async fn tls_mode_is_off_without_admission_flag() {
+        let (app_off, _, _, svc) = http_with_tls(false, true);
+        let (status, ..) =
+            call(&app_off, post("/internal/v1/tls/mode", Some(&svc), "application/json", format!(r#"{{"audience":"{SHARE_AUDIENCE}"}}"#))).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    // ── #380: admin gate ────────────────────────────────────────────────────
+
+    #[test]
+    fn staff_cannot_get_management_audience_delegated_token() {
+        let mut w = world();
+        add_member(&mut w.store, "bo@example.invalid", false);
+        let session = browser_session(&mut w.store, "bo@example.invalid");
+        // Both management audiences must refuse for a non-admin.
+        for audience in [SHARE_AUDIENCE, SIGN_AUDIENCE] {
+            assert!(
+                matches!(w.store.session_delegate(&session, audience), Err(linchpin_auth_server::error::AuthError::AdminRequired)),
+                "non-admin must not get a management token for {audience}"
+            );
+        }
+        // Staff-audience delegation succeeds for non-admins.
+        let _ = w.store.session_delegate(&session, SHARE_STAFF_AUDIENCE).unwrap();
+    }
+
+    #[test]
+    fn admin_can_get_management_audience_delegated_token() {
+        let mut w = world();
+        // ada@example.invalid is bootstrapped as admin.
+        let session = browser_session(&mut w.store, "ada@example.invalid");
+        for audience in [SHARE_AUDIENCE, SIGN_AUDIENCE] {
+            let d = w.store.session_delegate(&session, audience).unwrap();
+            assert!(d.is_admin, "admin delegation must report is_admin=true for {audience}");
+        }
+    }
+
+    #[test]
+    fn is_admin_flag_in_reply_is_correct() {
+        let mut w = world();
+        add_member(&mut w.store, "bo@example.invalid", false);
+        // Admin session.
+        let admin_session = browser_session(&mut w.store, "ada@example.invalid");
+        let d = w.store.session_delegate(&admin_session, LINCHPIN_WEB_SESSION_AUDIENCE).unwrap();
+        assert!(d.is_admin, "admin must report is_admin=true");
+        // Staff session.
+        let staff_session = browser_session(&mut w.store, "bo@example.invalid");
+        let d = w.store.session_delegate(&staff_session, LINCHPIN_WEB_SESSION_AUDIENCE).unwrap();
+        assert!(!d.is_admin, "non-admin must report is_admin=false");
+    }
+
+    #[tokio::test]
+    async fn http_reply_carries_is_admin_field() {
+        let (app, mut w, _, svc) = http(true);
+        // ada is bootstrapped admin; uses the management audience.
+        let session = browser_session(&mut w.store, "ada@example.invalid");
+        let body = format!(r#"{{"session_token":"{session}","audience":"{SHARE_AUDIENCE}"}}"#);
+        let (status, _, text) = call(&app, post("/internal/v1/session/delegate", Some(&svc), "application/json", body)).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let reply: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(reply["is_admin"], serde_json::Value::Bool(true), "admin reply must carry is_admin=true");
+    }
+
+    #[tokio::test]
+    async fn staff_management_audience_returns_403_admin_required() {
+        let (app, mut w, _, svc) = http(true);
+        add_member(&mut w.store, "bo@example.invalid", false);
+        let session = browser_session(&mut w.store, "bo@example.invalid");
+        let body = format!(r#"{{"session_token":"{session}","audience":"{SHARE_AUDIENCE}"}}"#);
+        let (status, _, text) = call(&app, post("/internal/v1/session/delegate", Some(&svc), "application/json", body)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+        assert!(text.contains("admin_required"), "403 body must contain admin_required: {text}");
+    }
+
+    #[test]
+    fn demoted_admin_refused_on_next_delegation() {
+        let mut w = world();
+        add_member(&mut w.store, "bo@example.invalid", true);
+        let session = browser_session(&mut w.store, "bo@example.invalid");
+        // While still admin, delegation succeeds.
+        w.store.session_delegate(&session, SHARE_AUDIENCE).unwrap();
+        // Demote (simulate an admin changing the role via the DB as the HTTP
+        // admin API would do in production).
+        raw(&w.data).execute("UPDATE users SET is_admin = 0 WHERE email = 'bo@example.invalid'", []).unwrap();
+        // After demotion, the next delegation is refused.
+        assert!(
+            matches!(w.store.session_delegate(&session, SHARE_AUDIENCE), Err(linchpin_auth_server::error::AuthError::AdminRequired)),
+            "demoted admin must not get a management token"
+        );
+    }
+
+    #[test]
+    fn disabled_admin_refused_on_next_delegation() {
+        let mut w = world();
+        add_member(&mut w.store, "bo@example.invalid", true);
+        let session = browser_session(&mut w.store, "bo@example.invalid");
+        w.store.session_delegate(&session, SHARE_AUDIENCE).unwrap();
+        raw(&w.data).execute("UPDATE users SET active = 0 WHERE email = 'bo@example.invalid'", []).unwrap();
+        assert!(w.store.session_delegate(&session, SHARE_AUDIENCE).is_err(), "disabled admin must be refused");
+    }
+}
+
+// ---- Member link tests (#278) ----
+
+mod member_links {
+    use super::*;
+
+    /// Builds a sign:staff CheckRequest for `operation` on a `sign_draft` target
+    /// owned by `owner`, in the `admission` phase (no auth_user_id at admission).
+    fn sign_req(token: &str, operation: &str, phase: Phase, owner: Option<&str>) -> CheckRequest {
+        let (kind, id) =
+            if operation == "sign.draft.list" { ("sign_installation", PRODUCT) } else { ("sign_draft", "dft_00000000000000000000000000000001") };
+        CheckRequest {
+            version: 1,
+            request_id: "c".repeat(32),
+            audience: SIGN_STAFF_AUDIENCE.into(),
+            product_installation_id: PRODUCT.into(),
+            operation: operation.into(),
+            phase,
+            target: Target { kind: kind.into(), id: id.into(), auth_user_id: owner.map(str::to_owned) },
+            subject_token: token.into(),
+        }
+    }
+
+    fn admin_session(w: &mut W) -> (String, String) {
+        let started = w.store.start_login("ada@example.invalid", IpAddr::V4(Ipv4Addr::new(10, 9, 0, 5))).unwrap();
+        let s = w.store.verify_code(&started.transaction_id, &started.csrf_token, &started.code.unwrap()).unwrap();
+        (s.token, s.csrf_token)
+    }
+
+    #[test]
+    fn owner_can_act_on_own_draft_without_a_link() {
+        let mut w = world();
+        let bob_id = add_member(&mut w.store, "bob@example.invalid", false);
+        let bob_pair = signed_in(&mut w.store, "bob@example.invalid");
+        let bob_token = delegated(&mut w, &bob_pair, SIGN_STAFF_AUDIENCE);
+        let svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        // Admission phase has no auth_user_id check; should allow.
+        let d = decide(&mut w, &svc, &sign_req(&bob_token, "sign.draft.create", Phase::Admission, None));
+        assert_eq!(d.decision, "allow", "owner admission: {:?}", d.deny_reason);
+        // Effect phase with owner == caller: allow.
+        let d = decide(&mut w, &svc, &sign_req(&bob_token, "sign.draft.create", Phase::Effect, Some(&bob_id)));
+        assert_eq!(d.decision, "allow", "owner effect: {:?}", d.deny_reason);
+    }
+
+    #[test]
+    fn linked_caller_allowed_on_owners_drafts() {
+        let mut w = world();
+        let bob_id = add_member(&mut w.store, "bob@example.invalid", false);
+        let carol_id = add_member(&mut w.store, "carol@example.invalid", false);
+        // Delegate sign:staff tokens for both.
+        let _bob_pair = signed_in(&mut w.store, "bob@example.invalid");
+        let carol_pair = signed_in(&mut w.store, "carol@example.invalid");
+        let carol_token = delegated(&mut w, &carol_pair, SIGN_STAFF_AUDIENCE);
+        let svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        // No link yet: carol cannot act for bob.
+        let d = decide(&mut w, &svc, &sign_req(&carol_token, "sign.draft.create", Phase::Effect, Some(&bob_id)));
+        denied(&d, DenyReason::NotPermitted);
+        // Grant link: carol → bob.
+        let (tok, csrf) = admin_session(&mut w);
+        w.store.grant_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, &carol_id, &bob_id).unwrap();
+        // Now carol can act for bob.
+        let d = decide(&mut w, &svc, &sign_req(&carol_token, "sign.draft.create", Phase::Effect, Some(&bob_id)));
+        assert_eq!(d.decision, "allow", "linked effect: {:?}", d.deny_reason);
+        // The allow reports carol's identity, not bob's.
+        assert_eq!(d.user_id.as_deref(), Some(carol_id.as_str()));
+    }
+
+    #[test]
+    fn unlinked_caller_denied_on_others_drafts() {
+        let mut w = world();
+        let bob_id = add_member(&mut w.store, "bob@example.invalid", false);
+        add_member(&mut w.store, "carol@example.invalid", false);
+        let carol_pair = signed_in(&mut w.store, "carol@example.invalid");
+        let carol_token = delegated(&mut w, &carol_pair, SIGN_STAFF_AUDIENCE);
+        let svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        denied(&decide(&mut w, &svc, &sign_req(&carol_token, "sign.draft.read", Phase::Disclosure, Some(&bob_id))), DenyReason::NotPermitted);
+    }
+
+    #[test]
+    fn revoked_link_denies_immediately() {
+        let mut w = world();
+        let bob_id = add_member(&mut w.store, "bob@example.invalid", false);
+        let carol_id = add_member(&mut w.store, "carol@example.invalid", false);
+        let carol_pair = signed_in(&mut w.store, "carol@example.invalid");
+        let carol_token = delegated(&mut w, &carol_pair, SIGN_STAFF_AUDIENCE);
+        let svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        let (tok, csrf) = admin_session(&mut w);
+        w.store.grant_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, &carol_id, &bob_id).unwrap();
+        // Allowed before revoke.
+        let d = decide(&mut w, &svc, &sign_req(&carol_token, "sign.draft.save", Phase::Effect, Some(&bob_id)));
+        assert_eq!(d.decision, "allow");
+        // Revoke and re-check.
+        w.store.revoke_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, &carol_id, &bob_id).unwrap();
+        denied(&decide(&mut w, &svc, &sign_req(&carol_token, "sign.draft.save", Phase::Effect, Some(&bob_id))), DenyReason::NotPermitted);
+    }
+
+    #[test]
+    fn inactive_owner_denied_as_target_user_inactive() {
+        let mut w = world();
+        let bob_id = add_member(&mut w.store, "bob@example.invalid", false);
+        let carol_id = add_member(&mut w.store, "carol@example.invalid", false);
+        let carol_pair = signed_in(&mut w.store, "carol@example.invalid");
+        let carol_token = delegated(&mut w, &carol_pair, SIGN_STAFF_AUDIENCE);
+        let svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        let (tok, csrf) = admin_session(&mut w);
+        w.store.grant_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, &carol_id, &bob_id).unwrap();
+        // Disable bob.
+        raw(&w.data).execute("UPDATE users SET active = 0 WHERE id = ?1", [&bob_id]).unwrap();
+        denied(&decide(&mut w, &svc, &sign_req(&carol_token, "sign.draft.read", Phase::Disclosure, Some(&bob_id))), DenyReason::TargetUserInactive);
+    }
+
+    #[test]
+    fn inactive_caller_denied_as_account_disabled() {
+        let mut w = world();
+        let bob_id = add_member(&mut w.store, "bob@example.invalid", false);
+        let carol_id = add_member(&mut w.store, "carol@example.invalid", false);
+        let carol_pair = signed_in(&mut w.store, "carol@example.invalid");
+        let carol_token = delegated(&mut w, &carol_pair, SIGN_STAFF_AUDIENCE);
+        let svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        let (tok, csrf) = admin_session(&mut w);
+        w.store.grant_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, &carol_id, &bob_id).unwrap();
+        // Disable carol (the caller).
+        raw(&w.data).execute("UPDATE users SET active = 0 WHERE id = ?1", [&carol_id]).unwrap();
+        // The caller's account check comes before the link check.
+        denied(&decide(&mut w, &svc, &sign_req(&carol_token, "sign.draft.read", Phase::Disclosure, Some(&bob_id))), DenyReason::AccountDisabled);
+    }
+
+    #[test]
+    fn administrator_has_no_implicit_link() {
+        let mut w = world();
+        let bob_id = add_member(&mut w.store, "bob@example.invalid", false);
+        // Ada is the admin; she has no implicit access to bob's drafts.
+        let ada_pair = signed_in(&mut w.store, "ada@example.invalid");
+        let ada_token = delegated(&mut w, &ada_pair, SIGN_STAFF_AUDIENCE);
+        let svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        denied(&decide(&mut w, &svc, &sign_req(&ada_token, "sign.draft.read", Phase::Disclosure, Some(&bob_id))), DenyReason::NotPermitted);
+    }
+
+    #[test]
+    fn grant_is_idempotent_and_revoke_is_idempotent() {
+        let mut w = world();
+        let bob_id = add_member(&mut w.store, "bob@example.invalid", false);
+        let carol_id = add_member(&mut w.store, "carol@example.invalid", false);
+        let (tok, csrf) = admin_session(&mut w);
+        // Double-grant must not error.
+        w.store.grant_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, &carol_id, &bob_id).unwrap();
+        w.store.grant_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, &carol_id, &bob_id).unwrap();
+        let grants: i64 = raw(&w.data).query_row("SELECT COUNT(*) FROM audit_events WHERE event = 'member_link_granted'", [], |r| r.get(0)).unwrap();
+        assert_eq!(grants, 1, "the second grant writes no audit row");
+        // Double-revoke must not error.
+        w.store.revoke_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, &carol_id, &bob_id).unwrap();
+        w.store.revoke_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, &carol_id, &bob_id).unwrap();
+        let revokes: i64 = raw(&w.data).query_row("SELECT COUNT(*) FROM audit_events WHERE event = 'member_link_revoked'", [], |r| r.get(0)).unwrap();
+        assert_eq!(revokes, 1);
+    }
+
+    #[test]
+    fn grant_and_revoke_audit_the_administrator_the_caller_and_the_owner() {
+        let mut w = world();
+        let ada_id: String = raw(&w.data).query_row("SELECT id FROM users WHERE email = 'ada@example.invalid'", [], |r| r.get(0)).unwrap();
+        let bob_id = add_member(&mut w.store, "bob@example.invalid", false);
+        let carol_id = add_member(&mut w.store, "carol@example.invalid", false);
+        let (tok, csrf) = admin_session(&mut w);
+        w.store.grant_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, &carol_id, &bob_id).unwrap();
+        w.store.revoke_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, &carol_id, &bob_id).unwrap();
+        for event in ["member_link_granted", "member_link_revoked"] {
+            let row: (String, String, String) = raw(&w.data)
+                .query_row("SELECT actor_id, subject_id, related_id FROM audit_events WHERE event = ?1", [event], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .unwrap();
+            assert_eq!(row, (ada_id.clone(), bob_id.clone(), carol_id.clone()), "{event}: administrator, owner, caller");
+        }
+    }
+
+    #[test]
+    fn a_linked_decision_is_audited_and_reports_caller_and_owner() {
+        let mut w = world();
+        let ada_id: String = raw(&w.data).query_row("SELECT id FROM users WHERE email = 'ada@example.invalid'", [], |r| r.get(0)).unwrap();
+        let bob_id = add_member(&mut w.store, "bob@example.invalid", false);
+        let carol_id = add_member(&mut w.store, "carol@example.invalid", false);
+        let carol_pair = signed_in(&mut w.store, "carol@example.invalid");
+        let carol_token = delegated(&mut w, &carol_pair, SIGN_STAFF_AUDIENCE);
+        let svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        let (tok, csrf) = admin_session(&mut w);
+        w.store.grant_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, &carol_id, &bob_id).unwrap();
+        // Fetch the link id for the assertion.
+        let link_id: String =
+            raw(&w.data).query_row("SELECT id FROM member_links WHERE caller_id = ?1 AND owner_id = ?2", [&carol_id, &bob_id], |r| r.get(0)).unwrap();
+        let d = decide(&mut w, &svc, &sign_req(&carol_token, "sign.draft.read", Phase::Disclosure, Some(&bob_id)));
+        assert_eq!((d.decision, d.user_id.as_deref(), d.owner_user_id.as_deref()), ("allow", Some(carol_id.as_str()), Some(bob_id.as_str())));
+        // Audit: actor=caller, subject=owner, related_id=granting admin, link_id=link row.
+        let row: (String, String, String, String) = raw(&w.data)
+            .query_row("SELECT actor_id, subject_id, related_id, link_id FROM audit_events WHERE event = 'member_link_used'", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap();
+        assert_eq!(row, (carol_id, bob_id, ada_id, link_id));
+    }
+
+    #[test]
+    fn a_link_is_one_way_and_not_transitive() {
+        let mut w = world();
+        // One admin login: Ada's email budget is 3 per hour.
+        let (tok, csrf) = admin_session(&mut w);
+        let ids: Vec<String> = ["bob", "carol", "dave"]
+            .iter()
+            .map(|n| {
+                w.store.create_user(ActorProof::Browser { token: &tok, csrf: &csrf }, &format!("{n}@example.invalid"), "Member", false).unwrap().id
+            })
+            .collect();
+        let (bob, carol, dave) = (&ids[0], &ids[1], &ids[2]);
+        let bob_token = {
+            let p = signed_in(&mut w.store, "bob@example.invalid");
+            delegated(&mut w, &p, SIGN_STAFF_AUDIENCE)
+        };
+        let carol_token = {
+            let p = signed_in(&mut w.store, "carol@example.invalid");
+            delegated(&mut w, &p, SIGN_STAFF_AUDIENCE)
+        };
+        let svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        // carol -> bob and bob -> dave.
+        w.store.grant_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, carol, bob).unwrap();
+        w.store.grant_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, bob, dave).unwrap();
+        assert_eq!(decide(&mut w, &svc, &sign_req(&carol_token, "sign.draft.read", Phase::Disclosure, Some(bob))).decision, "allow");
+        // One-way: bob cannot act for carol.
+        denied(&decide(&mut w, &svc, &sign_req(&bob_token, "sign.draft.read", Phase::Disclosure, Some(carol))), DenyReason::NotPermitted);
+        // Not transitive: carol cannot act for dave through bob.
+        denied(&decide(&mut w, &svc, &sign_req(&carol_token, "sign.draft.read", Phase::Disclosure, Some(dave))), DenyReason::NotPermitted);
+    }
+
+    #[test]
+    fn grant_needs_the_csrf_token_of_an_administrator_session() {
+        let mut w = world();
+        let bob_id = add_member(&mut w.store, "bob@example.invalid", false);
+        let carol_id = add_member(&mut w.store, "carol@example.invalid", false);
+        let (tok, _csrf) = admin_session(&mut w);
+        assert!(matches!(
+            w.store.grant_member_link(ActorProof::Browser { token: &tok, csrf: "wrong" }, &carol_id, &bob_id),
+            Err(AuthError::NotAuthorized)
+        ));
+        let live: i64 = raw(&w.data).query_row("SELECT COUNT(*) FROM member_links", [], |r| r.get(0)).unwrap();
+        assert_eq!(live, 0);
+    }
+
+    #[test]
+    fn self_link_is_refused() {
+        let mut w = world();
+        let bob_id = add_member(&mut w.store, "bob@example.invalid", false);
+        let (tok, csrf) = admin_session(&mut w);
+        assert!(matches!(w.store.grant_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, &bob_id, &bob_id), Err(AuthError::SelfLink)));
+    }
+
+    #[test]
+    fn non_admin_cannot_grant_a_link() {
+        let mut w = world();
+        let bob_id = add_member(&mut w.store, "bob@example.invalid", false);
+        let carol_id = add_member(&mut w.store, "carol@example.invalid", false);
+        // Sign carol in as a non-admin and get her session.
+        let started = w.store.start_login("carol@example.invalid", IpAddr::V4(Ipv4Addr::new(10, 9, 0, 6))).unwrap();
+        let s = w.store.verify_code(&started.transaction_id, &started.csrf_token, &started.code.unwrap()).unwrap();
+        assert!(matches!(
+            w.store.grant_member_link(ActorProof::Browser { token: &s.token, csrf: &s.csrf_token }, &bob_id, &carol_id),
+            Err(AuthError::NotAuthorized)
+        ));
+    }
+
+    #[test]
+    fn existing_sign_staff_operations_unaffected_by_policy_v3() {
+        // Submission ops are self-owned: the caller must name itself as owner.
+        let mut w = world();
+        let ada_id = user_id(&w, "ada@example.invalid");
+        let ada_pair = signed_in(&mut w.store, "ada@example.invalid");
+        let ada_token = delegated(&mut w, &ada_pair, SIGN_STAFF_AUDIENCE);
+        let svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        let sub_id = "sub_00000000000000000000000000000001";
+        let mut r = CheckRequest {
+            version: 1,
+            request_id: "d".repeat(32),
+            audience: SIGN_STAFF_AUDIENCE.into(),
+            product_installation_id: PRODUCT.into(),
+            operation: "sign.submission.send".into(),
+            phase: Phase::Admission,
+            target: Target { kind: "sign_submission".into(), id: sub_id.into(), auth_user_id: Some(ada_id.clone()) },
+            subject_token: ada_token.clone(),
+        };
+        assert_eq!(decide(&mut w, &svc, &r).decision, "allow");
+        r.operation = "sign.submission.read".into();
+        assert_eq!(decide(&mut w, &svc, &r).decision, "allow");
+    }
+
+    /// (operation, phases where it appears). Owner required in every phase listed.
+    fn owned_ops() -> Vec<(&'static str, Vec<Phase>)> {
+        vec![
+            ("sign.draft.save", vec![Phase::Admission, Phase::Effect, Phase::Disclosure]),
+            ("sign.draft.read", vec![Phase::Admission, Phase::Disclosure]),
+            ("sign.draft.list", vec![Phase::Admission, Phase::Disclosure]),
+            ("sign.draft.delete", vec![Phase::Admission, Phase::Effect, Phase::Disclosure]),
+        ]
+    }
+
+    #[test]
+    fn owned_draft_operations_enforce_the_owner_and_link_in_every_phase() {
+        let mut w = world();
+        let (tok, csrf) = admin_session(&mut w);
+        let bob = w.store.create_user(ActorProof::Browser { token: &tok, csrf: &csrf }, "bob@example.invalid", "Bob", false).unwrap().id;
+        let carol = w.store.create_user(ActorProof::Browser { token: &tok, csrf: &csrf }, "carol@example.invalid", "Carol", false).unwrap().id;
+        let bob_token = {
+            let p = signed_in(&mut w.store, "bob@example.invalid");
+            delegated(&mut w, &p, SIGN_STAFF_AUDIENCE)
+        };
+        let carol_token = {
+            let p = signed_in(&mut w.store, "carol@example.invalid");
+            delegated(&mut w, &p, SIGN_STAFF_AUDIENCE)
+        };
+        let svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        for (op, phases) in owned_ops() {
+            for phase in phases {
+                let at = format!("{op} {phase:?}");
+                // Owner allowed; caller == owner, no link.
+                let d = decide(&mut w, &svc, &sign_req(&bob_token, op, phase, Some(&bob)));
+                assert_eq!((d.decision, d.owner_user_id), ("allow", None), "owner {at}");
+                // Missing owner → InvalidTarget.
+                denied(&decide(&mut w, &svc, &sign_req(&carol_token, op, phase, None)), DenyReason::InvalidTarget);
+                denied(&decide(&mut w, &svc, &sign_req(&bob_token, op, phase, None)), DenyReason::InvalidTarget);
+                // Unlinked caller → NotPermitted.
+                denied(&decide(&mut w, &svc, &sign_req(&carol_token, op, phase, Some(&bob))), DenyReason::NotPermitted);
+                // Grant link; linked caller → allow with owner_user_id set.
+                w.store.grant_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, &carol, &bob).unwrap();
+                let d = decide(&mut w, &svc, &sign_req(&carol_token, op, phase, Some(&bob)));
+                assert_eq!((d.decision, d.owner_user_id.as_deref()), ("allow", Some(bob.as_str())), "linked {at}");
+                // Inactive caller → AccountDisabled.
+                raw(&w.data).execute("UPDATE users SET active = 0 WHERE id = ?1", [&carol]).unwrap();
+                denied(&decide(&mut w, &svc, &sign_req(&carol_token, op, phase, Some(&bob))), DenyReason::AccountDisabled);
+                raw(&w.data).execute("UPDATE users SET active = 1 WHERE id = ?1", [&carol]).unwrap();
+                // Inactive owner → TargetUserInactive.
+                raw(&w.data).execute("UPDATE users SET active = 0 WHERE id = ?1", [&bob]).unwrap();
+                denied(&decide(&mut w, &svc, &sign_req(&carol_token, op, phase, Some(&bob))), DenyReason::TargetUserInactive);
+                raw(&w.data).execute("UPDATE users SET active = 1 WHERE id = ?1", [&bob]).unwrap();
+                // Revoke link → NotPermitted.
+                w.store.revoke_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, &carol, &bob).unwrap();
+                denied(&decide(&mut w, &svc, &sign_req(&carol_token, op, phase, Some(&bob))), DenyReason::NotPermitted);
+            }
+        }
+    }
+
+    #[test]
+    fn submission_operations_stay_self_owned_even_with_a_member_link() {
+        let mut w = world();
+        let (tok, csrf) = admin_session(&mut w);
+        let bob = w.store.create_user(ActorProof::Browser { token: &tok, csrf: &csrf }, "bob@example.invalid", "Bob", false).unwrap().id;
+        let carol = w.store.create_user(ActorProof::Browser { token: &tok, csrf: &csrf }, "carol@example.invalid", "Carol", false).unwrap().id;
+        let carol_token = {
+            let p = signed_in(&mut w.store, "carol@example.invalid");
+            delegated(&mut w, &p, SIGN_STAFF_AUDIENCE)
+        };
+        let svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        let sub_id = "sub_00000000000000000000000000000001";
+        let submission = |op: &str, phase: Phase, owner: Option<&str>| CheckRequest {
+            version: 1,
+            request_id: "f".repeat(32),
+            audience: SIGN_STAFF_AUDIENCE.into(),
+            product_installation_id: PRODUCT.into(),
+            operation: op.into(),
+            phase,
+            target: Target { kind: "sign_submission".into(), id: sub_id.into(), auth_user_id: owner.map(str::to_owned) },
+            subject_token: carol_token.clone(),
+        };
+        w.store.grant_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, &carol, &bob).unwrap();
+        for (op, phases) in [
+            ("sign.submission.send", vec![Phase::Admission, Phase::Effect, Phase::Disclosure]),
+            ("sign.submission.read", vec![Phase::Admission, Phase::Disclosure]),
+        ] {
+            for phase in phases {
+                let at = format!("{op} {phase:?}");
+                denied(&decide(&mut w, &svc, &submission(op, phase, Some(&bob))), DenyReason::InvalidTarget);
+                denied(&decide(&mut w, &svc, &submission(op, phase, None)), DenyReason::InvalidTarget);
+                let d = decide(&mut w, &svc, &submission(op, phase, Some(&carol)));
+                assert_eq!((d.decision, d.owner_user_id), ("allow", None), "self {at}");
+            }
+        }
+        // Control: v3 still delegates a non-submission Sign operation to the linked caller.
+        let d = decide(&mut w, &svc, &sign_req(&carol_token, "sign.draft.read", Phase::Disclosure, Some(&bob)));
+        assert_eq!((d.decision, d.owner_user_id.as_deref()), ("allow", Some(bob.as_str())));
+    }
+
+    #[test]
+    fn draft_create_has_no_owner_at_admission_and_needs_one_after() {
+        let mut w = world();
+        let bob = add_member(&mut w.store, "bob@example.invalid", false);
+        add_member(&mut w.store, "carol@example.invalid", false);
+        let carol_token = {
+            let p = signed_in(&mut w.store, "carol@example.invalid");
+            delegated(&mut w, &p, SIGN_STAFF_AUDIENCE)
+        };
+        let svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        let mut check = |phase: Phase, owner: Option<&str>| decide(&mut w, &svc, &sign_req(&carol_token, "sign.draft.create", phase, owner));
+        assert_eq!(check(Phase::Admission, None).decision, "allow");
+        denied(&check(Phase::Admission, Some(&bob)), DenyReason::InvalidTarget);
+        denied(&check(Phase::Effect, None), DenyReason::InvalidTarget);
+        denied(&check(Phase::Disclosure, None), DenyReason::InvalidTarget);
+        denied(&check(Phase::Effect, Some(&bob)), DenyReason::NotPermitted);
+    }
+
+    #[test]
+    fn policy_version_is_3() {
+        let mut w = world();
+        let pair = signed_in(&mut w.store, "ada@example.invalid");
+        let token = delegated(&mut w, &pair, SIGN_STAFF_AUDIENCE);
+        let svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        let sub_id = "sub_00000000000000000000000000000001";
+        let r = CheckRequest {
+            version: 1,
+            request_id: "e".repeat(32),
+            audience: SIGN_STAFF_AUDIENCE.into(),
+            product_installation_id: PRODUCT.into(),
+            operation: "sign.submission.send".into(),
+            phase: Phase::Admission,
+            target: Target { kind: "sign_submission".into(), id: sub_id.into(), auth_user_id: None },
+            subject_token: token,
+        };
+        assert_eq!(decide(&mut w, &svc, &r).policy_version, 3);
+    }
+}
+
+mod members_http {
+    use super::*;
+
+    struct M {
+        app: Router,
+        svc: String,
+        share_svc: String,
+        admin: String,
+        staff: String,
+        staff_id: String,
+        admin_id: String,
+        _w: W,
+    }
+
+    fn members() -> M {
+        let mut w = world();
+        let staff_id = add_member(&mut w.store, "bob@example.invalid", false);
+        let admin_id = user_id(&w, "ada@example.invalid");
+        let admin = browser_session(&mut w.store, "ada@example.invalid");
+        let staff = browser_session(&mut w.store, "bob@example.invalid");
+        let svc = service(&mut w, LINCHPIN_WEB_SESSION_AUDIENCE);
+        let share_svc = service(&mut w, SHARE_AUDIENCE);
+        let store = Store::open(&w.data, w.clock.clone()).unwrap();
+        let transport: Arc<dyn MailTransport> = Arc::new(FakeSink::new());
+        let browser =
+            router::Browser::new(store, "https://auth.example.invalid".into(), "example.invalid".into(), transport).unwrap().with_admission(true);
+        M { app: router::routes(browser), svc, share_svc, admin, staff, staff_id, admin_id, _w: w }
+    }
+
+    async fn api(m: &M, op: &str, bearer: Option<&str>, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
+        let (status, headers, text) = call(&m.app, post(&format!("/internal/v1/members/{op}"), bearer, "application/json", body.to_string())).await;
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        (status, serde_json::from_str(&text).unwrap_or(serde_json::Value::Null))
+    }
+
+    #[tokio::test]
+    async fn admin_gets_2xx_and_the_wire_shape() {
+        let m = members();
+        let svc = Some(m.svc.as_str());
+        let (status, body) = api(&m, "list", svc, serde_json::json!({"session_token": m.admin})).await;
+        assert_eq!(status, StatusCode::OK);
+        let list = body["members"].as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        let mut keys: Vec<_> = list[0].as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["active", "created_at", "display_name", "email", "id", "is_admin"]);
+
+        let add = serde_json::json!({"session_token": m.admin, "email": "cy@example.invalid", "display_name": "Cy", "is_admin": false});
+        let (status, body) = api(&m, "add", svc, add).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert!(body["id"].is_string());
+
+        let (status, _) = api(&m, "set-admin", svc, serde_json::json!({"session_token": m.admin, "user_id": m.staff_id, "is_admin": true})).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        let (status, body) = api(&m, "recovery", svc, serde_json::json!({"session_token": m.admin, "user_id": m.staff_id})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["code"].is_string());
+    }
+
+    #[tokio::test]
+    async fn a_staff_session_is_not_permitted() {
+        let m = members();
+        let svc = Some(m.svc.as_str());
+        let s = &m.staff;
+        for (op, body) in [
+            ("list", serde_json::json!({"session_token": s})),
+            ("add", serde_json::json!({"session_token": s, "email": "cy@example.invalid", "display_name": "Cy", "is_admin": false})),
+            ("set-admin", serde_json::json!({"session_token": s, "user_id": m.staff_id, "is_admin": true})),
+            ("recovery", serde_json::json!({"session_token": s, "user_id": m.admin_id})),
+        ] {
+            let (status, body) = api(&m, op, svc, body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{op}");
+            assert_eq!(body["error"], "not_permitted");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_or_unbound_bearer_is_unauthorized() {
+        let m = members();
+        let body = || serde_json::json!({"session_token": m.admin});
+        let (status, _) = api(&m, "list", None, body()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = api(&m, "list", Some(&"0".repeat(64)), body()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // A credential bound to another audience is not enough.
+        let (status, _) = api(&m, "list", Some(&m.share_svc), body()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn demoting_the_last_administrator_is_a_conflict() {
+        let m = members();
+        let body = serde_json::json!({"session_token": m.admin, "user_id": m.admin_id, "is_admin": false});
+        let (status, body) = api(&m, "set-admin", Some(&m.svc), body).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"], "last_active_admin");
+    }
+
+    #[tokio::test]
+    async fn unknown_json_fields_are_rejected() {
+        let m = members();
+        for (op, body) in [
+            ("list", serde_json::json!({"session_token": m.admin, "extra": 1})),
+            ("set-admin", serde_json::json!({"session_token": m.admin, "user_id": m.staff_id, "is_admin": true, "extra": 1})),
+            ("add", serde_json::json!({"session_token": m.admin, "email": "cy@example.invalid", "display_name": "Cy", "is_admin": false, "x": 1})),
+            ("recovery", serde_json::json!({"session_token": m.admin, "user_id": m.staff_id, "extra": 1})),
+        ] {
+            let (status, _) = api(&m, op, Some(&m.svc), body).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{op}");
+        }
+    }
+}

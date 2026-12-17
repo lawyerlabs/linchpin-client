@@ -1,0 +1,9 @@
+Linchpin development repository licence boundaries
+
+Except where a file or directory carries a different licence, this repository
+is dual-licensed under the terms in LICENSE-MIT and LICENSE-APACHE.
+
+New first-party files under ee/ are governed by ee/LICENSE, unless an individual
+file explicitly states otherwise. Third-party and imported files retain their
+own copyright, licence, and notice requirements. This statement does not revoke
+any licence already granted for a previously distributed version.

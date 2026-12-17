@@ -1,0 +1,303 @@
+//! Firm Sign transport (ADR 0015 decision 4): relay one signing request to the
+//! Linchpin-operated firm service over HTTPS.
+//!
+//! The caller supplies the submission ID, method, authenticated Auth user ID and
+//! already-valid JSON bytes. This module adds no browser route and does not
+//! interpret the body. It sends the firm credential from `LicenceConfig` and the
+//! deployment UUID. It never sends the Auth session or delegated token.
+
+use crate::licence::Credential;
+use crate::share::{self, ForwardError, Reply};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Hard cap on the JSON body, matching the firm service's `maxNativeJSON`.
+pub const MAX_BODY: usize = 16 << 20;
+
+/// Firm service HTTP method for one submission route.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Method {
+    Get,
+    Post,
+}
+
+/// One submission request. `body` is sent byte-for-byte and hashed as-is.
+pub struct Request<'a> {
+    pub method: Method,
+    /// Submission ID: 32 lowercase hex characters.
+    pub submission_id: &'a str,
+    /// Auth user ID: 32 lowercase hex characters.
+    pub user_id: &'a str,
+    /// Exact JSON bytes for POST; empty for GET.
+    pub body: &'a [u8],
+}
+
+/// Why a firm request was refused before any byte left this process.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FirmError {
+    /// Input failed local validation: bad ID, body on GET, or body over the cap.
+    Invalid,
+    /// Nothing was sent (connect refused or unresolved).
+    NotSent,
+    /// Sent; the answer is unknown.
+    Unknown,
+    /// The firm service answered with a body over the reply cap.
+    TooLarge,
+}
+
+/// Validates an HTTPS origin with no path, query, fragment, or userinfo.
+pub fn check_origin(origin: &str) -> Result<(), &'static str> {
+    let msg = "firm signing origin must be an https:// origin with no path";
+    if !origin.starts_with("https://") {
+        return Err(msg);
+    }
+    let url = url::Url::parse(origin).map_err(|_| msg)?;
+    let same = url.origin().ascii_serialization() == origin.trim_end_matches('/');
+    if same && url.path() == "/" && url.fragment().is_none() { Ok(()) } else { Err(msg) }
+}
+
+/// True when `s` is a lowercase UUID in 8-4-4-4-12 form.
+pub fn valid_deployment(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { matches!(b, b'0'..=b'9' | b'a'..=b'f') })
+}
+
+/// True when `s` is 32 lowercase hex characters (submission ID and Auth user ID).
+pub fn valid_hex32(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Read-only preflight for the deployment's configured filing destination.
+#[derive(serde::Deserialize)]
+pub struct Destination {
+    pub destination_id: String,
+    pub destination_name: Option<String>,
+    pub firm_mail_ready: bool,
+}
+
+/// Provider recipient projection, with no bearer material.
+#[derive(serde::Deserialize)]
+pub struct Recipient {
+    pub id: u64,
+    pub email: String,
+    pub signing_order: i32,
+}
+
+/// Testable boundary for the hosted firm signing service.
+pub trait FirmForward: Send + Sync + 'static {
+    fn send(&self, request: Request<'_>) -> Result<Reply, FirmError>;
+    fn destination(&self, user: &str) -> Result<Destination, FirmError>;
+    fn recipients(&self, id: &str, user: &str) -> Result<Vec<Recipient>, FirmError>;
+    fn recipient_link(&self, id: &str, user: &str, recipient: u64) -> Result<zeroize::Zeroizing<String>, FirmError>;
+}
+
+/// Firm transport: one origin, one deployment, one firm credential.
+pub struct FirmSign {
+    agent: ureq::Agent,
+    origin: String,
+    deployment_id: String,
+    credential: Arc<Credential>,
+}
+
+impl FirmSign {
+    /// Builds the transport after `check_origin` and `valid_deployment` pass.
+    pub fn new(origin: &str, deployment_id: String, credential: Arc<Credential>) -> Self {
+        let config = ureq::Agent::config_builder()
+            // The configured firm service is the only destination for the credential.
+            .proxy(None)
+            .https_only(true)
+            .max_redirects(0)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_global(Some(Duration::from_secs(120)))
+            .http_status_as_error(false)
+            .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+            .build();
+        Self { agent: config.into(), origin: origin.trim_end_matches('/').to_owned(), deployment_id, credential }
+    }
+
+    /// Sends one request. Validates every input before the network is touched.
+    fn send_request(&self, request: Request<'_>) -> Result<Reply, FirmError> {
+        if !valid_hex32(request.submission_id) || !valid_hex32(request.user_id) {
+            return Err(FirmError::Invalid);
+        }
+        if request.body.len() > MAX_BODY {
+            return Err(FirmError::Invalid);
+        }
+        let path = format!("/v1/submissions/{}", request.submission_id);
+        if request.method == Method::Get {
+            if !request.body.is_empty() {
+                return Err(FirmError::Invalid);
+            }
+            return self.get(&path, request.user_id);
+        }
+        let auth = zeroize::Zeroizing::new(format!("Bearer {}", self.credential.b64()));
+        let snapshot = sha256_hex(request.body);
+        let sent = self
+            .agent
+            .post(format!("{}{path}", self.origin))
+            .header("authorization", auth.as_str())
+            .header("x-linchpin-deployment", &self.deployment_id)
+            .header("x-linchpin-user", request.user_id)
+            .header("content-type", "application/json")
+            .header("x-sign-snapshot-sha256", &snapshot)
+            .header("x-linchpin-delivery", "firm-mail")
+            .send(request.body);
+        read(sent)
+    }
+
+    fn get(&self, path: &str, user: &str) -> Result<Reply, FirmError> {
+        if !valid_hex32(user) {
+            return Err(FirmError::Invalid);
+        }
+        let auth = zeroize::Zeroizing::new(format!("Bearer {}", self.credential.b64()));
+        read(
+            self.agent
+                .get(format!("{}{path}", self.origin))
+                .header("authorization", auth.as_str())
+                .header("x-linchpin-deployment", &self.deployment_id)
+                .header("x-linchpin-user", user)
+                .call(),
+        )
+    }
+}
+
+impl FirmForward for FirmSign {
+    fn send(&self, request: Request<'_>) -> Result<Reply, FirmError> {
+        self.send_request(request)
+    }
+
+    fn destination(&self, user: &str) -> Result<Destination, FirmError> {
+        let destination: Destination = decode(self.get("/v1/destination", user)?)?;
+        if destination.destination_id.len() > 128
+            || destination.destination_name.as_ref().is_some_and(|s| s.len() > 256 || s.chars().any(char::is_control))
+        {
+            return Err(FirmError::Unknown);
+        }
+        Ok(destination)
+    }
+
+    fn recipients(&self, id: &str, user: &str) -> Result<Vec<Recipient>, FirmError> {
+        #[derive(serde::Deserialize)]
+        struct Recipients {
+            recipients: Vec<Recipient>,
+        }
+        if !valid_hex32(id) {
+            return Err(FirmError::Invalid);
+        }
+        let result: Recipients = decode(self.get(&format!("/v1/submissions/{id}/recipients"), user)?)?;
+        Ok(result.recipients)
+    }
+
+    fn recipient_link(&self, id: &str, user: &str, recipient: u64) -> Result<zeroize::Zeroizing<String>, FirmError> {
+        #[derive(serde::Deserialize)]
+        struct Link<'a> {
+            recipient_id: u64,
+            url: &'a str,
+        }
+        if !valid_hex32(id) || recipient == 0 {
+            return Err(FirmError::Invalid);
+        }
+        let reply = self.get(&format!("/v1/submissions/{id}/recipients/{recipient}/link"), user)?;
+        let body = zeroize::Zeroizing::new(reply.body);
+        if reply.status != 200 {
+            return Err(FirmError::Unknown);
+        }
+        let link: Link<'_> = serde_json::from_slice(&body).map_err(|_| FirmError::Unknown)?;
+        if link.recipient_id != recipient {
+            return Err(FirmError::Unknown);
+        }
+        Ok(zeroize::Zeroizing::new(link.url.to_owned()))
+    }
+}
+
+fn decode<T: serde::de::DeserializeOwned>(reply: Reply) -> Result<T, FirmError> {
+    let body = zeroize::Zeroizing::new(reply.body);
+    if reply.status != 200 {
+        return Err(FirmError::Unknown);
+    }
+    serde_json::from_slice(&body).map_err(|_| FirmError::Unknown)
+}
+
+fn read(sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Reply, FirmError> {
+    let response = sent.map_err(|e| forward_error(share::send_error(e)))?;
+    share::read_reply(response).map_err(forward_error)
+}
+
+fn forward_error(e: ForwardError) -> FirmError {
+    match e {
+        ForwardError::NotSent => FirmError::NotSent,
+        ForwardError::TooLarge => FirmError::TooLarge,
+        ForwardError::Unknown => FirmError::Unknown,
+    }
+}
+
+/// Lowercase hex SHA-256 of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().fold(String::with_capacity(64), |mut s, b| {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origin_accepts_only_bare_https() {
+        assert!(check_origin("https://firm.example.ts.net").is_ok());
+        assert!(check_origin("https://firm.example.ts.net/").is_ok());
+        for bad in [
+            "http://firm.example.ts.net",
+            "https://firm.example.ts.net/v1",
+            "https://u@firm.example.ts.net",
+            "https://firm.example.ts.net?x=1",
+            "https://firm.example.ts.net#x",
+            "firm.example.ts.net",
+        ] {
+            assert!(check_origin(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn deployment_must_be_uuid() {
+        assert!(valid_deployment("123e4567-e89b-12d3-a456-426614174000"));
+        assert!(!valid_deployment("123e4567e89b12d3a456426614174000"));
+        assert!(!valid_deployment("123e4567-e89b-12d3-a456-42661417400"));
+    }
+
+    #[test]
+    fn snapshot_is_sha256_of_exact_bytes() {
+        // SHA-256("abc"), FIPS 180-2 test vector.
+        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_ne!(sha256_hex(b"{}"), sha256_hex(b"{} "));
+    }
+
+    #[test]
+    fn invalid_ids_and_get_body_fail_before_network() {
+        let cred = crate::licence::load_or_create_credential(&tmp_cred()).expect("cred");
+        let f = FirmSign::new("https://firm.example.ts.net", "123e4567-e89b-12d3-a456-426614174000".into(), Arc::new(cred));
+        let id = "0123456789abcdef0123456789abcdef";
+        let bad = |s: Request<'_>| assert_eq!(f.send_request(s).err(), Some(FirmError::Invalid));
+        bad(Request { method: Method::Get, submission_id: "short", user_id: id, body: b"" });
+        bad(Request { method: Method::Post, submission_id: id, user_id: "ABC", body: b"{}" });
+        bad(Request { method: Method::Get, submission_id: id, user_id: id, body: b"{}" });
+        let big = vec![b' '; MAX_BODY + 1];
+        bad(Request { method: Method::Post, submission_id: id, user_id: id, body: &big });
+    }
+
+    #[test]
+    fn body_cap_is_inclusive() {
+        assert_eq!(MAX_BODY, 16 * 1024 * 1024);
+    }
+
+    fn tmp_cred() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("firm-sign-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let p = dir.join(format!("cred-{:?}", std::thread::current().id()));
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+}

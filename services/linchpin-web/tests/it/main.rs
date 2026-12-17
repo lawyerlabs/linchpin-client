@@ -1,0 +1,2874 @@
+//! Front-door integration tests. No network calls; all session exchange is stubbed.
+
+use axum::{
+    body::Body,
+    http::{Request, StatusCode, header},
+};
+use linchpin_auth_client::{Error as AuthError, Result as AuthResult, Secret, admission::PlanProduct, plan::PlanSnapshot};
+use linchpin_web::{
+    licence::{LicenceAuthority, LicenceError, Receipt},
+    plan::{PlanBridgeError, PlanExchange},
+    router::{AppState, Exchange, LicenceState, routes},
+};
+use std::sync::Arc;
+use tower::ServiceExt;
+
+mod sign_drafts;
+
+const HOST: &str = "firm.example.ts.net";
+const ADMIN_ID: &str = "00112233445566778899aabbccddeeff";
+const SESSION: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+struct Stub(bool);
+impl Exchange for Stub {
+    fn exchange(&self, _t: Secret) -> AuthResult<()> {
+        if self.0 { Ok(()) } else { Err(AuthError::Rejected) }
+    }
+    fn exchange_identity(&self, _t: Secret) -> AuthResult<(String, bool)> {
+        if self.0 { Ok((ADMIN_ID.to_owned(), true)) } else { Err(AuthError::Rejected) }
+    }
+}
+
+/// Staff stub: session valid but is_admin = false.
+struct StaffStub;
+impl Exchange for StaffStub {
+    fn exchange(&self, _t: Secret) -> AuthResult<()> {
+        Ok(())
+    }
+    fn exchange_identity(&self, _t: Secret) -> AuthResult<(String, bool)> {
+        Ok((ADMIN_ID.to_owned(), false))
+    }
+}
+
+fn make_staff_state() -> AppState {
+    AppState {
+        bridge: Arc::new(StaffStub),
+        expected_hostname: Arc::from(HOST),
+        plan: None,
+        share: None,
+        sign: None,
+        licence: None,
+        firm_settings: None,
+        firm_reviews: Arc::default(),
+        credential_checks: Default::default(),
+        deployment_id: None,
+        auth_installation_id: "lpa_test".into(),
+        sign_installation_id: None,
+        members: None,
+        share_management: None,
+    }
+}
+
+fn make_staff_state_with_plan(plan: Arc<dyn PlanExchange>) -> AppState {
+    AppState {
+        bridge: Arc::new(StaffStub),
+        expected_hostname: Arc::from(HOST),
+        plan: Some(plan),
+        share: None,
+        sign: None,
+        licence: None,
+        firm_settings: None,
+        firm_reviews: Arc::default(),
+        credential_checks: Default::default(),
+        deployment_id: None,
+        auth_installation_id: "lpa_test".into(),
+        sign_installation_id: None,
+        members: None,
+        share_management: None,
+    }
+}
+
+fn make_state(accept: bool) -> AppState {
+    AppState {
+        bridge: Arc::new(Stub(accept)),
+        expected_hostname: Arc::from(HOST),
+        plan: None,
+        share: None,
+        sign: None,
+        licence: None,
+        firm_settings: None,
+        firm_reviews: Arc::default(),
+        credential_checks: Default::default(),
+        deployment_id: None,
+        auth_installation_id: "lpa_test".into(),
+        sign_installation_id: None,
+        members: None,
+        share_management: None,
+    }
+}
+
+fn make_state_with_plan(accept: bool, plan: Arc<dyn PlanExchange>) -> AppState {
+    AppState {
+        bridge: Arc::new(Stub(accept)),
+        expected_hostname: Arc::from(HOST),
+        plan: Some(plan),
+        share: None,
+        sign: None,
+        licence: None,
+        firm_settings: None,
+        firm_reviews: Arc::default(),
+        credential_checks: Default::default(),
+        deployment_id: None,
+        auth_installation_id: "lpa_test".into(),
+        sign_installation_id: None,
+        members: None,
+        share_management: None,
+    }
+}
+
+async fn req(accept: bool, path: &str, host: Option<&str>, cookie: Option<&str>) -> (StatusCode, axum::http::HeaderMap) {
+    let mut b = Request::builder().uri(path);
+    if let Some(h) = host {
+        b = b.header(header::HOST, h);
+    }
+    if let Some(c) = cookie {
+        b = b.header(header::COOKIE, c);
+    }
+    let r = routes(make_state(accept)).oneshot(b.body(Body::empty()).unwrap()).await.unwrap();
+    (r.status(), r.headers().clone())
+}
+
+// ── host binding ─────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn wrong_host_is_rejected_421() {
+    for path in ["/", "/app/", "/app/sw.js", "/app/manifest.webmanifest"] {
+        let (s, _) = req(true, path, Some("other.ts.net"), None).await;
+        assert_eq!(s, StatusCode::MISDIRECTED_REQUEST, "path {path}");
+    }
+}
+
+#[tokio::test]
+async fn missing_host_is_rejected_421() {
+    let (s, _) = req(true, "/app/", None, None).await;
+    assert_eq!(s, StatusCode::MISDIRECTED_REQUEST);
+}
+
+// ── unauthenticated paths (no session needed) ─────────────────────────────────
+
+#[tokio::test]
+async fn health_needs_no_host_or_session() {
+    let (s, _) = req(false, "/health", None, None).await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn root_redirects_to_login() {
+    let (s, h) = req(false, "/", Some(HOST), None).await;
+    assert_eq!(s, StatusCode::FOUND);
+    assert_eq!(h[header::LOCATION], "/login");
+}
+
+#[tokio::test]
+async fn manifest_served_without_session() {
+    let (s, h) = req(false, "/app/manifest.webmanifest", Some(HOST), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(h[header::CONTENT_TYPE].to_str().unwrap().contains("manifest+json"));
+    assert_eq!(h[header::CACHE_CONTROL], "no-store");
+}
+
+#[tokio::test]
+async fn service_worker_served_without_session() {
+    let (s, h) = req(false, "/app/sw.js", Some(HOST), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(h[header::CONTENT_TYPE].to_str().unwrap().contains("javascript"));
+    assert_eq!(h[header::CACHE_CONTROL], "no-store");
+    assert_eq!(h["service-worker-allowed"], "/app/");
+}
+
+// ── session guard on /app/* ───────────────────────────────────────────────────
+
+#[tokio::test]
+async fn live_session_gets_shell_with_no_store() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    let (s, h) = req(true, "/app/", Some(HOST), Some(&cookie)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(h[header::CACHE_CONTROL], "no-store");
+    let (s2, _) = req(true, "/app/deep/link", Some(HOST), Some(&cookie)).await;
+    assert_eq!(s2, StatusCode::NOT_FOUND);
+    let (s3, _) = req(true, "/app/deep/link", Some(HOST), None).await;
+    assert_eq!(s3, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn navigation_tag_requires_authorized_session_and_changes_with_cookie() {
+    async fn navigation(accept: bool, cookie: &str) -> axum::response::Response {
+        let request = Request::builder()
+            .uri("/app/")
+            .header(header::HOST, HOST)
+            .header(header::COOKIE, cookie)
+            .header("x-linchpin-navigation", "1")
+            .body(Body::empty())
+            .unwrap();
+        routes(make_state(accept)).oneshot(request).await.unwrap()
+    }
+    let cookie = format!("__Host-auth-session={SESSION}");
+    let response = navigation(true, &cookie).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let tag = response.headers()["x-linchpin-session-tag"].clone();
+    assert_ne!(tag, SESSION);
+    assert_eq!(tag, navigation(true, &cookie).await.headers()["x-linchpin-session-tag"]);
+    let other = navigation(true, &format!("__Host-auth-session={}", "a".repeat(64))).await;
+    assert_ne!(tag, other.headers()["x-linchpin-session-tag"]);
+    let rejected = navigation(false, &cookie).await;
+    assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+    assert!(!rejected.headers().contains_key("x-linchpin-session-tag"));
+    let (_, ordinary) = req(true, "/app/", Some(HOST), Some(&cookie)).await;
+    assert!(!ordinary.contains_key("x-linchpin-session-tag"));
+}
+
+#[tokio::test]
+async fn missing_session_gets_401() {
+    let (s, _) = req(true, "/app/", Some(HOST), None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn rejected_session_gets_401() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    let (s, _) = req(false, "/app/", Some(HOST), Some(&cookie)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn malformed_non_hex_session_gets_401() {
+    let (s, _) = req(true, "/app/", Some(HOST), Some("__Host-auth-session=not-hex!")).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn duplicate_session_cookie_gets_401() {
+    let c = format!("__Host-auth-session={SESSION}; __Host-auth-session={SESSION}");
+    let (s, _) = req(true, "/app/", Some(HOST), Some(&c)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn unrelated_cookie_gets_401() {
+    let (s, _) = req(true, "/app/", Some(HOST), Some("other=abc123")).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn staff_shell_routes_and_profile_plan_entry() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    // Staff can visit all shell paths except /app/admin (which now requires admin role).
+    for (path, active) in [
+        ("/app/", "/app/"),
+        ("/app/sign", "/app/sign"),
+        ("/app/share", "/app/share"),
+        ("/app/settings", "/app/settings"),
+        ("/app/profile", "/app/profile"),
+    ] {
+        let request = Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+        let response = routes(make_staff_state()).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 65536).await.unwrap().to_vec()).unwrap();
+        assert!(body.contains(&format!("href=\"{active}\" aria-current=\"page\"")), "{path}");
+        let rail = body.split("</nav>").next().unwrap();
+        let positions: Vec<_> = [">Home</span>", ">Sign</span>", ">Share</span>", ">Settings</span>", ">Profile</span>"]
+            .iter()
+            .map(|label| rail.find(label).unwrap())
+            .collect();
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+        // Staff: no Admin link in the rail.
+        assert!(!rail.contains("/app/admin"), "staff rail must not show /app/admin at {path}");
+        assert!(body.contains("<summary>Workspace</summary>") && body.contains("<summary>Tools</summary>"));
+        assert!(body.contains("<summary>Ask Assistant</summary>") && body.contains("Assistant is currently unavailable."));
+        if path == "/app/profile" {
+            // Staff profile page must NOT show the Plan & usage link.
+            assert!(!body.contains("href=\"/app/admin\">Plan &amp; usage"), "staff profile must not link to admin");
+            assert!(body.contains("href=\"/\">Manage your account"));
+        }
+        let (status, _) = req(false, path, Some(HOST), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn staff_cannot_access_admin_routes() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    for path in ["/app/admin"] {
+        let request = Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+        let response = routes(make_staff_state()).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "staff must get 403 on {path}");
+    }
+    // POST routes also refuse staff.
+    for path in ["/app/admin/licence/code", "/app/admin/licence/check", "/app/admin/sign/activate"] {
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header(header::HOST, HOST)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::ORIGIN, format!("https://{HOST}"))
+            .header(header::COOKIE, &cookie)
+            .body(Body::from("code=x&receipt=x"))
+            .unwrap();
+        let response = routes(make_staff_state_with_plan(Arc::new(StubPlan))).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "staff must get 403 on POST {path}");
+    }
+}
+
+#[tokio::test]
+async fn admin_rail_link_shown_for_admin_not_staff() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    // Admin user: rail must contain /app/admin link.
+    let request = Request::builder().uri("/app/").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    let response = routes(make_state(true)).oneshot(request).await.unwrap();
+    let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 65536).await.unwrap().to_vec()).unwrap();
+    let rail = body.split("</nav>").next().unwrap();
+    assert!(rail.contains("/app/admin"), "admin rail must show /app/admin");
+    // Staff user: rail must NOT contain /app/admin link.
+    let request = Request::builder().uri("/app/").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    let response = routes(make_staff_state()).oneshot(request).await.unwrap();
+    let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 65536).await.unwrap().to_vec()).unwrap();
+    let rail = body.split("</nav>").next().unwrap();
+    assert!(!rail.contains("/app/admin"), "staff rail must not show /app/admin");
+}
+
+#[tokio::test]
+async fn admin_profile_plan_link_shown_only_for_admin() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    // Admin gets link.
+    let request = Request::builder().uri("/app/profile").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    let response = routes(make_state(true)).oneshot(request).await.unwrap();
+    let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 65536).await.unwrap().to_vec()).unwrap();
+    assert!(body.contains("href=\"/app/admin\">Plan &amp; usage"), "admin profile must link to admin");
+    // Staff does not get link.
+    let request = Request::builder().uri("/app/profile").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    let response = routes(make_staff_state()).oneshot(request).await.unwrap();
+    let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 65536).await.unwrap().to_vec()).unwrap();
+    assert!(!body.contains("href=\"/app/admin\">Plan &amp; usage"), "staff profile must not link to admin");
+}
+
+// ── #276: profile, workspace frames, public assets ───────────────────────────
+
+#[tokio::test]
+async fn profile_requires_session() {
+    let (s, _) = req(false, "/app/profile", Some(HOST), None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn profile_ok_with_session() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    let (s, _) = req(true, "/app/profile", Some(HOST), Some(&cookie)).await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn sign_frame_shows_unavailable() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    let b = Request::builder().uri("/app/sign").header(header::HOST, HOST).header(header::COOKIE, &cookie);
+    let r = routes(make_state(true)).oneshot(b.body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()[header::CACHE_CONTROL], "no-store");
+    let body = axum::body::to_bytes(r.into_body(), 65536).await.unwrap();
+    // ADR 0014: an unavailable workspace says so.
+    assert!(std::str::from_utf8(&body).unwrap().contains("not available yet"), "ADR 0014: frame must name unavailability");
+}
+
+/// Configured Sign serves the workspace page and the module; the page uploads nothing.
+#[tokio::test]
+async fn sign_configured_serves_workspace_and_module() {
+    let state = || sign_relay::state(Ok(Reply { status: 200, body: b"{}".to_vec() })).0;
+    let cookie = format!("__Host-auth-session={SESSION}");
+    let b = Request::builder().uri("/app/sign").header(header::HOST, HOST).header(header::COOKIE, &cookie);
+    let r = routes(state()).oneshot(b.body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = String::from_utf8(axum::body::to_bytes(r.into_body(), 65536).await.unwrap().to_vec()).unwrap();
+    assert!(body.contains("id=\"sign-file\"") && body.contains("/app/sign/boot.js"));
+    // #278: new element IDs the WASM module requires.
+    for id in [
+        "sign-overlay",
+        "sign-recip-add",
+        "sign-recip-list",
+        "sign-field-kind",
+        "sign-field-recip",
+        "sign-field-add",
+        "sign-field-delete",
+        "sign-pkg-title",
+        "sign-pkg-message",
+        "sign-pkg-order",
+        "sign-recip-error",
+    ] {
+        assert!(body.contains(&format!("id=\"{id}\"")), "missing id={id}");
+    }
+    assert!(body.contains("role=\"group\" aria-label=\"Field placement canvas\"") && !body.contains("role=\"application\""));
+    assert!(!body.contains("not available yet"));
+
+    for (path, kind) in [
+        ("/app/sign/boot.js", "text/javascript"),
+        ("/app/sign/sign_bg.wasm", "application/wasm"),
+        ("/app/sign/worker-client.js", "text/javascript"),
+        ("/app/sign/sign-worker.js", "text/javascript"),
+    ] {
+        let r = routes(state()).oneshot(Request::builder().uri(path).header(header::HOST, HOST).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "{path}");
+        assert!(r.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with(kind), "{path}");
+    }
+    let r =
+        routes(state()).oneshot(Request::builder().uri("/app/sign/boot.js").header(header::HOST, HOST).body(Body::empty()).unwrap()).await.unwrap();
+    let boot = String::from_utf8(axum::body::to_bytes(r.into_body(), 65536).await.unwrap().to_vec()).unwrap();
+    assert!(boot.contains("/app/sign/worker-client.js") && boot.contains("globalThis.signWorker"));
+    // Unconfigured: no module, wrong host refused.
+    let r = routes(make_state(true))
+        .oneshot(Request::builder().uri("/app/sign/sign.js").header(header::HOST, HOST).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let r = routes(state())
+        .oneshot(Request::builder().uri("/app/sign/sign.js").header(header::HOST, "evil.example").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::MISDIRECTED_REQUEST);
+}
+
+#[tokio::test]
+async fn share_frame_requires_session() {
+    let (s, _) = req(false, "/app/share", Some(HOST), None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn icons_served_without_session() {
+    for path in ["/app/icon-192.png", "/app/icon-512.png", "/app/shell.css", "/app/shell.js", "/app/offline"] {
+        let (s, h) = req(false, path, Some(HOST), None).await;
+        assert_eq!(s, StatusCode::OK, "path {path}");
+        let ct = h[header::CONTENT_TYPE].to_str().unwrap();
+        let ok = match path {
+            p if p.ends_with(".png") => ct.contains("image/png"),
+            p if p.ends_with(".css") => ct.contains("text/css"),
+            p if p.ends_with(".js") => ct.contains("javascript"),
+            _ => ct.contains("text/html"),
+        };
+        assert!(ok, "wrong Content-Type {ct} for {path}");
+    }
+}
+
+// ── font routes ───────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn font_routes_serve_woff2_with_correct_hash() {
+    let provenance: serde_json::Value =
+        serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../linchpin/plans/prototypes/current/font-provenance.json")))
+            .expect("font-provenance.json must be valid JSON");
+    let assets = provenance["assets"].as_array().expect("assets array");
+    for asset in assets {
+        let file = asset["file"].as_str().unwrap();
+        let expected = asset["sha256"].as_str().unwrap();
+        let path = format!("/app/fonts/{file}");
+        let r =
+            routes(make_state(false)).oneshot(Request::builder().uri(&path).header(header::HOST, HOST).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "path {path}");
+        let ct = r.headers()[header::CONTENT_TYPE].to_str().unwrap();
+        assert!(ct.contains("font/woff2"), "wrong Content-Type {ct} for {path}");
+        let body = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        use sha2::Digest;
+        let got = sha2::Sha256::digest(&body);
+        let got_hex: String = got.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(got_hex, expected, "SHA-256 mismatch for {file}");
+        // Wrong host must still be 421.
+        let (s, _) = req(false, &path, Some("evil.example"), None).await;
+        assert_eq!(s, StatusCode::MISDIRECTED_REQUEST, "font {file} wrong host must be 421");
+    }
+}
+
+// ── #277: plan and usage, receipt activation ──────────────────────────────────
+
+/// A stub plan exchange: `read` returns a minimal valid snapshot; `activate`
+/// returns `Denied` for Share and `Ok` for Sign.
+struct StubPlan;
+impl PlanExchange for StubPlan {
+    fn read(&self, _product: PlanProduct, _session: Secret) -> Result<PlanSnapshot, PlanBridgeError> {
+        Ok(PlanSnapshot {
+            plan: linchpin_auth_client::plan::PlanKind::Free,
+            used: 2,
+            limit: Some(5),
+            remaining: Some(3),
+            resets_at: 9_999_999_999,
+            observed_at: 1_000_000,
+            entitlement_expires_at: None,
+        })
+    }
+    fn activate(&self, product: PlanProduct, _session: Secret, _receipt: &str) -> Result<PlanSnapshot, PlanBridgeError> {
+        match product {
+            PlanProduct::Sign => self.read(product, Secret::from_string("x".repeat(64))),
+            PlanProduct::Share => Err(PlanBridgeError::Denied),
+        }
+    }
+    fn admit_activation(&self, _product: PlanProduct, _session: Secret) -> Result<(), PlanBridgeError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn onboarding_requires_an_admin_session_and_lists_setup_destinations() {
+    let path = "/app/admin/onboarding";
+    let cookie = format!("__Host-auth-session={SESSION}");
+    assert_eq!(req(true, path, Some(HOST), None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(req(true, path, Some("wrong.example"), Some(&cookie)).await.0, StatusCode::MISDIRECTED_REQUEST);
+
+    let request = || Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    assert_eq!(routes(make_staff_state()).oneshot(request()).await.unwrap().status(), StatusCode::FORBIDDEN);
+    let response = routes(make_state(true)).oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+    let body = std::str::from_utf8(&body).unwrap();
+    assert!(body.contains("href=\"/app/admin/people\""));
+    assert!(body.contains("href=\"/app/admin\""));
+    let admin = routes(make_state(true))
+        .oneshot(Request::builder().uri("/app/admin").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let body = axum::body::to_bytes(admin.into_body(), 65536).await.unwrap();
+    assert!(std::str::from_utf8(&body).unwrap().contains("href=\"/app/admin/onboarding\""));
+}
+
+#[tokio::test]
+async fn admin_unconfigured_shows_unavailable() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    let (s, _) = req(true, "/app/admin", Some(HOST), Some(&cookie)).await;
+    assert_eq!(s, StatusCode::OK); // page renders, says "not configured"
+}
+
+#[tokio::test]
+async fn admin_plan_read_ok() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    let state = make_state_with_plan(true, Arc::new(StubPlan));
+    let b = Request::builder().uri("/app/admin").header(header::HOST, HOST).header(header::COOKIE, &cookie);
+    let r = routes(state).oneshot(b.body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(r.into_body(), 65536).await.unwrap();
+    let text = std::str::from_utf8(&body).unwrap();
+    assert!(text.contains("Sign"), "Sign section missing");
+    assert!(text.contains("Share"), "Share section missing");
+    assert!(text.contains("Free"), "plan kind missing");
+}
+
+#[tokio::test]
+async fn admin_requires_session() {
+    let state = make_state_with_plan(false, Arc::new(StubPlan));
+    let b = Request::builder().uri("/app/admin").header(header::HOST, HOST).body(Body::empty()).unwrap();
+    let r = routes(state).oneshot(b).await.unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn admin_activate_denied_returns_403() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    let state = make_state_with_plan(true, Arc::new(StubPlan));
+    let body_str = "receipt=FAKE-RECEIPT";
+    let r = routes(state)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/app/admin/share/activate")
+                .header(header::HOST, HOST)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::COOKIE, &cookie)
+                .body(Body::from(body_str))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn admin_activate_sign_ok() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    let state = make_state_with_plan(true, Arc::new(StubPlan));
+    let body_str = "receipt=FAKE-RECEIPT";
+    let r = routes(state)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/app/admin/sign/activate")
+                .header(header::HOST, HOST)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::COOKIE, &cookie)
+                .body(Body::from(body_str))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn admin_activate_cross_origin_is_refused() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    let r = routes(make_state_with_plan(true, Arc::new(StubPlan)))
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/app/admin/sign/activate")
+                .header(header::HOST, HOST)
+                .header(header::ORIGIN, "https://evil.example")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::COOKIE, &cookie)
+                .body(Body::from("receipt=x"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn admin_activate_never_echoes_receipt() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    let r = routes(make_state_with_plan(true, Arc::new(StubPlan)))
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/app/admin/sign/activate")
+                .header(header::HOST, HOST)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::COOKIE, &cookie)
+                .body(Body::from("receipt=SECRET-RECEIPT-VALUE"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = axum::body::to_bytes(r.into_body(), 65536).await.unwrap();
+    assert!(!std::str::from_utf8(&body).unwrap().contains("SECRET-RECEIPT-VALUE"));
+}
+
+#[tokio::test]
+async fn admin_activate_unknown_product_is_404() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    let state = make_state_with_plan(true, Arc::new(StubPlan));
+    let r = routes(state)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/app/admin/unknown/activate")
+                .header(header::HOST, HOST)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::COOKIE, &cookie)
+                .body(Body::from("receipt=x"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+}
+
+// ── browser Share proxy (#279) ───────────────────────────────────────────────
+
+use linchpin_web::{
+    router::ShareState,
+    share::{ForwardError, Method, ModuleFiles, Reply, ShareExchange, ShareForward, Upstream},
+};
+use std::sync::Mutex;
+
+const SHARE_ID: &str = "AAAAAAAAAAAAAAAAAAAAAA";
+const TOKEN: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+const ORIGIN: &str = "https://firm.example.ts.net";
+
+/// Auth stub: `Ok` returns the delegated token; `Err` maps to the given error.
+struct ShareAuth(Mutex<Option<AuthError>>);
+impl ShareExchange for ShareAuth {
+    fn delegate(&self, _s: Secret) -> AuthResult<Secret> {
+        match self.0.lock().unwrap().take() {
+            Some(e) => Err(e),
+            None => Ok(Secret::from_string(TOKEN.to_owned())),
+        }
+    }
+}
+
+/// Forward stub: records calls and answers with a fixed result.
+struct ShareUp {
+    calls: Mutex<Vec<(Method, String, String)>>,
+    answer: Mutex<Option<Result<Reply, ForwardError>>>,
+}
+impl ShareForward for ShareUp {
+    fn forward(&self, r: Upstream) -> Result<Reply, ForwardError> {
+        self.calls.lock().unwrap().push((r.method, r.path, r.bearer));
+        self.answer.lock().unwrap().take().unwrap_or(Err(ForwardError::NotSent))
+    }
+}
+
+fn share_state(auth: Option<AuthError>, answer: Result<Reply, ForwardError>, with_share: bool) -> (AppState, Arc<ShareUp>) {
+    let up = Arc::new(ShareUp { calls: Mutex::new(vec![]), answer: Mutex::new(Some(answer)) });
+    let share = with_share.then(|| {
+        Arc::new(ShareState {
+            exchange: Arc::new(ShareAuth(Mutex::new(auth))),
+            forward: up.clone(),
+            public_origin: "https://share.firm.example".into(),
+            files: Arc::new(ModuleFiles { js: "js".into(), wasm: "\0asm".into() }),
+        })
+    });
+    let state = AppState {
+        bridge: Arc::new(Stub(true)),
+        expected_hostname: Arc::from(HOST),
+        plan: None,
+        share,
+        sign: None,
+        licence: None,
+        firm_settings: None,
+        firm_reviews: Arc::default(),
+        credential_checks: Default::default(),
+        deployment_id: None,
+        auth_installation_id: "lpa_test".into(),
+        sign_installation_id: None,
+        members: None,
+        share_management: None,
+    };
+    (state, up)
+}
+
+fn post(uri: &str, ctype: &str, body: &'static [u8]) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::CONTENT_TYPE, ctype)
+        .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+        .body(Body::from(body))
+        .unwrap()
+}
+
+async fn send(state: AppState, r: Request<Body>) -> (StatusCode, String) {
+    let res = routes(state).oneshot(r).await.unwrap();
+    let s = res.status();
+    let b = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    (s, String::from_utf8_lossy(&b).into_owned())
+}
+
+const CREATE: &str = "/app/share/api/shares";
+const JSON: &str = "application/json";
+
+#[tokio::test]
+async fn proxy_refuses_missing_or_wrong_origin_without_upstream() {
+    let (state, up) = share_state(None, Ok(Reply { status: 201, body: vec![] }), true);
+    let no_origin = Request::builder()
+        .method("POST")
+        .uri(CREATE)
+        .header(header::HOST, HOST)
+        .header(header::CONTENT_TYPE, JSON)
+        .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+        .body(Body::from("{}"))
+        .unwrap();
+    let (s, _) = send(state, no_origin).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (state, up2) = share_state(None, Ok(Reply { status: 201, body: vec![] }), true);
+    let bad = Request::builder()
+        .method("POST")
+        .uri(CREATE)
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, "https://evil.example")
+        .header(header::CONTENT_TYPE, JSON)
+        .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+        .body(Body::from("{}"))
+        .unwrap();
+    let (s, body) = send(state, bad).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(body.contains("forbidden_origin"));
+    assert!(up.calls.lock().unwrap().is_empty() && up2.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn proxy_without_cookie_is_401_and_no_upstream() {
+    let (state, up) = share_state(None, Ok(Reply { status: 201, body: vec![] }), true);
+    let r = Request::builder()
+        .method("POST")
+        .uri(CREATE)
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::CONTENT_TYPE, JSON)
+        .body(Body::from("{}"))
+        .unwrap();
+    let (s, body) = send(state, r).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert!(body.contains("signed_out"));
+    assert!(up.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn proxy_auth_rejected_is_401_signed_out() {
+    let (state, up) = share_state(Some(AuthError::Rejected), Ok(Reply { status: 201, body: vec![] }), true);
+    let (s, body) = send(state, post(CREATE, JSON, b"{}")).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert!(body.contains("signed_out"));
+    assert!(up.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn signed_out_page_has_explicit_login_and_no_auto_redirect() {
+    let (state, _) = share_state(None, Ok(Reply { status: 201, body: vec![] }), true);
+    let r = Request::builder().uri("/app/share").header(header::HOST, HOST).body(Body::empty()).unwrap();
+    let res = routes(state).oneshot(r).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert!(res.headers().get(header::REFRESH).is_none());
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    let body = String::from_utf8_lossy(&body);
+    assert!(body.contains("href=\"/login?next=/app/\">Sign in</a>"));
+}
+
+#[tokio::test]
+async fn proxy_auth_unavailable_is_503_disconnected() {
+    let (state, up) = share_state(Some(AuthError::Unavailable), Ok(Reply { status: 201, body: vec![] }), true);
+    let (s, body) = send(state, post(CREATE, JSON, b"{}")).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("disconnected"));
+    assert!(up.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn proxy_bad_id_or_index_is_400_without_upstream() {
+    let (state, up) = share_state(None, Ok(Reply { status: 204, body: vec![] }), true);
+    let bad_id = "/app/share/api/shares/short/objects/0/parts/0";
+    let (s, body) = send(
+        state,
+        Request::builder()
+            .method("PUT")
+            .uri(bad_id)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+            .body(Body::from(vec![0u8; 4]))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(body.contains("invalid_request"));
+    let (state, _) = share_state(None, Ok(Reply { status: 204, body: vec![] }), true);
+    let bad_part = format!("/app/share/api/shares/{SHARE_ID}/objects/0/parts/abc");
+    let (s, _) = send(
+        state,
+        Request::builder()
+            .method("PUT")
+            .uri(&bad_part)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+            .body(Body::from(vec![0u8; 4]))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(up.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn proxy_wrong_media_type_is_415() {
+    let (state, up) = share_state(None, Ok(Reply { status: 201, body: vec![] }), true);
+    let (s, body) = send(state, post(CREATE, "text/plain", b"{}")).await;
+    assert_eq!(s, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert!(body.contains("unsupported_media_type"));
+    assert!(up.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn proxy_oversized_part_is_413_without_upstream() {
+    let (state, up) = share_state(None, Ok(Reply { status: 204, body: vec![] }), true);
+    let uri = format!("/app/share/api/shares/{SHARE_ID}/objects/0/parts/0");
+    let big = vec![0u8; 8_325_105];
+    let (s, body) = send(
+        state,
+        Request::builder()
+            .method("PUT")
+            .uri(&uri)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+            .body(Body::from(big))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(body.contains("too_large"));
+    assert!(up.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn proxy_passes_share_429_through() {
+    let body = br#"{"error":"allowance_exceeded"}"#.to_vec();
+    let (state, up) = share_state(None, Ok(Reply { status: 429, body: body.clone() }), true);
+    let (s, out) = send(state, post(CREATE, JSON, b"{}")).await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(out.as_bytes(), body.as_slice());
+    assert_eq!(up.calls.lock().unwrap()[0].1, "/staff/v1/shares");
+}
+
+#[tokio::test]
+async fn proxy_passes_create_201_through() {
+    let body = br#"{"id":"AAAAAAAAAAAAAAAAAAAAAA"}"#.to_vec();
+    let (state, _) = share_state(None, Ok(Reply { status: 201, body: body.clone() }), true);
+    let (s, out) = send(state, post(CREATE, JSON, b"{}")).await;
+    assert_eq!(s, StatusCode::CREATED);
+    assert_eq!(out.as_bytes(), body.as_slice());
+}
+
+#[tokio::test]
+async fn proxy_connect_failure_is_503_and_post_send_failure_is_504() {
+    let (state, _) = share_state(None, Err(ForwardError::NotSent), true);
+    let (s, body) = send(state, post(CREATE, JSON, b"{}")).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("service_unavailable"));
+    let (state, _) = share_state(None, Err(ForwardError::Unknown), true);
+    let (s, body) = send(state, post(CREATE, JSON, b"{}")).await;
+    assert_eq!(s, StatusCode::GATEWAY_TIMEOUT);
+    assert!(body.contains("outcome_unknown"));
+}
+
+#[tokio::test]
+async fn proxy_never_exposes_delegated_token() {
+    let (state, _) = share_state(None, Ok(Reply { status: 201, body: b"{}".to_vec() }), true);
+    let res = routes(state).oneshot(post(CREATE, JSON, b"{}")).await.unwrap();
+    let mut all = String::new();
+    for (k, v) in res.headers() {
+        all.push_str(k.as_str());
+        all.push_str(v.to_str().unwrap_or(""));
+    }
+    let b = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    all.push_str(&String::from_utf8_lossy(&b));
+    assert!(!all.contains(TOKEN));
+}
+
+#[tokio::test]
+async fn share_page_composes_ids_only_when_configured() {
+    let (on, _) = share_state(None, Ok(Reply { status: 201, body: vec![] }), true);
+    let (s, body) = send(
+        on,
+        Request::builder()
+            .uri("/app/share")
+            .header(header::HOST, HOST)
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(body.contains("id=\"share-compose\"") && body.contains("data-public-origin=\"https://share.firm.example\""));
+    assert!(
+        body.contains("data-share-drop")
+            && body.contains("id=\"share-files\" multiple aria-describedby=\"share-files-replace\"")
+            && body.contains("for=\"share-files\"")
+    );
+    let (off, _) = share_state(None, Ok(Reply { status: 201, body: vec![] }), false);
+    let (_, body) = send(
+        off,
+        Request::builder()
+            .uri("/app/share")
+            .header(header::HOST, HOST)
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert!(body.contains("not available yet") && !body.contains("share-compose"));
+}
+
+#[test]
+fn shell_drop_reuses_share_files_change_path() {
+    let js = include_str!("../../assets/shell.js");
+    for event in ["dragenter", "dragover", "dragleave", "drop"] {
+        assert!(js.contains(&format!("dropZone.addEventListener('{event}'")), "{event} not wired");
+    }
+    assert!(js.contains("replaceFiles(event.dataTransfer.files)"));
+    assert!(js.contains("files.dispatchEvent(new Event('change'"));
+}
+
+#[tokio::test]
+async fn module_assets_are_404_when_unconfigured() {
+    let (state, _) = share_state(None, Ok(Reply { status: 201, body: vec![] }), false);
+    let (s, _) = send(state, Request::builder().uri("/app/share/share.js").header(header::HOST, HOST).body(Body::empty()).unwrap()).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn module_assets_served_without_session_when_configured() {
+    let (state, _) = share_state(None, Ok(Reply { status: 201, body: vec![] }), true);
+    let (s, h) = send(state.clone(), Request::builder().uri("/app/share/boot.js").header(header::HOST, HOST).body(Body::empty()).unwrap()).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(h.contains("init"));
+    let res = routes(state)
+        .oneshot(Request::builder().uri("/app/share/share_bg.wasm").header(header::HOST, HOST).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()[header::CONTENT_TYPE], "application/wasm");
+}
+
+// ── real-socket forwarder (#279 review) ──────────────────────────────────────
+
+use linchpin_web::share::{HttpForward, MAX_UPSTREAM, check_public_origin};
+use std::io::{Read, Write};
+
+fn upstream_request() -> Upstream {
+    Upstream {
+        method: Method::Post,
+        path: "/staff/v1/shares".into(),
+        content_type: "application/json",
+        bearer: TOKEN.into(),
+        body: axum::body::Bytes::from_static(b"{}"),
+    }
+}
+
+/// A one-shot loopback server that answers with a JSON body of `len` bytes.
+fn answer_once(len: u64) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = s.read(&mut buf);
+        let head = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {len}\r\nconnection: close\r\n\r\n");
+        let _ = s.write_all(head.as_bytes());
+        let _ = s.write_all(&vec![b' '; len as usize]);
+    });
+    format!("http://{addr}")
+}
+
+#[test]
+fn a_refused_connection_is_not_sent() {
+    // Bind then drop to get a loopback port with no listener.
+    let addr = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let r = HttpForward::new(&format!("http://{addr}")).forward(upstream_request());
+    assert_eq!(r.err(), Some(ForwardError::NotSent));
+}
+
+#[test]
+fn a_reply_at_the_bound_passes_and_one_byte_over_is_refused() {
+    let at = HttpForward::new(&answer_once(MAX_UPSTREAM)).forward(upstream_request());
+    assert_eq!(at.map(|r| r.body.len() as u64).ok(), Some(MAX_UPSTREAM));
+    let over = HttpForward::new(&answer_once(MAX_UPSTREAM + 1)).forward(upstream_request());
+    assert_eq!(over.err(), Some(ForwardError::TooLarge));
+}
+
+#[test]
+fn public_origin_refuses_malformed_authorities() {
+    assert!(check_public_origin("https://share.example").is_ok());
+    for bad in ["https://share.example:invalid", "https://user@share.example", "https://share.example/s", "https://"] {
+        assert!(check_public_origin(bad).is_err(), "{bad}");
+    }
+}
+
+// ── #311: licence by code and check ──────────────────────────────────────────
+
+/// Stub `LicenceAuthority`: activate and fetch return a configured result once.
+struct StubLicence {
+    result: Mutex<Option<Result<Receipt, LicenceError>>>,
+}
+
+impl StubLicence {
+    fn ok() -> Arc<Self> {
+        Arc::new(Self { result: Mutex::new(Some(Ok(Receipt { receipt: "RECEIPT-TOKEN".into(), revision: 1, expires_at: 9_999_999_999 }))) })
+    }
+    fn err(e: LicenceError) -> Arc<Self> {
+        Arc::new(Self { result: Mutex::new(Some(Err(e))) })
+    }
+}
+
+impl LicenceAuthority for StubLicence {
+    fn activate_code(&self, _code: &str) -> Result<Receipt, LicenceError> {
+        self.result.lock().unwrap().take().unwrap_or(Err(LicenceError::Unavailable))
+    }
+    fn fetch(&self) -> Result<Receipt, LicenceError> {
+        self.result.lock().unwrap().take().unwrap_or(Err(LicenceError::Unavailable))
+    }
+}
+
+/// Plan exchange recording every activation; `fail_share` makes Share refuse it.
+struct StubPlanLicence {
+    applied: Mutex<Vec<(&'static str, String)>>,
+    fail_share: bool,
+    admit: Result<(), PlanBridgeError>,
+}
+impl StubPlanLicence {
+    fn new(fail_share: bool) -> Arc<Self> {
+        Arc::new(Self { applied: Mutex::new(vec![]), fail_share, admit: Ok(()) })
+    }
+    fn refusing(e: PlanBridgeError) -> Arc<Self> {
+        Arc::new(Self { applied: Mutex::new(vec![]), fail_share: false, admit: Err(e) })
+    }
+}
+impl PlanExchange for StubPlanLicence {
+    fn read(&self, _product: PlanProduct, _session: Secret) -> Result<PlanSnapshot, PlanBridgeError> {
+        Ok(PlanSnapshot {
+            plan: linchpin_auth_client::plan::PlanKind::Free,
+            used: 0,
+            limit: Some(5),
+            remaining: Some(5),
+            resets_at: 9_999_999_999,
+            observed_at: 1_000_000,
+            entitlement_expires_at: None,
+        })
+    }
+    fn activate(&self, product: PlanProduct, session: Secret, receipt: &str) -> Result<PlanSnapshot, PlanBridgeError> {
+        let name = match product {
+            PlanProduct::Sign => "sign",
+            PlanProduct::Share => "share",
+        };
+        if self.fail_share && name == "share" {
+            return Err(PlanBridgeError::Unavailable);
+        }
+        self.applied.lock().unwrap().push((name, receipt.to_owned()));
+        self.read(product, session)
+    }
+    fn admit_activation(&self, _product: PlanProduct, _session: Secret) -> Result<(), PlanBridgeError> {
+        self.admit
+    }
+}
+
+fn lic_state(lic: Arc<dyn LicenceAuthority>, plan: Arc<dyn PlanExchange>) -> AppState {
+    let licence = Some(Arc::new(LicenceState { authority: lic, fingerprint: "aabbccdd11223344".into() }));
+    AppState {
+        bridge: Arc::new(Stub(true)),
+        expected_hostname: Arc::from(HOST),
+        plan: Some(plan),
+        share: None,
+        sign: None,
+        licence,
+        firm_settings: None,
+        firm_reviews: Arc::default(),
+        credential_checks: Default::default(),
+        deployment_id: None,
+        auth_installation_id: "lpa_test".into(),
+        sign_installation_id: None,
+        members: None,
+        share_management: None,
+    }
+}
+
+fn form_post(uri: &str, body: &'static str) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(header::HOST, HOST)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+        .body(Body::from(body))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn licence_code_and_check_apply_one_receipt_to_both_products() {
+    for path in ["/app/admin/licence/code", "/app/admin/licence/check"] {
+        let plan = StubPlanLicence::new(false);
+        let res = routes(lic_state(StubLicence::ok(), plan.clone())).oneshot(form_post(path, "code=TESTCODE")).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{path}");
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+        let body = String::from_utf8(axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+        let applied = plan.applied.lock().unwrap();
+        let names: Vec<_> = applied.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, ["sign", "share"], "{path}");
+        assert!(applied.iter().all(|(_, r)| r == "RECEIPT-TOKEN"));
+        assert!(body.contains("Licence applied to Sign and Share"), "{path}");
+        assert!(!body.contains("RECEIPT-TOKEN") && !body.contains("TESTCODE"), "receipt and code are never echoed");
+    }
+}
+
+#[tokio::test]
+async fn licence_refusals_show_a_message_and_apply_nothing() {
+    for (path, err, words) in [
+        ("/app/admin/licence/code", LicenceError::CodeRefused, "code was refused"),
+        ("/app/admin/licence/code", LicenceError::CredentialMismatch, "different licence credential"),
+        ("/app/admin/licence/check", LicenceError::NotLinked, "No licence is available for this deployment yet"),
+    ] {
+        let plan = StubPlanLicence::new(false);
+        let (s, body) = send(lic_state(StubLicence::err(err), plan.clone()), form_post(path, "code=X")).await;
+        assert!(s.is_client_error(), "{err:?}: {s}");
+        assert!(body.contains(words), "{err:?}");
+        assert!(plan.applied.lock().unwrap().is_empty(), "{err:?}");
+    }
+}
+
+/// Counts authority calls, to prove a refused admission never reaches it.
+struct CountingLicence(Mutex<u32>);
+impl LicenceAuthority for CountingLicence {
+    fn activate_code(&self, _code: &str) -> Result<Receipt, LicenceError> {
+        *self.0.lock().unwrap() += 1;
+        Err(LicenceError::Unavailable)
+    }
+    fn fetch(&self) -> Result<Receipt, LicenceError> {
+        *self.0.lock().unwrap() += 1;
+        Err(LicenceError::Unavailable)
+    }
+}
+
+#[tokio::test]
+async fn licence_actions_need_auth_activation_admission_before_the_authority() {
+    for (refusal, want) in [
+        (PlanBridgeError::Denied, StatusCode::FORBIDDEN),
+        (PlanBridgeError::Unavailable, StatusCode::SERVICE_UNAVAILABLE),
+        (PlanBridgeError::SessionExpired, StatusCode::UNAUTHORIZED),
+    ] {
+        for path in ["/app/admin/licence/code", "/app/admin/licence/check"] {
+            let lic = Arc::new(CountingLicence(Mutex::new(0)));
+            let plan = StubPlanLicence::refusing(refusal);
+            let (s, body) = send(lic_state(lic.clone(), plan.clone()), form_post(path, "code=TESTCODE")).await;
+            assert_eq!(s, want, "{refusal:?} {path}");
+            assert_eq!(*lic.0.lock().unwrap(), 0, "authority must not be called: {refusal:?} {path}");
+            assert!(plan.applied.lock().unwrap().is_empty());
+            if refusal == PlanBridgeError::Denied {
+                assert!(body.contains("requires a firm administrator"), "{path}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn licence_partial_apply_names_the_failed_product() {
+    let plan = StubPlanLicence::new(true);
+    let (s, body) = send(lic_state(StubLicence::ok(), plan.clone()), form_post("/app/admin/licence/check", "")).await;
+    assert!(!s.is_success());
+    assert!(body.contains("applied to Sign but not to Share"));
+    assert!(body.contains("Check for licence"));
+}
+
+#[tokio::test]
+async fn licence_routes_need_session_and_same_origin() {
+    let no_session = Request::builder()
+        .method("POST")
+        .uri("/app/admin/licence/code")
+        .header(header::HOST, HOST)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("code=X"))
+        .unwrap();
+    let plan = StubPlanLicence::new(false);
+    assert_eq!(send(lic_state(StubLicence::ok(), plan.clone()), no_session).await.0, StatusCode::UNAUTHORIZED);
+    let mut cross = form_post("/app/admin/licence/check", "");
+    cross.headers_mut().insert(header::ORIGIN, "https://evil.example".parse().unwrap());
+    assert_eq!(send(lic_state(StubLicence::ok(), plan.clone()), cross).await.0, StatusCode::FORBIDDEN);
+    assert!(plan.applied.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn licence_admin_page_has_labelled_controls_and_fingerprint() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    let r = Request::builder().uri("/app/admin").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    let (_, body) = send(lic_state(StubLicence::ok(), StubPlanLicence::new(false)), r).await;
+    assert!(body.contains("aabbccdd11223344"));
+    assert!(body.contains("<label for=\"licence-code\">Licence code</label>") && body.contains("id=\"licence-code\""));
+    assert!(body.contains("<button type=\"submit\">Activate licence</button>"));
+    assert!(body.contains("<button type=\"submit\">Check for licence</button>"));
+    // The status region appears after an operation.
+    let (_, after) = send(lic_state(StubLicence::ok(), StubPlanLicence::new(false)), form_post("/app/admin/licence/check", "")).await;
+    assert!(after.contains("role=\"status\""));
+}
+
+#[test]
+fn licence_credential_file_is_created_private_and_reused() {
+    use linchpin_web::licence::load_or_create_credential;
+    let dir = std::env::temp_dir().join(format!("linchpin-web-cred-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("credential");
+    let _ = std::fs::remove_file(&path);
+    let first = load_or_create_credential(&path).unwrap();
+    let second = load_or_create_credential(&path).unwrap();
+    assert_eq!(first.sha256_hex(), second.sha256_hex(), "the same credential is reused");
+    assert!(first.sha256_hex().starts_with(&first.fingerprint) && first.fingerprint.len() < first.sha256_hex().len());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(load_or_create_credential(&path).is_err(), "a readable credential file is refused");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ── #383: firm name ─────────────────────────────────────────────────────────
+
+mod firm_name {
+    use super::*;
+    use linchpin_web::firm_settings::FirmSettingsStore;
+
+    fn store() -> (Arc<FirmSettingsStore>, std::path::PathBuf) {
+        let mut raw = [0u8; 8];
+        getrandom::fill(&mut raw).unwrap();
+        let suffix: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        let root = std::env::temp_dir().join(format!("linchpin-web-firm-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = root.join(suffix);
+        (Arc::new(FirmSettingsStore::open(&dir).unwrap()), dir)
+    }
+
+    fn state(bridge: Arc<dyn Exchange>, store: Option<Arc<FirmSettingsStore>>) -> AppState {
+        AppState {
+            bridge,
+            expected_hostname: Arc::from(HOST),
+            plan: Some(Arc::new(StubPlan)),
+            share: None,
+            sign: None,
+            licence: None,
+            firm_settings: store,
+            firm_reviews: Arc::default(),
+            credential_checks: Default::default(),
+            deployment_id: None,
+            auth_installation_id: "lpa_test".into(),
+            sign_installation_id: None,
+            members: None,
+            share_management: None,
+        }
+    }
+
+    fn set_name(body: &str, origin: Option<&str>) -> Request<Body> {
+        let mut b = Request::builder()
+            .method("POST")
+            .uri("/app/admin/firm/name")
+            .header(header::HOST, HOST)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"));
+        if let Some(o) = origin {
+            b = b.header(header::ORIGIN, o);
+        }
+        b.body(Body::from(body.to_owned())).unwrap()
+    }
+
+    fn admin_get() -> Request<Body> {
+        Request::builder()
+            .uri("/app/admin")
+            .header(header::HOST, HOST)
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn origin() -> String {
+        format!("https://{HOST}")
+    }
+
+    #[tokio::test]
+    async fn admin_sets_name_and_page_shows_it() {
+        let (store, dir) = store();
+        let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
+        let (status, body) = send_on(app.clone(), set_name("name=Acme+Law+LLP", Some(&origin()))).await;
+        assert_eq!(status, StatusCode::OK);
+        let token = review_token(&body);
+        let (status, saved) = send_on(app.clone(), confirm_req("Acme Law LLP", &token, SESSION)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(saved.contains("id=\"firm-name-saved\""), "success must be announced");
+        let stored = store.read().unwrap();
+        assert_eq!(stored.firm_name.as_deref(), Some("Acme Law LLP"));
+        assert_eq!(stored.firm_name_actor.as_deref(), Some(ADMIN_ID));
+        let (status, body) = send_on(app, admin_get()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Acme Law LLP"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    async fn send_on(app: axum::Router, r: Request<Body>) -> (StatusCode, String) {
+        let res = app.oneshot(r).await.unwrap();
+        let s = res.status();
+        let b = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        (s, String::from_utf8_lossy(&b).into_owned())
+    }
+
+    #[tokio::test]
+    async fn staff_is_refused_and_nothing_is_stored() {
+        let (store, dir) = store();
+        let (status, _) = send(state(Arc::new(StaffStub), Some(store.clone())), set_name("name=Acme", Some(&origin()))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(store.read().unwrap().firm_name.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn wrong_origin_is_refused_and_nothing_is_stored() {
+        let (store, dir) = store();
+        let (status, _) = send(state(Arc::new(Stub(true)), Some(store.clone())), set_name("name=Acme", Some("https://evil.example"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(store.read().unwrap().firm_name.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn invalid_names_get_422_with_alert_and_nothing_is_stored() {
+        let (store, dir) = store();
+        let too_long = format!("name={}", "x".repeat(121));
+        for body in ["name=A%0D%0AB", "name=A%09B", too_long.as_str()] {
+            let (status, text) = send(state(Arc::new(Stub(true)), Some(store.clone())), set_name(body, Some(&origin()))).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert!(text.contains("role=\"alert\""), "{body}");
+            assert!(text.contains("aria-describedby=\"firm-name-error\""), "{body}");
+            assert!(store.read().unwrap().firm_name.is_none(), "{body}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn post_to(path: &str, body: &str) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, origin())
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn admin_saves_invitation_text_and_reset_restores_defaults() {
+        let (store, dir) = store();
+        let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
+        // The browser sends CRLF in a textarea.
+        let saved = "subject=Please+sign+%7Bdocument_title%7D&message=Line+one%0D%0ALine+two+from+%7Bsender_name%7D";
+        let (status, review) = send_on(app.clone(), post_to("/app/admin/sign/invitation/review", saved)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(store.read().unwrap().invite_subject.is_none(), "review step must not write");
+        let token = review_token(&review);
+        let confirm = format!("subject=Please+sign+%7Bdocument_title%7D&message=Line+one%0D%0ALine+two+from+%7Bsender_name%7D&review={token}");
+        let (status, _) = send_on(app.clone(), post_to("/app/admin/sign/invitation/confirm", &confirm)).await;
+        assert_eq!(status, StatusCode::OK);
+        let stored = store.read().unwrap();
+        assert_eq!(stored.invite_subject.as_deref(), Some("Please sign {document_title}"));
+        assert_eq!(stored.invite_message.as_deref(), Some("Line one\nLine two from {sender_name}"));
+        assert_eq!(stored.invite_actor.as_deref(), Some(ADMIN_ID));
+        let (_, page) = send_on(app.clone(), admin_get()).await;
+        assert!(page.contains("value=\"Please sign {document_title}\""));
+        assert!(page.contains("Subject: Please sign Engagement letter"), "preview fills synthetic values");
+        assert!(page.contains("https://sign.example.invalid/"));
+
+        let (status, review) = send_on(app.clone(), post_to("/app/admin/sign/invitation/reset", "")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(store.read().unwrap().invite_subject.is_some(), "reset review must not write");
+        let token = review_token(&review);
+        let (status, _) = send_on(app.clone(), post_to("/app/admin/sign/invitation/reset/confirm", &format!("review={token}"))).await;
+        assert_eq!(status, StatusCode::OK);
+        let stored = store.read().unwrap();
+        assert!(stored.invite_subject.is_none() && stored.invite_message.is_none());
+        let (_, page) = send_on(app, admin_get()).await;
+        assert!(page.contains(&format!("value=\"{}\"", linchpin_web::invite_template::DEFAULT_SUBJECT)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn staff_cannot_change_or_reset_invitation_text() {
+        let (store, dir) = store();
+        for (path, body) in [
+            ("/app/admin/sign/invitation/review", "subject=S&message=M"),
+            ("/app/admin/sign/invitation/confirm", "subject=S&message=M&review=x"),
+            ("/app/admin/sign/invitation/reset", ""),
+            ("/app/admin/sign/invitation/reset/confirm", "review=x"),
+        ] {
+            let (status, _) = send(state(Arc::new(StaffStub), Some(store.clone())), post_to(path, body)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        }
+        let stored = store.read().unwrap();
+        assert!(stored.invite_subject.is_none() && stored.invite_message.is_none() && stored.invite_actor.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn invalid_invitation_text_gets_422_and_nothing_is_stored() {
+        let (store, dir) = store();
+        for body in ["subject=A%0D%0ABcc%3A+x&message=ok", "subject=ok&message=Hello+%7Bfoo%7D", "subject=&message=ok"] {
+            let (status, text) = send(state(Arc::new(Stub(true)), Some(store.clone())), post_to("/app/admin/sign/invitation/review", body)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert!(text.contains("role=\"alert\"") && text.contains("aria-describedby=\"invite-error invite-fields\""), "{body}");
+            let stored = store.read().unwrap();
+            assert!(stored.invite_subject.is_none() && stored.invite_message.is_none(), "{body}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn no_store_gets_503() {
+        let (status, _) = send(state(Arc::new(Stub(true)), None), set_name("name=Acme", Some(&origin()))).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    fn invite_post(path: &str, body: &str, session: &str) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, origin())
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, format!("__Host-auth-session={session}"))
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    }
+
+    const INVITE_BODY: &str = "subject=Sign+now&message=Hello";
+
+    #[tokio::test]
+    async fn invitation_confirmation_refuses_replay_tamper_session_and_action_mismatch() {
+        let (store, dir) = store();
+        let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
+        let save_confirm =
+            |token: &str, session: &str| invite_post("/app/admin/sign/invitation/confirm", &format!("{INVITE_BODY}&review={token}"), session);
+        // A fresh token issued for the save never confirms a reset.
+        let (_, review) = send_on(app.clone(), invite_post("/app/admin/sign/invitation/review", INVITE_BODY, SESSION)).await;
+        let token = review_token(&review);
+        let (status, _) = send_on(app.clone(), invite_post("/app/admin/sign/invitation/reset/confirm", &format!("review={token}"), SESSION)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "action mismatch");
+        assert!(store.read().unwrap().invite_subject.is_none(), "action mismatch must not write");
+        // A fresh token with tampered values does not confirm.
+        let (_, review) = send_on(app.clone(), invite_post("/app/admin/sign/invitation/review", INVITE_BODY, SESSION)).await;
+        let token = review_token(&review);
+        let tampered = format!("subject=Other&message=Hello&review={token}");
+        let (status, _) = send_on(app.clone(), invite_post("/app/admin/sign/invitation/confirm", &tampered, SESSION)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "tampered values");
+        assert!(store.read().unwrap().invite_subject.is_none(), "tamper must not write");
+        // A fresh token from another session does not confirm.
+        let (_, review) = send_on(app.clone(), invite_post("/app/admin/sign/invitation/review", INVITE_BODY, SESSION)).await;
+        let token = review_token(&review);
+        let other = "f".repeat(64);
+        let (status, _) = send_on(app.clone(), save_confirm(&token, &other)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "cross-session");
+        assert!(store.read().unwrap().invite_subject.is_none(), "cross-session must not write");
+        // The refused token is consumed, so the exact confirm with it is refused too.
+        let (status, _) = send_on(app, save_confirm(&token, SESSION)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "consumed token");
+        assert!(store.read().unwrap().invite_subject.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Percent-encodes every byte outside the unreserved set, as a browser does for a form field.
+    fn form_encode(s: &str) -> String {
+        s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    }
+
+    #[tokio::test]
+    async fn two_thousand_multibyte_message_passes_the_form_cap_and_is_stored() {
+        let (store, dir) = store();
+        let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
+        // 2000 characters of 4-byte UTF-8 (emoji) is 8000 bytes, which encodes to 24000 bytes: the worst case for the form cap.
+        let message = "😀".repeat(2000);
+        let body = format!("subject=Sign+now&message={}", form_encode(&message));
+        let (status, review) = send_on(app.clone(), invite_post("/app/admin/sign/invitation/review", &body, SESSION)).await;
+        assert_eq!(status, StatusCode::OK, "2000 characters must pass review");
+        let token = review_token(&review);
+        let (status, _) = send_on(app, invite_post("/app/admin/sign/invitation/confirm", &format!("{body}&review={token}"), SESSION)).await;
+        assert_eq!(status, StatusCode::OK, "2000 characters must save");
+        assert_eq!(store.read().unwrap().invite_message.as_deref(), Some(message.as_str()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A save that exceeds the record cap fails before any write; the typed text is kept and the error shown.
+    #[tokio::test]
+    async fn failed_write_keeps_submitted_text_and_shows_an_error() {
+        let (store, dir) = store();
+        // Fill the record to just under the cap: largest firm name that still stores.
+        let fits = |n: usize| {
+            store.update(|mut s| {
+                s.firm_name = Some("n".repeat(n));
+                s
+            })
+        };
+        let (mut lo, mut hi) = (0usize, 70_000usize);
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            if fits(mid).is_ok() { lo = mid } else { hi = mid }
+        }
+        fits(lo).unwrap();
+        let before = std::fs::read(dir.join("firm-settings.bin")).unwrap();
+        let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
+        let (_, review) = send_on(app.clone(), invite_post("/app/admin/sign/invitation/review", INVITE_BODY, SESSION)).await;
+        let token = review_token(&review);
+        let (status, page) = send_on(app, invite_post("/app/admin/sign/invitation/confirm", &format!("{INVITE_BODY}&review={token}"), SESSION)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(page.contains("Could not save the invitation text"), "failed write must show an error");
+        assert!(page.contains("id=\"invite-subject\"") && page.contains("value=\"Sign now\""), "submitted subject must be kept");
+        assert!(page.contains(">Hello</textarea>"), "submitted message must be kept");
+        assert_eq!(std::fs::read(dir.join("firm-settings.bin")).unwrap(), before, "refused write must not touch the record");
+        assert!(store.read().unwrap().invite_subject.is_none(), "failed write must not change the saved text");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn corrupt_invitation_store_gives_no_false_preview() {
+        let (store, dir) = store();
+        store.set_invitation(Some(("Subj".into(), "Msg".into())), ADMIN_ID).unwrap();
+        let path = dir.join("firm-settings.bin");
+        let mut record = std::fs::read(&path).unwrap();
+        let last = record.len() - 1;
+        record[last] ^= 0xff;
+        std::fs::write(&path, &record).unwrap();
+        let (status, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!body.contains("Subject: Please sign"), "built-in preview must not replace an unreadable store");
+        assert!(!body.contains("name=\"subject\" type=\"text\" required maxlength"), "no editable form over unknown saved text");
+        assert!(body.contains("Invitation text is unavailable"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn corrupt_invitation_store_save_keeps_typed_text_without_preview() {
+        let (store, dir) = store();
+        store.set_invitation(Some(("Subj".into(), "Msg".into())), ADMIN_ID).unwrap();
+        let path = dir.join("firm-settings.bin");
+        let mut record = std::fs::read(&path).unwrap();
+        let last = record.len() - 1;
+        record[last] ^= 0xff;
+        std::fs::write(&path, &record).unwrap();
+        let app = routes(state(Arc::new(Stub(true)), Some(store)));
+        let (_, review) = send_on(app.clone(), invite_post("/app/admin/sign/invitation/review", INVITE_BODY, SESSION)).await;
+        let token = review_token(&review);
+        let (status, page) = send_on(app, invite_post("/app/admin/sign/invitation/confirm", &format!("{INVITE_BODY}&review={token}"), SESSION)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(page.contains("Could not save the invitation text"), "failed save must show an error");
+        assert!(page.contains("Sign now"), "typed subject must be kept");
+        assert!(!page.contains("Subject: Please sign"), "built-in preview must not replace an unreadable store");
+        assert_eq!(std::fs::read(&path).unwrap(), record, "unreadable record must not be overwritten");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn invitation_review_returns_no_store_headers() {
+        let (store, dir) = store();
+        let app = routes(state(Arc::new(Stub(true)), Some(store)));
+        let res = app.oneshot(invite_post("/app/admin/sign/invitation/review", INVITE_BODY, SESSION)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn admin_page_never_shows_the_state_dir_path() {
+        let (store, dir) = store();
+        let (status, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Firm name"), "firm section must render");
+        // AppState carries no credential file paths, so the state dir is the only path to check.
+        assert!(!body.contains(dir.to_str().unwrap()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn confirm_req(name: &str, review: &str, session: &str) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri("/app/admin/firm/name/confirm")
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, origin())
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, format!("__Host-auth-session={session}"))
+            .body(Body::from(format!("name={name}&review={review}")))
+            .unwrap()
+    }
+
+    fn review_token(body: &str) -> String {
+        let start = body.find("name=\"review\" value=\"").expect("review field") + "name=\"review\" value=\"".len();
+        body[start..].split('"').next().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn confirmation_writes_once_and_refuses_replay() {
+        let (store, dir) = store();
+        let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
+        let (status, body) = send_on(app.clone(), set_name("name=Acme", Some(&origin()))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(store.read().unwrap().firm_name.is_none(), "step 1 must not write");
+        let token = review_token(&body);
+        let (status, saved) = send_on(app.clone(), confirm_req("Acme", &token, SESSION)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(saved.contains("Firm name saved."));
+        assert_eq!(store.read().unwrap().firm_name.as_deref(), Some("Acme"));
+        let (status, _) = send_on(app, confirm_req("Acme", &token, SESSION)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "replay must not write");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn confirmation_refuses_missing_tampered_and_substituted_tokens() {
+        let (store, dir) = store();
+        let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
+        let (status, _) = send_on(app.clone(), confirm_req("Acme", "", SESSION)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "missing token");
+        let (_, body) = send_on(app.clone(), set_name("name=Acme", Some(&origin()))).await;
+        let token = review_token(&body);
+        let (status, _) = send_on(app.clone(), confirm_req("Other", &token, SESSION)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "name substitution");
+        // A fresh token for the same name must still fail when the name is substituted at confirm time.
+        let (_, body) = send_on(app.clone(), set_name("name=Acme", Some(&origin()))).await;
+        let fresh = review_token(&body);
+        let (status, _) = send_on(app.clone(), confirm_req("Other", &fresh, SESSION)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "fresh token, substituted name");
+        let (_, body) = send_on(app.clone(), set_name("name=Acme", Some(&origin()))).await;
+        let other_session_token = review_token(&body);
+        let (status, _) = send_on(app.clone(), confirm_req("Acme", &other_session_token, &"1".repeat(64))).await;
+        assert_eq!(status, StatusCode::CONFLICT, "other session");
+        assert!(store.read().unwrap().firm_name.is_none(), "settings must not change");
+        assert!(store.read().unwrap().firm_name_history.is_empty(), "history must not change");
+        // A failed attempt consumes its token (one use), so the valid session needs its own new token.
+        let (_, body) = send_on(app.clone(), set_name("name=Acme", Some(&origin()))).await;
+        let valid = review_token(&body);
+        let (status, _) = send_on(app, confirm_req("Acme", &valid, SESSION)).await;
+        assert_eq!(status, StatusCode::OK, "valid session still accepted");
+        assert_eq!(store.read().unwrap().firm_name.as_deref(), Some("Acme"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn audit_is_recorded_only_after_successful_save() {
+        let (store, dir) = store();
+        let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
+        let _ = send_on(app.clone(), set_name("name=A%0D%0AB", Some(&origin()))).await;
+        assert!(store.read().unwrap().firm_name_history.is_empty());
+        let (_, body) = send_on(app.clone(), set_name("name=Acme", Some(&origin()))).await;
+        let token = review_token(&body);
+        let _ = send_on(app, confirm_req("Acme", &token, SESSION)).await;
+        assert_eq!(store.read().unwrap().firm_name_history.len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Counts remote TLS reads, so a test can prove the POST steps make none.
+    struct CountingTls(std::sync::atomic::AtomicUsize);
+    impl Exchange for CountingTls {
+        fn exchange(&self, _t: Secret) -> AuthResult<()> {
+            Ok(())
+        }
+        fn exchange_identity(&self, _t: Secret) -> AuthResult<(String, bool)> {
+            Ok((ADMIN_ID.to_owned(), true))
+        }
+        fn tls_mode(&self) -> AuthResult<linchpin_auth_client::TlsMode> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(linchpin_auth_client::TlsMode { tls: "reverse_proxy".to_owned(), auth_installation_id: "lpa_test".into() })
+        }
+    }
+
+    #[tokio::test]
+    async fn firm_name_post_steps_make_no_tls_request() {
+        let (store, dir) = store();
+        let counting = Arc::new(CountingTls(Default::default()));
+        let app = routes(state(counting.clone(), Some(store.clone())));
+        let (_, body) = send_on(app.clone(), set_name("name=Acme", Some(&origin()))).await;
+        let token = review_token(&body);
+        let _ = send_on(app.clone(), set_name("name=A%0D%0AB", Some(&origin()))).await;
+        let _ = send_on(app.clone(), confirm_req("Acme", &token, SESSION)).await;
+        assert_eq!(counting.0.load(std::sync::atomic::Ordering::SeqCst), 0, "POST steps must not read TLS");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn no_plan_still_shows_firm_and_sign_sections() {
+        let (store, dir) = store();
+        let mut app_state = state(Arc::new(Stub(true)), Some(store));
+        app_state.plan = None;
+        let (status, body) = send(app_state, admin_get()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("id=\"h-firm\""), "firm section must render without Plan");
+        assert!(body.contains("id=\"h-security\""), "security section must render without Plan");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn corrupt_store_is_not_shown_as_unset() {
+        let (store, dir) = store();
+        std::fs::write(dir.join("firm-settings.bin"), b"not a record").unwrap();
+        let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
+        assert!(body.contains("Unavailable"));
+        assert!(!body.contains("Not set"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Reports a TLS mode, as the real Auth bridge does on success.
+    struct TlsStub(&'static str);
+    impl Exchange for TlsStub {
+        fn exchange(&self, _t: Secret) -> AuthResult<()> {
+            Ok(())
+        }
+        fn exchange_identity(&self, _t: Secret) -> AuthResult<(String, bool)> {
+            Ok((ADMIN_ID.to_owned(), true))
+        }
+        fn tls_mode(&self) -> AuthResult<linchpin_auth_client::TlsMode> {
+            Ok(linchpin_auth_client::TlsMode { tls: self.0.to_owned(), auth_installation_id: "lpa_test".into() })
+        }
+    }
+
+    #[tokio::test]
+    async fn tls_mode_is_shown_only_when_auth_reports_it() {
+        let (store, dir) = store();
+        let (_, body) = send(state(Arc::new(TlsStub("reverse_proxy")), Some(store)), admin_get()).await;
+        assert!(body.contains("id=\"h-tls\""));
+        assert!(body.contains("reverse_proxy"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn tls_mode_is_unavailable_when_auth_cannot_report_it() {
+        let (store, dir) = store();
+        let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
+        assert!(body.contains("Auth TLS mode (Shown)</dt><dd>Unavailable"));
+        assert!(!body.contains("private_firm"));
+        assert!(!body.contains("reverse_proxy"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn credential_rows_say_not_checked_without_a_successful_read() {
+        let (store, dir) = store();
+        let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
+        assert!(body.contains("Licensing credential (Status)</dt><dd>Not checked"));
+        assert!(!body.contains("Licensing credential (Status)</dt><dd>Set"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+// ── #278: Sign submission relay ─────────────────────────────────────────────
+
+mod sign_relay {
+    use super::*;
+    use linchpin_auth_client::admission::{AdmissionError, Phase, SignGrant, SignOperation};
+    use linchpin_web::{
+        firm_sign::{FirmError, FirmForward, Method as FirmMethod, Request as FirmRequest},
+        router::{SignAuthorize, SignExchange, SignIdentity, SignState},
+        share::{ModuleFiles, Reply},
+    };
+
+    const USER: &str = "0123456789abcdef0123456789abcdef";
+    const OTHER: &str = "fedcba9876543210fedcba9876543210";
+    const DELEGATED: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    pub(super) struct Auth {
+        exchange: Mutex<Option<AuthResult<SignIdentity>>>,
+        refusal: Mutex<Option<(SignOperation, Phase, AdmissionError)>>,
+        calls: Mutex<Vec<(SignOperation, Phase, String, String)>>,
+    }
+
+    impl SignExchange for Auth {
+        fn exchange(&self, _session: Secret) -> AuthResult<SignIdentity> {
+            self.exchange.lock().unwrap().take().unwrap_or_else(|| {
+                Ok(SignIdentity {
+                    delegated: Arc::new(Secret::from_string(DELEGATED.into())),
+                    user_id: USER.into(),
+                    profile: linchpin_auth_client::session_bridge::SignProfile {
+                        display_name: "Synthetic Owner".into(),
+                        email: "owner@example.invalid".into(),
+                    },
+                })
+            })
+        }
+    }
+
+    impl SignAuthorize for Auth {
+        fn check(
+            &self,
+            _subject: &Secret,
+            operation: SignOperation,
+            phase: Phase,
+            target_id: &str,
+            owner: Option<&str>,
+        ) -> Result<SignGrant, AdmissionError> {
+            self.calls.lock().unwrap().push((operation, phase, target_id.into(), owner.unwrap_or_default().into()));
+            if self.refusal.lock().unwrap().as_ref().is_some_and(|(o, p, _)| *o == operation && *p == phase) {
+                return Err(self.refusal.lock().unwrap().take().unwrap().2);
+            }
+            Ok(SignGrant {
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(2),
+                user_id: USER.into(),
+                device_id: "device".into(),
+                owner_user_id: None,
+            })
+        }
+    }
+
+    pub(super) struct Firm {
+        answer: Mutex<Option<Result<Reply, FirmError>>>,
+        calls: Mutex<Vec<(FirmMethod, String, String, Vec<u8>)>>,
+        name: String,
+        fail_destination: Mutex<bool>,
+    }
+
+    impl FirmForward for Firm {
+        fn send(&self, request: FirmRequest<'_>) -> Result<Reply, FirmError> {
+            self.calls.lock().unwrap().push((request.method, request.submission_id.into(), request.user_id.into(), request.body.to_vec()));
+            self.answer.lock().unwrap().take().unwrap_or(Err(FirmError::NotSent))
+        }
+        fn destination(&self, _: &str) -> Result<linchpin_web::firm_sign::Destination, FirmError> {
+            if *self.fail_destination.lock().unwrap() {
+                return Err(FirmError::NotSent);
+            }
+            Ok(linchpin_web::firm_sign::Destination {
+                destination_id: "synthetic-dest".into(),
+                destination_name: Some(self.name.clone()),
+                firm_mail_ready: true,
+            })
+        }
+        fn recipients(&self, _: &str, _: &str) -> Result<Vec<linchpin_web::firm_sign::Recipient>, FirmError> {
+            Ok(vec![linchpin_web::firm_sign::Recipient { id: 17, email: "signer@example.invalid".into(), signing_order: 1 }])
+        }
+        fn recipient_link(&self, _: &str, _: &str, _: u64) -> Result<zeroize::Zeroizing<String>, FirmError> {
+            Ok(zeroize::Zeroizing::new("https://sign.example.invalid/sign/synthetic-token".into()))
+        }
+    }
+
+    /// Makes the firm destination lookup fail.
+    pub(super) fn fail_destination(firm: &Firm) {
+        *firm.fail_destination.lock().unwrap() = true;
+    }
+
+    /// Refuses the next admission check for `operation` at `phase`.
+    pub(super) fn refuse(auth: &Auth, operation: SignOperation, phase: Phase) {
+        *auth.refusal.lock().unwrap() = Some((operation, phase, AdmissionError::Denied));
+    }
+
+    pub(super) fn state(answer: Result<Reply, FirmError>) -> (AppState, Arc<Auth>, Arc<Firm>) {
+        let auth = Arc::new(Auth { exchange: Mutex::new(None), refusal: Mutex::new(None), calls: Mutex::new(vec![]) });
+        let firm = Arc::new(Firm {
+            answer: Mutex::new(Some(answer)),
+            calls: Mutex::new(vec![]),
+            name: "Synthetic Destination".into(),
+            fail_destination: Mutex::new(false),
+        });
+        let sign = SignState {
+            exchange: auth.clone(),
+            admission: auth.clone(),
+            firm: firm.clone(),
+            files: Arc::new(ModuleFiles { js: "js".into(), wasm: "\0asm".into() }),
+            installation_id: "lps_11111111111111111111111111111111".into(),
+            drafts: None,
+            mail: None,
+        };
+        let app = AppState {
+            bridge: Arc::new(Stub(true)),
+            expected_hostname: Arc::from(HOST),
+            plan: None,
+            share: None,
+            sign: Some(Arc::new(sign)),
+            licence: None,
+            firm_settings: None,
+            firm_reviews: Arc::default(),
+            credential_checks: Default::default(),
+            deployment_id: None,
+            auth_installation_id: "lpa_test".into(),
+            sign_installation_id: None,
+            members: None,
+            share_management: None,
+        };
+        (app, auth, firm)
+    }
+
+    pub(super) fn mount(answer: Result<Reply, FirmError>, dir: &sign_drafts::Dir) -> (AppState, Arc<Auth>, Arc<Firm>) {
+        let (mut app, auth, firm) = state(answer);
+        let cfg = Arc::get_mut(app.sign.as_mut().unwrap()).unwrap();
+        cfg.drafts = Some(Arc::new(linchpin_web::sign_drafts::DraftStore::open(&dir.0).unwrap()));
+        cfg.mail = Some(Arc::new(linchpin_sendmail::FakeSink::new()));
+        (app, auth, firm)
+    }
+
+    async fn saved(app: &AppState) -> (String, serde_json::Value) {
+        let created = send(app.clone(), draft_call("POST", "", serde_json::json!({"pdf": "JVBERi0xLjQKJSVFT0YK", "package": {"signing_order":"parallel", "recipients":[{"email":"signer@example.invalid"}]}}))).await;
+        assert_eq!(created.0, StatusCode::CREATED);
+        let d: serde_json::Value = serde_json::from_str(&created.1).unwrap();
+        let id = d["id"].as_str().unwrap();
+        (id.into(), serde_json::json!({"revision": d["revision"], "destination_id":"synthetic-dest"}))
+    }
+
+    #[tokio::test]
+    async fn malformed_post_reply_is_unknown_and_never_echoes_upstream_text() {
+        for answer in [
+            Ok(Reply { status: 200, body: br#"{"status":"send_accepted","error":"https://sign.example/secret"}"#.to_vec() }),
+            Err(FirmError::TooLarge),
+        ] {
+            let dir = sign_drafts::Dir::new();
+            let (app, _, _) = mount(answer, &dir);
+            let (id, confirm) = saved(&app).await;
+            let (status, body) = send(app, draft_call("POST", &format!("/{id}/send"), confirm)).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(body, r#"{"error":"outcome_unknown"}"#);
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_session_and_auth_denial_never_call_the_firm() {
+        let dir = sign_drafts::Dir::new();
+        let (app, auth, firm) = mount(Err(FirmError::Unknown), &dir);
+        let (id, confirm) = saved(&app).await;
+        let path = format!("/{id}/send");
+        auth.calls.lock().unwrap().clear();
+        let mut no_cookie = draft_call("POST", &path, confirm.clone());
+        no_cookie.headers_mut().remove(header::COOKIE);
+        assert_eq!(send(app.clone(), no_cookie).await.0, StatusCode::UNAUTHORIZED);
+        assert!(auth.calls.lock().unwrap().is_empty() && firm.calls.lock().unwrap().is_empty());
+
+        for phase in [Phase::Admission, Phase::Effect] {
+            *auth.refusal.lock().unwrap() = Some((SignOperation::SubmissionSend, phase, AdmissionError::Denied));
+            assert_eq!(send(app.clone(), draft_call("POST", &path, confirm.clone())).await.0, StatusCode::FORBIDDEN);
+            let store = app.sign.as_ref().unwrap().drafts.as_ref().unwrap();
+            assert!(store.submission(&id, USER).unwrap().is_none(), "denial at {phase:?} must not reserve a Send");
+            assert!(firm.calls.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn post_requires_exact_host_origin_id_and_content_type() {
+        let dir = sign_drafts::Dir::new();
+        let (app, _, firm) = mount(Err(FirmError::Unknown), &dir);
+        let (id, confirm) = saved(&app).await;
+        let path = format!("/{id}/send");
+        let cases = [
+            (header::HOST, "other.example", StatusCode::MISDIRECTED_REQUEST),
+            (header::ORIGIN, "https://alternate.example.invalid", StatusCode::FORBIDDEN),
+            (header::CONTENT_TYPE, "text/plain", StatusCode::UNSUPPORTED_MEDIA_TYPE),
+        ];
+        for (key, value, want) in cases {
+            for duplicate in [true, false] {
+                let mut request = draft_call("POST", &path, confirm.clone());
+                if duplicate {
+                    request.headers_mut().append(key.clone(), value.parse().unwrap());
+                } else {
+                    request.headers_mut().insert(key.clone(), value.parse().unwrap());
+                }
+                assert_eq!(send(app.clone(), request).await.0, want, "{key}");
+            }
+        }
+        assert_eq!(send(app, draft_call("POST", "/short/send", confirm)).await.0, StatusCode::BAD_REQUEST);
+        assert!(firm.calls.lock().unwrap().is_empty());
+    }
+
+    fn draft_call(method: &str, path: &str, payload: serde_json::Value) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(format!("/app/sign/api/drafts{path}"))
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+            .header(header::AUTHORIZATION, "Bearer not-a-firm-credential")
+            .header("x-linchpin-user", OTHER)
+            .body(Body::from(payload.to_string()))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn lost_response_recovers_after_reopen_without_a_second_post() {
+        use linchpin_web::{firm_sign::sha256_hex, sign_drafts::DraftStore};
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).unwrap();
+        let dir = std::env::temp_dir().join(format!("sign-http-{}", sha256_hex(&random)));
+        let (mut app, auth, firm) = state(Err(FirmError::Unknown));
+        let state = Arc::get_mut(app.sign.as_mut().unwrap()).unwrap();
+        state.drafts = Some(Arc::new(DraftStore::open(&dir).unwrap()));
+        let sink = Arc::new(linchpin_sendmail::FakeSink::new());
+        state.mail = Some(sink.clone());
+        let created = send(app.clone(), draft_call("POST", "", serde_json::json!({"pdf": "JVBERi0xLjQKJSVFT0YK", "package": {"signing_order":"parallel", "recipients":[{"email":"signer@example.invalid"}]}}))).await;
+        assert_eq!(created.0, StatusCode::CREATED);
+        assert!(firm.calls.lock().unwrap().is_empty());
+        let draft: serde_json::Value = serde_json::from_str(&created.1).unwrap();
+        let id = draft["id"].as_str().unwrap();
+        let path = format!("/{id}/send");
+        let confirm = serde_json::json!({"revision": draft["revision"], "destination_id": "synthetic-dest"});
+        assert_eq!(send(app.clone(), draft_call("POST", &path, confirm.clone())).await.1, r#"{"error":"outcome_unknown"}"#);
+        let calls = firm.calls.lock().unwrap().clone();
+        let [(FirmMethod::Post, request_id, user, body)] = calls.as_slice() else {
+            panic!("expected one POST");
+        };
+        assert_eq!(user, USER);
+        assert!(auth.calls.lock().unwrap().iter().any(|(op, phase, target, owner)| *op == SignOperation::SubmissionSend
+            && *phase == Phase::Effect
+            && target == request_id
+            && owner == USER));
+        Arc::get_mut(app.sign.as_mut().unwrap()).unwrap().drafts = None;
+        Arc::get_mut(app.sign.as_mut().unwrap()).unwrap().drafts = Some(Arc::new(DraftStore::open(&dir).unwrap()));
+        assert_eq!(send(app.clone(), draft_call("POST", &path, confirm)).await.0, StatusCode::CONFLICT);
+        let response = serde_json::json!({ "request_id": request_id, "snapshot_sha256": sha256_hex(body), "status": "send_accepted", "reason": "", "signing_links": [{"url":"https://sign.example.invalid/sign/synthetic-secret"}] });
+        *firm.answer.lock().unwrap() = Some(Ok(Reply { status: 200, body: response.to_string().into_bytes() }));
+        let recovered = send(app.clone(), draft_call("GET", &format!("/{id}/status"), serde_json::Value::Null)).await;
+        assert_eq!(recovered.0, StatusCode::OK);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&recovered.1).unwrap(), serde_json::json!({"status":"send_accepted","mail":"pending"}));
+        assert!(sink.deliveries().is_empty(), "status must not send mail");
+        for _ in 0..2 {
+            let mail = send(app.clone(), draft_call("POST", &format!("/{id}/invitations"), serde_json::json!({}))).await;
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&mail.1).unwrap(), serde_json::json!({"status":"send_accepted","mail":"accepted"}));
+        }
+        let deliveries = sink.deliveries();
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].0, "signer@example.invalid");
+        assert!(deliveries[0].1.contains("Reply-To: owner@example.invalid"));
+        let store = app.sign.as_ref().unwrap().drafts.as_ref().unwrap();
+        assert!(store.read(id).unwrap().pdf.is_empty());
+        assert_eq!(firm.calls.lock().unwrap().iter().map(|call| call.0).collect::<Vec<_>>(), [FirmMethod::Post, FirmMethod::Get]);
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn get_checks_read_admission_and_maps_transport_outcomes() {
+        for first in [FirmError::NotSent, FirmError::Unknown, FirmError::TooLarge, FirmError::Invalid] {
+            let no_send = matches!(first, FirmError::NotSent | FirmError::Invalid);
+            let dir = sign_drafts::Dir::new();
+            let (app, auth, firm) = mount(Err(first), &dir);
+            let (id, confirm) = saved(&app).await;
+            let (status, _) = send(app.clone(), draft_call("POST", &format!("/{id}/send"), confirm)).await;
+            assert_eq!(status, if no_send { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::CONFLICT });
+            // A missing remote transaction is not evidence the original request was unsent.
+            *firm.answer.lock().unwrap() = Some(Ok(Reply { status: 404, body: br#"{"error":"not_found"}"#.to_vec() }));
+            auth.calls.lock().unwrap().clear();
+            let (status, body) = send(app, draft_call("GET", &format!("/{id}/status"), serde_json::Value::Null)).await;
+            assert_eq!(status, if no_send { StatusCode::OK } else { StatusCode::CONFLICT });
+            assert!(body.contains(if no_send { "not_sent" } else { "outcome_unknown" }));
+            let calls = auth.calls.lock().unwrap();
+            assert_eq!(calls[0].0, SignOperation::SubmissionRead);
+            assert_eq!(calls[0].1, Phase::Admission);
+        }
+    }
+
+    #[tokio::test]
+    async fn invitation_uses_firm_subject_then_draft_message_then_server_link() {
+        use linchpin_web::{firm_settings::FirmSettingsStore, firm_sign::sha256_hex, sign_drafts::DraftStore};
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).unwrap();
+        let dir = std::env::temp_dir().join(format!("sign-invite-{}", sha256_hex(&random)));
+        let (mut app, _, firm) = state(Err(FirmError::Unknown));
+        let sign = Arc::get_mut(app.sign.as_mut().unwrap()).unwrap();
+        sign.drafts = Some(Arc::new(DraftStore::open(&dir).unwrap()));
+        let sink = Arc::new(linchpin_sendmail::FakeSink::new());
+        sign.mail = Some(sink.clone());
+        let settings = Arc::new(FirmSettingsStore::open(&dir).unwrap());
+        settings
+            .update(|mut s| {
+                s.firm_name = Some("Synthetic Law LLP".into());
+                s.invite_subject = Some("Sign {document_title} for {firm_name}".into());
+                s.invite_message = Some("Firm default from {sender_name}.".into());
+                s
+            })
+            .unwrap();
+        app.firm_settings = Some(settings.clone());
+        let package = serde_json::json!({"signing_order":"parallel", "title":"Synthetic Lease", "message":"Draft note from {sender_name}.", "recipients":[{"email":"signer@example.invalid"}]});
+        let created = send(app.clone(), draft_call("POST", "", serde_json::json!({"pdf": "JVBERi0xLjQKJSVFT0YK", "package": package}))).await;
+        assert_eq!(created.0, StatusCode::CREATED);
+        let draft: serde_json::Value = serde_json::from_str(&created.1).unwrap();
+        let id = draft["id"].as_str().unwrap();
+        let confirm = serde_json::json!({"revision": draft["revision"], "destination_id": "synthetic-dest"});
+        send(app.clone(), draft_call("POST", &format!("/{id}/send"), confirm)).await;
+        let calls = firm.calls.lock().unwrap().clone();
+        let [(FirmMethod::Post, request_id, _, body)] = calls.as_slice() else { panic!("expected one POST") };
+        let response = serde_json::json!({ "request_id": request_id, "snapshot_sha256": sha256_hex(body), "status": "send_accepted", "reason": "", "signing_links": [{"url":"https://sign.example.invalid/sign/synthetic-secret"}] });
+        *firm.answer.lock().unwrap() = Some(Ok(Reply { status: 200, body: response.to_string().into_bytes() }));
+        send(app.clone(), draft_call("GET", &format!("/{id}/status"), serde_json::Value::Null)).await;
+        send(app.clone(), draft_call("POST", &format!("/{id}/invitations"), serde_json::json!({}))).await;
+        let deliveries = sink.deliveries();
+        assert_eq!(deliveries.len(), 1);
+        let mail = &deliveries[0].1;
+        assert!(mail.contains("\r\nSubject: Sign Synthetic Lease for Synthetic Law LLP\r\n"));
+        let at = |needle: &str| mail.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
+        // The stub firm always returns "synthetic-token"; recipient_link does not go to the network.
+        assert!(at("Draft note from Synthetic Owner.") < at("https://sign.example.invalid/sign/synthetic-token"));
+        assert!(!mail.contains("Firm default"), "the draft message wins over the firm default");
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn defaults_endpoint_returns_firm_message_or_built_in_default() {
+        use linchpin_web::{firm_settings::FirmSettingsStore, firm_sign::sha256_hex, invite_template::DEFAULT_MESSAGE, sign_drafts::DraftStore};
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).unwrap();
+        let dir = std::env::temp_dir().join(format!("sign-defaults-{}", sha256_hex(&random)));
+        let (mut app, _, _) = state(Err(FirmError::Unknown));
+        Arc::get_mut(app.sign.as_mut().unwrap()).unwrap().drafts = Some(Arc::new(DraftStore::open(&dir).unwrap()));
+        let get = || {
+            Request::builder()
+                .uri("/app/sign/api/defaults")
+                .header(header::HOST, HOST)
+                .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        let res = routes(app.clone()).oneshot(get()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+        let body = axum::body::to_bytes(res.into_body(), 1 << 16).await.unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap()["message"], DEFAULT_MESSAGE);
+
+        let settings = Arc::new(FirmSettingsStore::open(&dir).unwrap());
+        settings
+            .update(|mut s| {
+                s.invite_message = Some("Firm text from {sender_name}.".into());
+                s
+            })
+            .unwrap();
+        app.firm_settings = Some(settings);
+        let res = routes(app).oneshot(get()).await.unwrap();
+        let body = axum::body::to_bytes(res.into_body(), 1 << 16).await.unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap()["message"], "Firm text from {sender_name}.");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn corrupt_configured_settings_defaults_is_503_not_builtin() {
+        use linchpin_web::{firm_settings::FirmSettingsStore, invite_template::DEFAULT_MESSAGE};
+        let dir = sign_drafts::Dir::new();
+        let (mut app, _, _) = sign_relay::mount(Err(FirmError::Unknown), &dir);
+        app.firm_settings = Some(Arc::new(FirmSettingsStore::open(&dir.0).unwrap()));
+        std::fs::write(dir.0.join("firm-settings.bin"), b"not a record").unwrap();
+        let res = routes(app).oneshot(sign_defaults_get()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+        let body = axum::body::to_bytes(res.into_body(), 1 << 16).await.unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(body.contains("firm_settings_unavailable"));
+        assert!(!body.contains(DEFAULT_MESSAGE), "corrupt settings must not fall back to the built-in text");
+    }
+
+    #[tokio::test]
+    async fn corrupt_settings_send_is_503_before_any_submission() {
+        use linchpin_web::{firm_settings::FirmSettingsStore, sign_drafts::DraftStore};
+        let dir = sign_drafts::Dir::new();
+        let (mut app, auth, firm) = mount(Err(FirmError::Unknown), &dir);
+        let sink = Arc::new(linchpin_sendmail::FakeSink::new());
+        Arc::get_mut(app.sign.as_mut().unwrap()).unwrap().mail = Some(sink.clone());
+        let (id, confirm) = saved(&app).await;
+        std::fs::write(dir.0.join("firm-settings.bin"), b"not a record").unwrap();
+        app.firm_settings = Some(Arc::new(FirmSettingsStore::open(&dir.0).unwrap()));
+        auth.calls.lock().unwrap().clear();
+        let res = routes(app).oneshot(draft_call("POST", &format!("/{id}/send"), confirm)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+        let body = axum::body::to_bytes(res.into_body(), 1 << 16).await.unwrap();
+        assert_eq!(body.as_ref(), br#"{"error":"firm_settings_unavailable"}"#);
+        assert!(firm.calls.lock().unwrap().is_empty(), "no firm submission");
+        let drafts = DraftStore::open(&dir.0).unwrap();
+        assert!(drafts.read(&id).unwrap().submission.is_none(), "no local submission reservation");
+        assert!(sink.deliveries().is_empty(), "no mail delivered");
+    }
+
+    fn sign_defaults_get() -> Request<Body> {
+        Request::builder()
+            .uri("/app/sign/api/defaults")
+            .header(header::HOST, HOST)
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+            .body(Body::empty())
+            .unwrap()
+    }
+}
+
+// ── #383: destination in the admin Sign section and the signed-in shell header ──
+
+mod destination_shell {
+    use super::*;
+    use linchpin_auth_client::admission::{Phase, SignOperation};
+    use linchpin_web::firm_settings::FirmSettingsStore;
+
+    fn store() -> (Arc<FirmSettingsStore>, std::path::PathBuf) {
+        let mut raw = [0u8; 8];
+        getrandom::fill(&mut raw).unwrap();
+        let suffix: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        let root = std::env::temp_dir().join(format!("linchpin-web-dest-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = root.join(suffix);
+        (Arc::new(FirmSettingsStore::open(&dir).unwrap()), dir)
+    }
+
+    /// Sign-enabled app with an admin session and an optional firm store.
+    fn sign_app(store: Option<Arc<FirmSettingsStore>>, dir: &sign_drafts::Dir) -> (AppState, Arc<sign_relay::Auth>, Arc<sign_relay::Firm>) {
+        let (mut app, auth, firm) = sign_relay::mount(Ok(linchpin_web::share::Reply { status: 200, body: vec![] }), dir);
+        app.firm_settings = store;
+        (app, auth, firm)
+    }
+
+    fn admin_get() -> Request<Body> {
+        sign_get("/app/admin")
+    }
+
+    fn sign_get(path: &str) -> Request<Body> {
+        Request::builder()
+            .uri(path)
+            .header(header::HOST, HOST)
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn state(bridge: Arc<dyn Exchange>, store: Option<Arc<FirmSettingsStore>>) -> AppState {
+        AppState {
+            bridge,
+            expected_hostname: Arc::from(HOST),
+            plan: Some(Arc::new(StubPlan)),
+            share: None,
+            sign: None,
+            licence: None,
+            firm_settings: store,
+            firm_reviews: Arc::default(),
+            credential_checks: Default::default(),
+            deployment_id: None,
+            auth_installation_id: "lpa_test".into(),
+            sign_installation_id: None,
+            members: None,
+            share_management: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn admin_sign_section_shows_destination_id_and_name() {
+        let dir = sign_drafts::Dir::new();
+        let (app, _, _) = sign_app(None, &dir);
+        let (_, body) = send(app, admin_get()).await;
+        assert!(body.contains("<dt>Destination ID (Shown)</dt><dd><code>synthetic-dest</code></dd>"), "{body}");
+        assert!(body.contains("<dt>Destination name (Shown)</dt><dd>Synthetic Destination</dd>"), "{body}");
+        assert!(body.contains("Firm mail configured (Status)</dt><dd>Ready Checked at Unix time "), "{body}");
+    }
+
+    #[tokio::test]
+    async fn admin_sign_section_says_not_permitted_when_admission_denies_disclosure() {
+        let dir = sign_drafts::Dir::new();
+        let (app, auth, _) = sign_app(None, &dir);
+        sign_relay::refuse(&auth, SignOperation::DraftList, Phase::Disclosure);
+        let (status, body) = send(app, admin_get()).await;
+        assert_eq!(status, StatusCode::OK, "admin page must still render");
+        assert!(body.contains("Not permitted for this account."), "{body}");
+        assert!(!body.contains("synthetic-dest"), "denied destination must not be disclosed");
+        assert!(!body.contains("Synthetic Destination"));
+        assert!(!body.contains("Checked at Unix time"));
+    }
+
+    #[tokio::test]
+    async fn admin_sign_section_says_unavailable_when_the_firm_fails() {
+        let dir = sign_drafts::Dir::new();
+        let (app, _, firm) = sign_app(None, &dir);
+        sign_relay::fail_destination(&firm);
+        let (_, body) = send(app, admin_get()).await;
+        assert!(body.contains("<dd>Unavailable</dd>"), "{body}");
+        assert!(!body.contains("synthetic-dest"));
+        assert!(!body.contains("Checked at Unix time"));
+    }
+
+    #[tokio::test]
+    async fn admin_sign_section_has_no_check_time_when_sign_is_not_configured() {
+        let (_, body) = send(state(Arc::new(Stub(true)), None), admin_get()).await;
+        assert!(body.contains("Sign is not configured."), "{body}");
+        assert!(!body.contains("Checked at Unix time"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn admin_sign_section_names_hosted_sign_as_destination_owner() {
+        let dir = sign_drafts::Dir::new();
+        let (app, _, _) = sign_app(None, &dir);
+        let (_, body) = send(app, admin_get()).await;
+        assert!(body.contains("changes the filing destination in the hosted Sign service"), "{body}");
+        assert!(!body.contains("outside this page"), "{body}");
+        assert!(body.contains("<code>expected_hostname</code>"), "{body}");
+        assert!(body.contains("<code>licence.deployment_id</code>"), "{body}");
+        assert!(body.contains("<code>tls</code>"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn destination_route_uses_the_same_admission_path() {
+        let dir = sign_drafts::Dir::new();
+        let (app, auth, _) = sign_app(None, &dir);
+        sign_relay::refuse(&auth, SignOperation::DraftList, Phase::Disclosure);
+        let (status, body) = send(app, sign_get("/app/sign/api/destination")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(!body.contains("synthetic-dest"));
+    }
+
+    #[tokio::test]
+    async fn shell_header_shows_escaped_firm_name_on_non_admin_pages() {
+        let (store, dir) = store();
+        store.set_firm_name("<img src=x onerror=alert(1)> & Co", ADMIN_ID).unwrap();
+        let (_, body) = send(state(Arc::new(StaffStub), Some(store)), sign_get("/app/profile")).await;
+        assert!(body.contains("&lt;img src=x onerror=alert(1)&gt; &amp; Co"), "{body}");
+        assert!(!body.contains("<img src=x"), "firm name must be escaped");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn shell_header_shows_unavailable_for_a_corrupt_store() {
+        let (store, dir) = store();
+        std::fs::write(dir.join("firm-settings.bin"), b"not a record").unwrap();
+        let (_, body) = send(state(Arc::new(StaffStub), Some(store)), sign_get("/app/profile")).await;
+        assert!(body.contains("Firm name unavailable"), "{body}");
+        assert!(!body.contains("Firm name not set"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn no_plan_admin_page_still_shows_firm_sign_and_identifiers() {
+        let (store, dir) = store();
+        let mut app = state(Arc::new(Stub(true)), Some(store));
+        app.plan = None;
+        let (status, body) = send(app, admin_get()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("id=\"h-firm\""));
+        assert!(body.contains("id=\"h-sign\""));
+        assert!(body.contains("id=\"h-firm-info\""));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn identifiers_show_hostname_once() {
+        let (store, dir) = store();
+        let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
+        assert_eq!(body.matches("<dt>Firm hostname (Shown)</dt>").count(), 1, "hostname row must appear once");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+// ── People (#385, phase A) ───────────────────────────────────────────────────
+
+mod people {
+    use super::*;
+    use linchpin_web::people::{
+        Member, MemberDevice, MemberLink, Members, ShareAdd, ShareEnrolment, ShareManagement, ShareManagementError, ShareSender,
+    };
+    use std::sync::Mutex;
+
+    const UID: &str = "0123456789abcdef0123456789abcdef";
+    const DID: &str = "fedcba9876543210fedcba9876543210";
+
+    #[derive(Default)]
+    struct Fake {
+        calls: Mutex<Vec<String>>,
+        admin_result: Mutex<Option<AuthError>>,
+    }
+    impl Fake {
+        fn log(&self, s: String) {
+            self.calls.lock().unwrap().push(s);
+        }
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+    impl Members for Fake {
+        fn list(&self, _: &Secret) -> AuthResult<Vec<Member>> {
+            self.log("list".into());
+            Ok(vec![Member {
+                id: UID.into(),
+                email: "a@example.invalid".into(),
+                display_name: "Ada <b>".into(),
+                is_admin: true,
+                active: true,
+                created_at: 0,
+            }])
+        }
+        fn add(&self, _: &Secret, email: &str, name: &str, admin: bool) -> AuthResult<String> {
+            self.log(format!("add {email} {name} {admin}"));
+            Ok(UID.into())
+        }
+        fn set_active(&self, _: &Secret, id: &str, active: bool) -> AuthResult<()> {
+            self.log(format!("active {id} {active}"));
+            Ok(())
+        }
+        fn set_admin(&self, _: &Secret, id: &str, admin: bool) -> AuthResult<()> {
+            self.log(format!("admin {id} {admin}"));
+            self.admin_result.lock().unwrap().take().map_or(Ok(()), Err)
+        }
+        fn devices(&self, _: &Secret, _: &str) -> AuthResult<Vec<MemberDevice>> {
+            Ok(vec![MemberDevice { id: DID.into(), name: "Laptop".into(), created_at: 0 }])
+        }
+        fn revoke_device(&self, _: &Secret, id: &str) -> AuthResult<()> {
+            self.log(format!("revoke {id}"));
+            Ok(())
+        }
+        fn recovery(&self, _: &Secret, id: &str) -> AuthResult<Secret> {
+            self.log(format!("recovery {id}"));
+            Ok(Secret::from_string("SYNTH-RECOVERY-CODE".into()))
+        }
+        fn links(&self, _: &Secret, _: &str) -> AuthResult<Vec<MemberLink>> {
+            Ok(vec![MemberLink { caller_id: DID.into(), display_name: "Bo".into(), email: "bo@example.invalid".into(), created_at: 0 }])
+        }
+        fn grant_link(&self, _: &Secret, caller: &str, owner: &str) -> AuthResult<()> {
+            self.log(format!("grant {caller} {owner}"));
+            Ok(())
+        }
+        fn revoke_link(&self, _: &Secret, caller: &str, owner: &str) -> AuthResult<()> {
+            self.log(format!("unlink {caller} {owner}"));
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeShare {
+        disabled: Mutex<bool>,
+        calls: Mutex<Vec<String>>,
+        unavailable: bool,
+        add_disabled: bool,
+    }
+    impl ShareManagement for FakeShare {
+        fn senders(&self, _: Secret) -> Result<Vec<ShareSender>, ShareManagementError> {
+            if self.unavailable {
+                return Err(ShareManagementError::Unavailable);
+            }
+            Ok(vec![ShareSender {
+                sender_id: "snd_test".into(),
+                display_name: "Ada".into(),
+                linked: true,
+                auth_user_id: Some(UID.into()),
+                disabled_at: (*self.disabled.lock().unwrap()).then_some(1),
+            }])
+        }
+        fn add_sender(&self, _: Secret, _: &str, _: &str) -> Result<ShareAdd, ShareManagementError> {
+            if self.add_disabled { Ok(ShareAdd::Disabled("snd_test".into())) } else { Ok(ShareAdd::Created) }
+        }
+        fn disable_sender(&self, _: Secret, _: &str) -> Result<(), ShareManagementError> {
+            *self.disabled.lock().unwrap() = true;
+            Ok(())
+        }
+        fn enable_sender(&self, _: Secret, _: &str) -> Result<(), ShareManagementError> {
+            *self.disabled.lock().unwrap() = false;
+            Ok(())
+        }
+        fn enrolment_code(&self, _: Secret, _: &str) -> Result<ShareEnrolment, ShareManagementError> {
+            self.calls.lock().unwrap().push("code".into());
+            Ok(ShareEnrolment { code: "SYNTH-SHARE-CODE".into(), expires_at: 0 })
+        }
+        fn devices(&self, _: Secret, _: &str) -> Result<Vec<linchpin_web::people::ShareDevice>, ShareManagementError> {
+            Ok(vec![
+                linchpin_web::people::ShareDevice {
+                    device_id: "dev_live".into(),
+                    sender_id: "snd_test".into(),
+                    name: "Laptop".into(),
+                    created_at: 0,
+                    revoked_at: None,
+                },
+                linchpin_web::people::ShareDevice {
+                    device_id: "dev_revoked".into(),
+                    sender_id: "snd_test".into(),
+                    name: "Old phone".into(),
+                    created_at: 0,
+                    revoked_at: Some(1),
+                },
+            ])
+        }
+        fn revoke_device(&self, _: Secret, device_id: &str) -> Result<(), ShareManagementError> {
+            self.calls.lock().unwrap().push(format!("revoke {device_id}"));
+            Ok(())
+        }
+    }
+
+    fn state(admin: bool, fake: &Arc<Fake>) -> AppState {
+        let mut s = if admin { make_state(true) } else { make_staff_state() };
+        s.members = Some(fake.clone());
+        s
+    }
+
+    fn state_with_share(admin: bool, fake: &Arc<Fake>, share: Arc<FakeShare>) -> AppState {
+        let mut state = state(admin, fake);
+        state.share_management = Some(share);
+        state
+    }
+
+    fn call(method: &str, uri: &str, body: &'static str, origin: Option<&str>) -> Request<Body> {
+        let mut b = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, HOST)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"));
+        if let Some(o) = origin {
+            b = b.header(header::ORIGIN, o);
+        }
+        b.body(Body::from(body)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn staff_are_refused_every_people_route_without_reaching_auth() {
+        let fake = Arc::new(Fake::default());
+        for (m, p) in [
+            ("GET", "/app/admin/people".to_string()),
+            ("POST", "/app/admin/people/add".into()),
+            ("POST", format!("/app/admin/people/{UID}/recovery")),
+        ] {
+            let (s, _) = send(state(false, &fake), call(m, &p, "email=a%40b.invalid&display_name=x&is_admin=0", None)).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{p}");
+        }
+        let (s, _) = send(state(false, &fake), call("POST", &format!("/app/admin/people/{UID}/share/sender"), "action=add", None)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert!(fake.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn admin_list_escapes_names() {
+        let fake = Arc::new(Fake::default());
+        let (s, body) = send(state(true, &fake), call("GET", "/app/admin/people", "", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("a@example.invalid") && body.contains("Ada &lt;b&gt;") && !body.contains("Ada <b>"));
+    }
+
+    #[tokio::test]
+    async fn add_and_role_change_redirect_and_reach_auth() {
+        let fake = Arc::new(Fake::default());
+        let res = routes(state(true, &fake))
+            .oneshot(call("POST", "/app/admin/people/add", "email=n%40example.invalid&display_name=New&is_admin=1", None))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let res = routes(state(true, &fake)).oneshot(call("POST", &format!("/app/admin/people/{UID}/role"), "is_admin=0", None)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(fake.calls(), ["add n@example.invalid New true", &format!("admin {UID} false")]);
+    }
+
+    #[tokio::test]
+    async fn last_active_admin_refusal_is_shown_as_conflict() {
+        let fake = Arc::new(Fake::default());
+        *fake.admin_result.lock().unwrap() = Some(AuthError::LastActiveAdmin);
+        let (s, body) = send(state(true, &fake), call("POST", &format!("/app/admin/people/{UID}/role"), "is_admin=0", None)).await;
+        assert_eq!(s, StatusCode::CONFLICT);
+        assert!(body.contains("last active administrator"));
+    }
+
+    #[tokio::test]
+    async fn recovery_code_is_shown_once_uncached() {
+        let fake = Arc::new(Fake::default());
+        let res = routes(state(true, &fake)).oneshot(call("POST", &format!("/app/admin/people/{UID}/recovery"), "", None)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+        let body = String::from_utf8_lossy(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).into_owned();
+        assert!(body.contains("SYNTH-RECOVERY-CODE"));
+    }
+
+    #[tokio::test]
+    async fn cross_origin_posts_and_malformed_ids_never_reach_auth() {
+        let fake = Arc::new(Fake::default());
+        let (s, _) = send(state(true, &fake), call("POST", &format!("/app/admin/people/{UID}/recovery"), "", Some("https://evil.example"))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _) = send(state(true, &fake), call("POST", "/app/admin/people/not-an-id/role", "is_admin=1", None)).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert!(fake.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn disabling_needs_confirmation_before_the_post() {
+        let fake = Arc::new(Fake::default());
+        let (s, body) = send(state(true, &fake), call("GET", &format!("/app/admin/people/{UID}/state/confirm?action=disable"), "", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("<form") && fake.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn role_and_link_confirm_pages_are_admin_only_and_render_confirm() {
+        let fake = Arc::new(Fake::default());
+        let role = format!("/app/admin/people/{UID}/role/confirm?is_admin=0");
+        let link = format!("/app/admin/people/{UID}/links/confirm?caller_id={DID}");
+        for p in [&role, &link] {
+            let (s, _) = send(state(false, &fake), call("GET", p, "", None)).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{p}");
+            let (s, body) = send(state(true, &fake), call("GET", p, "", None)).await;
+            assert_eq!(s, StatusCode::OK, "{p}");
+            assert!(body.contains("<form") && body.contains("type=\"submit\"") && body.contains("Cancel"), "{p}");
+        }
+        let (_, body) = send(state(true, &fake), call("GET", &role, "", None)).await;
+        assert!(body.contains("loses access to administration") && body.contains("name=\"is_admin\" value=\"0\""));
+        let (_, body) = send(state(true, &fake), call("GET", &link, "", None)).await;
+        assert!(body.contains("can no longer act for Ada &lt;b&gt;"));
+        assert!(fake.calls().iter().all(|c| c == "list"), "confirm pages change nothing");
+    }
+
+    #[tokio::test]
+    async fn confirm_pages_refuse_malformed_ids() {
+        let fake = Arc::new(Fake::default());
+        let bad = format!("/app/admin/people/{UID}/links/confirm?caller_id=nope");
+        let (s, _) = send(state(true, &fake), call("GET", &bad, "", None)).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn record_page_has_no_direct_destructive_form() {
+        let fake = Arc::new(Fake::default());
+        let (s, body) = send(state(true, &fake), call("GET", &format!("/app/admin/people/{UID}"), "", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(!body.contains("action=\"/app/admin/people/0123456789abcdef0123456789abcdef/links/revoke\""));
+        assert!(body.contains("/links/confirm?caller_id=") && body.contains("/role/confirm?is_admin=0"));
+        assert!(!body.contains("action=\"/app/admin/people/0123456789abcdef0123456789abcdef/role\""), "admin member: no direct role form");
+    }
+
+    #[tokio::test]
+    async fn without_a_members_client_people_is_unavailable() {
+        let (s, _) = send(make_state(true), call("GET", "/app/admin/people", "", None)).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// Extracts the hidden `confirm` token from a confirm page.
+    fn confirm_token(body: &str) -> String {
+        let start = body.find("name=\"confirm\" value=\"").expect("confirm field") + "name=\"confirm\" value=\"".len();
+        let end = start + body[start..].find('"').expect("confirm end");
+        body[start..end].to_owned()
+    }
+
+    fn post_owned(uri: &str, body: String) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::HOST, HOST)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+            .body(Body::from(body))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn share_sender_disable_needs_confirmation_then_can_reenable() {
+        let fake = Arc::new(Fake::default());
+        let share = Arc::new(FakeShare::default());
+        let confirm = format!("/app/admin/people/{UID}/share/sender/confirm?action=disable&sender_id=snd_test");
+        let (status, body) = send(state_with_share(true, &fake, share.clone()), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Confirm Share sender disable") && body.contains("Existing Share devices remain enrolled"));
+        let token = confirm_token(&body);
+        let (status, _) = send(
+            state_with_share(true, &fake, share.clone()),
+            post_owned(&format!("/app/admin/people/{UID}/share/sender"), format!("action=disable&sender_id=snd_test&confirm={token}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert!(*share.disabled.lock().unwrap());
+        let confirm = format!("/app/admin/people/{UID}/share/sender/confirm?action=enable&sender_id=snd_test");
+        let (_, body) = send(state_with_share(true, &fake, share.clone()), call("GET", &confirm, "", None)).await;
+        let token = confirm_token(&body);
+        let (status, _) = send(
+            state_with_share(true, &fake, share.clone()),
+            post_owned(&format!("/app/admin/people/{UID}/share/sender"), format!("action=enable&sender_id=snd_test&confirm={token}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert!(!*share.disabled.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn direct_share_posts_without_a_spent_token_are_refused() {
+        let fake = Arc::new(Fake::default());
+        let share = Arc::new(FakeShare { disabled: Mutex::new(true), ..Default::default() });
+        let sender = format!("/app/admin/people/{UID}/share/sender");
+        let (status, _) = send(state_with_share(true, &fake, share.clone()), call("POST", &sender, "action=enable&sender_id=snd_test", None)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send(state_with_share(true, &fake, share.clone()), call("POST", &sender, "action=add", None)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send(
+            state_with_share(true, &fake, share.clone()),
+            call("POST", &format!("/app/admin/people/{UID}/share/code"), "sender_id=snd_test", None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send(
+            state_with_share(true, &fake, share.clone()),
+            call("POST", &format!("/app/admin/people/{UID}/share/devices/dev_live/revoke"), "", None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(*share.disabled.lock().unwrap() && share.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn confirm_token_is_one_use_and_bound_to_its_action() {
+        let fake = Arc::new(Fake::default());
+        let share = Arc::new(FakeShare { disabled: Mutex::new(true), add_disabled: true, ..Default::default() });
+        let confirm = format!("/app/admin/people/{UID}/share/sender/confirm?action=add");
+        let (status, body) = send(state_with_share(true, &fake, share.clone()), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("retires all existing Share devices"));
+        let token = confirm_token(&body);
+        let sender = format!("/app/admin/people/{UID}/share/sender");
+        // A token minted for add cannot drive an enable.
+        let (status, _) =
+            send(state_with_share(true, &fake, share.clone()), post_owned(&sender, format!("action=enable&sender_id=snd_test&confirm={token}")))
+                .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(*share.disabled.lock().unwrap());
+        // The mismatched attempt spent the token, so the correct POST is now refused too.
+        let (status, _) = send(state_with_share(true, &fake, share.clone()), post_owned(&sender, format!("action=add&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        // A fresh confirm then a POST with it succeeds once.
+        let (_, body) = send(state_with_share(true, &fake, share.clone()), call("GET", &confirm, "", None)).await;
+        let token = confirm_token(&body);
+        let (status, _) = send(state_with_share(true, &fake, share.clone()), post_owned(&sender, format!("action=add&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert!(!*share.disabled.lock().unwrap());
+        let (status, _) = send(state_with_share(true, &fake, share.clone()), post_owned(&sender, format!("action=add&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "a used token is refused");
+    }
+
+    #[tokio::test]
+    async fn adding_a_previously_disabled_sender_reenables_it() {
+        let fake = Arc::new(Fake::default());
+        let share = Arc::new(FakeShare { disabled: Mutex::new(true), add_disabled: true, ..Default::default() });
+        let (status, body) = send(
+            state_with_share(true, &fake, share.clone()),
+            call("GET", &format!("/app/admin/people/{UID}/share/sender/confirm?action=add"), "", None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("retires all existing Share devices"));
+        let token = confirm_token(&body);
+        let (status, _) = send(
+            state_with_share(true, &fake, share.clone()),
+            post_owned(&format!("/app/admin/people/{UID}/share/sender"), format!("action=add&confirm={token}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert!(!*share.disabled.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn share_actions_need_admin_same_origin_confirmation_and_owner() {
+        let fake = Arc::new(Fake::default());
+        let share = Arc::new(FakeShare::default());
+        let code_confirm = format!("/app/admin/people/{UID}/share/code/confirm?sender_id=snd_test");
+        let (status, body) = send(state_with_share(true, &fake, share.clone()), call("GET", &code_confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Confirm Share enrolment code") && !body.contains("SYNTH-SHARE-CODE"));
+        let token = confirm_token(&body);
+
+        let (status, _) = send(state_with_share(false, &fake, share.clone()), call("GET", &code_confirm, "", None)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send(
+            state_with_share(true, &fake, share.clone()),
+            call("POST", &format!("/app/admin/people/{UID}/share/code"), "sender_id=snd_test", Some("https://evil.example")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send(
+            state_with_share(true, &fake, share.clone()),
+            call("POST", &format!("/app/admin/people/{DID}/share/code"), "sender_id=snd_test", None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(share.calls.lock().unwrap().is_empty());
+
+        let response = routes(state_with_share(true, &fake, share.clone()))
+            .oneshot(post_owned(&format!("/app/admin/people/{UID}/share/code"), format!("sender_id=snd_test&confirm={token}")))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let body = String::from_utf8_lossy(&axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap()).into_owned();
+        assert!(body.contains("SYNTH-SHARE-CODE"));
+    }
+
+    #[tokio::test]
+    async fn share_devices_show_revoked_and_revoke_only_member_device() {
+        let fake = Arc::new(Fake::default());
+        let share = Arc::new(FakeShare::default());
+        let (status, body) = send(state_with_share(true, &fake, share.clone()), call("GET", &format!("/app/admin/people/{UID}"), "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            body.contains("aria-label=\"Revoke active Share device Laptop\"")
+                && body.contains("Laptop</td><td>Active")
+                && body.contains("Old phone</td><td>Revoked")
+        );
+        assert!(!body.contains("devices/dev_revoked/confirm"));
+
+        let (status, _) = send(
+            state_with_share(true, &fake, share.clone()),
+            call("POST", &format!("/app/admin/people/{UID}/share/devices/dev_other/revoke"), "", None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(share.calls.lock().unwrap().is_empty());
+        let confirm = format!("/app/admin/people/{UID}/share/devices/dev_live/confirm");
+        let (status, body) = send(state_with_share(true, &fake, share.clone()), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        let token = confirm_token(&body);
+        let (status, _) = send(
+            state_with_share(true, &fake, share.clone()),
+            post_owned(&format!("/app/admin/people/{UID}/share/devices/dev_live/revoke"), format!("confirm={token}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(*share.calls.lock().unwrap(), ["revoke dev_live"]);
+    }
+
+    #[tokio::test]
+    async fn share_outage_does_not_hide_member_record() {
+        let fake = Arc::new(Fake::default());
+        let share = Arc::new(FakeShare { unavailable: true, ..Default::default() });
+        let (status, body) = send(state_with_share(true, &fake, share), call("GET", &format!("/app/admin/people/{UID}"), "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("a@example.invalid"));
+        assert!(body.contains("Share sender management is unavailable"));
+    }
+}

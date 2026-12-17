@@ -1,0 +1,39 @@
+[package]
+name = "linchpin-firm-setup"
+default-run = "linchpin-firm-setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+# Enables the test-only Python and Docker Compose render rehearsal.
+compose-rehearsal = []
+# Trusts only the dedicated synthetic Windows pilot release key.
+windows-pilot = []
+
+[dependencies]
+base64.workspace = true
+craft-ui-shell.workspace = true
+ed25519-dalek = { version = "3", default-features = false }
+eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "x11", "wayland"] }
+egui.workspace = true
+linchpin-theme = { path = "../../crates/linchpin-theme" }
+# ureq-proto traces raw request bytes, including firm credentials. Disable log trace at compile time.
+log = { workspace = true, features = ["max_level_debug"] }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2.workspace = true
+tempfile = "3"
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+zeroize.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+atomicwrites = "0.4.4"
+winsafe = { version = "0.0.29", features = ["kernel", "advapi", "shell", "user"] }
+
+[dev-dependencies]
+egui_kittest.workspace = true
+
+[lints]
+workspace = true

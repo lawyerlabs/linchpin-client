@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "firm.intake",
+  "version": "1.0.0",
+  "label": "Start intake",
+  "service": "firm-intake",
+  "pane": [
+    {"type": "text", "id": "request", "label": "Intake request"},
+    {"type": "button", "label": "Submit request", "action": "submit"},
+    {"type": "status", "label": "Submission status", "action": "submit"}
+  ],
+  "actions": [
+    {"id": "submit", "operation": "intake.create", "inputs": ["request"], "result": "status/v1"}
+  ]
+}

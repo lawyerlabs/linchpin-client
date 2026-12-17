@@ -1,0 +1,128 @@
+# Staff-browser audience and operations contract
+
+Defined for the #273 PWA batch. Supplements
+`workflows/share-admin-proposed.md` and
+`sign/staff-authorization-requirements.md`, which cover the
+management and placement flows. This document covers the two
+staff-sender audiences introduced in #283 and #284.
+
+## Separation from management audiences
+
+`linchpin:sign:management` and `linchpin:share:management` cover
+administrator operations (plan management, enrolment, device
+management). A token for those audiences fails `wrong_audience` on
+every staff route, and vice versa. This is a second containment layer
+during the #285 policy rewrite; the policy check is the primary gate.
+
+## Audiences
+
+### `linchpin:sign:staff`
+
+| Operation | Kind | Target type | `auth_user_id` required? | Missing owner returns | Phases |
+|---|---|---|---|---|---|
+| `sign.submission.send` | mutation | `sign_submission` | yes, self-owner (every phase) | `invalid_target` | Admission, Effect, Disclosure |
+| `sign.submission.read` | read | `sign_submission` | yes, self-owner (every phase) | `invalid_target` | Admission, Disclosure |
+| `sign.draft.create` | mutation | `sign_draft` | no at Admission; yes at Effect/Disclosure | `invalid_target` | Admission, Effect, Disclosure |
+| `sign.draft.save` | mutation | `sign_draft` | yes (every phase) | `invalid_target` | Admission, Effect, Disclosure |
+| `sign.draft.read` | read | `sign_draft` | yes (every phase) | `invalid_target` | Admission, Disclosure |
+| `sign.draft.list` | read | `sign_installation` | yes (every phase) | `invalid_target` | Admission, Disclosure |
+| `sign.draft.delete` | mutation | `sign_draft` | yes (every phase) | `invalid_target` | Admission, Effect, Disclosure |
+
+**Target ID**: the Sign request or draft ID (product-assigned, opaque to Auth).
+
+**Target owner**: every phase of both operations names the subject's
+own Auth user in `target.auth_user_id`. Auth admits the check only when
+that value equals the Auth user of the delegated token. A missing,
+different or malformed owner is denied `invalid_target`. The owner must
+also pass the policy gate below: an active, non-revoked, non-expired
+member. A disabled member is denied `account_disabled`. The member-link
+rule below does not apply to these two operations.
+
+`sign.submission.send` covers both the initial POST and idempotent
+replay of an existing submission. `sign.submission.read` covers
+GET `/v1/submissions/{id}` (status and recovery).
+
+The five `sign.draft.*` operations were added in #278. For
+`sign.draft.save`, `sign.draft.read`, `sign.draft.list`, and
+`sign.draft.delete`, the owner (`auth_user_id`) is required in every
+phase including Admission. Auth validates that the owner is an active
+firm member and denies `invalid_target` when the owner is absent.
+`sign.draft.list` names the installation as its target; the owner
+identifies whose drafts are listed. `sign.draft.create` does not need an
+owner at Admission (the draft does not exist yet); the product assigns
+the owner, and Auth requires it at Effect and Disclosure.
+
+**Member-link rule (policy v3, #278):** an administrator may grant a
+*caller* permission to act for a named *owner* on this audience. When
+a request names an owner in `auth_user_id` and the caller (token
+subject) is not the owner, Auth checks for a live member link before
+denying:
+
+- Both caller and owner must be active firm members.
+- A link is one-way: a link from C to O does not imply O can act for C.
+- Links are not transitive: C→O and O→D does not let C act for D.
+- Administrators have no implicit link; they receive the same check.
+
+The link check runs in every phase where the owner is validated (all
+phases for `sign.draft.save`, `sign.draft.read`, `sign.draft.list`, and
+`sign.draft.delete`; Effect and Disclosure for `sign.draft.create`).
+
+The allow decision for a linked request carries `owner_user_id` (the
+owner's Auth user ID) in addition to `user_id` (the caller). Both
+parties are recorded in the `member_link_used` audit event along with
+the link row ID and the granting administrator's user ID.
+
+### `linchpin:share:staff`
+
+| Operation | Kind | Target type | Phases |
+|---|---|---|---|
+| `share.own.publish` | mutation | `share` | Admission, Effect, Disclosure |
+| `share.own.list` | read | `share_installation` | Admission, Disclosure |
+| `share.own.delete` | mutation | `share` | Admission, Effect, Disclosure |
+
+**`share.own.list` target is `share_installation`**, not `share_sender`,
+because Share learns the authenticated user's sender ID only from the
+allow decision. Auth validates target shape; Share enforces that the
+listed shares belong to that sender.
+
+**Product-side ownership check is mandatory.** Auth validates that the
+token is live and the principal is an active firm member (policy v2).
+Share must additionally verify that the share targeted by
+`share.own.publish` and `share.own.delete` belongs to the sender
+mapped from the authenticated user before executing the operation.
+
+**First publish links the sender.** An admitted `share.own.publish` for a
+user with no linked sender creates one, named by the Auth user ID, inside
+the gated write. Reads and other writes never create one. A disabled
+sender stays refused and is never replaced.
+
+## Policy
+
+Policy version 2 (implemented in #285) admits any active firm member
+for staff audiences. Management audiences still require an active
+administrator. Non-administrators on a management audience receive
+`not_permitted`. Previously (policy v1) all audiences required an
+administrator; that restriction is lifted for staff audiences by #285.
+
+Policy version 3 (#278) adds the member-link rule for `sign.draft.*`
+and other owned Sign operations. Callers accept versions 1 to 3.
+
+The Sign submission operations `sign.submission.send` and
+`sign.submission.read` are self-owned in every phase. Auth admits them
+only when `target.auth_user_id` equals the token subject. A member link
+never admits them: a linked caller naming another owner is denied
+`invalid_target`, not delegated. Auth does not store submission
+ownership: the product journal does.
+
+## Wire errors exposed to callers
+
+| Auth response | HTTP status | Body `error` | Client interpretation |
+|---|---|---|---|
+| `RateLimited` (delegation cap) | 429 | `rate_limited` | `Error::Unavailable` |
+| `Unavailable` | 503 | `unavailable` | `Error::Unavailable` |
+
+The 429/`rate_limited` response was added in #291 (previously 503).
+Browser sessions have a separate ceiling of 32 live delegated tokens per
+registered audience. Shell, management and Share activity do not consume the
+Sign status-recovery budget. Native delegation retains its per-device ceiling.
+Callers that treat `Unavailable` as a transient error are unaffected.

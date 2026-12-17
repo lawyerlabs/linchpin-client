@@ -1,0 +1,24 @@
+{
+  "geist_commit": "d07fbc10040381664adb11ca590ba9402ee1914c",
+  "license": "OFL-1.1",
+  "assets": [
+    {
+      "file": "Geist-Regular.woff2",
+      "source": "https://raw.githubusercontent.com/vercel/geist-font/d07fbc10040381664adb11ca590ba9402ee1914c/fonts/Geist/webfonts/Geist-Regular.woff2",
+      "sha256": "12e7c80de776bc74044973a26bb96842ca4bfe9e16fc6128fa5c6420e8e1d8fc"
+    },
+    {
+      "file": "Geist-Medium.woff2",
+      "source": "https://raw.githubusercontent.com/vercel/geist-font/d07fbc10040381664adb11ca590ba9402ee1914c/fonts/Geist/webfonts/Geist-Medium.woff2",
+      "sha256": "ed653645d0ea78ec2aeda9d705158e9c6b323efe507e0ab25cc483ae9182e97d"
+    },
+    {
+      "file": "Geist-SemiBold.woff2",
+      "source": "https://raw.githubusercontent.com/vercel/geist-font/d07fbc10040381664adb11ca590ba9402ee1914c/fonts/Geist/webfonts/Geist-SemiBold.woff2",
+      "sha256": "162dcce19c895344a8eeee8482017d975f8e555d90da21d4343e31e8c9334d79"
+    }
+  ],
+  "preview": "Owner-approved Linchpin visual composition; synthetic document and UI state; HTML font paths adapted to ignored fonts/ cache. No native implementation.",
+  "served_snapshot_sha256": "80ef13b994b614bbb39e4b034bc5b120547c3bf3ef106321edf12035dc3ae419",
+  "repository_snapshot_sha256": "086621f999d8af5ae27c7a1ff392f32f5ea57c12bdf3adb39d31a0654fd4294d"
+}

@@ -1,0 +1,12 @@
+# Added only by the signed-image rehearsal. Both namespace holders use the
+# same fixture digest, not Tailscale. Neither has a network or published port.
+services:
+  recipient-namespace:
+    image: ${REHEARSAL_BASE:?}
+    pull_policy: never
+    user: ${REHEARSAL_USER:?}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    network_mode: none
+    command: [sleep, infinity]
