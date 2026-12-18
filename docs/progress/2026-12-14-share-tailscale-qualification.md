@@ -7,7 +7,7 @@ Development deployment of Share on the home server, reachable on the tailnet onl
 - Source: `origin/linchpin-apps-dev` at `d2b6472e0`, built locally. Bundle manifest SHA256: `share-server` `d9e84ca2…`, `share-cli` `e4cd0306…`, `viewer_bg.wasm` `491140ac…`, `viewer.js` `97715eec…`.
 - Compose: `compose.yaml` plus `compose.tailscale.yaml`, `SHARE_CADDYFILE=Caddyfile.tailscale`. Only `127.0.0.1:18080` is published.
 - Edge: `tailscale serve --bg --https=9443 http://127.0.0.1:18080` (node port; no Tailscale Service approval needed).
-- Runtime, env file, state, backups and evidence are outside Git, under `/mnt/sata/linchpin-share-tailscale/`.
+- Runtime, env file, state, backups and evidence are outside Git, under `<scratch>/linchpin-share-tailscale/`.
 
 ## Passed
 

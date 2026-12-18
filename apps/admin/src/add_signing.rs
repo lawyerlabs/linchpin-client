@@ -13,14 +13,14 @@ pub enum AddSigning {
 impl AddSigning {
     pub const REVIEW_DETAILS: [&str; 4] = [
         "Signing adapter fixture: adapter.example.test, version 1.",
-        "Documenso fixture: provider.example.test, version 1.",
+        "Signing provider fixture: provider.example.test, version 1.",
         "The fixture simulates permission to check the connection and capture a test invitation.",
         "Run synthetic checks updates this walkthrough only. No document or invitation leaves this window.",
     ];
 
     pub fn status(self) -> &'static str {
         match self {
-            Self::Contents => "Add signing with a signing adapter and a separate Documenso service.",
+            Self::Contents => "Add signing with a signing adapter and a separate signing provider service.",
             Self::MissingPrerequisite => "The signing adapter connection is missing. An operator configures it outside Admin.",
             Self::Review => "Review the proposed synthetic checks.",
             Self::InvitationFailed => "Synthetic connection verified. The test invitation check failed.",
