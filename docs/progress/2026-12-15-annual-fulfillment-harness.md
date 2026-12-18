@@ -40,7 +40,7 @@ or deployment was used.
   replay, auto-redeem plus revision-stable replay, revoked grant and ceiling
   soft failures, bad/missing signatures and invalid/oversized bodies, unset
   secrets returning 503, and concurrent mints of one `purchase_ref`.
-- `TMPDIR=/mnt/seagate/romeshh/tmp/opencode GOTOOLCHAIN=auto ./scripts/qualify-local.sh`:
+- `TMPDIR=<scratch>/tmp/opencode GOTOOLCHAIN=auto ./scripts/qualify-local.sh`:
   passed, `Summary: 34 passed, 0 failed`.
 
 ## Not done

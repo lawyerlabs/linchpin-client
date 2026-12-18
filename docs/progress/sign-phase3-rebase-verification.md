@@ -13,8 +13,8 @@ On local rebase head `641af50f2` with restored Phase 3 WIP:
   uncertainty recovery, acceptance-persistence failure blocking, and concurrent
   admission. No test assertions were removed or weakened.
 
-Logs: `/mnt/sata/tmp/claude-1000/sign-phase3-rebase-tests.log` and
-`/mnt/sata/tmp/claude-1000/sign-phase3-rebase-go-tests.log`. Full review, fixes,
+Logs: `<scratch>/tmp/claude-1000/sign-phase3-rebase-tests.log` and
+`<scratch>/tmp/claude-1000/sign-phase3-rebase-go-tests.log`. Full review, fixes,
 clippy, WASM and native evidence remain Phase 3 work. The tests above do not
 establish which UI failures are caused by the integration versus pre-existing
 WIP. No tests or editing agents are left running by this rebase operation.
