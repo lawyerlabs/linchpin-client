@@ -6,7 +6,7 @@ Changes scoped to the extracted workspace target this branch. Monorepo `dev`
 is a later destination for selected, tested integrations.
 
 The Share-only `linchpinshare-dev` branch remains a checkpoint. Do not develop two
-independent copies of the same product. Existing issue numbers belong to the
+independent copies of the same product. Existing issue numbers belong to
 the private LawyerLabs development repository. The combined branch is published as
 `origin/linchpin-apps-dev`; individual local commits and feature branches may still
 be unpublished, so verify their status before handing work to another clone.
