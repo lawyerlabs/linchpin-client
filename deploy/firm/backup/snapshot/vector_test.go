@@ -94,7 +94,7 @@ func TestRestoreRejectsInvalidArchives(t *testing.T) {
 		"not an age file":     []byte("not an age archive"),
 		"scrypt recipient":    encryptWith(t, passphrase, v1Vector([3][]byte{[]byte("a"), []byte("b"), []byte("c")})),
 		"tampered header":     tamperedHeader,
-		"oversize ciphertext": make([]byte, maxCiphertext+1),
+		"oversize ciphertext": make([]byte, MaxCiphertext+1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			root, err := os.OpenRoot(t.TempDir())

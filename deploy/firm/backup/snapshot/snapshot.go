@@ -19,7 +19,9 @@ import (
 )
 
 const maxContent = 16 << 20
-const maxCiphertext = 32 << 20
+
+// MaxCiphertext bounds an archive; larger input is refused before decryption.
+const MaxCiphertext = 32 << 20
 const header = "LINCHPIN-SCRATCH-SNAPSHOT-V1\x00"
 
 var roleNames = [...]string{"auth", "share", "stack"}
@@ -183,7 +185,7 @@ func seal(root *os.Root, recipient *age.X25519Recipient, names []string, expecte
 	if err = w.Close(); err != nil {
 		return nil, err
 	}
-	if out.Len() > maxCiphertext {
+	if out.Len() > MaxCiphertext {
 		return nil, errors.New("ciphertext too large")
 	}
 	return out.Bytes(), nil
@@ -221,7 +223,7 @@ func VerifyManifest(root *os.Root, ciphertext []byte, identity *age.X25519Identi
 }
 
 func restore(root *os.Root, ciphertext []byte, identity *age.X25519Identity, names []string, expected [][sha256.Size]byte) (dir string, result error) {
-	if root == nil || identity == nil || len(names) == 0 || len(expected) != len(names) || len(ciphertext) > maxCiphertext {
+	if root == nil || identity == nil || len(names) == 0 || len(expected) != len(names) || len(ciphertext) > MaxCiphertext {
 		return "", errors.New("invalid input")
 	}
 	if err := validateNames(names); err != nil {
