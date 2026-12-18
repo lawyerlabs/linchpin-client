@@ -1,6 +1,10 @@
-use super::{LOCK, RECORD, RecordError, RecordOutcome, load, record};
+use super::{LOCK, RECORD, RecordError, RecordOutcome, SelectError, load, record, select_with};
+use crate::release::VerifyError;
 use crate::release::tests::{synthetic_envelope, verify_synthetic};
 use std::fs::File;
+
+#[cfg(any(feature = "production", feature = "windows-pilot"))]
+use super::select;
 
 #[test]
 fn preparation_guard_fences_writers_and_rejects_stale_or_conflicting_candidates() {
@@ -93,4 +97,79 @@ fn a_competing_writer_does_not_change_the_record() {
     let release = synthetic_envelope(7, "seven", "published");
     assert!(matches!(record(path, &release, verify_synthetic), Err(RecordError::Busy)));
     assert!(load(path, verify_synthetic).unwrap().is_none());
+}
+
+#[test]
+fn selection_accepts_only_a_strictly_newer_published_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let seven = synthetic_envelope(7, "seven", "published");
+
+    // With no recorded release, the first published candidate is selected.
+    let selected = select_with(path, &seven, verify_synthetic).unwrap();
+    assert_eq!(selected.manifest().revision, 7);
+    assert!(load(path, verify_synthetic).unwrap().is_none());
+
+    record(path, &seven, verify_synthetic).unwrap();
+    assert!(select_with(path, &synthetic_envelope(8, "eight", "published"), verify_synthetic).is_ok());
+}
+
+#[test]
+fn selection_rejects_unknown_signer_tamper_replay_and_digest_mismatch_without_mutating_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let seven = synthetic_envelope(7, "seven", "published");
+    record(path, &seven, verify_synthetic).unwrap();
+    std::fs::remove_file(path.join(LOCK)).unwrap();
+    let before = std::fs::read(path.join(RECORD)).unwrap();
+
+    // Same and older revisions are replays, never an update.
+    assert!(matches!(select_with(path, &synthetic_envelope(7, "seven", "published"), verify_synthetic), Err(SelectError::Replay)));
+    assert!(matches!(select_with(path, &synthetic_envelope(6, "six", "published"), verify_synthetic), Err(SelectError::Replay)));
+    // The same revision bound to a different manifest digest is equivocation.
+    assert!(matches!(select_with(path, &synthetic_envelope(7, "other-seven", "published"), verify_synthetic), Err(SelectError::DigestMismatch)));
+    // A signed withdrawal cannot start an update even when newer.
+    assert!(matches!(select_with(path, &synthetic_envelope(8, "eight", "withdrawn"), verify_synthetic), Err(SelectError::Withdrawn)));
+
+    let tampered = String::from_utf8(seven.clone()).unwrap().replace("\"revision\": 7", "\"revision\": 9");
+    assert!(matches!(select_with(path, tampered.as_bytes(), verify_synthetic), Err(SelectError::Invalid(VerifyError::Signature))));
+    let unknown = String::from_utf8(seven.clone()).unwrap().replace("synthetic-release-test", "unknown-signer");
+    assert!(matches!(select_with(path, unknown.as_bytes(), verify_synthetic), Err(SelectError::Invalid(VerifyError::UnknownKey))));
+
+    assert_eq!(std::fs::read(path.join(RECORD)).unwrap(), before);
+    assert!(!path.join(LOCK).exists());
+}
+
+#[test]
+fn selection_fails_closed_on_malformed_current_state_without_replacing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let raw = b"{incomplete";
+    std::fs::write(path.join(RECORD), raw).unwrap();
+    let candidate = synthetic_envelope(8, "eight", "published");
+    assert!(matches!(select_with(path, &candidate, verify_synthetic), Err(SelectError::Corrupt)));
+    assert_eq!(std::fs::read(path.join(RECORD)).unwrap(), raw);
+    assert!(!path.join(LOCK).exists());
+}
+
+#[cfg(feature = "windows-pilot")]
+#[test]
+fn configured_selection_accepts_the_synthetic_pilot_release_only() {
+    use crate::release::tests::synthetic_v2;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let pilot = include_bytes!("../../tests/fixtures/synthetic-windows-pilot-release.json");
+    assert!(select(path, pilot).is_ok());
+    // A normal firm-stack release is signed by the other, uncompiled trust mode.
+    assert!(matches!(select(path, &synthetic_v2("published")), Err(SelectError::Invalid(VerifyError::UnknownKey))));
+}
+
+#[cfg(feature = "production")]
+#[test]
+fn configured_selection_rejects_the_pilot_release_as_an_unknown_signer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let pilot = include_bytes!("../../tests/fixtures/synthetic-windows-pilot-release.json");
+    assert!(matches!(select(path, pilot), Err(SelectError::Invalid(VerifyError::UnknownKey))));
 }
