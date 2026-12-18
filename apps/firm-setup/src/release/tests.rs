@@ -78,6 +78,19 @@ fn pilot_and_release_signatures_and_repositories_are_isolated() {
     value["release_id"] = "synthetic-windows-pilot-d30e51910".into();
     value["state"] = "withdrawn".into();
     assert!(super::verify_windows_pilot_with(sign(&value, &pilot_signer).as_bytes(), pilot_keys).is_err());
+
+    // A correctly pilot-signed schema-3 manifest never uses the pilot exception, on any channel.
+    for channel in ["stable", "beta"] {
+        let mut v3 = v3_value();
+        v3["release_id"] = "synthetic-windows-pilot-d30e51910".into();
+        v3["channel"] = channel.into();
+        for image in v3["images"].as_array_mut().unwrap() {
+            let reference = image["reference"].as_str().unwrap().replace("/linchpin/", "/linchpin-pilot/");
+            image["reference"] = reference.into();
+        }
+        let envelope = signed_with_context(&v3.to_string(), &pilot_signer, b"linchpin-release-v3\0");
+        assert!(super::verify_windows_pilot_with(envelope.as_bytes(), pilot_keys).is_err());
+    }
 }
 
 #[cfg(feature = "production")]
@@ -304,6 +317,7 @@ fn v3_verifies_exact_bytes_and_exposes_only_published_eligibility() {
     assert!(verify(&signed(&raw, &test_signer())).is_err());
     assert!(verify(&signed_with_context(&raw, &test_signer(), b"linchpin-release-v2\0")).is_err());
     assert!(verify(&signed_with_context(&manifest_v2(), &test_signer(), b"linchpin-release-v3\0")).is_err());
+    assert!(verify(&signed_with_context(&manifest(5), &test_signer(), b"linchpin-release-v2\0")).is_err());
 }
 
 #[test]
@@ -314,6 +328,7 @@ fn v3_configured_path_accepts_the_expected_channel_and_refuses_others() {
     assert!(matches!(verify_configured_test(v3_envelope(&beta.to_string()).as_bytes()), Err(VerifyError::Channel)));
     // A schema-2 release is refused on the configured path even when published.
     assert!(matches!(verify_configured_test(&synthetic_v2("published")), Err(VerifyError::Manifest)));
+    assert!(matches!(verify_configured_test(signed(&manifest(5), &test_signer()).as_bytes()), Err(VerifyError::Manifest)));
 }
 
 #[test]

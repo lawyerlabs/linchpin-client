@@ -186,7 +186,8 @@ pub fn verify_windows_pilot(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> 
 #[cfg(feature = "windows-pilot")]
 fn verify_windows_pilot_with(raw: &[u8], keys: &[Key]) -> Result<VerifiedRelease, VerifyError> {
     let release = verify_with_keys_at(raw, keys, PILOT_REPOSITORY)?;
-    if release.manifest.release_id != "synthetic-windows-pilot-d30e51910" || !release.is_published() {
+    // Pilot exception is schema-2 only; schema 3 must go through the channel-checked path.
+    if release.manifest.schema != 2 || release.manifest.release_id != "synthetic-windows-pilot-d30e51910" || !release.is_published() {
         return Err(VerifyError::Manifest);
     }
     Ok(release)
