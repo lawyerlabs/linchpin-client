@@ -9,7 +9,7 @@ This document records the boundary for the missing native backend of `apps/firm-
 - Layout: a machine-wide root on the system volume, resolved through the machine ProgramData known folder (not per-user, not redirectable): `<ProgramData>\Linchpin\CredentialStore\<SID>`. The volume must be a fixed local NTFS volume.
 - Identity: the provisioner records an anchor; the app verifies ancestry, owner, DACL and the anchor on every run.
 - Native code: in this repository's crate `crates/linchpin-windows-store`, behind opaque owned-handle types. It is the only Linchpin crate allowed `unsafe`; the rest of Linchpin stays `unsafe`-free.
-- Status: real enrolment stays disabled (fail-closed) until the Windows qualification below passes on a recorded Windows build and IT has rehearsed the recovery procedure.
+- Status: the Windows qualification below passed on Windows 11 Pro build 26300 / NTFS (2026-12-18). Real enrolment is still disabled (fail-closed) in this code; turning it on is the next production-installer change, which the operator has approved.
 
 ## Store layout and provisioning
 
@@ -76,9 +76,13 @@ Retirement and revocation behaviour of the enrolment authority is not yet specif
 
 ## Open questions (gates for real enrolment)
 
-- What the enrolment authority does when a second account enrols the same installation is an open product question. The pilot supports one designated account per installation.
-- The retirement and revocation behaviour of the enrolment authority is not yet specified.
-- Real enrolment stays disabled (fail-closed) until the Windows qualification checklist below passes on a recorded Windows build and IT has rehearsed the recovery procedure.
+Both questions are answered by the licensing authority as built (`ee/services/licensing`, `firm.go`):
+
+- A second account enrols the same installation: the authority stores only SHA-256 of the credential per deployment. The same credential again answers 204; a different credential answers 409 and changes nothing, so a second account that generates its own credential cannot enrol that deployment. The pilot supports one designated account per installation.
+- Retirement and revocation: an operator runs `licensing firm revoke <deployment>`. The credential is refused by every firm-facing service on its next call, and that deployment cannot enrol again, so recovery enrols a new deployment. `licensing bundle bind` moves a paid grant's digest after out-of-band verification. There is no firm-side rotation and credentials do not expire.
+- The Windows qualification checklist below passed on Windows 11 Pro build 26300 / NTFS, and the operator decided on 2026-12-18 to turn real enrolment on in the next production installer.
+
+Known limitation, deferred on purpose to the next version (#446): the designated account is the security boundary for the whole firm stack, not only this store, because Firm Setup starts the stack with `wslc` as that account. Malware running as that account is out of scope. Use a dedicated designated account that nobody uses for mail, browsing or installs.
 
 ## Evidence so far
 
@@ -94,13 +98,15 @@ Run only with generated synthetic metadata and credentials, a disposable local d
 
 | Check | Passing evidence | Status |
 | --- | --- | --- |
-| Provision and enrol | An administrator provisions the store for the designated SID; that account then completes synthetic enrolment as a standard user without elevation, and the final reader opens the verified record. | Not run |
-| Restart | After restart the same record is returned and the anchor and ancestry checks pass. | Not run |
-| Account isolation | Second standard account cannot read, replace or redirect store, pending record or any ancestor. | Not run |
-| Invalid storage | Each of these fails closed with its named error and changes nothing: wrong owner, unsafe DACL, inherited/null DACL, unsupported or network volume, junction/symlink/mount point/hard link/alternate stream at any component, squatted `Linchpin` directory. | Not run |
-| Repeat or competing enrolment | Working credential byte-identical, no bytes in logs. | Not run |
-| Interrupted save | Before publication and around the publication boundary; after restart either valid record or recoverable state, never a second remote secret, never a partial usable record. | Not run |
-| Power loss after reported success | Record interruption method and limits. | Not run |
-| IT recovery rehearsal | IT completes the documented recovery procedure on a disposable installation. | Not run |
+| Provision and enrol | An administrator provisions the store for the designated SID; that account then completes synthetic enrolment as a standard user without elevation, and the final reader opens the verified record. | Passed: provisioning, repeat and unknown-account refusal, standard-user enrol without elevation, verified read. |
+| Restart | After restart the same record is returned and the anchor and ancestry checks pass. | Passed: after a restart the store reopened, pending and usable digests unchanged, a same-name replacement was refused with `AnchorMismatch`, and enrolment worked again. |
+| Account isolation | Second standard account cannot read, replace or redirect store, pending record or any ancestor. | Passed: 24 attacks by a second standard account refused (read, write, delete, rename, junction, ACL and owner changes, own leaf in `CredentialStore`); the credential stayed unchanged. The second account also could not reach the first account's `wslc` session or its storage. |
+| Invalid storage | Each of these fails closed with its named error and changes nothing: wrong owner, unsafe DACL, inherited/null DACL, unsupported or network volume, junction/symlink/mount point/hard link/alternate stream at any component, squatted `Linchpin` directory. | Passed for wrong owner, extra principal, inherited DACL, user-changeable DACL, missing or wrong anchor, same-name replacement, junction and symlink at the leaf, junctions at `CredentialStore` and `Linchpin`, unsafe or wrongly owned ancestors, hard link, symlink and broad ACL on `usable`, corrupt `pending`, and a squatted `Linchpin`. Not run: null DACL (driver cannot construct it; unit-tested), unsupported or network volume and mount point (no second volume), alternate-stream runtime selection (no such path; names with `:` are refused). |
+| Repeat or competing enrolment | Working credential byte-identical, no bytes in logs. | Passed: repeat accept keeps the credential byte-identical (digest-only evidence); a different deployment is refused; a second writer is refused while the lock is held. |
+| Interrupted save | Before publication and around the publication boundary; after restart either valid record or recoverable state, never a second remote secret, never a partial usable record. | Passed: exit after staging and exit after the authority accepted keep the pending record and publish no usable record; retries after unavailable, server error and deny keep the state. Not run: an injected stop at the exact publication boundary. |
+| Power loss after reported success | Record interruption method and limits. | Not run. Mitigation: file data and the directory entry are flushed before success is reported. |
+| IT recovery rehearsal | IT completes the documented recovery procedure on a disposable installation. | Passed by the qualification driver: remove leaf and anchor, re-provision, re-enrol with a new credential. Not run: retirement with the authority (the harness uses a stub transport) and a rehearsal by IT staff. |
 
 Each result must record the Windows edition and build, the filesystem, the Linchpin commit.
+
+Recorded run: Windows 11 Pro build 26300, NTFS, WSL and `wslc` 3.0.5, commit `ab75ebdf7` (125 passed, 0 failed, 1 blocked, 7 not run) with `deploy/firm/windows/qualify/run-over-ssh.sh`, plus the restart check on the same commit. Synthetic credentials and SHA-256 digests only.

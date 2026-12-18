@@ -56,7 +56,7 @@ impl StoreProblem {
                  Run the provisioning command for the enrolling account."
             }
             StoreProblem::UnsafeComponent { .. } => {
-                "A directory component has unsafe permissions or the wrong owner. \
+                "A directory component has unsafe permissions, the wrong owner, or is a link. \
                  Re-provision after removing the offending object."
             }
             StoreProblem::UnsupportedVolume => {

@@ -27,9 +27,9 @@ use windows_sys::Wdk::Storage::FileSystem::{
 };
 use windows_sys::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE, FILE_REMOVABLE_MEDIA};
 use windows_sys::Win32::Foundation::{
-    GENERIC_READ, HANDLE, HLOCAL, LocalFree, NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError, STATUS_FILE_IS_A_DIRECTORY,
-    STATUS_NO_SUCH_FILE, STATUS_NOT_A_DIRECTORY, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND,
-    STATUS_REPARSE_POINT_ENCOUNTERED, STATUS_SHARING_VIOLATION, UNICODE_STRING,
+    GENERIC_READ, HANDLE, HLOCAL, LocalFree, NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError, STATUS_ACCESS_DENIED,
+    STATUS_FILE_IS_A_DIRECTORY, STATUS_NO_SUCH_FILE, STATUS_NOT_A_DIRECTORY, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND,
+    STATUS_OBJECT_PATH_NOT_FOUND, STATUS_REPARSE_POINT_ENCOUNTERED, STATUS_SHARING_VIOLATION, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, GetSecurityInfo, SDDL_REVISION_1,
@@ -38,8 +38,8 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce, GetLengthSid, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
-    GetSecurityDescriptorOwner, GetTokenInformation, INHERIT_ONLY_ACE, LookupAccountNameW, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SE_DACL_PROTECTED, SECURITY_DESCRIPTOR, SidTypeUser, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    GetSecurityDescriptorOwner, GetTokenInformation, INHERIT_ONLY_ACE, LookupAccountNameW, LookupAccountSidW, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SECURITY_DESCRIPTOR, SidTypeUser, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_DEVICE_DISK, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
@@ -125,6 +125,60 @@ impl Sid {
         Ok(Sid::copy_from(sid.as_mut_ptr().cast()))
     }
 
+    /// The bytes of this SID in 4-byte-aligned storage, which the Windows SID APIs expect and `Vec<u8>` does not promise.
+    fn aligned(&self) -> Vec<u32> {
+        let mut words = vec![0u32; self.0.len().div_ceil(4)];
+        // SAFETY: `words` holds at least `self.0.len()` bytes, the two buffers are distinct allocations, and `u8` has
+        // no alignment or validity requirement.
+        unsafe { std::ptr::copy_nonoverlapping(self.0.as_ptr(), words.as_mut_ptr().cast::<u8>(), self.0.len()) };
+        words
+    }
+
+    /// Succeeds only when this SID names an existing user account on this machine, so a group, a well-known
+    /// principal or a SID nobody holds cannot be provisioned by mistake.
+    pub fn require_user(&self) -> io::Result<()> {
+        let sid = self.aligned();
+        let (mut name_length, mut domain_length, mut kind) = (0u32, 0u32, 0i32);
+        // SAFETY: `sid` is an aligned copy of this SID; null buffers ask only for the two sizes, which the call
+        // writes. Failing with ERROR_INSUFFICIENT_BUFFER is the expected answer, and any other failure shows below.
+        unsafe {
+            LookupAccountSidW(
+                std::ptr::null(),
+                sid.as_ptr() as PSID,
+                std::ptr::null_mut(),
+                &mut name_length,
+                std::ptr::null_mut(),
+                &mut domain_length,
+                &mut kind,
+            );
+        }
+        if name_length == 0 || domain_length == 0 {
+            return Err(io::Error::new(io::ErrorKind::NotFound, format!("`{self}` is not an account on this machine")));
+        }
+        let mut name = vec![0u16; name_length as usize];
+        let mut domain = vec![0u16; domain_length as usize];
+        // SAFETY: both buffers have the lengths the previous call reported, `sid` is still the aligned copy, and
+        // the length variables start at those sizes so the API never writes past either buffer.
+        let ok = unsafe {
+            LookupAccountSidW(
+                std::ptr::null(),
+                sid.as_ptr() as PSID,
+                name.as_mut_ptr(),
+                &mut name_length,
+                domain.as_mut_ptr(),
+                &mut domain_length,
+                &mut kind,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if kind != SidTypeUser {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("`{self}` is not a user account")));
+        }
+        Ok(())
+    }
+
     /// The SID of the account the calling process runs as.
     pub fn current_user() -> io::Result<Sid> {
         let mut token: HANDLE = std::ptr::null_mut();
@@ -170,9 +224,11 @@ impl Sid {
     /// The `S-1-5-...` text of these bytes, or a hexadecimal fallback for bytes that are not a SID.
     fn text(&self) -> String {
         let mut raw: *mut u16 = std::ptr::null_mut();
-        // SAFETY: `self.0` holds the bytes of a SID this module built, so the API reads a well-formed header and
-        // writes a null-terminated string to `raw`, allocated with LocalAlloc and freed once just below.
-        let ok = unsafe { ConvertSidToStringSidW(self.0.as_ptr() as PSID, &mut raw) };
+        let aligned = self.aligned();
+        // SAFETY: `aligned` is a 4-byte-aligned copy of the bytes of a SID this module built, so the API reads a
+        // well-formed header and writes a null-terminated string to `raw`, allocated with LocalAlloc and freed once
+        // just below.
+        let ok = unsafe { ConvertSidToStringSidW(aligned.as_ptr() as PSID, &mut raw) };
         if ok == 0 || raw.is_null() {
             return self.0.iter().map(|byte| format!("{byte:02x}")).collect();
         }
@@ -525,7 +581,7 @@ impl Dacl {
 /// SYSTEM, BUILTIN\Administrators and TrustedInstaller, the accounts an administrator can rely on.
 const SYSTEM: [u32; 1] = [18];
 const ADMINISTRATORS: [u32; 2] = [32, 544];
-const TRUSTED_INSTALLER: [u32; 6] = [80, 956008885, 3418522649, 1831038044, 1856505828, 2271143446];
+const TRUSTED_INSTALLER: [u32; 6] = [80, 956008885, 3418522649, 1831038044, 1853292631, 2271478464];
 
 /// Whether `sid` names one of the trusted accounts.
 fn is_trusted(sid: &Sid) -> bool {
@@ -558,15 +614,24 @@ const ANCESTOR_FORBIDDEN: u32 = DELETE | WRITE_DAC | WRITE_OWNER | FILE_DELETE_C
 /// On the leaf of a standard user: full data access is fine, taking the directory over is not.
 const OWNER_FORBIDDEN: u32 = DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_ALL;
 /// On a file the reader may only read.
-const READER_FORBIDDEN: u32 = DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_ALL | GENERIC_WRITE;
+const READER_FORBIDDEN: u32 =
+    DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_ALL | GENERIC_WRITE | FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES;
+const FILE_APPEND_DATA: u32 = 0x0004;
+const FILE_WRITE_EA: u32 = 0x0010;
+const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
 
 /// Whether `name` may be used as one component of the chain.
 ///
 /// A component names exactly one child: it is not empty, not `.` or `..`, holds no fragment of a path and no data
-/// stream separator, so it cannot walk up or sideways out of its parent.
+/// stream separator, so it cannot walk up or sideways out of its parent. It is also no longer than an NTFS component
+/// (255 UTF-16 code units), which keeps its byte length far below the 16-bit limit of a native string: a longer name
+/// would wrap that length and open a prefix of itself.
 pub fn component_is_valid(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains(['\\', '/', ':', '\0'])
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['\\', '/', ':', '\0']) && name.encode_utf16().count() <= MAX_COMPONENT_UNITS
 }
+
+/// The longest component NTFS accepts, in UTF-16 code units.
+const MAX_COMPONENT_UNITS: usize = 255;
 
 /// The SDDL text of a `Policy::Ancestor` directory: SYSTEM and Administrators have full control inherited by
 /// children; `user` may traverse, list and read, but not change the permissions, own it or delete it.
@@ -625,6 +690,7 @@ fn make_object_attrs(
     attributes: u32,
     sec_desc: *const SECURITY_DESCRIPTOR,
 ) -> OBJECT_ATTRIBUTES {
+    // Every caller passes a component that `component_is_valid` bounded to 255 units, or the short drive-root path.
     let byte_len = (wide.len() * 2) as u16;
     name_str.Length = byte_len;
     name_str.MaximumLength = byte_len;
@@ -649,6 +715,7 @@ fn open_dir_handle(root_handle: HANDLE, component: &[u16]) -> Result<OwnedHandle
     let mut handle: HANDLE = core::ptr::null_mut();
     let mut name_str = UNICODE_STRING { Length: 0, MaximumLength: 0, Buffer: core::ptr::null_mut() };
     let oa = make_object_attrs(root_handle, &mut name_str, component, OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE, core::ptr::null());
+    // SAFETY: `oa` points at `name_str` and the name buffer, which outlive the call; `handle` and `iosb` are valid for writes, and the extended-attribute buffer is null with length 0.
     let status = unsafe {
         NtCreateFile(
             &mut handle,
@@ -686,6 +753,7 @@ fn open_or_create_file_handle(
     let mut handle: HANDLE = core::ptr::null_mut();
     let mut name_str = UNICODE_STRING { Length: 0, MaximumLength: 0, Buffer: core::ptr::null_mut() };
     let oa = make_object_attrs(root_handle, &mut name_str, name, OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE, sec_desc);
+    // SAFETY: `oa` points at `name_str` and the name buffer, which outlive the call; `handle` and `iosb` are valid for writes, and the extended-attribute buffer is null with length 0.
     let status = unsafe {
         NtCreateFile(
             &mut handle,
@@ -743,6 +811,7 @@ fn verify_dir(handle: &OwnedHandle, component: &str, policy: &Policy) -> Result<
     // Check for reparse point and confirm it is a directory.
     // SAFETY: zeroed is valid for this plain C struct (no invariants on its fields).
     let mut tag_info: FILE_ATTRIBUTE_TAG_INFO = unsafe { core::mem::zeroed() };
+    // SAFETY: the handle is live, and the buffer is the zeroed struct that matches the information class, passed with its exact size.
     if unsafe {
         GetFileInformationByHandleEx(
             raw,
@@ -831,7 +900,11 @@ fn open_volume_root() -> Result<OwnedHandle, DirError> {
         core::ptr::null_mut(), // absolute path
         &mut name_str,
         &path,
-        OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+        // `\GLOBAL??\X:` is itself an object-manager symbolic link to the volume device. Some Windows builds refuse
+        // it under OBJ_DONT_REPARSE (os error 4395), so the drive-letter link is followed here and only here.
+        // FILE_OPEN_REPARSE_POINT below still stops a file-system reparse point on the root, and the handle is
+        // checked as NTFS, local and fixed. Every later component keeps OBJ_DONT_REPARSE.
+        OBJ_CASE_INSENSITIVE,
         core::ptr::null(),
     );
     // SAFETY: `oa` and `iosb` live for the duration of the call; we open with minimal rights.
@@ -858,6 +931,7 @@ fn open_volume_root() -> Result<OwnedHandle, DirError> {
 
     // Verify NTFS.
     let mut name_buf = [0u16; 16];
+    // SAFETY: the handle is live, `name_buf` is valid for the length passed, and every other output pointer is null, which the API allows.
     if unsafe {
         GetVolumeInformationByHandleW(
             handle.as_raw_handle(),
@@ -883,6 +957,7 @@ fn open_volume_root() -> Result<OwnedHandle, DirError> {
     // SAFETY: zeroed is valid for FILE_FS_DEVICE_INFORMATION (plain C struct).
     let mut dev_info: FILE_FS_DEVICE_INFORMATION = unsafe { core::mem::zeroed() };
     let mut iosb2 = IO_STATUS_BLOCK::default();
+    // SAFETY: the handle is live, and `dev_info` and `iosb2` are valid for writes, with the exact size of the struct for the information class.
     let status2 = unsafe {
         NtQueryVolumeInformationFile(
             handle.as_raw_handle(),
@@ -942,6 +1017,10 @@ fn open_error(status: NTSTATUS, name: &str) -> DirError {
         DirError::NotFound { component: name.to_owned() }
     } else if status == STATUS_REPARSE_POINT_ENCOUNTERED {
         DirError::Reparse { component: name.to_owned() }
+    } else if status == STATUS_ACCESS_DENIED {
+        // An account that may not even open a component of its own chain is looking at something an administrator or
+        // another account made: a link, or a folder with the wrong owner or permissions. Name it, never "unexpected".
+        DirError::UnsafeAcl { component: name.to_owned() }
     } else if status == STATUS_NOT_A_DIRECTORY || status == STATUS_FILE_IS_A_DIRECTORY {
         DirError::NotRegularFile { name: name.to_owned() }
     } else {
@@ -972,6 +1051,7 @@ impl VerifiedDir {
     pub fn identity(&self) -> Result<FileIdentity, DirError> {
         // SAFETY: zeroed is valid for FILE_ID_INFO (plain C struct, all fields numeric).
         let mut info: FILE_ID_INFO = unsafe { core::mem::zeroed() };
+        // SAFETY: the handle is live, and the buffer is the zeroed struct that matches the information class, passed with its exact size.
         if unsafe {
             GetFileInformationByHandleEx(
                 self.handle.as_raw_handle(),
@@ -1004,6 +1084,7 @@ impl VerifiedDir {
         let mut handle: HANDLE = core::ptr::null_mut();
         let mut name_str = UNICODE_STRING { Length: 0, MaximumLength: 0, Buffer: core::ptr::null_mut() };
         let oa = make_object_attrs(self.handle.as_raw_handle(), &mut name_str, &wide, OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE, sec_desc);
+        // SAFETY: `oa` points at `name_str` and the name buffer, which outlive the call; `handle` and `iosb` are valid for writes, and the extended-attribute buffer is null with length 0.
         let status = unsafe {
             NtCreateFile(
                 &mut handle,
@@ -1045,7 +1126,8 @@ impl VerifiedDir {
         let result = open_or_create_file_handle(
             self.handle.as_raw_handle(),
             &wide,
-            GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
+            // DELETE lets `publish_file` rename through this very handle, so the name is never reopened.
+            GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE | DELETE,
             FILE_SHARE_NONE,
             FILE_CREATE,
             0,
@@ -1108,6 +1190,7 @@ impl VerifiedDir {
         // Check reparse.
         // SAFETY: zeroed is valid for FILE_ATTRIBUTE_TAG_INFO.
         let mut tag_info: FILE_ATTRIBUTE_TAG_INFO = unsafe { core::mem::zeroed() };
+        // SAFETY: the handle is live, and the buffer is the zeroed struct that matches the information class, passed with its exact size.
         if unsafe {
             GetFileInformationByHandleEx(
                 handle.as_raw_handle(),
@@ -1128,6 +1211,7 @@ impl VerifiedDir {
         // Check link count == 1.
         // SAFETY: zeroed is valid for FILE_STANDARD_INFO.
         let mut std_info: FILE_STANDARD_INFO = unsafe { core::mem::zeroed() };
+        // SAFETY: the handle is live, and the buffer is the zeroed struct that matches the information class, passed with its exact size.
         if unsafe {
             GetFileInformationByHandleEx(
                 handle.as_raw_handle(),
@@ -1172,30 +1256,56 @@ impl VerifiedDir {
         )
         .map_err(|s| if is_not_found_status(s) { DirError::NotFound { component: staged.to_owned() } } else { DirError::Io(nt_to_io(s)) })?;
 
-        // Build FILE_RENAME_INFORMATION inline.  The FileName field is a flexible array: we
-        // allocate a byte Vec large enough for the struct plus the extra name bytes.
+        self.rename_no_replace(staged_handle.as_raw_handle(), final_name)?;
+
+        self.sync()
+    }
+
+    /// Publishes `file`, created by [`VerifiedDir::create_file_private`] in this directory, as `final_name` without
+    /// replacing an existing target, renaming through the handle that wrote it.
+    ///
+    /// The staged name is never reopened, so another process cannot swap in a different file between the write and
+    /// the rename: the creating handle denies every other open (`FILE_SHARE_NONE`) until it is dropped. The caller
+    /// flushes the file first. After the rename the directory is flushed; a flush failure returns `Uncertain`.
+    pub fn publish_file(&self, file: std::fs::File, final_name: &str) -> Result<(), DirError> {
+        if !component_is_valid(final_name) {
+            return Err(DirError::Io(io::Error::new(io::ErrorKind::InvalidInput, "final_name is not a valid component")));
+        }
+        self.rename_no_replace(file.as_raw_handle(), final_name)?;
+        drop(file);
+        self.sync()
+    }
+
+    /// Renames the file open as `source` into this directory under `final_name`, without replacing a target.
+    ///
+    /// Uses `NtSetInformationFile` with `FileRenameInformation` and `ReplaceIfExists: false`. If the target already
+    /// exists, returns `AlreadyExists` and leaves both files unchanged. `source` must have been opened with DELETE.
+    fn rename_no_replace(&self, source: HANDLE, final_name: &str) -> Result<(), DirError> {
+        // FILE_RENAME_INFORMATION ends in a flexible array of UTF-16 units: allocate the fixed part plus the name.
         let final_wide: Vec<u16> = final_name.encode_utf16().collect();
         let name_bytes = final_wide.len() * 2;
         // The fixed part up to the name, plus the name; never less than the struct itself.
         let total = (core::mem::offset_of!(FILE_RENAME_INFORMATION, FileName) + name_bytes).max(core::mem::size_of::<FILE_RENAME_INFORMATION>());
         // The struct holds a HANDLE, so the buffer needs pointer alignment: `u64` gives 8 bytes on every target.
         let mut buf: Vec<u64> = vec![0u64; total.div_ceil(8)];
-        // SAFETY: `buf` is large enough for FILE_RENAME_INFORMATION plus the name. We write all
-        // fields before passing the pointer to NtSetInformationFile.
-        let info = unsafe { &mut *buf.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>() };
-        // Flags 0 is ReplaceIfExists false and no other rename option.
-        info.Anonymous.Flags = 0;
-        info.RootDirectory = core::ptr::null_mut();
-        info.FileNameLength = name_bytes as u32;
-        // SAFETY: FileName is the first byte of the flexible array; `buf` holds `name_bytes` more.
-        let dst = unsafe { core::slice::from_raw_parts_mut(info.FileName.as_mut_ptr(), final_wide.len()) };
-        dst.copy_from_slice(&final_wide);
+        let base = buf.as_mut_ptr().cast::<u8>();
+        // SAFETY: `buf` is zeroed, 8-byte aligned and at least `total` bytes, which covers every fixed field and the
+        // name that starts at the offset of `FileName`. Everything is written through pointers derived from the
+        // allocation base, never through a reference to the one-unit array that declares the field.
+        unsafe {
+            let info = base.cast::<FILE_RENAME_INFORMATION>();
+            // Flags 0 is ReplaceIfExists false and no other rename option.
+            (*info).Anonymous.Flags = 0;
+            (*info).RootDirectory = core::ptr::null_mut();
+            (*info).FileNameLength = name_bytes as u32;
+            let dst = base.add(core::mem::offset_of!(FILE_RENAME_INFORMATION, FileName)).cast::<u16>();
+            core::ptr::copy_nonoverlapping(final_wide.as_ptr(), dst, final_wide.len());
+        }
 
         let mut iosb = IO_STATUS_BLOCK::default();
-        // SAFETY: `buf` holds a valid FILE_RENAME_INFORMATION of `total` bytes, with the full name.
-        let status = unsafe {
-            NtSetInformationFile(staged_handle.as_raw_handle(), &mut iosb, buf.as_ptr() as *const c_void, total as u32, FileRenameInformation)
-        };
+        // SAFETY: `buf` holds a valid FILE_RENAME_INFORMATION of `total` bytes, with the full name, and `source` is
+        // a live handle opened with DELETE access.
+        let status = unsafe { NtSetInformationFile(source, &mut iosb, buf.as_ptr() as *const c_void, total as u32, FileRenameInformation) };
         if status < 0 {
             return Err(if status == STATUS_OBJECT_NAME_COLLISION {
                 DirError::AlreadyExists { name: final_name.to_owned() }
@@ -1203,8 +1313,7 @@ impl VerifiedDir {
                 DirError::Io(nt_to_io(status))
             });
         }
-
-        self.sync()
+        Ok(())
     }
 
     /// Flushes this directory's entries to stable storage, so a rename into it survives a power loss.
@@ -1343,6 +1452,14 @@ mod tests {
     /// A second such SID.
     const OTHER: &str = "S-1-5-21-1004336348-1177238915-682003330-1002";
 
+    #[test]
+    fn the_accounts_that_own_a_default_windows_drive_root_are_trusted() {
+        for sid in ["S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"] {
+            assert!(is_trusted(&Sid::parse(sid).expect("a valid SID")), "{sid}");
+        }
+        assert!(!is_trusted(&Sid::parse("S-1-5-32-545").expect("a valid SID")));
+    }
+
     fn user() -> Sid {
         Sid::parse(USER).expect("a valid SID")
     }
@@ -1451,7 +1568,7 @@ mod tests {
     #[test]
     fn an_ace_type_the_checks_do_not_understand_is_rejected() {
         // An object ACE carries a GUID and grants rights these checks cannot read.
-        let sddl = "O:BAD:P(A;OICI;FA;;;SY)(A;;0x1;;00000000-0000-0000-0000-000000000000;;;BU)";
+        let sddl = "O:BAD:P(A;OICI;FA;;;SY)(OA;;0x1;00000000-0000-0000-0000-000000000000;;BU)";
         assert!(!Policy::Ancestor.is_met_by(&descriptor(sddl)));
     }
 
@@ -1489,6 +1606,24 @@ mod tests {
         // FILE_GENERIC_READ (0x120089) with WRITE_DAC added.
         let sddl = format!("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x160089;;;{reader})");
         assert!(!FileExpect::AdminOwnedReadableBy(reader).is_met_by(&descriptor(&sddl)));
+    }
+
+    #[test]
+    fn admin_readable_rejects_a_reader_that_could_write_the_file() {
+        // FILE_GENERIC_READ (0x120089) plus one specific write right each: data, append, extended attributes, attributes.
+        for write_right in [0x2u32, 0x4, 0x10, 0x100] {
+            let reader = user();
+            let sddl = format!("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x{:x};;;{reader})", 0x0012_0089 | write_right);
+            assert!(!FileExpect::AdminOwnedReadableBy(reader).is_met_by(&descriptor(&sddl)), "right {write_right:#x} was accepted");
+        }
+    }
+
+    #[test]
+    fn a_name_too_long_for_a_native_string_is_not_a_component() {
+        assert!(component_is_valid(&"a".repeat(255)));
+        assert!(!component_is_valid(&"a".repeat(256)));
+        // 32,768 units would wrap the 16-bit byte length to zero and open the parent itself.
+        assert!(!component_is_valid(&"a".repeat(32_768)));
     }
 
     #[test]

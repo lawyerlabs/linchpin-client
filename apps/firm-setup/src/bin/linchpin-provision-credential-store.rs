@@ -41,6 +41,8 @@ fn provision(account: &str) -> Result<(), String> {
 
     let user = if account.starts_with("S-1-") { Sid::parse(account) } else { Sid::lookup_account(account) }
         .map_err(|error| format!("the account could not be resolved: {error}"))?;
+    // A name was already required to be a user; a raw SID must be one too, not a group or a SID nobody holds.
+    user.require_user().map_err(|error| format!("the account is not usable: {error}"))?;
     println!("Resolved account to {user}.");
 
     // An existing directory must already satisfy the ancestor policy; a squatted one is never repaired.
@@ -68,8 +70,9 @@ fn provision(account: &str) -> Result<(), String> {
         Ok(leaf) => leaf,
         Err(DirError::AlreadyExists { .. }) => {
             return Err(format!(
-                "a store for {user} already exists; nothing was changed. Follow the IT recovery procedure in \
-                 linchpin/contracts/firm-apps/windows-credential-store.md to retire it first"
+                "a store for {user} already exists; nothing was changed. If an earlier run was interrupted before it \
+                 wrote the anchor, or the store is to be replaced, follow the IT recovery procedure in \
+                 linchpin/contracts/firm-apps/windows-credential-store.md; this command never repairs or overwrites it"
             ));
         }
         Err(error) => return Err(format!("the store directory could not be created: {error}")),
@@ -83,6 +86,11 @@ fn provision(account: &str) -> Result<(), String> {
         .write_all(anchor_text(identity.volume_serial, identity.file_id).as_bytes())
         .and_then(|()| anchor.sync_all())
         .map_err(|error| format!("the anchor could not be written: {error}"))?;
+    // Make the new entries durable before reporting success: the anchor and leaf entries, then their parents.
+    drop(anchor);
+    for (name, dir) in [("the store directory", &leaf), ("CredentialStore", &store), ("Linchpin", &linchpin), ("ProgramData", &program_data)] {
+        dir.sync().map_err(|error| format!("{name} could not be flushed, so the result is uncertain: {error}"))?;
+    }
     println!("Wrote the anchor.");
     println!("Provisioned the credential store for {user}.");
     Ok(())
