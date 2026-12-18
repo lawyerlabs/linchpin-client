@@ -112,6 +112,23 @@ pub fn verify_envelope(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {
     verify_with_keys(raw, KEYS)
 }
 
+/// Verify an envelope with the release trust compiled into this build: the
+/// dedicated synthetic pilot root under `windows-pilot`, otherwise the normal
+/// firm-stack root. The two modes are mutually exclusive at compile time, so a
+/// release trusted by the other mode is refused as an unknown signer.
+#[cfg(feature = "windows-pilot")]
+pub fn verify_configured(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {
+    verify_windows_pilot(raw)
+}
+
+/// Verify an envelope with the release trust compiled into this build: the
+/// dedicated synthetic pilot root under `windows-pilot`, otherwise the normal
+/// firm-stack root.
+#[cfg(not(feature = "windows-pilot"))]
+pub fn verify_configured(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {
+    verify_envelope(raw)
+}
+
 /// Verify only the dedicated synthetic Windows pilot release.
 #[cfg(feature = "windows-pilot")]
 pub fn verify_windows_pilot(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {

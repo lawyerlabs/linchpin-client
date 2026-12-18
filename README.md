@@ -1,101 +1,140 @@
-# Linchpin apps and services
+<p align="center">
+  <img src="apps/firm-setup/assets/linchpin-logo.svg" alt="Linchpin" width="360">
+</p>
 
-Linchpin is LawyerLabs' umbrella product family: tools a firm runs on its own
-deployment. Current product records cover Sign, Share and Admin; Docs and PDF
-are coming-soon family members. Component availability and release
-qualification vary by product.
+# Linchpin
 
-`linchpin-apps-dev` is the private integration branch for Sign, Share, Auth,
-Admin and the firm services. The staff release targets one installable PWA on a
-private HTTPS origin per firm. See the [ADR index](docs/adr/linchpin-dev/INDEX.md)
-for the agreed architecture and [development guide](linchpin/docs/apps-development.md)
-for branch and CI scope.
+Linchpin is a set of legal tools a law firm runs on its own private server:
+encrypted file sharing, PDF signing preparation, and firm sign-in and
+administration.
 
-The [approved Linchpin Web prototype](linchpin/plans/prototypes/current/staff-web-workspace.html)
-and [workspace spec](linchpin/docs/staff-web-workspace.md) govern the PWA interface.
+**Status: Alpha.** Not production-ready. Learn more at
+[linchpinpractice.com](https://linchpinpractice.com).
 
-| Component | Current branch |
+![Linchpin Sign preparing a synthetic three-page PDF: recipients on the left, the rendered page with a placed signature field in the centre, and field position controls on the right. Send is shown as not available.](apps/sign/evidence/workspace-260/dark-placement-verified.png)
+
+*Linchpin Sign preparing a synthetic test document locally. Nothing is uploaded.*
+
+## Status
+
+Working today:
+
+- **Share** — native sender, CLI, browser sender module and a separate public
+  recipient viewer are implemented. Sharing needs a firm-issued enrolment code;
+  there is no built-in server.
+- **Sign** — local PDF preparation, rendered page preview and field placement
+  (placement is not yet verified as page-accurate). Sending is available
+  only with a configured hosted service and mail. Multiple sequential signers
+  and completion emails are unavailable.
+- **Auth and Admin** — firm sign-in and the native administration console.
+
+In progress or deferred:
+
+- The Windows installer and the firm Setup flow are in progress; no production
+  installer exists yet.
+- Native Sign has only a development submission path; firm sending connects
+  to a hosted signing API that is not yet generally available.
+- Share MCP is deferred from default builds.
+- AI workflows are a local test fixture, not a production service.
+
+Capabilities and limits are recorded in [PRODUCT.md](PRODUCT.md).
+
+## Download
+
+The Windows installer is in progress. Until it ships, the only published build
+is a synthetic test pilot:
+
+- [v0.1.0-windows-synthetic-rc1](https://github.com/lawyerlabs/linchpin-client/releases/tag/v0.1.0-windows-synthetic-rc1)
+  — **test data only.** Do not use it with real client documents.
+- [All releases](https://github.com/lawyerlabs/linchpin-client/releases)
+
+## Install with your AI agent
+
+Point your AI coding agent at this repository. It will build and run Linchpin
+Share and Sign locally with synthetic data, following
+[docs/agent-install.md](docs/agent-install.md).
+
+```
+Read https://github.com/lawyerlabs/linchpin-client/blob/main/docs/agent-install.md
+and follow it to build and run Linchpin Share and Sign locally with synthetic
+data. Ask me before installing system packages or using any credentials.
+```
+
+## Components
+
+| Component | Path | What it is |
+| --- | --- | --- |
+| Linchpin Web | [deploy/linchpin-web/README.md](deploy/linchpin-web/README.md) | PWA front door, Auth session bridge, Admin licence activation, and optional browser Sign and Share. |
+| Auth | [apps/auth/README.md](apps/auth/README.md) | Firm-operated sign-in, membership, sessions and product admission. The server is `services/auth/`. |
+| Admin | [apps/admin/README.md](apps/admin/README.md) | Native firm administration console (`linchpin-admin`). |
+| Firm Setup | [apps/firm-setup/](apps/firm-setup/) | Firm deployment setup (`linchpin-firm-setup`). |
+| Sign | [apps/sign/](apps/sign/) | Native PDF signing preparation (`linchpin-sign`). Local only. |
+| Share | [apps/share/README.md](apps/share/README.md) | Native sender, CLI, server, browser module and public recipient viewer. |
+| AI workflows | [ee/services/ai-workflows/README.md](ee/services/ai-workflows/README.md) | A local test fixture service in Go. Not production. |
+
+Deployment references: [firm image targets](deploy/firm/README.md) and
+[Share operations](docs/operations/share.md).
+
+## Build from source
+
+Requirements:
+
+- Rust 1.95 or newer, with `rustfmt`, `clippy` and the
+  `wasm32-unknown-unknown` target.
+- Linux GUI development libraries (Wayland, X11, xkbcommon, D-Bus).
+- A C toolchain for bundled SQLite.
+- Go 1.22 or newer, only for `ee/services/ai-workflows`.
+
+Build and run the open-source apps (this does not build `ee/`):
+
+```sh
+cargo build --locked -p linchpin-sign -p linchpin-share -p linchpin-share-cli
+cargo test --locked -p linchpin-sign -p linchpin-share-workflow
+cargo run --locked -p linchpin-sign
+cargo run --locked -p linchpin-share
+```
+
+The full workspace checks that contributors run are in
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+Maintainers may use `scripts/cargo-local.sh` for a shared build cache; see
+[docs/operations/build-caches.md](docs/operations/build-caches.md).
+
+## Licence
+
+| Scope | Licence |
 | --- | --- |
-| [Linchpin Web](deploy/linchpin-web/README.md) | PWA shell, Auth session bridge, Admin licence activation, and separately configured browser Sign and Share. Browser Sign supports firm-side encrypted drafts and explicit hosted-service sending when configured; mail is required for Send. See the runbook for current limits. |
-| [Auth](apps/auth/README.md) | Firm-operated service in `services/auth/` for sign-in, membership, sessions and product admission. `apps/auth/` is documentation. |
-| [Admin](apps/admin/README.md) | Existing native console and checklist. Browser administration spans Auth pages and the PWA plan controls. |
-| Sign | Native PDF preparation, preview and placement, with an explicit development submission path. Firm mode connects to the hosted Signing API. |
-| [Share](apps/share/README.md) | Native sender, CLI, Share server, browser sender module and separate public recipient viewer. Browser encryption and recipient verification reuse `crates/share-workflow`. |
-| Licensing | Clients for the hosted authority and local verification of signed metadata. |
-| [AI workflows](ee/services/ai-workflows/README.md) | Separate service and development tooling governed by its own proposal. |
+| Everything outside `ee/` | MIT OR Apache-2.0 ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)) |
+| `ee/` | Source-available under [ee/LICENSE](ee/LICENSE). **Not open source.** Read-only by default; use only as ee/LICENSE sections 6-7 permit. |
 
-The [firm container stack](docs/adr/linchpin-dev/0015-firm-container-stack.md)
-is the target deployment. The host-binary PWA runbook and standalone Share
-deployment remain useful for qualification. Documenso stays separately
-operated. WordCraft and PDFCraft source and CI are outside this branch.
+`--workspace` builds and the tests of Share, Share CLI, Admin and the Share
+client also compile the `ee/` Share server. [ee/LICENSE](ee/LICENSE) licenses
+`ee/` modules only in official LawyerLabs releases, so do not run or
+redistribute your own builds of `ee/` code. See [NOTICE](NOTICE) and
+[ATTRIBUTION.md](ATTRIBUTION.md). The names "Linchpin" and "LawyerLabs" are not
+licensed.
 
-## Build and check
+## Repository layout
 
-Use Rust 1.95 or newer with `rustfmt`, `clippy` and the `wasm32-unknown-unknown`
-target. Native Sign and Share require the usual Linux GUI development libraries
-(Wayland, X11, xkbcommon and D-Bus); the Share service uses bundled SQLite and
-needs a C toolchain.
-Use Go 1.22 or newer for the signing service. No Craft font/language checkout is
-needed. Native Sign and Share consume pinned external Craft UI libraries.
+- `apps/` — native apps and CLI: Sign, Share, Admin, Firm Setup, and Auth docs.
+- `services/` — Auth and Linchpin Web services.
+- `crates/` — shared Rust crates (Share workflow, Auth client, theme).
+- `ee/` — source-available enterprise code and services (Share, AI workflows).
+- `deploy/` — deployment references (Linchpin Web, firm image targets).
+- `docs/` — [architecture decisions](docs/adr/linchpin/INDEX.md), specs,
+  operations and engineering records ([docs/README.md](docs/README.md)).
+- `linchpin/` — contracts, design records and plans/prototypes.
 
-```sh
-scripts/cargo-local.sh build --workspace --locked
-scripts/cargo-local.sh fmt --all --check
-scripts/cargo-local.sh clippy --workspace --all-targets --locked -- -D warnings
-scripts/cargo-local.sh test --workspace --locked
-scripts/cargo-local.sh check -p linchpin-share-workflow --target wasm32-unknown-unknown --locked
-scripts/cargo-local.sh check -p linchpin-sign --lib --target wasm32-unknown-unknown --locked
-```
+`docs/progress`, `linchpin/plans` and the evidence folders (`apps/sign/evidence`,
+`linchpin/docs/ui-foundation/evidence`) are engineering records, not product
+documentation.
 
-For a single product, use `-p linchpin-sign`, or both
-`-p linchpin-share-workflow -p linchpin-share-server -p linchpin-share-client
--p linchpin-share-cli -p linchpin-share -p linchpin-share-viewer` instead of `--workspace`.
+## Contributing, security and conduct
 
-```sh
-scripts/cargo-local.sh run --locked -p linchpin-sign
-scripts/cargo-local.sh run --locked -p linchpin-share
-```
+- [CONTRIBUTING.md](CONTRIBUTING.md) — how to contribute. Coding agents
+  contributing code follow [AGENTS.md](AGENTS.md).
+- [SECURITY.md](SECURITY.md) — report vulnerabilities privately through GitHub
+  private vulnerability reporting, never in a public issue.
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
-The local launcher and viewer build share
-`${XDG_CACHE_HOME:-$HOME/.cache}/linchpin-apps/target` across worktrees. An explicit
-`CARGO_TARGET_DIR` takes precedence. Cargo locks concurrent builds and invalidates
-changed source, compiler, dependency and feature artifacts normally. Bare `cargo`
-still uses Cargo's configured/default target directory; the launcher does not
-change your global configuration. See the [cache audit](docs/operations/build-caches.md)
-for CI, local, historical and tool-download cache boundaries.
-
-Share enrolment uses a firm-issued runtime code; there is no built-in server or
-credential. See [the CLI instructions](apps/share-cli/README.md) and
-[the viewer build instructions](ee/services/share/viewer/README.md). MCP remains
-deferred from default builds.
-
-Tests use synthetic data and disposable local storage. Keep all runtime state
-outside Git. These build instructions do not authorize production uploads,
-provider credentials, real documents, invitations or deployment.
-
-## Development and history
-
-See [the branch and spike handoff](linchpin/docs/apps-development.md) for the
-preview agent's migration path, build commands and integration procedure.
-
-The base is monorepo `dev` at `f01177f25`, plus the Share service originally pushed
-as `d76d14b98`, through the existing `linchpinshare-dev` extraction. Sign source and
-its provider service are restored unchanged from that same monorepo base; root
-settings retain original dependency versions, features and applicable patches.
-
-This branch contains **full private monorepo history**, including deleted files.
-It is suitable only for a private destination unless a separate public snapshot
-or history has been reviewed. Nothing here publishes a new repository or release.
-The previous Share-only extraction branch is retained as a checkpoint.
-
-Existing issue/PR references point to `lawyerlabs/linchpin-dev`. Cross-product
-ADRs/specifications remain historical architecture context; they do not reintroduce
-Word/PDF sources or require their build gates. This root manifest and AGENTS.md
-provide the current development layout and checks.
-
-See [AGENTS.md](AGENTS.md), [PRODUCT.md](PRODUCT.md), [DESIGN.md](DESIGN.md),
-[ATTRIBUTION.md](ATTRIBUTION.md), [NOTICE](NOTICE),
-[LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
-
-Share deployment: [operations runbook](docs/operations/share.md) and
-[isolated HTTPS rehearsal](scripts/test-share-deployment.py).
+See also [PRODUCT.md](PRODUCT.md) and [DESIGN.md](DESIGN.md).

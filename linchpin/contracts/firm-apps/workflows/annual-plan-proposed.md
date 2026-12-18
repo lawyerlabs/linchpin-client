@@ -1,6 +1,6 @@
 # Proposed annual Sign and Share plan contract
 
-[ADR 0016](../../../../docs/adr/linchpin-dev/0016-annual-licensing.md) governs current licensing. Its authority, credential binding and firm-mode verification decisions take precedence over earlier assumptions in this proposal.
+[ADR 0016](../../../../docs/adr/linchpin/0016-annual-licensing.md) governs current licensing. Its authority, credential binding and firm-mode verification decisions take precedence over earlier assumptions in this proposal.
 
 This is an implementation proposal for #245. The commercial and seat decisions
 below were made by the operator on 2026-12-14. This proposal does not establish production issuance or purchase integration,

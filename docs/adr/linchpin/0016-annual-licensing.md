@@ -5,8 +5,8 @@ operator decided on 2026-12-14 and 2026-12-15 and the design merged for
 #301–#306 and #311; Decision 7 is implemented in #321. It authorizes no live
 payment, credentials, email, issuance or deployment.
 
-**Issues:** Tracker [#245](https://github.com/lawyerlabs/linchpin-dev/issues/245);
-[#311](https://github.com/lawyerlabs/linchpin-dev/issues/311) (receipt fetch).
+**Issues:** Tracker #245 (internal);
+#311 (internal) (receipt fetch).
 Builds on [ADR 0013](0013-auth-service-admission.md) and
 [ADR 0014](0014-staff-browser-access.md). Enrolment follows
 [ADR 0015](0015-firm-container-stack.md). Detail lives in the

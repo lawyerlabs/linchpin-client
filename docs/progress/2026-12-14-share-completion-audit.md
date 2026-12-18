@@ -20,8 +20,8 @@ Source baseline: `17d84dcc6c6568797d285d17a40bd2884b709dbc`, fetched `origin/lin
 Share app, CLI/client, workflow core, service and viewer production source have no difference from the qualified stage 6 source `da70a6d906b5b43aa1b703a6370b3a2f8bf2e9b8`. Shared workspace/theme changed, so the native acceptance was repeated rather than relying only on old screenshots.
 
 ```sh
-CARGO_TARGET_DIR=/mnt/sata/linchpin-share-acceptance-target /home/romeshh/.cargo/bin/cargo build --release --locked -p linchpin-share -p linchpin-share-cli -p linchpin-share-server
-python3 scripts/test-share-native.py --bin-dir /mnt/sata/linchpin-share-acceptance-target/release --viewer-dir /mnt/sata/linchpin-share-acceptance/viewer-assets --evidence /mnt/sata/linchpin-share-acceptance/native-completion-audit
+CARGO_TARGET_DIR=<scratch>/linchpin-share-acceptance-target ~/.cargo/bin/cargo build --release --locked -p linchpin-share -p linchpin-share-cli -p linchpin-share-server
+python3 scripts/test-share-native.py --bin-dir <scratch>/linchpin-share-acceptance-target/release --viewer-dir <scratch>/linchpin-share-acceptance/viewer-assets --evidence <scratch>/linchpin-share-acceptance/native-completion-audit
 ```
 
 Both exited 0. The current app integration binary also passed all 11 tests with `cargo test --release --locked -p linchpin-share --test it`, using the same target directory; this includes the 200% narrow-layout draft retention/discard test and worker recovery test. Native results prove keyboard round trip, actual OS clipboard link/password, read receipt and uncopied-link guard. Original synthetic fixture only. Screenshots were read with their matching AT-SPI trees; this remains distinct from the deferred human screen-reader pass. Build used the supported default Inter fallback without optional `CRAFT_FONTS_DIR`; no Geist-font rendering claim is made by this run.
@@ -34,7 +34,7 @@ Both exited 0. The current app integration binary also passed all 11 tests with 
 
 ## Existing platform evidence; no new Windows run
 
-Existing [manual run 49207076608, attempt 2](https://github.com/lawyerlabs/linchpin-dev/actions/runs/49207076608), source `e6076a7bbd2b36fe87144c5e9956803f42019f49`, was read through GitHub job metadata only. macOS completed successfully. Windows `Check selected product` succeeded; cancellation affected `Post Restore compiled dependencies`, so the Windows job/workflow remains cancelled. This proves that selected build/test step passed on that source; it does not prove whole-workflow success or a native Windows/macOS GUI session. Windows work is stopped by the operator; no run was triggered or retried.
+Existing manual run 49207076608, attempt 2 (internal), source `e6076a7bbd2b36fe87144c5e9956803f42019f49`, was read through GitHub job metadata only. macOS completed successfully. Windows `Check selected product` succeeded; cancellation affected `Post Restore compiled dependencies`, so the Windows job/workflow remains cancelled. This proves that selected build/test step passed on that source; it does not prove whole-workflow success or a native Windows/macOS GUI session. Windows work is stopped by the operator; no run was triggered or retried.
 
 ## Scope limits
 

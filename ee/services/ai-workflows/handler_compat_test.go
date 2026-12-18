@@ -4,8 +4,8 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/internal/modelpolicy"
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/workflow"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/internal/modelpolicy"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/workflow"
 )
 
 // Keep the existing fixture and cross-tool tests driving the shared handler.

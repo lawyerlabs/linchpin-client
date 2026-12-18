@@ -42,6 +42,6 @@ A keyboard user can navigate both exclusive-choice groups and recover focus afte
 
 Names, checked state, focus and exposed live-region output are evidenced. Screen-reader delivery, Windows/macOS adapters and production recovery behavior are not qualified by this specimen. Radio-group/checked semantics are the native Craft adaptation; the HTML uses tab/selected semantics.
 
-Evidence: `/mnt/sata/linchpin-theme-correction/unified-phase2/{workspace,controls,system}/`, with PNG/finalized AccessKit JSON pairs and report JSON files. The pinned browser reference is characterized under `/mnt/sata/linchpin-theme-correction/reference-alignment/`.
+Evidence: `<scratch>/linchpin-theme-correction/unified-phase2/{workspace,controls,system}/`, with PNG/finalized AccessKit JSON pairs and report JSON files. The pinned browser reference is characterized under `<scratch>/linchpin-theme-correction/reference-alignment/`.
 
 Questions skipped: the reference and scope are confirmed; no new product decision is required to complete phase 2. First critique for this target; no comparable trend yet.

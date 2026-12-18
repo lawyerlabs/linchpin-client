@@ -2,7 +2,7 @@
   "issue": 184,
   "kind": "ephemeral synthetic HTTPS browser verification (membership administration)",
   "generatedAt": "2026-12-14T06:42:30.234Z",
-  "repository": "/mnt/docker-ssd/romeshh/sites/linchpin-dev/.worktrees/auth-browser-pilot",
+  "repository": "<checkout>/.worktrees/auth-browser-pilot",
   "repositoryHead": "fd2b56b07124f2b4ed4856c53a086e6f26ad561c",
   "sourceState": {
     "workingTreeModified": true,
@@ -20,7 +20,7 @@
     "note": "Binary built from the current working tree while the #184 implementation was uncommitted."
   },
   "binary": {
-    "path": "/mnt/docker-ssd/romeshh/sites/linchpin-dev/.worktrees/auth-browser-pilot/target/debug/auth-server",
+    "path": "<checkout>/.worktrees/auth-browser-pilot/target/debug/auth-server",
     "sha256": "39f0e714ad9697416b0cd288f4beee124762553240b80eb98ff3224db17f6485"
   },
   "browser": {

@@ -6,7 +6,7 @@ approved in the
 [Share administration contract](../../../linchpin/contracts/firm-apps/workflows/share-admin-proposed.md#approved-values).
 Auth admission, Share management and staff routes, and staff-web delegation have branch implementations. See the [staff operation contract](../../../linchpin/contracts/firm-apps/staff-operations.md) for policy v2.
 
-**Issues:** [#219](https://github.com/lawyerlabs/linchpin-dev/issues/219).
+**Issues:** #219 (internal).
 Reused by the AI service work in #189. Builds on
 [ADR 0012](0012-staff-sign-in-and-private-network.md), which left token
 format, audiences and revocation timing open.

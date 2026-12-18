@@ -4,7 +4,7 @@
 
 **Date:** 2026-12-13
 
-**Issues:** Parent [#117](https://github.com/lawyerlabs/linchpin-dev/issues/117). Records the design for [#165](https://github.com/lawyerlabs/linchpin-dev/issues/165), which blocks [#119](https://github.com/lawyerlabs/linchpin-dev/issues/119). Send allowance policy from [#79](https://github.com/lawyerlabs/linchpin-dev/issues/79).
+**Issues:** Parent #117 (internal). Records the design for #165 (internal), which blocks #119 (internal). Send allowance policy from #79 (internal).
 
 [ADR 0014](0014-staff-browser-access.md) adds the shared browser session and PWA. [ADR 0015](0015-firm-container-stack.md) selects the firm-stack network, separate Share recipient hostname and hosted signing relay. [ADR 0016](0016-annual-licensing.md) governs the Free allowance and Paid terms.
 
@@ -46,7 +46,7 @@ These facts constrain the choice:
 6. **Passkey RP ID.** The RP ID is the private-network domain. With Tailscale, use the tailnet name (for example `tail1234.ts.net`), not the machine name. Then a replaced or renamed server keeps its passkeys.
 7. **External recipients.** For the current firm-stack topology, follow ADR 0015 decisions 3–4. The original route boundary is as follows. A public site serves only an allowlist of recipient routes and forwards them to the firm server over the private network. The product that owns each route checks the recipient's credential: Share for share links, Sign for signer links. The public site holds no signing keys, app keys, database or user data. The firm server does not trust identity or forwarding headers from it, and checks only the credential in the request.
 8. **Interim, until this is implemented.** The prototype `SIGNING_CALLER_TOKEN` in the hosted signing adapter stays development-only on loopback. Send is not available to real users until staff sign-in is implemented and qualified.
-9. **Send allowance.** Free Sign keeps the [#79](https://github.com/lawyerlabs/linchpin-dev/issues/79) policy: five accepted sends per deployment per UTC calendar month, shared across all callers. The sign-in method and the signed-in user do not change it. Paid terms are governed by ADR 0016.
+9. **Send allowance.** Free Sign keeps the #79 (internal) policy: five accepted sends per deployment per UTC calendar month, shared across all callers. The sign-in method and the signed-in user do not change it. Paid terms are governed by ADR 0016.
 
 ## Alternatives considered
 

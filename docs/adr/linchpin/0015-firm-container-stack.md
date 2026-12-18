@@ -3,8 +3,8 @@
 **Status:** Accepted by the operator on 2026-12-15. Partially implemented. The authority enrolment and credential check, mail relay, and signing firm mode have landed. The complete installer, staff-web Sign integration and firm stack remain open. Auth,
 Sign and Share owner review applies to each implementing change.
 
-**Issues:** Epic [#273](https://github.com/lawyerlabs/linchpin-dev/issues/273).
-Sign PWA [#278](https://github.com/lawyerlabs/linchpin-dev/issues/278).
+**Issues:** Epic #273 (internal).
+Sign PWA #278 (internal).
 Builds on [ADR 0012](0012-staff-sign-in-and-private-network.md),
 [ADR 0013](0013-auth-service-admission.md) and
 [ADR 0014](0014-staff-browser-access.md). Amends ADR 0013 and ADR 0014 for
@@ -280,7 +280,7 @@ Other choices:
   licence is free only below 250 employees and US$10M revenue. The setup
   app must cover these, or a later release must move to an engine without
   Docker Desktop.
-- `lawyerlabs/linchpin-dev` is private, and this branch must not be pushed
+- The LawyerLabs development repository is private, and this branch must not be pushed
   to a public repository. Firms cannot download from it. Publishing images
   and the setup app needs a separately authorized public release location.
 - Tests must show: no host ports; the staff origin answers only tailnet

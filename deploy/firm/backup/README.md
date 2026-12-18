@@ -29,6 +29,44 @@ that production implementation.
   other hardware (ADR 0015 §6); no live quiescence, production key custody,
   scheduled backups, Windows durability or restore qualification is claimed.
 
+## Consistent capture path (T06a)
+
+`Capture` in `capture.go` closes only the *consistent capture* part of the gate.
+It takes a caller-named `snapshot.Manifest` (flat entry names plus the SHA-256
+each entry must have), seals those entries from an injectable source root,
+verifies an offline scratch restore, and publishes the archive atomically under
+an injectable destination root. The source root must contain exactly the
+manifest's entries, and source and destination must not overlap (the caller
+owns that separation). It never replaces an existing archive. On failure it
+returns zero `Evidence` and removes the published name where it can; an
+interrupted process may leave a complete archive but never `Evidence` for it, so
+a caller cannot mistake a failed capture for a verified archive.
+
+Consistency is a quiescence contract, not a live-file copy: the caller must stop
+and join the source's writers before the call. `snapshot.SealManifest` is the
+best-effort backstop — it re-stats every entry (inode, size, mtime) after
+reading and refuses a source that visibly changed. A same-size rewrite within
+one mtime tick can escape it; even then the published bytes are bound to the
+manifest digests, so a torn or mixed payload is never published.
+It does not use a SQLite driver or the SQLite online-backup API; the caller is
+responsible for capturing WAL-mode database files consistently (online-backup
+API or a stopped-service copy), per
+[the Auth pilot plan](../../../docs/plans/auth-browser-pilot.md) and
+[recovery notes](../../../docs/auth-rp-recovery.md).
+
+Remaining gaps, deliberately out of scope here:
+
+- **Key custody (T06b):** no generation, storage or rotation of the firm-held
+  X25519 identity; the caller supplies recipient and identity.
+- **Scheduling and destinations (T06b/T06c):** no schedule, retention, remote or
+  removable destination policy, monitoring or production sizing.
+- **Restore path (T06c):** `Capture` only verifies an offline scratch restore; it
+  exposes no restore-to-hardware flow or recovery adapter.
+- **Nested trees:** manifest names are flat, so nested state (for example Share
+  `blobs/`) is not captured; a recursive manifest is future work.
+- **Windows durability:** the link-count and directory-sync checks fail closed
+  where the platform exposes no support.
+
 ## Executable fixture experiment
 
 The separate Go module in this directory uses `filippo.io/age` v1.4.0 with
@@ -67,7 +105,7 @@ independent security review remain separate gates.
 
 ## Existing evidence, not a general backup implementation
 
-- [ADR 0015 §6](../../../docs/adr/linchpin-dev/0015-firm-container-stack.md)
+- [ADR 0015 §6](../../../docs/adr/linchpin/0015-firm-container-stack.md)
   requires an encrypted local archive, a firm-held key and a checked scratch
   restore. It settles the format and library prerequisite; production key
   custody, scheduling and the second-hardware restore drill remain open.

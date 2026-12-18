@@ -62,20 +62,31 @@ func Create(root *os.Root, snapshot Snapshot, recipient *age.X25519Recipient, id
 	if err = Verify(root, encrypted.Bytes(), identity); err != nil {
 		return err
 	}
-	name, err := randomName(".partial-")
+	return publish(root, archiveName, encrypted.Bytes())
+}
+
+// publish writes ciphertext to a private temporary file, syncs it, links it to
+// name atomically without replacing any existing file, removes the temporary
+// file and syncs the directory so the new name survives a crash. It is the one
+// publication path for every archive this module writes.
+func publish(root *os.Root, name string, ciphertext []byte) (result error) {
+	if root == nil || name == "" || len(ciphertext) == 0 {
+		return errors.New("invalid publish input")
+	}
+	tmp, err := randomName(".partial-")
 	if err != nil {
 		return err
 	}
-	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if err := root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := root.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
 			result = errors.Join(result, err)
 		}
 	}()
-	if _, err = f.Write(encrypted.Bytes()); err != nil {
+	if _, err = f.Write(ciphertext); err != nil {
 		_ = f.Close()
 		return err
 	}
@@ -86,16 +97,33 @@ func Create(root *os.Root, snapshot Snapshot, recipient *age.X25519Recipient, id
 	if err = f.Close(); err != nil {
 		return err
 	}
-	if err = root.Link(name, archiveName); err != nil {
+	// A hard link publishes atomically and refuses to replace an existing
+	// archive; rename(2) would overwrite it.
+	if err = root.Link(tmp, name); err != nil {
 		return err
 	}
-	if err = root.Remove(name); err != nil {
-		if rollback := root.Remove(archiveName); rollback != nil {
+	if err = root.Remove(tmp); err != nil {
+		if rollback := root.Remove(name); rollback != nil {
+			return errors.Join(err, rollback)
+		}
+		return err
+	}
+	if err = syncDir(root); err != nil {
+		if rollback := root.Remove(name); rollback != nil {
 			return errors.Join(err, rollback)
 		}
 		return err
 	}
 	return nil
+}
+
+// syncDir fsyncs the directory so a rename or link it contains is durable.
+func syncDir(root *os.Root) error {
+	d, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
 }
 
 // Verify authenticates all ciphertext and the exact v1 payload before creating

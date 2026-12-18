@@ -10,7 +10,7 @@ Inspected shared shell/theme production Rust and JSON assets, Sign production UI
 
 Historical visual evidence inspected with paired accessibility records:
 
-- Sign: `/mnt/sata/linchpin-theme-correction/native-polish-final-v2/host/light-1/native-run/host-tools.{png,json}` and navigation tree; earlier full-request capture/tree under `native-fulltask-final/host/light-1/native-run/`.
+- Sign: `<scratch>/linchpin-theme-correction/native-polish-final-v2/host/light-1/native-run/host-tools.{png,json}` and navigation tree; earlier full-request capture/tree under `native-fulltask-final/host/light-1/native-run/`.
 - Admin: `/tmp/linchpin-admin-preview-kqM1py/light.{png,txt}` and `dark-enlarged.{png,txt}`. The enlarged 520x820 capture exposes named controls and larger text in the platform tree.
 
 These captures have no asserted exact-SHA provenance to the latest integration commit and do not prove fresh behavior. Source, existing regression coverage and historical visual evidence are reported separately. No browser detector applies to native Rust.
