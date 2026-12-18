@@ -537,51 +537,35 @@ const BOOT_JS: &str = "// Loader for the wasm-bindgen module, equivalent to the 
                        import init from \"/assets/viewer.js\";\n\
                        init({ module_or_path: \"/assets/viewer_bg.wasm\" });\n";
 
-/// The stylesheet of the viewer page (spec §10.1): palettes as custom properties, light and
-/// dark from `prefers-color-scheme`.
-const VIEWER_CSS: &str = "/* Contrast (WCAG 2.1 AA): light - text #1a1a1a 17.4:1 and muted #444444 9.7:1 on \
-background #ffffff, control borders #767676 4.6:1; dark - text #e8ecef 14.4:1 and muted #b8bfc7 9.1:1 on \
-background #14181d, control borders #8b949e 5.6:1. Text needs 4.5:1, borders 3:1. */\n\
-:root {\n\
-  --bg: #ffffff;\n\
-  --text: #1a1a1a;\n\
-  --muted: #444444;\n\
-  --border: #767676;\n\
-}\n\
-@media (prefers-color-scheme: dark) {\n\
-  :root {\n\
-    --bg: #14181d;\n\
-    --text: #e8ecef;\n\
-    --muted: #b8bfc7;\n\
-    --border: #8b949e;\n\
-  }\n\
-}\n\
-* { box-sizing: border-box; }\n\
-body {\n\
-  margin: 0;\n\
-  padding: 1.5rem;\n\
-  background: var(--bg);\n\
-  color: var(--text);\n\
-  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;\n\
-  font-size: 1.0625rem;\n\
-  line-height: 1.5;\n\
-}\n\
-main { max-width: 40rem; margin: 0 auto; }\n\
-#record-notice { color: var(--muted); }\n\
-#note { white-space: pre-wrap; overflow-wrap: anywhere; }\n\
-#files a { color: var(--text); overflow-wrap: anywhere; }\n\
-input { max-width: 100%; }\n\
-button, input {\n\
-  font: inherit;\n\
-  color: inherit;\n\
-  background: var(--bg);\n\
-  border: 1px solid var(--border);\n\
-  border-radius: 0.25rem;\n\
-  padding: 0.5rem 0.75rem;\n\
-}\n\
-button { cursor: pointer; }\n\
-:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }\n\
-[hidden] { display: none !important; }\n";
+/// The stylesheet of the viewer page (spec §10.1): shared browser roles plus viewer layout.
+const VIEWER_CSS: &str = concat!(
+    include_str!("../../../../assets/browser-tokens.css"),
+    "\n",
+    "* { box-sizing: border-box; }\n\
+     body {\n\
+       margin: 0;\n\
+       padding: 1.5rem;\n\
+       background: var(--surface-background);\n\
+       color: var(--text-normal);\n\
+       font: var(--type-body-size)/1.5 var(--type-family);\n\
+     }\n\
+     main { max-width: 40rem; margin: 0 auto; }\n\
+     #record-notice { color: var(--text-muted); }\n\
+     #note { white-space: pre-wrap; overflow-wrap: anywhere; }\n\
+     #files a { color: var(--text-normal); overflow-wrap: anywhere; }\n\
+     input { max-width: 100%; }\n\
+     button, input {\n\
+       font: inherit;\n\
+       color: inherit;\n\
+       background: var(--surface-page);\n\
+       border: 1px solid var(--line-control-edge);\n\
+       border-radius: var(--radius-control);\n\
+       padding: 0.5rem 0.75rem;\n\
+     }\n\
+     button { cursor: pointer; }\n\
+     :focus-visible { outline: 3px solid var(--line-focus); outline-offset: 2px; }\n\
+     [hidden] { display: none !important; }\n",
+);
 
 /// The viewer page: the real page when the module is installed, the "not installed" page
 /// otherwise (spec §10.2).

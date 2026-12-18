@@ -34,21 +34,29 @@ fn main() -> ExitCode {
         }
     };
     match action.as_deref() {
-        None => match eframe::run_native(
-            "Linchpin Share",
-            eframe::NativeOptions::default(),
-            Box::new(move |cc| {
-                let mut app = ShareApp::install(&cc.egui_ctx, credentials)?;
-                let _ = app.controller.dispatch(Command::Status);
-                Ok(Box::new(app))
-            }),
-        ) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("The Share window could not start: {error}");
-                ExitCode::FAILURE
+        None => {
+            let mut options = eframe::NativeOptions::default();
+            options.viewport = options.viewport.with_icon(egui::IconData {
+                rgba: include_bytes!("../../../assets/linchpin-icon.rgba").to_vec(),
+                width: 128,
+                height: 128,
+            });
+            match eframe::run_native(
+                "Linchpin Share",
+                options,
+                Box::new(move |cc| {
+                    let mut app = ShareApp::install(&cc.egui_ctx, credentials)?;
+                    let _ = app.controller.dispatch(Command::Status);
+                    Ok(Box::new(app))
+                }),
+            ) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("The Share window could not start: {error}");
+                    ExitCode::FAILURE
+                }
             }
-        },
+        }
         Some("device-status") => {
             let result = Controller::new(credentials).and_then(|mut controller| {
                 controller.dispatch(Command::Status)?;

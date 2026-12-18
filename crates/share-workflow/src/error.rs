@@ -34,7 +34,7 @@ impl fmt::Display for Error {
             Error::EmptyPassword => write!(f, "the password is empty"),
             Error::InvalidHeader(why) => write!(f, "invalid header: {why}"),
             Error::InvalidManifest(why) => write!(f, "invalid manifest: {why}"),
-            Error::InvalidLink => write!(f, "not a valid LinchpinShare link"),
+            Error::InvalidLink => write!(f, "not a valid Linchpin Share link"),
             Error::Decrypt => write!(f, "decryption failed: wrong key or password, or the data was changed"),
             Error::Length => write!(f, "a length does not match the contract"),
             Error::Json(why) => write!(f, "invalid JSON: {why}"),

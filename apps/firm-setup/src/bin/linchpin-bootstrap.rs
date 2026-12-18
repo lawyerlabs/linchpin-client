@@ -71,8 +71,11 @@ mod windows {
 
     pub fn run() -> eframe::Result {
         let mut options = eframe::NativeOptions::default();
-        options.viewport =
-            options.viewport.with_icon(egui::IconData { rgba: include_bytes!("../../assets/linchpin-icon.rgba").to_vec(), width: 128, height: 128 });
+        options.viewport = options.viewport.with_icon(egui::IconData {
+            rgba: include_bytes!("../../../../assets/linchpin-icon.rgba").to_vec(),
+            width: 128,
+            height: 128,
+        });
         let mut graphics = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
         // Some Windows Vulkan drivers crash while wgpu enumerates adapters.
         graphics.instance_descriptor.backends = eframe::wgpu::Backends::from_env().unwrap_or(eframe::wgpu::Backends::DX12);

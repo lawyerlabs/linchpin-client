@@ -4,7 +4,9 @@
 //! Pointer, keyboard and numeric edits share preparation commands and review invalidation.
 //! English labels remain in feature text modules until a Sign translation harness exists.
 
-use crate::preparation::{DraftLock, Error, FieldCommand, FieldKind, Pdf, Preparation, Recipient, local_draft_path};
+use crate::preparation::{
+    DraftLock, Error, FieldCommand, FieldKind, Pdf, Preparation, Recipient, local_draft_path, local_draft_paths, lock_local_draft,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod account;
@@ -39,7 +41,7 @@ pub mod text {
     pub const READY_LOCAL: &str = "Ready to prepare locally. Nothing uploaded.";
     pub const SAVED_LOCAL: &str = "Saved on this device. Nothing uploaded.";
     pub const DRAFT_AVAILABLE: &str = "Local draft found. Choose Resume or Discard.";
-    pub const DRAFT_BLOCKED: &str = "This draft is open in another LinchpinSign window.";
+    pub const DRAFT_BLOCKED: &str = "This draft is open in another Linchpin Sign window.";
     pub const TRY_AGAIN: &str = "Try again";
     pub const THEME_UNAVAILABLE: &str = "The Linchpin theme is not installed. Close and restart this window.";
     pub const COLLAPSE_REQUEST: &str = "Collapse Request";
@@ -132,9 +134,9 @@ fn pick_pdf() -> Option<PathBuf> {
     None
 }
 
-/// A draft path that could not be locked, with the loaded PDF so Try again needs no disk read.
+/// The original PDF path and loaded bytes, so Try again re-resolves without another disk read.
 struct Blocked {
-    draft: PathBuf,
+    path: PathBuf,
     pdf: Pdf,
     message: String,
 }
@@ -431,23 +433,23 @@ impl SignApp {
         }
         match Pdf::load(path) {
             Ok(pdf) => {
-                let draft = match local_draft_path(path, pdf.digest()) {
-                    Ok(draft) => draft,
+                let candidates = match local_draft_paths(path, pdf.digest()) {
+                    Ok(candidates) => candidates,
                     Err(error) => {
                         self.status = error.to_string();
                         return;
                     }
                 };
-                // Re-opening the same document keeps the lock this window already owns.
-                if self.doc_draft.as_deref() == Some(draft.as_path())
+                // Discard can remove the file whose path and lock this window still owns.
+                if let Some(draft) = self.doc_draft.as_ref().filter(|draft| candidates.contains(*draft)).cloned()
                     && let Some(lock) = self.lock.take()
                 {
                     self.open_owned(pdf, draft, lock);
                     return;
                 }
-                match DraftLock::acquire(&draft) {
-                    Ok(lock) => self.open_owned(pdf, draft, lock),
-                    Err(error) => self.block_draft(draft, pdf, &error),
+                match lock_local_draft(path, pdf.digest()) {
+                    Ok((draft, lock)) => self.open_owned(pdf, draft, lock),
+                    Err(error) => self.block_draft(path.to_path_buf(), pdf, &error),
                 }
             }
             Err(e) => self.status = e.to_string(),
@@ -473,24 +475,26 @@ impl SignApp {
     }
 
     /// Enters the blocked state. No preparation, draft path or ownership is retained for editing.
-    fn block_draft(&mut self, draft: PathBuf, pdf: Pdf, error: &Error) {
+    fn block_draft(&mut self, path: PathBuf, pdf: Pdf, error: &Error) {
         let message = match error {
             Error::Locked => text::DRAFT_BLOCKED.to_owned(),
             _ => error.to_string(),
         };
         self.close();
         self.status = message.clone();
+        // This lookup only labels the blocked screen; lock_local_draft owns the actual selection.
+        let draft = local_draft_path(&path, pdf.digest()).unwrap_or_else(|_| path.clone());
         self.draft_path = draft.to_string_lossy().into_owned();
-        self.blocked = Some(Blocked { draft, pdf, message });
+        self.blocked = Some(Blocked { path, pdf, message });
         self.focus_try_again = true;
     }
 
     /// Retries ownership only on an explicit Try again. Success enters the normal owned flow.
     fn try_again(&mut self) {
-        let Some(Blocked { draft, pdf, .. }) = self.blocked.take() else { return };
-        match DraftLock::acquire(&draft) {
-            Ok(lock) => self.open_owned(pdf, draft, lock),
-            Err(error) => self.block_draft(draft, pdf, &error),
+        let Some(Blocked { path, pdf, .. }) = self.blocked.take() else { return };
+        match lock_local_draft(&path, pdf.digest()) {
+            Ok((draft, lock)) => self.open_owned(pdf, draft, lock),
+            Err(error) => self.block_draft(path, pdf, &error),
         }
     }
 

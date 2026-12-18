@@ -253,7 +253,11 @@ async fn handle(State(browser): State<Browser>, ConnectInfo(peer): ConnectInfo<S
 async fn page_for(browser: &Browser, path: &str, uri: &axum::http::Uri, headers: &HeaderMap) -> Response {
     match path {
         "/auth.js" => ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("auth.js")).into_response(),
-        "/auth.css" => ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], include_str!("auth.css")).into_response(),
+        "/auth.css" => (
+            [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+            concat!(include_str!("../../../assets/browser-tokens.css"), "\n", include_str!("auth.css")),
+        )
+            .into_response(),
         "/" | "/login" => match staff_next(uri.query()) {
             Some(next) => staff_login(browser, headers, &next).await,
             None => page(browser, headers, None, signed_out_notice(uri.query())).await,

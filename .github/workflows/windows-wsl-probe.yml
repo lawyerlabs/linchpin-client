@@ -1,0 +1,59 @@
+name: Windows WSL 2 probe
+
+# G3 in linchpin/docs/installer-testing-plan.md. Finds out whether a hosted Windows runner can run
+# WSL 2, which Setup's container stack needs. The job reports what it finds in the step summary and
+# fails only if the probe itself breaks; "WSL 2 unavailable" is a valid answer, not a failure.
+
+on:
+  pull_request:
+    branches: [prepare/linchpin-client]
+    paths:
+      - ".github/workflows/windows-wsl-probe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Probe virtualization and WSL 2
+        shell: pwsh
+        run: |
+          $lines = [Collections.Generic.List[string]]::new()
+          function Note([string]$name, $value) { $lines.Add("| $name | $(($value | Out-String).Trim() -replace '\r?\n', '<br>') |") }
+          $os = Get-CimInstance Win32_OperatingSystem
+          $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+          $cs = Get-CimInstance Win32_ComputerSystem
+          Note 'OS' "$($os.Caption) build $($os.BuildNumber)"
+          Note 'CPU' "$($cpu.Name); virtualization in firmware: $($cpu.VirtualizationFirmwareEnabled)"
+          Note 'Hypervisor present' $cs.HypervisorPresent
+          foreach ($feature in 'Microsoft-Windows-Subsystem-Linux', 'VirtualMachinePlatform', 'Microsoft-Hyper-V-All') {
+            $state = (Get-WindowsOptionalFeature -Online -FeatureName $feature -ErrorAction SilentlyContinue).State
+            Note "Feature $feature" $(if ($state) { $state } else { 'not available' })
+          }
+          $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
+          Note 'wsl.exe' $(if ($wsl) { $wsl.Source } else { 'missing' })
+          Note 'wslc.exe' $(if (Get-Command wslc.exe -ErrorAction SilentlyContinue) { 'present' } else { 'missing' })
+          $verdict = 'WSL 2 unavailable'
+          if ($wsl) {
+            $env:WSL_UTF8 = '1'
+            Note 'wsl --version' (wsl.exe --version 2>&1)
+            Note 'wsl --status' (wsl.exe --status 2>&1)
+            $install = wsl.exe --install --distribution Ubuntu --no-launch --web-download 2>&1
+            Note 'Install Ubuntu (exit)' "$LASTEXITCODE"
+            Note 'Install output' ($install | Select-Object -Last 6)
+            $run = wsl.exe --distribution Ubuntu --user root --exec uname -r 2>&1
+            $code = $LASTEXITCODE
+            Note 'Run uname (exit)' "$code"
+            Note 'Run output' ($run | Select-Object -Last 6)
+            Note 'wsl --list --verbose' (wsl.exe --list --verbose 2>&1)
+            if ($code -eq 0 -and "$run" -match 'microsoft-standard-WSL2') { $verdict = 'WSL 2 works' }
+            elseif ($code -eq 0) { $verdict = 'A Linux distribution ran, but not under WSL 2' }
+          }
+          @('### Hosted Windows WSL 2 probe', '', "**Verdict: $verdict**", '', '| Check | Result |', '|---|---|') + $lines |
+            Add-Content $env:GITHUB_STEP_SUMMARY
+          $lines
+          "Verdict: $verdict"

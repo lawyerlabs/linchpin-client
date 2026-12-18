@@ -1,0 +1,114 @@
+name: Windows installer package
+
+# G1 in linchpin/docs/installer-testing-plan.md. Builds the unsigned synthetic pilot Setup and the
+# credential-store provisioner on a fresh hosted Windows machine, packages them with the signed RC1
+# release metadata, and keeps the zip and its hashes. Windows minutes cost double on a private
+# repository, so this runs only when Setup, the store or the Windows deploy files change.
+
+on:
+  push:
+    branches: [prepare/linchpin-client]
+    paths:
+      - "apps/firm-setup/**"
+      - "crates/linchpin-windows-store/**"
+      - "deploy/firm/windows/**"
+      - "Cargo.lock"
+      - ".github/workflows/windows-installer.yml"
+  pull_request:
+    branches: [prepare/linchpin-client]
+    paths:
+      - "apps/firm-setup/**"
+      - "crates/linchpin-windows-store/**"
+      - "deploy/firm/windows/**"
+      - "Cargo.lock"
+      - ".github/workflows/windows-installer.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUST_TOOLCHAIN: "1.98.1"
+  RC_URL: https://github.com/lawyerlabs/linchpin-core/releases/download/v0.1.0-windows-synthetic-rc1/Linchpin-Windows-Synthetic-Pilot.zip
+  RC_SHA256: e01a86d2819cf7ac5208e1baeacc3b0c732109e9a2c4d3c98fc51e254a0bc706
+
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal --target x86_64-pc-windows-msvc
+          rustup default $env:RUST_TOOLCHAIN
+          rustc -V; cargo -V
+      # build-launcher.ps1 currently fails under Windows PowerShell 5.1 (it loses the quotes in its
+      # cargo --config argument), so it runs under PowerShell 7 here, as B1 did.
+      - name: Build Setup
+        shell: pwsh
+        run: ./deploy/firm/windows/build-launcher.ps1 -OutputDirectory "$env:RUNNER_TEMP\out" -SyntheticPilot
+      - name: Build the credential-store provisioner
+        shell: pwsh
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc -p linchpin-firm-setup --bin linchpin-provision-credential-store --features windows-pilot
+      - name: Package with the signed RC1 release metadata
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = $env:RUNNER_TEMP
+          $rc = Join-Path $work 'rc1.zip'
+          Invoke-WebRequest -Uri $env:RC_URL -OutFile $rc
+          $actual = (Get-FileHash $rc -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $env:RC_SHA256) { throw "RC1 zip hash mismatch: $actual" }
+          Expand-Archive $rc (Join-Path $work 'rc1')
+          $pkg = Join-Path $work 'pkg\Linchpin-Windows-Synthetic-Pilot'
+          New-Item -ItemType Directory $pkg | Out-Null
+          Copy-Item (Join-Path $work 'out\LinchpinSetup.exe') $pkg
+          Copy-Item 'target\x86_64-pc-windows-msvc\release\linchpin-provision-credential-store.exe' $pkg
+          Copy-Item (Join-Path $work 'rc1\release.json') $pkg
+          Copy-Item (Join-Path $work 'rc1\release-images') $pkg -Recurse
+          Copy-Item 'deploy\firm\windows\PILOT.md' $pkg
+          @(
+            'Unsigned synthetic pilot build. Test data only.'
+            "source commit: $env:GITHUB_SHA ($env:GITHUB_REF)"
+            'release.json and release-images/: unchanged from v0.1.0-windows-synthetic-rc1'
+            "toolchain: $(rustc -V); $(cargo -V); x86_64-pc-windows-msvc, +crt-static, --locked --release, --features windows-pilot"
+            "built: $((Get-Date).ToUniversalTime().ToString('u')) by $env:GITHUB_WORKFLOW run $env:GITHUB_RUN_ID on $env:ImageOS $env:ImageVersion"
+          ) | Set-Content (Join-Path $pkg 'BUILD-INFO.txt') -Encoding utf8
+          $sums = Get-ChildItem $pkg -Recurse -File | Sort-Object FullName | ForEach-Object {
+            '{0}  {1}' -f (Get-FileHash $_.FullName).Hash.ToLower(), $_.FullName.Substring($pkg.Length + 1).Replace('\', '/')
+          }
+          New-Item -ItemType Directory 'dist' | Out-Null
+          $sums | Set-Content 'dist\FILES.sha256' -Encoding ascii
+          Compress-Archive "$pkg\*" 'dist\Linchpin-Windows-Synthetic-Pilot.zip'
+          $zip = (Get-FileHash 'dist\Linchpin-Windows-Synthetic-Pilot.zip').Hash.ToLower()
+          "$zip  Linchpin-Windows-Synthetic-Pilot.zip" | Set-Content 'dist\ZIP.sha256' -Encoding ascii
+          $setup = Get-Item (Join-Path $pkg 'LinchpinSetup.exe')
+          @(
+            '### Windows installer package'
+            ''
+            "Zip SHA-256: ``$zip``"
+            "Setup: $([math]::Round($setup.Length / 1MB, 1)) MB (pilot target 15 MB)"
+            ''
+            '```'
+            $sums
+            '```'
+          ) | Add-Content $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linchpin-windows-synthetic-pilot
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
