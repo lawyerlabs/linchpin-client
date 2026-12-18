@@ -295,6 +295,10 @@ async fn staff_shell_routes_and_profile_plan_entry() {
         assert!(!rail.contains("/app/admin"), "staff rail must not show /app/admin at {path}");
         assert!(body.contains("<summary>Start a task</summary>") || body.contains("<summary>Go to</summary>"));
         assert!(body.contains("<h2>Workspace</h2>") && body.contains("<h2>Tools</h2>"));
+        if matches!(path, "/app/" | "/app/settings" | "/app/profile") {
+            assert!(body.contains("<ul class=\"workspace-items\">"), "{path}");
+            assert!(body.contains("<a class=\"workspace-item\""), "{path}");
+        }
         assert!(body.contains("<summary>Ask Assistant</summary>") && body.contains("Assistant is currently unavailable."));
         if path == "/app/profile" {
             // Staff profile page must NOT show the Plan & usage link.
@@ -331,20 +335,16 @@ async fn staff_cannot_access_admin_routes() {
 }
 
 #[tokio::test]
-async fn admin_rail_link_shown_for_admin_not_staff() {
+async fn admin_link_is_under_profile_not_the_rail() {
     let cookie = format!("__Host-auth-session={SESSION}");
-    // Admin user: rail must contain /app/admin link.
-    let request = Request::builder().uri("/app/").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
-    let response = routes(make_state(true)).oneshot(request).await.unwrap();
-    let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 65536).await.unwrap().to_vec()).unwrap();
-    let rail = body.split("</nav>").next().unwrap();
-    assert!(rail.contains("/app/admin"), "admin rail must show /app/admin");
-    // Staff user: rail must NOT contain /app/admin link.
-    let request = Request::builder().uri("/app/").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
-    let response = routes(make_staff_state()).oneshot(request).await.unwrap();
-    let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 65536).await.unwrap().to_vec()).unwrap();
-    let rail = body.split("</nav>").next().unwrap();
-    assert!(!rail.contains("/app/admin"), "staff rail must not show /app/admin");
+    // Administration belongs under Profile for admins; neither role gets an Admin rail link.
+    for state in [make_state(true), make_staff_state()] {
+        let request = Request::builder().uri("/app/").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+        let response = routes(state).oneshot(request).await.unwrap();
+        let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 65536).await.unwrap().to_vec()).unwrap();
+        let rail = body.split("</nav>").next().unwrap();
+        assert!(!rail.contains("/app/admin"), "rail must not show /app/admin");
+    }
 }
 
 #[tokio::test]
@@ -415,6 +415,12 @@ async fn sign_configured_serves_workspace_and_module() {
     ] {
         assert!(body.contains(&format!("id=\"{id}\"")), "missing id={id}");
     }
+    let at = |needle: &str| body.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
+    assert!(at("<summary>Request</summary>") < at("<summary>Document</summary>"));
+    assert!(at("<summary>Document</summary>") < at("id=\"sign-thumbnails\""));
+    assert!(at("id=\"sign-thumbnails\"") < at("id=\"sign-draft-controls\""));
+    assert!(body.contains("id=\"sign-refresh\"") && body.contains("id=\"sign-drafts\""));
+    assert!(body.contains("data-workspace-name=\"Sign\"") && !body.contains("<summary>Drafts</summary>"));
     assert!(body.contains("role=\"group\" aria-label=\"Field placement canvas\"") && !body.contains("role=\"application\""));
     assert!(!body.contains("not available yet"));
 
@@ -977,9 +983,13 @@ async fn share_page_composes_ids_only_when_configured() {
             && body.contains("id=\"share-files\" multiple aria-describedby=\"share-files-replace\"")
             && body.contains("for=\"share-files\"")
     );
-    // File list sits before the message field, and Review share comes last.
+    // Share setup holds the message, Files holds the selection, and Sent remains available after them.
+    let summary_at = |label: &str| body.find(&format!("<summary>{label}</summary>")).unwrap();
+    assert!(summary_at("Share setup") < summary_at("Files") && summary_at("Files") < summary_at("Sent"));
     let at = |id: &str| body.find(&format!("id=\"{id}\"")).unwrap();
-    assert!(at("share-file-list") < at("share-note") && at("share-note") < at("share-review"));
+    assert!(at("share-note") < at("share-file-list") && at("share-file-list") < at("share-add-files"));
+    assert!(at("share-add-files") < at("share-sent-list") && at("share-sent-list") < at("share-review"));
+    assert!(body.contains("aria-label=\"Share workspace\"") && body.contains("data-workspace-name=\"Share\""));
     assert!(!body.contains("share-open-review") && body.matches("id=\"share-review\"").count() == 1);
     assert!(body.contains("aria-label=\"QR code for the recipient link\"") && body.contains("Send the password separately."));
     assert!(at("share-copy-link") < at("share-qr") && at("share-qr") < at("share-password-row"));
@@ -2500,6 +2510,7 @@ mod destination_shell {
         store.set_firm_name("<img src=x onerror=alert(1)> & Co", ADMIN_ID).unwrap();
         let (_, body) = send(state(Arc::new(StaffStub), Some(store)), sign_get("/app/profile")).await;
         assert!(body.contains("&lt;img src=x onerror=alert(1)&gt; &amp; Co"), "{body}");
+        assert!(body.contains("<p class=\"workspace-firm\">&lt;img src=x onerror=alert(1)&gt; &amp; Co</p>"), "{body}");
         assert!(!body.contains("<img src=x"), "firm name must be escaped");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2509,7 +2520,7 @@ mod destination_shell {
         let (store, dir) = store();
         std::fs::write(dir.join("firm-settings.bin"), b"not a record").unwrap();
         let (_, body) = send(state(Arc::new(StaffStub), Some(store)), sign_get("/app/profile")).await;
-        assert!(body.contains("Firm name unavailable"), "{body}");
+        assert!(body.contains("<p class=\"workspace-firm\">Firm name unavailable</p>"), "{body}");
         assert!(!body.contains("Firm name not set"));
         std::fs::remove_dir_all(&dir).unwrap();
     }

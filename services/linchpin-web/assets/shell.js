@@ -48,7 +48,7 @@
         var text = document.createElement('span');
         text.className = 'rail-label';
         text.textContent = label;
-        railIcon(button, railGlyphs[label === 'Share setup' ? 'Request' : label] || railGlyphs.Request);
+        railIcon(button, railGlyphs[label] || railGlyphs.Request);
         button.append(text);
         button.setAttribute('role', 'tab');
         button.setAttribute('aria-controls', id);
@@ -89,10 +89,13 @@
     Document: 'M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6',
     Files: 'M8 3h8l4 4v12H8zM16 3v4h4M4 7v15h12',
     Fields: 'm4 20 2-6L17 3l4 4L10 18zM14 6l4 4',
-    Drafts: 'M5 4h14v16H5zM9 9h6M9 13h6',
     Review: 'M9 5h9v16H6V5h3m0-2h6v4H9zM9 14l2 2 4-4',
     'Link settings': 'M10 13.5a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 4.8l-1.7 1.7m2.7 4a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.7-1.7',
-    'Ask Assistant': 'M5 5h14v11H9l-4 4zM9 10h6M9 13h3'
+    'Ask Assistant': 'M5 5h14v11H9l-4 4zM9 10h6M9 13h3',
+    'Share setup': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
+    Sent: 'M22 2 11 13M22 2l-7 20-4-9-9-4z',
+    'Start a task': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
+    'Go to': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1'
   };
   function railIcon(button, glyph) {
     var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -180,7 +183,7 @@
           var button = document.createElement('button');
           button.type = 'button';
           var label = tab.textContent;
-          railIcon(button, railGlyphs[label === 'Share setup' ? 'Request' : label] || railGlyphs.Request);
+          railIcon(button, railGlyphs[label] || railGlyphs.Request);
           railLabel(button, 'Open ' + label);
           button.addEventListener('click', function () {
             setOpen(true, false);
@@ -317,7 +320,7 @@
       var tools = root.querySelector('.product-tools');
       if (tools.dataset.collapsed === 'yes' && !narrow.matches) { tools.querySelector('.product-panel-heading button').click(); }
     }).observe(viewer, {attributes: true, attributeFilter: ['hidden']});
-    // Opening the Drafts tab shows current drafts without a separate Refresh click.
+    // Opening the Document tab shows current drafts without a separate Refresh click.
     root.querySelector('#sign-workspace-view-1-tab').addEventListener('click', function () {
       var refresh = root.querySelector('#sign-refresh');
       if (!refresh.disabled) { refresh.click(); }
@@ -493,7 +496,10 @@
     document.getElementById('share-back').addEventListener('click', function () {
       var workspace = share.querySelector('.product-workspace');
       if (workspace.dataset.collapsed === 'yes') { workspace.querySelector('.product-panel-heading button').click(); }
-      document.getElementById('share-workspace-view-1-tab').click();
+      var tab = document.getElementById('share-workspace-view-0-tab');
+      tab.click();
+      // The WASM change handler focuses the file picker; focus the visible tab after click dispatch.
+      setTimeout(function () { tab.focus(); }, 0);
     });
     previousFile.addEventListener('click', function () { selectFile(fileIndex - 1); });
     nextFile.addEventListener('click', function () { selectFile(fileIndex + 1); });
