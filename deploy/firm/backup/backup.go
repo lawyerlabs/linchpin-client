@@ -126,6 +126,16 @@ func syncDir(root *os.Root) error {
 	return errors.Join(d.Sync(), d.Close())
 }
 
+// readDir lists root's own entries without following links.
+func readDir(root *os.Root) ([]os.DirEntry, error) {
+	d, err := root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	return d.ReadDir(-1)
+}
+
 // Verify authenticates all ciphertext and the exact v1 payload before creating
 // any scratch files, then restores and checks three fixed regular files.
 func Verify(root *os.Root, ciphertext []byte, identity *age.X25519Identity) (result error) {

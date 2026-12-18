@@ -18,10 +18,22 @@ that production implementation.
   malformed and noncanonical archives are rejected before any scratch file
   exists. Publication never replaces an existing archive.
 - **Fixture-only:** the only inputs are the three fixed synthetic literals.
-  There is no source-directory reader, no scheduled run, no backup-key
-  generation or custody, and no archive of live firm state. The link-count check
+  There is no source-directory reader, no scheduled run, no production
+  backup-key custody, and no archive of live firm state. The link-count check
   fails closed where the platform exposes no link count (for example Windows),
   so `Seal` refuses rather than read state it cannot verify.
+- **Key custody, scheduled verification and restore (T06b/T06c, library only):**
+  `GenerateRecoveryKey` returns an in-memory X25519 identity and a printable
+  recovery sheet with a short checksum line, and `ParseRecoverySheet` rejects a
+  mistyped re-entry. `VerifyLatest` finds the newest published archive, verifies
+  it offline and reports its date and staleness; a missing key, no archive and a
+  corrupt, oversize or ambiguous newest archive are distinct errors that never
+  report verified. `Restore` restores and verifies fully in scratch before
+  replacing a target by rename, moves everything it displaces into a fresh
+  retained directory, and on a returned error leaves the live entries as they
+  were, except `ErrRestoreCommitted`, which means the restore applied but
+  clearing its pending marker failed. These are library primitives: no scheduler, no persisted
+  verification state and no production key custody.
 - **Excluded by design:** no backup key is written into the archive or the
   backup tree. The archive is intended only for a protected offline local stage;
   the fixture does not enforce a destination.
@@ -56,12 +68,18 @@ API or a stopped-service copy), per
 
 Remaining gaps, deliberately out of scope here:
 
-- **Key custody (T06b):** no generation, storage or rotation of the firm-held
-  X25519 identity; the caller supplies recipient and identity.
+- **Key custody (T06b):** generation and a printable, checksummed recovery sheet
+  now exist in memory, but there is no durable storage, rotation, setup-app
+  handoff or operator key-string parser beyond the sheet; the caller still
+  supplies recipient and identity to the capture path.
 - **Scheduling and destinations (T06b/T06c):** no schedule, retention, remote or
-  removable destination policy, monitoring or production sizing.
-- **Restore path (T06c):** `Capture` only verifies an offline scratch restore; it
-  exposes no restore-to-hardware flow or recovery adapter.
+  removable destination policy, monitoring or production sizing, and no
+  persisted last-verified state, so `VerifyLatest` reports only the archive it
+  just read.
+- **Restore path (T06c):** `Restore` now replaces a target by rename and retains
+  displaced entries, but there is no restore-to-hardware flow, no clone/identity
+  handling and no live-service coordination; `Capture` still only verifies an
+  offline scratch restore.
 - **Nested trees:** manifest names are flat, so nested state (for example Share
   `blobs/`) is not captured; a recursive manifest is future work.
 - **Windows durability:** the link-count and directory-sync checks fail closed
@@ -102,6 +120,53 @@ keys are created in memory; test fixtures are authored here, not client data.
 See `ATTRIBUTION.md`, `NOTICE` and `licenses/` for dependency notices.
 Production quiescence, source validation, key custody, Windows durability and
 independent security review remain separate gates.
+
+## Recovery key, scheduled verification and restore (T06b/T06c, library only)
+
+Three library primitives close parts of the T06b/T06c gaps for the manifest
+capture path, with no scheduler, no persisted state and no Windows or live
+state:
+
+- **Recovery key (`recovery.go`):** `GenerateRecoveryKey` returns an in-memory
+  X25519 identity and a printable sheet holding the age identity string and a
+  short SHA-256 checksum line. `ParseRecoverySheet` accepts the identity back
+  and rejects a wrong checksum or non-sheet text, so a mistyped re-entry is
+  caught. A test asserts a `Capture` destination holds no identity bytes; the
+  key is never written into an archive or the destination.
+- **Scheduled verification (`verify.go`):** `VerifyLatest` picks the newest
+  published `*.age` archive under a destination, authenticates it and checks it
+  against the manifest with an offline scratch restore (`VerifyManifest`), and
+  reports the archive's date and whether it is older than `maxAge`. A missing
+  identity, no archive, a corrupt or oversize archive and two archives tied for
+  newest are distinct errors (`ErrNoKey`, `ErrNoArchive`, `ErrCorrupt`,
+  `ErrAmbiguous`) and never a verified `Status`. The archive is read through the
+  snapshot size bound, so a huge file cannot exhaust memory.
+  Because nothing is persisted, the reported date is the archive's mtime.
+- **Restore (`restore.go`):** `Restore` authenticates and digest-checks the
+  whole archive into a scratch directory under the target before it changes
+  anything, then replaces the target's entries by rename. Each restore moves
+  what it displaces into its own fresh `.previous-<random>` directory, so no
+  earlier generation is ever overwritten. A wrong key or a corrupt or truncated
+  archive changes nothing; a failure during the swap is rolled back, and tests
+  inject a failure after every rename. The retained directory carries a pending
+  marker until the restore finishes or rolls back: if the process stops mid-swap
+  or the rollback fails, every later `Restore` refuses with
+  `ErrRestorePending` until an operator resolves it from that directory; an
+  incomplete rollback also keeps the scratch directory for that recovery. A
+  failure after the swap commits returns `ErrRestoreCommitted`: the restored
+  entries are live and the marker may remain. Process
+  crash atomicity is therefore detection plus manual recovery, not a
+  transaction. Manifest names using the reserved `.previous-`, `.scratch-` or
+  marker names are refused. Top-level `.previous-*` names belong to this
+  library and are never displaced, so callers must not use them. A failure
+  after the swap, including scratch cleanup, returns `ErrRestoreCommitted`.
+  Callers must own the target exclusively: stop
+  writers and serialize restores, since `os.Root` confines paths but does not
+  lock.
+
+These are synthetic-fixture primitives: no schedule wiring, no persisted
+last-verified state, no production key custody, and no second-hardware restore
+drill (ADR 0015 §6), which still gates any production claim.
 
 ## Existing evidence, not a general backup implementation
 
