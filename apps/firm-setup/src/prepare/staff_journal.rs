@@ -705,12 +705,15 @@ mod tests {
         journal.append(Event::FixturePrepareStarted).unwrap();
         journal.append(Event::FixturePrepared).unwrap();
         journal.append(Event::AuthInitStarted).unwrap();
+        drop(journal);
+        // Windows locks reads too, so read the file only while no journal holds it.
         let before = std::fs::read(&path).unwrap();
+        let mut journal = current(&path);
 
         assert_eq!(journal.append(Event::AuthInstallationId("bad".to_owned())), Err(JournalError::SavedState));
         assert_eq!(journal.events(), [Event::FixturePrepareStarted, Event::FixturePrepared, Event::AuthInitStarted]);
-        assert_eq!(std::fs::read(&path).unwrap(), before);
         drop(journal);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(current(&path).events(), [Event::FixturePrepareStarted, Event::FixturePrepared, Event::AuthInitStarted]);
     }
 
