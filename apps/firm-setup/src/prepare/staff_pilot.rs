@@ -7,7 +7,7 @@ use zeroize::Zeroizing;
 use super::{
     PilotError, PullError, serve_policy,
     tailscale_device::{CLI, SOCKET, StaffDevice, capture, full_id, persist, wslc_path},
-    wslc::{PreparedImages, run_wslc},
+    wslc::{PreparedImages, run_wslc, run_wslc_stdin},
 };
 
 pub const ADMIN_EMAIL: &str = "admin@example.invalid";
@@ -54,10 +54,22 @@ fn inspect(wslc: &Path, id: &str, name: &str, image: &str, network: &str, mounts
     record["State"]["Running"].as_bool().ok_or(PullError)
 }
 
-fn create(wslc: &Path, name: &str, image: &str, network: &str, mounts: &[&str], args: &[&str], retain: bool) -> Result<String, PullError> {
+fn create(
+    wslc: &Path,
+    name: &str,
+    image: &str,
+    network: &str,
+    mounts: &[&str],
+    args: &[&str],
+    retain: bool,
+    interactive: bool,
+) -> Result<String, PullError> {
     let mut command = vec!["create", "--pull", "never", "--name", name, "--network", network];
     if retain {
         command.extend(["--restart", "always"]);
+    }
+    if interactive {
+        command.push("--interactive");
     }
     for mount in mounts {
         command.extend(["--mount", mount]);
@@ -73,11 +85,19 @@ fn create(wslc: &Path, name: &str, image: &str, network: &str, mounts: &[&str], 
 }
 
 fn once(wslc: &Path, name: &str, image: &str, network: &str, mounts: &[&str], args: &[&str]) -> Result<Vec<u8>, PullError> {
-    let id = create(wslc, name, image, network, mounts, args, false)?;
+    let id = create(wslc, name, image, network, mounts, args, false, false)?;
     let output = capture(wslc, &["start", "--attach", &id]);
     let cleanup = run_wslc(wslc, &["remove", "--force", &id], Stdio::null(), None, 30);
     cleanup?;
     output
+}
+
+fn once_stdin(wslc: &Path, name: &str, image: &str, mounts: &[&str], args: &[&str], input: &[u8]) -> Result<(), PullError> {
+    let id = create(wslc, name, image, "none", mounts, args, false, true)?;
+    let output = run_wslc_stdin(wslc, &["start", "--attach", "--interactive", &id], input, 30);
+    let cleanup = run_wslc(wslc, &["remove", "--force", &id], Stdio::null(), None, 30);
+    output?;
+    cleanup
 }
 
 fn serve(wslc: &Path, device: &StaffDevice) -> Result<(), PullError> {
@@ -105,7 +125,14 @@ fn serve(wslc: &Path, device: &StaffDevice) -> Result<(), PullError> {
     Ok(())
 }
 
-pub fn start(images: &PreparedImages, device: &StaffDevice, mut progress: impl FnMut(&'static str)) -> Result<RunningPilot, PilotError> {
+pub fn start(
+    images: &PreparedImages,
+    device: &StaffDevice,
+    deployment: &str,
+    licence_origin: &str,
+    credential: &str,
+    mut progress: impl FnMut(&'static str),
+) -> Result<RunningPilot, PilotError> {
     let wslc = wslc_path()?;
     let helper = images.image_id("init").ok_or(PullError)?;
     let auth = images.image_id("auth").ok_or(PullError)?;
@@ -188,10 +215,51 @@ pub fn start(images: &PreparedImages, device: &StaffDevice, mut progress: impl F
                 "/fixture/web.credential",
             ],
         )?;
-        once(&wslc, &format!("{prefix}-web-config"), helper, "none", &[&fixture], &["web", identity, &device.hostname])?;
+        let product_id = |suffix: &str| -> Result<String, PullError> {
+            let id = once(&wslc, &format!("{prefix}-{suffix}"), helper, "none", &[], &["product-id"])?;
+            let id = std::str::from_utf8(&id).map_err(|_| PullError)?.trim();
+            if !id.strip_prefix("lps_").is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())) {
+                return Err(PullError);
+            }
+            Ok(id.to_owned())
+        };
+        let sign_identity = product_id("sign-installation")?;
+        let share_identity = product_id("share-installation")?;
+        for (suffix, audience, product, path) in [
+            ("sign-credential", "linchpin:sign:management", &sign_identity, "/fixture/sign.credential"),
+            ("share-credential", "linchpin:share:management", &share_identity, "/fixture/share.credential"),
+        ] {
+            once(
+                &wslc,
+                &format!("{prefix}-{suffix}"),
+                auth,
+                "none",
+                &[&auth_mount, &fixture],
+                &[
+                    "admission",
+                    "credential",
+                    "--data-dir",
+                    "/state/data",
+                    "--audience",
+                    audience,
+                    "--product-installation-id",
+                    product,
+                    "--out",
+                    path,
+                ],
+            )?;
+        }
+        once(
+            &wslc,
+            &format!("{prefix}-web-config"),
+            helper,
+            "none",
+            &[&fixture],
+            &["web", identity, &device.hostname, deployment, licence_origin, &sign_identity, &share_identity],
+        )?;
         let mut ids = Vec::new();
         for (i, image) in [auth, web, share].into_iter().enumerate() {
-            ids.push(create(&wslc, &format!("{prefix}-{}", ROLES[i]), image, &network, mounts[i], args[i], true)?);
+            ids.push(create(&wslc, &format!("{prefix}-{}", ROLES[i]), image, &network, mounts[i], args[i], true, false)?);
         }
         persist(&mut journal, &format!("{}\n", ids.join("\n")))?;
         ids
@@ -208,6 +276,10 @@ pub fn start(images: &PreparedImages, device: &StaffDevice, mut progress: impl F
         }
         ids
     };
+    progress("Checking the enrolled firm credential…");
+    let scratch = tempfile::Builder::new().prefix("linchpin-licence-").tempdir().map_err(|_| PullError)?;
+    let import_name = scratch.path().file_name().and_then(|name| name.to_str()).ok_or(PullError)?;
+    once_stdin(&wslc, import_name, helper, &[&fixture], &["licence", deployment, licence_origin], credential.as_bytes())?;
     progress("Starting Auth, Web and Share…");
     for (i, (id, image)) in ids.iter().zip([auth, web, share]).enumerate() {
         let running = match inspect(&wslc, id, &format!("{prefix}-{}", ROLES[i]), image, &network, mounts[i], args[i], true) {
@@ -244,7 +316,7 @@ impl RunningPilot {
         let wslc = wslc_path()?;
         let scratch = tempfile::Builder::new().prefix("linchpin-code-").tempdir().map_err(|_| PullError)?;
         let name = scratch.path().file_name().and_then(|name| name.to_str()).ok_or(PullError)?;
-        let id = create(&wslc, name, &self.helper, "none", &[&self.auth_mount], &["code"], false)?;
+        let id = create(&wslc, name, &self.helper, "none", &[&self.auth_mount], &["code"], false, false)?;
         use std::{
             os::windows::process::CommandExt,
             process::Command,

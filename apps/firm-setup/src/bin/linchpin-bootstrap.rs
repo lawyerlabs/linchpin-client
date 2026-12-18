@@ -31,7 +31,10 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(windows)]
 mod windows {
-    use base64::{Engine, engine::general_purpose::STANDARD};
+    use base64::{
+        Engine,
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    };
     use craft_ui_shell::{runtime::frame::FrameInput, shell::embed};
     use linchpin_firm_setup::{
         enrolment::configured_origin,
@@ -488,13 +491,16 @@ mod windows {
                 return;
             }
             let label = if self.pilot.is_some() { "Check again" } else { "Start synthetic Linchpin pilot" };
-            let ready = self.ready_to_act() && self.prepared.is_some() && self.device.is_some();
+            let ready =
+                self.ready_to_act() && self.prepared.is_some() && self.device.is_some() && self.enrolled.is_some() && configured_origin().is_some();
             if action_button(ui, ready, label)
-                && let (Some(images), Some(device)) = (self.prepared.clone(), self.device.clone())
+                && let (Some(images), Some(device), Some(deployment)) = (self.prepared.clone(), self.device.clone(), self.enrolled.clone())
             {
                 self.pilot = None;
                 self.synthetic_code = None;
-                self.spawn("linchpin-staff-start", true, "Starting the synthetic firm…", move |sender| run_stack(sender, images, device));
+                self.spawn("linchpin-staff-start", true, "Starting the synthetic firm…", move |sender| {
+                    run_stack(sender, images, device, deployment)
+                });
             }
         }
 
@@ -652,8 +658,30 @@ mod windows {
         let _ = sender.send(Event::Done(finished));
     }
 
-    fn run_stack(sender: SyncSender<Event>, images: Arc<wslc::PreparedImages>, device: Arc<tailscale_device::StaffDevice>) {
-        let finished = match staff_pilot::start(&images, &device, |stage| {
+    fn run_stack(sender: SyncSender<Event>, images: Arc<wslc::PreparedImages>, device: Arc<tailscale_device::StaffDevice>, deployment: String) {
+        use linchpin_firm_setup::enrolment::{https::HttpsTransport, local_store::LocalCredentialStore};
+        use zeroize::Zeroizing;
+
+        let Some(origin) = configured_origin() else {
+            let _ = sender.send(Event::Done(outcome(StepResult::Failed, "This build of Setup has no licensing service address.")));
+            return;
+        };
+        if HttpsTransport::new(origin).is_err() {
+            let _ = sender.send(Event::Done(outcome(StepResult::Failed, "The licensing service address in this build is invalid.")));
+            return;
+        }
+        let credential = match LocalCredentialStore.load_enrolled(&deployment) {
+            Ok(credential) => Zeroizing::new(credential),
+            Err(_) => {
+                let _ = sender.send(Event::Done(outcome(
+                    StepResult::Failed,
+                    "The enrolled credential is unavailable or inconsistent. Recheck firm enrolment before starting services.",
+                )));
+                return;
+            }
+        };
+        let credential = Zeroizing::new(URL_SAFE_NO_PAD.encode(credential.as_ref()));
+        let finished = match staff_pilot::start(&images, &device, &deployment, origin, &credential, |stage| {
             let _ = sender.try_send(Event::Output(stage.to_owned()));
         }) {
             Ok(pilot) => {
@@ -663,7 +691,9 @@ mod windows {
             Err(PilotError::SavedState) => {
                 outcome(StepResult::Recovery, "A saved staff stack record does not match this device or release. Contact your administrator.")
             }
-            Err(PilotError::Operation) => outcome(StepResult::Failed, "Staff setup stopped. Retry to check saved containers."),
+            Err(PilotError::Operation) => {
+                outcome(StepResult::Failed, "Staff setup stopped. Retry to check saved containers and the enrolled credential.")
+            }
         };
         let _ = sender.send(Event::Done(finished));
     }
