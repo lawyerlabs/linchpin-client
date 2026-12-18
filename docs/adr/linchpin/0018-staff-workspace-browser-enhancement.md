@@ -2,8 +2,8 @@
 
 **Status:** Accepted by the operator on 2026-12-16. Amends only
 [ADR 0014](0014-staff-browser-access.md) Decision 5. Part of
-[#273](https://github.com/lawyerlabs/linchpin-dev/issues/273); implemented in
-[#353](https://github.com/lawyerlabs/linchpin-dev/pull/353).
+#273 (internal); implemented in
+#353 (internal).
 
 ## Context
 

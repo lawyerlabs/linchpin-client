@@ -12,15 +12,15 @@ The accepted-draft read returned an empty PDF, the preview remained hidden, and 
 Commands used (the external certutil was extracted under Seagate, not installed system-wide; Playwright was installed from the local package cache):
 
 ```sh
-PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=/mnt/seagate/romeshh/cargo-targets/sign-browser-acceptance \
+PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=<scratch>/cargo-targets/sign-browser-acceptance \
   scripts/cargo-local.sh build --locked -p linchpin-staff-web --bin staff-web
-PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=/mnt/seagate/romeshh/cargo-targets/sign-browser-acceptance \
-  scripts/build-staff-sign-module.sh /mnt/seagate/romeshh/linchpin-sign-browser-module
-PYTHONDONTWRITEBYTECODE=1 /mnt/seagate/romeshh/linchpin-sign-browser-venv/bin/python scripts/test-sign-staff-browser.py \
-  --staff-web /mnt/seagate/romeshh/cargo-targets/sign-browser-acceptance/debug/staff-web \
-  --module-dir /mnt/seagate/romeshh/linchpin-sign-browser-module --chromium /usr/bin/google-chrome \
-  --certutil /mnt/seagate/romeshh/linchpin-sign-browser-tools/extracted/usr/bin/certutil \
-  --work-dir /mnt/seagate/romeshh/linchpin-sign-browser-tools
+PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=<scratch>/cargo-targets/sign-browser-acceptance \
+  scripts/build-staff-sign-module.sh <scratch>/linchpin-sign-browser-module
+PYTHONDONTWRITEBYTECODE=1 <scratch>/linchpin-sign-browser-venv/bin/python scripts/test-sign-staff-browser.py \
+  --staff-web <scratch>/cargo-targets/sign-browser-acceptance/debug/staff-web \
+  --module-dir <scratch>/linchpin-sign-browser-module --chromium /usr/bin/google-chrome \
+  --certutil <scratch>/linchpin-sign-browser-tools/extracted/usr/bin/certutil \
+  --work-dir <scratch>/linchpin-sign-browser-tools
 ```
 
 The earlier stub-only `scripts/test-sign-browser.py` also passed all four cases against the updated WASM. Auth and the hosted firm are local contract stubs: this is not proof of real Auth policy, hosted provider behavior, message delivery, Windows Edge, installed PWA, Narrator or #280 qualification. No screenshot or human accessibility session was captured; full workspace checks were not run.

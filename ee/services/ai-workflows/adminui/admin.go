@@ -26,7 +26,7 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/adminui/internal/providerconn"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/adminui/internal/providerconn"
 )
 
 const (

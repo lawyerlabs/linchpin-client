@@ -9,7 +9,7 @@ The PDF host has no egui CentralPanel covering its root, so its `clear_color` mu
 - `cargo build --manifest-path investigations/shared-ui/pdf-native/Cargo.toml --locked`: passed (dev profile overridden to unoptimized/no debug for this experimental build).
 - `cargo clippy --manifest-path investigations/shared-ui/pdf-native/Cargo.toml --all-targets -- -D warnings`: passed. Two inherited proof lint findings were corrected locally: collapse a nested accessibility-node condition, and discard an unused send-error payload instead of returning the large channel error. Neither changes backend semantics.
 - `cargo fmt --manifest-path investigations/shared-ui/pdf-native/Cargo.toml --check`: passed.
-- Native final run: `/mnt/sata/linchpin-shared-ui/pdf-final/native-run/`. `pdf-report.json` records navigation through the real persistent backend and retained document ownership; both page captures have paired accessibility JSON. The settled page-two screenshot/tree were inspected: page 2, idle, Previous page enabled and Next page disabled. The visible synthetic BETA page agrees with the tree.
+- Native final run: `<scratch>/linchpin-shared-ui/pdf-final/native-run/`. `pdf-report.json` records navigation through the real persistent backend and retained document ownership; both page captures have paired accessibility JSON. The settled page-two screenshot/tree were inspected: page 2, idle, Previous page enabled and Next page disabled. The visible synthetic BETA page agrees with the tree.
 - The frontend/backend native processes and private X server used for this run exited after checking. No provider or upload was used.
 
 ## Actual shared and different code

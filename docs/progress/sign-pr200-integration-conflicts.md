@@ -37,4 +37,4 @@ Validation passed on the resolved tree:
 
 The signing-service source/fixtures are unchanged, so the Go suite and native
 capture matrix were not repeated for this conflict-only resolution.
-Logs: `/mnt/sata/tmp/claude-1000/sign-pr200-conflicts/`.
+Logs: `<scratch>/tmp/claude-1000/sign-pr200-conflicts/`.

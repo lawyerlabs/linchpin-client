@@ -2,8 +2,8 @@
 
 The native workspace guidance below applies to the existing desktop apps.
 The staff PWA uses the browser presentation and accessibility decisions in
-[ADR 0014](docs/adr/linchpin-dev/0014-staff-browser-access.md). See the
-[ADR index](docs/adr/linchpin-dev/INDEX.md) for cross-product scope.
+[ADR 0014](docs/adr/linchpin/0014-staff-browser-access.md). See the
+[ADR index](docs/adr/linchpin/INDEX.md) for cross-product scope.
 
 ## Staff PWA workspace
 
@@ -39,7 +39,7 @@ This document supplements repository/Craft rules and the approved workspace stan
 - [Approved Sign workspace v2](linchpin/plans/prototypes/archive/linchpin-sign-workspace-v2.html): Sign request journey, region membership, review/action flow and existing navy/neutral design inputs. Its labelled navigation is superseded by the selected matching icon-strip treatment for this alignment.
 - [Sign user journey](linchpin/plans/workspace/linchpin-sign-user-journey-design.md): product behavior and implementation boundaries.
 - [Prototype index and provenance](linchpin/plans/prototypes/README.md): approved foundation and selected supporting references.
-- [ADR 0009](docs/adr/linchpin-dev/0009-shared-native-ui-foundation.md): Craft reuse, app ownership and evidence-based packaging.
+- [ADR 0009](docs/adr/linchpin/0009-shared-native-ui-foundation.md): Craft reuse, app ownership and evidence-based packaging.
 
 ### Historical reference precedence clarified on 2026-12-13
 

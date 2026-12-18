@@ -336,7 +336,7 @@ Launch is operated by hand. These decisions need no new code.
 - **Mint secret.** `LINCHPIN_BILLING_MINT_SECRET` stays separate from the code
   key, as built.
 - **Fetch credential with several administrators.** Closed by
-  [ADR 0016](../../../../docs/adr/linchpin-dev/0016-annual-licensing.md)
+  [ADR 0016](../../../../docs/adr/linchpin/0016-annual-licensing.md)
   Decision 6. linchpin-web holds one credential per deployment on the firm
   server. Every administrator uses it through `/app/admin`; no administrator
   device holds a copy.

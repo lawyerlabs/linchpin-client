@@ -24,7 +24,7 @@ Passed on 2026-12-13:
 
 The first PDF attempt retained its original winit patch and failed in eframe (`activate_with_token` missing). Aligning winit with the existing Sign/egui pin resolved it, without consumer API changes. This frontend pin move is isolated in the compatibility commit. Both intended frontends compile; there is no material migration gate. Builds report existing unused manifest/patch warnings; the newly declared Sign shell dependency remains unused until stage 3.
 
-Build logs are outside Git under `/mnt/sata/tmp/opencode/linchpin-ui-*-check.log`. Compilation is not native accessibility, screenshot or lifecycle proof. No workspace pin moves or imported-source changes occurred.
+Build logs are outside Git under `<scratch>/tmp/opencode/linchpin-ui-*-check.log`. Compilation is not native accessibility, screenshot or lifecycle proof. No workspace pin moves or imported-source changes occurred.
 
 ## Configuration dependency follow-up
 

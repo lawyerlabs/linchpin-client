@@ -13,9 +13,9 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/adminui/internal/modeladmin"
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/adminui/internal/providerconn"
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/internal/modelpolicy"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/adminui/internal/modeladmin"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/adminui/internal/providerconn"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/internal/modelpolicy"
 )
 
 const SharedModelTestPath = "/v1/admin/ai/model-tests"

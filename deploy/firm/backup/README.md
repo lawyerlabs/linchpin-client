@@ -105,7 +105,7 @@ independent security review remain separate gates.
 
 ## Existing evidence, not a general backup implementation
 
-- [ADR 0015 §6](../../../docs/adr/linchpin-dev/0015-firm-container-stack.md)
+- [ADR 0015 §6](../../../docs/adr/linchpin/0015-firm-container-stack.md)
   requires an encrypted local archive, a firm-held key and a checked scratch
   restore. It settles the format and library prerequisite; production key
   custody, scheduling and the second-hardware restore drill remain open.

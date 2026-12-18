@@ -1,6 +1,6 @@
 # Shared Linchpin workflows — #78 design scaffold
 
-Status: proposed; not a loader, wire protocol, or supported API. [ADR 0007](../../../../docs/adr/linchpin-dev/0007-firm-plugin-host.md) distinguishes portable workflows from post-build package installation. [Form v1](../form-v1.md) remains the ordinary form contract; do not tunnel Sign through its generic form submission.
+Status: proposed; not a loader, wire protocol, or supported API. [ADR 0007](../../../../docs/adr/linchpin/0007-firm-plugin-host.md) distinguishes portable workflows from post-build package installation. [Form v1](../form-v1.md) remains the ordinary form contract; do not tunnel Sign through its generic form submission.
 
 ## Shared host contract
 

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/adminui/internal/openroutertransport"
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/adminui/internal/providerconn"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/adminui/internal/openroutertransport"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/adminui/internal/providerconn"
 )
 
 func TestOpenRouterProbeIsSingleUseAndBoundToDisplayedCredential(t *testing.T) {

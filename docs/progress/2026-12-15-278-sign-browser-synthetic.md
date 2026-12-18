@@ -11,11 +11,11 @@ After reopening an unknown draft, the editor was disabled and attempting the sti
 Reproduction (external tooling and output paths may be changed; use an isolated target on a mounted disk):
 
 ```sh
-PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=/mnt/seagate/romeshh/cargo-targets/sign-browser-acceptance \
-  scripts/build-staff-sign-module.sh /mnt/seagate/romeshh/linchpin-sign-browser-module
-/mnt/seagate/romeshh/linchpin-sign-browser-venv/bin/python scripts/test-sign-browser.py \
-  --module-dir /mnt/seagate/romeshh/linchpin-sign-browser-module --chromium /usr/bin/google-chrome \
-  --evidence /mnt/seagate/romeshh/linchpin-278-sign-browser-evidence
+PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=<scratch>/cargo-targets/sign-browser-acceptance \
+  scripts/build-staff-sign-module.sh <scratch>/linchpin-sign-browser-module
+<scratch>/linchpin-sign-browser-venv/bin/python scripts/test-sign-browser.py \
+  --module-dir <scratch>/linchpin-sign-browser-module --chromium /usr/bin/google-chrome \
+  --evidence <scratch>/linchpin-278-sign-browser-evidence
 ```
 
 The build completed using `wasm-bindgen 0.2.129`; the final run reported `accepted`, `quota`, `lost` and `unknown` passed. The evidence directory contains Playwright ARIA snapshots of each synthetic review; the unknown-case tree was inspected and exposes the page image, signature field, reviewed destination and separate Send button. No screenshots, human screen-reader test, Windows Edge, installed PWA or #280 qualification were performed. Full workspace checks were not run for this harness-only change.

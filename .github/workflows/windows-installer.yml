@@ -33,7 +33,7 @@ concurrency:
 
 env:
   RUST_TOOLCHAIN: "1.98.1"
-  RC_URL: https://github.com/lawyerlabs/linchpin-core/releases/download/v0.1.0-windows-synthetic-rc1/Linchpin-Windows-Synthetic-Pilot.zip
+  RC_URL: https://github.com/lawyerlabs/linchpin-client/releases/download/v0.1.0-windows-synthetic-rc1/Linchpin-Windows-Synthetic-Pilot.zip
   RC_SHA256: e01a86d2819cf7ac5208e1baeacc3b0c732109e9a2c4d3c98fc51e254a0bc706
 
 jobs:

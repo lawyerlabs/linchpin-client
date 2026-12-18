@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/internal/modelpolicy"
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/workflow"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/internal/modelpolicy"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/workflow"
 )
 
 type rewrite = workflow.Rewrite

@@ -1,6 +1,6 @@
 # linchpin-web front door — setup and qualification
 
-This is the host-binary qualification setup. The target [firm container stack](../../docs/adr/linchpin-dev/0015-firm-container-stack.md) has its own setup and recovery requirements. Auth must register the session-only linchpin-web audience before this setup can start against it.
+This is the host-binary qualification setup. The target [firm container stack](../../docs/adr/linchpin/0015-firm-container-stack.md) has its own setup and recovery requirements. Auth must register the session-only linchpin-web audience before this setup can start against it.
 
 This directory contains the deployment artefacts for the Linchpin staff PWA
 front door (issue #274, ADR 0014).
