@@ -26,6 +26,8 @@ pub(crate) fn capture(mut command: Command, timeout: Duration) -> Result<Vec<u8>
     let (mut reader, writer) = UnixStream::pair().map_err(|_| PullError)?;
     reader.set_nonblocking(true).map_err(|_| PullError)?;
     let stdout = OwnedFd::from(writer);
+    // The owner-mail env (SMTP password) never reaches CLI children.
+    command.env_remove(crate::prepare::mail_init::OWNER_MAIL_ENV);
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::from(stdout)).stderr(Stdio::null()).spawn().map_err(|_| PullError)?;
     drop(command);
     let start = Instant::now();

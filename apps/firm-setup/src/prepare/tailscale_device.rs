@@ -237,6 +237,7 @@ fn valid_token(token: &str) -> bool {
 fn request_approval(wslc: &Path, id: &str, approval: &mut impl FnMut(ApprovalLink)) -> Result<(), PullError> {
     let mut child = Command::new(wslc)
         .args(["exec", id, CLI, SOCKET, "up"])
+        .env_remove(super::mail_init::OWNER_MAIL_ENV)
         .creation_flags(0x0800_0000)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

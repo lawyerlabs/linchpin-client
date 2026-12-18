@@ -31,12 +31,23 @@
 //! not claim to do so.
 
 use std::fmt;
+use std::time::Duration;
+
+// The sendmail-executable transport is unix-only: it spawns the child in its
+// own process group and reaps it without racing a recycled pgid. The SMTP
+// transport and the message/recipient policy are cross-platform.
+#[cfg(unix)]
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt as _;
+#[cfg(unix)]
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+#[cfg(unix)]
+use std::time::Instant;
 
 pub mod smtp;
 pub use smtp::{SmtpConfig, SmtpTls};
@@ -103,12 +114,14 @@ pub trait MailTransport: Send + Sync {
 /// The invocation is fixed — argv is exactly the executable path and the
 /// recipient, the message is the child's stdin — so neither the message nor
 /// its recipient is ever interpreted by a shell.
+#[cfg(unix)]
 pub struct SendmailTransport {
     executable: PathBuf,
     timeout: Duration,
     max_bytes: usize,
 }
 
+#[cfg(unix)]
 impl SendmailTransport {
     /// Builds the transport for `email_delivery.executable`. The path is used
     /// verbatim as argv[0]; configuration validation already required an
@@ -130,12 +143,14 @@ impl SendmailTransport {
     }
 }
 
+#[cfg(unix)]
 impl MailTransport for SendmailTransport {
     fn deliver(&self, to: &str, message: &str) -> Result<(), MailError> {
         self.deliver_with(to, message, write_message)
     }
 }
 
+#[cfg(unix)]
 impl SendmailTransport {
     /// The delivery body, with the stdin write injected so a write failure on a
     /// child that still exits zero is testable without a pipe race.
@@ -196,6 +211,7 @@ impl SendmailTransport {
 /// Waits for the direct child to exit, without reaping, then kills its group
 /// and reaps it. Returns `Ok` only when the child exited with status zero. On
 /// deadline or wait error the group is killed and the child reaped first.
+#[cfg(unix)]
 fn wait_for_exit(child: &mut Child, deadline: Instant) -> Result<(), MailError> {
     // Observe the child's exit WITHOUT reaping it (`NOWAIT`). An unreaped
     // zombie keeps its pid, and so the process-group id, reserved: the group
@@ -257,6 +273,9 @@ pub enum MailConfigError {
     RelativePasswordFile,
     PasswordFile,
     Tls,
+    /// The sendmail-executable transport drives a child process group, which is
+    /// unix-only; on Windows only the SMTP transport is available.
+    ExecutableUnsupported,
 }
 
 impl MailConfigError {
@@ -272,6 +291,7 @@ impl MailConfigError {
             Self::RelativePasswordFile => "mail smtp.password_file must be an absolute path",
             Self::PasswordFile => "mail smtp.password_file is missing, unreadable or empty",
             Self::Tls => "mail TLS client could not be built",
+            Self::ExecutableUnsupported => "sendmail executable transport is unavailable on this platform",
         }
     }
 }
@@ -308,15 +328,19 @@ impl MailDelivery {
 
     fn build(&self, timeout: Duration, max_bytes: usize) -> Result<Box<dyn MailTransport>, MailConfigError> {
         self.validate()?;
-        Ok(match self {
-            Self::Executable(path) => Box::new(SendmailTransport { executable: PathBuf::from(path), timeout, max_bytes }),
-            Self::Smtp(smtp) => Box::new(smtp::SmtpTransport::new(smtp, timeout, max_bytes)?),
-        })
+        match self {
+            #[cfg(unix)]
+            Self::Executable(path) => Ok(Box::new(SendmailTransport { executable: PathBuf::from(path), timeout, max_bytes })),
+            #[cfg(not(unix))]
+            Self::Executable(_) => Err(MailConfigError::ExecutableUnsupported),
+            Self::Smtp(smtp) => Ok(Box::new(smtp::SmtpTransport::new(smtp, timeout, max_bytes)?)),
+        }
     }
 }
 
 /// Kills the child's process group and reaps the direct child. Callers use it
 /// only while the child is unreaped, so the group id cannot have been recycled.
+#[cfg(unix)]
 fn abort(child: &mut Child) {
     kill_group(rustix::process::Pid::from_child(child));
     let _ = child.wait();
@@ -325,6 +349,7 @@ fn abort(child: &mut Child) {
 /// Writes the whole message. Separate from `deliver` so a write failure that a
 /// real pipe cannot reproduce deterministically is testable with a failing
 /// writer.
+#[cfg(unix)]
 fn write_message(pipe: &mut impl Write, message: &str) -> std::io::Result<()> {
     pipe.write_all(message.as_bytes())
 }
@@ -335,6 +360,7 @@ fn write_message(pipe: &mut impl Write, message: &str) -> std::io::Result<()> {
 /// result is ignored because the group may already be empty. It does not reach
 /// a descendant that left the group (`setsid`), and a process in
 /// uninterruptible sleep dies only when the kernel releases it.
+#[cfg(unix)]
 fn kill_group(pid: rustix::process::Pid) {
     let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
 }
@@ -343,7 +369,9 @@ fn kill_group(pid: rustix::process::Pid) {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     struct BrokenPipe;
+    #[cfg(unix)]
     impl Write for BrokenPipe {
         fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
             Err(std::io::ErrorKind::BrokenPipe.into())
@@ -353,6 +381,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_failure_fails_delivery_even_when_the_child_exits_zero() {
         // `/bin/true` ignores its argument and stdin and exits 0, so only the
@@ -364,6 +393,7 @@ mod tests {
         assert_eq!(failed, Err(MailError::Failed));
     }
 
+    #[cfg(unix)]
     #[test]
     fn unfinished_write_after_successful_exit_is_a_timeout_not_a_failure() {
         // The child exits 0 at once, but the injected writer does not finish
@@ -376,6 +406,7 @@ mod tests {
         assert_eq!(slow, Err(MailError::Timeout));
     }
 
+    #[cfg(unix)]
     #[test]
     fn success_observed_after_deadline_is_never_ok() {
         // `/bin/true` exits 0, but the deadline is already past when the exit
@@ -385,6 +416,7 @@ mod tests {
         assert_eq!(result, Err(MailError::Timeout));
     }
 
+    #[cfg(unix)]
     #[test]
     fn default_constructor_cannot_reach_the_sign_deadline() {
         // `new` is the Auth transport: even a request for 30s is capped to 10s.
@@ -422,6 +454,7 @@ mod tests {
         assert_eq!(compose_len(lo + 1), Err(MailError::Failed));
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_failure_is_an_error() {
         assert!(write_message(&mut BrokenPipe, "hi").is_err());

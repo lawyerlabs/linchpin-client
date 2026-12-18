@@ -39,7 +39,7 @@ mod windows {
     use linchpin_firm_setup::{
         enrolment::configured_origin,
         prepare::{
-            PilotError, staff_pilot, tailscale,
+            PilotError, mail_init, staff_pilot, tailscale,
             tailscale_auth::{ApprovalLink, read_output_line},
             tailscale_device, wslc,
         },
@@ -505,13 +505,17 @@ mod windows {
         }
 
         fn show_onboarding(&mut self, ui: &mut egui::Ui) {
-            self.header(
-                ui,
-                "Administrator onboarding",
-                "Open administrator onboarding in your browser and sign in with the synthetic administrator account. Reading a code here never completes onboarding.",
-            );
+            #[cfg(feature = "production")]
+            let description = "Open administrator onboarding in your browser and sign in with the firm owner account you confirmed by email.";
+            #[cfg(not(feature = "production"))]
+            let description = "Open administrator onboarding in your browser and sign in with the synthetic administrator account. Reading a code here never completes onboarding.";
+            self.header(ui, "Administrator onboarding", description);
             if let Some(pilot) = &self.pilot {
-                ui.label(format!("Sign in with {} to open administrator onboarding.", staff_pilot::ADMIN_EMAIL));
+                #[cfg(feature = "production")]
+                let sign_in = "Sign in with the firm owner account to open administrator onboarding.".to_owned();
+                #[cfg(not(feature = "production"))]
+                let sign_in = format!("Sign in with {} to open administrator onboarding.", staff_pilot::ADMIN_EMAIL);
+                ui.label(sign_in);
                 self.browser_failed |= browser_button(ui, "Open administrator onboarding", &pilot.onboarding_url);
             }
             if let Some(code) = &self.synthetic_code {
@@ -650,6 +654,7 @@ mod windows {
             Err(PilotError::SavedState | PilotError::Conflict(_)) => {
                 outcome(StepResult::Recovery, "A saved device record cannot be trusted. Contact your administrator before continuing.")
             }
+            Err(PilotError::OwnerMail(reason)) => outcome(StepResult::Recovery, reason.recovery()),
             Err(PilotError::Operation) => outcome(
                 StepResult::Failed,
                 "Device setup stopped. Retry to resume a saved device. If creation was interrupted, contact your administrator.",
@@ -681,7 +686,18 @@ mod windows {
             }
         };
         let credential = Zeroizing::new(URL_SAFE_NO_PAD.encode(credential.as_ref()));
-        let finished = match staff_pilot::start(&images, &device, &deployment, origin, &credential, |stage| {
+        // shortcut: env-var JSON is the interim owner/SMTP input channel; upgrade when Setup grows an interactive prompt
+        let owner_mail = match mail_init::provided_from_env() {
+            Ok(provided) => provided,
+            Err(_) => {
+                let _ = sender.send(Event::Done(outcome(
+                    StepResult::Failed,
+                    "The Linchpin owner mail setting from the environment is malformed. Correct it before starting the firm services.",
+                )));
+                return;
+            }
+        };
+        let finished = match staff_pilot::start(&images, &device, &deployment, origin, &credential, owner_mail, |stage| {
             let _ = sender.try_send(Event::Output(stage.to_owned()));
         }) {
             Ok(pilot) => {
@@ -695,6 +711,7 @@ mod windows {
                 StepResult::Recovery,
                 "A preparation file was left half-written and could not be verified. It has been preserved; contact your administrator before continuing.",
             ),
+            Err(PilotError::OwnerMail(reason)) => outcome(StepResult::Recovery, reason.recovery()),
             Err(PilotError::Operation) => {
                 outcome(StepResult::Failed, "Staff setup stopped. Retry to check saved containers and the enrolled credential.")
             }
@@ -735,6 +752,7 @@ mod windows {
         // A cancelled UAC prompt makes Start-Process fail; the store check below decides the real state.
         let launched = Command::new(powershell)
             .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &command])
+            .env_remove(mail_init::OWNER_MAIL_ENV)
             .creation_flags(0x0800_0000)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -827,6 +845,7 @@ mod windows {
         let encoded = STANDARD.encode(loader.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
         let mut process = Command::new(executable)
             .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", &encoded])
+            .env_remove(mail_init::OWNER_MAIL_ENV)
             .creation_flags(0x0800_0000)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

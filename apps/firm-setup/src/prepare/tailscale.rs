@@ -147,6 +147,7 @@ pub fn pull_latest_stable() -> Result<ResolvedRelease, DiscoveryError> {
     }
     let mut child = Command::new(executable)
         .args(["pull", &release.image_reference])
+        .env_remove(super::mail_init::OWNER_MAIL_ENV)
         .creation_flags(0x0800_0000)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

@@ -9,7 +9,9 @@ use serde_json::Value;
 use zeroize::Zeroizing;
 
 use super::{
-    PilotError, PullError, full_id, resume, serve_policy,
+    PilotError, PullError, full_id,
+    mail_init::{self, Provided},
+    resume, serve_policy,
     staff_journal::{self, Binding, Event, JournalError, LegacyRecord, Opened, StaffJournal, Step},
     tailscale_device::{CLI, SOCKET, StaffDevice, capture, wslc_path},
     wslc::{PreparedImages, run_wslc, run_wslc_stdin},
@@ -226,6 +228,25 @@ fn auth_identity(output: &[u8]) -> Result<String, PullError> {
     (hex.len() == 32 && hex.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))).then(|| identity.to_owned()).ok_or(PullError)
 }
 
+/// Owner mail before an Auth init step: validate the owner, gate it, write or
+/// adopt the password file and send the confirmation. A build with no provided
+/// owner keeps its synthetic admin and does no mail work.
+fn prepare_owner_mail(owner_mail: Option<&Provided>) -> Result<Option<mail_init::Owner>, mail_init::MailInitError> {
+    match owner_mail {
+        Some(provided) => mail_init::write_and_confirm(provided).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The admin identity for the Auth init arguments: the provided owner, or the
+/// synthetic fixture in a build that has none.
+fn admin_identity(owner: Option<&mail_init::Owner>) -> (&str, &str) {
+    match owner {
+        Some(owner) => (&owner.email, &owner.display_name),
+        None => (ADMIN_EMAIL, mail_init::FIXTURE_OWNER_NAME),
+    }
+}
+
 fn product_id(wslc: &Path, name: &str, helper: &str) -> Result<String, PilotError> {
     let output = once(wslc, name, helper, "none", &[], &["product-id"])?;
     let id = std::str::from_utf8(&output).map_err(|_| PilotError::Operation)?.trim();
@@ -257,8 +278,14 @@ pub fn start(
     deployment: &str,
     licence_origin: &str,
     credential: &str,
+    owner_mail: Option<mail_init::Provided>,
     mut progress: impl FnMut(&'static str),
 ) -> Result<RunningPilot, PilotError> {
+    // A production build requires real owner mail; it never falls back to the
+    // synthetic fixture admin. A pilot build keeps the fixture path.
+    if owner_mail.is_none() && mail_init::PRODUCTION {
+        return Err(PilotError::OwnerMail(mail_init::MailInitError::OwnerMailInput));
+    }
     let wslc = wslc_path()?;
     let helper = images.image_id("init").ok_or(PullError)?;
     let auth = images.image_id("auth").ok_or(PullError)?;
@@ -357,6 +384,8 @@ pub fn start(
                     journal.append(Event::FixturePrepared).map_err(journal_error)?;
                 }
                 Step::StartAuthInit => {
+                    let owner = prepare_owner_mail(owner_mail.as_ref()).map_err(PilotError::OwnerMail)?;
+                    let (email, name) = admin_identity(owner.as_ref());
                     journal.append(Event::AuthInitStarted).map_err(journal_error)?;
                     let output = once(
                         &wslc,
@@ -364,18 +393,20 @@ pub fn start(
                         auth,
                         "none",
                         &[&auth_mount],
-                        &["fresh-init", "--data-dir", "/state/data", "--admin-email", ADMIN_EMAIL, "--admin-name", "Synthetic Admin"],
+                        &["fresh-init", "--data-dir", "/state/data", "--admin-email", email, "--admin-name", name],
                     )?;
                     journal.append(Event::AuthInstallationId(auth_identity(&output)?)).map_err(journal_error)?;
                 }
                 Step::ResumeAuthInit => {
+                    let owner = prepare_owner_mail(owner_mail.as_ref()).map_err(PilotError::OwnerMail)?;
+                    let (email, name) = admin_identity(owner.as_ref());
                     let output = once(
                         &wslc,
                         &format!("{prefix}-{suffix}-auth-resume"),
                         auth,
                         "none",
                         &[&auth_mount],
-                        &["resume-init", "--data-dir", "/state/data", "--admin-email", ADMIN_EMAIL, "--admin-name", "Synthetic Admin"],
+                        &["resume-init", "--data-dir", "/state/data", "--admin-email", email, "--admin-name", name],
                     )?;
                     journal.append(Event::AuthInstallationId(auth_identity(&output)?)).map_err(journal_error)?;
                 }
@@ -518,6 +549,7 @@ impl RunningPilot {
         };
         let mut child = Command::new(&wslc)
             .args(["start", "--attach", &id])
+            .env_remove(mail_init::OWNER_MAIL_ENV)
             .creation_flags(0x0800_0000)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

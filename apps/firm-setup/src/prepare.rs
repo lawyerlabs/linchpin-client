@@ -8,6 +8,7 @@ use crate::release::{VerifiedRelease, VerifyError};
 
 pub mod docker;
 pub mod feed;
+pub mod mail_init;
 #[cfg(target_os = "linux")]
 pub mod operation;
 #[cfg(target_os = "linux")]
@@ -52,6 +53,11 @@ pub enum PilotError {
     /// a journal mismatch.
     #[cfg(any(windows, test))]
     Conflict(resume::Artifact),
+    /// Real owner mail could not be prepared (owner, SMTP setting or password
+    /// file); the run stops before the administrator account exists. The inner
+    /// value names the fixed reason and never quotes the input.
+    #[cfg(any(windows, test))]
+    OwnerMail(mail_init::MailInitError),
 }
 
 impl From<PullError> for PilotError {

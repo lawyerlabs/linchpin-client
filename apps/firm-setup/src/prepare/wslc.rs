@@ -284,6 +284,8 @@ fn run_wslc_inner(
 
     let mut command = Command::new(executable);
     command.args(args);
+    // The child must not inherit the firm-owner mail secret (SMTP password).
+    command.env_remove(super::mail_init::OWNER_MAIL_ENV);
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
     let mut child = command
