@@ -115,6 +115,10 @@ impl<F: FnOnce()> Read for AfterOpen<F> {
     }
 }
 
+/// The verified file lands in the directory the handle was opened on, not
+/// whatever later occupies the path. Unix: the swap succeeds and the file is in
+/// the moved-aside directory. Windows: the open handle blocks the rename, so the
+/// swap never happens and the file is in the real staging directory.
 #[test]
 fn staging_survives_directory_replacement() {
     let content = b"setup payload bytes";
@@ -127,10 +131,21 @@ fn staging_survives_directory_replacement() {
     let moved_path = moved.clone();
     let source = AfterOpen {
         on_first: Some(move || {
-            // Replace the path's occupant after the handle was opened: move the
-            // real directory aside and leave a fresh empty one at the same path.
-            fs::rename(&staging_path, &moved_path).unwrap();
-            fs::create_dir(&staging_path).unwrap();
+            // Act on the path's occupant after the handle was opened.
+            #[cfg(unix)]
+            {
+                // Move the real directory aside and leave a fresh empty one at
+                // the same path.
+                fs::rename(&staging_path, &moved_path).unwrap();
+                fs::create_dir(&staging_path).unwrap();
+            }
+            #[cfg(windows)]
+            {
+                // The open staging handle blocks the rename (sharing violation);
+                // the OS itself refuses the swap.
+                assert!(fs::rename(&staging_path, &moved_path).is_err());
+                assert!(!moved_path.exists());
+            }
         }),
         bytes: Cursor::new(content.to_vec()),
     };
@@ -138,8 +153,13 @@ fn staging_survives_directory_replacement() {
     assert_eq!(path, staging.join("setup.exe"));
     // The verified file landed in the directory that was opened, not the path's
     // new (attacker) occupant.
-    assert_eq!(fs::read(moved.join("setup.exe")).unwrap(), content);
-    assert!(fs::read_dir(&staging).unwrap().next().is_none());
+    #[cfg(unix)]
+    {
+        assert_eq!(fs::read(moved.join("setup.exe")).unwrap(), content);
+        assert!(fs::read_dir(&staging).unwrap().next().is_none());
+    }
+    #[cfg(windows)]
+    assert_eq!(fs::read(staging.join("setup.exe")).unwrap(), content);
 }
 
 #[cfg(unix)]

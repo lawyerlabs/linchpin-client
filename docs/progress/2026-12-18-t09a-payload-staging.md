@@ -177,3 +177,20 @@ passing: `fmt --all --check` clean; `clippy -p linchpin-firm-setup
 (`production`) — including the two new path-decomposition tests. Not run
 here: any Windows target build — Windows CI proves the `cfg(windows)` block
 compiles.
+
+## Fourth follow-up (Windows swap refusal)
+
+The Windows CI trust gate (`windows-installer.yml`) ran
+`payload::tests::staging_survives_directory_replacement` for the first time and
+failed with a sharing violation (OS error 32) at the test's own
+`fs::rename(&staging_path, &moved_path)` inside the `AfterOpen` callback: the
+directory swap that test simulates is only possible on unix, because Windows
+refuses to rename a directory while an open handle lacks delete-sharing. The
+refusal is the protection; the test now pins it. `cfg`-split inside the
+callback: `#[cfg(unix)]` keeps the swap and asserts the verified file landed in
+the moved-aside directory with the real staging directory left empty;
+`#[cfg(windows)]` asserts the rename is refused and no `moved` directory exists,
+then that the verified file landed in the real staging directory. The failure is
+asserted as `is_err()`, not by error code (a relation, not a constant). Unix
+semantics are unchanged. Not run here: any Windows target build — the Windows
+arm is proven only by CI (`windows-installer.yml` trust gate), not locally.
