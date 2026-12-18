@@ -1,6 +1,6 @@
 //! Scratch-only Linux journal for a future trusted cutover driver.
 //!
-//! The caller supplies an isolated, vetted local directory with atomic same-directory
+//! The caller supplies an isolated, vetted, writable local directory (status also creates the lease file) with atomic same-directory
 //! rename, file fsync and an advisory lease lock. Directory fsync is Unix-only; on Windows
 //! the record is replaced write-through instead. This is not adversarial-directory protection,
 //! crash qualification, evidence verification, or a production cutover operation.
