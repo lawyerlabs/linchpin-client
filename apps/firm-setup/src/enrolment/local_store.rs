@@ -1,9 +1,8 @@
 //! Credential-store state machine and the application's local store.
 //!
-//! `LocalCredentialStore` is fail-closed everywhere except Windows builds with the `windows-pilot`
-//! feature, where it delegates to the protected `WindowsBackend` (synthetic pilot only; see
-//! `linchpin/contracts/firm-apps/windows-credential-store.md`). Real enrolment stays disabled until
-//! that contract's qualification passes. A backend must establish the guarantees on
+//! `LocalCredentialStore` is fail-closed everywhere except Windows builds with the `protected-store`
+//! feature, where it delegates to the protected `WindowsBackend` (see
+//! `linchpin/contracts/firm-apps/windows-credential-store.md`). A backend must establish the guarantees on
 //! `ProtectedTransaction`; ordinary inherited Windows ACLs are not sufficient evidence.
 
 use std::path::PathBuf;
@@ -13,10 +12,24 @@ use zeroize::Zeroizing;
 
 use super::{CredentialStore, StoreError, valid_deployment};
 
-/// Fail-closed store unless the Windows pilot backend is compiled in.
+/// Fail-closed store unless the protected Windows backend is compiled in.
 pub struct LocalCredentialStore;
 
-#[cfg(all(windows, feature = "windows-pilot"))]
+impl LocalCredentialStore {
+    /// This installation's deployment, staged on first use in the protected store.
+    #[cfg(all(windows, feature = "protected-store"))]
+    pub fn installation_deployment(&self) -> Result<String, StoreError> {
+        Store::new(super::windows_store::WindowsBackend::for_current_user()?).installation_deployment()
+    }
+
+    /// This installation's deployment, staged on first use in the protected store.
+    #[cfg(not(all(windows, feature = "protected-store")))]
+    pub fn installation_deployment(&self) -> Result<String, StoreError> {
+        Err(StoreError)
+    }
+}
+
+#[cfg(all(windows, feature = "protected-store"))]
 impl CredentialStore for LocalCredentialStore {
     fn load_or_stage(&self, deployment: &str) -> Result<[u8; 32], StoreError> {
         Store::new(super::windows_store::WindowsBackend::for_current_user()?).load_or_stage(deployment)
@@ -27,7 +40,7 @@ impl CredentialStore for LocalCredentialStore {
     }
 }
 
-#[cfg(not(all(windows, feature = "windows-pilot")))]
+#[cfg(not(all(windows, feature = "protected-store")))]
 impl CredentialStore for LocalCredentialStore {
     fn load_or_stage(&self, _deployment: &str) -> Result<[u8; 32], StoreError> {
         Err(StoreError)
@@ -108,6 +121,59 @@ fn parse_pending(bytes: &[u8], deployment: &str) -> Result<[u8; 32], StoreError>
         return Err(StoreError);
     }
     Ok(*credential)
+}
+
+/// Canonical lowercase UUID v4 text from 16 random bytes.
+fn uuid_v4(random: &[u8; 32]) -> String {
+    let mut b = [0u8; 16];
+    for (dst, src) in b.iter_mut().zip(random) {
+        *dst = *src;
+    }
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let mut text = String::with_capacity(36);
+    for (i, byte) in b.iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            text.push('-');
+        }
+        text.push_str(&format!("{byte:02x}"));
+    }
+    text
+}
+
+impl<B: ProtectedBackend> Store<B> {
+    /// Returns this installation's deployment, staging a new deployment and credential on first use.
+    pub fn installation_deployment(&self) -> Result<String, StoreError> {
+        self.backend.transaction(|tx| {
+            let pending = tx.read_pending()?.map(Zeroizing::new);
+            let usable = tx.read_usable()?.map(Zeroizing::new);
+            match pending {
+                Some(bytes) => {
+                    let separator = bytes.iter().position(|byte| *byte == b'\n').ok_or(StoreError)?;
+                    let deployment = std::str::from_utf8(bytes.split_at(separator).0).map_err(|_| StoreError)?;
+                    if !valid_deployment(deployment) {
+                        return Err(StoreError);
+                    }
+                    let credential = Zeroizing::new(parse_pending(&bytes, deployment)?);
+                    let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(credential.as_ref()));
+                    if usable.as_ref().is_some_and(|value| value.as_slice() != encoded.as_bytes()) {
+                        return Err(StoreError);
+                    }
+                    Ok(deployment.to_owned())
+                }
+                None => {
+                    if usable.is_some() {
+                        return Err(StoreError);
+                    }
+                    let seed = Zeroizing::new(tx.random()?);
+                    let deployment = uuid_v4(&seed);
+                    let credential = Zeroizing::new(tx.random()?);
+                    tx.publish_pending(&pending_record(&deployment, &credential))?;
+                    Ok(deployment)
+                }
+            }
+        })
+    }
 }
 
 impl<B: ProtectedBackend> CredentialStore for Store<B> {
@@ -253,10 +319,37 @@ mod tests {
         }
     }
 
-    #[cfg(not(all(windows, feature = "windows-pilot")))]
+    #[cfg(not(all(windows, feature = "protected-store")))]
     #[test]
-    fn local_store_is_fail_closed_without_the_pilot_backend() {
+    fn local_store_is_fail_closed_without_the_protected_backend() {
         assert!(LocalCredentialStore.load_or_stage(DEPLOYMENT).is_err());
         assert!(LocalCredentialStore.promote(DEPLOYMENT, &[1; 32]).is_err());
+        assert!(LocalCredentialStore.installation_deployment().is_err());
+    }
+
+    #[test]
+    fn installation_deployment_is_a_stable_v4_uuid_that_enrolment_accepts() {
+        let store = Store::new(Mutex::new(Memory::default()));
+        let deployment = store.installation_deployment().ok().expect("first call");
+        assert!(valid_deployment(&deployment));
+        assert_eq!(deployment.as_bytes().get(14), Some(&b'4'));
+        assert_eq!(store.installation_deployment().ok().as_deref(), Some(deployment.as_str()));
+        let credential = store.load_or_stage(&deployment).ok().expect("stage");
+        store.promote(&deployment, &credential).ok().expect("promote");
+        assert_eq!(store.installation_deployment().ok().as_deref(), Some(deployment.as_str()));
+    }
+
+    #[test]
+    fn installation_deployment_fails_closed_on_ambiguous_or_corrupt_records() {
+        let mut bad_credential = DEPLOYMENT.as_bytes().to_vec();
+        bad_credential.extend_from_slice(b"\nnot-a-credential");
+        for state in [
+            Memory { usable: Some(b"orphan".to_vec()), ..Memory::default() },
+            Memory { pending: Some(b"bad".to_vec()), ..Memory::default() },
+            Memory { pending: Some(bad_credential), ..Memory::default() },
+            Memory { pending: Some(pending_record(DEPLOYMENT, &[1; 32]).to_vec()), usable: Some(b"different".to_vec()), ..Memory::default() },
+        ] {
+            assert!(Store::new(Mutex::new(state)).installation_deployment().is_err());
+        }
     }
 }

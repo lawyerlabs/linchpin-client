@@ -9,8 +9,10 @@ rust-version.workspace = true
 [features]
 # Enables the test-only Python and Docker Compose render rehearsal.
 compose-rehearsal = []
+# Compiles in the protected Windows credential store used by enrolment.
+protected-store = []
 # Trusts only the dedicated synthetic Windows pilot release key.
-windows-pilot = []
+windows-pilot = ["protected-store"]
 
 [dependencies]
 base64.workspace = true
