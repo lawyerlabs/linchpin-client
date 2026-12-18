@@ -17,13 +17,14 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-const USAGE: &str = "usage: auth-server bootstrap --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server fresh-init --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server serve --config FILE [--public-bind-override] [--admission]\n       auth-server check-config --config FILE\n       auth-server installation init --data-dir DIR\n       auth-server admission credential --data-dir DIR --audience NAME --product-installation-id ID --out FILE\n       auth-server admission revoke --data-dir DIR --credential-id ID";
+const USAGE: &str = "usage: auth-server bootstrap --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server fresh-init --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server resume-init --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server serve --config FILE [--public-bind-override] [--admission]\n       auth-server check-config --config FILE\n       auth-server installation init --data-dir DIR\n       auth-server admission credential --data-dir DIR --audience NAME --product-installation-id ID --out FILE\n       auth-server admission revoke --data-dir DIR --credential-id ID";
 
 fn main() -> ExitCode {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     match args.first().and_then(|arg| arg.to_str()) {
         Some("bootstrap") => bootstrap(&args[1..], false),
         Some("fresh-init") => bootstrap(&args[1..], true),
+        Some("resume-init") => resume_init(&args[1..]),
         Some("serve") => serve(&args[1..]),
         Some("check-config") => check_config(&args[1..]),
         Some("installation") if args.get(1).and_then(|a| a.to_str()) == Some("init") => installation_init(&args[2..]),
@@ -41,39 +42,43 @@ fn usage_error() -> ExitCode {
     ExitCode::from(2)
 }
 
-/// Parses `--data-dir`, `--admin-email` and `--admin-name` (each at most once, each
-/// with a value), validates the personal inputs before touching the filesystem,
-/// then opens the store and runs the one-time bootstrap. Output names no person.
-fn bootstrap(args: &[std::ffi::OsString], fresh: bool) -> ExitCode {
+/// Parses `--data-dir`, `--admin-email` and `--admin-name` (each at most once,
+/// each with a value) and validates the personal inputs before any filesystem
+/// access. The init commands share this contract.
+fn init_inputs(args: &[std::ffi::OsString]) -> Result<(PathBuf, String, String), ExitCode> {
     let mut data_dir = None;
     let mut admin_email = None;
     let mut admin_name = None;
     let mut index = 0;
     while index < args.len() {
         let Some(value) = args.get(index + 1) else {
-            return usage_error();
+            return Err(usage_error());
         };
         match args[index].to_str() {
             Some("--data-dir") if data_dir.is_none() => data_dir = Some(PathBuf::from(value)),
             Some("--admin-email") if admin_email.is_none() => admin_email = Some(value.to_str()),
             Some("--admin-name") if admin_name.is_none() => admin_name = Some(value.to_str()),
-            _ => return usage_error(),
+            _ => return Err(usage_error()),
         }
         index += 2;
     }
     if data_dir.is_none() || admin_email.is_none() || admin_name.is_none() {
-        return usage_error();
+        return Err(usage_error());
     }
     let (Some(data_dir), Some(Some(admin_email)), Some(Some(admin_name))) = (data_dir, admin_email, admin_name) else {
-        return failure("argument values must be valid UTF-8");
+        return Err(failure("argument values must be valid UTF-8"));
     };
-    let admin_email = match validate::email(admin_email) {
-        Ok(email) => email,
-        Err(_) => return failure("administrator email is not valid"),
-    };
-    let admin_name = match validate::display_name(admin_name) {
-        Ok(name) => name,
-        Err(_) => return failure("administrator name is not valid"),
+    let admin_email = validate::email(admin_email).map_err(|_| failure("administrator email is not valid"))?;
+    let admin_name = validate::display_name(admin_name).map_err(|_| failure("administrator name is not valid"))?;
+    Ok((data_dir, admin_email, admin_name))
+}
+
+/// Opens the store and runs the one-time bootstrap (or fresh initialization).
+/// Output names no person.
+fn bootstrap(args: &[std::ffi::OsString], fresh: bool) -> ExitCode {
+    let (data_dir, admin_email, admin_name) = match init_inputs(args) {
+        Ok(inputs) => inputs,
+        Err(code) => return code,
     };
     let opened = if fresh { Store::open_fresh(&data_dir, Arc::new(SystemClock)) } else { Store::open(&data_dir, Arc::new(SystemClock)) };
     let mut store = match opened {
@@ -99,6 +104,49 @@ fn bootstrap(args: &[std::ffi::OsString], fresh: bool) -> ExitCode {
         // Display output is safe by contract: it names no person and echoes no input.
         Err(error) => failure(&error.to_string()),
     }
+}
+
+/// Resumes an interrupted initialization: prints the existing Auth installation
+/// id when the store is exactly the result of a completed initialization and the
+/// operator presents the same normalized owner. Read-only: it never bootstraps,
+/// mints, audits or regenerates identity, and any other state fails with one
+/// generic error that names no person.
+fn resume_init(args: &[std::ffi::OsString]) -> ExitCode {
+    let (data_dir, admin_email, admin_name) = match init_inputs(args) {
+        Ok(inputs) => inputs,
+        Err(code) => return code,
+    };
+    let store = match Store::open_existing_read_only(&data_dir, Arc::new(SystemClock)) {
+        Ok(store) => store,
+        Err(error) => return failure(&error.to_string()),
+    };
+    match resumed_installation_id(&store, &admin_email, &admin_name) {
+        Some(id) => match writeln!(std::io::stdout(), "auth installation id: {id}") {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => failure("output failed; inspect the data directory before retrying"),
+        },
+        None => failure("identity state is not resumable"),
+    }
+}
+
+/// The existing installation id, or `None` unless the store holds exactly one
+/// firm, one active administrator whose normalized email and display name match
+/// `expected_email`/`expected_name`, and one valid Auth installation id. Any
+/// other state — partial bootstrap, partial installation, extra or inactive
+/// rows, a malformed id — is not a completed initialization and returns `None`.
+/// The counts, user and installation id come from one read snapshot, so a
+/// concurrent writer cannot tear the checks.
+fn resumed_installation_id(store: &Store, expected_email: &str, expected_name: &str) -> Option<String> {
+    let snapshot = store.resume_snapshot().ok()?;
+    if snapshot.counts.firms != 1 || snapshot.counts.users != 1 || snapshot.counts.admins != 1 {
+        return None;
+    }
+    let user = snapshot.user?;
+    if !user.active || !user.is_admin || user.email != expected_email || user.display_name != expected_name {
+        return None;
+    }
+    let id = snapshot.installation_id?;
+    linchpin_auth_server::store::admission::is_installation_id(&id, "lpa_").then_some(id)
 }
 
 /// Parses `--name value` pairs; each name must be allowed and appear once.

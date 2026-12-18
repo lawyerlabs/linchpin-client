@@ -14,6 +14,8 @@ pub mod operation;
 pub mod outcome;
 #[cfg(any(windows, test))]
 pub(crate) mod serve_policy;
+#[cfg(any(windows, test))]
+pub mod staff_journal;
 #[cfg(windows)]
 pub mod staff_pilot;
 pub mod tailscale;
@@ -48,6 +50,13 @@ impl From<PullError> for PilotError {
     fn from(_: PullError) -> Self {
         PilotError::Operation
     }
+}
+
+/// A full lowercase-hex container ID (64 characters), validated one way by the
+/// staff journal and the Windows staff pilot.
+#[cfg(any(windows, test))]
+pub(crate) fn full_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[derive(Debug, PartialEq, Eq)]

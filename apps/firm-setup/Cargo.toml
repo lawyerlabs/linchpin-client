@@ -22,6 +22,7 @@ craft-ui-shell.workspace = true
 ed25519-dalek = { version = "3", default-features = false }
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "x11", "wayland"] }
 egui.workspace = true
+getrandom.workspace = true
 linchpin-theme = { path = "../../crates/linchpin-theme" }
 # ureq-proto traces raw request bytes, including firm credentials. Disable log trace at compile time.
 log = { workspace = true, features = ["max_level_debug"] }
