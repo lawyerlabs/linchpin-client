@@ -53,10 +53,8 @@ jobs:
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal --target x86_64-pc-windows-msvc
           rustup default $env:RUST_TOOLCHAIN
           rustc -V; cargo -V
-      # build-launcher.ps1 currently fails under Windows PowerShell 5.1 (it loses the quotes in its
-      # cargo --config argument), so it runs under PowerShell 7 here, as B1 did.
-      - name: Build Setup
-        shell: pwsh
+      - name: Build Setup with stock Windows PowerShell
+        shell: powershell
         run: ./deploy/firm/windows/build-launcher.ps1 -OutputDirectory "$env:RUNNER_TEMP\out" -SyntheticPilot
       - name: Build the credential-store provisioner
         shell: pwsh
