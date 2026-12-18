@@ -11,7 +11,7 @@ The editing agent was stopped before checkpointing. Rollback branch:
 saved in stash `sign-phase3-pre-rebase-20261213` and restored without
 dropping the stash. External tracked patch, untracked archive and generated
 Go executable are under
-`/mnt/sata/tmp/claude-1000/sign-phase3-pre-rebase-20261213/`. The executable
+`<scratch>/tmp/claude-1000/sign-phase3-pre-rebase-20261213/`. The executable
 was removed from the source tree and is not a source artifact.
 
 Conflict resolutions preserve current integration attribution/notices,

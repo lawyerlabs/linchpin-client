@@ -14,7 +14,7 @@ Admin uses Task/Navigate/Evidence and retains the authorization boundaries of it
 
 ## Verification
 
-Using optional Geist inputs at `CRAFT_FONTS_DIR=/mnt/sata/linchpin-craft-fonts` and the existing validation target:
+Using optional Geist inputs at `CRAFT_FONTS_DIR=<scratch>/linchpin-craft-fonts` and the existing validation target:
 
 - Serial tests for `linchpin-workspace`, `linchpin-sign` and `linchpin-admin`: 98 passed (5 shared shell, 8 Sign unit, 74 Sign integration, 11 Admin integration). Tests cover retained input, actual focus, desktop pane choices, review read-only state and invalidation, placement/reopen geometry, close protection, recovery and mobile AI retry.
 - Both native apps and Sign's `native_probe` built with `--locked --offline`.

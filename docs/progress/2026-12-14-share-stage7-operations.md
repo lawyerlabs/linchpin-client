@@ -10,10 +10,10 @@ Executed successfully:
 
 ```sh
 python3 -u scripts/test-share-deployment.py \
-  --bin-dir /mnt/sata/linchpin-share-acceptance-target/release \
-  --viewer-dir /mnt/sata/linchpin-share-acceptance/viewer-assets \
-  --rollback-server /mnt/sata/linchpin-share-stage7/bundles/rollback-baseline/bin/share-server \
-  --runtime-dir /mnt/sata/linchpin-share-stage7/run-7
+  --bin-dir <scratch>/linchpin-share-acceptance-target/release \
+  --viewer-dir <scratch>/linchpin-share-acceptance/viewer-assets \
+  --rollback-server <scratch>/linchpin-share-stage7/bundles/rollback-baseline/bin/share-server \
+  --runtime-dir <scratch>/linchpin-share-stage7/run-7
 ```
 
 Exit 0. Runtime evidence remains outside Git at that runtime path. Screenshot and accessibility tree were reviewed together. Every result flag in `results.json` passed:

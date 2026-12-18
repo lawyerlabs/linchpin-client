@@ -2,10 +2,10 @@
   "issue": 183,
   "kind": "ephemeral synthetic HTTPS browser verification",
   "generatedAt": "2026-12-14T06:26:36.920Z",
-  "repository": "/mnt/docker-ssd/romeshh/sites/linchpin-dev/.worktrees/auth-browser-pilot",
+  "repository": "<checkout>/.worktrees/auth-browser-pilot",
   "repositoryHead": "73ce74e193788a1e8645f1f22026f309e24f1c49",
   "binary": {
-    "path": "/mnt/docker-ssd/romeshh/sites/linchpin-dev/.worktrees/auth-browser-pilot/target/debug/auth-server",
+    "path": "<checkout>/.worktrees/auth-browser-pilot/target/debug/auth-server",
     "sha256": "7d6ddd73b00f01911fd8248ec154e4ddfe277425869e3d35e0f0df5e2d146e1b"
   },
   "browser": {

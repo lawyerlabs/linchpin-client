@@ -38,7 +38,7 @@ listed in `crates/share-workflow/src/lib.rs` and the product specification.
 ## Windows Setup logo
 
 The Windows Setup logo is the Linchpin brand artwork supplied by the operator
-from `lawyerlabs/linchpinpractice`, commit `6e175a883aa96f0774432b4f9d96542902500d9a`,
+from LawyerLabs internal website source (not public), commit `6e175a883aa96f0774432b4f9d96542902500d9a`,
 `public/product-media/linchpin-logo.svg`. Copyright and brand rights remain
 with the Linchpin owner; the operator authorized its use in Linchpin Setup.
 | File | Author | Source | Permission / licence | Use |
@@ -52,7 +52,7 @@ with the Linchpin owner; the operator authorized its use in Linchpin Setup.
 
 | File | Author | Source | Permission / licence | Use |
 | --- | --- | --- | --- | --- |
-| `services/linchpin-web/assets/linchpin-favicon.svg` | Linchpin | Canonical standalone wheel copied byte-for-byte from first-party `site-linchpinpractice` `public/favicon.svg` at `b998709fe7d3707381188db1cfd1f6c4d34832a8` (2026-12-17) | Brand rights retained; operator-authorized use | Staff rail mark and browser favicon |
+| `services/linchpin-web/assets/linchpin-favicon.svg` | Linchpin | Canonical standalone wheel copied byte-for-byte from first-party LawyerLabs internal website source (not public) `public/favicon.svg` at `b998709fe7d3707381188db1cfd1f6c4d34832a8` (2026-12-17) | Brand rights retained; operator-authorized use | Staff rail mark and browser favicon |
 | `services/linchpin-web/assets/icon-192.png` | Linchpin | Canonical wheel rendered from `linchpin-favicon.svg` by `services/linchpin-web/assets/make-icons.py`; white background and 10% edge padding, 192 × 192 px | Brand rights retained; operator-authorized use | PWA home-screen icon |
 | `services/linchpin-web/assets/icon-512.png` | Linchpin | Same source and generation script, 512 × 512 px | Brand rights retained; operator-authorized use | PWA home-screen icon |
 

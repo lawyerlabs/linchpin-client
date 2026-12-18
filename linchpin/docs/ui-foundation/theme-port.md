@@ -4,7 +4,7 @@
 
 ## Reference and implementation
 
-The exact first-party reference is [Unified drafting workspace](../../plans/prototypes/archive/draftxspace-unified-workspace.html), SHA-256 `57232ac0cd83a481d41e9536629a95f5c89b6f3364ac897ea1585cba4a45db13`. Its rendered CSS measurements and browser accessibility tree are recorded under `/mnt/sata/linchpin-theme-correction/reference-alignment/`.
+The exact first-party reference is [Unified drafting workspace](../../plans/prototypes/archive/draftxspace-unified-workspace.html), SHA-256 `57232ac0cd83a481d41e9536629a95f5c89b6f3364ac897ea1585cba4a45db13`. Its rendered CSS measurements and browser accessibility tree are recorded under `<scratch>/linchpin-theme-correction/reference-alignment/`.
 
 - `apps/sign/assets/linchpin-theme.json` maps Unified's semantic OKLCH inputs to native sRGB pins: navy `#16324d`, ink `#07090e`, secondary text `#565e69`, panel `#f8f9fa`, surround `#f0f3f5`, dividers `#caced3` and focus `#115a8b`. Existing authored dark/high-contrast adaptations remain. Meaningful control edges retain the stronger `#73808e` for contrast.
 - `linchpin-sizes.json` now supplies 16/24 body type, 4-point button/input corners, 12-point regular insets and 56-point pane headers. `WorkspaceMetrics` uses 288/320-point columns and 48-point rails. Native standard control targets are 44 points so larger text fits comfortably; compact button variants retain their own fitting native metrics.
@@ -23,7 +23,7 @@ The centre is a labelled specimen surface with no document open. It does not dra
 
 ## Verification
 
-Current evidence root: `/mnt/sata/linchpin-theme-correction/unified-phase2/`.
+Current evidence root: `<scratch>/linchpin-theme-correction/unified-phase2/`.
 
 - `controls/`: five appearances—light/dark, standard/high contrast and actual native 2x. Each checks real Tab/Shift+Tab/Enter, disabled state, exposed names, live action announcement, editing and selection in both Craft and retained-egui fields. Four ordinary-scale runs also check focused-input visibility at 700x400 and manual scrolling with unchanged focus.
 - `workspace/`: the same five appearances check both named icon groups, real arrow/Home/End activation, checked state including unchecked peers, field input, hidden-body exclusion, rail focus and retained input. Ordinary-scale runs additionally check narrow resize and keyboard expansion; each capture includes finalized AccessKit JSON.

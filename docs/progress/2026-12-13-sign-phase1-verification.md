@@ -27,7 +27,7 @@ requested scale being mistaken for observed scale.
 - Added preview dependency licence identifiers were inspected against Craft's allowlist;
   sources and versions are recorded in `docs/dependencies/sign-preview.md`.
 
-Logs: `/mnt/sata/tmp/claude-1000/p1-gates/{clippy-final,test-final,wasm-final}.log`.
+Logs: `<scratch>/tmp/claude-1000/p1-gates/{clippy-final,test-final,wasm-final}.log`.
 
 ## Native evidence
 

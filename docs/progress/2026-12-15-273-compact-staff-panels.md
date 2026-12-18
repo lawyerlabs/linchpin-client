@@ -5,12 +5,12 @@ The uncommitted panel slice in this worktree was checked with headless Chrome ag
 Command (artifacts stay outside Git):
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 /mnt/seagate/romeshh/linchpin-sign-browser-venv/bin/python scripts/test-staff-workspace-shell.py \
+PYTHONDONTWRITEBYTECODE=1 <scratch>/linchpin-sign-browser-venv/bin/python scripts/test-staff-workspace-shell.py \
   --auth "$HOME/.cache/verify-353.q7FO9LWJ/auth-server" \
   --staff-web "$HOME/.cache/staff-rails.UxNOBBcP/staff-web" \
   --share-module "$HOME/.cache/verify-353.q7FO9LWJ/share" \
   --chromium /usr/bin/google-chrome \
-  --certutil /mnt/seagate/romeshh/linchpin-sign-browser-tools/extracted/usr/bin/certutil \
+  --certutil <scratch>/linchpin-sign-browser-tools/extracted/usr/bin/certutil \
   --evidence "$HOME/.cache/staff-rails.UxNOBBcP/evidence"
 ```
 
