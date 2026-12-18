@@ -15,6 +15,7 @@ on:
     paths:
       - "apps/firm-setup/**"
       - "crates/linchpin-windows-store/**"
+      - "crates/linchpin-theme/**"
       - "deploy/firm/windows/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -24,6 +25,7 @@ on:
     paths:
       - "apps/firm-setup/**"
       - "crates/linchpin-windows-store/**"
+      - "crates/linchpin-theme/**"
       - "deploy/firm/windows/**"
       - "Cargo.toml"
       - "Cargo.lock"
