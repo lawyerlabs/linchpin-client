@@ -1,8 +1,8 @@
 use super::*;
-use crate::release::tests::{synthetic_v2, verify_synthetic};
+use crate::release::tests::{synthetic_v3, verify_synthetic};
 
 fn release() -> VerifiedRelease {
-    verify_synthetic(&synthetic_v2("published")).unwrap()
+    verify_synthetic(&synthetic_v3("published")).unwrap()
 }
 
 fn begin(directory: &Path) -> Result<Attempt, Error> {
@@ -10,7 +10,7 @@ fn begin(directory: &Path) -> Result<Attempt, Error> {
 }
 
 fn roles() -> Vec<String> {
-    ROLES_V2.iter().map(|role| (*role).to_owned()).collect()
+    IMAGE_ROLES.iter().map(|role| (*role).to_owned()).collect()
 }
 
 #[test]
@@ -158,4 +158,9 @@ fn unconfirmed_directory_sync_fences_a_visible_terminal_record() {
     assert_eq!(status(root.path()).unwrap(), Status::Interrupted);
     drop(attempt);
     assert_eq!(status(root.path()).unwrap(), Status::Interrupted);
+}
+
+#[test]
+fn legacy_not_published_class_still_deserializes() {
+    assert_eq!(serde_json::from_str::<FailureClass>("\"NotPublishedV2\"").unwrap(), FailureClass::NotPublished);
 }

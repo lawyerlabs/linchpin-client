@@ -1,7 +1,7 @@
-//! Local, unverified v2 stack proposal. This module cannot apply a deployment.
-//! Only authenticated, published v2 metadata can construct a proposal outside this module.
+//! Local, unverified stack proposal. This module cannot apply a deployment.
+//! Only authenticated, published metadata can construct a proposal outside this module.
 
-use crate::release::{ROLES_V2 as ROLES, VerifiedRelease};
+use crate::release::{IMAGE_ROLES as ROLES, VerifiedRelease};
 
 #[cfg(test)]
 #[path = "deployment/tests.rs"]
@@ -14,7 +14,7 @@ struct ImageInput<'a> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
-    NotPublishedV2,
+    NotPublished,
     Images,
     Paths,
 }
@@ -104,12 +104,12 @@ impl Artifact {
     }
 }
 
-/// Bind the inert proposal to a verified, published v2 manifest. A v1 or
+/// Bind the inert proposal to a verified, published manifest. A v1 or
 /// withdrawn manifest is never eligible, even if its image set were compatible.
 pub fn propose_verified(release: &VerifiedRelease, data: &str, backup: &str) -> Result<Artifact, Error> {
     let manifest = release.manifest();
-    if !release.is_published_v2() {
-        return Err(Error::NotPublishedV2);
+    if !release.is_published() {
+        return Err(Error::NotPublished);
     }
     let images: Vec<_> = manifest.images.iter().map(|image| ImageInput { role: &image.role, reference: image.reference.clone() }).collect();
     propose(&images, data, backup)

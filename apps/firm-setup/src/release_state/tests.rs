@@ -173,3 +173,35 @@ fn configured_selection_rejects_the_pilot_release_as_an_unknown_signer() {
     let pilot = include_bytes!("../../tests/fixtures/synthetic-windows-pilot-release.json");
     assert!(matches!(select(path, pilot), Err(SelectError::Invalid(VerifyError::UnknownKey))));
 }
+
+#[test]
+fn v3_state_advances_monotonically_and_refuses_replay() {
+    use crate::release::tests::{synthetic_v3_release, verify_configured_test};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let five = synthetic_v3_release(5, "five", "published");
+    assert_eq!(record(path, &five, verify_configured_test).unwrap(), RecordOutcome::Recorded);
+    assert_eq!(load(path, verify_configured_test).unwrap().unwrap().manifest().revision, 5);
+    assert!(matches!(record(path, &synthetic_v3_release(4, "four", "published"), verify_configured_test), Err(RecordError::Downgrade)));
+    assert!(matches!(record(path, &synthetic_v3_release(5, "other", "published"), verify_configured_test), Err(RecordError::Conflict)));
+    assert_eq!(record(path, &synthetic_v3_release(6, "six", "published"), verify_configured_test).unwrap(), RecordOutcome::Recorded);
+    assert_eq!(load(path, verify_configured_test).unwrap().unwrap().manifest().revision, 6);
+    assert!(matches!(select_with(path, &synthetic_v3_release(6, "six", "published"), verify_configured_test), Err(SelectError::Replay)));
+    assert!(select_with(path, &synthetic_v3_release(7, "seven", "published"), verify_configured_test).is_ok());
+}
+
+#[test]
+fn a_schema_two_recorded_state_fails_closed_under_the_configured_verifier() {
+    use crate::release::tests::{synthetic_v2, verify_configured_test};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    // Recorded by the permissive legacy seam, which still accepts schema 2.
+    record(path, &synthetic_v2("published"), verify_synthetic).unwrap();
+    // The configured firm-stack verifier accepts only schema 3, so the stored
+    // schema-2 state is corrupt rather than silently usable, and a new schema-2
+    // candidate is rejected before it can replace the record.
+    assert!(matches!(load(path, verify_configured_test), Err(RecordError::Corrupt)));
+    assert!(matches!(record(path, &synthetic_v2("published"), verify_configured_test), Err(RecordError::InvalidCandidate(VerifyError::Manifest))));
+}

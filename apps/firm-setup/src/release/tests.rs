@@ -78,6 +78,19 @@ fn pilot_and_release_signatures_and_repositories_are_isolated() {
     value["release_id"] = "synthetic-windows-pilot-d30e51910".into();
     value["state"] = "withdrawn".into();
     assert!(super::verify_windows_pilot_with(sign(&value, &pilot_signer).as_bytes(), pilot_keys).is_err());
+
+    // A correctly pilot-signed schema-3 manifest never uses the pilot exception, on any channel.
+    for channel in ["stable", "beta"] {
+        let mut v3 = v3_value();
+        v3["release_id"] = "synthetic-windows-pilot-d30e51910".into();
+        v3["channel"] = channel.into();
+        for image in v3["images"].as_array_mut().unwrap() {
+            let reference = image["reference"].as_str().unwrap().replace("/linchpin/", "/linchpin-pilot/");
+            image["reference"] = reference.into();
+        }
+        let envelope = signed_with_context(&v3.to_string(), &pilot_signer, b"linchpin-release-v3\0");
+        assert!(super::verify_windows_pilot_with(envelope.as_bytes(), pilot_keys).is_err());
+    }
 }
 
 #[cfg(feature = "production")]
@@ -138,17 +151,68 @@ fn manifest_v2() -> String {
     serde_json::to_string_pretty(&value).unwrap()
 }
 
+pub(crate) fn synthetic_v3(state: &str) -> Vec<u8> {
+    synthetic_v3_release(5, "test-release", state)
+}
+
+pub(crate) fn synthetic_v3_release(revision: u64, release_id: &str, state: &str) -> Vec<u8> {
+    let mut value = v3_value();
+    value["revision"] = revision.into();
+    value["release_id"] = release_id.into();
+    value["state"] = state.into();
+    v3_envelope(&value.to_string()).into_bytes()
+}
+
+fn manifest_v3() -> String {
+    serde_json::to_string_pretty(&v3_value()).unwrap()
+}
+
+fn v3_value() -> serde_json::Value {
+    let images: Vec<_> = ["linchpin-web", "auth", "share", "init", "backup", "tailscale"]
+        .into_iter()
+        .map(|role| {
+            serde_json::json!({
+                "role": role,
+                "reference": format!("ghcr.io/lawyerlabs/linchpin/{role}@sha256:{}", "a".repeat(64)),
+            })
+        })
+        .collect();
+    let payloads: Vec<_> = ["setup", "docs-msi", "credential-store-provisioner"]
+        .into_iter()
+        .map(|role| serde_json::json!({"role": role, "sha256": "b".repeat(64)}))
+        .collect();
+    let mut value: serde_json::Value = serde_json::from_str(&manifest(5)).unwrap();
+    value["schema"] = 3.into();
+    value["channel"] = "stable".into();
+    value["images"] = images.into();
+    value["payloads"] = payloads.into();
+    value
+}
+
+fn v3_envelope(raw: &str) -> String {
+    signed_with_context(raw, &test_signer(), b"linchpin-release-v3\0")
+}
+
+/// The normal firm-stack configured path, on the deterministic test key: the
+/// schema-3 minimum and the expected channel, without an embedded production key.
+pub(crate) fn verify_configured_test(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {
+    let raw = std::str::from_utf8(raw).map_err(|_| VerifyError::Envelope)?;
+    super::require_configured(verify(raw)?, super::CHANNEL)
+}
+
 #[test]
-fn v2_interoperates_with_the_go_authority_and_deployment_proposal() {
+fn v3_interoperates_with_the_go_authority_and_deployment_proposal() {
     use crate::deployment;
 
-    let raw = include_str!("../../../../linchpin/contracts/firm-apps/fixtures/release-v2-envelope.json");
+    let raw = include_str!("../../../../linchpin/contracts/firm-apps/fixtures/release-v3-envelope.json");
     let release = verify(raw).unwrap();
-    assert_eq!(release.manifest().release_id, "synthetic-stack-interop");
+    assert_eq!(release.manifest().release_id, "synthetic-stack-interop-v3");
+    assert_eq!(release.manifest().channel.as_deref(), Some("stable"));
+    assert_eq!(release.manifest().payloads.len(), 3);
     let artifact = deployment::propose_verified(&release, r"C:\FirmData", r"D:\FirmBackup").unwrap();
     assert!(artifact.services().iter().all(|service| service.role() != "signing"));
     assert!(!artifact.is_ready_to_apply());
-    let changed = raw.replacen("\"schema\": 2", "\"schema\":  2", 1);
+    let changed = raw.replacen("\"schema\": 3", "\"schema\":  3", 1);
     assert!(matches!(verify(&changed), Err(VerifyError::Signature)));
 }
 
@@ -165,7 +229,10 @@ fn v2_verified_fixture_renders_inert_compose() {
     let wrong_key = SigningKey::from_bytes(&[43; 32]).verifying_key().to_bytes();
     assert!(matches!(verify_with_keys(raw.as_bytes(), &[(KEY_ID, wrong_key)]), Err(VerifyError::Signature)));
     let release = verify(raw).unwrap();
-    assert!(release.is_published_v2());
+    // The local rehearsal fixture stays a published schema-2 vector, outside the
+    // configured production schema; only the rehearsal seam consumes it.
+    assert_eq!(release.manifest().schema, 2);
+    assert_eq!(release.manifest().state, ReleaseState::Published);
     let images: Vec<_> =
         release.manifest().images.iter().map(|image| serde_json::json!({"role": image.role, "reference": image.reference})).collect();
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/firm/rehearsal/render_verified.py");
@@ -185,7 +252,8 @@ fn verified_local_rehearsal_refs(raw: &[u8]) -> Result<Vec<serde_json::Value>, V
     let manifest = release.manifest();
     let digests: std::collections::HashSet<_> =
         manifest.images.iter().filter_map(|image| image.reference.split_once("@sha256:").map(|(_, digest)| digest)).collect();
-    if !release.is_published_v2()
+    if release.manifest().schema != 2
+        || release.manifest().state != ReleaseState::Published
         || manifest.release_id != "synthetic-local-rehearsal"
         || manifest.revision != 1
         || manifest.release_type != super::ReleaseType::Feature
@@ -237,16 +305,68 @@ fn verify_supplied_local_rehearsal_envelope() {
 }
 
 #[test]
-fn v2_verifies_exact_bytes_and_exposes_only_published_v2_eligibility() {
-    let raw = manifest_v2();
-    let envelope = signed_with_context(&raw, &test_signer(), b"linchpin-release-v2\0");
-    assert!(verify(&envelope).unwrap().is_published_v2());
-    assert!(!verify(&signed(&manifest(5), &test_signer())).unwrap().is_published_v2());
+fn v3_verifies_exact_bytes_and_exposes_only_published_eligibility() {
+    let raw = manifest_v3();
+    let envelope = v3_envelope(&raw);
+    assert!(verify(&envelope).unwrap().is_published());
     let withdrawn = raw.replace("published", "withdrawn");
-    assert!(!verify(&signed_with_context(&withdrawn, &test_signer(), b"linchpin-release-v2\0")).unwrap().is_published_v2());
-    assert!(matches!(verify(&envelope.replacen("\"schema\": 2", "\"schema\":  2", 1)), Err(VerifyError::Signature)));
+    assert!(!verify(&v3_envelope(&withdrawn)).unwrap().is_published());
+    assert!(matches!(verify(&envelope.replacen("\"schema\": 3", "\"schema\":  3", 1)), Err(VerifyError::Signature)));
+    // Domain separation: the v3 manifest must not verify under the v1 or v2 domain,
+    // and a v2 manifest must not verify under the v3 domain.
     assert!(verify(&signed(&raw, &test_signer())).is_err());
+    assert!(verify(&signed_with_context(&raw, &test_signer(), b"linchpin-release-v2\0")).is_err());
+    assert!(verify(&signed_with_context(&manifest_v2(), &test_signer(), b"linchpin-release-v3\0")).is_err());
     assert!(verify(&signed_with_context(&manifest(5), &test_signer(), b"linchpin-release-v2\0")).is_err());
+}
+
+#[test]
+fn v3_configured_path_accepts_the_expected_channel_and_refuses_others() {
+    assert!(verify_configured_test(&synthetic_v3("published")).is_ok());
+    let mut beta = v3_value();
+    beta["channel"] = "beta".into();
+    assert!(matches!(verify_configured_test(v3_envelope(&beta.to_string()).as_bytes()), Err(VerifyError::Channel)));
+    // A schema-2 release is refused on the configured path even when published.
+    assert!(matches!(verify_configured_test(&synthetic_v2("published")), Err(VerifyError::Manifest)));
+    assert!(matches!(verify_configured_test(signed(&manifest(5), &test_signer()).as_bytes()), Err(VerifyError::Manifest)));
+}
+
+#[test]
+fn v3_requires_an_exact_ordered_payload_allowlist() {
+    let raw = manifest_v3();
+    assert!(verify_configured_test(v3_envelope(&raw).as_bytes()).is_ok());
+    let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let base = value["payloads"].as_array().unwrap().clone();
+    let mut invalid = Vec::new();
+    // missing
+    let mut v = value.clone();
+    v["payloads"].as_array_mut().unwrap().pop();
+    invalid.push(v);
+    // extra
+    let mut v = value.clone();
+    v["payloads"].as_array_mut().unwrap().push(serde_json::json!({"role": "extra", "sha256": "b".repeat(64)}));
+    invalid.push(v);
+    // unknown role
+    let mut v = value.clone();
+    v["payloads"][0] = serde_json::json!({"role": "unknown", "sha256": "b".repeat(64)});
+    invalid.push(v);
+    // duplicate role
+    let mut v = value.clone();
+    v["payloads"][1] = base[0].clone();
+    invalid.push(v);
+    // misordered
+    let mut v = value.clone();
+    v["payloads"].as_array_mut().unwrap().swap(0, 1);
+    invalid.push(v);
+    // digest: too short, uppercase, non-hex
+    for digest in ["b".repeat(63), "B".repeat(64), format!("{}z", "b".repeat(63))] {
+        let mut v = value.clone();
+        v["payloads"][0]["sha256"] = digest.into();
+        invalid.push(v);
+    }
+    for v in invalid {
+        assert!(verify_configured_test(v3_envelope(&v.to_string()).as_bytes()).is_err(), "{v}");
+    }
 }
 
 #[test]
