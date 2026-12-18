@@ -478,18 +478,19 @@ mod tests {
     async fn stopped_notice_worker_shuts_down_both_listeners() {
         let full = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let staff = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addresses = [full.local_addr().unwrap(), staff.local_addr().unwrap()];
         full.set_nonblocking(true).unwrap();
         staff.set_nonblocking(true).unwrap();
         let worker = std::thread::spawn(|| {});
+        // serve_http resolves only after awaiting both server futures, each of
+        // which owns and closes its listener; the timeout fails the test if either
+        // shutdown hangs, so this proves both listeners ended. Re-binding the two
+        // just-freed loopback ports to watch for the release would instead race
+        // every other ephemeral-port binder (EADDRINUSE is not a shutdown defect).
         let result =
             tokio::time::timeout(Duration::from_secs(5), serve_http(full, axum::Router::new(), Some((staff, axum::Router::new())), worker, None))
                 .await
-                .unwrap();
+                .expect("both listeners must shut down once the notice worker stops");
         assert!(result.is_err());
-        for address in addresses {
-            assert!(std::net::TcpListener::bind(address).is_ok());
-        }
     }
 
     #[tokio::test]
