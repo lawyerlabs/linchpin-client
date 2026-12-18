@@ -37,7 +37,7 @@ administration.
 ## Why Linchpin
 
 - **Your server, your data.** The firm runs Share, sign-in and administration
-  on its own server. Sending documents for signature will use a hosted signing
+  on its own server. Browser Sign sends for signature through a hosted signing
   service (see the table below).
 - **Shares are encrypted before they leave the sender's device.** The Share
   server never receives readable file contents or notes, the key in the link,
@@ -56,7 +56,7 @@ administration.
 | Share: opening a share | The recipient's browser, which decrypts locally. The key travels in the link fragment, which browsers do not send to the server |
 | Native Sign: opening, previewing, placing fields | Your machine. Nothing is uploaded |
 | Browser Sign (optional): drafts | Your firm's Linchpin Web server, stored encrypted |
-| Sign: sending for signature | Not generally available. It goes through a hosted Linchpin signing API; provider credentials stay server-side, never on staff devices |
+| Sign: sending for signature | Native Sign has a development submission path only. Browser Sign (optional) sends through a hosted signing service once the firm configures it and mail |
 | Sign-in and administration | Your firm's Auth service and the native Admin console |
 
 ## What we don't claim
@@ -82,8 +82,8 @@ In progress or deferred:
 
 - The Windows installer and the firm Setup flow are in progress; no production
   installer exists yet.
-- Native Sign has only a development submission path; firm sending connects
-  to a hosted signing API that is not yet generally available.
+- Native Sign has only a development submission path; sending from the app is
+  not available yet.
 - Share MCP is deferred from default builds.
 - AI workflows are a local test fixture, not a production service.
 
