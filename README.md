@@ -8,12 +8,59 @@ Linchpin is a set of legal tools a law firm runs on its own private server:
 encrypted file sharing, PDF signing preparation, and firm sign-in and
 administration.
 
-**Status: Alpha.** Not production-ready. Learn more at
-[linchpinpractice.com](https://linchpinpractice.com).
+<p align="center">
+  <img src="https://img.shields.io/badge/status-alpha-B7410E" alt="Status: alpha">
+  <img src="https://img.shields.io/badge/licence-MIT%20OR%20Apache--2.0%20(outside%20ee%2F)-555" alt="Licence: MIT OR Apache-2.0 outside ee/">
+  <img src="https://img.shields.io/badge/made%20with-Rust-B7410E?logo=rust&logoColor=white" alt="Made with Rust">
+</p>
+
+<p align="center">
+  <a href="https://linchpinpractice.com">Website</a> ·
+  <a href="#download">Download</a> ·
+  <a href="#install-with-your-ai-agent">Install with your AI agent</a> ·
+  <a href="SECURITY.md">Security</a> ·
+  <a href="#licence">Licence</a>
+</p>
+
+> [!WARNING]
+> **Read this first.** Linchpin is Alpha and not production-ready. The only
+> download is a test pilot: use it with synthetic test data only, never real
+> client documents. Its installer is not code-signed yet, so Windows SmartScreen
+> will warn you. Download only from this repository's
+> [Releases](https://github.com/lawyerlabs/linchpin-client/releases) or
+> [linchpinpractice.com](https://linchpinpractice.com).
 
 ![Linchpin Sign preparing a synthetic three-page PDF: recipients on the left, the rendered page with a placed signature field in the centre, and field position controls on the right. Send is shown as not available.](apps/sign/evidence/workspace-260/dark-placement-verified.png)
 
 *Linchpin Sign preparing a synthetic test document locally. Nothing is uploaded.*
+
+## Why Linchpin
+
+- **Your server, your data.** The firm runs the services; there is no Linchpin
+  cloud holding your documents.
+- **Shares are encrypted before they leave the sender's device.** The Share
+  service stores only ciphertext; it never receives the file contents, the key
+  in the link, or the share password.
+- **Sign prepares documents on your machine.** Opening, previewing and placing
+  fields upload nothing.
+- **Open source outside `ee/`.** Read it, audit it, build it yourself.
+
+## What runs where
+
+| Part | Where it happens |
+| --- | --- |
+| Share: encrypting files and notes | The sender's device (native app, CLI or browser module) |
+| Share: storing encrypted shares | Your firm's Share server. It holds ciphertext and metadata, never plaintext, link keys or passwords |
+| Share: opening a share | The recipient's browser, which decrypts locally. The key travels in the link fragment, which browsers do not send to the server |
+| Sign: opening, previewing, placing fields | Your machine. Nothing is uploaded |
+| Sign: sending for signature | Not generally available. It will go through a firm-configured signing service, with provider credentials kept server-side |
+| Sign-in and administration | Your firm's Auth service and the native Admin console |
+
+## What we don't claim
+
+Linchpin has no SOC 2, ISO 27001 or independent security audit, and it is not
+qualified for production use. The test pilot and the firm Setup evidence use
+synthetic data only.
 
 ## Status
 
@@ -41,12 +88,25 @@ Capabilities and limits are recorded in [PRODUCT.md](PRODUCT.md).
 
 ## Download
 
-The Windows installer is in progress. Until it ships, the only published build
-is a synthetic test pilot:
+| Platform | How to get it | Status |
+| --- | --- | --- |
+| Windows x64 | [v0.1.0-windows-synthetic-rc1](https://github.com/lawyerlabs/linchpin-client/releases/tag/v0.1.0-windows-synthetic-rc1) (`Linchpin-Windows-Synthetic-Pilot.zip`) | Test pilot: synthetic data only, unsigned |
+| Windows x64 | Production installer | In progress |
+| Linux | [Build from source](#build-from-source) | For developers |
 
-- [v0.1.0-windows-synthetic-rc1](https://github.com/lawyerlabs/linchpin-client/releases/tag/v0.1.0-windows-synthetic-rc1)
-  — **test data only.** Do not use it with real client documents.
-- [All releases](https://github.com/lawyerlabs/linchpin-client/releases)
+Every release is listed under
+[Releases](https://github.com/lawyerlabs/linchpin-client/releases).
+
+### Check your download
+
+Each release includes `SHA256SUMS.txt`. On Windows, in PowerShell:
+
+```powershell
+Get-FileHash .\Linchpin-Windows-Synthetic-Pilot.zip -Algorithm SHA256
+```
+
+The hash must match the line for that file in the same release's
+`SHA256SUMS.txt`. If it does not, delete the download and do not run it.
 
 ## Install with your AI agent
 
@@ -106,6 +166,8 @@ Maintainers may use `scripts/cargo-local.sh` for a shared build cache; see
 | --- | --- |
 | Everything outside `ee/` | MIT OR Apache-2.0 ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)) |
 | `ee/` | Source-available under [ee/LICENSE](ee/LICENSE). **Not open source.** Read-only by default; use only as ee/LICENSE sections 6-7 permit. |
+
+Contributions outside `ee/` are accepted under MIT OR Apache-2.0.
 
 `--workspace` builds and the tests of Share, Share CLI, Admin and the Share
 client also compile the `ee/` Share server. [ee/LICENSE](ee/LICENSE) licenses
