@@ -18,7 +18,7 @@ If each product builds its own gate, the products will disagree on identity, fai
 4. **Adoption order.** WordCraft (`wordcraft-cli mcp`) adopts first. PdfCraft then proves compatibility by running the same conformance vectors against its own call. LinchpinSign and Secure Share adopt when their MCP entry points exist.
 5. **Policy authority (first release).** A firm administrator sets `mcp_access` in a file the agent cannot write. A missing or unreadable file yields `unavailable`. A later release moves policy ownership to a service. That move does not change the contract version.
 6. **Decision semantics.** `mcp_access` is `enabled` or `disabled`, scoped by firm × product × entry point × agent. `enabled` yields `allowed`. `disabled` yields `denied`. A missing, malformed, unknown, stale or unverifiable input yields `unavailable` (fail closed). Only an agent credential can be admitted. A `user` or `device` credential yields `denied` with reason `wrong_credential_type`. The contract README holds the full reason-code table.
-7. **Signing service.** `services/signing` (Go) stays an isolated Documenso test prototype with no MCP entry point. It is outside this epic.
+7. **Signing service.** The hosted Go signing adapter stays an isolated Documenso test prototype with no MCP entry point. It is outside this epic.
 8. **Enforcement position.** Admission is additive. The existing automation-root and product-consent checks run first; admission runs after them and before the protocol loop. A denied or unavailable session reads no stdin and sends no `initialize`. The CLI and MCP result must report the denial or unavailability; no placeholder success.
 
 ## Alternatives considered

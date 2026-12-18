@@ -89,7 +89,7 @@ rebased on it:
    recipient names; announcements.
 4. Review display.
 5. Service JSON mapping (page 1-based, x/y/width/height percent, `%.2f`) and
-   a Go stub round trip in `services/signing`. Can run in parallel with 3–4.
+   a Go stub round trip in the hosted signing adapter. Can run in parallel with 3–4.
 6. Native evidence, then a commit at the end of the phase.
 
 Known limit to record: pages with an assumed size.

@@ -94,22 +94,25 @@ tailscale serve status
 
 ## Qualification
 
-Before testing a tailnet, run `python3 scripts/test-staff-auth-https.py --auth /path/to/auth-server --linchpin-web /path/to/linchpin-web` from the checkout. Set `TMPDIR` to a private directory under your home if the system temporary directory is group- or world-writable. The rehearsal uses generated TLS certificates and stub mail, checks that the staff edge refuses the private Auth route, and proves a signed-in request succeeds only when Linchpin Web is configured with the correct local CA. It does not use Tailscale or publish a listener.
+Before testing a tailnet, run the synthetic staff-auth HTTPS rehearsal from the
+full source checkout with its hosted-service helpers. Set `TMPDIR` to a private
+directory under your home if the system temporary directory is group- or
+world-writable. The rehearsal uses generated TLS certificates and stub mail,
+checks that the staff edge refuses the private Auth route, and proves a signed-in
+request succeeds only when Linchpin Web is configured with the correct local CA.
+It does not use Tailscale or publish a listener.
 
-The same script accepts `--tailscale-key-file` for an opt-in private Serve
-rehearsal from a connected peer. Use a fresh single-use key in a `0600` file;
-never put the key itself on the command line. The rehearsal uses a separate
-userspace daemon with ephemeral state, checks certificate issuance separately
-from peer connectivity and HTTPS, and verifies sign-out. It does not enable
-Funnel or change the host's existing node.
-
-Use `python3 scripts/test-share-funnel.py --share /path/to/share-server` to
-rehearse the separate recipient allowlist locally. Only with explicit public
-test approval, add `--enable-funnel-key-file` with a **different** fresh key.
-This exposes a disposable synthetic recipient edge, checks public DNS and
-verified HTTPS, then resets Funnel and logs out. It does not test publishing
-or decrypting a Share. The tailnet must already permit HTTPS and Funnel for
-the test node; the rehearsal does not change tailnet policy.
+The full source checkout also provides separate opt-in private Serve and Share
+Funnel rehearsals from a connected peer or disposable recipient edge. Use a
+fresh single-use key in a `0600` file; never put the key itself on the command
+line. The Serve rehearsal uses a separate userspace daemon with ephemeral state,
+checks certificate issuance separately from peer connectivity and HTTPS, and
+verifies sign-out. It does not enable Funnel or change the host's existing node.
+The Share Funnel check uses a **different** fresh key and only with explicit
+public test approval: it checks public DNS and verified HTTPS, then resets
+Funnel and logs out. It does not test publishing or decrypting a Share. The
+tailnet must already permit HTTPS and Funnel for the test node; the rehearsal
+does not change tailnet policy.
 
 Run these checks with synthetic traffic before accepting the front door.
 
@@ -164,7 +167,7 @@ curl -si \
 
 Test from a tailnet peer that Auth `/internal/v1/*` is denied; inspecting
 mounts alone is insufficient because `/` is a catch-all. Confirm that
-`tailscale serve status` shows no mount for the Sign or Share internal paths.  Recipient routes in `services/signing/` and `ee/services/share/`
+`tailscale serve status` shows no mount for the Sign or Share internal paths.  Recipient routes in the hosted signing adapter and `ee/services/share/`
 bind on separate ports with no `/app/` overlap.
 
 ---

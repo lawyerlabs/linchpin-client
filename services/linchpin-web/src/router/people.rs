@@ -91,7 +91,7 @@ fn confirm_refused(shell: &Shell) -> Response {
 
 /// Signed-in admin shell with the saved firm name. Read off the async thread by `read_firm_name`.
 async fn admin_shell(s: &AppState) -> Shell {
-    Shell { is_admin: true, firm: read_firm_name(s).await }
+    Shell { firm: read_firm_name(s).await }
 }
 
 /// Returns the `Members` client, or a 503 response when People is not configured.

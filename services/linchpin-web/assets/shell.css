@@ -155,7 +155,7 @@ button { min-height: var(--size-control-md); padding: 8px 12px; }
 .product-panel-heading { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 4px; }
 .product-rail-icon { display: grid; place-items: center; min-width: var(--size-control-md); min-height: var(--size-control-md); padding: 0; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--accent-strong); }
 .product-rail-icon:hover { background: var(--state-hover); }
-.product-rail-icon svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.product-rail-icon svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .product-panel[data-collapsed="yes"] .product-panel-heading h2 { display: none; }
 .product-rail-context:not([hidden]) { position: relative; display: flex; min-height: var(--size-control-md); }
 .product-context-tip { position: absolute; z-index: 3; inset-block-start: 100%; inset-inline-end: 0; width: min(16rem, calc(100vw - 1rem)); padding: 8px 12px; background: var(--surface-background); color: var(--text-normal); border: 1px solid var(--line-border); border-radius: var(--radius-surface); box-shadow: var(--elevation-shadow); }
@@ -218,6 +218,11 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 Geist, system-ui, san
 .product-tools { border-left: 1px solid var(--line-border); }
 .product-panel-heading h2 { margin: 0; font-size: var(--type-heading-size); }
 .product-workspace > .product-panel-heading { margin-bottom: 12px; }
+.workspace-items { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.workspace-item { display: block; padding: 8px 12px; border-radius: var(--radius-control); color: var(--accent-text); text-decoration: none; overflow-wrap: anywhere; }
+.workspace-item strong, .workspace-item span { display: block; }
+.workspace-item span { margin-top: 4px; color: var(--text-muted); font-size: var(--type-caption-size); }
+.product-panel .workspace-firm { margin: -4px 0 8px; color: var(--text-muted); font-size: var(--type-caption-size); }
 .product-panel p { margin: 12px 0; }
 .product-panel details { border: 0; }
 .product-preview { border: 0; border-radius: var(--radius-panel); background: var(--surface-canvas); padding: 0; min-height: 100dvh; }

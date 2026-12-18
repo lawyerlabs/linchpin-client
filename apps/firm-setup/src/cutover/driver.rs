@@ -155,8 +155,6 @@ mod backup_fixture;
 mod docker_fixture;
 #[cfg(all(test, feature = "compose-rehearsal", target_os = "linux"))]
 mod joint_fixture;
-#[cfg(all(test, feature = "compose-rehearsal", target_os = "linux"))]
-mod real_state_fixture;
 
 #[cfg(test)]
 mod tests;

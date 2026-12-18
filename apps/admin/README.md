@@ -178,6 +178,7 @@ it does not repair restores or clones. Configure the Share private management
 listener and its Auth service credential separately. Admin and Share must use
 matching installation IDs. See the [administration contract](../../linchpin/contracts/firm-apps/workflows/share-admin-proposed.md).
 
-For a fully synthetic rehearsal, build the Auth, Share, Admin and Share CLI
-binaries and provide their paths and the existing viewer assets to
-`scripts/test-share-admin.py --help`. `TMPDIR` must be a private directory.
+A fully synthetic Share admin rehearsal is maintained and run from the full
+source checkout with the hosted-service helpers: build the Auth, Share, Admin
+and Share CLI binaries and provide their paths and the existing viewer assets.
+`TMPDIR` must be a private directory.

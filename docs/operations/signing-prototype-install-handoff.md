@@ -1,6 +1,6 @@
 # Install the development signing-adapter prototype
 
-Historical single-firm development setup. For the current firm-mode implementation and qualification limits, see the [signing service README](../../services/signing/README.md#firm-mode-adr-0015-325).
+Historical single-firm development setup. For the current firm-mode implementation and qualification limits, see the signing adapter README in the full source checkout.
 
 ## Task for the installing agent
 
@@ -16,10 +16,9 @@ its branch. Use a separate checkout of that commit for installation/build work.
 The commit may need to be transferred through the private repository if the
 installation runs on another machine; do not publish or push it without authorization.
 
-Read `services/signing/README.md` and its local `AGENTS.md` ancestry first.
-The current executable is `services/signing/main.go`; its module is
-`github.com/lawyerlabs/linchpin-dev/services/signing`, declaring Go 1.22.
-No Rust build is required to build this service. Do not read provider implementation
+Read the signing adapter README and its local `AGENTS.md` ancestry in the
+separate full source checkout first. The current executable is its `main.go`;
+its Go module declares Go 1.22. No Rust build is required to build this service. Do not read provider implementation
 source or change its edition/features.
 
 ## Current implementation and limits
@@ -40,7 +39,7 @@ source or change its edition/features.
 
 ## Build and verify
 
-From `services/signing/` in the separate source checkout:
+From the signing adapter directory in the separate full source checkout:
 
 ```sh
 go version

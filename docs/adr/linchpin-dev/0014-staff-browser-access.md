@@ -36,8 +36,8 @@ online-first operation. Evidence below is from `linchpin-apps-dev` at
   (`services/auth/src/store/admission.rs:434`).
 - Signing authenticates every caller with one shared
   `SIGNING_CALLER_TOKEN` on `127.0.0.1:8092`, with no per-user
-  authorization (`services/signing/main.go:59,430`). ADR 0012 §8 blocks
-  real-user Send until this changes.
+  authorization in the hosted signing adapter. ADR 0012 §8 blocks real-user
+  Send until this changes.
 - Share sender routes (`/api/v1/shares*`) use Share-issued sender device
   credentials, not Auth. Auth registers `share.sender.*` operations, but no
   Share route calls them.

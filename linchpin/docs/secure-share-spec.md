@@ -52,7 +52,7 @@ Behaviour comes only from these public sources. Implementers MUST NOT read Enclo
 | Hoang, Reyhanitabar, Rogaway, Vizár, "Online Authenticated-Encryption and its Nonce-Reuse Misuse-Resistance" (CRYPTO 2015) | The STREAM construction for chunked encryption |
 | RFC 4648 §5 | base64url without padding |
 | Unicode UAX #15 | NFC normalisation of passwords |
-| Linchpin Sign (`services/signing`, `crates/sign-workflow`, PDF `remote_sign`) | Our own structure and safety patterns |
+| Linchpin Sign (hosted signing adapter, legacy shared Sign workflow, PDF `remote_sign`) | Our own structure and safety patterns |
 
 Cite the relevant source in each crate's module docs.
 
@@ -253,7 +253,7 @@ Event kinds: `enrolled`, `refreshed`, `device_revoked`, `token_reuse`, `share_cr
 
 ### 6.8 Errors
 
-Errors use `{"error": "<code>"}`, the same pattern as `services/signing`:
+Errors use `{"error": "<code>"}`, the same pattern as the hosted signing adapter:
 
 | Code | HTTP | Meaning |
 |---|---|---|

@@ -385,7 +385,7 @@ async fn health() -> Response {
 
 async fn not_found(State(s): State<AppState>, headers: HeaderMap) -> Response {
     match gate(&s, &headers).await {
-        Ok((_, is_admin)) => missing(&Shell { is_admin, firm: read_firm_name(&s).await }),
+        Ok(_) => missing(&Shell { firm: read_firm_name(&s).await }),
         Err(r) => *r,
     }
 }
@@ -439,11 +439,11 @@ async fn public(State(s): State<AppState>, headers: HeaderMap, uri: axum::http::
 // ── session pages ────────────────────────────────────────────────────────────
 
 async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, is_admin) = match gate(&s, &headers).await {
+    let (token, _) = match gate(&s, &headers).await {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
-    let shell = Shell { is_admin, firm: read_firm_name(&s).await };
+    let shell = Shell { firm: read_firm_name(&s).await };
     let response = page(
         StatusCode::OK,
         "Home",
@@ -477,7 +477,7 @@ async fn profile(State(s): State<AppState>, headers: HeaderMap) -> Response {
     };
     // shortcut: Auth returns no display name to the session bridge; show the
     // state and send the person to Auth for account, passkeys and sign-out.
-    let shell = Shell { is_admin, firm: read_firm_name(&s).await };
+    let shell = Shell { firm: read_firm_name(&s).await };
     let response = page(
         StatusCode::OK,
         "Profile",
@@ -493,11 +493,11 @@ async fn profile(State(s): State<AppState>, headers: HeaderMap) -> Response {
 }
 
 async fn settings(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, is_admin) = match gate(&s, &headers).await {
+    let (token, _) = match gate(&s, &headers).await {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
-    let shell = Shell { is_admin, firm: read_firm_name(&s).await };
+    let shell = Shell { firm: read_firm_name(&s).await };
     let response = page(StatusCode::OK, "Settings", "settings", &shell, "<h1>Settings</h1><p>Workspace settings are not available yet.</p>");
     navigation(response, &headers, &session_tag(&token))
 }
@@ -506,11 +506,11 @@ const SIGN_UNAVAILABLE: &str = "<h1>Sign</h1><p>Sign is not available yet in the
 const SHARE_UNAVAILABLE: &str = "<h1>Share</h1><p>Share in the browser is not available yet. Use the Share desktop app.</p>";
 
 async fn sign_frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, is_admin) = match gate(&s, &headers).await {
+    let (token, _) = match gate(&s, &headers).await {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
-    let shell = Shell { is_admin, firm: read_firm_name(&s).await };
+    let shell = Shell { firm: read_firm_name(&s).await };
     let response = match &s.sign {
         None => page(StatusCode::OK, "Sign", "sign", &shell, SIGN_UNAVAILABLE),
         Some(_) => page(StatusCode::OK, "Sign", "sign", &shell, SIGN_WORKSPACE),
@@ -582,12 +582,12 @@ fn sign_firm_error(error: FirmError) -> Response {
 }
 
 async fn share_frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, is_admin) = match gate(&s, &headers).await {
+    let (token, _) = match gate(&s, &headers).await {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
     let tag = session_tag(&token);
-    let shell = Shell { is_admin, firm: read_firm_name(&s).await };
+    let shell = Shell { firm: read_firm_name(&s).await };
     let response = match &s.share {
         None => page(StatusCode::OK, "Share", "share", &shell, SHARE_UNAVAILABLE),
         Some(share) => {
@@ -616,9 +616,14 @@ fn share_compose(public_origin: &str, tag: &str) -> String {
          <p id=\"share-needs-js\">Share needs JavaScript and WebAssembly. Turn them on, or use the Share desktop app.</p>\
          <section id=\"share-compose\" hidden data-public-origin=\"{origin}\" data-session-tag=\"{tag}\">\
          <form id=\"share-form\" data-guard data-review-form>\
-         <div class=\"product-grid\">\
-         <section class=\"product-panel product-workspace\" aria-label=\"New share\" data-product-tabs=\"share-workspace\"><h2>Workspace</h2>\
-         <details open data-product-tab><summary>New</summary>\
+         <div class=\"product-grid\" data-workspace-name=\"Share\">\
+         <section class=\"product-panel product-workspace\" aria-label=\"Share workspace\" data-product-tabs=\"share-workspace\"><h2>Workspace</h2>\
+         <details open data-product-tab><summary>Share setup</summary>\
+         <p><label for=\"share-note\">Message to recipients (optional)</label><br><textarea id=\"share-note\" rows=\"4\"></textarea></p>\
+         </details>\
+         <details data-product-tab><summary>Files</summary>\
+         <div id=\"share-list-wrap\" hidden>\
+         <ul id=\"share-file-list\" class=\"preview-navigator\" aria-label=\"Files in this share\"></ul></div>\
          <div id=\"share-add-wrap\" hidden><p><label for=\"share-add-files\">Add files</label><br><input type=\"file\" id=\"share-add-files\" multiple></p></div>\
          </details>\
          <details data-product-tab data-share-sent><summary>Sent</summary>\
@@ -632,15 +637,12 @@ fn share_compose(public_origin: &str, tag: &str) -> String {
          <div class=\"share-preview-content\" data-share-drop>\
          <p><label for=\"share-files\">Choose files</label> <input type=\"file\" id=\"share-files\" multiple aria-describedby=\"share-files-replace\"></p>\
          <p id=\"share-files-replace\">Drop files here, or choose files. Either replaces the current selection.</p>\
-         <div id=\"share-list-wrap\" hidden>\
-         <ul id=\"share-file-list\" class=\"preview-navigator\" aria-label=\"Files in this share\"></ul></div>\
          <h2 id=\"share-preview-heading\">Add files to preview</h2>\
          <p id=\"share-file-description\" role=\"status\" tabindex=\"-1\">Select the files you want to share. Choose a file to preview it here.</p>\
          <button type=\"button\" id=\"share-empty-add\">Add files</button>\
          <img id=\"share-file-preview\" alt=\"\" hidden>\
          <p id=\"share-file-navigation\" hidden><button type=\"button\" id=\"share-file-prev\">Previous file</button> \
          <button type=\"button\" id=\"share-file-next\">Next file</button></p>\
-         <p><label for=\"share-note\">Message to recipients (optional)</label><br><textarea id=\"share-note\" rows=\"4\"></textarea></p>\
          <p><button type=\"submit\" id=\"share-review\">Review share</button></p>\
          </div></section>\
          <section class=\"product-panel product-tools\" aria-label=\"Tools\" data-product-tabs=\"share-tools\"><h2>Tools</h2><p id=\"share-tool-context\" hidden></p><details open data-product-tab><summary>Link settings</summary>\
@@ -920,19 +922,18 @@ enum DestinationStatus {
 /// Signed-in shell state, passed explicitly to `page`. Guests never see a firm name.
 #[derive(Clone)]
 struct Shell {
-    is_admin: bool,
     firm: FirmName,
 }
 
 impl Shell {
     fn guest() -> Self {
-        Self { is_admin: false, firm: FirmName::NotConfigured }
+        Self { firm: FirmName::NotConfigured }
     }
 }
 
 impl PageState {
     fn shell(&self) -> Shell {
-        Shell { is_admin: true, firm: self.firm.clone() }
+        Shell { firm: self.firm.clone() }
     }
 }
 
@@ -993,7 +994,7 @@ async fn admin_onboarding(State(s): State<AppState>, headers: HeaderMap) -> Resp
         StatusCode::OK,
         "Get started",
         "",
-        &Shell { is_admin: true, firm: read_firm_name(&s).await },
+        &Shell { firm: read_firm_name(&s).await },
         "<h1>Get started with Linchpin</h1>         <p>Use these pages to set up your firm.</p>         <ol><li><a href=\"/app/admin/people\">Add staff and manage access</a></li>         <li><a href=\"/app/admin\">Review your plan and services</a></li></ol>",
     );
     navigation(response, &headers, &session_tag(&token))
@@ -1020,7 +1021,7 @@ async fn activate(State(s): State<AppState>, Path(product): Path<String>, header
     let target = match product.as_str() {
         "sign" => PlanProduct::Sign,
         "share" => PlanProduct::Share,
-        _ => return missing(&Shell { is_admin: true, firm: read_firm_name(&s).await }),
+        _ => return missing(&Shell { firm: read_firm_name(&s).await }),
     };
     let view = page_state(&s, &headers).await;
     let Some(plan) = s.plan.clone() else { return plan_page(StatusCode::OK, None, None, &s, &view) };
@@ -1227,7 +1228,7 @@ async fn firm_name(State(s): State<AppState>, headers: HeaderMap, Form(form): Fo
         html_escape(&name),
         html_escape(&name),
     );
-    page(StatusCode::OK, "Admin", "admin", &Shell { is_admin: true, firm }, &body)
+    page(StatusCode::OK, "Admin", "admin", &Shell { firm }, &body)
 }
 
 /// `POST /app/admin/firm/name/confirm` — step 2: write only with a fresh, one-use token bound to this session and name.
@@ -1328,7 +1329,7 @@ async fn invite_review(State(s): State<AppState>, headers: HeaderMap, Form(form)
         html_escape(&message),
     );
     let firm = read_firm_name(&s).await;
-    page(StatusCode::OK, "Admin", "admin", &Shell { is_admin: true, firm }, &body)
+    page(StatusCode::OK, "Admin", "admin", &Shell { firm }, &body)
 }
 
 /// `POST /app/admin/sign/invitation/confirm` — step 2 of a save: write only with a fresh, one-use token for these exact values.
@@ -1380,7 +1381,7 @@ async fn invite_reset(State(s): State<AppState>, headers: HeaderMap) -> Response
          <p><button type=\"submit\">Confirm reset</button> <a href=\"/app/admin\">Cancel</a></p></form></section>"
     );
     let firm = read_firm_name(&s).await;
-    page(StatusCode::OK, "Admin", "admin", &Shell { is_admin: true, firm }, &body)
+    page(StatusCode::OK, "Admin", "admin", &Shell { firm }, &body)
 }
 
 /// `POST /app/admin/sign/invitation/reset/confirm` — step 2 of a reset: restore defaults with a fresh one-use token.
@@ -1437,7 +1438,7 @@ async fn invite_page(s: &AppState, status: StatusCode, typed: Option<(&str, &str
         "<h1>Admin</h1><section class=\"card\" aria-labelledby=\"h-sign\"><h2 id=\"h-sign\">Sign</h2>{}</section>",
         invite_html(&settings, typed, Some(why))
     );
-    page(status, "Admin", "admin", &Shell { is_admin: true, firm }, &body)
+    page(status, "Admin", "admin", &Shell { firm }, &body)
 }
 
 /// Success page after a saved invitation change, shown with the current invitation section.
@@ -1449,7 +1450,7 @@ async fn invite_saved(s: &AppState) -> Response {
          <section class=\"card\" aria-labelledby=\"h-sign\"><h2 id=\"h-sign\">Sign</h2>{}</section>",
         invite_html(&settings, None, None)
     );
-    page(StatusCode::OK, "Admin", "admin", &Shell { is_admin: true, firm }, &body)
+    page(StatusCode::OK, "Admin", "admin", &Shell { firm }, &body)
 }
 
 /// Reads the firm invitation settings off the async thread.
@@ -1474,14 +1475,14 @@ fn firm_name_saved(name: &str) -> Response {
          <p><a href=\"/app/admin\">Open the full admin page</a></p>{}",
         firm_settings_section_html(&firm, None, "")
     );
-    page(StatusCode::OK, "Admin", "admin", &Shell { is_admin: true, firm }, &body)
+    page(StatusCode::OK, "Admin", "admin", &Shell { firm }, &body)
 }
 
 /// Re-renders only the Firm section with an error. Used for 409/422/503.
 /// Plan, Sign and Security are not read here, so these steps make no remote TLS or destination request.
 fn firm_name_page(firm: &FirmName, status: StatusCode, error: Option<&str>, submitted: &str) -> Response {
     let body = format!("<h1>Admin</h1>{}", firm_settings_section_html(firm, error, submitted));
-    page(status, "Admin", "admin", &Shell { is_admin: true, firm: firm.clone() }, &body)
+    page(status, "Admin", "admin", &Shell { firm: firm.clone() }, &body)
 }
 
 /// Firm name as read for display. Distinguishes unset from unreadable, so a corrupt store never shows as unset.
@@ -1781,9 +1782,7 @@ fn html(status: StatusCode, body: String) -> Response {
 
 /// The signed-in shell: skip link, workspace switcher, profile, live region
 /// and update prompt around `main`. `current` marks the active switcher link.
-/// `is_admin` controls whether the Admin rail link is shown.
 fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &str) -> Response {
-    let is_admin = shell.is_admin;
     let link = |id: &str, href: &str, label: &str| {
         let here = if id == current { " aria-current=\"page\"" } else { "" };
         // First-party rail glyphs from the approved staff-workspace reference (#338).
@@ -1792,7 +1791,6 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
             "sign" => r#"<path d="m4 20 2-6L17 3l4 4L10 18zM14 6l4 4"/>"#,
             "share" => r#"<path d="m8 12 8-5m-8 5 8 5"/><circle cx="5" cy="12" r="3"/><circle cx="19" cy="5" r="3"/><circle cx="19" cy="19" r="3"/>"#,
             "settings" => r#"<circle cx="12" cy="12" r="3"/><path d="M10 3h4l1 3 3 1 3 3v4l-3 3-3 1-1 3h-4l-1-3-3-1-3-3v-4l3-3 3-1z"/>"#,
-            "admin" => r#"<path d="M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z"/>"#,
             "signout" => r#"<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>"#,
             _ => r#"<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>"#,
         };
@@ -1801,7 +1799,6 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <span class=\"rail-label\">{label}</span></a></li>"
         )
     };
-    let admin_link = if is_admin { link("admin", "/app/admin", "Admin") } else { String::new() };
     let firm_label = match &shell.firm {
         FirmName::NotConfigured => String::new(),
         FirmName::Unset => "<p class=\"firm-name\">Firm name not set</p>".to_owned(),
@@ -1812,7 +1809,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
         main.to_owned()
     } else {
         let summary = if current == "home" { "Start a task" } else { "Go to" };
-        product_grid(summary, main)
+        product_grid(summary, main, &shell.firm)
     };
     html(
         status,
@@ -1831,13 +1828,12 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <p id=\"net\" role=\"status\"></p>\
              <div class=\"staff-shell\">\
              <nav class=\"app-rail\" aria-label=\"Linchpin apps\"><img class=\"brand\" src=\"/app/linchpin-favicon.svg\" alt=\"\" aria-hidden=\"true\">\
-             {firm_label}<ul>{}{}{}{}</ul><ul class=\"rail-account\">{}{}{}</ul></nav>\
+             {firm_label}<ul>{}{}{}</ul><ul class=\"rail-account\">{}{}{}</ul></nav>\
              <main id=\"main\" class=\"product-main\" tabindex=\"-1\">{body}</main>\
              </div></body></html>",
             link("home", "/app/", "Home"),
             link("sign", "/app/sign", "Sign"),
             link("share", "/app/share", "Share"),
-            admin_link,
             link("settings", "/app/settings", "Settings"),
             link("profile", "/app/profile", "Profile"),
             // Sign-out is a POST form on Auth's account page (`/`), never a GET; Auth clears the session and lands on the signed-out sign-in page.
@@ -1848,8 +1844,10 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
 
 /// The product grid Sign and Share use, shared by every other signed-in page.
 /// `summary` labels the Workspace nav; the body keeps the page's only `<h1>`.
-fn product_grid(summary: &str, body: &str) -> String {
-    let item = |href: &str, label: &str, hint: &str| format!("<li><a href=\"{href}\"><strong>{label}</strong><br><span>{hint}</span></a></li>");
+fn product_grid(summary: &str, body: &str, firm: &FirmName) -> String {
+    let item = |href: &str, label: &str, hint: &str| {
+        format!("<li><a class=\"workspace-item\" href=\"{href}\"><strong>{label}</strong><span>{hint}</span></a></li>")
+    };
     let items = [
         item("/app/share", "Share files", "Send a protected link"),
         item("/app/sign", "Request signatures", "Prepare a document for signing"),
@@ -1857,10 +1855,16 @@ fn product_grid(summary: &str, body: &str) -> String {
         item("/app/settings", "Settings", "Workspace preferences"),
     ]
     .concat();
+    let firm_label = match firm {
+        FirmName::NotConfigured => String::new(),
+        FirmName::Unset => "<p class=\"workspace-firm\">Firm name not set</p>".to_owned(),
+        FirmName::Set(name) => format!("<p class=\"workspace-firm\">{}</p>", html_escape(name)),
+        FirmName::Unavailable => "<p class=\"workspace-firm\">Firm name unavailable</p>".to_owned(),
+    };
     format!(
         "<div class=\"product-grid\">\
-         <section class=\"product-panel product-workspace\" aria-label=\"Workspace\" data-product-tabs=\"workspace\"><h2>Workspace</h2>\
-         <details open data-product-tab><summary>{summary}</summary><nav aria-label=\"{summary}\"><ul>{items}</ul></nav></details></section>\
+         <section class=\"product-panel product-workspace\" aria-label=\"Workspace\" data-product-tabs=\"workspace\"><h2>Workspace</h2>{firm_label}\
+         <details open data-product-tab><summary>{summary}</summary><nav aria-label=\"{summary}\"><ul class=\"workspace-items\">{items}</ul></nav></details></section>\
          <section class=\"product-preview\"><div class=\"product-preview-content\">{body}</div></section>\
          <section class=\"product-panel product-tools\" aria-label=\"Tools\" data-product-tabs=\"tools\"><h2>Tools</h2>\
          <details class=\"assistant\" data-product-tab><summary>Ask Assistant</summary><p>Assistant is currently unavailable.</p></details></section>\
