@@ -1,7 +1,8 @@
 //! Scratch-only Linux journal for a future trusted cutover driver.
 //!
 //! The caller supplies an isolated, vetted local directory with atomic same-directory
-//! rename, file/directory fsync and directory advisory locks. This is not adversarial-directory protection,
+//! rename, file fsync and an advisory lease lock. Directory fsync is Unix-only; on Windows
+//! the record is replaced write-through instead. This is not adversarial-directory protection,
 //! crash qualification, evidence verification, or a production cutover operation.
 //! The caller must investigate every uncertain result and must never replay an intent.
 
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 const RECORD: &str = "cutover-journal.json";
 const LOCK: &str = "cutover-journal.lock";
+const LEASE: &str = "cutover-journal.lease";
 const MAX_BYTES: u64 = 4096;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -133,7 +135,7 @@ pub fn begin_bound(directory: &Path, binding: Binding, intent: Intent) -> Result
     if !record.valid() {
         return Err(Error::InvalidIntent);
     }
-    let lease = lock_directory(directory, false)?;
+    let lease = acquire_lease(directory, false)?;
     if marker_exists(directory)? {
         return Err(Error::Busy);
     }
@@ -160,7 +162,7 @@ pub fn begin_bound(directory: &Path, binding: Binding, intent: Intent) -> Result
 /// Read-only observation serialized against cooperating writers. Busy, fenced,
 /// or pending state is never reported as a successful cutover.
 pub fn status(directory: &Path) -> Result<Status, Error> {
-    let _lease = match lock_directory(directory, true) {
+    let _lease = match acquire_lease(directory, true) {
         Ok(lease) => lease,
         Err(Error::Busy) => return Ok(Status::Interrupted),
         Err(error) => return Err(error),
@@ -175,8 +177,11 @@ pub fn status(directory: &Path) -> Result<Status, Error> {
     })
 }
 
-fn lock_directory(directory: &Path, shared: bool) -> Result<File, Error> {
-    let lease = File::open(directory).map_err(|_| Error::Uncertain)?;
+/// A dedicated lease file fences cooperating writers and readers. The directory
+/// handle itself cannot be opened or locked on Windows, and a lease file behaves
+/// identically on both platforms.
+fn acquire_lease(directory: &Path, shared: bool) -> Result<File, Error> {
+    let lease = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(directory.join(LEASE)).map_err(|_| Error::Uncertain)?;
     let result = if shared { lease.try_lock_shared() } else { lease.try_lock() };
     match result {
         Ok(()) => Ok(lease),
@@ -221,12 +226,32 @@ fn write_record_with_sync(directory: &Path, record: &Record, sync: impl FnOnce(&
     let mut pending = tempfile::NamedTempFile::new_in(directory).map_err(|_| Error::Uncertain)?;
     pending.write_all(&bytes).map_err(|_| Error::Uncertain)?;
     pending.as_file().sync_all().map_err(|_| Error::Uncertain)?;
-    pending.persist(directory.join(RECORD)).map_err(|_| Error::Uncertain)?;
+    durable_replace(pending, directory)?;
     sync(directory)
 }
 
+#[cfg(unix)]
+fn durable_replace(pending: tempfile::NamedTempFile, directory: &Path) -> Result<(), Error> {
+    pending.persist(directory.join(RECORD)).map_err(|_| Error::Uncertain)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn durable_replace(pending: tempfile::NamedTempFile, directory: &Path) -> Result<(), Error> {
+    // Write-through replacement, so the rename is durable without a directory fsync.
+    let source = pending.into_temp_path();
+    atomicwrites::replace_atomic(&source, &directory.join(RECORD)).map_err(|_| Error::Uncertain)
+}
+
+#[cfg(unix)]
 fn sync_directory(directory: &Path) -> Result<(), Error> {
     File::open(directory).and_then(|file| file.sync_all()).map_err(|_| Error::Uncertain)
+}
+
+#[cfg(windows)]
+fn sync_directory(_: &Path) -> Result<(), Error> {
+    // Windows cannot fsync a directory; the write-through replace above is the barrier.
+    Ok(())
 }
 
 #[cfg(test)]
