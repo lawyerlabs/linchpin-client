@@ -80,6 +80,14 @@ fn pilot_and_release_signatures_and_repositories_are_isolated() {
     assert!(super::verify_windows_pilot_with(sign(&value, &pilot_signer).as_bytes(), pilot_keys).is_err());
 }
 
+#[cfg(feature = "production")]
+#[test]
+fn production_verifier_rejects_the_pilot_envelope() {
+    let envelope = include_bytes!("../../tests/fixtures/synthetic-windows-pilot-release.json");
+    assert!(matches!(verify_envelope(envelope), Err(VerifyError::UnknownKey)));
+    assert!(super::KEYS.iter().all(|(id, _)| *id != "windows-pilot-5a362ce126c2"));
+}
+
 #[cfg(feature = "windows-pilot")]
 #[test]
 fn configured_pilot_key_verifies_only_the_synthetic_release() {
