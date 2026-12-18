@@ -53,7 +53,7 @@ impl From<PullError> for PilotError {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
     InvalidRelease(VerifyError),
-    NotPublishedV2,
+    NotPublished,
     EnvelopeChanged,
     PullFailed,
     ImageMismatch,
@@ -89,8 +89,8 @@ type Verify = fn(&[u8]) -> Result<VerifiedRelease, VerifyError>;
 
 fn inspect_with(envelope: &[u8], verify: Verify) -> Result<Candidate, Failure> {
     let release = verify(envelope).map_err(Failure::InvalidRelease)?;
-    if !release.is_published_v2() {
-        return Err(Failure::NotPublishedV2);
+    if !release.is_published() {
+        return Err(Failure::NotPublished);
     }
     Ok(Candidate { envelope: envelope.to_vec(), release })
 }
@@ -103,8 +103,8 @@ fn prepare_with(candidate: Candidate, current: &[u8], engine: &mut impl ImageEng
     }
     // Reverify immediately after confirmation, before any engine access.
     let release = verify(current).map_err(|error| fail(Failure::InvalidRelease(error)))?;
-    if !release.is_published_v2() {
-        return Err(fail(Failure::NotPublishedV2));
+    if !release.is_published() {
+        return Err(fail(Failure::NotPublished));
     }
     pull_verified(&release, engine)
 }

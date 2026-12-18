@@ -592,7 +592,7 @@ mod windows {
         #[cfg(not(feature = "windows-pilot"))]
         let candidate = release::read_candidate(&candidate);
         let release = match candidate {
-            Ok(Ok(release)) if release.is_published_v2() => release,
+            Ok(Ok(release)) if release.is_published() => release,
             Ok(_) => return outcome(StepResult::Failed, "The release signature or published release metadata could not be verified."),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return outcome(StepResult::Failed, "Place the approved release.json beside Setup, then check the release again.");
