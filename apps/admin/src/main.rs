@@ -15,9 +15,15 @@ fn main() -> ExitCode {
 
     match (args.next().as_deref(), args.next()) {
         (None, None) => {
+            let mut options = eframe::NativeOptions::default();
+            options.viewport = options.viewport.with_icon(egui::IconData {
+                rgba: include_bytes!("../../../assets/linchpin-icon.rgba").to_vec(),
+                width: 128,
+                height: 128,
+            });
             let result = eframe::run_native(
                 "Linchpin Admin",
-                eframe::NativeOptions::default(),
+                options,
                 Box::new(move |cc| {
                     let mut app = AdminApp::install(&cc.egui_ctx, fixture)?;
                     if fixture.is_none() {

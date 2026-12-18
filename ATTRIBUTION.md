@@ -38,21 +38,21 @@ listed in `crates/share-workflow/src/lib.rs` and the product specification.
 ## Windows Setup logo
 
 The Windows Setup logo is the Linchpin brand artwork supplied by the operator
-from `lawyerlabs/linchpinpractice`, commit `6e175a883aa96f0774432b4f9d96542902500d9a`,
+from LawyerLabs internal website source (not public), commit `6e175a883aa96f0774432b4f9d96542902500d9a`,
 `public/product-media/linchpin-logo.svg`. Copyright and brand rights remain
 with the Linchpin owner; the operator authorized its use in Linchpin Setup.
 | File | Author | Source | Permission / licence | Use |
 | --- | --- | --- | --- | --- |
 | `apps/firm-setup/assets/linchpin-logo.svg` | Linchpin | Operator-supplied Linchpin site artwork, commit above | Brand rights retained; operator-authorized use | Unmodified source for Setup logo |
 | `apps/firm-setup/assets/linchpin-logo.rgba` | Linchpin | SVG above, rasterized at 517 × 126 with a white background using CairoSVG 2.9.1 and Pillow | Brand rights retained; operator-authorized use | Embedded in Setup |
-| `apps/firm-setup/assets/linchpin-icon.png` | Linchpin | Operator-supplied favicon preview, SHA-256 `2f4e406e8ca21b32040f449ae08c0c8eeef5dab1a9dbc37477a3d18812dc3957` | Brand rights retained; operator-authorized use | Unmodified source for Setup window icon |
-| `apps/firm-setup/assets/linchpin-icon.rgba` | Linchpin | PNG above, decoded to 128 × 128 RGBA using Pillow | Brand rights retained; operator-authorized use | Embedded as Setup window icon |
+| `assets/linchpin-icon.png` | Linchpin | Operator-supplied favicon preview, SHA-256 `2f4e406e8ca21b32040f449ae08c0c8eeef5dab1a9dbc37477a3d18812dc3957` | Brand rights retained; operator-authorized use | Unmodified source for the shared native window icon |
+| `assets/linchpin-icon.rgba` | Linchpin | PNG above, decoded to 128 × 128 RGBA using Pillow | Brand rights retained; operator-authorized use | Embedded as the shared window icon in Setup, Sign, Share and Admin |
 
 ## Staff browser PWA assets
 
 | File | Author | Source | Permission / licence | Use |
 | --- | --- | --- | --- | --- |
-| `services/linchpin-web/assets/linchpin-favicon.svg` | Linchpin | Canonical standalone wheel copied byte-for-byte from first-party `site-linchpinpractice` `public/favicon.svg` at `b998709fe7d3707381188db1cfd1f6c4d34832a8` (2026-12-17) | Brand rights retained; operator-authorized use | Staff rail mark and browser favicon |
+| `services/linchpin-web/assets/linchpin-favicon.svg` | Linchpin | Canonical standalone wheel copied byte-for-byte from first-party LawyerLabs internal website source (not public) `public/favicon.svg` at `b998709fe7d3707381188db1cfd1f6c4d34832a8` (2026-12-17) | Brand rights retained; operator-authorized use | Staff rail mark and browser favicon |
 | `services/linchpin-web/assets/icon-192.png` | Linchpin | Canonical wheel rendered from `linchpin-favicon.svg` by `services/linchpin-web/assets/make-icons.py`; white background and 10% edge padding, 192 × 192 px | Brand rights retained; operator-authorized use | PWA home-screen icon |
 | `services/linchpin-web/assets/icon-512.png` | Linchpin | Same source and generation script, 512 × 512 px | Brand rights retained; operator-authorized use | PWA home-screen icon |
 
@@ -63,6 +63,7 @@ with the Linchpin owner; the operator authorized its use in Linchpin Setup.
 | `crates/linchpin-workspace/icons/profile.svg` | Linchpin contributors | Original geometric profile icon drawn for the native workspace | MIT OR Apache-2.0, like the code | Signed-in profile control |
 | `crates/linchpin-theme/assets/linchpin-theme.json` | Linchpin contributors | Original native theme configuration aligned to owner-selected `linchpin/plans/prototypes/archive/draftxspace-unified-workspace.html` semantic colour roles; initial Sign v2 inputs recorded in the inventory; dark/contrast adaptations authored here | MIT OR Apache-2.0, like the code | Linchpin Sign theme; no third-party asset copied |
 | `crates/linchpin-theme/assets/linchpin-sizes.json` | Linchpin contributors | Original Craft size/type configuration aligned to the owner-selected Unified workspace; native control targets, scaling and geometry adaptations authored here | MIT OR Apache-2.0, like the code | Linchpin Sign typography, spacing and geometry |
+| `assets/browser-tokens.css` | Linchpin contributors | Original browser token stylesheet extracted from `services/linchpin-web/assets/shell.css`; colour, size and type values mirror the existing Linchpin theme and sizes JSON roles | MIT OR Apache-2.0, like the code | Shared in-process stylesheet source for staff web, Auth and the recipient viewer |
 | Dependency-embedded `craft-ui-contract/fonts/inter/Inter-Regular.ttf` and `Inter-SemiBold.ttf` (no font files copied into Sign) | The Inter Project Authors | Existing Craft default font stack at `storytold/craft-libs` revision `21804e1e7e523b7d17d6ad6b80d401eee3e14320`, `crates/ui-contract/fonts/inter/`; upstream provenance: craft-fonts Inter 4.001, git-9221beed3 | OFL-1.1; see upstream OFL.txt and existing `assets/fonts/OFL-Inter.txt` | Native regular/semibold interface roles through Craft's supplied definitions |
 | `linchpin/plans/prototypes/archive/draftxspace-unified-workspace.html` | DraftXSpace project | Owner-selected first-party `docs/prototypes/unified-drafting-workspace.html` at `d2f2bb1d62b2d9965abdeb50d933160dcc1a2663`; exact SHA-256 and source recorded in the prototype index | Owner-authorized first-party design archive for private documentation | Layout reference only; no production code, icon set or AI/package policy adoption |
 | `linchpin/plans/prototypes/archive/linchpin-sign-full-task.html` | Linchpin contributors | Original full-task composition study, authored here from the existing first-party Linchpin/Unified design values; original embedded geometric SVGs and synthetic Example data | MIT OR Apache-2.0, like the code | Offline design artifact only; no production JavaScript, third-party asset or network integration |

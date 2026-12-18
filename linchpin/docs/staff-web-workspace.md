@@ -3,7 +3,7 @@
 The operator approved the [Linchpin Web workspace prototype](../plans/prototypes/current/staff-web-workspace.html)
 as the visual reference for the PWA. Open it directly in a browser. This
 document governs workspace behavior. The HTML shows the approved composition,
-typography, spacing and interaction examples. [ADR 0014](../../docs/adr/linchpin-dev/0014-staff-browser-access.md)
+typography, spacing and interaction examples. [ADR 0014](../../docs/adr/linchpin/0014-staff-browser-access.md)
 governs the staff origin, Auth session and Share encryption.
 
 ## App rail and workspace

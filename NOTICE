@@ -9,10 +9,10 @@ requirements, listed below.
 
 The Linchpin name, wordmark, logos and the Linchpin wheel mark are trademarks of
 LawyerLabs Inc. They are not open source and are not covered by the licence above.
-Brand assets shipped in this repository (for example the Setup logo and window icon
-under apps/firm-setup/assets/, and the staff browser icons under
-services/linchpin-web/assets/) are operator-authorized use only; per-asset
-provenance and rights are recorded in ATTRIBUTION.md.
+Brand assets shipped in this repository (for example the Setup logo under
+apps/firm-setup/assets/, the shared window icon under assets/, and the staff
+browser icons under services/linchpin-web/assets/) are operator-authorized use
+only; per-asset provenance and rights are recorded in ATTRIBUTION.md.
 
 Inherited WordCraft and Craft material
 Copyright (c) 2026 ArtCraft Team and the WordCraft contributors.

@@ -488,6 +488,52 @@ fn short_full_task_reveals_keyboard_form_focus_below_header() {
 }
 
 #[test]
+fn discarded_legacy_draft_reopen_retains_the_owned_path_and_blocks_another_opener() {
+    use linchpin_sign::preparation::{Error, Pdf, Preparation, local_draft_path, local_draft_path_in, lock_local_draft};
+    use std::path::Path;
+
+    let dir = std::env::temp_dir().join(format!("sign-legacy-discard-reopen-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("synthetic directory");
+    let pdf = dir.join("legacy.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n% own synthetic legacy reopen fixture\n%%EOF\n").expect("synthetic PDF");
+    let loaded = Pdf::load(&pdf).expect("load synthetic PDF");
+    let new = local_draft_path(&pdf, loaded.digest()).expect("new draft path");
+    let data_dir = new.parent().and_then(Path::parent).and_then(Path::parent).expect("draft data root");
+    let legacy = local_draft_path_in(&data_dir.join("LinchpinSign").join("drafts"), &pdf, loaded.digest()).expect("legacy draft path");
+    Preparation::new(loaded).save(&legacy).expect("save legacy draft");
+
+    let mut h = Harness::builder().with_size(egui::vec2(1500.0, 1000.0)).build_eframe(|cc| {
+        SignApp::install_with_system(&cc.egui_ctx, craft_ui_shell::runtime::env::SystemReader::unwatched()).expect("fresh context");
+        let mut app = SignApp::new();
+        app.open_path(&pdf);
+        app
+    });
+    h.run();
+    assert!(h.state().has_draft_choice());
+    h.get_by_label(text::DISCARD_CHOICE).click();
+    h.run();
+    assert!(!legacy.exists());
+
+    h.state_mut().open_path(&pdf);
+    h.run();
+    assert!(!h.state().is_blocked(), "the window must not block on its own retained legacy lock");
+    assert!(h.state().prep().is_some());
+    assert!(matches!(lock_local_draft(&pdf, Pdf::load(&pdf).expect("reload synthetic PDF").digest()), Err(Error::Locked)));
+    assert!(h.state_mut().add_probe_recipient());
+    let saved = Preparation::reopen(Pdf::load(&pdf).expect("reload synthetic PDF"), &legacy).expect("reopen retained legacy draft");
+    assert_eq!(saved.recipients()[0].name, "Probe");
+    assert!(!new.exists(), "same-window reopen must not switch to the competing new path");
+
+    drop(h);
+    std::fs::remove_file(&legacy).expect("clean synthetic legacy draft");
+    let mut sidecar = legacy.as_os_str().to_os_string();
+    sidecar.push(".lock");
+    std::fs::remove_file(sidecar).expect("clean synthetic legacy lock");
+    std::fs::remove_dir_all(dir).expect("clean synthetic directory");
+}
+
+#[test]
 fn blocked_second_opener_spares_the_owner_draft_and_retries_after_release() {
     use egui::accesskit::Role;
     use linchpin_sign::preparation::{DraftLock, Pdf, local_draft_path};

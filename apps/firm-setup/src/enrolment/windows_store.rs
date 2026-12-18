@@ -170,7 +170,7 @@ fn publish(leaf: &VerifiedDir, user: &Sid, bytes: &[u8], final_name: &str) -> Re
     let mut file = leaf.create_file_private(&staged, user).map_err(|_| StoreError)?;
     file.write_all(bytes).map_err(|_| StoreError)?;
     file.sync_all().map_err(|_| StoreError)?;
-    drop(file);
+    // Rename through the handle that wrote the file, so the staged name is never reopened and cannot be swapped.
     // `AlreadyExists` and `Uncertain` are both failures: the pending record is kept and a retry is safe.
-    leaf.publish_no_replace(&staged, final_name).map_err(|_| StoreError)
+    leaf.publish_file(file, final_name).map_err(|_| StoreError)
 }

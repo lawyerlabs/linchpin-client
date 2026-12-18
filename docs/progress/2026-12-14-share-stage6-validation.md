@@ -10,7 +10,7 @@ are merged into the private integration branch; no deployment or release occurre
 
 ## Verified locally
 
-The dedicated `/mnt/sata/linchpin-share-acceptance-target` target was rebuilt for
+The dedicated `<scratch>/linchpin-share-acceptance-target` target was rebuilt for
 this checkout to prevent component worktrees sharing stale package artifacts.
 Six Share packages passed 149 tests; a subsequent full-workspace run passed
 182 tests, including the shared native shell and other consumers. Initial local
@@ -32,15 +32,15 @@ Installed AT-SPI bindings emitted signature warnings; this is not a human
 screen-reader pass. Optimized builds passed for all three native binaries. Both
 runners then passed against source-matched release binaries after the credential
 fix and the release WASM assets. Current evidence is under
-`/mnt/sata/linchpin-share-acceptance/{native-current,browser-current}/`.
+`<scratch>/linchpin-share-acceptance/{native-current,browser-current}/`.
 
 Reproduce with built `share-cli`, `share-server` and `linchpin-share` binaries:
 
 ```sh
 python3 scripts/test-share-native.py \
-  --bin-dir /mnt/sata/linchpin-share-acceptance-target/release \
-  --viewer-dir /mnt/sata/linchpin-share-acceptance/viewer-assets \
-  --evidence /mnt/sata/linchpin-share-acceptance/native
+  --bin-dir <scratch>/linchpin-share-acceptance-target/release \
+  --viewer-dir <scratch>/linchpin-share-acceptance/viewer-assets \
+  --evidence <scratch>/linchpin-share-acceptance/native
 ```
 
 The script documents external Linux QA dependencies. It creates disposable local

@@ -17,7 +17,7 @@ The [component map](geist-native-component-map.md) records ownership. Existing C
 
 ## Verification actually run
 
-With `CRAFT_FONTS_DIR=/mnt/sata/linchpin-craft-fonts` and `CARGO_TARGET_DIR=/mnt/sata/linchpin-admin-sign-shell-validation`:
+With `CRAFT_FONTS_DIR=<scratch>/linchpin-craft-fonts` and `CARGO_TARGET_DIR=<scratch>/linchpin-admin-sign-shell-validation`:
 
 - `cargo test -p linchpin-workspace -p linchpin-admin -p linchpin-sign --locked --offline -- --test-threads=1`: **38 passed** (4 Admin, 5 Sign unit, 24 Sign integration, 5 shell integration). No tests removed, ignored or skipped. The navigation regression now asserts absence of deferred app-switch destinations while preserving its input/recovery assertions.
 - All-target Clippy for the shell, theme, Sign and Admin with warnings denied: passed.

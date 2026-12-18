@@ -17,8 +17,8 @@ vectors for AES-256-GCM (NIST CAVS 14.0, first empty-message Count 0 in `gcmEncr
 Validation on Linux:
 
 ```sh
-CARGO_TARGET_DIR=/mnt/sata/linchpin-share-vector-qualification cargo test --locked -p linchpin-share-workflow
-CARGO_TARGET_DIR=/mnt/sata/linchpin-share-vector-qualification CLIPPY_CONF_DIR=/tmp/linchpin-share-clippy-defaults cargo clippy --locked -p linchpin-share-workflow --all-targets -- -D warnings
+CARGO_TARGET_DIR=<scratch>/linchpin-share-vector-qualification cargo test --locked -p linchpin-share-workflow
+CARGO_TARGET_DIR=<scratch>/linchpin-share-vector-qualification CLIPPY_CONF_DIR=/tmp/linchpin-share-clippy-defaults cargo clippy --locked -p linchpin-share-workflow --all-targets -- -D warnings
 cargo fmt --all --check
 ```
 

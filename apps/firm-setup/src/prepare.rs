@@ -14,6 +14,8 @@ pub mod operation;
 pub mod outcome;
 #[cfg(any(windows, test))]
 pub(crate) mod serve_policy;
+#[cfg(any(windows, test))]
+pub mod staff_journal;
 #[cfg(windows)]
 pub mod staff_pilot;
 pub mod tailscale;
@@ -50,10 +52,17 @@ impl From<PullError> for PilotError {
     }
 }
 
+/// A full lowercase-hex container ID (64 characters), validated one way by the
+/// staff journal and the Windows staff pilot.
+#[cfg(any(windows, test))]
+pub(crate) fn full_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
     InvalidRelease(VerifyError),
-    NotPublishedV2,
+    NotPublished,
     EnvelopeChanged,
     PullFailed,
     ImageMismatch,
@@ -89,8 +98,8 @@ type Verify = fn(&[u8]) -> Result<VerifiedRelease, VerifyError>;
 
 fn inspect_with(envelope: &[u8], verify: Verify) -> Result<Candidate, Failure> {
     let release = verify(envelope).map_err(Failure::InvalidRelease)?;
-    if !release.is_published_v2() {
-        return Err(Failure::NotPublishedV2);
+    if !release.is_published() {
+        return Err(Failure::NotPublished);
     }
     Ok(Candidate { envelope: envelope.to_vec(), release })
 }
@@ -103,8 +112,8 @@ fn prepare_with(candidate: Candidate, current: &[u8], engine: &mut impl ImageEng
     }
     // Reverify immediately after confirmation, before any engine access.
     let release = verify(current).map_err(|error| fail(Failure::InvalidRelease(error)))?;
-    if !release.is_published_v2() {
-        return Err(fail(Failure::NotPublishedV2));
+    if !release.is_published() {
+        return Err(fail(Failure::NotPublished));
     }
     pull_verified(&release, engine)
 }

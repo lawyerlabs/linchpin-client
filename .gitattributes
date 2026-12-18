@@ -1,0 +1,5 @@
+# Signed and digested fixtures must stay byte-exact: their signatures cover the raw
+# file bytes, so a CRLF checkout (core.autocrlf=true, e.g. hosted Windows runners)
+# would invalidate them. Keep these paths out of EOL conversion.
+linchpin/contracts/**/fixtures/** -text
+apps/firm-setup/tests/fixtures/** -text

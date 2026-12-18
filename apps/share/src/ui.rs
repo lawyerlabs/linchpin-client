@@ -66,7 +66,7 @@ impl ShareApp {
             note: String::new(),
             server: String::new(),
             code: Zeroizing::new(String::new()),
-            name: "LinchpinShare".into(),
+            name: "Linchpin Share".into(),
             first: Zeroizing::new(String::new()),
             second: Zeroizing::new(String::new()),
             expanded: [true, true],

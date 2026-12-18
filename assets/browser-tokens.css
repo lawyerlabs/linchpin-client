@@ -1,0 +1,63 @@
+/* Shared browser roles for the staff shell, Auth and the recipient viewer.
+   Colours mirror crates/linchpin-theme/assets/linchpin-theme.json (light and dark);
+   sizes and type mirror crates/linchpin-theme/assets/linchpin-sizes.json. */
+:root {
+  color-scheme: light dark;
+  --text-normal: #07090e; /* linchpin-theme.json light text.normal */
+  --text-muted: #565e69; /* linchpin-theme.json light text.muted */
+  --text-on-strong: #ffffff; /* linchpin-theme.json light text.on_strong */
+  --text-on-selected: #0d1117; /* linchpin-theme.json light text.on_selected */
+  --surface-background: #ffffff; /* linchpin-theme.json light surface.background */
+  --surface-page: #ffffff; /* linchpin-theme.json light surface.page */
+  --surface-panel: #f8f9fa; /* linchpin-theme.json light surface.panel */
+  --surface-canvas: #f0f3f5; /* linchpin-theme.json light surface.canvas */
+  --line-border: #caced3; /* linchpin-theme.json light line.border */
+  --line-control-edge: #73808e; /* linchpin-theme.json light line.control_edge */
+  --line-focus: #115a8b; /* linchpin-theme.json light line.focus */
+  --accent-text: #16324d; /* linchpin-theme.json light accent.text */
+  --accent-strong: #16324d; /* linchpin-theme.json light accent.strong */
+  --accent-border: #115a8b; /* linchpin-theme.json light accent.border */
+  --state-hover: #e9edf2; /* linchpin-theme.json light state.hover */
+  --state-selected: #e8eff7; /* linchpin-theme.json light state.selected */
+  --status-bad-fg: #892122; /* linchpin-theme.json light status.bad.fg */
+  --status-warn-bg: #fff7e4; /* linchpin-theme.json light status.warn.bg */
+  /* Sizes copied from crates/linchpin-theme/assets/linchpin-sizes.json, expressed in rem. */
+  --radius-button: 0.375rem; /* linchpin-sizes.json radius.button (6px) */
+  --radius-control: 0.375rem; /* linchpin-sizes.json radius.control (6px) */
+  --radius-surface: 0.25rem; /* linchpin-sizes.json radius.surface (4px) */
+  --radius-panel: 0; /* linchpin-sizes.json radius.panel (0px) */
+  --size-control-md: 2.75rem; /* linchpin-sizes.json size.control.md (44px) */
+  --size-rail-width: 3rem; /* linchpin-sizes.json size.rail.width (48px) */
+  --size-rail-button: 2.125rem; /* linchpin-sizes.json size.rail.button (34px) */
+  --size-panel-header: 4rem; /* linchpin-sizes.json size.panel_header (64px) */
+  --size-dock-column: 18.5rem; /* linchpin-sizes.json size.dock.column (296px) */
+  --type-family: Geist, system-ui, sans-serif; /* services/linchpin-web serves Geist; other origins fall back */
+  --type-body-size: 1rem; /* linchpin-sizes.json typography.body.size (16px) */
+  --type-label-size: 0.875rem; /* linchpin-sizes.json typography.label.size (14px) */
+  --type-caption-size: 0.75rem; /* linchpin-sizes.json typography.caption.size (12px) */
+  --type-heading-size: 0.9375rem; /* linchpin-sizes.json typography.heading.size (15px) */
+  --type-title-size: 1.25rem; /* linchpin-sizes.json typography.title.size (20px) */
+  --type-title-line: 1.625rem; /* linchpin-sizes.json typography.title.line_height (26px) */
+  /* Tooltip elevation. The shared theme defines no shadow role yet, so it stays here. */
+  --elevation-shadow: 0 3px 8px #10203024;
+}
+@media (prefers-color-scheme: dark) { :root {
+  --text-normal: #f1f4f8; /* linchpin-theme.json dark text.normal */
+  --text-muted: #becadb; /* linchpin-theme.json dark text.muted */
+  --text-on-strong: #0d1b2a; /* linchpin-theme.json dark text.on_strong */
+  --text-on-selected: #f1f4f8; /* linchpin-theme.json dark text.on_selected */
+  --surface-background: #111b27; /* linchpin-theme.json dark surface.background */
+  --surface-page: #111b27; /* linchpin-theme.json dark surface.page */
+  --surface-panel: #172332; /* linchpin-theme.json dark surface.panel */
+  --surface-canvas: #0b131e; /* linchpin-theme.json dark surface.canvas */
+  --line-border: #506279; /* linchpin-theme.json dark line.border */
+  --line-control-edge: #7f94ad; /* linchpin-theme.json dark line.control_edge */
+  --line-focus: #8fc4ff; /* linchpin-theme.json dark line.focus */
+  --accent-text: #b7d4f1; /* linchpin-theme.json dark accent.text */
+  --accent-strong: #91b6dc; /* linchpin-theme.json dark accent.strong */
+  --accent-border: #8fc4ff; /* linchpin-theme.json dark accent.border */
+  --state-hover: #293c52; /* linchpin-theme.json dark state.hover */
+  --state-selected: #2b4868; /* linchpin-theme.json dark state.selected */
+  --status-bad-fg: #ffb5bd; /* linchpin-theme.json dark status.bad.fg */
+  --status-warn-bg: #40331d; /* linchpin-theme.json dark status.warn.bg */
+} }

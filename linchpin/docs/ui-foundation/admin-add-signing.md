@@ -41,7 +41,7 @@ existing live status treatment. Verify navigation, dark appearance and
 enlarged text, and inspect the accessibility tree with each screenshot.
 
 The [signing handoff](../../../docs/operations/signing-prototype-install-handoff.md)
-and #203 own deployment and qualification. The [firm plugin ADR](../../../docs/adr/linchpin-dev/0007-firm-plugin-host.md)
+and #203 own deployment and qualification. The [firm plugin ADR](../../../docs/adr/linchpin/0007-firm-plugin-host.md)
 and #81/#82 own package validation, approval and dispatch. This fixture
 models checks only. No package install, server changes, email or provider
 requests occur, and setup cannot be marked complete from fixture results.

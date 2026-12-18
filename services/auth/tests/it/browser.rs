@@ -41,6 +41,27 @@ async fn signed_in_navigation_is_session_bound_and_styles_are_same_origin() {
 }
 
 #[tokio::test]
+async fn auth_stylesheet_compiles_shared_browser_tokens() {
+    let (router, _, _, _, _) = browser();
+    let addr = peer([10, 4, 0, 1]);
+    let css = send(&router, with_peer(request("GET", "/auth.css", None, None, None, ""), addr)).await;
+    assert_eq!(css.status(), StatusCode::OK);
+    assert_eq!(css.headers()[header::CONTENT_TYPE], "text/css; charset=utf-8");
+    let css = text(css).await;
+    assert_eq!(
+        css,
+        concat!(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/browser-tokens.css")), "\n", include_str!("../../src/auth.css"))
+    );
+    for role in ["--text-normal:", "--surface-background:", "--line-focus:", "--size-control-md:", "--type-family:"] {
+        assert!(css.contains(role), "missing shared role {role}");
+    }
+    assert!(css.contains("prefers-color-scheme: dark") && css.contains("var(--line-focus)"));
+    for copy in ["--ink:", "--navy:", "--canvas:", "--panel:", "--selection:", "--control-height:"] {
+        assert!(!css.contains(copy), "independent Auth role {copy} must not be copied");
+    }
+}
+
+#[tokio::test]
 async fn staff_app_sign_in_returns_only_to_an_app_path() {
     let (router, sink, _, _dir, _) = browser();
     let addr = peer([10, 4, 0, 1]);

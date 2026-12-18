@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use super::{
     PilotError, PullError,
-    tailscale_auth::{ApprovalLink, authenticated_hostname, parse_approval_line, read_output_line},
+    tailscale_auth::{ApprovalLink, SavedIdentity, authenticated_hostname, parse_approval_line, read_output_line},
     wslc::{PreparedImages, run_wslc},
 };
 
@@ -119,8 +119,11 @@ pub(super) fn persist(file: &mut File, value: &str) -> Result<(), PullError> {
     file.write_all(value.as_bytes()).and_then(|()| file.sync_all()).map_err(|_| PullError)
 }
 
-/// Creates a device once, or resumes the exact saved container. An interrupted
-/// creation with no recorded container ID requires operator recovery.
+/// Creates a device once, or resumes the exact saved container and identity.
+/// A saved hostname pins reconnection to the same tailnet and node: a device
+/// that reappears elsewhere fails closed as untrusted saved state. An
+/// interrupted creation with no recorded container ID requires operator
+/// recovery.
 pub fn connect(images: &PreparedImages, mut approval: impl FnMut(ApprovalLink)) -> Result<StaffDevice, PilotError> {
     let image = images.image_id("tailscale").ok_or(PullError)?;
     let wslc = wslc_path()?;
@@ -137,7 +140,7 @@ pub fn connect(images: &PreparedImages, mut approval: impl FnMut(ApprovalLink)) 
     (&intent).take(1025).read_to_end(&mut raw).map_err(|_| PullError)?;
     let saved = String::from_utf8(raw).map_err(|_| PilotError::SavedState)?;
     let resuming = !saved.is_empty();
-    let (token, id) = if saved.is_empty() {
+    let (token, id, saved_identity) = if saved.is_empty() {
         let random = tempfile::Builder::new().prefix("pilot-").rand_bytes(24).tempdir_in(&root).map_err(|_| PullError)?;
         let token = random.path().file_name().and_then(|name| name.to_str()).ok_or(PullError)?.to_owned();
         if !valid_token(&token) {
@@ -171,16 +174,22 @@ pub fn connect(images: &PreparedImages, mut approval: impl FnMut(ApprovalLink)) 
         }
         inspect(&wslc, &id, image, &token, &volume)?;
         persist(&mut intent, &format!("{id}\n"))?;
-        (token, id)
+        (token, id, None)
     } else {
         let mut lines = saved.lines();
-        let (Some(token), Some(saved_image), Some(id), None) = (lines.next(), lines.next(), lines.next(), lines.next()) else {
+        let (token, saved_image, id, saved_hostname, extra) = (lines.next(), lines.next(), lines.next(), lines.next(), lines.next());
+        let (Some(token), Some(saved_image), Some(id), None) = (token, saved_image, id, extra) else {
             return Err(PilotError::SavedState);
         };
         if saved.len() > 1024 || !saved.ends_with('\n') || !valid_token(token) || saved_image != image || !full_id(id) {
             return Err(PilotError::SavedState);
         }
-        (token.to_owned(), id.to_owned())
+        // A saved hostname pins reconnection to the enrolled tailnet and node.
+        let identity = match saved_hostname {
+            Some(hostname) => Some(SavedIdentity::parse(hostname).ok_or(PilotError::SavedState)?),
+            None => None,
+        };
+        (token.to_owned(), id.to_owned(), identity)
     };
     let volume = format!("linchpin-{token}-tailscale");
     let running = match inspect(&wslc, &id, image, &token, &volume) {
@@ -192,19 +201,30 @@ pub fn connect(images: &PreparedImages, mut approval: impl FnMut(ApprovalLink)) 
         run_wslc(&wslc, &["start", &id], Stdio::null(), None, 30)?;
     }
     let status = ["exec", &id, CLI, SOCKET, "status", "--json"];
-    let mut connected = None;
+    let mut status_bytes = None;
     for _ in 0..10 {
         if let Ok(bytes) = capture(&wslc, &status) {
-            connected = authenticated_hostname(&bytes);
+            status_bytes = Some(bytes);
             break;
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    let hostname = match connected {
-        Some(host) => host,
-        None => {
+    // A reachable but unauthenticated node (for example `NeedsLogin`) still needs approval.
+    let status_bytes = match status_bytes {
+        Some(bytes) if authenticated_hostname(&bytes).is_some() => bytes,
+        _ => {
             request_approval(&wslc, &id, &mut approval)?;
-            authenticated_hostname(&capture(&wslc, &status)?).ok_or(PullError)?
+            capture(&wslc, &status)?
+        }
+    };
+    let hostname = match &saved_identity {
+        // Reconnecting to another tailnet or hostname must not adopt it silently.
+        Some(identity) if !identity.accepts(&status_bytes) => return Err(PilotError::SavedState),
+        Some(identity) => identity.hostname().to_owned(),
+        None => {
+            let hostname = authenticated_hostname(&status_bytes).ok_or(PullError)?;
+            persist(&mut intent, &format!("{hostname}\n"))?;
+            hostname
         }
     };
     Ok(StaffDevice { container_id: id, hostname, token, root })

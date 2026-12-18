@@ -1,13 +1,18 @@
 //! Synthetic Windows staff stack. No production enrolment or recipient ingress.
-use std::{fs::OpenOptions, io::Read, path::Path, process::Stdio};
+//!
+//! Preparation is driven by the append-only `staff_journal`, which is the single
+//! owner of the `staff-stack` file. Each step is recorded before the next one
+//! depends on it, so an interrupted run resumes from the first missing step.
+use std::{io::Read, path::Path, process::Stdio};
 
 use serde_json::Value;
 use zeroize::Zeroizing;
 
 use super::{
-    PilotError, PullError, serve_policy,
-    tailscale_device::{CLI, SOCKET, StaffDevice, capture, full_id, persist, wslc_path},
-    wslc::{PreparedImages, run_wslc},
+    PilotError, PullError, full_id, serve_policy,
+    staff_journal::{self, Binding, Event, JournalError, LegacyRecord, Opened, StaffJournal, Step},
+    tailscale_device::{CLI, SOCKET, StaffDevice, capture, wslc_path},
+    wslc::{PreparedImages, run_wslc, run_wslc_stdin},
 };
 
 pub const ADMIN_EMAIL: &str = "admin@example.invalid";
@@ -54,10 +59,22 @@ fn inspect(wslc: &Path, id: &str, name: &str, image: &str, network: &str, mounts
     record["State"]["Running"].as_bool().ok_or(PullError)
 }
 
-fn create(wslc: &Path, name: &str, image: &str, network: &str, mounts: &[&str], args: &[&str], retain: bool) -> Result<String, PullError> {
+fn create(
+    wslc: &Path,
+    name: &str,
+    image: &str,
+    network: &str,
+    mounts: &[&str],
+    args: &[&str],
+    retain: bool,
+    interactive: bool,
+) -> Result<String, PullError> {
     let mut command = vec!["create", "--pull", "never", "--name", name, "--network", network];
     if retain {
         command.extend(["--restart", "always"]);
+    }
+    if interactive {
+        command.push("--interactive");
     }
     for mount in mounts {
         command.extend(["--mount", mount]);
@@ -72,12 +89,51 @@ fn create(wslc: &Path, name: &str, image: &str, network: &str, mounts: &[&str], 
     Ok(id.to_owned())
 }
 
-fn once(wslc: &Path, name: &str, image: &str, network: &str, mounts: &[&str], args: &[&str]) -> Result<Vec<u8>, PullError> {
-    let id = create(wslc, name, image, network, mounts, args, false)?;
-    let output = capture(wslc, &["start", "--attach", &id]);
-    let cleanup = run_wslc(wslc, &["remove", "--force", &id], Stdio::null(), None, 30);
-    cleanup?;
-    output
+/// Run a helper. A container left behind under the same deterministic name means
+/// a previous run was interrupted mid-step, so its outcome is unknown: fail
+/// closed rather than guess. A helper is removed (never forced) only after it
+/// exited successfully; on attach failure or timeout it is left in place, so its
+/// leftover name makes the interrupted step fail closed instead of re-running a
+/// non-idempotent side effect. Callers record intent before any such step.
+fn once(wslc: &Path, name: &str, image: &str, network: &str, mounts: &[&str], args: &[&str]) -> Result<Vec<u8>, PilotError> {
+    if capture(wslc, &["container", "inspect", name]).is_ok() {
+        return Err(PilotError::SavedState);
+    }
+    let id = create(wslc, name, image, network, mounts, args, false, false)?;
+    let output = capture(wslc, &["start", "--attach", &id])?;
+    remove_exited(wslc, &id);
+    Ok(output)
+}
+
+fn once_stdin(wslc: &Path, name: &str, image: &str, mounts: &[&str], args: &[&str], input: &[u8]) -> Result<(), PilotError> {
+    if capture(wslc, &["container", "inspect", name]).is_ok() {
+        return Err(PilotError::SavedState);
+    }
+    let id = create(wslc, name, image, "none", mounts, args, false, true)?;
+    run_wslc_stdin(wslc, &["start", "--attach", "--interactive", &id], input, 30)?;
+    remove_exited(wslc, &id);
+    Ok(())
+}
+
+/// Removes a helper that has already exited successfully. Not forced, so a
+/// container still running is never killed. A failed removal leaves a stopped
+/// helper whose step is already complete; it is ignored rather than turning a
+/// finished step into a failure.
+fn remove_exited(wslc: &Path, id: &str) {
+    let _ = run_wslc(wslc, &["remove", id], Stdio::null(), None, 30);
+}
+
+/// Create a named service container, or adopt the identical one a previous
+/// interrupted run left behind before its ID was recorded. A container present
+/// but not exactly what this run would create fails closed; nothing is removed.
+fn create_service(wslc: &Path, name: &str, image: &str, network: &str, mounts: &[&str], args: &[&str]) -> Result<String, PilotError> {
+    if let Ok(bytes) = capture(wslc, &["container", "inspect", name]) {
+        let records: [Value; 1] = serde_json::from_slice(&bytes).map_err(|_| PilotError::SavedState)?;
+        let id = records[0]["Id"].as_str().ok_or(PilotError::SavedState)?.to_owned();
+        inspect(wslc, &id, name, image, network, mounts, args, true).map_err(|_| PilotError::SavedState)?;
+        return Ok(id);
+    }
+    create(wslc, name, image, network, mounts, args, true, false).map_err(PilotError::from)
 }
 
 fn serve(wslc: &Path, device: &StaffDevice) -> Result<(), PullError> {
@@ -105,7 +161,72 @@ fn serve(wslc: &Path, device: &StaffDevice) -> Result<(), PullError> {
     Ok(())
 }
 
-pub fn start(images: &PreparedImages, device: &StaffDevice, mut progress: impl FnMut(&'static str)) -> Result<RunningPilot, PilotError> {
+fn journal_error(error: JournalError) -> PilotError {
+    match error {
+        JournalError::Io => PilotError::Operation,
+        JournalError::SavedState => PilotError::SavedState,
+    }
+}
+
+fn binding_matches(binding: &Binding, device: &StaffDevice, images: [&str; 4]) -> bool {
+    binding.device_container_id == device.container_id
+        && binding.hostname == device.hostname
+        && binding.init_image_id == images[0]
+        && binding.auth_image_id == images[1]
+        && binding.web_image_id == images[2]
+        && binding.share_image_id == images[3]
+}
+
+fn legacy_matches(record: &LegacyRecord, device: &StaffDevice, images: [&str; 4]) -> bool {
+    record.device_container_id == device.container_id
+        && record.hostname == device.hostname
+        && record.init_image_id == images[0]
+        && record.auth_image_id == images[1]
+        && record.web_image_id == images[2]
+        && record.share_image_id == images[3]
+}
+
+/// The Auth installation id from `fresh-init`/`resume-init` output. The journal
+/// stores it verbatim, so it must already satisfy the journal's own rule.
+fn auth_identity(output: &[u8]) -> Result<String, PullError> {
+    let identity = std::str::from_utf8(output).map_err(|_| PullError)?.trim().strip_prefix("auth installation id: ").ok_or(PullError)?;
+    let hex = identity.strip_prefix("lpa_").ok_or(PullError)?;
+    (hex.len() == 32 && hex.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))).then(|| identity.to_owned()).ok_or(PullError)
+}
+
+fn product_id(wslc: &Path, name: &str, helper: &str) -> Result<String, PilotError> {
+    let output = once(wslc, name, helper, "none", &[], &["product-id"])?;
+    let id = std::str::from_utf8(&output).map_err(|_| PilotError::Operation)?.trim();
+    let hex = id.strip_prefix("lps_").ok_or(PilotError::Operation)?;
+    (hex.len() == 32 && hex.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))).then(|| id.to_owned()).ok_or(PilotError::Operation)
+}
+
+fn issue_credential(wslc: &Path, name: &str, image: &str, mounts: &[&str], audience: &str, product: &str, out: &str) -> Result<(), PilotError> {
+    once(
+        wslc,
+        name,
+        image,
+        "none",
+        mounts,
+        &["admission", "credential", "--data-dir", "/state/data", "--audience", audience, "--product-installation-id", product, "--out", out],
+    )
+    .map(|_| ())
+}
+
+fn import_licence(wslc: &Path, helper: &str, fixture: &str, deployment: &str, licence_origin: &str, credential: &str) -> Result<(), PilotError> {
+    let scratch = tempfile::Builder::new().prefix("linchpin-licence-").tempdir().map_err(|_| PilotError::Operation)?;
+    let name = scratch.path().file_name().and_then(|name| name.to_str()).ok_or(PilotError::Operation)?;
+    once_stdin(wslc, name, helper, &[fixture], &["licence", deployment, licence_origin], credential.as_bytes())
+}
+
+pub fn start(
+    images: &PreparedImages,
+    device: &StaffDevice,
+    deployment: &str,
+    licence_origin: &str,
+    credential: &str,
+    mut progress: impl FnMut(&'static str),
+) -> Result<RunningPilot, PilotError> {
     let wslc = wslc_path()?;
     let helper = images.image_id("init").ok_or(PullError)?;
     let auth = images.image_id("auth").ok_or(PullError)?;
@@ -119,14 +240,6 @@ pub fn start(images: &PreparedImages, device: &StaffDevice, mut progress: impl F
     let share_mount = format!("type=volume,source={prefix}-share,target=/state");
     let share_init = format!("type=volume,source={prefix}-share,target=/share");
     let network = format!("container:{}", device.container_id);
-    let stem = device.root.join("staff-stack");
-    let mut journal = OpenOptions::new().read(true).append(true).create(true).open(stem).map_err(|_| PullError)?;
-    journal.try_lock().map_err(|_| PullError)?;
-    let mut raw = Vec::new();
-    (&journal).take(1025).read_to_end(&mut raw).map_err(|_| PullError)?;
-    let saved = String::from_utf8(raw).map_err(|_| PilotError::SavedState)?;
-    let resuming = !saved.is_empty();
-    let binding = format!("{}\n{}\n{helper}\n{auth}\n{web}\n{share}\n", device.container_id, device.hostname);
     let args: [&[&str]; 3] = [
         &["serve", "--config", "/fixture/auth.json", "--admission"],
         &["--config", "/fixture/web.json"],
@@ -147,74 +260,195 @@ pub fn start(images: &PreparedImages, device: &StaffDevice, mut progress: impl F
         ],
     ];
     let mounts: [&[&str]; 3] = [&[&auth_mount, &fixture_read], &[&fixture_read], &[&share_mount]];
-    let ids = if saved.is_empty() {
-        persist(&mut journal, &binding)?;
-        progress("Initializing synthetic firm state…");
-        for suffix in ["fixture", "auth", "share"] {
-            run_wslc(&wslc, &["volume", "create", &format!("{prefix}-{suffix}")], Stdio::null(), None, 30)?;
+    let stem = device.root.join("staff-stack");
+
+    // The journal owns `staff-stack`. A new file is bound to this device and
+    // release; a current file must match them; a legacy file is adopted
+    // read-only, and only when it recorded all three service containers.
+    // `_legacy_lock` holds the legacy journal's exclusive lock for the whole
+    // startup; the legacy bytes are never written.
+    let (mut journal, legacy_ids, _legacy_lock) = match staff_journal::open(&stem).map_err(journal_error)? {
+        Opened::New(journal) => {
+            let mut journal = journal;
+            let binding = Binding {
+                device_container_id: device.container_id.clone(),
+                hostname: device.hostname.clone(),
+                init_image_id: helper.to_owned(),
+                auth_image_id: auth.to_owned(),
+                web_image_id: web.to_owned(),
+                share_image_id: share.to_owned(),
+                helper_suffix: staff_journal::new_helper_suffix().map_err(journal_error)?,
+            };
+            journal.initialize(binding).map_err(journal_error)?;
+            (Some(journal), None, None)
         }
-        once(&wslc, &format!("{prefix}-prepare"), helper, "none", &[&fixture, &auth_init, &share_init], &["prepare", &device.hostname])?;
-        let identity = once(
-            &wslc,
-            &format!("{prefix}-auth-init"),
-            auth,
-            "none",
-            &[&auth_mount],
-            &["fresh-init", "--data-dir", "/state/data", "--admin-email", ADMIN_EMAIL, "--admin-name", "Synthetic Admin"],
-        )?;
-        let identity = std::str::from_utf8(&identity).map_err(|_| PullError)?.trim().strip_prefix("auth installation id: ").ok_or(PullError)?;
-        if !identity
-            .strip_prefix("lpa_")
-            .is_some_and(|id| !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
-        {
-            return Err(PullError.into());
+        Opened::Current(journal) => {
+            let binding = journal.binding().ok_or(PilotError::SavedState)?;
+            if !binding_matches(binding, device, [helper, auth, web, share]) {
+                return Err(PilotError::SavedState);
+            }
+            (Some(journal), None, None)
         }
-        once(
-            &wslc,
-            &format!("{prefix}-auth-credential"),
-            auth,
-            "none",
-            &[&auth_mount, &fixture],
-            &[
-                "admission",
-                "credential",
-                "--data-dir",
-                "/state/data",
-                "--audience",
-                "linchpin:web:session",
-                "--product-installation-id",
-                identity,
-                "--out",
-                "/fixture/web.credential",
-            ],
-        )?;
-        once(&wslc, &format!("{prefix}-web-config"), helper, "none", &[&fixture], &["web", identity, &device.hostname])?;
-        let mut ids = Vec::new();
-        for (i, image) in [auth, web, share].into_iter().enumerate() {
-            ids.push(create(&wslc, &format!("{prefix}-{}", ROLES[i]), image, &network, mounts[i], args[i], true)?);
+        Opened::Legacy(record, lock) => {
+            if !legacy_matches(&record, device, [helper, auth, web, share]) {
+                return Err(PilotError::SavedState);
+            }
+            (None, Some(record.container_ids.ok_or(PilotError::SavedState)?), Some(lock))
         }
-        persist(&mut journal, &format!("{}\n", ids.join("\n")))?;
-        ids
-    } else {
-        let ids = saved
-            .strip_prefix(&binding)
-            .filter(|suffix| suffix.ends_with('\n'))
-            .ok_or(PilotError::SavedState)?
-            .lines()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        if ids.len() != ROLES.len() || ids.iter().any(|id| !full_id(id)) {
-            return Err(PilotError::SavedState);
-        }
-        ids
     };
+    let suffix = journal.as_ref().and_then(StaffJournal::binding).map(|binding| binding.helper_suffix.clone());
+
+    let mut ids = legacy_ids;
+    let mut licence_validated = false;
+    if let Some(journal) = journal.as_mut() {
+        progress("Preparing the synthetic firm…");
+        loop {
+            let suffix = suffix.as_deref().ok_or(PilotError::SavedState)?;
+            match staff_journal::next_step(journal.events()).map_err(journal_error)? {
+                Step::Done => break,
+                Step::PrepareFixture => {
+                    // The prepare helper regenerates the CA and keys, so record the
+                    // intent first: a crash leaves `FixturePrepareStarted` without
+                    // `FixturePrepared` and the planner then fails closed.
+                    journal.append(Event::FixturePrepareStarted).map_err(journal_error)?;
+                    for volume in ["fixture", "auth", "share"] {
+                        run_wslc(&wslc, &["volume", "create", &format!("{prefix}-{volume}")], Stdio::null(), None, 30)?;
+                    }
+                    once(
+                        &wslc,
+                        &format!("{prefix}-{suffix}-prepare"),
+                        helper,
+                        "none",
+                        &[&fixture, &auth_init, &share_init],
+                        &["prepare", &device.hostname],
+                    )?;
+                    journal.append(Event::FixturePrepared).map_err(journal_error)?;
+                }
+                Step::StartAuthInit => {
+                    journal.append(Event::AuthInitStarted).map_err(journal_error)?;
+                    let output = once(
+                        &wslc,
+                        &format!("{prefix}-{suffix}-auth-init"),
+                        auth,
+                        "none",
+                        &[&auth_mount],
+                        &["fresh-init", "--data-dir", "/state/data", "--admin-email", ADMIN_EMAIL, "--admin-name", "Synthetic Admin"],
+                    )?;
+                    journal.append(Event::AuthInstallationId(auth_identity(&output)?)).map_err(journal_error)?;
+                }
+                Step::ResumeAuthInit => {
+                    let output = once(
+                        &wslc,
+                        &format!("{prefix}-{suffix}-auth-resume"),
+                        auth,
+                        "none",
+                        &[&auth_mount],
+                        &["resume-init", "--data-dir", "/state/data", "--admin-email", ADMIN_EMAIL, "--admin-name", "Synthetic Admin"],
+                    )?;
+                    journal.append(Event::AuthInstallationId(auth_identity(&output)?)).map_err(journal_error)?;
+                }
+                Step::IssueWebCredential => {
+                    let identity = journal.auth_installation_id().ok_or(PilotError::SavedState)?.to_owned();
+                    journal.append(Event::WebCredentialStarted).map_err(journal_error)?;
+                    issue_credential(
+                        &wslc,
+                        &format!("{prefix}-{suffix}-web-credential"),
+                        auth,
+                        &[&auth_mount, &fixture],
+                        "linchpin:web:session",
+                        &identity,
+                        "/fixture/web.credential",
+                    )?;
+                    journal.append(Event::WebCredentialPersisted).map_err(journal_error)?;
+                }
+                Step::SignInstallationId => {
+                    let id = product_id(&wslc, &format!("{prefix}-{suffix}-sign-installation"), helper)?;
+                    journal.append(Event::SignInstallationId(id)).map_err(journal_error)?;
+                }
+                Step::ShareInstallationId => {
+                    let id = product_id(&wslc, &format!("{prefix}-{suffix}-share-installation"), helper)?;
+                    journal.append(Event::ShareInstallationId(id)).map_err(journal_error)?;
+                }
+                Step::IssueSignCredential => {
+                    let product = journal.sign_installation_id().ok_or(PilotError::SavedState)?.to_owned();
+                    journal.append(Event::SignCredentialStarted).map_err(journal_error)?;
+                    issue_credential(
+                        &wslc,
+                        &format!("{prefix}-{suffix}-sign-credential"),
+                        auth,
+                        &[&auth_mount, &fixture],
+                        "linchpin:sign:management",
+                        &product,
+                        "/fixture/sign.credential",
+                    )?;
+                    journal.append(Event::SignCredentialPersisted).map_err(journal_error)?;
+                }
+                Step::IssueShareCredential => {
+                    let product = journal.share_installation_id().ok_or(PilotError::SavedState)?.to_owned();
+                    journal.append(Event::ShareCredentialStarted).map_err(journal_error)?;
+                    issue_credential(
+                        &wslc,
+                        &format!("{prefix}-{suffix}-share-credential"),
+                        auth,
+                        &[&auth_mount, &fixture],
+                        "linchpin:share:management",
+                        &product,
+                        "/fixture/share.credential",
+                    )?;
+                    journal.append(Event::ShareCredentialPersisted).map_err(journal_error)?;
+                }
+                Step::WriteWebConfiguration => {
+                    let identity = journal.auth_installation_id().ok_or(PilotError::SavedState)?.to_owned();
+                    let sign = journal.sign_installation_id().ok_or(PilotError::SavedState)?.to_owned();
+                    let share = journal.share_installation_id().ok_or(PilotError::SavedState)?.to_owned();
+                    journal.append(Event::WebConfigurationStarted).map_err(journal_error)?;
+                    once(
+                        &wslc,
+                        &format!("{prefix}-{suffix}-web-config"),
+                        helper,
+                        "none",
+                        &[&fixture],
+                        &["web", &identity, &device.hostname, deployment, licence_origin, &sign, &share],
+                    )?;
+                    journal.append(Event::WebConfigurationPersisted).map_err(journal_error)?;
+                }
+                Step::CreateAuthContainer => {
+                    let id = create_service(&wslc, &format!("{prefix}-auth"), auth, &network, mounts[0], args[0])?;
+                    journal.append(Event::AuthServiceContainerId(id)).map_err(journal_error)?;
+                }
+                Step::CreateWebContainer => {
+                    let id = create_service(&wslc, &format!("{prefix}-linchpin-web"), web, &network, mounts[1], args[1])?;
+                    journal.append(Event::WebServiceContainerId(id)).map_err(journal_error)?;
+                }
+                Step::CreateShareContainer => {
+                    let id = create_service(&wslc, &format!("{prefix}-share"), share, &network, mounts[2], args[2])?;
+                    journal.append(Event::ShareServiceContainerId(id)).map_err(journal_error)?;
+                }
+                Step::ImportLicence => {
+                    import_licence(&wslc, helper, &fixture, deployment, licence_origin, credential)?;
+                    journal.append(Event::LicenceImported).map_err(journal_error)?;
+                    licence_validated = true;
+                }
+            }
+        }
+        ids = staff_journal::service_ids(journal.events());
+    }
+    let ids = ids.ok_or(PilotError::SavedState)?;
+
+    // The licence is validated on every start before services begin, including
+    // when the journal is already complete (`Step::Done`) or legacy and the
+    // preparation loop did not run. The helper is non-overwriting on a match and
+    // refuses a mismatch, so re-running it is safe.
+    if !licence_validated {
+        import_licence(&wslc, helper, &fixture, deployment, licence_origin, credential)?;
+    }
+
     progress("Starting Auth, Web and Share…");
     for (i, (id, image)) in ids.iter().zip([auth, web, share]).enumerate() {
-        let running = match inspect(&wslc, id, &format!("{prefix}-{}", ROLES[i]), image, &network, mounts[i], args[i], true) {
-            Ok(running) => running,
-            Err(_) if resuming => return Err(PilotError::SavedState),
-            Err(error) => return Err(error.into()),
-        };
+        // A container that does not exactly match what this run recorded cannot
+        // be adopted; never remove or overwrite it.
+        let running =
+            inspect(&wslc, id, &format!("{prefix}-{}", ROLES[i]), image, &network, mounts[i], args[i], true).map_err(|_| PilotError::SavedState)?;
         if !running {
             run_wslc(&wslc, &["start", id], Stdio::null(), None, 30)?;
         }
@@ -244,7 +478,7 @@ impl RunningPilot {
         let wslc = wslc_path()?;
         let scratch = tempfile::Builder::new().prefix("linchpin-code-").tempdir().map_err(|_| PullError)?;
         let name = scratch.path().file_name().and_then(|name| name.to_str()).ok_or(PullError)?;
-        let id = create(&wslc, name, &self.helper, "none", &[&self.auth_mount], &["code"], false)?;
+        let id = create(&wslc, name, &self.helper, "none", &[&self.auth_mount], &["code"], false, false)?;
         use std::{
             os::windows::process::CommandExt,
             process::Command,

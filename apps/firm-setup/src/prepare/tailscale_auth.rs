@@ -1,4 +1,5 @@
-//! Parsers for untrusted Tailscale output. Neither parser logs its input.
+//! Parsers for untrusted Tailscale output and for a device's saved identity.
+//! Neither parser logs its input.
 
 use serde::Deserialize;
 use std::io::{self, BufRead, Read};
@@ -70,6 +71,25 @@ struct Device {
     dns_name: String,
 }
 
+/// Whether `name` is a syntactically valid Tailscale device DNS name:
+/// at least one node label under a `*.ts.net` tailnet suffix.
+fn valid_hostname(name: &str) -> bool {
+    if name.len() > 253 || !name.is_ascii() {
+        return false;
+    }
+    let labels: Vec<_> = name.split('.').collect();
+    if labels.len() < 4 || !labels[labels.len() - 2].eq_ignore_ascii_case("ts") || !labels[labels.len() - 1].eq_ignore_ascii_case("net") {
+        return false;
+    }
+    !labels.iter().any(|label| {
+        label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
 /// Return the validated device DNS hostname only when the backend is Running.
 /// The hostname may identify the user or organisation; do not log it.
 pub fn authenticated_hostname(json: &[u8]) -> Option<String> {
@@ -82,23 +102,36 @@ pub fn authenticated_hostname(json: &[u8]) -> Option<String> {
     }
     let name = status.device?.dns_name;
     let name = name.strip_suffix('.').unwrap_or(&name);
-    if name.len() > 253 || !name.is_ascii() {
-        return None;
+    valid_hostname(name).then(|| name.to_ascii_lowercase())
+}
+
+/// The authenticated hostname of one enrolled device, persisted so a restart
+/// reconnects the same identity without re-enrolling.
+///
+/// A device that reappears on another tailnet or under another hostname is
+/// refused rather than silently adopted, so a stale or misconfigured daemon
+/// cannot attach this device's saved state to an unexpected network. The
+/// expected identity is the device's own saved hostname; there is deliberately
+/// no injected domain or default, so no production value is hard-coded here.
+pub struct SavedIdentity(String);
+
+impl SavedIdentity {
+    /// Validate and normalize a hostname read from saved state or live status.
+    pub fn parse(hostname: &str) -> Option<Self> {
+        let hostname = hostname.strip_suffix('.').unwrap_or(hostname);
+        valid_hostname(hostname).then(|| Self(hostname.to_ascii_lowercase()))
     }
-    let labels: Vec<_> = name.split('.').collect();
-    if labels.len() < 4 || !labels[labels.len() - 2].eq_ignore_ascii_case("ts") || !labels[labels.len() - 1].eq_ignore_ascii_case("net") {
-        return None;
+
+    /// The normalized hostname to persist and compare against.
+    pub fn hostname(&self) -> &str {
+        &self.0
     }
-    if labels.iter().any(|label| {
-        label.is_empty()
-            || label.len() > 63
-            || label.starts_with('-')
-            || label.ends_with('-')
-            || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    }) {
-        return None;
+
+    /// Whether a `status --json` result authenticates exactly this hostname.
+    /// Not running, a different hostname, or a different tailnet all refuse.
+    pub fn accepts(&self, json: &[u8]) -> bool {
+        authenticated_hostname(json).as_deref() == Some(self.0.as_str())
     }
-    Some(name.to_ascii_lowercase())
 }
 
 #[cfg(test)]
@@ -156,5 +189,30 @@ mod tests {
             assert!(authenticated_hostname(status.as_bytes()).is_none());
         }
         assert!(authenticated_hostname(&vec![b' '; 1024 * 1024 + 1]).is_none());
+    }
+
+    #[test]
+    fn saved_identity_locks_reconnection_to_the_same_tailnet_and_hostname() {
+        let saved = SavedIdentity::parse("device.example-tailnet.ts.net").unwrap();
+        assert_eq!(saved.hostname(), "device.example-tailnet.ts.net");
+        assert!(saved.accepts(br#"{"BackendState":"Running","Self":{"DNSName":"device.example-tailnet.ts.net."}}"#));
+        // Another tailnet, and another host in the same tailnet, both refuse.
+        assert!(!saved.accepts(br#"{"BackendState":"Running","Self":{"DNSName":"device.other-tailnet.ts.net."}}"#));
+        assert!(!saved.accepts(br#"{"BackendState":"Running","Self":{"DNSName":"intruder.example-tailnet.ts.net."}}"#));
+        for status in [
+            r#"{"BackendState":"NeedsLogin","Self":{"DNSName":"device.example-tailnet.ts.net."}}"#,
+            r#"{"BackendState":"Running","Self":null}"#,
+            "not json",
+        ] {
+            assert!(!saved.accepts(status.as_bytes()), "accepted {status}");
+        }
+    }
+
+    #[test]
+    fn saved_identity_normalizes_valid_hosts_and_rejects_invalid_ones() {
+        assert_eq!(SavedIdentity::parse("DEVICE.Example-Tailnet.TS.NET.").unwrap().hostname(), "device.example-tailnet.ts.net");
+        for value in ["", "ts.net.", "device.ts.net.evil", "-device.example.ts.net", "device..example.ts.net", "device.example.ts.net/path"] {
+            assert!(SavedIdentity::parse(value).is_none(), "accepted {value}");
+        }
     }
 }

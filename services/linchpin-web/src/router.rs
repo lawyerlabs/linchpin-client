@@ -399,7 +399,7 @@ fn missing(shell: &Shell) -> Response {
 const MANIFEST: &str = include_str!("../assets/manifest.webmanifest");
 const SERVICE_WORKER: &str = include_str!("../assets/sw.js");
 const SHELL_JS: &str = include_str!("../assets/shell.js");
-const SHELL_CSS: &str = include_str!("../assets/shell.css");
+const SHELL_CSS: &str = concat!(include_str!("../../../assets/browser-tokens.css"), "\n", include_str!("../assets/shell.css"));
 const OFFLINE: &str = include_str!("../assets/offline.html");
 const BRAND_MARK: &str = include_str!("../assets/linchpin-favicon.svg");
 const ICON_192: &[u8] = include_bytes!("../assets/icon-192.png");

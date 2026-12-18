@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/internal/modelpolicy"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/internal/modelpolicy"
 )
 
 type handlerConnectionStatus struct{}

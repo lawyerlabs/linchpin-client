@@ -1,6 +1,6 @@
 use super::*;
 use crate::prepare::{ImageEngine, PullError, feed::FeedError};
-use crate::release::tests::{synthetic_v2, synthetic_v2_release, verify_synthetic};
+use crate::release::tests::{synthetic_v3, synthetic_v3_release, verify_synthetic};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
@@ -34,7 +34,7 @@ fn feed(values: Vec<Result<Vec<u8>, FeedError>>) -> Feed {
 
 #[test]
 fn decline_never_fetches_again_or_writes() {
-    let raw = synthetic_v2("published");
+    let raw = synthetic_v3("published");
     let feed = feed(vec![Ok(raw)]);
     let dir = tempfile::tempdir().unwrap();
     let candidate = preview_with(&feed, verify_synthetic).unwrap();
@@ -46,10 +46,10 @@ fn decline_never_fetches_again_or_writes() {
 
 #[test]
 fn changed_or_unavailable_feed_never_pulls_or_writes() {
-    let raw = synthetic_v2("published");
+    let raw = synthetic_v3("published");
     let mut changed = raw.clone();
     changed.push(b' ');
-    for next in [Ok(changed), Ok(synthetic_v2("withdrawn")), Err(FeedError::Unavailable)] {
+    for next in [Ok(changed), Ok(synthetic_v3("withdrawn")), Err(FeedError::Unavailable)] {
         let feed = feed(vec![Ok(raw.clone()), next]);
         let dir = tempfile::tempdir().unwrap();
         let candidate = preview_with(&feed, verify_synthetic).unwrap();
@@ -62,7 +62,7 @@ fn changed_or_unavailable_feed_never_pulls_or_writes() {
 
 #[test]
 fn partial_failure_is_journalled_and_stops_pulling() {
-    let raw = synthetic_v2("published");
+    let raw = synthetic_v3("published");
     let feed = feed(vec![Ok(raw.clone()), Ok(raw)]);
     let dir = tempfile::tempdir().unwrap();
     let candidate = preview_with(&feed, verify_synthetic).unwrap();
@@ -77,7 +77,7 @@ fn partial_failure_is_journalled_and_stops_pulling() {
 
 #[test]
 fn successful_pull_is_journalled() {
-    let raw = synthetic_v2("published");
+    let raw = synthetic_v3("published");
     let feed = feed(vec![Ok(raw.clone()), Ok(raw)]);
     let dir = tempfile::tempdir().unwrap();
     let candidate = preview_with(&feed, verify_synthetic).unwrap();
@@ -88,7 +88,7 @@ fn successful_pull_is_journalled() {
 
 #[test]
 fn corrupt_accepted_state_fails_before_engine_and_journal() {
-    let raw = synthetic_v2("published");
+    let raw = synthetic_v3("published");
     let feed = feed(vec![Ok(raw.clone()), Ok(raw)]);
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("accepted-release.json"), b"invalid").unwrap();
@@ -104,7 +104,7 @@ fn corrupt_accepted_state_fails_before_engine_and_journal() {
 
 #[test]
 fn journal_failure_prevents_pulls_and_is_uncertain() {
-    let raw = synthetic_v2("published");
+    let raw = synthetic_v3("published");
     let feed = feed(vec![Ok(raw.clone()), Ok(raw)]);
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("preparation-outcome.lock"), b"").unwrap();
@@ -126,7 +126,7 @@ fn failed_journal_publication_reports_uncertain_even_after_successful_pulls() {
             Ok(reference.into())
         }
     }
-    let raw = synthetic_v2("published");
+    let raw = synthetic_v3("published");
     let feed = feed(vec![Ok(raw.clone()), Ok(raw)]);
     let dir = tempfile::tempdir().unwrap();
     let candidate = preview_with(&feed, verify_synthetic).unwrap();
@@ -138,7 +138,7 @@ fn failed_journal_publication_reports_uncertain_even_after_successful_pulls() {
 }
 
 fn prepare_revision(directory: &Path, revision: u64, release_id: &str, engine: &mut Engine) -> Result<Completion, Error> {
-    let raw = synthetic_v2_release(revision, release_id, "published");
+    let raw = synthetic_v3_release(revision, release_id, "published");
     let feed = feed(vec![Ok(raw.clone()), Ok(raw)]);
     let candidate = preview_with(&feed, verify_synthetic).unwrap();
     execute_with(candidate, Choice::Confirm, &feed, directory, engine, verify_synthetic)
@@ -183,7 +183,7 @@ fn guard_is_held_during_engine_access() {
             Ok(reference.into())
         }
     }
-    let raw = synthetic_v2("published");
+    let raw = synthetic_v3("published");
     let feed = feed(vec![Ok(raw.clone()), Ok(raw)]);
     let dir = tempfile::tempdir().unwrap();
     let candidate = preview_with(&feed, verify_synthetic).unwrap();

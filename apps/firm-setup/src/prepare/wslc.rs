@@ -5,7 +5,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::PullError;
-use crate::release::ROLES_V2;
+use crate::release::IMAGE_ROLES;
 
 const MAX_MANIFEST: usize = 1024 * 1024;
 const MAX_INSPECTION: usize = 1024 * 1024;
@@ -75,9 +75,9 @@ pub fn inspect_evidence(reference: &str, manifest: &[u8], inspection: &[u8]) -> 
 
 fn pinned_manifest(reference: &str, manifest: &[u8]) -> Result<Manifest, PullError> {
     let (repository, expected_digest) = reference.split_once('@').ok_or(PullError)?;
-    let known_repository = ROLES_V2.iter().any(|role| repository == format!("ghcr.io/lawyerlabs/linchpin/{role}"));
+    let known_repository = IMAGE_ROLES.iter().any(|role| repository == format!("ghcr.io/lawyerlabs/linchpin/{role}"));
     #[cfg(feature = "windows-pilot")]
-    let known_repository = known_repository || ROLES_V2.iter().any(|role| repository == format!("ghcr.io/lawyerlabs/linchpin-pilot/{role}"));
+    let known_repository = known_repository || IMAGE_ROLES.iter().any(|role| repository == format!("ghcr.io/lawyerlabs/linchpin-pilot/{role}"));
     if !known_repository || manifest.len() > MAX_MANIFEST || digest(manifest) != expected_digest {
         return Err(PullError);
     }
@@ -186,7 +186,7 @@ pub fn prepare_release(
 ) -> Result<PreparedImages, PullError> {
     use std::{io::Read, path::Path, process::Stdio};
 
-    if !release.is_published_v2() {
+    if !release.is_published() {
         return Err(PullError);
     }
     let folder = winsafe::SHGetKnownFolderPath(&winsafe::co::KNOWNFOLDERID::ProgramFiles, winsafe::co::KF::DEFAULT, None).map_err(|_| PullError)?;
@@ -257,33 +257,70 @@ pub(super) fn run_wslc(
     capture: Option<&std::fs::File>,
     timeout_seconds: u64,
 ) -> Result<(), PullError> {
+    run_wslc_inner(executable, args, stdout, capture, timeout_seconds, None)
+}
+
+#[cfg(windows)]
+pub(super) fn run_wslc_stdin(executable: &std::path::Path, args: &[&str], input: &[u8], timeout_seconds: u64) -> Result<(), PullError> {
+    run_wslc_inner(executable, args, std::process::Stdio::null(), None, timeout_seconds, Some(input))
+}
+
+#[cfg(any(windows, test))]
+fn run_wslc_inner(
+    executable: &std::path::Path,
+    args: &[&str],
+    stdout: std::process::Stdio,
+    capture: Option<&std::fs::File>,
+    timeout_seconds: u64,
+    input: Option<&[u8]>,
+) -> Result<(), PullError> {
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
     use std::{
-        os::windows::process::CommandExt,
+        io::Write,
         process::{Command, Stdio},
         time::{Duration, Instant},
     };
-    let mut child = Command::new(executable)
-        .args(args)
-        .creation_flags(0x0800_0000)
-        .stdin(Stdio::null())
+
+    let mut command = Command::new(executable);
+    command.args(args);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    let mut child = command
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(stdout)
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| PullError)?;
     let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
-    loop {
-        let oversized = capture.is_some_and(|file| file.metadata().map_or(true, |meta| meta.len() > MAX_INSPECTION as u64));
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() && !oversized => return Ok(()),
-            Ok(Some(_)) => return Err(PullError),
-            Ok(None) if !oversized && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+    std::thread::scope(|scope| {
+        let writer = match (input, child.stdin.take()) {
+            (Some(input), Some(mut stdin)) => Some(scope.spawn(move || stdin.write_all(input))),
+            (None, None) => None,
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(PullError);
             }
+        };
+        let result = loop {
+            let oversized = capture.is_some_and(|file| file.metadata().map_or(true, |meta| meta.len() > MAX_INSPECTION as u64));
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() && !oversized => break Ok(()),
+                Ok(Some(_)) => break Err(PullError),
+                Ok(None) if !oversized && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(PullError);
+                }
+            }
+        };
+        if writer.is_some_and(|writer| !matches!(writer.join(), Ok(Ok(())))) {
+            return Err(PullError);
         }
-    }
+        result
+    })
 }
 
 #[cfg(test)]
@@ -356,5 +393,13 @@ mod tests {
         let mut record: serde_json::Value = serde_json::from_slice(&inspection).unwrap();
         record[0]["RepoDigests"] = json!([reference]);
         assert!(inspect_evidence(&reference, &bytes, &serde_json::to_vec(&record).unwrap()).is_ok());
+    }
+
+    #[cfg(all(unix, not(windows)))]
+    #[test]
+    fn blocked_stdin_write_is_stopped_by_the_child_deadline() {
+        let input = vec![b'x'; 16 * 1024 * 1024];
+        let result = run_wslc_inner(std::path::Path::new("/bin/sleep"), &["30"], std::process::Stdio::null(), None, 1, Some(&input));
+        assert!(result.is_err());
     }
 }

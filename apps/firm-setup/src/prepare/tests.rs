@@ -1,5 +1,5 @@
 use super::*;
-use crate::release::tests::{synthetic_envelope, synthetic_v2, verify_synthetic};
+use crate::release::tests::{synthetic_envelope, synthetic_v3, verify_synthetic};
 
 #[derive(Default)]
 struct Engine {
@@ -22,11 +22,11 @@ impl ImageEngine for Engine {
 }
 
 #[test]
-fn only_published_v2_can_be_confirmed_and_changed_bytes_never_pull() {
+fn only_published_can_be_confirmed_and_changed_bytes_never_pull() {
     let mut engine = Engine::default();
-    assert!(matches!(inspect_with(&synthetic_envelope(1, "v1", "published"), verify_synthetic), Err(Failure::NotPublishedV2)));
-    assert!(matches!(inspect_with(&synthetic_v2("withdrawn"), verify_synthetic), Err(Failure::NotPublishedV2)));
-    let raw = synthetic_v2("published");
+    assert!(matches!(inspect_with(&synthetic_envelope(1, "v1", "published"), verify_synthetic), Err(Failure::NotPublished)));
+    assert!(matches!(inspect_with(&synthetic_v3("withdrawn"), verify_synthetic), Err(Failure::NotPublished)));
+    let raw = synthetic_v3("published");
     let candidate = inspect_with(&raw, verify_synthetic).unwrap();
     let mut changed = raw.clone();
     changed.push(b' '); // still valid JSON and signature, but not the confirmed envelope
@@ -39,7 +39,7 @@ fn confirmation_reverifies_before_engine_access() {
     fn reject(_: &[u8]) -> Result<VerifiedRelease, VerifyError> {
         Err(VerifyError::Signature)
     }
-    let raw = synthetic_v2("published");
+    let raw = synthetic_v3("published");
     let candidate = inspect_with(&raw, verify_synthetic).unwrap();
     let mut engine = Engine::default();
     assert_eq!(prepare_with(candidate, &raw, &mut engine, reject).unwrap_err().reason, Failure::InvalidRelease(VerifyError::Signature));
@@ -48,7 +48,7 @@ fn confirmation_reverifies_before_engine_access() {
 
 #[test]
 fn pulls_only_verified_references_and_stops_with_partial_progress() {
-    let raw = synthetic_v2("published");
+    let raw = synthetic_v3("published");
     let candidate = inspect_with(&raw, verify_synthetic).unwrap();
     let expected: Vec<_> = candidate.release().manifest().images.iter().map(|image| image.reference.clone()).collect();
     let mut engine = Engine::default();

@@ -180,6 +180,35 @@ async fn service_worker_served_without_session() {
 }
 
 #[tokio::test]
+async fn shell_stylesheet_compiles_shared_browser_tokens() {
+    let response = routes(make_state(false))
+        .oneshot(Request::builder().uri("/app/shell.css").header(header::HOST, HOST).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "text/css; charset=utf-8");
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let css = String::from_utf8(body.to_vec()).unwrap();
+    assert_eq!(
+        css,
+        concat!(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/browser-tokens.css")), "\n", include_str!("../../assets/shell.css"))
+    );
+    for role in [
+        "--text-normal:",
+        "--surface-background:",
+        "--line-focus:",
+        "--size-control-md:",
+        "--radius-control:",
+        "--type-family:",
+        "--elevation-shadow:",
+    ] {
+        assert!(css.contains(role), "missing shared role {role}");
+    }
+    assert!(css.contains("prefers-color-scheme: dark") && css.contains("var(--type-family)"));
+}
+
+#[tokio::test]
 async fn brand_mark_served_without_session() {
     let request = Request::builder().uri("/app/linchpin-favicon.svg").header(header::HOST, HOST).body(Body::empty()).unwrap();
     let response = routes(make_state(false)).oneshot(request).await.unwrap();
@@ -1426,6 +1455,28 @@ fn licence_credential_file_is_created_private_and_reused() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn windows_fixture_plan_origins_satisfy_web_transport_validation() {
+    let fixture = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/firm/windows/wslc-fixture.sh"));
+    for key in ["sign_origin", "share_origin"] {
+        let field = format!("\"{key}\":\"");
+        let value = fixture.split_once(&field).and_then(|(_, rest)| rest.split_once('"')).map(|(value, _)| value).unwrap();
+        linchpin_auth_client::Server::parse(value).unwrap();
+    }
+}
+
+#[test]
+fn licence_missing_credential_is_not_created_on_load() {
+    use linchpin_web::licence::load_credential;
+    let dir = std::env::temp_dir().join(format!("linchpin-web-missing-cred-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("credential");
+    assert!(load_credential(&path).is_err());
+    assert!(!path.exists(), "strict loading must not replace an absent enrolled credential");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 // ── #383: firm name ─────────────────────────────────────────────────────────
 
 mod firm_name {
@@ -2557,14 +2608,26 @@ mod people {
     use std::sync::Mutex;
 
     const UID: &str = "0123456789abcdef0123456789abcdef";
+    const OTHER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const DID: &str = "fedcba9876543210fedcba9876543210";
     const PID: &str = "00112233445566778899aabbccddeeff";
+    const OTHER_SESSION: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 
     #[derive(Default)]
     struct Fake {
         calls: Mutex<Vec<String>>,
         admin_result: Mutex<Option<AuthError>>,
         strict: Mutex<bool>,
+        inactive: Mutex<bool>,
+        staff: Mutex<bool>,
+        list_fails: Mutex<bool>,
+        extra_member: Mutex<bool>,
+        extra_device: Mutex<bool>,
+        extra_passkey: Mutex<bool>,
+        extra_link: Mutex<bool>,
+        no_devices: Mutex<bool>,
+        no_passkeys: Mutex<bool>,
+        no_links: Mutex<bool>,
     }
     impl Fake {
         fn log(&self, s: String) {
@@ -2573,18 +2636,35 @@ mod people {
         fn calls(&self) -> Vec<String> {
             self.calls.lock().unwrap().clone()
         }
+        fn mutations(&self) -> Vec<String> {
+            self.calls().into_iter().filter(|c| c != "list").collect()
+        }
     }
     impl Members for Fake {
         fn list(&self, _: &Secret) -> AuthResult<Vec<Member>> {
             self.log("list".into());
-            Ok(vec![Member {
+            if *self.list_fails.lock().unwrap() {
+                return Err(AuthError::Unavailable);
+            }
+            let mut members = vec![Member {
                 id: UID.into(),
                 email: "a@example.invalid".into(),
                 display_name: "Ada <b>".into(),
-                is_admin: true,
-                active: true,
+                is_admin: !*self.staff.lock().unwrap(),
+                active: !*self.inactive.lock().unwrap(),
                 created_at: 0,
-            }])
+            }];
+            if *self.extra_member.lock().unwrap() {
+                members.push(Member {
+                    id: OTHER.into(),
+                    email: "other@example.invalid".into(),
+                    display_name: "Other".into(),
+                    is_admin: true,
+                    active: true,
+                    created_at: 0,
+                });
+            }
+            Ok(members)
         }
         fn add(&self, _: &Secret, email: &str, name: &str, admin: bool) -> AuthResult<String> {
             self.log(format!("add {email} {name} {admin}"));
@@ -2599,7 +2679,14 @@ mod people {
             self.admin_result.lock().unwrap().take().map_or(Ok(()), Err)
         }
         fn devices(&self, _: &Secret, _: &str) -> AuthResult<Vec<MemberDevice>> {
-            Ok(vec![MemberDevice { id: DID.into(), name: "Laptop".into(), created_at: 0 }])
+            if *self.no_devices.lock().unwrap() {
+                return Ok(vec![]);
+            }
+            let mut devices = vec![MemberDevice { id: DID.into(), name: "Laptop".into(), created_at: 0 }];
+            if *self.extra_device.lock().unwrap() {
+                devices.push(MemberDevice { id: OTHER.into(), name: "Phone".into(), created_at: 0 });
+            }
+            Ok(devices)
         }
         fn revoke_device(&self, _: &Secret, id: &str) -> AuthResult<()> {
             self.log(format!("revoke {id}"));
@@ -2610,7 +2697,14 @@ mod people {
             Ok(Secret::from_string("SYNTH-RECOVERY-CODE".into()))
         }
         fn links(&self, _: &Secret, _: &str) -> AuthResult<Vec<MemberLink>> {
-            Ok(vec![MemberLink { caller_id: DID.into(), display_name: "Bo".into(), email: "bo@example.invalid".into(), created_at: 0 }])
+            if *self.no_links.lock().unwrap() {
+                return Ok(vec![]);
+            }
+            let mut links = vec![MemberLink { caller_id: DID.into(), display_name: "Bo".into(), email: "bo@example.invalid".into(), created_at: 0 }];
+            if *self.extra_link.lock().unwrap() {
+                links.push(MemberLink { caller_id: OTHER.into(), display_name: "Cy".into(), email: "cy@example.invalid".into(), created_at: 0 });
+            }
+            Ok(links)
         }
         fn grant_link(&self, _: &Secret, caller: &str, owner: &str) -> AuthResult<()> {
             self.log(format!("grant {caller} {owner}"));
@@ -2621,7 +2715,14 @@ mod people {
             Ok(())
         }
         fn passkeys(&self, _: &Secret, _: &str) -> AuthResult<Vec<MemberPasskey>> {
-            Ok(vec![MemberPasskey { id: PID.into(), rp_id: "example.invalid".into(), created_at: 0 }])
+            if *self.no_passkeys.lock().unwrap() {
+                return Ok(vec![]);
+            }
+            let mut passkeys = vec![MemberPasskey { id: PID.into(), rp_id: "example.invalid".into(), created_at: 0 }];
+            if *self.extra_passkey.lock().unwrap() {
+                passkeys.push(MemberPasskey { id: OTHER.into(), rp_id: "other.invalid".into(), created_at: 0 });
+            }
+            Ok(passkeys)
         }
         fn remove_passkey(&self, _: &Secret, id: &str) -> AuthResult<()> {
             self.log(format!("remove_passkey {id}"));
@@ -2643,11 +2744,17 @@ mod people {
         calls: Mutex<Vec<String>>,
         unavailable: bool,
         add_disabled: bool,
+        no_sender: Mutex<bool>,
+        revoked: Mutex<bool>,
+        second_device: Mutex<bool>,
     }
     impl ShareManagement for FakeShare {
         fn senders(&self, _: Secret) -> Result<Vec<ShareSender>, ShareManagementError> {
             if self.unavailable {
                 return Err(ShareManagementError::Unavailable);
+            }
+            if *self.no_sender.lock().unwrap() {
+                return Ok(vec![]);
             }
             Ok(vec![ShareSender {
                 sender_id: "snd_test".into(),
@@ -2657,14 +2764,17 @@ mod people {
                 disabled_at: (*self.disabled.lock().unwrap()).then_some(1),
             }])
         }
-        fn add_sender(&self, _: Secret, _: &str, _: &str) -> Result<ShareAdd, ShareManagementError> {
+        fn add_sender(&self, _: Secret, auth_user_id: &str, _: &str) -> Result<ShareAdd, ShareManagementError> {
+            self.calls.lock().unwrap().push(format!("add {auth_user_id}"));
             if self.add_disabled { Ok(ShareAdd::Disabled("snd_test".into())) } else { Ok(ShareAdd::Created) }
         }
-        fn disable_sender(&self, _: Secret, _: &str) -> Result<(), ShareManagementError> {
+        fn disable_sender(&self, _: Secret, sender_id: &str) -> Result<(), ShareManagementError> {
+            self.calls.lock().unwrap().push(format!("disable {sender_id}"));
             *self.disabled.lock().unwrap() = true;
             Ok(())
         }
-        fn enable_sender(&self, _: Secret, _: &str) -> Result<(), ShareManagementError> {
+        fn enable_sender(&self, _: Secret, sender_id: &str) -> Result<(), ShareManagementError> {
+            self.calls.lock().unwrap().push(format!("enable {sender_id}"));
             *self.disabled.lock().unwrap() = false;
             Ok(())
         }
@@ -2673,22 +2783,31 @@ mod people {
             Ok(ShareEnrolment { code: "SYNTH-SHARE-CODE".into(), expires_at: 0 })
         }
         fn devices(&self, _: Secret, _: &str) -> Result<Vec<linchpin_web::people::ShareDevice>, ShareManagementError> {
-            Ok(vec![
-                linchpin_web::people::ShareDevice {
-                    device_id: "dev_live".into(),
+            let revoked = *self.revoked.lock().unwrap();
+            let mut devices = vec![linchpin_web::people::ShareDevice {
+                device_id: "dev_live".into(),
+                sender_id: "snd_test".into(),
+                name: "Laptop".into(),
+                created_at: 0,
+                revoked_at: revoked.then_some(1),
+            }];
+            if *self.second_device.lock().unwrap() {
+                devices.push(linchpin_web::people::ShareDevice {
+                    device_id: "dev_second".into(),
                     sender_id: "snd_test".into(),
-                    name: "Laptop".into(),
+                    name: "Tablet".into(),
                     created_at: 0,
                     revoked_at: None,
-                },
-                linchpin_web::people::ShareDevice {
-                    device_id: "dev_revoked".into(),
-                    sender_id: "snd_test".into(),
-                    name: "Old phone".into(),
-                    created_at: 0,
-                    revoked_at: Some(1),
-                },
-            ])
+                });
+            }
+            devices.push(linchpin_web::people::ShareDevice {
+                device_id: "dev_revoked".into(),
+                sender_id: "snd_test".into(),
+                name: "Old phone".into(),
+                created_at: 0,
+                revoked_at: Some(1),
+            });
+            Ok(devices)
         }
         fn revoke_device(&self, _: Secret, device_id: &str) -> Result<(), ShareManagementError> {
             self.calls.lock().unwrap().push(format!("revoke {device_id}"));
@@ -2746,23 +2865,28 @@ mod people {
     }
 
     #[tokio::test]
-    async fn add_and_role_change_redirect_and_reach_auth() {
+    async fn add_and_role_promotion_redirect_and_reach_auth() {
         let fake = Arc::new(Fake::default());
         let res = routes(state(true, &fake))
             .oneshot(call("POST", "/app/admin/people/add", "email=n%40example.invalid&display_name=New&is_admin=1", None))
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
-        let res = routes(state(true, &fake)).oneshot(call("POST", &format!("/app/admin/people/{UID}/role"), "is_admin=0", None)).await.unwrap();
+        let res = routes(state(true, &fake)).oneshot(call("POST", &format!("/app/admin/people/{UID}/role"), "is_admin=1", None)).await.unwrap();
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
-        assert_eq!(fake.calls(), ["add n@example.invalid New true", &format!("admin {UID} false")]);
+        assert_eq!(fake.calls(), ["add n@example.invalid New true", &format!("admin {UID} true")]);
     }
 
     #[tokio::test]
     async fn last_active_admin_refusal_is_shown_as_conflict() {
         let fake = Arc::new(Fake::default());
+        let confirm = format!("/app/admin/people/{UID}/role/confirm?is_admin=0");
+        let (status, body) = send(state(true, &fake), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("last active administrator") && body.contains("data-guard"));
+        let token = confirm_token(&body);
         *fake.admin_result.lock().unwrap() = Some(AuthError::LastActiveAdmin);
-        let (s, body) = send(state(true, &fake), call("POST", &format!("/app/admin/people/{UID}/role"), "is_admin=0", None)).await;
+        let (s, body) = send(state(true, &fake), post_owned(&format!("/app/admin/people/{UID}/role"), format!("is_admin=0&confirm={token}"))).await;
         assert_eq!(s, StatusCode::CONFLICT);
         assert!(body.contains("last active administrator"));
     }
@@ -2792,7 +2916,9 @@ mod people {
         let fake = Arc::new(Fake::default());
         let (s, body) = send(state(true, &fake), call("GET", &format!("/app/admin/people/{UID}/state/confirm?action=disable"), "", None)).await;
         assert_eq!(s, StatusCode::OK);
-        assert!(body.contains("<form") && fake.calls().is_empty());
+        assert!(body.contains("<form") && body.contains("data-guard") && body.contains("Active → Disabled"));
+        assert!(body.contains("Ada &lt;b&gt;") && body.contains("a@example.invalid"));
+        assert_eq!(fake.mutations(), Vec::<String>::new(), "confirm pages change nothing");
     }
 
     #[tokio::test]
@@ -2833,12 +2959,15 @@ mod people {
 
         let (s, body) = send(state(true, &fake), call("GET", &confirm, "", None)).await;
         assert_eq!(s, StatusCode::OK);
-        assert!(body.contains("<form") && body.contains("Cancel"));
-        assert!(fake.calls().is_empty(), "confirm page changes nothing");
+        assert!(body.contains("<form") && body.contains("Cancel") && body.contains("data-guard"));
+        assert!(fake.mutations().is_empty(), "confirm page changes nothing");
+        let token = confirm_token(&body);
 
-        let (s, _) = send(state(true, &fake), call("POST", &remove, "", Some("https://evil.example"))).await;
-        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _) = send(state(true, &fake), post_with_origin(&remove, format!("confirm={token}"), "https://evil.example")).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "cross-origin must be refused");
         let (s, _) = send(state(true, &fake), call("POST", &remove, "", None)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "missing confirm token must be refused");
+        let (s, _) = send(state(true, &fake), post_owned(&remove, format!("confirm={token}"))).await;
         assert_eq!(s, StatusCode::SEE_OTHER);
         assert!(fake.calls().contains(&format!("remove_passkey {PID}")));
 
@@ -2895,6 +3024,29 @@ mod people {
             .unwrap()
     }
 
+    fn post_with_session(uri: &str, body: String, session: &str) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::HOST, HOST)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, format!("__Host-auth-session={session}"))
+            .body(Body::from(body))
+            .unwrap()
+    }
+
+    fn post_with_origin(uri: &str, body: String, origin: &str) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::HOST, HOST)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::ORIGIN, origin)
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+            .body(Body::from(body))
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn share_sender_disable_needs_confirmation_then_can_reenable() {
         let fake = Arc::new(Fake::default());
@@ -2903,6 +3055,9 @@ mod people {
         let (status, body) = send(state_with_share(true, &fake, share.clone()), call("GET", &confirm, "", None)).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("Confirm Share sender disable") && body.contains("Existing Share devices remain enrolled"));
+        assert!(body.contains("Ada &lt;b&gt;") && body.contains("a@example.invalid"));
+        assert!(body.contains("Enabled → Disabled") && body.contains("data-guard") && body.contains("snd_test"));
+        assert!(fake.mutations().is_empty() && share.calls.lock().unwrap().is_empty());
         let token = confirm_token(&body);
         let (status, _) = send(
             state_with_share(true, &fake, share.clone()),
@@ -2977,6 +3132,41 @@ mod people {
     }
 
     #[tokio::test]
+    async fn share_add_refuses_a_supplied_sender_id() {
+        let fake = Arc::new(Fake::default());
+        let share = Arc::new(FakeShare { disabled: Mutex::new(true), add_disabled: true, ..Default::default() });
+        let base = format!("/app/admin/people/{UID}/share/sender/confirm?action=add");
+        let (status, body) = send(state_with_share(true, &fake, share.clone()), call("GET", &format!("{base}&sender_id=snd_test"), "", None)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(!body.contains("name=\"confirm\""));
+        let (_, body) = send(state_with_share(true, &fake, share.clone()), call("GET", &base, "", None)).await;
+        let token = confirm_token(&body);
+        let sender = format!("/app/admin/people/{UID}/share/sender");
+        let (status, _) =
+            send(state_with_share(true, &fake, share.clone()), post_owned(&sender, format!("action=add&sender_id=snd_test&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "invalid add target refused");
+        assert!(share.calls.lock().unwrap().is_empty() && fake.mutations().is_empty());
+        // Refused before spending: the untampered POST still works.
+        let (status, _) = send(state_with_share(true, &fake, share.clone()), post_owned(&sender, format!("action=add&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+    }
+
+    #[tokio::test]
+    async fn inactive_administrator_cannot_be_demoted() {
+        let fake = Arc::new(Fake::default());
+        let confirm = format!("/app/admin/people/{UID}/role/confirm?is_admin=0");
+        let (_, body) = send(state(true, &fake), call("GET", &confirm, "", None)).await;
+        let token = confirm_token(&body);
+        *fake.inactive.lock().unwrap() = true;
+        let (status, body) = send(state(true, &fake), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(!body.contains("name=\"confirm\""));
+        let (status, _) = send(state(true, &fake), post_owned(&format!("/app/admin/people/{UID}/role"), format!("is_admin=0&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(fake.mutations().is_empty());
+    }
+
+    #[tokio::test]
     async fn adding_a_previously_disabled_sender_reenables_it() {
         let fake = Arc::new(Fake::default());
         let share = Arc::new(FakeShare { disabled: Mutex::new(true), add_disabled: true, ..Default::default() });
@@ -2995,6 +3185,32 @@ mod people {
         .await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert!(!*share.disabled.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn share_add_confirm_binds_absent_or_disabled_starting_state() {
+        let fake = Arc::new(Fake::default());
+        let confirm = format!("/app/admin/people/{UID}/share/sender/confirm?action=add");
+        let post = format!("/app/admin/people/{UID}/share/sender");
+
+        let absent = Arc::new(FakeShare { no_sender: Mutex::new(true), ..Default::default() });
+        let (_, body) = send(state_with_share(true, &fake, absent.clone()), call("GET", &confirm, "", None)).await;
+        assert!(body.contains("Not a Share sender → Enabled"));
+        let token = confirm_token(&body);
+        *absent.no_sender.lock().unwrap() = false;
+        *absent.disabled.lock().unwrap() = true;
+        let (status, _) = send(state_with_share(true, &fake, absent.clone()), post_owned(&post, format!("action=add&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "an absent sender becoming disabled must require a new confirmation");
+        assert!(absent.calls.lock().unwrap().is_empty());
+
+        let disabled = Arc::new(FakeShare { disabled: Mutex::new(true), add_disabled: true, ..Default::default() });
+        let (_, body) = send(state_with_share(true, &fake, disabled.clone()), call("GET", &confirm, "", None)).await;
+        assert!(body.contains("Disabled → Enabled"));
+        let token = confirm_token(&body);
+        *disabled.no_sender.lock().unwrap() = true;
+        let (status, _) = send(state_with_share(true, &fake, disabled.clone()), post_owned(&post, format!("action=add&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "a disabled sender becoming absent must require a new confirmation");
+        assert!(disabled.calls.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -3074,5 +3290,394 @@ mod people {
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("a@example.invalid"));
         assert!(body.contains("Share sender management is unavailable"));
+    }
+
+    #[tokio::test]
+    async fn state_disable_confirm_binds_member_transition_and_action() {
+        let fake = Arc::new(Fake::default());
+        let confirm = format!("/app/admin/people/{UID}/state/confirm?action=disable");
+        let (status, _) = send(state(false, &fake), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, body) = send(state(true, &fake), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Member: <strong>Ada &lt;b&gt;</strong> (a@example.invalid)"), "{body}");
+        assert!(body.contains("State: <strong>Active → Disabled</strong>"));
+        assert!(body.contains("data-guard") && body.contains("Disable member") && body.contains("name=\"confirm\""));
+        assert!(fake.mutations().is_empty());
+        let token = confirm_token(&body);
+        let post = format!("/app/admin/people/{UID}/state");
+
+        let (status, _) = send(state(true, &fake), post_with_origin(&post, format!("action=disable&confirm={token}"), "https://evil.example")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "cross-origin must be refused");
+        let (status, _) = send(state(true, &fake), post_owned(&post, "action=disable".into())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "missing token must be refused");
+        let (status, _) = send(state(true, &fake), post_owned(&post, "action=disable&confirm=not-a-token".into())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "malformed token must be refused");
+        assert!(fake.mutations().is_empty());
+
+        let (status, _) = send(state(true, &fake), post_owned(&post, format!("action=disable&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(fake.mutations(), [format!("active {UID} false")]);
+        let (status, _) = send(state(true, &fake), post_owned(&post, format!("action=disable&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "replayed token must be refused");
+        assert_eq!(fake.mutations(), [format!("active {UID} false")]);
+    }
+
+    #[tokio::test]
+    async fn state_confirm_mints_only_for_the_current_transition() {
+        let fake = Arc::new(Fake::default());
+        *fake.inactive.lock().unwrap() = true;
+        let confirm = format!("/app/admin/people/{UID}/state/confirm?action=enable");
+        let (status, body) = send(state(true, &fake), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("State: <strong>Disabled → Active</strong>"));
+        assert!(body.contains("Re-enable member") && body.contains("data-guard"));
+        let token = confirm_token(&body);
+        let post = format!("/app/admin/people/{UID}/state");
+        let (status, _) = send(state(true, &fake), post_owned(&post, format!("action=enable&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(fake.mutations(), [format!("active {UID} true")]);
+
+        let stale = Arc::new(Fake::default());
+        let (_, body) = send(state(true, &stale), call("GET", &format!("/app/admin/people/{UID}/state/confirm?action=disable"), "", None)).await;
+        let token = confirm_token(&body);
+        *stale.inactive.lock().unwrap() = true;
+        let (status, _) = send(state(true, &stale), post_owned(&post, format!("action=disable&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "stale transition must be refused");
+        assert!(stale.mutations().is_empty());
+
+        let wrong = Arc::new(Fake::default());
+        let confirm = format!("/app/admin/people/{UID}/state/confirm?action=disable");
+        let (_, body) = send(state(true, &wrong), call("GET", &confirm, "", None)).await;
+        let token = confirm_token(&body);
+        let (status, _) = send(state(true, &wrong), post_owned(&post, format!("action=enable&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "wrong action must be refused");
+        let (status, _) = send(state(true, &wrong), post_owned(&post, format!("action=disable&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "wrong action spends the token");
+        assert!(wrong.mutations().is_empty());
+
+        let wrong_member = Arc::new(Fake { extra_member: Mutex::new(true), ..Default::default() });
+        let (_, body) = send(state(true, &wrong_member), call("GET", &confirm, "", None)).await;
+        let token = confirm_token(&body);
+        let (status, _) =
+            send(state(true, &wrong_member), post_owned(&format!("/app/admin/people/{OTHER}/state"), format!("action=disable&confirm={token}")))
+                .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "token is bound to the member");
+        assert!(wrong_member.mutations().is_empty());
+
+        let wrong_session = Arc::new(Fake::default());
+        let (_, body) = send(state(true, &wrong_session), call("GET", &confirm, "", None)).await;
+        let token = confirm_token(&body);
+        let (status, _) = send(state(true, &wrong_session), post_with_session(&post, format!("action=disable&confirm={token}"), OTHER_SESSION)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "token is bound to the admin session");
+        let (status, _) = send(state(true, &wrong_session), post_owned(&post, format!("action=disable&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "session mismatch spends the token");
+        assert!(wrong_session.mutations().is_empty());
+    }
+
+    #[tokio::test]
+    async fn role_demotion_confirm_warns_and_requires_bound_token() {
+        let fake = Arc::new(Fake::default());
+        let confirm = format!("/app/admin/people/{UID}/role/confirm?is_admin=0");
+        let (status, body) = send(state(true, &fake), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Member: <strong>Ada &lt;b&gt;</strong> (a@example.invalid)"));
+        assert!(body.contains("Role: <strong>Administrator → Staff</strong>"));
+        assert!(body.contains("loses access to administration"));
+        assert!(body.contains("<p>You cannot remove or disable the last active administrator.") && !body.contains("role=\"alert\""));
+        assert!(body.contains("data-guard") && body.contains("name=\"is_admin\" value=\"0\""));
+        assert!(fake.mutations().is_empty());
+        let token = confirm_token(&body);
+        let post = format!("/app/admin/people/{UID}/role");
+        let (status, _) = send(state(true, &fake), post_owned(&post, "is_admin=0".into())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "direct demotion must be refused");
+        assert!(fake.mutations().is_empty());
+
+        let (status, _) = send(state(true, &fake), post_owned(&post, format!("is_admin=0&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(fake.mutations(), [format!("admin {UID} false")]);
+        let (status, _) = send(state(true, &fake), post_owned(&post, format!("is_admin=0&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "replayed token must be refused");
+        assert_eq!(fake.mutations(), [format!("admin {UID} false")]);
+
+        let stale = Arc::new(Fake::default());
+        let (_, body) = send(state(true, &stale), call("GET", &confirm, "", None)).await;
+        let token = confirm_token(&body);
+        *stale.staff.lock().unwrap() = true;
+        let (status, _) = send(state(true, &stale), post_owned(&post, format!("is_admin=0&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "already demoted member refuses stale token");
+        assert!(stale.mutations().is_empty());
+
+        let wrong_member = Arc::new(Fake { extra_member: Mutex::new(true), ..Default::default() });
+        let (_, body) = send(state(true, &wrong_member), call("GET", &confirm, "", None)).await;
+        let token = confirm_token(&body);
+        let (status, _) =
+            send(state(true, &wrong_member), post_owned(&format!("/app/admin/people/{OTHER}/role"), format!("is_admin=0&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "token is bound to the member");
+        assert!(wrong_member.mutations().is_empty());
+    }
+
+    #[tokio::test]
+    async fn auth_device_sign_out_confirm_shows_target_and_requires_token() {
+        let fake = Arc::new(Fake { extra_device: Mutex::new(true), ..Default::default() });
+        let confirm = format!("/app/admin/people/{UID}/devices/{DID}/confirm?action=revoke");
+        let (status, body) = send(state(true, &fake), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Member: <strong>Ada &lt;b&gt;</strong> (a@example.invalid)"));
+        assert!(body.contains("Device: <strong>Laptop</strong>") && body.contains(&format!("<code>{DID}</code>")));
+        assert!(body.contains("Signed in → Signed out") && body.contains("This is permanent"));
+        assert!(body.contains("data-guard") && body.contains("Sign out device"));
+        assert!(fake.mutations().is_empty());
+        let token = confirm_token(&body);
+        let post = format!("/app/admin/people/{UID}/devices/{DID}/revoke");
+        let (status, _) = send(state(true, &fake), post_owned(&post, String::new())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "direct POST must be refused");
+        assert!(fake.mutations().is_empty());
+
+        let wrong_target = format!("/app/admin/people/{UID}/devices/{OTHER}/revoke");
+        let (status, _) = send(state(true, &fake), post_owned(&wrong_target, format!("confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "token is bound to the device");
+        assert!(fake.mutations().is_empty());
+
+        let success = Arc::new(Fake::default());
+        let (_, body) = send(state(true, &success), call("GET", &confirm, "", None)).await;
+        let token = confirm_token(&body);
+        let (status, _) = send(state(true, &success), post_owned(&post, format!("confirm={token}"))).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(success.mutations(), [format!("revoke {DID}")]);
+        let (status, _) = send(state(true, &success), post_owned(&post, format!("confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "replayed token must be refused");
+        assert_eq!(success.mutations(), [format!("revoke {DID}")]);
+    }
+
+    #[tokio::test]
+    async fn auth_device_sign_out_rejects_missing_or_changed_target() {
+        let fake = Arc::new(Fake::default());
+        let missing_confirm = format!("/app/admin/people/{UID}/devices/{OTHER}/confirm?action=revoke");
+        let (status, _) = send(state(true, &fake), call("GET", &missing_confirm, "", None)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, body) =
+            send(state(true, &fake), call("GET", &format!("/app/admin/people/{UID}/devices/{DID}/confirm?action=revoke"), "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        let token = confirm_token(&body);
+        *fake.no_devices.lock().unwrap() = true;
+        let (status, _) =
+            send(state(true, &fake), post_owned(&format!("/app/admin/people/{UID}/devices/{DID}/revoke"), format!("confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "removed device refuses stale token");
+        assert!(fake.mutations().is_empty());
+    }
+
+    #[tokio::test]
+    async fn passkey_confirm_shows_target_and_rejects_wrong_or_stale_token() {
+        let fake = Arc::new(Fake { extra_passkey: Mutex::new(true), ..Default::default() });
+        let confirm = format!("/app/admin/people/{UID}/passkeys/{PID}/confirm");
+        let (status, body) = send(state(true, &fake), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Member: <strong>Ada &lt;b&gt;</strong> (a@example.invalid)"));
+        assert!(body.contains("Passkey: <strong>example.invalid</strong>") && body.contains(&format!("<code>{PID}</code>")));
+        assert!(body.contains("Registered → Removed") && body.contains("This is permanent"));
+        assert!(body.contains("data-guard") && body.contains("Remove passkey"));
+        assert!(fake.mutations().is_empty());
+        let token = confirm_token(&body);
+        let post = format!("/app/admin/people/{UID}/passkeys/{PID}/remove");
+        let (status, _) = send(state(true, &fake), post_owned(&post, String::new())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "direct POST must be refused");
+        assert!(fake.mutations().is_empty());
+
+        let wrong_target = format!("/app/admin/people/{UID}/passkeys/{OTHER}/remove");
+        let (status, _) = send(state(true, &fake), post_owned(&wrong_target, format!("confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "token is bound to the passkey");
+        assert!(fake.mutations().is_empty());
+
+        let stale = Arc::new(Fake::default());
+        let (_, body) = send(state(true, &stale), call("GET", &confirm, "", None)).await;
+        let token = confirm_token(&body);
+        *stale.no_passkeys.lock().unwrap() = true;
+        let (status, _) = send(state(true, &stale), post_owned(&post, format!("confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "removed passkey refuses stale token");
+        assert!(stale.mutations().is_empty());
+
+        let success = Arc::new(Fake::default());
+        let (_, body) = send(state(true, &success), call("GET", &confirm, "", None)).await;
+        let token = confirm_token(&body);
+        let (status, _) = send(state(true, &success), post_owned(&post, format!("confirm={token}"))).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(success.mutations(), [format!("remove_passkey {PID}")]);
+        let (status, _) = send(state(true, &success), post_owned(&post, format!("confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(success.mutations(), [format!("remove_passkey {PID}")]);
+    }
+
+    #[tokio::test]
+    async fn sign_link_revoke_fails_truthfully_and_requires_bound_token() {
+        let fake = Arc::new(Fake { extra_link: Mutex::new(true), ..Default::default() });
+        let confirm = format!("/app/admin/people/{UID}/links/confirm?caller_id={DID}");
+        let (status, body) = send(state(true, &fake), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Owner: <strong>Ada &lt;b&gt;</strong> (a@example.invalid)"));
+        assert!(body.contains("Caller: <strong>Bo</strong> (bo@example.invalid)"));
+        assert!(body.contains("Active → Revoked") && body.contains("can no longer act for Ada &lt;b&gt;"));
+        assert!(body.contains("data-guard") && body.contains("Revoke sign link"));
+        assert!(fake.mutations().is_empty());
+        let token = confirm_token(&body);
+        let post = format!("/app/admin/people/{UID}/links/revoke");
+        let (status, _) = send(state(true, &fake), post_owned(&post, format!("caller_id={DID}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "direct POST must be refused");
+        assert!(fake.mutations().is_empty());
+
+        let wrong_target = format!("caller_id={OTHER}&confirm={token}");
+        let (status, _) = send(state(true, &fake), post_owned(&post, wrong_target)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "token is bound to the caller");
+        assert!(fake.mutations().is_empty());
+
+        let outage = Arc::new(Fake { list_fails: Mutex::new(true), ..Default::default() });
+        let (status, body) = send(state(true, &outage), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("Auth is not reachable") && !body.contains("this member"), "no ambiguous owner fallback: {body}");
+
+        let missing_link = Arc::new(Fake { no_links: Mutex::new(true), ..Default::default() });
+        let (status, _) = send(state(true, &missing_link), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let stale = Arc::new(Fake::default());
+        let (_, body) = send(state(true, &stale), call("GET", &confirm, "", None)).await;
+        let token = confirm_token(&body);
+        *stale.no_links.lock().unwrap() = true;
+        let (status, _) = send(state(true, &stale), post_owned(&post, format!("caller_id={DID}&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "removed link refuses stale token");
+        assert!(stale.mutations().is_empty());
+
+        let success = Arc::new(Fake::default());
+        let (_, body) = send(state(true, &success), call("GET", &confirm, "", None)).await;
+        let token = confirm_token(&body);
+        let (status, _) = send(state(true, &success), post_owned(&post, format!("caller_id={DID}&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(success.mutations(), [format!("unlink {DID} {UID}")]);
+        let (status, _) = send(state(true, &success), post_owned(&post, format!("caller_id={DID}&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(success.mutations(), [format!("unlink {DID} {UID}")]);
+    }
+
+    #[tokio::test]
+    async fn share_sender_add_confirm_handles_absent_sender_and_identity() {
+        let fake = Arc::new(Fake::default());
+        let share = Arc::new(FakeShare { no_sender: Mutex::new(true), ..Default::default() });
+        let confirm = format!("/app/admin/people/{UID}/share/sender/confirm?action=add");
+        let (status, body) = send(state_with_share(true, &fake, share.clone()), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Member: <strong>Ada &lt;b&gt;</strong> (a@example.invalid)"));
+        assert!(body.contains("Not a Share sender → Enabled"));
+        assert!(body.contains("data-guard") && body.contains("Add Share sender"));
+        assert!(fake.mutations().is_empty() && share.calls.lock().unwrap().is_empty());
+        let token = confirm_token(&body);
+        let (status, _) = send(
+            state_with_share(true, &fake, share.clone()),
+            post_owned(&format!("/app/admin/people/{UID}/share/sender"), format!("action=add&confirm={token}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(*share.calls.lock().unwrap(), [format!("add {UID}")]);
+    }
+
+    #[tokio::test]
+    async fn share_sender_confirm_rejects_stale_and_unknown_state() {
+        let fake = Arc::new(Fake::default());
+        let share = Arc::new(FakeShare { disabled: Mutex::new(true), ..Default::default() });
+        let enable_confirm = format!("/app/admin/people/{UID}/share/sender/confirm?action=enable&sender_id=snd_test");
+        let (status, body) = send(state_with_share(true, &fake, share.clone()), call("GET", &enable_confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Disabled → Enabled") && body.contains("retires all existing Share devices"));
+        let token = confirm_token(&body);
+        *share.disabled.lock().unwrap() = false;
+        let (status, _) = send(
+            state_with_share(true, &fake, share.clone()),
+            post_owned(&format!("/app/admin/people/{UID}/share/sender"), format!("action=enable&sender_id=snd_test&confirm={token}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "stale sender state must be refused");
+        assert!(share.calls.lock().unwrap().is_empty());
+        *share.disabled.lock().unwrap() = true;
+        let (status, _) = send(
+            state_with_share(true, &fake, share.clone()),
+            post_owned(&format!("/app/admin/people/{UID}/share/sender"), format!("action=enable&sender_id=snd_test&confirm={token}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "the refused attempt must spend the token before the original state returns");
+        assert!(share.calls.lock().unwrap().is_empty());
+
+        let disabled = Arc::new(FakeShare { disabled: Mutex::new(true), ..Default::default() });
+        let (_, body) = send(
+            state_with_share(true, &fake, disabled.clone()),
+            call("GET", &format!("/app/admin/people/{UID}/share/sender/confirm?action=disable&sender_id=snd_test"), "", None),
+        )
+        .await;
+        assert!(!body.contains("data-guard"), "disabled sender must not offer a disable confirmation");
+        assert!(disabled.calls.lock().unwrap().is_empty());
+
+        let outage = Arc::new(Fake { list_fails: Mutex::new(true), ..Default::default() });
+        let (status, body) = send(
+            state_with_share(true, &outage, Arc::new(FakeShare::default())),
+            call("GET", &format!("/app/admin/people/{UID}/share/sender/confirm?action=disable&sender_id=snd_test"), "", None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("Auth is not reachable"));
+    }
+
+    #[tokio::test]
+    async fn share_device_revoke_confirm_shows_target_and_rejects_bad_tokens() {
+        let fake = Arc::new(Fake::default());
+        let share = Arc::new(FakeShare { second_device: Mutex::new(true), ..Default::default() });
+        let confirm = format!("/app/admin/people/{UID}/share/devices/dev_live/confirm");
+        let (status, body) = send(state_with_share(true, &fake, share.clone()), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Member: <strong>Ada &lt;b&gt;</strong> (a@example.invalid)"));
+        assert!(body.contains("Share device: <strong>Laptop</strong>") && body.contains("<code>dev_live</code>"));
+        assert!(body.contains("Active → Revoked") && body.contains("can no longer access Share until enrolled again"));
+        assert!(body.contains("data-guard") && body.contains("Revoke Share device"));
+        let token = confirm_token(&body);
+        let post = format!("/app/admin/people/{UID}/share/devices/dev_live/revoke");
+        let (status, _) = send(state_with_share(true, &fake, share.clone()), post_owned(&post, String::new())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "direct POST must be refused");
+        assert!(share.calls.lock().unwrap().is_empty());
+
+        let wrong_target = format!("/app/admin/people/{UID}/share/devices/dev_second/revoke");
+        let (status, _) = send(state_with_share(true, &fake, share.clone()), post_owned(&wrong_target, format!("confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "token is bound to the device");
+        assert!(share.calls.lock().unwrap().is_empty());
+
+        let stale = Arc::new(FakeShare::default());
+        let (_, body) = send(state_with_share(true, &fake, stale.clone()), call("GET", &confirm, "", None)).await;
+        let token = confirm_token(&body);
+        *stale.revoked.lock().unwrap() = true;
+        let (status, _) = send(
+            state_with_share(true, &fake, stale.clone()),
+            post_owned(&format!("/app/admin/people/{UID}/share/devices/dev_live/revoke"), format!("confirm={token}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "revoked device refuses stale token");
+        assert!(stale.calls.lock().unwrap().is_empty());
+
+        let outage = Arc::new(Fake { list_fails: Mutex::new(true), ..Default::default() });
+        let (status, body) = send(state_with_share(true, &outage, Arc::new(FakeShare::default())), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("Auth is not reachable"));
+    }
+
+    #[tokio::test]
+    async fn share_device_revoke_succeeds_once_and_refuses_replay() {
+        let fake = Arc::new(Fake::default());
+        let share = Arc::new(FakeShare::default());
+        let confirm = format!("/app/admin/people/{UID}/share/devices/dev_live/confirm");
+        let (_, body) = send(state_with_share(true, &fake, share.clone()), call("GET", &confirm, "", None)).await;
+        let token = confirm_token(&body);
+        let post = format!("/app/admin/people/{UID}/share/devices/dev_live/revoke");
+        let (status, _) = send(state_with_share(true, &fake, share.clone()), post_owned(&post, format!("confirm={token}"))).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(*share.calls.lock().unwrap(), ["revoke dev_live"]);
+        let (status, _) = send(state_with_share(true, &fake, share.clone()), post_owned(&post, format!("confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(*share.calls.lock().unwrap(), ["revoke dev_live"]);
     }
 }

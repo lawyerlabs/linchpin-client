@@ -80,6 +80,28 @@ async fn the_module_routes_serve_the_loaded_files() {
 }
 
 #[tokio::test]
+async fn viewer_stylesheet_compiles_shared_browser_tokens() {
+    let h = harness_viewer();
+    let res = call(&h.app, "GET", VIEWER_STYLE_CSS, &[], Vec::new()).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.headers["content-type"], "text/css; charset=utf-8");
+    let css = String::from_utf8(res.body).unwrap();
+    let expected_prefix = concat!(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../assets/browser-tokens.css")), "\n");
+    assert!(css.starts_with(expected_prefix), "got {:?} expected {:?}", &css[..80.min(css.len())], &expected_prefix[..80.min(expected_prefix.len())]);
+    for role in ["--text-normal:", "--surface-background:", "--line-focus:", "--size-control-md:", "--type-family:"] {
+        assert!(css.contains(role), "missing shared role {role}");
+    }
+    assert!(css.contains("prefers-color-scheme: dark"));
+    assert!(css.contains("var(--surface-background)") && css.contains("var(--line-focus)"));
+    assert!(css.contains("var(--type-family)") && css.contains("var(--radius-control)"));
+    for copy in ["--bg:", "--text:", "--muted:", "--border:", "font-family: system-ui"] {
+        assert!(!css.contains(copy), "independent viewer role {copy} must not be copied");
+    }
+    assert!(css.contains("#note { white-space: pre-wrap; overflow-wrap: anywhere; }"));
+    assert!(css.contains("[hidden] { display: none !important; }"));
+}
+
+#[tokio::test]
 async fn without_the_module_the_module_files_are_404_and_the_page_says_so() {
     let h = harness();
     let s = Sample::small();

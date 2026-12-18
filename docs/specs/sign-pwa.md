@@ -1,10 +1,10 @@
 # Sign PWA: prepare, review, send and recover
 
-Specification for [#278](https://github.com/lawyerlabs/linchpin-dev/issues/278)
+Specification for #278 (internal)
 under epic #273. Intent: [docs/intent/278-sign-pwa.md](../intent/278-sign-pwa.md).
-Decisions: [ADR 0017](../adr/linchpin-dev/0017-sign-pwa-drafts-and-recovery-ids.md) (drafts in `linchpin-web`, recovery IDs in `sessionStorage`), on top of [ADR 0014](../adr/linchpin-dev/0014-staff-browser-access.md) and [ADR 0015](../adr/linchpin-dev/0015-firm-container-stack.md).
+Decisions: [ADR 0017](../adr/linchpin/0017-sign-pwa-drafts-and-recovery-ids.md) (drafts in `linchpin-web`, recovery IDs in `sessionStorage`), on top of [ADR 0014](../adr/linchpin/0014-staff-browser-access.md) and [ADR 0015](../adr/linchpin/0015-firm-container-stack.md).
 State checked against `origin/linchpin-apps-dev` at `454aacc96`.
-Builds on [ADR 0015](../adr/linchpin-dev/0015-firm-container-stack.md) and depends on #323 and #325.
+Builds on [ADR 0015](../adr/linchpin/0015-firm-container-stack.md) and depends on #323 and #325.
 
 ## Problem statement
 

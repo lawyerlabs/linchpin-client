@@ -10,7 +10,10 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use linchpin_auth_client::{Error as AuthError, Secret, members::Member};
+use linchpin_auth_client::{
+    Error as AuthError, Secret,
+    members::{Member, MemberDevice, MemberLink, MemberPasskey},
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -19,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::people::{Members, ShareAdd, ShareManagementError};
+use crate::people::{Members, ShareAdd, ShareDevice, ShareManagement, ShareManagementError, ShareSender};
 
 /// 32 lowercase hex chars (Auth user/device id).
 fn valid_id(s: &str) -> bool {
@@ -33,6 +36,7 @@ fn valid_share_id(s: &str, prefix: &str) -> bool {
 
 /// Lifetime of a confirm token; long enough to read the page, short enough to limit replay.
 const CONFIRM_TTL: Duration = Duration::from_secs(300);
+const MAX_PENDING_CONFIRMS: usize = 1024;
 
 struct PendingConfirm {
     binding: [u8; 32],
@@ -57,7 +61,7 @@ fn confirm_binding(action: &str, user_id: &str, target: &str, session: &str) -> 
     hash.finalize().into()
 }
 
-/// Mints a token for a confirm page form. `None` when randomness is unavailable.
+/// Mints a token for a confirm page form. `None` when randomness is unavailable or the store is full.
 fn mint_confirm(action: &str, user_id: &str, target: &str, session: &str) -> Option<String> {
     let mut raw = [0u8; 32];
     getrandom::fill(&mut raw).ok()?;
@@ -65,7 +69,12 @@ fn mint_confirm(action: &str, user_id: &str, target: &str, session: &str) -> Opt
     let now = Instant::now();
     let pending = PendingConfirm { binding: confirm_binding(action, user_id, target, session), expires: now + CONFIRM_TTL };
     let mut store = confirms().lock().unwrap_or_else(|e| e.into_inner());
-    store.retain(|_, p| p.expires > now);
+    if store.len() >= MAX_PENDING_CONFIRMS {
+        store.retain(|_, p| p.expires > now);
+        if store.len() >= MAX_PENDING_CONFIRMS {
+            return None;
+        }
+    }
     store.insert(token.clone(), pending);
     Some(token)
 }
@@ -75,8 +84,7 @@ fn mint_confirm(action: &str, user_id: &str, target: &str, session: &str) -> Opt
 fn spend_confirm(token: &str, action: &str, user_id: &str, target: &str, session: &str) -> bool {
     let now = Instant::now();
     let mut store = confirms().lock().unwrap_or_else(|e| e.into_inner());
-    store.retain(|_, p| p.expires > now);
-    store.remove(token).is_some_and(|p| p.binding == confirm_binding(action, user_id, target, session))
+    store.remove(token).is_some_and(|p| p.expires > now && p.binding == confirm_binding(action, user_id, target, session))
 }
 
 fn confirm_refused(shell: &Shell) -> Response {
@@ -89,6 +97,17 @@ fn confirm_refused(shell: &Shell) -> Response {
     )
 }
 
+fn member_identity(label: &str, member: &Member) -> String {
+    format!("<p>{label}: <strong>{}</strong> ({})</p>", html_escape(&member.display_name), html_escape(&member.email))
+}
+
+fn confirm_form(action: &str, fields: &str, token: &str, button: &str, cancel: &str) -> String {
+    format!(
+        "<form method=\"post\" action=\"{action}\" data-guard>{fields}<input type=\"hidden\" name=\"confirm\" value=\"{}\"><p><button type=\"submit\">{button}</button> <a href=\"{cancel}\">Cancel</a></p></form>",
+        html_escape(token)
+    )
+}
+
 /// Signed-in admin shell with the saved firm name. Read off the async thread by `read_firm_name`.
 async fn admin_shell(s: &AppState) -> Shell {
     Shell { firm: read_firm_name(s).await }
@@ -97,6 +116,96 @@ async fn admin_shell(s: &AppState) -> Shell {
 /// Returns the `Members` client, or a 503 response when People is not configured.
 fn members_or_503(s: &AppState, shell: &Shell) -> Result<Arc<dyn Members>, Box<Response>> {
     s.members.clone().ok_or_else(|| Box::new(unavailable_page(shell)))
+}
+
+async fn load_member(s: &AppState, shell: &Shell, token: &str, user_id: &str) -> Result<Member, Box<Response>> {
+    let members = members_or_503(s, shell)?;
+    let session = token.to_owned();
+    let user_id = user_id.to_owned();
+    match tokio::task::spawn_blocking(move || {
+        members.list(&Secret::from_string(session)).map(|members| members.into_iter().find(|member| member.id == user_id))
+    })
+    .await
+    {
+        Ok(Ok(Some(member))) => Ok(member),
+        Ok(Ok(None)) => Err(Box::new(missing_member(shell))),
+        Ok(Err(error)) => Err(Box::new(members_error(error, shell))),
+        Err(_) => Err(Box::new(members_error(AuthError::Unavailable, shell))),
+    }
+}
+
+async fn find_device(members: Arc<dyn Members>, token: &str, user_id: &str, device_id: &str) -> Result<Option<MemberDevice>, AuthError> {
+    let session = token.to_owned();
+    let user_id = user_id.to_owned();
+    let device_id = device_id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        members.devices(&Secret::from_string(session), &user_id).map(|devices| devices.into_iter().find(|device| device.id == device_id))
+    })
+    .await
+    .unwrap_or(Err(AuthError::Unavailable))
+}
+
+async fn find_passkey(members: Arc<dyn Members>, token: &str, user_id: &str, passkey_id: &str) -> Result<Option<MemberPasskey>, AuthError> {
+    let session = token.to_owned();
+    let user_id = user_id.to_owned();
+    let passkey_id = passkey_id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        members.passkeys(&Secret::from_string(session), &user_id).map(|passkeys| passkeys.into_iter().find(|passkey| passkey.id == passkey_id))
+    })
+    .await
+    .unwrap_or(Err(AuthError::Unavailable))
+}
+
+async fn find_link(members: Arc<dyn Members>, token: &str, owner_id: &str, caller_id: &str) -> Result<Option<MemberLink>, AuthError> {
+    let session = token.to_owned();
+    let owner_id = owner_id.to_owned();
+    let caller_id = caller_id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        members.links(&Secret::from_string(session), &owner_id).map(|links| links.into_iter().find(|link| link.caller_id == caller_id))
+    })
+    .await
+    .unwrap_or(Err(AuthError::Unavailable))
+}
+
+async fn owned_sender(
+    share: Arc<dyn ShareManagement>,
+    token: &str,
+    user_id: &str,
+    sender_id: Option<&str>,
+) -> Result<Option<ShareSender>, ShareManagementError> {
+    let session = token.to_owned();
+    let user_id = user_id.to_owned();
+    let sender_id = sender_id.map(str::to_owned);
+    tokio::task::spawn_blocking(move || {
+        share.senders(Secret::from_string(session)).map(|senders| {
+            senders
+                .into_iter()
+                .find(|sender| sender.auth_user_id.as_deref() == Some(&user_id) && sender_id.as_deref().is_none_or(|id| sender.sender_id == id))
+        })
+    })
+    .await
+    .unwrap_or(Err(ShareManagementError::Unavailable))
+}
+
+async fn owned_share_device(
+    share: Arc<dyn ShareManagement>,
+    token: &str,
+    user_id: &str,
+    device_id: &str,
+) -> Result<Option<ShareDevice>, ShareManagementError> {
+    let session = token.to_owned();
+    let user_id = user_id.to_owned();
+    let device_id = device_id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let sender = share
+            .senders(Secret::from_string(session.clone()))?
+            .into_iter()
+            .find(|sender| sender.auth_user_id.as_deref() == Some(&user_id))
+            .ok_or(ShareManagementError::NotFound)?;
+        share.devices(Secret::from_string(session), &sender.sender_id).map(|devices| devices.into_iter().find(|device| device.device_id == device_id))
+    })
+    .await
+    .unwrap_or(Err(ShareManagementError::Unavailable))
 }
 
 fn share_error(error: ShareManagementError, shell: &Shell) -> Response {
@@ -699,63 +808,70 @@ pub struct ConfirmQuery {
 
 pub async fn state_confirm(State(s): State<AppState>, Path(user_id): Path<String>, headers: HeaderMap, Query(q): Query<ConfirmQuery>) -> Response {
     if !valid_id(&user_id) {
-        return page(
-            StatusCode::NOT_FOUND,
-            "People",
-            "admin",
-            &Shell::guest(),
-            "<h1>Not found</h1><p>That member does not exist.</p>\
-             <p><a href=\"/app/admin/people\">Back to People</a></p>",
-        );
+        return missing_member(&Shell::guest());
     }
-    let _ = match admin_gate(&s, &headers).await {
-        Ok((t, _)) => t,
-        Err(r) => return *r,
+    let token = match admin_gate(&s, &headers).await {
+        Ok((token, _)) => token,
+        Err(response) => return *response,
+    };
+    let (action, active, effect, label) = match q.action.as_deref() {
+        Some("disable") => ("disable", false, "The member cannot sign in until re-enabled.", "Disable member"),
+        Some("enable") => ("enable", true, "The member will be able to sign in again.", "Re-enable member"),
+        _ => return (StatusCode::BAD_REQUEST, "invalid member state action").into_response(),
+    };
+    let shell = admin_shell(&s).await;
+    let member = match load_member(&s, &shell, &token, &user_id).await {
+        Ok(member) => member,
+        Err(response) => return *response,
+    };
+    if member.active == active {
+        return confirm_refused(&shell);
+    }
+    let Some(confirm) = mint_confirm("state", &user_id, action, &token) else {
+        return members_error(AuthError::Unavailable, &shell);
     };
     let id_e = html_escape(&user_id);
-    let (effect, action_val, label) = match q.action.as_deref() {
-        Some("disable") => ("The member cannot sign in until re-enabled.", "disable", "Disable"),
-        _ => ("The member will be able to sign in again.", "enable", "Re-enable"),
-    };
+    let (from, to) = if active { ("Disabled", "Active") } else { ("Active", "Disabled") };
+    let fields = format!("<input type=\"hidden\" name=\"action\" value=\"{action}\">");
+    let form = confirm_form(&format!("/app/admin/people/{id_e}/state"), &fields, &confirm, label, &format!("/app/admin/people/{id_e}"));
     let body = format!(
-        "<h1>Confirm state change</h1>\
-         <p>{effect}</p>\
-         <form method=\"post\" action=\"/app/admin/people/{id_e}/state\">\
-         <input type=\"hidden\" name=\"action\" value=\"{action_val}\">\
-         <p><button type=\"submit\">{label}</button> \
-         <a href=\"/app/admin/people/{id_e}\">Cancel</a></p>\
-         </form>"
+        "<h1>Confirm state change</h1>{}<p>State: <strong>{from} → {to}</strong></p><p>{effect}</p>{form}",
+        member_identity("Member", &member)
     );
-    let shell = admin_shell(&s).await;
     page(StatusCode::OK, "Confirm", "admin", &shell, &body)
 }
 
 pub async fn role_confirm(State(s): State<AppState>, Path(user_id): Path<String>, headers: HeaderMap) -> Response {
     if !valid_id(&user_id) {
-        return page(
-            StatusCode::NOT_FOUND,
-            "People",
-            "admin",
-            &Shell::guest(),
-            "<h1>Not found</h1><p>That member does not exist.</p>\
-             <p><a href=\"/app/admin/people\">Back to People</a></p>",
-        );
+        return missing_member(&Shell::guest());
     }
-    let _ = match admin_gate(&s, &headers).await {
-        Ok((t, _)) => t,
-        Err(r) => return *r,
+    let token = match admin_gate(&s, &headers).await {
+        Ok((token, _)) => token,
+        Err(response) => return *response,
+    };
+    let shell = admin_shell(&s).await;
+    let member = match load_member(&s, &shell, &token, &user_id).await {
+        Ok(member) => member,
+        Err(response) => return *response,
+    };
+    if !member.is_admin || !member.active {
+        return confirm_refused(&shell);
+    }
+    let Some(confirm) = mint_confirm("role", &user_id, "0", &token) else {
+        return members_error(AuthError::Unavailable, &shell);
     };
     let id_e = html_escape(&user_id);
-    let body = format!(
-        "<h1>Confirm role change</h1>\
-         <p>This member loses access to administration.</p>\
-         <form method=\"post\" action=\"/app/admin/people/{id_e}/role\">\
-         <input type=\"hidden\" name=\"is_admin\" value=\"0\">\
-         <p><button type=\"submit\">Change to Staff</button> \
-         <a href=\"/app/admin/people/{id_e}\">Cancel</a></p>\
-         </form>"
+    let form = confirm_form(
+        &format!("/app/admin/people/{id_e}/role"),
+        "<input type=\"hidden\" name=\"is_admin\" value=\"0\">",
+        &confirm,
+        "Change to Staff",
+        &format!("/app/admin/people/{id_e}"),
     );
-    let shell = admin_shell(&s).await;
+    let body = format!(
+        "<h1>Confirm role change</h1>{}<p>Role: <strong>Administrator → Staff</strong></p><p>This member loses access to administration.</p><p>You cannot remove or disable the last active administrator. Make another member an administrator first.</p>{form}",
+        member_identity("Member", &member)
+    );
     page(StatusCode::OK, "Confirm", "admin", &shell, &body)
 }
 
@@ -776,66 +892,84 @@ pub async fn link_confirm(
             "People",
             "admin",
             &Shell::guest(),
-            "<h1>Not found</h1><p>That sign link does not exist.</p>\
-             <p><a href=\"/app/admin/people\">Back to People</a></p>",
+            "<h1>Not found</h1><p>That sign link does not exist.</p><p><a href=\"/app/admin/people\">Back to People</a></p>",
         );
     }
     let token = match admin_gate(&s, &headers).await {
-        Ok((t, _)) => t,
-        Err(r) => return *r,
+        Ok((token, _)) => token,
+        Err(response) => return *response,
     };
-    // The name is a convenience: any lookup failure falls back to a generic phrase.
-    let mut owner = "this member".to_owned();
     let shell = admin_shell(&s).await;
-    if let Ok(m) = members_or_503(&s, &shell) {
-        let oid = owner_id.clone();
-        if let Ok(Ok(Some(x))) =
-            tokio::task::spawn_blocking(move || m.list(&Secret::from_string(token)).map(|v| v.into_iter().find(|x| x.id == oid))).await
-        {
-            owner = x.display_name;
-        }
-    }
-    let owner_e = html_escape(&owner);
+    let owner = match load_member(&s, &shell, &token, &owner_id).await {
+        Ok(member) => member,
+        Err(response) => return *response,
+    };
+    let members = match members_or_503(&s, &shell) {
+        Ok(members) => members,
+        Err(response) => return *response,
+    };
+    let caller = match find_link(members, &token, &owner_id, &q.caller_id).await {
+        Ok(Some(link)) => link,
+        Ok(None) => return members_error(AuthError::NotFound, &shell),
+        Err(error) => return members_error(error, &shell),
+    };
+    let Some(confirm) = mint_confirm("link", &owner_id, &q.caller_id, &token) else {
+        return members_error(AuthError::Unavailable, &shell);
+    };
+    let owner_e = html_escape(&owner.display_name);
     let id_e = html_escape(&owner_id);
     let caller_e = html_escape(&q.caller_id);
+    let fields = format!("<input type=\"hidden\" name=\"caller_id\" value=\"{caller_e}\">");
+    let form =
+        confirm_form(&format!("/app/admin/people/{id_e}/links/revoke"), &fields, &confirm, "Revoke sign link", &format!("/app/admin/people/{id_e}"));
     let body = format!(
-        "<h1>Confirm revoke sign link</h1>\
-         <p>This member can no longer act for {owner_e}.</p>\
-         <form method=\"post\" action=\"/app/admin/people/{id_e}/links/revoke\">\
-         <input type=\"hidden\" name=\"caller_id\" value=\"{caller_e}\">\
-         <p><button type=\"submit\">Revoke sign link</button> \
-         <a href=\"/app/admin/people/{id_e}\">Cancel</a></p>\
-         </form>"
+        "<h1>Confirm revoke sign link</h1>{}<p>Caller: <strong>{}</strong> ({})</p><p>State: <strong>Active → Revoked</strong></p><p>This member can no longer act for {owner_e}.</p>{form}",
+        member_identity("Owner", &owner),
+        html_escape(&caller.display_name),
+        html_escape(&caller.email)
     );
     page(StatusCode::OK, "Confirm", "admin", &shell, &body)
 }
 
 pub async fn device_confirm(State(s): State<AppState>, Path((user_id, device_id)): Path<(String, String)>, headers: HeaderMap) -> Response {
     if !valid_id(&user_id) || !valid_id(&device_id) {
-        return page(
-            StatusCode::NOT_FOUND,
-            "People",
-            "admin",
-            &Shell::guest(),
-            "<h1>Not found</h1><p>That device does not exist.</p>\
-             <p><a href=\"/app/admin/people\">Back to People</a></p>",
-        );
+        return missing_member(&Shell::guest());
     }
-    let _ = match admin_gate(&s, &headers).await {
-        Ok((t, _)) => t,
-        Err(r) => return *r,
+    let token = match admin_gate(&s, &headers).await {
+        Ok((token, _)) => token,
+        Err(response) => return *response,
+    };
+    let shell = admin_shell(&s).await;
+    let member = match load_member(&s, &shell, &token, &user_id).await {
+        Ok(member) => member,
+        Err(response) => return *response,
+    };
+    let members = match members_or_503(&s, &shell) {
+        Ok(members) => members,
+        Err(response) => return *response,
+    };
+    let device = match find_device(members, &token, &user_id, &device_id).await {
+        Ok(Some(device)) => device,
+        Ok(None) => return members_error(AuthError::NotFound, &shell),
+        Err(error) => return members_error(error, &shell),
+    };
+    let Some(confirm) = mint_confirm("device", &user_id, &device_id, &token) else {
+        return members_error(AuthError::Unavailable, &shell);
     };
     let id_e = html_escape(&user_id);
     let did_e = html_escape(&device_id);
-    let body = format!(
-        "<h1>Confirm sign out</h1>\
-         <p>This is permanent: the device must sign in again.</p>\
-         <form method=\"post\" action=\"/app/admin/people/{id_e}/devices/{did_e}/revoke\">\
-         <p><button type=\"submit\">Sign out device</button> \
-         <a href=\"/app/admin/people/{id_e}\">Cancel</a></p>\
-         </form>"
+    let form = confirm_form(
+        &format!("/app/admin/people/{id_e}/devices/{did_e}/revoke"),
+        "",
+        &confirm,
+        "Sign out device",
+        &format!("/app/admin/people/{id_e}"),
     );
-    let shell = admin_shell(&s).await;
+    let body = format!(
+        "<h1>Confirm sign out</h1>{}<p>Device: <strong>{}</strong></p><p><code>{did_e}</code></p><p>State: <strong>Signed in → Signed out</strong></p><p>This is permanent: the device must sign in again.</p>{form}",
+        member_identity("Member", &member),
+        html_escape(&device.name)
+    );
     page(StatusCode::OK, "Confirm", "admin", &shell, &body)
 }
 
@@ -844,37 +978,45 @@ pub async fn device_confirm(State(s): State<AppState>, Path((user_id, device_id)
 #[derive(Deserialize)]
 pub struct RoleForm {
     is_admin: String,
+    confirm: Option<String>,
 }
 
 pub async fn set_role(State(s): State<AppState>, Path(user_id): Path<String>, headers: HeaderMap, Form(form): Form<RoleForm>) -> Response {
     if !valid_id(&user_id) {
-        return page(
-            StatusCode::NOT_FOUND,
-            "People",
-            "admin",
-            &Shell::guest(),
-            "<h1>Not found</h1><p>That member does not exist.</p>\
-             <p><a href=\"/app/admin/people\">Back to People</a></p>",
-        );
+        return missing_member(&Shell::guest());
     }
     let token = match admin_gate(&s, &headers).await {
-        Ok((t, _)) => t,
-        Err(r) => return *r,
+        Ok((token, _)) => token,
+        Err(response) => return *response,
     };
     if !origin_ok(&headers, &s.expected_hostname) {
         return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
     }
     let shell = admin_shell(&s).await;
-    let m = match members_or_503(&s, &shell) {
-        Ok(m) => m,
-        Err(r) => return *r,
+    let is_admin = match form.is_admin.as_str() {
+        "1" => true,
+        "0" => false,
+        _ => return (StatusCode::BAD_REQUEST, "invalid member role").into_response(),
     };
-    let is_admin = form.is_admin == "1";
+    if !is_admin {
+        if !form.confirm.as_deref().is_some_and(|confirm| spend_confirm(confirm, "role", &user_id, "0", &token)) {
+            return confirm_refused(&shell);
+        }
+        match load_member(&s, &shell, &token, &user_id).await {
+            Ok(member) if member.is_admin && member.active => {}
+            Ok(_) => return confirm_refused(&shell),
+            Err(response) => return *response,
+        }
+    }
+    let members = match members_or_503(&s, &shell) {
+        Ok(members) => members,
+        Err(response) => return *response,
+    };
     let session = Secret::from_string(token);
     let uid = user_id.clone();
-    match tokio::task::spawn_blocking(move || m.set_admin(&session, &uid, is_admin)).await {
+    match tokio::task::spawn_blocking(move || members.set_admin(&session, &uid, is_admin)).await {
         Ok(Ok(())) => redirect(&format!("/app/admin/people/{}?done=role_saved", html_escape(&user_id))),
-        Ok(Err(e)) => members_error(e, &shell),
+        Ok(Err(error)) => members_error(error, &shell),
         Err(_) => members_error(AuthError::Unavailable, &shell),
     }
 }
@@ -884,71 +1026,88 @@ pub async fn set_role(State(s): State<AppState>, Path(user_id): Path<String>, he
 #[derive(Deserialize)]
 pub struct StateForm {
     action: String,
+    confirm: Option<String>,
 }
 
 pub async fn set_state(State(s): State<AppState>, Path(user_id): Path<String>, headers: HeaderMap, Form(form): Form<StateForm>) -> Response {
     if !valid_id(&user_id) {
-        return page(
-            StatusCode::NOT_FOUND,
-            "People",
-            "admin",
-            &Shell::guest(),
-            "<h1>Not found</h1><p>That member does not exist.</p>\
-             <p><a href=\"/app/admin/people\">Back to People</a></p>",
-        );
+        return missing_member(&Shell::guest());
     }
     let token = match admin_gate(&s, &headers).await {
-        Ok((t, _)) => t,
-        Err(r) => return *r,
+        Ok((token, _)) => token,
+        Err(response) => return *response,
     };
     if !origin_ok(&headers, &s.expected_hostname) {
         return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
     }
     let shell = admin_shell(&s).await;
-    let m = match members_or_503(&s, &shell) {
-        Ok(m) => m,
-        Err(r) => return *r,
+    let active = match form.action.as_str() {
+        "enable" => true,
+        "disable" => false,
+        _ => return (StatusCode::BAD_REQUEST, "invalid member state action").into_response(),
     };
-    let active = form.action != "disable";
+    if !form.confirm.as_deref().is_some_and(|confirm| spend_confirm(confirm, "state", &user_id, &form.action, &token)) {
+        return confirm_refused(&shell);
+    }
+    match load_member(&s, &shell, &token, &user_id).await {
+        Ok(member) if member.active != active => {}
+        Ok(_) => return confirm_refused(&shell),
+        Err(response) => return *response,
+    }
+    let members = match members_or_503(&s, &shell) {
+        Ok(members) => members,
+        Err(response) => return *response,
+    };
     let session = Secret::from_string(token);
     let uid = user_id.clone();
-    match tokio::task::spawn_blocking(move || m.set_active(&session, &uid, active)).await {
+    match tokio::task::spawn_blocking(move || members.set_active(&session, &uid, active)).await {
         Ok(Ok(())) => redirect(&format!("/app/admin/people/{}?done=state_saved", html_escape(&user_id))),
-        Ok(Err(e)) => members_error(e, &shell),
+        Ok(Err(error)) => members_error(error, &shell),
         Err(_) => members_error(AuthError::Unavailable, &shell),
     }
 }
 
 // ── POST /app/admin/people/{id}/devices/{did}/revoke ─────────────────────────
 
-pub async fn revoke_device(State(s): State<AppState>, Path((user_id, device_id)): Path<(String, String)>, headers: HeaderMap) -> Response {
+#[derive(Deserialize)]
+pub struct ConfirmForm {
+    confirm: Option<String>,
+}
+
+pub async fn revoke_device(
+    State(s): State<AppState>,
+    Path((user_id, device_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Form(form): Form<ConfirmForm>,
+) -> Response {
     if !valid_id(&user_id) || !valid_id(&device_id) {
-        return page(
-            StatusCode::NOT_FOUND,
-            "People",
-            "admin",
-            &Shell::guest(),
-            "<h1>Not found</h1><p>That device does not exist.</p>\
-             <p><a href=\"/app/admin/people\">Back to People</a></p>",
-        );
+        return missing_member(&Shell::guest());
     }
     let token = match admin_gate(&s, &headers).await {
-        Ok((t, _)) => t,
-        Err(r) => return *r,
+        Ok((token, _)) => token,
+        Err(response) => return *response,
     };
     if !origin_ok(&headers, &s.expected_hostname) {
         return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
     }
     let shell = admin_shell(&s).await;
-    let m = match members_or_503(&s, &shell) {
-        Ok(m) => m,
-        Err(r) => return *r,
+    if !form.confirm.as_deref().is_some_and(|confirm| spend_confirm(confirm, "device", &user_id, &device_id, &token)) {
+        return confirm_refused(&shell);
+    }
+    let members = match members_or_503(&s, &shell) {
+        Ok(members) => members,
+        Err(response) => return *response,
     };
+    match find_device(members.clone(), &token, &user_id, &device_id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return confirm_refused(&shell),
+        Err(error) => return members_error(error, &shell),
+    }
     let session = Secret::from_string(token);
     let uid = user_id.clone();
-    match tokio::task::spawn_blocking(move || m.revoke_device(&session, &device_id)).await {
+    match tokio::task::spawn_blocking(move || members.revoke_device(&session, &device_id)).await {
         Ok(Ok(())) => redirect(&format!("/app/admin/people/{}?done=device_revoked", html_escape(&uid))),
-        Ok(Err(e)) => members_error(e, &shell),
+        Ok(Err(error)) => members_error(error, &shell),
         Err(_) => members_error(AuthError::Unavailable, &shell),
     }
 }
@@ -957,61 +1116,80 @@ pub async fn revoke_device(State(s): State<AppState>, Path((user_id, device_id))
 
 pub async fn passkey_confirm(State(s): State<AppState>, Path((user_id, passkey_id)): Path<(String, String)>, headers: HeaderMap) -> Response {
     if !valid_id(&user_id) || !valid_id(&passkey_id) {
-        return page(
-            StatusCode::NOT_FOUND,
-            "People",
-            "admin",
-            &Shell::guest(),
-            "<h1>Not found</h1><p>That passkey does not exist.</p>\
-             <p><a href=\"/app/admin/people\">Back to People</a></p>",
-        );
+        return missing_member(&Shell::guest());
     }
-    let _ = match admin_gate(&s, &headers).await {
-        Ok((t, _)) => t,
-        Err(r) => return *r,
+    let token = match admin_gate(&s, &headers).await {
+        Ok((token, _)) => token,
+        Err(response) => return *response,
+    };
+    let shell = admin_shell(&s).await;
+    let member = match load_member(&s, &shell, &token, &user_id).await {
+        Ok(member) => member,
+        Err(response) => return *response,
+    };
+    let members = match members_or_503(&s, &shell) {
+        Ok(members) => members,
+        Err(response) => return *response,
+    };
+    let passkey = match find_passkey(members, &token, &user_id, &passkey_id).await {
+        Ok(Some(passkey)) => passkey,
+        Ok(None) => return members_error(AuthError::NotFound, &shell),
+        Err(error) => return members_error(error, &shell),
+    };
+    let Some(confirm) = mint_confirm("passkey", &user_id, &passkey_id, &token) else {
+        return members_error(AuthError::Unavailable, &shell);
     };
     let id_e = html_escape(&user_id);
     let pid_e = html_escape(&passkey_id);
-    let body = format!(
-        "<h1>Confirm passkey removal</h1>\
-         <p>This is permanent: the member must register a new passkey to sign in with it.</p>\
-         <form method=\"post\" action=\"/app/admin/people/{id_e}/passkeys/{pid_e}/remove\">\
-         <p><button type=\"submit\">Remove passkey</button> \
-         <a href=\"/app/admin/people/{id_e}\">Cancel</a></p>\
-         </form>"
+    let form = confirm_form(
+        &format!("/app/admin/people/{id_e}/passkeys/{pid_e}/remove"),
+        "",
+        &confirm,
+        "Remove passkey",
+        &format!("/app/admin/people/{id_e}"),
     );
-    let shell = admin_shell(&s).await;
+    let body = format!(
+        "<h1>Confirm passkey removal</h1>{}<p>Passkey: <strong>{}</strong></p><p><code>{pid_e}</code></p><p>State: <strong>Registered → Removed</strong></p><p>This is permanent: the member must register a new passkey to sign in with it.</p>{form}",
+        member_identity("Member", &member),
+        html_escape(&passkey.rp_id)
+    );
     page(StatusCode::OK, "Confirm", "admin", &shell, &body)
 }
 
-pub async fn remove_passkey(State(s): State<AppState>, Path((user_id, passkey_id)): Path<(String, String)>, headers: HeaderMap) -> Response {
+pub async fn remove_passkey(
+    State(s): State<AppState>,
+    Path((user_id, passkey_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Form(form): Form<ConfirmForm>,
+) -> Response {
     if !valid_id(&user_id) || !valid_id(&passkey_id) {
-        return page(
-            StatusCode::NOT_FOUND,
-            "People",
-            "admin",
-            &Shell::guest(),
-            "<h1>Not found</h1><p>That passkey does not exist.</p>\
-             <p><a href=\"/app/admin/people\">Back to People</a></p>",
-        );
+        return missing_member(&Shell::guest());
     }
     let token = match admin_gate(&s, &headers).await {
-        Ok((t, _)) => t,
-        Err(r) => return *r,
+        Ok((token, _)) => token,
+        Err(response) => return *response,
     };
     if !origin_ok(&headers, &s.expected_hostname) {
         return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
     }
     let shell = admin_shell(&s).await;
-    let m = match members_or_503(&s, &shell) {
-        Ok(m) => m,
-        Err(r) => return *r,
+    if !form.confirm.as_deref().is_some_and(|confirm| spend_confirm(confirm, "passkey", &user_id, &passkey_id, &token)) {
+        return confirm_refused(&shell);
+    }
+    let members = match members_or_503(&s, &shell) {
+        Ok(members) => members,
+        Err(response) => return *response,
     };
+    match find_passkey(members.clone(), &token, &user_id, &passkey_id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return confirm_refused(&shell),
+        Err(error) => return members_error(error, &shell),
+    }
     let session = Secret::from_string(token);
     let uid = user_id.clone();
-    match tokio::task::spawn_blocking(move || m.remove_passkey(&session, &passkey_id)).await {
+    match tokio::task::spawn_blocking(move || members.remove_passkey(&session, &passkey_id)).await {
         Ok(Ok(())) => redirect(&format!("/app/admin/people/{}?done=passkey_removed", html_escape(&uid))),
-        Ok(Err(e)) => members_error(e, &shell),
+        Ok(Err(error)) => members_error(error, &shell),
         Err(_) => members_error(AuthError::Unavailable, &shell),
     }
 }
@@ -1094,68 +1272,52 @@ pub async fn share_sender(State(s): State<AppState>, Path(user_id): Path<String>
     }
     let shell = admin_shell(&s).await;
     let Some(share) = s.share_management.clone() else { return share_error(ShareManagementError::Unavailable, &shell) };
-    let member_token = token.clone();
-    let name = match members_or_503(&s, &shell) {
-        Ok(members) => match tokio::task::spawn_blocking({
-            let user_id = user_id.clone();
-            move || {
-                members
-                    .list(&Secret::from_string(member_token))
-                    .map(|members| members.into_iter().find(|member| member.id == user_id).map(|member| member.display_name))
-            }
-        })
-        .await
-        {
-            Ok(Ok(Some(name))) => name,
-            Ok(Ok(None)) => return missing_member(&shell),
-            Ok(Err(error)) => return members_error(error, &shell),
-            Err(_) => return members_error(AuthError::Unavailable, &shell),
-        },
+    let member = match load_member(&s, &shell, &token, &user_id).await {
+        Ok(member) => member,
         Err(response) => return *response,
     };
     let action = form.action;
-    let sender_id = form.sender_id;
-    if action == "enable" || action == "disable" {
-        let Some(requested) = sender_id.as_deref().filter(|id| valid_share_id(id, "snd_")) else {
-            return share_error(ShareManagementError::Invalid, &shell);
-        };
-        let requested = requested.to_owned();
-        let check_user = user_id.clone();
-        let check_share = share.clone();
-        let check_token = token.clone();
-        match tokio::task::spawn_blocking(move || {
-            check_share
-                .senders(Secret::from_string(check_token))
-                .map(|senders| senders.into_iter().any(|sender| sender.sender_id == requested && sender.auth_user_id.as_deref() == Some(&check_user)))
-        })
-        .await
-        {
-            Ok(Ok(true)) => {}
-            Ok(Ok(false)) => return share_error(ShareManagementError::NotFound, &shell),
-            Ok(Err(error)) => return share_error(error, &shell),
-            Err(_) => return share_error(ShareManagementError::Unavailable, &shell),
-        }
+    if !matches!(action.as_str(), "add" | "enable" | "disable") {
+        return share_error(ShareManagementError::Invalid, &shell);
     }
-    let target = sender_id.as_deref().unwrap_or("");
-    if !form.confirm.as_deref().is_some_and(|c| spend_confirm(c, &action, &user_id, target, &token)) {
+    let target = form.sender_id.unwrap_or_default();
+    if action == "add" && !target.is_empty() {
+        return (StatusCode::BAD_REQUEST, "invalid Share sender target").into_response();
+    }
+    if action != "add" && !valid_share_id(&target, "snd_") {
+        return share_error(ShareManagementError::Invalid, &shell);
+    }
+    let sender = match owned_sender(share.clone(), &token, &user_id, (action != "add").then_some(target.as_str())).await {
+        Ok(sender) => sender,
+        Err(error) => return share_error(error, &shell),
+    };
+    let current = match (action.as_str(), sender.as_ref()) {
+        ("add", None) => Some("add_absent"),
+        ("add", Some(sender)) if sender.disabled_at.is_some() => Some("add_disabled"),
+        ("enable", Some(sender)) if sender.disabled_at.is_some() => Some("enable"),
+        ("disable", Some(sender)) if sender.disabled_at.is_none() => Some("disable"),
+        _ => None,
+    };
+    let confirmed = form.confirm.as_deref().is_some_and(|confirm| spend_confirm(confirm, current.unwrap_or(&action), &user_id, &target, &token));
+    if !confirmed {
         return confirm_refused(&shell);
     }
+    let Some(current) = current else {
+        if sender.is_none() && action != "add" {
+            return share_error(ShareManagementError::NotFound, &shell);
+        }
+        return confirm_refused(&shell);
+    };
     let share_user_id = user_id.clone();
-    let result = tokio::task::spawn_blocking(move || match action.as_str() {
-        "add" => match share.add_sender(Secret::from_string(token.clone()), &share_user_id, &name) {
+    let name = member.display_name;
+    let result = tokio::task::spawn_blocking(move || match current {
+        "add_absent" | "add_disabled" => match share.add_sender(Secret::from_string(token.clone()), &share_user_id, &name) {
             Ok(ShareAdd::Created) => Ok(()),
             Ok(ShareAdd::Disabled(sender_id)) => share.enable_sender(Secret::from_string(token), &sender_id),
             Err(error) => Err(error),
         },
-        "enable" => match sender_id.as_deref() {
-            Some(sender_id) => share.enable_sender(Secret::from_string(token), sender_id),
-            None => Err(ShareManagementError::Invalid),
-        },
-        "disable" => match sender_id.as_deref() {
-            Some(sender_id) => share.disable_sender(Secret::from_string(token), sender_id),
-            None => Err(ShareManagementError::Invalid),
-        },
-        _ => Err(ShareManagementError::Invalid),
+        "enable" => share.enable_sender(Secret::from_string(token), &target),
+        _ => share.disable_sender(Secret::from_string(token), &target),
     })
     .await
     .unwrap_or(Err(ShareManagementError::Unavailable));
@@ -1179,20 +1341,41 @@ pub async fn share_sender_confirm(
 ) -> Response {
     if !valid_id(&user_id)
         || !matches!(query.action.as_deref(), Some("add" | "enable" | "disable"))
-        || (query.action.as_deref() != Some("add") && !query.sender_id.as_deref().is_some_and(|id| valid_share_id(id, "snd_")))
+        || match query.action.as_deref() {
+            // add targets the member's own sender; a supplied ID would be displayed and bound but never used.
+            Some("add") => query.sender_id.as_deref().is_some_and(|id| !id.is_empty()),
+            _ => !query.sender_id.as_deref().is_some_and(|id| valid_share_id(id, "snd_")),
+        }
     {
         return missing_member(&Shell::guest());
     }
-    let session = match admin_gate(&s, &headers).await {
+    let token = match admin_gate(&s, &headers).await {
         Ok((token, _)) => token,
         Err(response) => return *response,
     };
-    let user_e = html_escape(&user_id);
-    let sender_id = query.sender_id.as_deref().unwrap_or("");
-    let sender_e = html_escape(sender_id);
-    let action = query.action.as_deref().unwrap_or_default();
     let shell = admin_shell(&s).await;
-    let Some(confirm) = mint_confirm(action, &user_id, sender_id, &session) else { return share_error(ShareManagementError::Unavailable, &shell) };
+    let member = match load_member(&s, &shell, &token, &user_id).await {
+        Ok(member) => member,
+        Err(response) => return *response,
+    };
+    let Some(share) = s.share_management.clone() else { return share_error(ShareManagementError::Unavailable, &shell) };
+    let sender_id = query.sender_id.as_deref().unwrap_or("");
+    let action = query.action.as_deref().unwrap_or_default();
+    let sender = match owned_sender(share, &token, &user_id, (action != "add").then_some(sender_id)).await {
+        Ok(sender) => sender,
+        Err(error) => return share_error(error, &shell),
+    };
+    let (confirm_action, transition) = match (action, sender.as_ref()) {
+        ("add", None) => ("add_absent", "Not a Share sender → Enabled"),
+        ("add", Some(sender)) if sender.disabled_at.is_some() => ("add_disabled", "Disabled → Enabled"),
+        ("enable", Some(sender)) if sender.disabled_at.is_some() => ("enable", "Disabled → Enabled"),
+        ("disable", Some(sender)) if sender.disabled_at.is_none() => ("disable", "Enabled → Disabled"),
+        ("enable" | "disable", None) => return share_error(ShareManagementError::NotFound, &shell),
+        _ => return confirm_refused(&shell),
+    };
+    let Some(confirm) = mint_confirm(confirm_action, &user_id, sender_id, &token) else {
+        return share_error(ShareManagementError::Unavailable, &shell);
+    };
     let (heading, effect, button) = match action {
         "add" => (
             "Confirm Share sender add",
@@ -1210,17 +1393,16 @@ pub async fn share_sender_confirm(
             "Disable Share sender",
         ),
     };
-    page(
-        StatusCode::OK,
-        "Confirm",
-        "admin",
-        &shell,
-        &format!(
-            "<h1>{heading}</h1><p>{effect}</p><form method=\"post\" action=\"/app/admin/people/{user_e}/share/sender\"><input type=\"hidden\" name=\"action\" value=\"{}\"><input type=\"hidden\" name=\"sender_id\" value=\"{sender_e}\"><input type=\"hidden\" name=\"confirm\" value=\"{}\"><p><button type=\"submit\">{button}</button> <a href=\"/app/admin/people/{user_e}\">Cancel</a></p></form>",
-            action,
-            html_escape(&confirm)
-        ),
-    )
+    let user_e = html_escape(&user_id);
+    let sender_e = html_escape(sender_id);
+    let fields = format!("<input type=\"hidden\" name=\"action\" value=\"{action}\"><input type=\"hidden\" name=\"sender_id\" value=\"{sender_e}\">");
+    let form = confirm_form(&format!("/app/admin/people/{user_e}/share/sender"), &fields, &confirm, button, &format!("/app/admin/people/{user_e}"));
+    let sender_detail = if sender_e.is_empty() { String::new() } else { format!("<p>Share sender: <strong>{sender_e}</strong></p>") };
+    let body = format!(
+        "<h1>{heading}</h1>{}{sender_detail}<p>State: <strong>{transition}</strong></p><p>{effect}</p>{form}",
+        member_identity("Member", &member)
+    );
+    page(StatusCode::OK, "Confirm", "admin", &shell, &body)
 }
 
 #[derive(Deserialize)]
@@ -1324,24 +1506,40 @@ pub async fn share_device_confirm(State(s): State<AppState>, Path((user_id, devi
     if !valid_id(&user_id) || !valid_share_id(&device_id, "dev_") {
         return missing_member(&Shell::guest());
     }
-    let session = match admin_gate(&s, &headers).await {
+    let token = match admin_gate(&s, &headers).await {
         Ok((token, _)) => token,
         Err(response) => return *response,
     };
     let shell = admin_shell(&s).await;
-    let Some(confirm) = mint_confirm("revoke", &user_id, &device_id, &session) else { return share_error(ShareManagementError::Unavailable, &shell) };
+    let member = match load_member(&s, &shell, &token, &user_id).await {
+        Ok(member) => member,
+        Err(response) => return *response,
+    };
+    let Some(share) = s.share_management.clone() else { return share_error(ShareManagementError::Unavailable, &shell) };
+    let device = match owned_share_device(share, &token, &user_id, &device_id).await {
+        Ok(Some(device)) => device,
+        Ok(None) => return share_error(ShareManagementError::NotFound, &shell),
+        Err(error) => return share_error(error, &shell),
+    };
+    if device.revoked_at.is_some() {
+        return confirm_refused(&shell);
+    }
+    let Some(confirm) = mint_confirm("revoke", &user_id, &device_id, &token) else { return share_error(ShareManagementError::Unavailable, &shell) };
     let user_e = html_escape(&user_id);
     let device_e = html_escape(&device_id);
-    page(
-        StatusCode::OK,
-        "Confirm",
-        "admin",
-        &shell,
-        &format!(
-            "<h1>Confirm Share device revoke</h1><p>This device can no longer access Share until enrolled again.</p><form method=\"post\" action=\"/app/admin/people/{user_e}/share/devices/{device_e}/revoke\"><input type=\"hidden\" name=\"confirm\" value=\"{}\"><p><button type=\"submit\">Revoke Share device</button> <a href=\"/app/admin/people/{user_e}\">Cancel</a></p></form>",
-            html_escape(&confirm)
-        ),
-    )
+    let form = confirm_form(
+        &format!("/app/admin/people/{user_e}/share/devices/{device_e}/revoke"),
+        "",
+        &confirm,
+        "Revoke Share device",
+        &format!("/app/admin/people/{user_e}"),
+    );
+    let body = format!(
+        "<h1>Confirm Share device revoke</h1>{}<p>Share device: <strong>{}</strong></p><p><code>{device_e}</code></p><p>State: <strong>Active → Revoked</strong></p><p>This device can no longer access Share until enrolled again.</p>{form}",
+        member_identity("Member", &member),
+        html_escape(&device.name)
+    );
+    page(StatusCode::OK, "Confirm", "admin", &shell, &body)
 }
 
 pub async fn revoke_share_device(
@@ -1364,28 +1562,15 @@ pub async fn revoke_share_device(
     let Some(share) = s.share_management.clone() else {
         return share_error(ShareManagementError::Unavailable, &shell);
     };
-    let check_user = user_id.clone();
-    let check_device = device_id.clone();
-    let check_share = share.clone();
-    let check_token = token.clone();
-    match tokio::task::spawn_blocking(move || {
-        let sender = check_share
-            .senders(Secret::from_string(check_token.clone()))?
-            .into_iter()
-            .find(|sender| sender.auth_user_id.as_deref() == Some(&check_user))
-            .ok_or(ShareManagementError::NotFound)?;
-        check_share
-            .devices(Secret::from_string(check_token), &sender.sender_id)
-            .map(|devices| devices.into_iter().any(|device| device.device_id == check_device))
-    })
-    .await
-    {
-        Ok(Ok(true)) => {}
-        Ok(Ok(false)) => return share_error(ShareManagementError::NotFound, &shell),
-        Ok(Err(error)) => return share_error(error, &shell),
-        Err(_) => return share_error(ShareManagementError::Unavailable, &shell),
+    let device = match owned_share_device(share.clone(), &token, &user_id, &device_id).await {
+        Ok(Some(device)) => device,
+        Ok(None) => return share_error(ShareManagementError::NotFound, &shell),
+        Err(error) => return share_error(error, &shell),
+    };
+    if !form.confirm.as_deref().is_some_and(|confirm| spend_confirm(confirm, "revoke", &user_id, &device_id, &token)) {
+        return confirm_refused(&shell);
     }
-    if !form.confirm.as_deref().is_some_and(|c| spend_confirm(c, "revoke", &user_id, &device_id, &token)) {
+    if device.revoked_at.is_some() {
         return confirm_refused(&shell);
     }
     match tokio::task::spawn_blocking(move || share.revoke_device(Secret::from_string(token), &device_id)).await {
@@ -1450,37 +1635,39 @@ pub async fn grant_link(State(s): State<AppState>, Path(owner_id): Path<String>,
 #[derive(Deserialize)]
 pub struct RevokeLinkForm {
     caller_id: String,
+    confirm: Option<String>,
 }
 
 pub async fn revoke_link(State(s): State<AppState>, Path(owner_id): Path<String>, headers: HeaderMap, Form(form): Form<RevokeLinkForm>) -> Response {
     if !valid_id(&owner_id) || !valid_id(&form.caller_id) {
-        return page(
-            StatusCode::NOT_FOUND,
-            "People",
-            "admin",
-            &Shell::guest(),
-            "<h1>Not found</h1><p>That member does not exist.</p>\
-             <p><a href=\"/app/admin/people\">Back to People</a></p>",
-        );
+        return missing_member(&Shell::guest());
     }
     let token = match admin_gate(&s, &headers).await {
-        Ok((t, _)) => t,
-        Err(r) => return *r,
+        Ok((token, _)) => token,
+        Err(response) => return *response,
     };
     if !origin_ok(&headers, &s.expected_hostname) {
         return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
     }
     let shell = admin_shell(&s).await;
-    let m = match members_or_503(&s, &shell) {
-        Ok(m) => m,
-        Err(r) => return *r,
+    if !form.confirm.as_deref().is_some_and(|confirm| spend_confirm(confirm, "link", &owner_id, &form.caller_id, &token)) {
+        return confirm_refused(&shell);
+    }
+    let members = match members_or_503(&s, &shell) {
+        Ok(members) => members,
+        Err(response) => return *response,
     };
+    match find_link(members.clone(), &token, &owner_id, &form.caller_id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return confirm_refused(&shell),
+        Err(error) => return members_error(error, &shell),
+    }
     let session = Secret::from_string(token);
     let caller = form.caller_id.clone();
     let oid = owner_id.clone();
-    match tokio::task::spawn_blocking(move || m.revoke_link(&session, &caller, &oid)).await {
+    match tokio::task::spawn_blocking(move || members.revoke_link(&session, &caller, &oid)).await {
         Ok(Ok(())) => redirect(&format!("/app/admin/people/{}?done=link_revoked", html_escape(&owner_id))),
-        Ok(Err(e)) => members_error(e, &shell),
+        Ok(Err(error)) => members_error(error, &shell),
         Err(_) => members_error(AuthError::Unavailable, &shell),
     }
 }

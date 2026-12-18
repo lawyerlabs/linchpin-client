@@ -9,3 +9,7 @@
 
 # Local agent handoffs; may contain host and deployment details
 /docs/handoffs/
+
+# Python bytecode
+__pycache__/
+*.pyc

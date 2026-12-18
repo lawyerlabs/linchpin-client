@@ -2,7 +2,7 @@
 
 Status of the native Sign work for #163, #133 (#135–#137), #164, #119, #108
 and #105. Nothing in this handoff is pushed. All branches are local in
-`~/sites/linchpin-dev/.worktrees/`.
+`<checkout>/.worktrees/`.
 
 ## Branches
 
@@ -13,7 +13,7 @@ and #105. Nothing in this handoff is pushed. All branches are local in
 | `sign-163-preview` | `feat/sign-163-preview` | `d54a35435` | Preview code verified at `61cfb07b6` and merged into `feat/sign-phase1`. `d54a35435` adds a partial, unreviewed evidence probe that is **not** merged. |
 | `sign-164-placement` | `feat/sign-164-placement` | `8d429587b` | Phase 2 step 1 (geometry) done and verified. Based on `a8739a012`; rebase onto Phase 1 before step 2. |
 
-Target directories (build caches) are in `/mnt/sata/tmp/claude-1000/<name>-target`.
+Target directories (build caches) are in `<scratch>/tmp/claude-1000/<name>-target`.
 
 ## Phase 1: what is verified
 
@@ -28,7 +28,7 @@ Draft ownership (#135–#137), on `feat/sign-133-draft-ownership`:
   killed with SIGKILL, then Discard. The owner's draft sha256 did not change
   while the second window was blocked. The `.lock` sidecar remained. The
   screenshots and AccessKit trees were reviewed. They are outside Git in
-  `/mnt/sata/tmp/claude-1000/sign-137-evidence/` (scratch: copy them before
+  `<scratch>/tmp/claude-1000/sign-137-evidence/` (scratch: copy them before
   cleanup if the issue comment needs them).
 
 Preview (#163), on `feat/sign-163-preview` at `61cfb07b6`:
@@ -45,7 +45,7 @@ Integration branch `feat/sign-phase1`:
   (Windows-only; `rustix` 0.38 moves to `windows-sys` 0.52).
 - The #163 progress note date and branch name were corrected.
 - Gates for Sign, `linchpin-workspace` and Admin were started at handoff
-  time. Logs: `/mnt/sata/tmp/claude-1000/p1-gates/*.log`. Only `fmt` had
+  time. Logs: `<scratch>/tmp/claude-1000/p1-gates/*.log`. Only `fmt` had
   finished (passed). **Treat clippy, tests, wasm and diff-check as not run
   until you read those logs or run them again.**
 
@@ -89,7 +89,7 @@ rebased on it:
    recipient names; announcements.
 4. Review display.
 5. Service JSON mapping (page 1-based, x/y/width/height percent, `%.2f`) and
-   a Go stub round trip in `services/signing`. Can run in parallel with 3–4.
+   a Go stub round trip in the hosted signing adapter. Can run in parallel with 3–4.
 6. Native evidence, then a commit at the end of the phase.
 
 Known limit to record: pages with an assumed size.

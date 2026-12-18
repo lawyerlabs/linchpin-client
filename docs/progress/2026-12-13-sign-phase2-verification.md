@@ -42,7 +42,7 @@ completed with exit 0. Both required WASM checks passed without warnings:
 `cargo check -p linchpin-share-workflow --target wasm32-unknown-unknown --locked`.
 `git diff --check origin/linchpin-apps-dev` passed.
 
-Check logs are under `/mnt/sata/tmp/claude-1000/sign-164-geometry-proof/`:
+Check logs are under `<scratch>/tmp/claude-1000/sign-164-geometry-proof/`:
 `final-clippy.log`, `probe-clippy.log`, `final-workspace-test-resumed.log`,
 `final-wasm.log`, `final-share-wasm.log` and `final-go-race.log`. The durable
 evidence directory below also retains copies of these logs.

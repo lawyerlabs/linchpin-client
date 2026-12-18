@@ -209,8 +209,9 @@ did not consume the creation allowance and that audit entries mark the run as
 synthetic without recording its file, link or credentials. Store-level tests
 also exercised a full Free allowance, expired effect gate, ID reservation,
 disclosure denial and cleanup after a restart. Reproduce with the synthetic
-`scripts/test-share-admin.py` runner and its optional `--native-evidence`
-argument under an isolated Xvfb display; see the Admin README for its inputs.
+Share admin rehearsal from the full source checkout (with its optional
+`--native-evidence` argument) under an isolated Xvfb display; see the Admin
+README for its inputs.
 
 Linux AT-SPI inspection is not a human screen-reader test. Windows and macOS
 builds, hosted platform checks, the real browser viewer and visual approval

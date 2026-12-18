@@ -195,8 +195,8 @@ fn main() -> ExitCode {
             if !is_uuid {
                 return fail("licence.deployment_id must be a UUID");
             }
-            use linchpin_web::licence::{HttpLicenceAuthority, load_or_create_credential};
-            let cred = match load_or_create_credential(&lc.credential_file) {
+            use linchpin_web::licence::{HttpLicenceAuthority, load_credential};
+            let cred = match load_credential(&lc.credential_file) {
                 Ok(c) => c,
                 Err(e) => return fail(&format!("licence credential: {e}")),
             };
@@ -293,7 +293,7 @@ fn build_sign(
     trust: &Trust,
 ) -> Result<Option<router::SignState>, String> {
     use linchpin_auth_client::admission::SignAdmission;
-    use linchpin_web::{firm_sign, licence::load_or_create_credential, share::ModuleFiles};
+    use linchpin_web::{firm_sign, licence::load_credential, share::ModuleFiles};
     let (origin, file, installation_id) = match (&sc.firm_origin, &sc.credential_file, &sc.installation_id) {
         (Some(origin), Some(file), Some(installation)) => (origin, file, installation),
         (None, None, None) if sc.mail.is_none() => {
@@ -313,7 +313,7 @@ fn build_sign(
         SessionBridge::new(server.clone(), trust, credential()?, SignAdmission::AUDIENCE, issuer).map_err(|_| "cannot build Sign session bridge")?;
     let admission = SignAdmission::new(server.clone(), trust, credential()?, issuer.into(), installation_id.clone())
         .map_err(|_| "cannot build Sign admission client")?;
-    let firm_credential = load_or_create_credential(&licence.credential_file).map_err(|_| "cannot load firm credential")?;
+    let firm_credential = load_credential(&licence.credential_file).map_err(|_| "cannot load firm credential")?;
     let firm = firm_sign::FirmSign::new(origin, licence.deployment_id.clone(), Arc::new(firm_credential));
     let files = ModuleFiles::load(&sc.module_dir, "sign").map_err(|_| "cannot load sign.module_dir")?;
     let drafts = linchpin_web::sign_drafts::DraftStore::open(&sc.state_dir).map_err(|e| format!("sign.state_dir: {e}"))?;

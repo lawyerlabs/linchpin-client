@@ -1,6 +1,6 @@
 # Offline AI compatibility proof: rewrite a Docs selection
 
-Proposed for #78; not implemented. Follow the [shared AI API ADR](../../../../docs/adr/linchpin-dev/0004-shared-ai-workflow-api.md) and the [provisional Word Assistant policy](../../../../docs/adr/linchpin-dev/0006-word-assistant-policy.md). Use synthetic approved-template Body text and a recording fake of the [existing AI service](../../../../ee/services/ai-workflows/README.md), not a provider or a live document. This does not change #18/#19 or qualify desktop authentication.
+Proposed for #78; not implemented. Follow the [shared AI API ADR](../../../../docs/adr/linchpin/0004-shared-ai-workflow-api.md) and the [provisional Word Assistant policy](../../../../docs/adr/linchpin/0006-word-assistant-policy.md). Use synthetic approved-template Body text and a recording fake of the [existing AI service](../../../../ee/services/ai-workflows/README.md), not a provider or a live document. This does not change #18/#19 or qualify desktop authentication.
 
 ## Scoped adapter
 

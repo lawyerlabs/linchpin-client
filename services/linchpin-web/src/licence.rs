@@ -140,7 +140,8 @@ pub(crate) fn write_0600(path: &std::path::Path, data: &[u8]) -> std::io::Result
     std::fs::OpenOptions::new().write(true).create_new(true).open(path)?.write_all(data)
 }
 
-fn load_credential(path: &std::path::Path) -> Result<Credential, String> {
+/// Load a previously provisioned credential without creating or replacing state.
+pub fn load_credential(path: &std::path::Path) -> Result<Credential, String> {
     // On Unix, reject permissions wider than 0600.
     #[cfg(unix)]
     {

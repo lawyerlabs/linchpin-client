@@ -18,7 +18,7 @@ pub fn serve(read_root: &Path, write_root: &Path, credentials: PathBuf) -> Resul
     let read_root = canonical_dir(read_root, "--automation-read-root")?;
     let write_root = canonical_dir(write_root, "--automation-write-root")?;
     let mut server = Server::new(
-        Info { name: "share-cli", title: "LinchpinShare", version: env!("CARGO_PKG_VERSION"), max_line: MAX_LINE },
+        Info { name: "share-cli", title: "Linchpin Share", version: env!("CARGO_PKG_VERSION"), max_line: MAX_LINE },
         ShareTools { credentials, output: OutputRoot::new(&write_root).map_err(error_text) },
     );
     // The read root is checked for rule 18; these tools read nothing from it.
@@ -54,7 +54,7 @@ pub use craft_mcp_server::Tools;
 
 impl Tools for ShareTools {
     fn instructions(&self) -> String {
-        "Tools for LinchpinShare: list and delete the device's shares, report device status, and open a share link into a folder inside the write root. `share.create` is unavailable: uploads wait for an authorized review flow.".into()
+        "Tools for Linchpin Share: list and delete the device's shares, report device status, and open a share link into a folder inside the write root. `share.create` is unavailable: uploads wait for an authorized review flow.".into()
     }
 
     fn list(&mut self) -> Vec<Value> {
@@ -86,7 +86,7 @@ impl Tools for ShareTools {
                 "Claims and decrypts a share link into `out`, a folder relative to the write root.",
                 object(
                     json!({
-                        "link": string("the full LinchpinShare link, including the part after '#'"),
+                        "link": string("the full Linchpin Share link, including the part after '#'"),
                         "out": string("the output folder, relative to the write root; it must not escape it"),
                         "password": string("the share's password, when it has one"),
                     }),
