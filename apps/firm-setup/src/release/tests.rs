@@ -200,6 +200,16 @@ pub(crate) fn verify_configured_test(raw: &[u8]) -> Result<VerifiedRelease, Veri
     super::require_configured(verify(raw)?, super::CHANNEL)
 }
 
+/// A verified schema-3 release whose three payload digests are supplied, so a
+/// test can stage content and match (or deliberately mismatch) a signed digest.
+pub(crate) fn synthetic_v3_payloads(digests: [&str; 3]) -> VerifiedRelease {
+    let mut value = v3_value();
+    for (payload, digest) in value["payloads"].as_array_mut().unwrap().iter_mut().zip(digests) {
+        payload["sha256"] = digest.into();
+    }
+    verify_configured_test(v3_envelope(&value.to_string()).as_bytes()).unwrap()
+}
+
 #[test]
 fn v3_interoperates_with_the_go_authority_and_deployment_proposal() {
     use crate::deployment;
