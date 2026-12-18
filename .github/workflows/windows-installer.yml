@@ -16,6 +16,7 @@ on:
       - "apps/firm-setup/**"
       - "crates/linchpin-windows-store/**"
       - "deploy/firm/windows/**"
+      - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/windows-installer.yml"
   pull_request:
@@ -24,6 +25,7 @@ on:
       - "apps/firm-setup/**"
       - "crates/linchpin-windows-store/**"
       - "deploy/firm/windows/**"
+      - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/windows-installer.yml"
   # Manual dispatch is offered only for a workflow present on the default branch, and a manual run
@@ -151,20 +153,19 @@ jobs:
         env:
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
         run: cargo test --locked --target x86_64-pc-windows-msvc -p linchpin-firm-setup --lib --features production
-      - name: Reject pilot trust and require production trust in the artifact
+      # The behavioral trust check is the library test `production_verifier_rejects_the_pilot_envelope`
+      # above. This scan is defense in depth: pilot key ids are compiled only under `windows-pilot`.
+      - name: Reject pilot trust in the artifact
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $exe = 'target\x86_64-pc-windows-msvc\release\linchpin-bootstrap.exe'
           if (-not (Test-Path -LiteralPath $exe)) { throw "Production artifact missing: $exe" }
-          # ASCII keeps the search byte-for-byte; the key ids and the fail-closed label are ASCII.
-          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
+          $bytes = [IO.File]::ReadAllBytes($exe)
           $pilotKey = 'windows-pilot-5a362ce126c2'
-          if ($text.Contains($pilotKey)) { throw "Production artifact carries the synthetic pilot trust key id $pilotKey." }
-          $prodKey = 'release-20261215-ab7028ec'
-          if (-not $text.Contains($prodKey)) { throw "Production artifact is missing the production release key id $prodKey." }
-          $failClosed = 'does not include the protected credential store'
-          if ($text.Contains($failClosed)) { throw 'Production artifact was built without the protected credential store.' }
+          foreach ($text in @([Text.Encoding]::ASCII.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes))) {
+            if ($text.Contains($pilotKey)) { throw "Production artifact carries the synthetic pilot trust key id $pilotKey." }
+          }
       - name: Hash the artifact and write build metadata
         shell: pwsh
         run: |

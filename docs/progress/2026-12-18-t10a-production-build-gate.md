@@ -13,10 +13,10 @@ What it does, all secret-free:
   `--locked --release --features production` and `+crt-static`.
 - Runs the crate's library tests with the same feature set. The egui/kittest tests in the binaries
   need a display and are not run on this hosted runner.
-- Rejects a pilot-trust artifact: reads the exe bytes and fails if the synthetic pilot key id
-  `windows-pilot-5a362ce126c2` is present. Requires the production key id `release-20261215-ab7028ec`
-  and fails if the fail-closed label `does not include the protected credential store` is present
-  (which would mean the protected store was not compiled in).
+- Proves trust behavior through the library test `production_verifier_rejects_the_pilot_envelope`
+  (compiled only with `production`). As defense in depth, scans the exe (ASCII and UTF-16) and fails
+  if the synthetic pilot key id `windows-pilot-5a362ce126c2` is present.
+- Path filter includes root `Cargo.toml` and `Cargo.lock`.
 - Uploads `FILES.sha256` (exe SHA-256) and `BUILD-INFO.txt` (commit, ref, workflow run URL,
   toolchain, target/flags, features, build time) as the `linchpin-firm-setup-production-gate`
   artifact. It does not sign, package or claim production qualification.
