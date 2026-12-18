@@ -301,6 +301,18 @@ impl Store {
     }
 }
 
+impl Drop for Store {
+    fn drop(&mut self) {
+        // Release the directory lock now rather than leaving it to the open file
+        // description's refcount. A concurrent `Command::spawn` forks a short-lived
+        // child that copies this fd (posix_spawn/CLONE_VFORK) and references the same
+        // open file description until it `exec`s, so closing our fd alone would leave
+        // the flock held and a following open would spuriously read as "in progress".
+        // `LOCK_UN` drops the lock from the description immediately.
+        let _ = self._data_lock.unlock();
+    }
+}
+
 fn user_from_row(row: &rusqlite::Row<'_>) -> Result<UserRecord, rusqlite::Error> {
     Ok(UserRecord {
         id: row.get(0)?,
@@ -733,4 +745,34 @@ fn check_key_file_meta(meta: &std::fs::Metadata) -> Result<(), AuthError> {
         return Err(AuthError::DataDirectory("HMAC key file must be owner-only"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod drop_lock {
+    use super::*;
+
+    /// A dropped `Store` must release its directory lock at once, not when the last
+    /// duplicate of its open file description closes: a concurrent `Command::spawn`
+    /// forks a child that copies the lock fd and holds the description until it
+    /// `exec`s. `try_clone` shares the description the same way, so this pins the
+    /// drop-releases-the-lock invariant without depending on that race.
+    #[test]
+    fn dropping_a_store_releases_the_directory_lock_despite_a_shared_description() {
+        // The store only accepts a data directory whose ancestors are clean, so the
+        // session-private base is the one a temporary root can live under; elsewhere
+        // (no /run/user) the invariant cannot be exercised and is skipped.
+        let base = PathBuf::from(format!("/run/user/{}", rustix::process::geteuid().as_raw()));
+        let root = match tempfile::tempdir_in(&base) {
+            Ok(root) => root,
+            Err(_) => return,
+        };
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let data = root.path().join("data");
+        let clock = Arc::new(crate::clock::ManualClock::new(0));
+        let store = Store::open_fresh(&data, clock.clone()).unwrap();
+        let shared = store._data_lock.try_clone().unwrap();
+        drop(store);
+        assert!(Store::open(&data, clock).is_ok(), "the lock is released the moment the Store drops");
+        drop(shared);
+    }
 }
