@@ -4,6 +4,10 @@ name: Windows installer package
 # credential-store provisioner on a fresh hosted Windows machine, packages them with the signed RC1
 # release metadata, and keeps the zip and its hashes. Windows minutes cost double on a private
 # repository, so this runs only when Setup, the store or the Windows deploy files change.
+#
+# The production-gate job additionally builds Setup in production trust mode, rejects an artifact
+# that carries pilot trust, runs the library tests, and keeps the exe's SHA-256 and a small metadata
+# file. It is secret-free and does not sign or qualify the artifact for production.
 
 on:
   push:
@@ -22,6 +26,9 @@ on:
       - "deploy/firm/windows/**"
       - "Cargo.lock"
       - ".github/workflows/windows-installer.yml"
+  # Manual dispatch is offered only for a workflow present on the default branch, and a manual run
+  # takes the ref you select there (defaulting to that branch); it does not by itself cover
+  # prepare/linchpin-client. The push and pull_request triggers above are what gate that branch.
   workflow_dispatch:
 
 permissions:
@@ -107,6 +114,79 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linchpin-windows-synthetic-pilot
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  production-gate:
+    name: Production trust build gate
+    # Secret-free gate. Builds Setup in production trust mode and proves the artifact carries the
+    # production release key and no synthetic pilot trust, then keeps its SHA-256 and metadata. It
+    # does not sign, package or qualify the artifact for production.
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal --target x86_64-pc-windows-msvc
+          rustup default $env:RUST_TOOLCHAIN
+          rustc -V; cargo -V
+      # `production` = protected store + non-pilot release verifier; mutually exclusive with `windows-pilot`.
+      - name: Build Setup in production trust mode
+        shell: pwsh
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc -p linchpin-firm-setup --bin linchpin-bootstrap --features production
+      # Library tests only: the egui/kittest tests in the binaries need a display and are not run on
+      # this hosted runner. This still compiles and runs the production feature set.
+      - name: Run Setup library tests in production trust mode
+        shell: pwsh
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo test --locked --target x86_64-pc-windows-msvc -p linchpin-firm-setup --lib --features production
+      - name: Reject pilot trust and require production trust in the artifact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'target\x86_64-pc-windows-msvc\release\linchpin-bootstrap.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw "Production artifact missing: $exe" }
+          # ASCII keeps the search byte-for-byte; the key ids and the fail-closed label are ASCII.
+          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
+          $pilotKey = 'windows-pilot-5a362ce126c2'
+          if ($text.Contains($pilotKey)) { throw "Production artifact carries the synthetic pilot trust key id $pilotKey." }
+          $prodKey = 'release-20261215-ab7028ec'
+          if (-not $text.Contains($prodKey)) { throw "Production artifact is missing the production release key id $prodKey." }
+          $failClosed = 'does not include the protected credential store'
+          if ($text.Contains($failClosed)) { throw 'Production artifact was built without the protected credential store.' }
+      - name: Hash the artifact and write build metadata
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'target\x86_64-pc-windows-msvc\release\linchpin-bootstrap.exe'
+          New-Item -ItemType Directory 'dist' | Out-Null
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  linchpin-bootstrap.exe" | Set-Content 'dist\FILES.sha256' -Encoding ascii
+          @(
+            'Unsigned production trust-mode build-gate artifact. Not signed and not production-qualified.'
+            "commit: $env:GITHUB_SHA"
+            "ref: $env:GITHUB_REF"
+            "workflow run: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            "toolchain: $(rustc -V); $(cargo -V)"
+            'target: x86_64-pc-windows-msvc, +crt-static, --locked --release'
+            'features: production (protected store, non-pilot trust); windows-pilot and compose-rehearsal absent'
+            "built: $((Get-Date).ToUniversalTime().ToString('u')) on $env:ImageOS $env:ImageVersion"
+          ) | Set-Content 'dist\BUILD-INFO.txt' -Encoding utf8
+          Get-Content 'dist\BUILD-INFO.txt'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linchpin-firm-setup-production-gate
           path: dist/
           if-no-files-found: error
           retention-days: 30
