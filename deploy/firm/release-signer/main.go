@@ -97,5 +97,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "release-signer:", err)
 		os.Exit(1)
 	}
-	os.Stdout.Write(out)
+	if _, err := os.Stdout.Write(out); err != nil {
+		fmt.Fprintln(os.Stderr, "release-signer:", err)
+		os.Exit(1)
+	}
 }
