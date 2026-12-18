@@ -1,0 +1,67 @@
+[package]
+name = "linchpin-auth-server"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "LinchpinAuth service: private staff identity store and local bootstrap (auth-server)"
+
+[lib]
+name = "linchpin_auth_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "auth-server"
+path = "src/main.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+url = "2"
+getrandom = { workspace = true }
+rusqlite = { version = "0.37", features = ["bundled"] }
+rustix = { version = "1.1.6", features = ["process"] }
+psl = "=2.1.278"
+# Challenge hashing and digests (#183): hmac 0.13 and sha2 0.11 (RustCrypto,
+# MIT OR Apache-2.0), zeroize for the HMAC key's memory.
+hmac = "0.13"
+sha2 = { workspace = true }
+zeroize = { workspace = true }
+# Mail transport and recipient policy shared with other services (#278).
+linchpin-sendmail = { path = "../../crates/sendmail" }
+# Notice message `Date` header and body timestamps (calendar math, rule 12).
+chrono = { workspace = true }
+# Desktop refresh retry grace (#186): successor pairs sealed with AES-256-GCM
+# under an HKDF key from the old refresh token, the Share pattern. Both are
+# already resolved in the workspace (RustCrypto, MIT OR Apache-2.0).
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+hkdf = "0.13"
+# S256 code challenge encoding (unpadded base64url).
+base64 = { workspace = true }
+# WebAuthn (MPL-2.0, unmodified; plan D5): defaults off, no attestation trust
+# chain. `danger-allow-state-serialisation` persists short-lived ceremony state
+# server-side; `conditional-ui` exposes the discoverable (username-less) finish
+# path used for sign-in without an account oracle. The browser script ignores
+# the challenge's conditional mediation hint.
+webauthn-rs = { version = "=0.6.3", default-features = false, features = ["danger-allow-state-serialisation", "conditional-ui"] }
+webauthn-rs-proto = "=0.6.3"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "matched-path"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
+# Native private-listener TLS; default AWS-LC provider is disabled in favour of
+# the existing workspace ring provider. Both crates are MIT OR Apache-2.0.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+rustls-pki-types = { version = "1", features = ["std"] }
+
+[dev-dependencies]
+# Tests exercise the schema constraints directly through an independent connection.
+rusqlite = { version = "0.37", features = ["bundled"] }
+tempfile = "3"
+tower = { version = "0.5", default-features = false, features = ["util"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenRouter test result · Linchpin AI</title>
+  <link rel="stylesheet" href="/settings.css">
+</head>
+<body>
+  <main class="entry">
+    <section class="panel entry-panel" aria-labelledby="result-heading">
+      <header>
+        <h1 id="result-heading">OpenRouter test result</h1>
+        <p>{{.Route.Model}} via {{.Route.Upstream}}</p>
+      </header>
+      {{if .Failure}}<p class="notice" role="alert">{{.Failure}}</p>{{end}}
+      <div role="status">
+        <dl>
+          <dt>Completion</dt><dd>{{if .Result.Completed}}Completion received{{else}}No complete response verified{{end}}</dd>
+          <dt>Selected route</dt><dd>{{if .Result.SelectedRoute}}Selected model and provider matched{{else}}Selected route not confirmed{{end}}</dd>
+          <dt>Serving provider</dt><dd>{{if .Result.ServingProvider}}Serving provider confirmed{{else}}Serving provider not confirmed{{end}}</dd>
+          <dt>Completion-token cap</dt><dd>{{if .Result.TokenCap}}Reported usage was within the cap{{else}}Usage within the cap not confirmed{{end}}</dd>
+          <dt>Billed cost</dt><dd>{{if .Result.CostUSD}}US${{.Result.CostUSD}}{{if .Result.WithinBudget}} (within the approved ceiling){{else}} (above the approved ceiling){{end}}{{else}}Cost not verified{{end}}</dd>
+        </dl>
+      </div>
+      <p>This attempt is used. No workflow was enabled and no document text was sent.</p>
+      <div class="entry-links"><a href="/settings/providers">Return to provider connections</a></div>
+    </section>
+  </main>
+</body>
+</html>

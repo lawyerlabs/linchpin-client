@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Join as an administrator · Linchpin AI</title>
+  <link rel="stylesheet" href="/settings.css">
+  <script src="/passkeys.js" defer></script>
+</head>
+<body class="entry">
+  <main class="entry-panel panel" aria-labelledby="page-title">
+    <header>
+      <p class="brand">Linchpin AI</p>
+      <h1 id="page-title">Join as an administrator</h1>
+      <p>Enter the one-time code you received directly from your firm administrator, then create your own passkey.</p>
+    </header>
+    <form id="passkey-form" class="auth-form" data-purpose="invite" method="post" action="/auth/invite/begin">
+      <label for="invite-code">Invitation code</label>
+      <input id="invite-code" type="text" name="code" required autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="43" disabled>
+      <button type="submit" disabled>Create a passkey</button>
+    </form>
+    <p id="passkey-status" role="status">Use a current browser with passkey support and JavaScript enabled.</p>
+    <nav class="entry-links" aria-label="Admin access"><a href="/">Back to sign-in</a></nav>
+  </main>
+</body>
+</html>

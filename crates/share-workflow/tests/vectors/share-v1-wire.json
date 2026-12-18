@@ -1,0 +1,692 @@
+{
+ "about": "Synthetic wire fixtures for share-v1 section 2 to 4. Bytes are counting patterns, not real secrets. Generated once; edit by hand only with the contract.",
+ "bodies": {
+  "valid": [
+   {
+    "type": "EnrolRequest",
+    "name": "enrol_request",
+    "body": {
+     "code": "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-23",
+     "device_name": "Test laptop"
+    }
+   },
+   {
+    "type": "EnrolResponse",
+    "name": "enrol_response",
+    "body": {
+     "device_id": "dev_0001",
+     "access_token": "cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo8",
+     "refresh_token": "kJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq8",
+     "access_expires_at": "2026-12-13T10:00:00Z"
+    }
+   },
+   {
+    "type": "RefreshRequest",
+    "name": "refresh_request",
+    "body": {
+     "refresh_token": "kJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq8"
+    }
+   },
+   {
+    "type": "RefreshResponse",
+    "name": "refresh_response",
+    "body": {
+     "access_token": "cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo8",
+     "refresh_token": "kJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq8",
+     "access_expires_at": "2026-12-13T10:00:00Z"
+    }
+   },
+   {
+    "type": "CreateShareRequest",
+    "name": "create_request_no_password",
+    "body": {
+     "share_id": "EBESExQVFhcYGRobHB0eHw",
+     "idempotency_key": "ICEiIyQlJicoKSorLC0uLw",
+     "header": {
+      "v": 1,
+      "chunk": 65536,
+      "kdf": null,
+      "objects": [
+       {
+        "i": 0,
+        "size": 1250
+       },
+       {
+        "i": 1,
+        "size": 5694
+       }
+      ]
+     },
+     "link_proof": "MDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8",
+     "open_proof": "UFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm8",
+     "expires_in_secs": 604800,
+     "read_once": true
+    }
+   },
+   {
+    "type": "CreateShareRequest",
+    "name": "create_request_password_read_reusable",
+    "body": {
+     "share_id": "EBESExQVFhcYGRobHB0eHw",
+     "idempotency_key": "ICEiIyQlJicoKSorLC0uLw",
+     "header": {
+      "v": 1,
+      "chunk": 65536,
+      "kdf": {
+       "alg": "argon2id",
+       "t": 3,
+       "m": 65536,
+       "p": 4,
+       "salt": "0NHS09TV1tfY2drb3N3e3w"
+      },
+      "objects": [
+       {
+        "i": 0,
+        "size": 1250
+       }
+      ]
+     },
+     "link_proof": "MDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8",
+     "open_proof": "UFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm8",
+     "expires_in_secs": 3600,
+     "read_once": false
+    }
+   },
+   {
+    "type": "CreateShareResponse",
+    "name": "create_response",
+    "body": {
+     "share_id": "EBESExQVFhcYGRobHB0eHw",
+     "state": "uploading"
+    }
+   },
+   {
+    "type": "CommitRequest",
+    "name": "commit_request",
+    "body": {
+     "idempotency_key": "ICEiIyQlJicoKSorLC0uLw"
+    }
+   },
+   {
+    "type": "CommitResponse",
+    "name": "commit_response",
+    "body": {
+     "share_id": "EBESExQVFhcYGRobHB0eHw",
+     "state": "ready",
+     "expires_at": "2026-12-13T10:15:00Z"
+    }
+   },
+   {
+    "type": "ShareList",
+    "name": "list_empty",
+    "body": {
+     "shares": [],
+     "omitted": 0
+    }
+   },
+   {
+    "type": "ShareList",
+    "name": "list_with_open",
+    "body": {
+     "shares": [
+      {
+       "share_id": "EBESExQVFhcYGRobHB0eHw",
+       "created_at": "2026-12-13T10:00:00Z",
+       "expires_at": "2026-12-13T10:15:00Z",
+       "read_once": true,
+       "has_password": false,
+       "total_size": 1250,
+       "state": "consumed",
+       "opens": [
+        {
+         "at": "2026-12-13T10:15:00Z",
+         "ip": "203.0.113.7",
+         "completed": true
+        }
+       ]
+      }
+     ],
+     "omitted": 0
+    }
+   },
+   {
+    "type": "InfoRequest",
+    "name": "info_request",
+    "body": {
+     "link_proof": "MDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8"
+    }
+   },
+   {
+    "type": "InfoResponse",
+    "name": "info_response",
+    "body": {
+     "header": {
+      "v": 1,
+      "chunk": 65536,
+      "kdf": null,
+      "objects": [
+       {
+        "i": 0,
+        "size": 1250
+       },
+       {
+        "i": 1,
+        "size": 5694
+       }
+      ]
+     },
+     "expires_at": "2026-12-13T10:15:00Z",
+     "read_once": true,
+     "has_password": false
+    }
+   },
+   {
+    "type": "ClaimRequest",
+    "name": "claim_request",
+    "body": {
+     "link_proof": "MDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8",
+     "open_proof": "UFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm8"
+    }
+   },
+   {
+    "type": "ClaimResponse",
+    "name": "claim_response",
+    "body": {
+     "claim_token": "sLGys7S1tre4ubq7vL2-v8DBwsPExcbHyMnKy8zNzs8",
+     "claim_expires_at": "2026-12-13T10:15:00Z"
+    }
+   },
+   {
+    "type": "ErrorBody",
+    "name": "error_invalid_request",
+    "body": {
+     "error": "invalid_request"
+    }
+   },
+   {
+    "type": "ErrorBody",
+    "name": "error_unauthorized",
+    "body": {
+     "error": "unauthorized"
+    }
+   },
+   {
+    "type": "ErrorBody",
+    "name": "error_device_revoked",
+    "body": {
+     "error": "device_revoked"
+    }
+   },
+   {
+    "type": "ErrorBody",
+    "name": "error_forbidden",
+    "body": {
+     "error": "forbidden"
+    }
+   },
+   {
+    "type": "ErrorBody",
+    "name": "error_not_found",
+    "body": {
+     "error": "not_found"
+    }
+   },
+   {
+    "type": "ErrorBody",
+    "name": "error_not_available",
+    "body": {
+     "error": "not_available"
+    }
+   },
+   {
+    "type": "ErrorBody",
+    "name": "error_conflict",
+    "body": {
+     "error": "conflict"
+    }
+   },
+   {
+    "type": "ErrorBody",
+    "name": "error_too_large",
+    "body": {
+     "error": "too_large"
+    }
+   },
+   {
+    "type": "ErrorBody",
+    "name": "error_rate_limited",
+    "body": {
+     "error": "rate_limited"
+    }
+   },
+   {
+    "type": "ErrorBody",
+    "name": "error_service_unavailable",
+    "body": {
+     "error": "service_unavailable"
+    }
+   },
+   {
+    "type": "ErrorBody",
+    "name": "error_wrong_proof",
+    "body": {
+     "error": "wrong_proof",
+     "attempts_remaining": 9
+    }
+   }
+  ],
+  "invalid": [
+   {
+    "type": "RefreshRequest",
+    "name": "unknown_field",
+    "why": "unknown field",
+    "text": "{\"refresh_token\":\"kJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq8\",\"extra\":1}"
+   },
+   {
+    "type": "RefreshRequest",
+    "name": "duplicate_key",
+    "why": "duplicate key",
+    "text": "{\"refresh_token\":\"kJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq8\",\"refresh_token\":\"cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo8\"}"
+   },
+   {
+    "type": "RefreshRequest",
+    "name": "token_too_short",
+    "why": "token is not 43 characters",
+    "text": "{\"refresh_token\":\"kJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq\"}"
+   },
+   {
+    "type": "RefreshRequest",
+    "name": "token_bad_alphabet",
+    "why": "token uses the standard base64 alphabet",
+    "text": "{\"refresh_token\":\"kJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytr+/\"}"
+   },
+   {
+    "type": "RefreshRequest",
+    "name": "missing_field",
+    "why": "required field missing",
+    "text": "{}"
+   },
+   {
+    "type": "CreateShareRequest",
+    "name": "expiry_out_of_range",
+    "why": "expires_in_secs is not an allowed choice",
+    "text": "{\"share_id\":\"EBESExQVFhcYGRobHB0eHw\",\"idempotency_key\":\"ICEiIyQlJicoKSorLC0uLw\",\"header\":{\"v\":1,\"chunk\":65536,\"kdf\":null,\"objects\":[{\"i\":0,\"size\":1250},{\"i\":1,\"size\":5694}]},\"link_proof\":\"MDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"open_proof\":\"UFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm8\",\"expires_in_secs\":7200,\"read_once\":true}"
+   },
+   {
+    "type": "CreateShareRequest",
+    "name": "proof_wrong_length",
+    "why": "link_proof is not 32 bytes",
+    "text": "{\"share_id\":\"EBESExQVFhcYGRobHB0eHw\",\"idempotency_key\":\"ICEiIyQlJicoKSorLC0uLw\",\"header\":{\"v\":1,\"chunk\":65536,\"kdf\":null,\"objects\":[{\"i\":0,\"size\":1250},{\"i\":1,\"size\":5694}]},\"link_proof\":\"MDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk\",\"open_proof\":\"UFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm8\",\"expires_in_secs\":604800,\"read_once\":true}"
+   },
+   {
+    "type": "CreateShareRequest",
+    "name": "bad_idempotency_key",
+    "why": "idempotency_key is not 16 bytes",
+    "text": "{\"share_id\":\"EBESExQVFhcYGRobHB0eHw\",\"idempotency_key\":\"MDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"header\":{\"v\":1,\"chunk\":65536,\"kdf\":null,\"objects\":[{\"i\":0,\"size\":1250},{\"i\":1,\"size\":5694}]},\"link_proof\":\"MDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"open_proof\":\"UFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm8\",\"expires_in_secs\":604800,\"read_once\":true}"
+   },
+   {
+    "type": "CreateShareRequest",
+    "name": "bad_share_id",
+    "why": "share_id is not 16 bytes",
+    "text": "{\"share_id\":\"MDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"idempotency_key\":\"ICEiIyQlJicoKSorLC0uLw\",\"header\":{\"v\":1,\"chunk\":65536,\"kdf\":null,\"objects\":[{\"i\":0,\"size\":1250},{\"i\":1,\"size\":5694}]},\"link_proof\":\"MDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"open_proof\":\"UFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm8\",\"expires_in_secs\":604800,\"read_once\":true}"
+   },
+   {
+    "type": "CreateShareRequest",
+    "name": "header_weak_kdf",
+    "why": "header carries parameters outside the allowed sets",
+    "text": "{\"share_id\":\"EBESExQVFhcYGRobHB0eHw\",\"idempotency_key\":\"ICEiIyQlJicoKSorLC0uLw\",\"header\":{\"v\":1,\"chunk\":65536,\"kdf\":{\"alg\":\"argon2id\",\"t\":1,\"m\":65536,\"p\":4,\"salt\":\"0NHS09TV1tfY2drb3N3e3w\"},\"objects\":[{\"i\":0,\"size\":1250}]},\"link_proof\":\"MDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"open_proof\":\"UFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm8\",\"expires_in_secs\":604800,\"read_once\":true}"
+   },
+   {
+    "type": "CreateShareRequest",
+    "name": "duplicate_nested_key",
+    "why": "duplicate key inside the header",
+    "text": "{\"share_id\":\"EBESExQVFhcYGRobHB0eHw\",\"idempotency_key\":\"ICEiIyQlJicoKSorLC0uLw\",\"header\":{\"v\":1,\"v\":1,\"chunk\":65536,\"kdf\":null,\"objects\":[{\"i\":0,\"size\":1250},{\"i\":1,\"size\":5694}]},\"link_proof\":\"MDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"open_proof\":\"UFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm8\",\"expires_in_secs\":604800,\"read_once\":true}"
+   },
+   {
+    "type": "EnrolRequest",
+    "name": "empty_device_name",
+    "why": "device name is empty",
+    "text": "{\"code\":\"ABCD\",\"device_name\":\"\"}"
+   },
+   {
+    "type": "EnrolRequest",
+    "name": "long_device_name",
+    "why": "device name is 65 characters",
+    "text": "{\"code\":\"ABCD\",\"device_name\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}"
+   },
+   {
+    "type": "EnrolRequest",
+    "name": "empty_code",
+    "why": "code is empty",
+    "text": "{\"code\":\"\",\"device_name\":\"x\"}"
+   },
+   {
+    "type": "CommitRequest",
+    "name": "bad_idempotency_key",
+    "why": "idempotency_key is not 16 bytes",
+    "text": "{\"idempotency_key\":\"short\"}"
+   },
+   {
+    "type": "ClaimRequest",
+    "name": "open_proof_wrong_length",
+    "why": "open_proof is not 32 bytes",
+    "text": "{\"link_proof\":\"MDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"open_proof\":\"UFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm8A\"}"
+   },
+   {
+    "type": "ClaimResponse",
+    "name": "token_wrong_length",
+    "why": "claim_token is not 32 bytes",
+    "text": "{\"claim_token\":\"sLGys7S1tre4ubq7vL2-v8DBwsPExcbHyMnKy8zNzs\",\"claim_expires_at\":\"2026-12-13T10:15:00Z\"}"
+   },
+   {
+    "type": "ClaimResponse",
+    "name": "time_with_offset",
+    "why": "time is not UTC with a Z suffix",
+    "text": "{\"claim_token\":\"sLGys7S1tre4ubq7vL2-v8DBwsPExcbHyMnKy8zNzs8\",\"claim_expires_at\":\"2026-12-13T10:15:00+00:00\"}"
+   },
+   {
+    "type": "ClaimResponse",
+    "name": "time_with_fraction",
+    "why": "time has fractional seconds",
+    "text": "{\"claim_token\":\"sLGys7S1tre4ubq7vL2-v8DBwsPExcbHyMnKy8zNzs8\",\"claim_expires_at\":\"2026-12-13T10:15:00.000Z\"}"
+   },
+   {
+    "type": "CommitResponse",
+    "name": "unknown_state",
+    "why": "state is not one of the six",
+    "text": "{\"share_id\":\"EBESExQVFhcYGRobHB0eHw\",\"state\":\"open\",\"expires_at\":\"2026-12-13T10:15:00Z\"}"
+   },
+   {
+    "type": "InfoResponse",
+    "name": "hostile_header",
+    "why": "header chunk size is not 65536",
+    "text": "{\"header\":{\"v\":1,\"chunk\":4096,\"kdf\":null,\"objects\":[{\"i\":0,\"size\":1250},{\"i\":1,\"size\":5694}]},\"expires_at\":\"2026-12-13T10:15:00Z\",\"read_once\":true,\"has_password\":false}"
+   },
+   {
+    "type": "ErrorBody",
+    "name": "attempts_without_wrong_proof",
+    "why": "attempts_remaining without wrong_proof",
+    "text": "{\"error\":\"conflict\",\"attempts_remaining\":3}"
+   },
+   {
+    "type": "ErrorBody",
+    "name": "wrong_proof_without_attempts",
+    "why": "wrong_proof without attempts_remaining",
+    "text": "{\"error\":\"wrong_proof\"}"
+   },
+   {
+    "type": "ErrorBody",
+    "name": "unknown_code",
+    "why": "error code is not in the contract",
+    "text": "{\"error\":\"teapot\"}"
+   }
+  ]
+ },
+ "times": {
+  "valid": [
+   {
+    "text": "1970-01-01T00:00:00Z",
+    "unix": 0
+   },
+   {
+    "text": "2026-12-13T10:00:00Z",
+    "unix": 1797156000
+   },
+   {
+    "text": "9999-12-31T23:59:59Z",
+    "unix": 253402300799
+   }
+  ],
+  "invalid": [
+   "2026-12-13T10:00:00+00:00",
+   "2026-12-13T10:00:00.000Z",
+   "2026-12-13 10:00:00Z",
+   "2026-12-13T10:00:00z",
+   "2026-12-13T10:00:00",
+   "1969-12-31T23:59:59Z",
+   "2026-13-01T00:00:00Z",
+   "2026-12-13T25:00:00Z",
+   "2026-2-3T1:00:00Z",
+   "+12026-12-13T10:00:00Z",
+   ""
+  ]
+ },
+ "authorization": {
+  "valid": [
+   {
+    "scheme": "Bearer",
+    "header": "Bearer cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo8",
+    "token": "cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo8"
+   },
+   {
+    "scheme": "Claim",
+    "header": "Claim sLGys7S1tre4ubq7vL2-v8DBwsPExcbHyMnKy8zNzs8",
+    "token": "sLGys7S1tre4ubq7vL2-v8DBwsPExcbHyMnKy8zNzs8"
+   }
+  ],
+  "invalid": [
+   {
+    "scheme": "Bearer",
+    "header": "bearer cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo8"
+   },
+   {
+    "scheme": "Bearer",
+    "header": "Bearer  cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo8"
+   },
+   {
+    "scheme": "Bearer",
+    "header": "Bearer cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo8 "
+   },
+   {
+    "scheme": "Bearer",
+    "header": "Bearer cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo8 extra"
+   },
+   {
+    "scheme": "Bearer",
+    "header": "BearercHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo8"
+   },
+   {
+    "scheme": "Bearer",
+    "header": "Bearer cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo"
+   },
+   {
+    "scheme": "Bearer",
+    "header": "Bearer "
+   },
+   {
+    "scheme": "Bearer",
+    "header": "Claim sLGys7S1tre4ubq7vL2-v8DBwsPExcbHyMnKy8zNzs8"
+   },
+   {
+    "scheme": "Bearer",
+    "header": "Basic cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo8"
+   },
+   {
+    "scheme": "Bearer",
+    "header": "cHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo8"
+   },
+   {
+    "scheme": "Bearer",
+    "header": ""
+   },
+   {
+    "scheme": "Claim",
+    "header": "Bearer sLGys7S1tre4ubq7vL2-v8DBwsPExcbHyMnKy8zNzs8"
+   }
+  ]
+ },
+ "routes": [
+  {
+   "fn": "share",
+   "id": "EBESExQVFhcYGRobHB0eHw",
+   "template": "SHARE",
+   "path": "/api/v1/shares/EBESExQVFhcYGRobHB0eHw"
+  },
+  {
+   "fn": "part",
+   "id": "EBESExQVFhcYGRobHB0eHw",
+   "object": 1,
+   "part": 2,
+   "template": "PART",
+   "path": "/api/v1/shares/EBESExQVFhcYGRobHB0eHw/objects/1/parts/2"
+  },
+  {
+   "fn": "commit",
+   "id": "EBESExQVFhcYGRobHB0eHw",
+   "template": "COMMIT",
+   "path": "/api/v1/shares/EBESExQVFhcYGRobHB0eHw/commit"
+  },
+  {
+   "fn": "viewer",
+   "id": "EBESExQVFhcYGRobHB0eHw",
+   "template": "VIEWER",
+   "path": "/s/EBESExQVFhcYGRobHB0eHw"
+  },
+  {
+   "fn": "info",
+   "id": "EBESExQVFhcYGRobHB0eHw",
+   "template": "INFO",
+   "path": "/v1/shares/EBESExQVFhcYGRobHB0eHw/info"
+  },
+  {
+   "fn": "claim",
+   "id": "EBESExQVFhcYGRobHB0eHw",
+   "template": "CLAIM",
+   "path": "/v1/shares/EBESExQVFhcYGRobHB0eHw/claim"
+  },
+  {
+   "fn": "object",
+   "id": "EBESExQVFhcYGRobHB0eHw",
+   "object": 3,
+   "template": "OBJECT",
+   "path": "/v1/shares/EBESExQVFhcYGRobHB0eHw/objects/3"
+  },
+  {
+   "fn": "complete",
+   "id": "EBESExQVFhcYGRobHB0eHw",
+   "template": "COMPLETE",
+   "path": "/v1/shares/EBESExQVFhcYGRobHB0eHw/complete"
+  }
+ ],
+ "parts": {
+  "object_sizes": [
+   1250,
+   65552,
+   16846885
+  ],
+  "part_bytes": 8325104,
+  "spans": [
+   {
+    "size": 16846885,
+    "part": 0,
+    "offset": 0,
+    "len": 8325104
+   },
+   {
+    "size": 16846885,
+    "part": 1,
+    "offset": 8325104,
+    "len": 8325104
+   },
+   {
+    "size": 16846885,
+    "part": 2,
+    "offset": 16650208,
+    "len": 196677
+   },
+   {
+    "size": 16846885,
+    "part": 3,
+    "offset": null,
+    "len": null
+   },
+   {
+    "size": 16,
+    "part": 0,
+    "offset": 0,
+    "len": 16
+   },
+   {
+    "size": 8325104,
+    "part": 0,
+    "offset": 0,
+    "len": 8325104
+   },
+   {
+    "size": 8325104,
+    "part": 1,
+    "offset": null,
+    "len": null
+   }
+  ],
+  "checks": [
+   {
+    "object": 0,
+    "part": 0,
+    "len": 1250,
+    "result": "ok"
+   },
+   {
+    "object": 2,
+    "part": 0,
+    "len": 8325104,
+    "result": "ok"
+   },
+   {
+    "object": 2,
+    "part": 2,
+    "len": 196677,
+    "result": "ok"
+   },
+   {
+    "object": 2,
+    "part": 0,
+    "len": 8259552,
+    "result": "invalid_request",
+    "why": "a part before the last is short"
+   },
+   {
+    "object": 2,
+    "part": 2,
+    "len": 196676,
+    "result": "invalid_request",
+    "why": "the last part is short"
+   },
+   {
+    "object": 2,
+    "part": 2,
+    "len": 196678,
+    "result": "too_large",
+    "why": "the last part is long"
+   },
+   {
+    "object": 2,
+    "part": 0,
+    "len": 8325105,
+    "result": "too_large",
+    "why": "a part over 127 chunks"
+   },
+   {
+    "object": 2,
+    "part": 3,
+    "len": 1,
+    "result": "invalid_request",
+    "why": "no such part"
+   },
+   {
+    "object": 3,
+    "part": 0,
+    "len": 1,
+    "result": "invalid_request",
+    "why": "no such object"
+   },
+   {
+    "object": 0,
+    "part": 1,
+    "len": 1250,
+    "result": "invalid_request",
+    "why": "one-part object has no part 1"
+   }
+  ]
+ }
+}

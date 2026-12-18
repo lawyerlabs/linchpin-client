@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Settings preview · Linchpin AI</title>
+  <link rel="stylesheet" href="settings.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to settings content</a>
+  <header class="bar">
+    <div class="bar-inner">
+      <span class="brand">Linchpin AI</span>
+      <a href="index.html">Back to sign-in</a>
+    </div>
+  </header>
+  <div class="shell">
+    <nav class="directory" aria-label="Settings directory">
+      <p class="group-label">Access</p>
+      <ul>
+        <li><a href="#administrators">Administrators</a></li>
+        <li><a href="#passkeys">My passkeys</a></li>
+        <li><a href="#recovery">Recovery</a></li>
+      </ul>
+      <p class="group-label">Deployment</p>
+      <ul>
+        <li><a href="#providers">Provider connections</a></li>
+        <li><a href="#licensing">AI entitlement</a></li>
+      </ul>
+    </nav>
+    <main id="main" class="page" tabindex="-1" aria-labelledby="page-title">
+      <header class="page-heading">
+        <h1 id="page-title">Settings</h1>
+        <p>Manage access to the standalone AI service and connect providers for your firm.</p>
+      </header>
+      <p class="notice"><strong>Preview only.</strong> No one is signed in. This page shows planned settings, not live deployment data.</p>
+      <div class="settings-sections">
+        <section class="panel setting" aria-labelledby="administrators">
+          <h2 id="administrators" tabindex="-1">Administrators</h2>
+          <p>Firm admins will be able to verify with a passkey before issuing a short-lived, single-use invitation. The invited admin enrolls their own passkey.</p>
+        </section>
+        <section class="panel setting" aria-labelledby="passkeys">
+          <h2 id="passkeys" tabindex="-1">My passkeys</h2>
+          <p>Review the passkeys on your admin account and add a backup passkey when account management is available.</p>
+        </section>
+        <section class="panel setting" aria-labelledby="recovery">
+          <h2 id="recovery" tabindex="-1">Recovery</h2>
+          <p>If no firm admin can sign in, an authorized deployment operator starts an audited, short-lived recovery enrollment. There is no password or email sign-in fallback.</p>
+        </section>
+        <section class="panel setting" aria-labelledby="providers">
+          <header class="setting-heading">
+            <h2 id="providers" tabindex="-1">Provider connections</h2>
+            <span class="badge">Not available in preview</span>
+          </header>
+          <p>A provider connection does not approve models or give any product access to them.</p>
+          <dl class="connection-methods">
+            <div>
+              <dt>Browser connection</dt>
+              <dd>OpenRouter will use its browser-based connection flow.</dd>
+            </div>
+            <div>
+              <dt>Server-side key</dt>
+              <dd>For an approved provider, a firm admin will be able to save, rotate or disconnect a key. The service will keep credentials on the server.</dd>
+            </div>
+          </dl>
+        </section>
+        <section class="panel setting" aria-labelledby="licensing">
+          <h2 id="licensing" tabindex="-1">AI entitlement</h2>
+          <p>A signed license grant controls the deployment’s access to AI capabilities. It does not identify an admin or control sign-in.</p>
+        </section>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

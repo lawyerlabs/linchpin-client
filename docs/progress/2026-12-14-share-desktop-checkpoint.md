@@ -1,0 +1,9 @@
+# Share stage 6 native checkpoint
+
+Implemented the native sender on the shared Linchpin theme and Unified workspace: Options/device enrolment at Start, note/file snapshot/review in the center, and My shares at End. Narrow pane toggles retain the draft and restore actual keyboard focus. Inputs use visible accessible labels, status updates are live, and unsent new/close actions require explicit discard. No plaintext draft autosave, operational credential, enrolment code or service URL is built in. Copy link and Copy password are separate explicit actions.
+
+Registered typed commands own all draft, review, upload, retry, receipt/list and device operations. One bounded worker owns the exact composition during IO, hashing, encryption and network work, and returns it on ordinary success/failure; edits cannot race the pending snapshot. A failed worker is reported as uncertain and does not trigger an automatic resend. The GUI never calls the blocking headless `finish` helper. MCP is deferred by owner decision.
+
+Checks at this checkpoint: native package compilation, all-target Clippy and 11 integration tests passed. Tests exercise real loopback enrolment/upload/open/receipts, preservation of reviewed file bytes after disk edits, pending-job edit refusal, incomplete password review refusal, explicit discard, keyboard review/upload/copy and narrow layout in light/dark with 150% text scale. These are not a real native window, platform AT-SPI, human screen-reader or phone qualification. Native runtime captures, final combined checks, and independent review remain pending at this checkpoint.
+
+The GLM delegation through OpenCode inspected the existing APIs and added the dependency scaffold but did not deliver a runnable implementation. The coordinator implemented and fixed the app and its tests. This record does not claim an independent review has already happened.

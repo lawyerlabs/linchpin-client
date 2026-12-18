@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'none'">
+<title>Linchpin — consolidated workspace study</title><link rel="icon" href="data:,">
+<link rel="stylesheet" href="workspace.css"><script defer src="workspace.js"></script>
+</head>
+<body>
+<div class="study-controls" id="study-controls" aria-label="Study controls">
+<a href="../workspace-directions/">Earlier directions</a>
+<div class="study-apps" aria-label="Application"><button data-app="sign" aria-pressed="true">Sign</button><button data-app="admin" aria-pressed="false">Admin</button></div>
+<label>Example state <select id="scenario" aria-describedby="scenario-help"></select></label><button id="load-example">Load example</button>
+<button id="appearance" aria-pressed="false">Dark appearance</button>
+<span id="scenario-help" class="sr-only">Load example replaces only this study's in-memory example data.</span>
+</div>
+<div id="workspace-app"></div>
+<div class="sr-only" id="announcement" role="status" aria-live="polite"></div>
+</body></html>

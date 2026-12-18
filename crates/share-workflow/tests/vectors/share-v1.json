@@ -1,0 +1,92 @@
+{
+  "about": "share-v1 known-answer vectors (contract §1). Synthetic inputs. Long plaintexts are byte i mod 251 at position i.",
+  "base_key": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+  "cases": [
+    {
+      "kdf": null,
+      "link_proof": "D9PeCW33YZx43nEyJNBfzXcOpYyQHuiQUJaSfCPj82M",
+      "name": "no password",
+      "objects": [
+        {
+          "index": 0,
+          "plaintext_hex": "7b7d",
+          "plaintext_len": 2,
+          "sealed_hex": "98681894e47d88eb2ea86ce5e77dd602c0fa",
+          "sealed_len": 18,
+          "sealed_sha256": "4ecdca059986261482c50b0463df0648debd5f48140351eee7db253c71b66af9"
+        },
+        {
+          "index": 1,
+          "plaintext_hex": "",
+          "plaintext_len": 0,
+          "sealed_hex": "9b25892cb8d1a8f1cb5e24a36797d16f",
+          "sealed_len": 16,
+          "sealed_sha256": "208e3195ef69882d6510e14ca744a8b97b83280a0a901192e09ea0de90936a05"
+        },
+        {
+          "index": 2,
+          "plaintext_hex": "68656c6c6f",
+          "plaintext_len": 5,
+          "sealed_hex": "508c19eb8e9d457476d265b3c09aeeac1cfaef5aac",
+          "sealed_len": 21,
+          "sealed_sha256": "fabdcca3741e56f1c87039791c344f0d856a8176568a1001202a42c761e4a399"
+        },
+        {
+          "index": 3,
+          "plaintext_len": 65537,
+          "sealed_len": 65569,
+          "sealed_sha256": "bd4ffa730e13b0920cabb76fbd6352b5504c211acde12c2bdc7796d88a14fcc6"
+        }
+      ],
+      "open_proof": "xDRoO4jFSwnLLUSbKs-raAiOzotzU1bcghtbZUX8tuk",
+      "password": null
+    },
+    {
+      "kdf": {
+        "alg": "argon2id",
+        "m": 65536,
+        "p": 4,
+        "salt": "QEFCQ0RFRkdISUpLTE1OTw",
+        "t": 3
+      },
+      "link_proof": "D9PeCW33YZx43nEyJNBfzXcOpYyQHuiQUJaSfCPj82M",
+      "name": "password, argon2id v1-A",
+      "objects": [
+        {
+          "index": 0,
+          "plaintext_hex": "7b7d",
+          "plaintext_len": 2,
+          "sealed_hex": "a0365842370074180ceb9e625660fc7f61f1",
+          "sealed_len": 18,
+          "sealed_sha256": "c5fcfa13ef74bb444b39b140c95671cdff8f5bb3bf41feaf269d9dc3859a767d"
+        },
+        {
+          "index": 1,
+          "plaintext_hex": "",
+          "plaintext_len": 0,
+          "sealed_hex": "cca0baf218a6b4a54bdc57a3c8447a35",
+          "sealed_len": 16,
+          "sealed_sha256": "a048b9f1a1fdfde66442e8093745af49739816045d8da932cdfbf6efa0fc6d1f"
+        },
+        {
+          "index": 2,
+          "plaintext_hex": "68656c6c6f",
+          "plaintext_len": 5,
+          "sealed_hex": "1e69752254c9c094910ba73b5a372b680c28f08028",
+          "sealed_len": 21,
+          "sealed_sha256": "78a1ad9db206a0ee299ae1906ae5fc2632fb08b71bfe102dcdbebd80a7b6a43c"
+        },
+        {
+          "index": 3,
+          "plaintext_len": 65537,
+          "sealed_len": 65569,
+          "sealed_sha256": "d5b131d3a8ba720866e71a66dd438ccbde0cb08e208d818312930f071a44d1a9"
+        }
+      ],
+      "open_proof": "2yJx8zcdZUdGSBG10ebCTxblXmd9NKfB1DuOEk_dOdk",
+      "password": "abcd-efgh-jkmn-pqrs"
+    }
+  ],
+  "link": "https://share.example.test/s/AAECAwQFBgcICQoLDA0ODw#1.ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+  "share_id": "AAECAwQFBgcICQoLDA0ODw"
+}

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Models and access · Linchpin AI</title>
+  <link rel="stylesheet" href="/settings.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to settings content</a>
+  <header class="bar"><div class="bar-inner">
+    <span class="brand">Linchpin AI</span>
+    <form method="post" action="/auth/logout"><button type="submit">Sign out</button></form>
+  </div></header>
+  <div class="shell">
+    <nav class="directory" aria-label="Settings directory">
+      <p class="group-label">Access</p>
+      <ul><li><a href="/settings">Admin access</a></li></ul>
+      <p class="group-label">AI</p>
+      <ul><li><a href="/settings/providers">Provider connections</a></li><li><a href="{{.Path}}" aria-current="page">Models and access</a></li></ul>
+    </nav>
+    <main id="main" class="page" tabindex="-1">
+      <header class="page-heading"><h1>Models and access</h1></header>
+      {{if .Synthetic}}<p class="notice">Local synthetic mode: tests and rewrites use stubs. No provider is contacted.</p>{{end}}
+      {{if .Message}}<p class="notice" role="{{if .Failed}}alert{{else}}status{{end}}">{{.Message}}</p>{{end}}
+      {{if .Unavailable}}<p class="notice" role="alert">Current model settings are unavailable. Reload settings to check the latest state.</p>{{else}}
+      <p>Connecting or testing a provider does not approve a model. New surfaces have no access until you grant it. Rewrite selection requires an explicit assignment and never falls back to another model.</p>
+      <section class="panel setting" aria-labelledby="test-heading">
+        <h2 id="test-heading">Test connection</h2>
+        {{if .Synthetic}}<p>The local fixture uses a fixed prompt, not document text, and reports a simulated outcome for the selected model and route. It does not send the prompt to a provider or change policy.</p>
+        {{else}}<p>Send a fixed synthetic prompt through the specified model and route. Provider access alone does not verify a completion. This does not change policy.</p>{{end}}
+        {{if .Connections}}<form class="auth-form" method="post" action="{{.Path}}">
+          <label for="test-connection">Connection</label>
+          <select id="test-connection" name="connection" required><option value="">Select a connection</option>{{range .Connections}}<option value="{{.ID}}">{{.Label}}</option>{{end}}</select>
+          <label for="test-model">Model</label><input id="test-model" name="model" required>
+          <label for="test-route">Route</label><input id="test-route" name="route" required>
+          <button type="submit" name="action" value="test">Test connection</button>
+        </form>{{else}}<p>No provider connection is available to test.</p>{{end}}
+      </section>
+      <section class="panel setting" aria-labelledby="catalog-heading">
+        <h2 id="catalog-heading">Approved model catalog</h2>
+        {{if .Catalog}}<ul>
+          {{range .Catalog}}<li>
+            <p><strong>{{.ID}}</strong> — {{.Label}} (model: {{.Model}}; route: {{.Route.Route}}; connection: {{.Connection}})</p>
+            <form method="post" action="{{$.Path}}">
+              <input type="hidden" name="id" value="{{.ID}}">
+              <button type="submit" name="action" value="revoke" aria-label="Revoke approval for {{.ID}}">Revoke approval</button>
+            </form>
+          </li>{{end}}
+        </ul>{{else}}<p>No models approved.</p>{{end}}
+        {{if .Connections}}<form class="auth-form" method="post" action="{{.Path}}">
+          <h3>Approve a model</h3>
+          <label for="approve-id">Catalog ID</label><input id="approve-id" name="id" required>
+          <label for="approve-label">Provider label shown to users</label><input id="approve-label" name="label" required>
+          <label for="approve-connection">Connection</label>
+          <select id="approve-connection" name="connection" required><option value="">Select a connection</option>{{range .Connections}}<option value="{{.ID}}">{{.Label}}</option>{{end}}</select>
+          <label for="approve-model">Model</label><input id="approve-model" name="model" required>
+          <label for="approve-route">Route</label><input id="approve-route" name="route" required>
+          <button type="submit" name="action" value="approve">Approve model</button>
+        </form>{{else}}<p>Connect a provider before approving a model.</p>{{end}}
+      </section>
+      <section class="panel setting" aria-labelledby="surface-heading">
+        <h2 id="surface-heading">Surface access and assignment</h2>
+        {{if .Surfaces}}<dl>
+          {{range .Surfaces}}<dt>{{.Label}}</dt><dd>
+            {{if .Granted}}Granted models: {{range $i, $id := .Granted}}{{if $i}}, {{end}}{{$id}}{{end}}.{{else}}No models granted.{{end}}
+            {{if .Assigned}}Rewrite selection: {{.Assigned}}{{if not .AssignmentAvailable}} (assigned but unavailable){{end}}.
+            <form method="post" action="{{$.Path}}">
+              <input type="hidden" name="surface" value="{{.ID}}">
+              <button type="submit" name="action" value="unassign" aria-label="Remove assignment for {{.Label}}">Remove assignment</button>
+            </form>{{else}}No workflow assigned.{{end}}
+          </dd>{{end}}
+        </dl>{{else}}<p>No product surfaces configured.</p>{{end}}
+        {{if and .Surfaces .Catalog}}<form class="auth-form" method="post" action="{{.Path}}">
+          <label for="surface-name">Surface</label>
+          <select id="surface-name" name="surface" required><option value="">Select a surface</option>{{range .Surfaces}}<option value="{{.ID}}">{{.Label}}</option>{{end}}</select>
+          <label for="surface-model">Approved model</label>
+          <select id="surface-model" name="id" required><option value="">Select a model</option>{{range .Catalog}}<option value="{{.ID}}">{{.ID}}</option>{{end}}</select>
+          <p>Grant access before assigning the model to Rewrite selection.</p>
+          <button type="submit" name="action" value="grant">Grant access</button>
+          <button type="submit" name="action" value="ungrant">Revoke access</button>
+          <button type="submit" name="action" value="assign">Assign to Rewrite selection</button>
+        </form>{{end}}
+      </section>
+      {{end}}
+    </main>
+  </div>
+</body>
+</html>

@@ -1,0 +1,831 @@
+{
+  "issue": 186,
+  "provenance": "Original project-owned synthetic HTTPS rehearsals of email, membership and virtual-authenticator passkey flows against the #186 auth-server. Fake sendmail and synthetic identities only. Browser certificate-error bypass is test-only; no live email, hardware passkey or deployment proof.",
+  "runs": [
+    {
+      "scenario": 184,
+      "generatedAt": "2026-12-14T14:28:48.547Z",
+      "ok": true,
+      "checks": [
+        {
+          "id": "bootstrap_synthetic_admin",
+          "passed": true,
+          "detail": "bootstrap CLI reported complete"
+        },
+        {
+          "id": "owned_service_listening_loopback",
+          "passed": true,
+          "detail": "service reports a loopback ephemeral listener"
+        },
+        {
+          "id": "loopback_tls_terminator_ready",
+          "passed": true,
+          "detail": "TLS terminator on 127.0.0.1:41105, synthetic cert for auth.example.invalid"
+        },
+        {
+          "id": "secure_context_true",
+          "passed": true,
+          "detail": "window.isSecureContext === true under synthetic TLS fixture"
+        },
+        {
+          "id": "synthetic_origin_matches_fixture",
+          "passed": true,
+          "detail": "origin https://auth.example.invalid"
+        },
+        {
+          "id": "csp_response_header_expected",
+          "passed": true,
+          "detail": "exact CSP on the staff sign-in document"
+        },
+        {
+          "id": "auth_js_fetched",
+          "passed": true,
+          "detail": "1 /auth.js response(s)"
+        },
+        {
+          "id": "auth_js_real_response",
+          "passed": true,
+          "detail": "served 200 text/javascript"
+        },
+        {
+          "id": "staff_labels_in_accessibility_tree",
+          "passed": true,
+          "detail": "ariaSnapshot carries heading, email textbox and Send code button"
+        },
+        {
+          "id": "preauth_cookie_present",
+          "passed": true,
+          "detail": "pre-auth binding cookie issued by GET /"
+        },
+        {
+          "id": "preauth_cookie_flags",
+          "passed": true,
+          "detail": {
+            "name": "__Host-auth-preauth",
+            "domain": "auth.example.invalid",
+            "path": "/",
+            "secure": true,
+            "httpOnly": true,
+            "sameSite": "Strict",
+            "hostOnly": true,
+            "hostPrefixed": true,
+            "hasExpiry": true
+          }
+        },
+        {
+          "id": "cookie_values_redacted",
+          "passed": true,
+          "detail": "cookie values and CSRF/token/code values are never written to evidence",
+          "informational": true
+        },
+        {
+          "id": "keyboard_reached_email",
+          "passed": true,
+          "detail": "reached #email after 1 Tab(s) and typed the synthetic address"
+        },
+        {
+          "id": "admin_code_received",
+          "passed": true,
+          "detail": "8-digit code extracted from msg-1797258517332995749-3092024.eml (value redacted)",
+          "informational": true
+        },
+        {
+          "id": "code_labels_in_accessibility_tree",
+          "passed": true,
+          "detail": "ariaSnapshot carries code textbox, Sign in and Resend code buttons"
+        },
+        {
+          "id": "admin_code_sign_in",
+          "passed": true,
+          "detail": "synthetic bootstrap administrator signed in with the mailed code"
+        },
+        {
+          "id": "admin_signed_in_labels_in_accessibility_tree",
+          "passed": true,
+          "detail": "ariaSnapshot carries welcome text, Manage staff link and Sign out button"
+        },
+        {
+          "id": "admin_session_cookie_flags",
+          "passed": true,
+          "detail": {
+            "name": "__Host-auth-session",
+            "domain": "auth.example.invalid",
+            "path": "/",
+            "secure": true,
+            "httpOnly": true,
+            "sameSite": "Strict",
+            "hostOnly": true,
+            "hostPrefixed": true,
+            "hasExpiry": true
+          }
+        },
+        {
+          "id": "manage_staff_reached_by_keyboard",
+          "passed": true,
+          "detail": "Tab to the Manage staff link and Enter opened /admin"
+        },
+        {
+          "id": "admin_status_live_region",
+          "passed": true,
+          "detail": "p#status role=status aria-live=polite is present on the Manage staff page"
+        },
+        {
+          "id": "keyboard_reached_member_name",
+          "passed": true,
+          "detail": "Tab moved to the display-name field"
+        },
+        {
+          "id": "keyboard_reached_member_admin",
+          "passed": true,
+          "detail": "Tab moved to the Administrator checkbox"
+        },
+        {
+          "id": "staff_checkbox_left_unchecked",
+          "passed": true,
+          "detail": "ordinary staff created without the administrator checkbox"
+        },
+        {
+          "id": "staff_created_via_form",
+          "passed": true,
+          "detail": {
+            "name": "Staff Synthetic",
+            "email": "staff.184@example.invalid",
+            "status": "Active",
+            "role": "Staff",
+            "button": "Disable Staff Synthetic"
+          }
+        },
+        {
+          "id": "keyboard_reached_member_admin_second",
+          "passed": true,
+          "detail": "Tab moved to the Administrator checkbox"
+        },
+        {
+          "id": "second_admin_checkbox_checked",
+          "passed": true,
+          "detail": "second administrator created with the checkbox checked by keyboard"
+        },
+        {
+          "id": "second_admin_created_via_form",
+          "passed": true,
+          "detail": {
+            "name": "Bea Synthetic",
+            "email": "bea.184@example.invalid",
+            "status": "Active",
+            "role": "Administrator",
+            "button": "Disable Bea Synthetic"
+          }
+        },
+        {
+          "id": "table_status_role_accessible",
+          "passed": true,
+          "detail": "ariaSnapshot exposes the Staff members table with Name/Email/Status/Role column headers"
+        },
+        {
+          "id": "create_posts_succeeded",
+          "passed": true,
+          "detail": "POST /admin/users statuses 200,200"
+        },
+        {
+          "id": "keyboard_reached_email",
+          "passed": true,
+          "detail": "reached #email after 1 Tab(s) and typed the synthetic address"
+        },
+        {
+          "id": "staff_code_received",
+          "passed": true,
+          "detail": "8-digit code extracted from msg-1797258519477448395-3092675.eml (value redacted)",
+          "informational": true
+        },
+        {
+          "id": "staff_code_sign_in",
+          "passed": true,
+          "detail": "synthetic ordinary staff signed in in a separate browser context"
+        },
+        {
+          "id": "staff_signed_in_without_admin_link",
+          "passed": true,
+          "detail": "staff signed-in page has no admin link"
+        },
+        {
+          "id": "staff_session_cookie_flags",
+          "passed": true,
+          "detail": {
+            "name": "__Host-auth-session",
+            "domain": "auth.example.invalid",
+            "path": "/",
+            "secure": true,
+            "httpOnly": true,
+            "sameSite": "Strict",
+            "hostOnly": true,
+            "hostPrefixed": true,
+            "hasExpiry": true
+          }
+        },
+        {
+          "id": "staff_forbidden_admin_access",
+          "passed": true,
+          "detail": "/admin returned 403 for the signed-in ordinary staff session"
+        },
+        {
+          "id": "staff_disabled_via_keyboard_form",
+          "passed": true,
+          "detail": {
+            "name": "Staff Synthetic",
+            "email": "staff.184@example.invalid",
+            "status": "Disabled",
+            "role": "Staff",
+            "button": "Re-enable Staff Synthetic"
+          }
+        },
+        {
+          "id": "disable_post_succeeded",
+          "passed": true,
+          "detail": "POST /admin/users/disable statuses 200"
+        },
+        {
+          "id": "staff_session_retained_revoked",
+          "passed": true,
+          "detail": "sessions retained: total=2, revoked=1, staff=1, staff_revoked=1"
+        },
+        {
+          "id": "disable_audit_recorded",
+          "passed": true,
+          "detail": "audit_events carry user_created and user_disabled"
+        },
+        {
+          "id": "existing_staff_session_rejected",
+          "passed": true,
+          "detail": "the retained staff session no longer reaches the signed-in page after disablement"
+        },
+        {
+          "id": "disabled_staff_session_admin_rejected",
+          "passed": true,
+          "detail": "/admin returned 401 for the retained staff session after disablement"
+        },
+        {
+          "id": "keyboard_reached_email",
+          "passed": true,
+          "detail": "reached #email after 1 Tab(s) and typed the synthetic address"
+        },
+        {
+          "id": "disabled_sign_in_shows_generic_response",
+          "passed": true,
+          "detail": "the disabled address receives the identical generic code page"
+        },
+        {
+          "id": "disabled_sign_in_sends_no_code_mail",
+          "passed": true,
+          "detail": "no new login-code message was recorded for the disabled address"
+        },
+        {
+          "id": "disabled_attempt_is_dummy_transaction",
+          "passed": true,
+          "detail": "staff login transactions: total=2, unbound(dummy)=1, consumed=1 (no member-bound code issued to the disabled account)"
+        },
+        {
+          "id": "staff_reenabled_via_keyboard_form",
+          "passed": true,
+          "detail": {
+            "name": "Staff Synthetic",
+            "email": "staff.184@example.invalid",
+            "status": "Active",
+            "role": "Staff",
+            "button": "Disable Staff Synthetic"
+          }
+        },
+        {
+          "id": "enable_post_succeeded",
+          "passed": true,
+          "detail": "POST /admin/users/enable statuses 200"
+        },
+        {
+          "id": "staff_old_session_cookie_retained",
+          "passed": true,
+          "detail": "the old staff session cookie is still present in the staff context (value redacted)"
+        },
+        {
+          "id": "old_staff_session_still_rejected",
+          "passed": true,
+          "detail": "the pre-disable session is still rejected from /admin after re-enablement (status 401)"
+        },
+        {
+          "id": "old_staff_session_does_not_render_signed_in",
+          "passed": true,
+          "detail": "the retained revoked session does not render the signed-in page after re-enablement"
+        },
+        {
+          "id": "staff_start_again_by_keyboard",
+          "passed": true,
+          "detail": "Start again link opened a fresh staff sign-in form by keyboard"
+        },
+        {
+          "id": "keyboard_reached_email",
+          "passed": true,
+          "detail": "reached #email after 1 Tab(s) and typed the synthetic address"
+        },
+        {
+          "id": "fresh_staff_code_received",
+          "passed": true,
+          "detail": "8-digit code extracted from msg-1797258526712296287-3094984.eml (value redacted)",
+          "informational": true
+        },
+        {
+          "id": "fresh_staff_sign_in_after_reenable",
+          "passed": true,
+          "detail": "the re-enabled staff signed in fresh while the old session stayed revoked"
+        },
+        {
+          "id": "second_admin_disabled_via_keyboard_form",
+          "passed": true,
+          "detail": {
+            "name": "Bea Synthetic",
+            "email": "bea.184@example.invalid",
+            "status": "Disabled",
+            "role": "Administrator",
+            "button": "Re-enable Bea Synthetic"
+          }
+        },
+        {
+          "id": "last_active_admin_error_visible_live",
+          "passed": true,
+          "detail": "the refusal is visible in the p#status role=status aria-live=polite region"
+        },
+        {
+          "id": "last_active_admin_no_navigation",
+          "passed": true,
+          "detail": "still on https://auth.example.invalid/admin"
+        },
+        {
+          "id": "last_active_admin_remains_active",
+          "passed": true,
+          "detail": {
+            "admin": "Active",
+            "secondAdmin": "Disabled"
+          }
+        },
+        {
+          "id": "last_admin_refusal_post_status",
+          "passed": true,
+          "detail": "POST /admin/users/disable statuses 200,200,409"
+        },
+        {
+          "id": "refused_last_admin_writes_no_membership_audit",
+          "passed": true,
+          "detail": "membership audit rows unchanged across the refused mutation: [[\"user_created\",2],[\"user_disabled\",2],[\"user_reenabled\",1]]"
+        },
+        {
+          "id": "final_user_roles_and_states",
+          "passed": true,
+          "detail": [
+            [
+              "ada.184@example.invalid",
+              1,
+              1
+            ],
+            [
+              "bea.184@example.invalid",
+              0,
+              1
+            ],
+            [
+              "staff.184@example.invalid",
+              1,
+              0
+            ]
+          ]
+        },
+        {
+          "id": "final_sessions_retained_revoked",
+          "passed": true,
+          "detail": "sessions total=3, revoked=1; staff total=2, revoked=1, live=1"
+        },
+        {
+          "id": "membership_audit_rows",
+          "passed": true,
+          "detail": {
+            "bootstrap:succeeded": 1,
+            "code_issued:succeeded": 4,
+            "code_verified:succeeded": 3,
+            "configuration_loaded:succeeded": 1,
+            "notice_delivery:succeeded": 3,
+            "sign_in:succeeded": 3,
+            "user_created:succeeded": 2,
+            "user_disabled:succeeded": 2,
+            "user_reenabled:succeeded": 1
+          }
+        },
+        {
+          "id": "sign_in_audit_rows",
+          "passed": true,
+          "detail": {
+            "bootstrap:succeeded": 1,
+            "code_issued:succeeded": 4,
+            "code_verified:succeeded": 3,
+            "configuration_loaded:succeeded": 1,
+            "notice_delivery:succeeded": 3,
+            "sign_in:succeeded": 3,
+            "user_created:succeeded": 2,
+            "user_disabled:succeeded": 2,
+            "user_reenabled:succeeded": 1
+          }
+        },
+        {
+          "id": "final_staff_transactions_consistent",
+          "passed": true,
+          "detail": "staff login transactions total=3, dummy=1, consumed=2"
+        },
+        {
+          "id": "no_csp_or_script_console_failures",
+          "passed": true,
+          "detail": "no CSP, script or uncaught console errors"
+        },
+        {
+          "id": "console_errors_only_deliberate_http_statuses",
+          "passed": true,
+          "detail": "the only console errors are deliberate 401/403/409 responses"
+        },
+        {
+          "id": "no_page_errors",
+          "passed": true,
+          "detail": "no pageerror events"
+        },
+        {
+          "id": "no_external_host_requests",
+          "passed": true,
+          "detail": "every request stayed on auth.example.invalid"
+        }
+      ],
+      "binarySha256": "1f8ebefb33940a11d2e8cbd35ec2ccdec03ad13cc98a6d7534f361b172003d76"
+    },
+    {
+      "scenario": 185,
+      "generatedAt": "2026-12-14T14:30:46.032Z",
+      "ok": true,
+      "checks": [
+        {
+          "id": "a_bootstrap",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "a_ada.185@example.invalid_email_start_1",
+          "passed": true,
+          "detail": 200
+        },
+        {
+          "id": "a_ada_email1_signin",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "a_ada_register_passkey",
+          "passed": true,
+          "detail": {
+            "status": 200,
+            "before": 0,
+            "after": 1
+          }
+        },
+        {
+          "id": "a_ada_signout",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "a_ada_passkey_signin",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "a_create_bea_admin",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "a_bea.185@example.invalid_email_start_1",
+          "passed": true,
+          "detail": 200
+        },
+        {
+          "id": "a_bea_email1_signin",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "a_bea_enables_strict",
+          "passed": true,
+          "detail": {
+            "status": 200,
+            "on": true
+          }
+        },
+        {
+          "id": "a_ada_signout_before_email_only",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "a_ada.185@example.invalid_email_start_2",
+          "passed": true,
+          "detail": 200
+        },
+        {
+          "id": "a_ada_email2_only_rejected",
+          "passed": true,
+          "detail": {
+            "status": 403
+          }
+        },
+        {
+          "id": "a_bea_grants_recovery",
+          "passed": true,
+          "detail": {
+            "status": 200,
+            "present": true
+          }
+        },
+        {
+          "id": "a_ada.185@example.invalid_email_start_3",
+          "passed": true,
+          "detail": 200
+        },
+        {
+          "id": "a_ada_email3_recovery_signin",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "a_ada_last_key_removed",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "a_marker_retained_after_last_key_removal",
+          "passed": true,
+          "detail": {
+            "retained": true,
+            "everRegistered": true,
+            "live": 0,
+            "revoked": 1
+          }
+        },
+        {
+          "id": "a_ada_signout_after_removal",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "a_removed_key_assertion_rejected",
+          "passed": true,
+          "detail": {
+            "status": 400
+          }
+        },
+        {
+          "id": "b_bootstrap",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "b_ada.185@example.invalid_email_start_1",
+          "passed": true,
+          "detail": 200
+        },
+        {
+          "id": "b_ada_email1_signin",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "b_create_sam_staff",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "b_sam.185@example.invalid_email_start_1",
+          "passed": true,
+          "detail": 200
+        },
+        {
+          "id": "b_sam_email1_signin",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "b_sam_register_passkey",
+          "passed": true,
+          "detail": {
+            "status": 200
+          }
+        },
+        {
+          "id": "b_ada_disables_sam",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "b_sam_session_rejected_when_disabled",
+          "passed": true,
+          "detail": 401
+        },
+        {
+          "id": "b_disabled_sam_passkey_rejected",
+          "passed": true,
+          "detail": {
+            "status": 400
+          }
+        },
+        {
+          "id": "b_ada_reenables_sam",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "b_old_session_still_rejected",
+          "passed": true,
+          "detail": 401
+        },
+        {
+          "id": "b_retained_key_fresh_passkey_signin",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "c_bootstrap",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "c_ada.185@example.invalid_email_start_1",
+          "passed": true,
+          "detail": 200
+        },
+        {
+          "id": "c_ada_email1_signin",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "c_ada_register_old_rp",
+          "passed": true,
+          "detail": {
+            "status": 200
+          }
+        },
+        {
+          "id": "c_ada_old_rp_label",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "c_create_bea_admin",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "c_bea.185@example.invalid_email_start_1",
+          "passed": true,
+          "detail": 200
+        },
+        {
+          "id": "c_bea_email1_signin",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "c_bea_enables_strict",
+          "passed": true,
+          "detail": {
+            "status": 200,
+            "on": true
+          }
+        },
+        {
+          "id": "c_ada_signout",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "c_restart_same_origin_same_db_new_rp",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "c_bea_admin_session_preserved",
+          "passed": true,
+          "detail": 200
+        },
+        {
+          "id": "c_old_rp_signature_rejected",
+          "passed": true,
+          "detail": {
+            "status": 400
+          }
+        },
+        {
+          "id": "c_ada.185@example.invalid_email_start_2",
+          "passed": true,
+          "detail": 200
+        },
+        {
+          "id": "c_ada_email2_only_blocked",
+          "passed": true,
+          "detail": {
+            "status": 403
+          }
+        },
+        {
+          "id": "c_bea_grants_recovery",
+          "passed": true,
+          "detail": {
+            "status": 200,
+            "present": true
+          }
+        },
+        {
+          "id": "c_ada.185@example.invalid_email_start_3",
+          "passed": true,
+          "detail": 200
+        },
+        {
+          "id": "c_ada_email3_recovery_signin",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "c_ada_register_new_rp",
+          "passed": true,
+          "detail": {
+            "status": 200
+          }
+        },
+        {
+          "id": "c_new_rp_key_listed",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "c_ada_signout_new_rp",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "c_ada_new_rp_passkey_signin",
+          "passed": true,
+          "detail": null
+        },
+        {
+          "id": "peer_budget_respected",
+          "passed": true,
+          "detail": {
+            "a": 6,
+            "b": 4,
+            "c": 6
+          }
+        },
+        {
+          "id": "email_budget_respected",
+          "passed": true,
+          "detail": {
+            "a:ada.185@example.invalid": 3,
+            "a:bea.185@example.invalid": 1,
+            "b:ada.185@example.invalid": 1,
+            "b:sam.185@example.invalid": 1,
+            "c:ada.185@example.invalid": 3,
+            "c:bea.185@example.invalid": 1
+          }
+        },
+        {
+          "id": "real_credentials_api_used",
+          "passed": true,
+          "detail": {
+            "create": 4,
+            "get": 6
+          }
+        },
+        {
+          "id": "single_old_rp_request",
+          "passed": true,
+          "detail": 1
+        },
+        {
+          "id": "no_page_errors",
+          "passed": true,
+          "detail": 0
+        },
+        {
+          "id": "only_expected_http_console_errors",
+          "passed": true,
+          "detail": 7
+        },
+        {
+          "id": "no_external_hosts",
+          "passed": true,
+          "detail": []
+        }
+      ],
+      "binarySha256": "1f8ebefb33940a11d2e8cbd35ec2ccdec03ad13cc98a6d7534f361b172003d76"
+    }
+  ]
+}

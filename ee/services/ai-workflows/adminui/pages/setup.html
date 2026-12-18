@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>First admin setup · Linchpin AI</title>
+  <link rel="stylesheet" href="/settings.css">
+  <script src="/passkeys.js" defer></script>
+</head>
+<body class="entry">
+  <main class="entry-panel panel" aria-labelledby="page-title">
+    <header>
+      <p class="brand">Linchpin AI</p>
+      <h1 id="page-title">Set up the first admin</h1>
+      <p>Use a one-time setup code from the deployment operator, then create a passkey. The code is used up when enrollment starts.</p>
+    </header>
+    <form id="passkey-form" class="auth-form" data-purpose="setup" method="post" action="/auth/setup/begin">
+      <label for="setup-code">Setup code</label>
+      <input id="setup-code" type="text" name="code" required autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="43" disabled>
+      <button type="submit" disabled>Create a passkey</button>
+    </form>
+    <p id="passkey-status" role="status">Use a current browser with passkey support and JavaScript enabled.</p>
+    <p>AI licensing is separate from admin setup and sign-in.</p>
+    <nav class="entry-links" aria-label="Admin access"><a href="/">Back to sign-in</a></nav>
+  </main>
+</body>
+</html>

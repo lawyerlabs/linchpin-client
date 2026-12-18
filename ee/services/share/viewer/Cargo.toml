@@ -1,0 +1,53 @@
+[package]
+name = "linchpin-share-viewer"
+version.workspace = true
+edition.workspace = true
+license-file = "../../../LICENSE"
+rust-version.workspace = true
+publish = false
+description = "LinchpinShare recipient viewer: the browser module that decrypts a share in the page the share service serves (share-v1 step 5b)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+linchpin-share-workflow = { path = "../../../../crates/share-workflow" }
+serde_json = { workspace = true }
+zeroize = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3.106"
+wasm-bindgen = "0.2.129"
+wasm-bindgen-futures = "0.4.79"
+web-sys = { version = "0.3.106", features = [
+    "Blob",
+    "BlobPropertyBag",
+    "Document",
+    "DocumentFragment",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
+    "Element",
+    "Event",
+    "EventTarget",
+    "Headers",
+    "History",
+    "HtmlAnchorElement",
+    "HtmlButtonElement",
+    "HtmlElement",
+    "HtmlInputElement",
+    "KeyboardEvent",
+    "Location",
+    "Node",
+    "Request",
+    "RequestCache",
+    "RequestCredentials",
+    "RequestInit",
+    "RequestRedirect",
+    "Response",
+    "Url",
+    "Window",
+] }
+
+[lints]
+workspace = true

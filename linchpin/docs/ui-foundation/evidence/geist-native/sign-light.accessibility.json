@@ -1,0 +1,2135 @@
+{
+  "appearance": "SystemState { appearance: SystemAppearance { mode: Some(Light), contrast: None, reduced_motion: None }, generation: 1 }",
+  "background": [
+    255,
+    255,
+    255,
+    255
+  ],
+  "fields": [],
+  "finalized_tree": true,
+  "last_announcement": "Recipient added.",
+  "native_pixels_per_point": 1.0,
+  "nodes": [
+    {
+      "children": [
+        11599468474230751169
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#18174023399667824896",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 18174023399667824896,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#3133228689478488065",
+      "label": "Date",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 3133228689478488065,
+      "read_only": false,
+      "rect": [
+        1343.0,
+        304.0,
+        1428.0,
+        348.0
+      ],
+      "role": "RadioButton",
+      "selected": null,
+      "toggled": "Some(False)",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#14496622105331720578",
+      "label": "Add document\u2026",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 14496622105331720578,
+      "read_only": false,
+      "rect": [
+        442.03125,
+        7.0,
+        572.0,
+        41.0
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        17216502053313637822
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": true,
+      "id": "#8620636728328653699",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 8620636728328653699,
+      "read_only": false,
+      "rect": [
+        21.0,
+        229.0,
+        274.0,
+        273.0
+      ],
+      "role": "TextInput",
+      "selected": null,
+      "toggled": "None",
+      "value": ""
+    },
+    {
+      "children": [
+        1115888510108740986
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#1466081160344461056",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 1466081160344461056,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#8088874218562602503",
+      "label": "Initials",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 8088874218562602503,
+      "read_only": false,
+      "rect": [
+        1250.0,
+        304.0,
+        1335.0,
+        348.0
+      ],
+      "role": "RadioButton",
+      "selected": null,
+      "toggled": "Some(False)",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#1371079905470293259",
+      "label": "synthetic.pdf",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 1371079905470293259,
+      "read_only": false,
+      "rect": [
+        308.0,
+        11.0,
+        434.03125,
+        37.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "synthetic.pdf"
+    },
+    {
+      "children": [
+        9528591953674309268,
+        11620774616933568089,
+        3650592685188520264,
+        13296815008408856736,
+        17417113459603849241,
+        17273373138300052086,
+        14922479323834440930,
+        15473025365701423334,
+        16443855425060776090,
+        8009027631757611756,
+        236436122362696379,
+        6257720440632843732,
+        840807163198738410
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#2102718596175355020",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 2102718596175355020,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        15195754622465002856
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#10520824065419157772",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 10520824065419157772,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "Pane",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        4259128950244892075
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#9214957546444213518",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 9214957546444213518,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#11089956444787816462",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 11089956444787816462,
+      "read_only": false,
+      "rect": [
+        21.0,
+        503.0,
+        21.0,
+        527.0
+      ],
+      "role": "TextRun",
+      "selected": null,
+      "toggled": "None",
+      "value": ""
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#11431090963680025361",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 11431090963680025361,
+      "read_only": false,
+      "rect": [
+        336.0,
+        101.0,
+        706.1400146484375,
+        117.0
+      ],
+      "role": "TextRun",
+      "selected": null,
+      "toggled": "None",
+      "value": "Preview metadata only \u2014 PDF rendering is not available in this build"
+    },
+    {
+      "children": [
+        15100896549441247011
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#10582402232654837268",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 10582402232654837268,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#9528591953674309268",
+      "label": "Recipients",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 9528591953674309268,
+      "read_only": false,
+      "rect": [
+        12.0,
+        148.0,
+        88.1875,
+        168.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Recipients"
+    },
+    {
+      "children": [
+        16508982442541544916,
+        3745544957668707627,
+        17517027411121185616
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#18090178819022200852",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 18090178819022200852,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        13010439946375490764
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#3123032846947060503",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 3123032846947060503,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "Pane",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        3826941824831400773
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#10944494500096399512",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 10944494500096399512,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        8620636728328653699
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#17417113459603849241",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 17417113459603849241,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#1435687553004870554",
+      "label": "Workspace navigation",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 1435687553004870554,
+      "read_only": false,
+      "rect": [
+        116.6875,
+        10.0,
+        160.6875,
+        54.0
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#16443855425060776090",
+      "label": "Destination note",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 16443855425060776090,
+      "read_only": false,
+      "rect": [
+        12.0,
+        472.0,
+        132.0,
+        493.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Destination note"
+    },
+    {
+      "children": [
+        12738613205899263142
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#6812060521279442972",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 6812060521279442972,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        12649814069627614718
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#9906916534839455645",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 9906916534839455645,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "Pane",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        18369397044124718456,
+        1435687553004870554,
+        9523019147302293681
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#5509872948267515294",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 5509872948267515294,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#6721346285001750425",
+      "label": "Saved on this device. Nothing uploaded.",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 6721346285001750425,
+      "read_only": false,
+      "rect": [
+        308.0,
+        54.0,
+        599.6875,
+        75.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Saved on this device. Nothing uploaded."
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#12811904955449309984",
+      "label": "Collapse Request",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 12811904955449309984,
+      "read_only": false,
+      "rect": [
+        239.0,
+        10.0,
+        283.0,
+        54.0
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        15024890237446135130
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#13296815008408856736",
+      "label": "Recipient name",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 13296815008408856736,
+      "read_only": false,
+      "rect": [
+        12.0,
+        229.0,
+        283.0,
+        273.0
+      ],
+      "role": "TextInput",
+      "selected": null,
+      "toggled": "None",
+      "value": ""
+    },
+    {
+      "children": [
+        17711850859892560291,
+        5406011613544846701,
+        6078181195503638739,
+        3123032846947060503,
+        8771174727951121603,
+        10520824065419157772
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#18356943641707106210",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 18356943641707106210,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        10582402232654837268
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#17711850859892560291",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 17711850859892560291,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "Pane",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#15100896549441247011",
+      "label": "Recipient added.",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 15100896549441247011,
+      "read_only": false,
+      "rect": [
+        8.0,
+        937.0,
+        129.78125,
+        958.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Recipient added."
+    },
+    {
+      "children": [
+        15957507335923277525,
+        11810012460576747224
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#15043944668545495076",
+      "label": "Request views",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 15043944668545495076,
+      "read_only": false,
+      "rect": [
+        12.0,
+        84.0,
+        283.0,
+        128.0
+      ],
+      "role": "RadioGroup",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        14948604850392242291,
+        4765794199881998197
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#17536197165568306341",
+      "label": "Field views",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 17536197165568306341,
+      "read_only": false,
+      "rect": [
+        1157.0,
+        84.0,
+        1428.0,
+        128.0
+      ],
+      "role": "RadioGroup",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        7823935438879039997
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#12738613205899263142",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 12738613205899263142,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        1371079905470293259,
+        14496622105331720578,
+        7235891195038476860,
+        13072289957314549173,
+        1700157292035190892
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#2578768448192315041",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 2578768448192315041,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        17296644325314511223,
+        427531684517258846,
+        15029606525480490592
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#15736744982535433898",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 15736744982535433898,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        2102718596175355020
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#4259128950244892075",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 4259128950244892075,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        14977730598914154730
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#3745544957668707627",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 3745544957668707627,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#3172726624091480239",
+      "label": "Collapse Field tools",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 3172726624091480239,
+      "read_only": false,
+      "rect": [
+        1384.0,
+        10.0,
+        1428.0,
+        54.0
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        12811904955449309984
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#9523019147302293681",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 9523019147302293681,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        15736744982535433898
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#1236349166951105972",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 1236349166951105972,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#13072289957314549173",
+      "label": "Review draft",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 13072289957314549173,
+      "read_only": false,
+      "rect": [
+        741.46875,
+        7.0,
+        850.46875,
+        41.0
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#236436122362696379",
+      "label": "Preparation note only; no firm repository is configured.",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 236436122362696379,
+      "read_only": false,
+      "rect": [
+        12.0,
+        553.0,
+        246.0,
+        585.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Preparation note only; no firm repository is configured."
+    },
+    {
+      "children": [],
+      "enabled": false,
+      "focused": false,
+      "hidden": false,
+      "id": "#7235891195038476860",
+      "label": "Send (not available)",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 7235891195038476860,
+      "read_only": false,
+      "rect": [
+        580.0,
+        7.0,
+        733.46875,
+        41.0
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#17216502053313637822",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 17216502053313637822,
+      "read_only": false,
+      "rect": [
+        21.0,
+        240.5,
+        21.0,
+        261.5
+      ],
+      "role": "TextRun",
+      "selected": null,
+      "toggled": "None",
+      "value": ""
+    },
+    {
+      "children": [
+        15043944668545495076,
+        9214957546444213518
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#11599468474230751169",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 11599468474230751169,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#7326639320999622466",
+      "label": "Signature",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 7326639320999622466,
+      "read_only": false,
+      "rect": [
+        1157.0,
+        304.0,
+        1242.0,
+        348.0
+      ],
+      "role": "RadioButton",
+      "selected": null,
+      "toggled": "Some(True)",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#8771174727951121603",
+      "label": "Resize panel",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 8771174727951121603,
+      "read_only": false,
+      "rect": [
+        1141.0,
+        0.0,
+        1147.0,
+        934.0
+      ],
+      "role": "Splitter",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        17536197165568306341,
+        6812060521279442972
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#3826941824831400773",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 3826941824831400773,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        9906916534839455645,
+        31011906181720413,
+        18174023399667824896
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#14630126813869138759",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 14630126813869138759,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#3650592685188520264",
+      "label": "Recipient name",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 3650592685188520264,
+      "read_only": false,
+      "rect": [
+        12.0,
+        205.0,
+        97.125,
+        221.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Recipient name"
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#10327159466424281674",
+      "label": "Page number is not checked against a rendered PDF.",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 10327159466424281674,
+      "read_only": false,
+      "rect": [
+        1157.0,
+        252.0,
+        1421.0,
+        284.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Page number is not checked against a rendered PDF."
+    },
+    {
+      "children": [
+        1236349166951105972,
+        10944494500096399512
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#13010439946375490764",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 13010439946375490764,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        17403771130051594472
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#17517027411121185616",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 17517027411121185616,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#6078181195503638739",
+      "label": "Resize panel",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 6078181195503638739,
+      "read_only": false,
+      "rect": [
+        293.0,
+        0.0,
+        299.0,
+        934.0
+      ],
+      "role": "Splitter",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#6257720440632843732",
+      "label": "Review (this device)",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 6257720440632843732,
+      "read_only": false,
+      "rect": [
+        12.0,
+        605.0,
+        155.15625,
+        625.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Review (this device)"
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#15957507335923277525",
+      "label": "Request",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 15957507335923277525,
+      "read_only": false,
+      "rect": [
+        12.0,
+        84.0,
+        143.5,
+        128.0
+      ],
+      "role": "RadioButton",
+      "selected": null,
+      "toggled": "Some(True)",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#16416265973349820116",
+      "label": "Page",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 16416265973349820116,
+      "read_only": false,
+      "rect": [
+        1157.0,
+        200.0,
+        1197.0,
+        244.0
+      ],
+      "role": "SpinButton",
+      "selected": null,
+      "toggled": "None",
+      "value": "1"
+    },
+    {
+      "children": [
+        7326639320999622466,
+        8088874218562602503,
+        3133228689478488065
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#5672763754913284819",
+      "label": "Field type",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 5672763754913284819,
+      "read_only": false,
+      "rect": [
+        1157.0,
+        304.0,
+        1428.0,
+        348.0
+      ],
+      "role": "RadioGroup",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#11810012460576747224",
+      "label": "Document information",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 11810012460576747224,
+      "read_only": false,
+      "rect": [
+        151.5,
+        84.0,
+        283.0,
+        128.0
+      ],
+      "role": "RadioButton",
+      "selected": null,
+      "toggled": "Some(False)",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#11620774616933568089",
+      "label": "#1 synthetic recipient",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 11620774616933568089,
+      "read_only": false,
+      "rect": [
+        12.0,
+        176.0,
+        164.34375,
+        197.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "#1 synthetic recipient"
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#15024890237446135130",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 15024890237446135130,
+      "read_only": false,
+      "rect": [
+        21.0,
+        229.0,
+        21.0,
+        250.0
+      ],
+      "role": "TextRun",
+      "selected": null,
+      "toggled": "None",
+      "value": ""
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#7102706301079871960",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 7102706301079871960,
+      "read_only": false,
+      "rect": [
+        21.0,
+        366.0,
+        21.0,
+        390.0
+      ],
+      "role": "TextRun",
+      "selected": null,
+      "toggled": "None",
+      "value": ""
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#16508982442541544916",
+      "label": "Preview metadata only \u2014 PDF rendering is not available in this build",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 16508982442541544916,
+      "read_only": false,
+      "rect": [
+        312.0,
+        101.0,
+        1128.0,
+        117.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Preview metadata only \u2014 PDF rendering is not available in this build"
+    },
+    {
+      "children": [
+        5509872948267515294
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#31011906181720413",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 31011906181720413,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#427531684517258846",
+      "label": "Request status",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 427531684517258846,
+      "read_only": false,
+      "rect": [
+        1240.3125,
+        10.0,
+        1284.3125,
+        54.0
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        3172726624091480239
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#15029606525480490592",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 15029606525480490592,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#8764164045013657953",
+      "label": null,
+      "labelled_by": [],
+      "live": "Some(Polite)",
+      "node_id": 8764164045013657953,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "Status",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#14922479323834440930",
+      "label": "Message to recipients",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 14922479323834440930,
+      "read_only": false,
+      "rect": [
+        12.0,
+        335.0,
+        173.1875,
+        356.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Message to recipients"
+    },
+    {
+      "children": [
+        18356943641707106210,
+        4983459350025593316,
+        8764164045013657953
+      ],
+      "enabled": true,
+      "focused": true,
+      "hidden": false,
+      "id": "#13826925289788388",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 13826925289788388,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "Window",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#4983459350025593316",
+      "label": null,
+      "labelled_by": [],
+      "live": "Some(Polite)",
+      "node_id": 4983459350025593316,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Recipient added."
+    },
+    {
+      "children": [
+        7102706301079871960
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#15473025365701423334",
+      "label": "Message to recipients",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 15473025365701423334,
+      "read_only": false,
+      "rect": [
+        12.0,
+        364.0,
+        283.0,
+        464.0
+      ],
+      "role": "MultilineTextInput",
+      "selected": null,
+      "toggled": "None",
+      "value": ""
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#4593607315131082214",
+      "label": "Add field",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 4593607315131082214,
+      "read_only": false,
+      "rect": [
+        1157.0,
+        356.0,
+        1242.125,
+        390.0
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        5458027093423807340,
+        1466081160344461056
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#15195754622465002856",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 15195754622465002856,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#17403771130051594472",
+      "label": "Document details",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 17403771130051594472,
+      "read_only": false,
+      "rect": [
+        312.0,
+        137.0,
+        451.53125,
+        181.0
+      ],
+      "role": "DisclosureTriangle",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#840807163198738410",
+      "label": "No review yet.",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 840807163198738410,
+      "read_only": false,
+      "rect": [
+        12.0,
+        633.0,
+        115.28125,
+        654.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "No review yet."
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#3008108229557272043",
+      "label": "Layout",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 3008108229557272043,
+      "read_only": false,
+      "rect": [
+        8.0,
+        888.0,
+        75.90625,
+        932.0
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        11089956444787816462
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#8009027631757611756",
+      "label": "Destination note",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 8009027631757611756,
+      "read_only": false,
+      "rect": [
+        12.0,
+        501.0,
+        283.0,
+        545.0
+      ],
+      "role": "TextInput",
+      "selected": null,
+      "toggled": "None",
+      "value": ""
+    },
+    {
+      "children": [
+        14630126813869138759
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#5406011613544846701",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 5406011613544846701,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "Pane",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#13638488577352127342",
+      "label": "Add fields",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 13638488577352127342,
+      "read_only": false,
+      "rect": [
+        1157.0,
+        148.0,
+        1229.75,
+        168.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Add fields"
+    },
+    {
+      "children": [
+        2578768448192315041,
+        6721346285001750425
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#5458027093423807340",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 5458027093423807340,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#1700157292035190892",
+      "label": "Close document",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 1700157292035190892,
+      "read_only": false,
+      "rect": [
+        858.46875,
+        7.0,
+        990.71875,
+        41.0
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        11431090963680025361
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": true,
+      "id": "#14977730598914154730",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 14977730598914154730,
+      "read_only": true,
+      "rect": [
+        336.0,
+        101.0,
+        706.6875,
+        117.0
+      ],
+      "role": "MultilineTextInput",
+      "selected": null,
+      "toggled": "None",
+      "value": "Preview metadata only \u2014 PDF rendering is not available in this build"
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#14948604850392242291",
+      "label": "Add fields",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 14948604850392242291,
+      "read_only": false,
+      "rect": [
+        1157.0,
+        84.0,
+        1288.5,
+        128.0
+      ],
+      "role": "RadioButton",
+      "selected": null,
+      "toggled": "Some(True)",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#4765794199881998197",
+      "label": "Fields",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 4765794199881998197,
+      "read_only": false,
+      "rect": [
+        1296.5,
+        84.0,
+        1428.0,
+        128.0
+      ],
+      "role": "RadioButton",
+      "selected": null,
+      "toggled": "Some(False)",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#17273373138300052086",
+      "label": "Add recipient",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 17273373138300052086,
+      "read_only": false,
+      "rect": [
+        12.0,
+        281.0,
+        124.8125,
+        315.0
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#17296644325314511223",
+      "label": "Field tools",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 17296644325314511223,
+      "read_only": false,
+      "rect": [
+        1157.0,
+        22.0,
+        1232.3125,
+        42.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Field tools"
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#18369397044124718456",
+      "label": "Linchpin Sign",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 18369397044124718456,
+      "read_only": false,
+      "rect": [
+        12.0,
+        22.0,
+        108.6875,
+        42.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Linchpin Sign"
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#17529118274127609077",
+      "label": "Page",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 17529118274127609077,
+      "read_only": false,
+      "rect": [
+        1157.0,
+        176.0,
+        1184.8125,
+        192.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Page"
+    },
+    {
+      "children": [
+        18090178819022200852
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#1115888510108740986",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 1115888510108740986,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        13638488577352127342,
+        17529118274127609077,
+        16416265973349820116,
+        10327159466424281674,
+        5672763754913284819,
+        4593607315131082214
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#7823935438879039997",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 7823935438879039997,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        3008108229557272043
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#12649814069627614718",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 12649814069627614718,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    }
+  ],
+  "open": true,
+  "pixels_per_point": 1.0,
+  "recipients": 1,
+  "save_error": null,
+  "system_text_scale": null,
+  "window_height_points": 960.0,
+  "window_points": 1440.0
+}

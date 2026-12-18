@@ -1,0 +1,26 @@
+application: linchpin-admin
+  frame:  [780 × 1050]
+    panel: 
+      label: Linchpin Admin [165 × 30]
+      button: Layout [101 × 66]
+      button: Expand navigation [66 × 66]
+    panel: 
+      toggle button: Set up your firm [66 × 66]
+      toggle button: People & access [66 × 66]
+      toggle button: Signing setup [66 × 66]
+      toggle button: Secure sharing [66 × 66]
+      toggle button: Email delivery [66 × 66]
+      toggle button: Activity & audit [66 × 66]
+      toggle button: System & backups [66 × 66]
+    panel: 
+      button: Open task details [66 × 66]
+    panel: 
+      heading: System & backups [254 × 39]
+      label: Synthetic fixture. No firm services contacted. [490 × 32]
+      label: Service availability and backup readiness are checked separately. [498 × 63]
+      label: Service availability [203 × 30]
+      label: The synthetic Sign and Share services responded. [542 × 30]
+      button: Check service availability [284 × 51]
+      label: Backup readiness [192 × 30]
+      label: Unverified. No backup evidence is connected. [495 × 32]
+    status bar: 

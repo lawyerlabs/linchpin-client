@@ -1,0 +1,15 @@
+# Firm setup Stage 4 — disposable apply and recovery rehearsal
+
+This records the synthetic #344 workflow under #326. It is not a production driver, service-state restore, or authorization to deploy. Its Linux Docker fixture has fixed loopback-only HTTP probes and its retained Go child holds only fixed synthetic ciphertext and a process-lifetime identity. Nothing opens a production Windows or operator entry point.
+
+With Cargo's `compose-rehearsal` feature and both trusted locally built fixture artifacts, the actual Rust cutover driver ran against Docker 29.9.3 and the Go backup child. The coordinator built the nonroot scratch image locally without pulls and recorded its full image ID. The adapter created only its own containers with networking disabled, no host mounts or published ports, and inspected identity and isolation before startup. The tests showed:
+
+- A healthy candidate reached `Succeeded` only after dependency readiness was verified.
+- An unhealthy but live candidate reached `RolledBack` only after the exact retained archive was authenticated and checked in fresh scratch, and the previous runtime restarted and passed health.
+- Loss of the actual backup child before fixture restore caused `ManualRecovery`; no runtime rollback was reported.
+- An expired backup before approval caused an abort without an attempt; expiration after approval could not pass the fresh retained-evidence check before the first runtime mutation.
+- A fresh driver observed an interrupted durable intent and refused to replay it. The previous runtime remained healthy.
+
+All rehearsal containers were removed and the invocation image tag was removed. The opt-in test entry is `cutover::driver::joint_fixture::opt_in_joint_disposable_rehearsal`. Build only the source-owned fixture from `deploy/firm/rehearsal/cutover_http_fixture` with label `org.linchpin.cutover-fixture=revision-1`, and the Go test child via `go test -c` from `deploy/firm/backup` for `./rehearsal`. Use `LINCHPIN_CUTOVER_JOINT_OPT_IN=yes`, `LINCHPIN_CUTOVER_FIXTURE_IMAGE_ID` set to the trusted full local `sha256:` ID, and `LINCHPIN_CUTOVER_BACKUP_CHILD` set to the trusted Go test binary's absolute path. Run `scripts/cargo-local.sh test -p linchpin-firm-setup --features compose-rehearsal --lib --locked --offline cutover::driver::joint_fixture::opt_in_joint_disposable_rehearsal -- --exact --nocapture` and check for leftover containers by that invocation's unique image ID. Do not run on a production daemon or against actual firm data. An unconfirmed Docker create remains a cleanup uncertainty and must not be treated as success.
+
+The backup does not contain real service state or survive fixture-process loss. No real service state was replaced, no production feed or signing was activated, and no Windows storage, service backup or Tailscale setup was qualified. Those release gates remain under #360, #341 and #345; hosted signing is required for the first production release and requires its own end-to-end qualification.

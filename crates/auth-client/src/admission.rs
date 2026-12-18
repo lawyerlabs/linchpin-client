@@ -1,0 +1,450 @@
+//! Private product-to-Auth plan checks (ADR 0013).
+use crate::{Secret, Server, Trust, transport::Transport};
+use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
+
+const BUDGET: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy)]
+pub enum PlanProduct {
+    Sign,
+    Share,
+}
+impl PlanProduct {
+    pub fn audience(self) -> &'static str {
+        match self {
+            Self::Sign => "linchpin:sign:management",
+            Self::Share => "linchpin:share:management",
+        }
+    }
+    fn operation(self, activation: bool) -> &'static str {
+        match (self, activation) {
+            (Self::Sign, false) => "sign.plan.read",
+            (Self::Share, false) => "share.plan.read",
+            (Self::Sign, true) => "sign.plan.activate",
+            (Self::Share, true) => "share.plan.activate",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Admission,
+    Effect,
+    Disclosure,
+}
+
+/// Sign staff operations admitted for the browser PWA.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignOperation {
+    SubmissionSend,
+    SubmissionRead,
+    DraftCreate,
+    DraftSave,
+    DraftRead,
+    DraftList,
+    DraftDelete,
+}
+
+impl SignOperation {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::SubmissionSend => "sign.submission.send",
+            Self::SubmissionRead => "sign.submission.read",
+            Self::DraftCreate => "sign.draft.create",
+            Self::DraftSave => "sign.draft.save",
+            Self::DraftRead => "sign.draft.read",
+            Self::DraftList => "sign.draft.list",
+            Self::DraftDelete => "sign.draft.delete",
+        }
+    }
+
+    fn target_kind(self) -> &'static str {
+        match self {
+            Self::SubmissionSend | Self::SubmissionRead => "sign_submission",
+            Self::DraftList => "sign_installation",
+            Self::DraftCreate | Self::DraftSave | Self::DraftRead | Self::DraftDelete => "sign_draft",
+        }
+    }
+
+    fn submission(self) -> bool {
+        matches!(self, Self::SubmissionSend | Self::SubmissionRead)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmissionError {
+    Denied,
+    Unavailable,
+}
+
+pub struct PlanGrant {
+    pub deadline: Instant,
+    user_id: String,
+    device_id: String,
+}
+
+/// A validated Sign admission decision. Callers compare grants across phases.
+pub struct SignGrant {
+    pub deadline: Instant,
+    pub user_id: String,
+    pub device_id: String,
+    /// Present only when a draft operation used a member link.
+    pub owner_user_id: Option<String>,
+}
+
+impl SignGrant {
+    pub fn same_actor(&self, other: &Self) -> bool {
+        self.user_id == other.user_id && self.device_id == other.device_id && self.owner_user_id == other.owner_user_id
+    }
+}
+
+impl PlanGrant {
+    pub fn same_actor(&self, other: &Self) -> bool {
+        self.user_id == other.user_id && self.device_id == other.device_id
+    }
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Target<'a> {
+    #[serde(rename = "type")]
+    kind: std::borrow::Cow<'a, str>,
+    id: std::borrow::Cow<'a, str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth_user_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Decision {
+    version: u32,
+    request_id: String,
+    decision: String,
+    #[serde(deserialize_with = "present_option")]
+    deny_reason: Option<DenyReason>,
+    auth_installation_id: String,
+    #[serde(deserialize_with = "present_option")]
+    firm_id: Option<String>,
+    #[serde(deserialize_with = "present_option")]
+    user_id: Option<String>,
+    #[serde(default)]
+    owner_user_id: Option<String>,
+    #[serde(deserialize_with = "present_option")]
+    device_id: Option<String>,
+    audience: String,
+    product_installation_id: String,
+    operation: String,
+    phase: Phase,
+    target: Target<'static>,
+    policy_version: u32,
+    decided_at: i64,
+}
+
+fn present_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(deserializer)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DenyReason {
+    NotAuthenticated,
+    WrongAudience,
+    Expired,
+    DeviceRevoked,
+    AccountDisabled,
+    UnknownOperation,
+    InvalidTarget,
+    TargetUserInactive,
+    NotPermitted,
+}
+
+/// Fixed issuer and product installation. The service credential never leaves
+/// the private Auth connection. The commercial deployment ID stays in product
+/// state and is distinct from these admission identifiers.
+pub struct PlanAdmission {
+    transport: Transport,
+    credential: Secret,
+    issuer: String,
+    installation: String,
+    product: PlanProduct,
+}
+
+impl PlanAdmission {
+    pub fn new(
+        server: Server,
+        trust: &Trust,
+        credential: Secret,
+        issuer: String,
+        installation: String,
+        product: PlanProduct,
+    ) -> Result<Self, AdmissionError> {
+        let installation_id = |id: &str, prefix: &str| {
+            id.strip_prefix(prefix).is_some_and(|suffix| suffix.len() == 32 && suffix.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        };
+        if !installation_id(&issuer, "lpa_") || !installation_id(&installation, "lps_") || !crate::secret::is_hex64(credential.expose()) {
+            return Err(AdmissionError::Unavailable);
+        }
+        let transport = Transport::new(server, trust).map_err(|_| AdmissionError::Unavailable)?;
+        Ok(Self { transport, credential, issuer, installation, product })
+    }
+
+    /// Returns the local monotonic deadline for applying a successful decision.
+    /// The recipient checks it at the effect or disclosure boundary.
+    pub fn check(&self, subject: &str, activation: bool, phase: Phase, error_target: bool) -> Result<PlanGrant, AdmissionError> {
+        if !crate::secret::is_hex64(subject) {
+            return Err(AdmissionError::Denied);
+        }
+        if error_target && phase != Phase::Disclosure {
+            return Err(AdmissionError::Unavailable);
+        }
+        let request_id = request_id()?;
+        let operation = self.product.operation(activation);
+        let target = Target {
+            kind: if error_target { "operation_error" } else { "plan_installation" }.into(),
+            id: self.installation.as_str().into(),
+            auth_user_id: None,
+        };
+        let request = AuthCheck {
+            request_id: &request_id,
+            audience: self.product.audience(),
+            product_installation_id: &self.installation,
+            operation,
+            phase,
+            target: &target,
+            subject_token: subject,
+        };
+        let started = Instant::now();
+        let response: Decision = self.transport.plan_check(&self.credential, &request, BUDGET).map_err(|_| AdmissionError::Unavailable)?;
+        let deadline = started + BUDGET;
+        if Instant::now() >= deadline {
+            return Err(AdmissionError::Unavailable);
+        }
+        let (user_id, device_id) = self.validate(response, &request)?;
+        Ok(PlanGrant { deadline, user_id, device_id })
+    }
+
+    fn validate(&self, response: Decision, request: &AuthCheck<'_>) -> Result<(String, String), AdmissionError> {
+        // Accept policy versions 1 to 3; v3 adds member links (#278).
+        // shortcut: extend this set when a v4 is published, audit grants first.
+        if response.version != 1
+            || !matches!(response.policy_version, 1..=3)
+            || response.decided_at <= 0
+            || response.auth_installation_id != self.issuer
+            || response.request_id != request.request_id
+            || response.audience != request.audience
+            || response.product_installation_id != request.product_installation_id
+            || response.operation != request.operation
+            || response.phase != request.phase
+            || &response.target != request.target
+        {
+            return Err(AdmissionError::Unavailable);
+        }
+        match (response.decision.as_str(), response.deny_reason, response.firm_id, response.user_id, response.device_id) {
+            ("allow", None, Some(firm), Some(user), Some(device)) if firm == "firm" && !user.is_empty() && !device.is_empty() => Ok((user, device)),
+            ("deny", Some(_), None, None, None) => Err(AdmissionError::Denied),
+            _ => Err(AdmissionError::Unavailable),
+        }
+    }
+}
+
+/// Auth admission client for `linchpin:sign:staff`.
+pub struct SignAdmission {
+    transport: Transport,
+    credential: Secret,
+    issuer: String,
+    installation: String,
+}
+
+impl SignAdmission {
+    pub const AUDIENCE: &'static str = "linchpin:sign:staff";
+
+    pub fn new(server: Server, trust: &Trust, credential: Secret, issuer: String, installation: String) -> Result<Self, AdmissionError> {
+        let installation_id = |id: &str, prefix: &str| {
+            id.strip_prefix(prefix).is_some_and(|suffix| suffix.len() == 32 && suffix.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        };
+        if !installation_id(&issuer, "lpa_") || !installation_id(&installation, "lps_") || !crate::secret::is_hex64(credential.expose()) {
+            return Err(AdmissionError::Unavailable);
+        }
+        let transport = Transport::new(server, trust).map_err(|_| AdmissionError::Unavailable)?;
+        Ok(Self { transport, credential, issuer, installation })
+    }
+
+    pub fn check(
+        &self,
+        subject: &Secret,
+        operation: SignOperation,
+        phase: Phase,
+        target_id: &str,
+        owner: Option<&str>,
+    ) -> Result<SignGrant, AdmissionError> {
+        if !crate::secret::is_hex64(subject.expose()) || !plain_id(target_id) || owner.is_some_and(|id| !user_id(id)) {
+            return Err(AdmissionError::Denied);
+        }
+        if operation == SignOperation::DraftList && target_id != self.installation {
+            return Err(AdmissionError::Denied);
+        }
+        if operation.submission() && owner.is_none() {
+            return Err(AdmissionError::Denied);
+        }
+        let request_id = request_id()?;
+        let target = Target { kind: operation.target_kind().into(), id: target_id.into(), auth_user_id: owner.map(str::to_owned) };
+        let request = AuthCheck {
+            request_id: &request_id,
+            audience: Self::AUDIENCE,
+            product_installation_id: &self.installation,
+            operation: operation.wire(),
+            phase,
+            target: &target,
+            subject_token: subject.expose(),
+        };
+        let started = Instant::now();
+        let response: Decision = self.transport.plan_check(&self.credential, &request, BUDGET).map_err(|_| AdmissionError::Unavailable)?;
+        let deadline = started + BUDGET;
+        if Instant::now() >= deadline {
+            return Err(AdmissionError::Unavailable);
+        }
+        self.validate(response, &request, operation, owner, deadline)
+    }
+
+    fn validate(
+        &self,
+        response: Decision,
+        request: &AuthCheck<'_>,
+        operation: SignOperation,
+        owner: Option<&str>,
+        deadline: Instant,
+    ) -> Result<SignGrant, AdmissionError> {
+        if response.version != 1
+            || !matches!(response.policy_version, 1..=3)
+            || response.decided_at <= 0
+            || response.auth_installation_id != self.issuer
+            || response.request_id != request.request_id
+            || response.audience != request.audience
+            || response.product_installation_id != request.product_installation_id
+            || response.operation != request.operation
+            || response.phase != request.phase
+            || &response.target != request.target
+        {
+            return Err(AdmissionError::Unavailable);
+        }
+        match (response.decision.as_str(), response.deny_reason, response.firm_id, response.user_id, response.device_id) {
+            ("allow", None, Some(firm), Some(user), Some(device)) if firm == "firm" && user_id(&user) && !device.is_empty() => {
+                let linked_owner = response.owner_user_id;
+                let owner_ok = match owner {
+                    Some(owner) if operation.submission() => user == owner && linked_owner.is_none(),
+                    Some(owner) if user == owner => linked_owner.is_none(),
+                    Some(owner) => linked_owner.as_deref() == Some(owner),
+                    None => linked_owner.is_none(),
+                };
+                if !owner_ok {
+                    return Err(AdmissionError::Unavailable);
+                }
+                Ok(SignGrant { deadline, user_id: user, device_id: device, owner_user_id: linked_owner })
+            }
+            ("deny", Some(_), None, None, None) if response.owner_user_id.is_none() => Err(AdmissionError::Denied),
+            _ => Err(AdmissionError::Unavailable),
+        }
+    }
+}
+
+fn plain_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 128 && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn user_id(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[derive(Serialize)]
+struct AuthCheck<'a> {
+    request_id: &'a str,
+    audience: &'a str,
+    product_installation_id: &'a str,
+    operation: &'a str,
+    phase: Phase,
+    target: &'a Target<'a>,
+    subject_token: &'a str,
+}
+
+fn request_id() -> Result<String, AdmissionError> {
+    use std::fmt::Write as _;
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| AdmissionError::Unavailable)?;
+    let mut id = String::with_capacity(32);
+    for byte in bytes {
+        write!(&mut id, "{byte:02x}").map_err(|_| AdmissionError::Unavailable)?;
+    }
+    Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn check_requires_matching_scope_fresh_identity_and_explicit_deny_fields() {
+        let issuer = "lpa_00000000000000000000000000000001";
+        let installation = "lps_00000000000000000000000000000002";
+        let client = PlanAdmission::new(
+            Server::parse("https://127.0.0.1/").unwrap(),
+            &Trust::Platform,
+            Secret::new("a".repeat(64)),
+            issuer.to_owned(),
+            installation.to_owned(),
+            PlanProduct::Share,
+        )
+        .unwrap();
+        let target = Target { kind: "plan_installation".into(), id: installation.into(), auth_user_id: None };
+        let request = AuthCheck {
+            request_id: "sample",
+            audience: PlanProduct::Share.audience(),
+            product_installation_id: installation,
+            operation: "share.plan.read",
+            phase: Phase::Disclosure,
+            target: &target,
+            subject_token: "synthetic",
+        };
+        let mut wire = json!({
+            "version": 1, "request_id": "sample", "decision": "allow", "deny_reason": null,
+            "auth_installation_id": issuer, "firm_id": "firm", "user_id": "synthetic-user", "device_id": "synthetic-device",
+            "audience": request.audience, "product_installation_id": installation,
+            "operation": request.operation, "phase":"disclosure", "target": target,
+            "policy_version": 1, "decided_at": 1
+        });
+        assert!(client.validate(serde_json::from_value(wire.clone()).unwrap(), &request).is_ok());
+        // Policies v2 (#285) and v3 (#278) are accepted; an unknown version is refused.
+        wire["policy_version"] = json!(2);
+        assert!(client.validate(serde_json::from_value(wire.clone()).unwrap(), &request).is_ok());
+        // v3 (#278) is accepted. Plan decisions never carry owner_user_id (link decisions only).
+        wire["policy_version"] = json!(3);
+        assert!(client.validate(serde_json::from_value(wire.clone()).unwrap(), &request).is_ok());
+        wire["policy_version"] = json!(4);
+        assert_eq!(client.validate(serde_json::from_value(wire.clone()).unwrap(), &request), Err(AdmissionError::Unavailable));
+        wire["policy_version"] = json!(1);
+        for (field, bad) in [
+            ("auth_installation_id", json!("wrong")),
+            ("firm_id", json!("other-firm")),
+            ("phase", json!("effect")),
+            ("operation", json!("share.plan.activate")),
+        ] {
+            let mut altered = wire.clone();
+            altered[field] = bad;
+            assert_eq!(client.validate(serde_json::from_value(altered).unwrap(), &request), Err(AdmissionError::Unavailable));
+        }
+        wire["decision"] = json!("deny");
+        wire["deny_reason"] = json!("not_permitted");
+        for field in ["firm_id", "user_id", "device_id"] {
+            wire[field] = json!(null);
+        }
+        assert_eq!(client.validate(serde_json::from_value(wire.clone()).unwrap(), &request), Err(AdmissionError::Denied));
+        wire.as_object_mut().unwrap().remove("user_id");
+        assert!(serde_json::from_value::<Decision>(wire).is_err());
+    }
+}

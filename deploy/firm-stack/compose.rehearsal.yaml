@@ -1,0 +1,38 @@
+# Offline test only; invoke via rehearse_offline.py in its disposable project.
+x-locked: &locked
+  pull_policy: never
+  user: ${REHEARSAL_USER:?}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp]
+
+services:
+  staff-namespace:
+    <<: *locked
+    image: ${REHEARSAL_BASE:?}
+    network_mode: none
+    command: [sleep, infinity]
+  auth:
+    <<: *locked
+    image: ${REHEARSAL_AUTH:?}
+    network_mode: service:staff-namespace
+    command: [serve, --config, /fixture/auth.json, --admission]
+    volumes:
+      - ${REHEARSAL_CONFIG:?}:/fixture:ro
+      - ${REHEARSAL_AUTH_STATE:?}:/state
+  linchpin-web:
+    <<: *locked
+    image: ${REHEARSAL_STAFF:?}
+    network_mode: service:staff-namespace
+    command: [--config, /fixture/linchpin-web.json]
+    volumes:
+      - ${REHEARSAL_CONFIG:?}:/fixture:ro
+  share:
+    <<: *locked
+    image: ${REHEARSAL_SHARE:?}
+    network_mode: service:staff-namespace
+    command: [serve, --db, /state/share.sqlite, --blobs, /state/blobs, --listen, '127.0.0.1:8081', --recipient-listen, '127.0.0.1:8082', --public-url, 'https://recipient.example.invalid', --viewer-dir, /viewer]
+    volumes:
+      - ${REHEARSAL_SHARE_STATE:?}:/state
+      - ${REHEARSAL_VIEWER:?}:/viewer:ro

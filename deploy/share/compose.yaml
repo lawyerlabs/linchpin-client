@@ -1,0 +1,66 @@
+services:
+  server:
+    image: debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c", 'umask 077; if [ -n "$${SHARE_PLAN_CONFIG:-}" ]; then set -- "$$@" --plan-config "$$SHARE_PLAN_CONFIG"; fi; exec /opt/share/bin/share-server "$$@"', "share-server"]
+    environment:
+      SHARE_PLAN_CONFIG: ${SHARE_PLAN_CONFIG:-}
+    command:
+      - serve
+      - --db
+      - /state/share.sqlite
+      - --blobs
+      - /state/blobs
+      - --listen
+      - 0.0.0.0:8080
+      - --public-url
+      - ${SHARE_PUBLIC_URL:?Set the canonical HTTPS origin}
+      - --viewer-dir
+      - /opt/share/viewer
+      - --trusted-proxy
+      - ${SHARE_PROXY_IP:?Set the exact private proxy IP}
+    volumes:
+      - ${SHARE_BUNDLE_DIR:?Set an absolute immutable bundle directory}:/opt/share:ro
+      - ${SHARE_STATE_DIR:?Set an absolute private state directory}:/state
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
+    networks:
+      private:
+        ipv4_address: ${SHARE_SERVER_IP:?Set the private server IP}
+
+  proxy:
+    image: caddy@sha256:78bd35025c7ba85961dd149ae670315129954e77abe2383ac47c89106b35ade9
+    user: "10002:10002"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "0"
+    restart: unless-stopped
+    environment:
+      SHARE_HOST: ${SHARE_HOST:?Set the HTTPS hostname}
+    ports:
+      - ${SHARE_BIND:-127.0.0.1}:${SHARE_HTTP_PORT:-18080}:80
+      - ${SHARE_BIND:-127.0.0.1}:${SHARE_HTTPS_PORT:-18443}:443
+    volumes:
+      - ${SHARE_CADDYFILE:?Set an absolute Caddyfile path}:/etc/caddy/Caddyfile:ro
+      - ./proxy.conf:/etc/share-proxy/proxy.conf:ro
+      - ${SHARE_PROXY_STATE_DIR:?Set an absolute private proxy directory}/data:/data
+      - ${SHARE_PROXY_STATE_DIR:?Set an absolute private proxy directory}/config:/config
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
+    networks:
+      private:
+        ipv4_address: ${SHARE_PROXY_IP}
+      frontend:
+        aliases: ["${SHARE_HOST}"]
+
+networks:
+  private:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${SHARE_PRIVATE_SUBNET:?Choose an unused dedicated private subnet}
+  frontend: {}

@@ -1,0 +1,11 @@
+/target/
+/dist/
+/plan/
+/tasks/
+/.worktrees/
+/.claude/
+/.cursor/
+.DS_Store
+
+# Local agent handoffs; may contain host and deployment details
+/docs/handoffs/

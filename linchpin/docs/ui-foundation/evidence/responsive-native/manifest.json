@@ -1,0 +1,74 @@
+[
+  {
+    "file": "sign-wide-light.png",
+    "sha256": "dee1d894842750a5cc80c6304bb7e503a396d8a99b69e984d2edd2b9bc92047f"
+  },
+  {
+    "file": "sign-wide-light.accessibility.json",
+    "sha256": "e9bb7e7d5c1b331ae8922fd3375509d31a329c9d8e252848722ead884b7b0c09"
+  },
+  {
+    "file": "sign-wide-dark.png",
+    "sha256": "2087b84c0c72dd3e710536b53f85b415de4ae8e3111d4fa50a4487013516fe46"
+  },
+  {
+    "file": "sign-wide-dark.accessibility.json",
+    "sha256": "0c3887551fe6ca9eb5fee2c09fac8761df41f3eb27f8dc2df1de1dc1ba35eb90"
+  },
+  {
+    "file": "sign-prepare-light.png",
+    "sha256": "5ab94aa8136478002a55d6c98007831a9e8bac5a5a53f23eaa16fad026d006c5"
+  },
+  {
+    "file": "sign-prepare-light.accessibility.json",
+    "sha256": "f9c17b872ee4cf7ccfd52c496495a3958c6cf07c719c249771f3dc9cfb5190ae"
+  },
+  {
+    "file": "sign-prepare-dark-150.png",
+    "sha256": "826ec153fbaafbf26601b5d82d4754779286261a3c86f084531e0a3ec514f782"
+  },
+  {
+    "file": "sign-prepare-dark-150.accessibility.json",
+    "sha256": "ed42dddcd5c8016136faf761f75cd7c62d03248aca42a3521f2971913e4db555"
+  },
+  {
+    "file": "sign-review-light.png",
+    "sha256": "b425cca156895223a68d29d4df10ad6ba93b9f321bf113247eb413917e1ed781"
+  },
+  {
+    "file": "sign-review-light.accessibility.json",
+    "sha256": "fdf2ff1ab1df57d3d80aedee3e958651280f702e1dcdc27b4443a8acb3fbf13f"
+  },
+  {
+    "file": "sign-save-failure-dark-150.png",
+    "sha256": "026f14e8ea798038b8ec6799d7af5571a05b72cd2bdb34eb13609765c09a128e"
+  },
+  {
+    "file": "sign-save-failure-dark-150.accessibility.json",
+    "sha256": "1e28055c04a7c4011e417b7c586ca015b3bd12549c2c3c8798020483b8e2c53e"
+  },
+  {
+    "file": "admin-wide-light.png",
+    "sha256": "954925edff883354fdec897073da1c4a13a527ce91e22edcbf4b4c14ffdf5973"
+  },
+  {
+    "file": "admin-wide-light.accessibility.txt",
+    "sha256": "208aea48fd5ff1ad4fb2db56e9a7a482dd857895b5acd9ce4dfe6940b1f6faac"
+  },
+  {
+    "file": "admin-task-dark-150.png",
+    "sha256": "1837740c1e10cfea4926d7ea19355c678fb81f1c9261f2ef5863006177af90d9"
+  },
+  {
+    "file": "admin-task-dark-150.accessibility.txt",
+    "sha256": "829be40d47b9ddfff2509144f5112bafa7292f7fccb132912698a038e0ab1604"
+  },
+  {
+    "file": "admin-evidence-light.png",
+    "sha256": "4393e4fbcce1d47e72588ca13ff58301e3d749aafe87702c932808a12b52ca36"
+  },
+  {
+    "file": "admin-evidence-light.accessibility.txt",
+    "sha256": "4a46bcfd34531e00b388a3dfe671d1ea2dc810a49c4003a801f95168c269f33a"
+  }
+]

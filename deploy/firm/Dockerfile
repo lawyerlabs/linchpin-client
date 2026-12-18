@@ -1,0 +1,52 @@
+# Build from a clean repository-root context; defaults are immutable public bases.
+# If overriding, validate the digest reference before handing it to BuildKit.
+ARG RUST_IMAGE=docker.io/library/rust@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1
+ARG RUNTIME_IMAGE=docker.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+
+FROM ${RUST_IMAGE} AS build-tools
+ARG RUST_IMAGE
+ARG RUNTIME_IMAGE
+RUN for image in "$RUST_IMAGE" "$RUNTIME_IMAGE"; do \
+      printf '%s\n' "$image" | grep -Eq '^[^[:space:]@]+@sha256:[0-9a-f]{64}$' || exit 1; \
+    done
+WORKDIR /src
+COPY . .
+ENV CARGO_TARGET_DIR=/target
+RUN rustup target add wasm32-unknown-unknown \
+    && cargo install --locked wasm-bindgen-cli --version 0.2.129
+FROM build-tools AS rust-build
+RUN cargo build --locked --release -p linchpin-auth-server -p linchpin-web \
+    && sh scripts/build-web-share-module.sh /out/staff-share-module \
+    && sh scripts/build-web-sign-module.sh /out/staff-sign-module \
+    && mkdir -p /out/bin \
+    && cp /target/release/auth-server /target/release/linchpin-web /out/bin/
+
+FROM ${RUNTIME_IMAGE} AS linchpin-web
+COPY LICENSE-MIT LICENSE-APACHE NOTICE /opt/linchpin/notices/
+# CA roots for SMTP certificate checks (#375); the runtime base ships none.
+COPY --from=rust-build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=rust-build /out/bin/linchpin-web /opt/linchpin/bin/linchpin-web
+COPY --from=rust-build /out/staff-share-module/ /opt/linchpin/staff-share-module/
+COPY --from=rust-build /out/staff-sign-module/ /opt/linchpin/staff-sign-module/
+USER 10001:10001
+ENTRYPOINT ["/opt/linchpin/bin/linchpin-web"]
+
+FROM ${RUNTIME_IMAGE} AS auth
+COPY LICENSE-MIT LICENSE-APACHE NOTICE /opt/linchpin/notices/
+# CA roots for SMTP certificate checks (#375); the runtime base ships none.
+COPY --from=rust-build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=rust-build /out/bin/auth-server /opt/linchpin/bin/auth-server
+USER 10001:10001
+ENTRYPOINT ["/opt/linchpin/bin/auth-server"]
+
+FROM build-tools AS share-build
+RUN cargo build --locked --release -p linchpin-share-server \
+    && sh scripts/build-share-viewer.sh /out/share-viewer
+
+FROM ${RUNTIME_IMAGE} AS share
+COPY LICENSE-MIT LICENSE-APACHE NOTICE /opt/linchpin/notices/
+COPY ee/LICENSE /opt/linchpin/notices/EE-LICENSE
+COPY --from=share-build /target/release/share-server /opt/linchpin/bin/share-server
+COPY --from=share-build /out/share-viewer/ /opt/linchpin/share-viewer/
+USER 10001:10001
+ENTRYPOINT ["/opt/linchpin/bin/share-server"]

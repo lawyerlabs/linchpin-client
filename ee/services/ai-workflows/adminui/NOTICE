@@ -1,0 +1,22 @@
+Linchpin AI admin console dependency notices
+
+The Go modules below are used unmodified. This source tree does not vendor the
+modules or include a built admin binary. Any redistribution of a built binary
+must include the original copyright, license, and notice files from the pinned
+module directories. Sources below identify those files; see this directory’s
+go.mod and go.sum for the module selection and checksums.
+
+Module and version                         Licence       Original licence
+
+github.com/go-webauthn/webauthn v0.18.2       BSD-3-Clause  https://github.com/go-webauthn/webauthn/blob/v0.18.2/LICENSE
+github.com/go-webauthn/x v0.3.1              BSD-3-Clause  https://github.com/go-webauthn/x/blob/v0.3.1/LICENSE
+github.com/fxamacker/cbor/v2 v2.9.4          MIT           https://github.com/fxamacker/cbor/blob/v2.9.4/LICENSE
+github.com/go-viper/mapstructure/v2 v2.5.0  MIT           https://github.com/go-viper/mapstructure/blob/v2.5.0/LICENSE
+github.com/golang-jwt/jwt/v5 v5.3.1         MIT           https://github.com/golang-jwt/jwt/blob/v5.3.1/LICENSE
+github.com/google/go-tpm v0.9.8              Apache-2.0    https://github.com/google/go-tpm/blob/v0.9.8/LICENSE
+github.com/google/uuid v1.6.0               BSD-3-Clause  https://github.com/google/uuid/blob/v1.6.0/LICENSE
+github.com/philhofer/fwd v1.2.0              MIT           https://github.com/philhofer/fwd/blob/v1.2.0/LICENSE.md
+github.com/tinylib/msgp v1.6.4               MIT           https://github.com/tinylib/msgp/blob/v1.6.4/LICENSE
+github.com/x448/float16 v0.8.4               MIT           https://github.com/x448/float16/blob/v0.8.4/LICENSE
+golang.org/x/crypto v0.57.0                 BSD-3-Clause  https://github.com/golang/crypto/tree/v0.57.0
+golang.org/x/sys v0.48.0                    BSD-3-Clause  https://github.com/golang/sys/tree/v0.48.0

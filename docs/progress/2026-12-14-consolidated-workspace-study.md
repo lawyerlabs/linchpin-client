@@ -1,0 +1,7 @@
+# Consolidated workspace design study
+
+The owner accepted the recommendation to combine the document-first foundation, guided Sign preparation and a read-only review state. The current candidate is `linchpin/plans/prototypes/explorations/workspace-refined/`; the three direction studies remain historical comparisons. The product baseline and prior native code are untouched.
+
+The candidate removes repeated identity/section framing, gives mobile Sign a preparation-first start, uses the app-linchpin-style floating dock, and separates Admin's tasks from evidence requirements. Its renderer-unavailable desktop fallback puts useful preparation in the working area and keeps the exact metadata-only limitation visible. No rendered document is simulated.
+
+The local browser verification checks ten viewport/app combinations, unique DOM IDs, named controls, preparation/review validation and invalidation, retained message/destination/pending input, close protection with Retry focus, Resume/Discard, explicit close and unavailable Admin services. Availability response and backup uncertainty remain separate. Screenshots and browser accessibility trees are paired outside Git at `/tmp/linchpin-unified-reference/workspace-refined/evidence/`; the local `checks.json` records the exercised paths. Native/platform/screen-reader acceptance is not claimed. No new dependency, font asset, workflow or production capability was added.

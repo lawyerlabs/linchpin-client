@@ -1,0 +1,82 @@
+- complementary "Workspace and request setup":
+  - text: LinchpinSign
+  - button "Collapse navigation (visual only)":
+    - img
+  - button "Example workspace":
+    - img
+    - text: Example workspace
+    - img
+  - button "Search workspace Ctrl K":
+    - img
+    - text: Search workspace Ctrl K
+  - navigation "Task context":
+    - button "Request"
+    - button "Document"
+  - heading "Recipients" [level=2]
+  - strong: Recipient 1
+  - text: Signer · 2 fields assigned
+  - button "Add recipient":
+    - img
+    - text: Add recipient
+  - text: Message to recipients
+  - textbox "Message to recipients": Please review the agreement before signing.
+  - paragraph: Included with the signing request.
+  - group:
+    - text: Destination note
+    - img
+  - button "Settings":
+    - img
+    - text: Settings
+  - group:
+    - text: Demo user Example workspace
+    - img
+- main:
+  - heading "Service agreement.pdf" [level=1]
+  - paragraph: Local draft · illustrative state
+  - button "Open"
+  - link "Review draft":
+    - /url: "#review-note"
+  - text: Illustrative document · design study
+  - button "Page 1 of 2 (illustrative)": 1 / 2
+  - button "Zoom 100 percent (illustrative)":
+    - text: 100%
+    - img
+  - article "Synthetic illustrative service agreement":
+    - paragraph: EXAMPLE DOCUMENT
+    - heading "Service agreement" [level=2]
+    - paragraph: This agreement sets out the services, responsibilities and payment terms between Example Company and the service provider.
+    - heading "1. Scope of services" [level=3]
+    - paragraph: The service provider will deliver the work described in the agreed statement of work. Any changes to scope or timing require written agreement between the parties.
+    - heading "2. Fees and payment" [level=3]
+    - paragraph: Fees and payment dates are set out in the statement of work. The parties will review any additional expenses before they are incurred.
+    - heading "3. Term and completion" [level=3]
+    - paragraph: The agreement begins on the date accepted by both parties and continues until the agreed services are complete.
+    - text: Signature · Recipient 1 Synthetic content for design review 1
+  - text: Visual concept · no saving, uploading or sending Geist Sans
+- complementary "Contextual document tools":
+  - text: Document tools
+  - button "Collapse tools (visual only)":
+    - img
+  - paragraph: Selected document
+  - paragraph: Service agreement.pdf
+  - navigation "Document tool views":
+    - button "Fields"
+    - button "Details"
+  - heading "Add a field" [level=2]
+  - text: Page
+  - spinbutton "Page": "1"
+  - group "Illustrative field type":
+    - button "Signature" [pressed]
+    - button "Initials"
+    - button "Date"
+  - button "Add field":
+    - img
+    - text: Add field
+  - heading "Selected field" [level=2]
+  - paragraph:
+    - img
+    - text: Signature · Page 1
+  - text: Assigned to
+  - textbox "Assigned to": Recipient 1
+  - paragraph: 2 fields · both assigned
+  - paragraph: Illustrative PDF and field state. Rendering and placement shown here are design intent, not verified native capabilities.

@@ -1,0 +1,734 @@
+<!--
+Prototype: balanced icon actions — keeps the approved three-pane information architecture while making row actions consistently discoverable. Synthetic data only.
+Spec: docs/package-export-ui-design.md (worktree dx-package-export-ui).
+v7 changes (owner: package row icons, collapsible, reorder):
+  - Documents tab package row, left to right: chevron (collapses/expands; aria-expanded, ArrowRight/Left), + add-document
+    icon button, package icon, name (count); right-aligned Rename (pencil) and Delete (trash) icon buttons.
+    Row icons: aria-label + tooltip, 24px hit area, shown on hover/focus and always on the focused or selected row.
+    Rename edits in place (Enter saves, Esc cancels). Delete confirms inline: "Delete package? Documents are kept."
+  - Package tab drops the Rename/Delete form controls: front matter, export, warning, status and New package only.
+  - Member rows: drag handle, Move up / Move down / × remove icon buttons, Alt+ArrowUp/Down on the focused member.
+    Tab numbers renumber live; the tree status line announces "Moved <title> to position N".
+v6 changes (owner: "Package contents", add with +, mirror app CSS):
+  - Documents tab: matter → "Package contents" subheading → package rows → Tab N members; "Not in a package" sibling.
+  - + opens a menu: "Add existing document…" (matter documents not in the package; appends, announces "Added to <package>
+    at position N") and "New from template…" (creates a document in the matter and appends it). No "Add to package" select.
+  - Tokens and focus ring taken verbatim from origin/dev src/App.css :root (adds --lx-focus-width/offset, --lx-control-height,
+    --lx-line-height-compact, --lx-motion-control, --lx-verification). Icons 16px, one gap (--lx-space-1) everywhere,
+    one left edge per tree level. The field panel's "⚠" glyph is now the sprite warning icon.
+v5 notes (kept for history):
+v5 changes (owner feedback on v4; everything else unchanged):
+  - "New package in Northwind v. Harbour" + "Create package" moved from Documents into the Package tab, inside a
+    "New package" disclosure below the current package's controls.
+  - Icon proposal. Each icon added beyond v4 has a dashed "proposed" marker (prototype control can hide them to compare).
+    One sprite of aria-hidden inline SVGs, .lx-icon with currentColor, one stroke weight (1.5; the v4 icons are now 1.5 too).
+    Every icon is paired with a visible text label, except the collapsed rail and pane tabs, which already have a tooltip and aria-label.
+    Proposed: tree rows matter (briefcase), package (stack), document (page), raw (pencil-page); status: warning triangle +
+    text count ("2 issues") on document rows with missing required fields or outdated overrides, and on the field panel's
+    "Overridden here" (pencil) and "Source changed" (triangle) badges; actions: Export package (download), Rename / Rename
+    document (pencil), Delete package / Delete document (trash), New from template (page-plus), Create package (stack-plus);
+    right-pane tabs Fields (form) and Assistant (chat).
+v4 changes (owner ruling on the left-pane tabs; the rest of v3 is unchanged):
+  - Package tab = the package as an external, outward-facing unit: matter, package name, Rename/Delete, Front matter
+    (Cover page, Index), Export package, the pre-export warning and the status line. It lists no documents except the
+    warning's per-document links. It shows the package holding the open document.
+  - Documents tab = the table of contents: matter → package → numbered members (Tab 1–3), "Not in a package", Raw intake
+    notes, New from template, Create package, and the open document's row actions (rename, matter, delete). Clicking a row opens it.
+  - Outline tab = headings of the open document only (synthetic per document); updates when the active document changes.
+  - Warning links open the document and the Fields tab as in v3. The left pane stays on Package, so the warning stays visible.
+Lands in: the writing workspace (writing-editor-island). Package export sits in CompDraftingPackageTree's package-row actions
+(src/components/ui/drafting-package-tree.tsx). Tokens and .lx-package-tree / .lx-field-panel / .writing-* styles are copied from
+src/App.css (origin/dev). Font: the app uses --lx-font-sans (system stack), so no web font is involved.
+Questions reflected (all answered, so nothing is marked assumed):
+  q1 A  Export package button in the package row's actions, next to Rename and Delete.
+  q2 C  Cover page + Index checkboxes, both on, nothing remembered.
+  q3 A  Inline warning in the package actions; per-document links; Export anyway / Cancel.
+  q4 A  Save the open document first (Saving…), then export; stop on save failure.
+  q5 A  Warning also lists missing required fields ([Return date], [Date sworn]).
+  q6 A  Button reads Exporting… and is disabled; the status line announces "Exported <package>.docx" or the error.
+v3 changes (owner feedback on v2):
+  - Right pane: the existing Assistant slot (.writing-chat-drawer, 340px, divider) becomes one collapsible pane with
+    tabs Fields | Assistant (tablist/tab roles). Fields is the default tab when a template document opens. Collapsing
+    leaves a thin rail (expand + Fields/Assistant icons). Reopening returns to the last tab. The field panel content
+    moved into the Fields tab, and the document takes the full centre column (the .lx-template-layout split is gone).
+  - Left pane: the Documents/Outline toggle is replaced by an icon tab strip Package | Documents | Outline (icon, visible
+    label, aria-label, title, arrow-key tablist). (v4 redefines what each tab holds; see above.)
+    The left pane still collapses (‹), with ☰ in the editor actions to reopen it.
+  - Export-warning links: switch the left pane to Package, open the document, switch the right pane to Fields
+    (expanding it if collapsed), then focus the field input or highlight the override row.
+  - Removed all "assumed · Qn open" tags.
+Synthetic data only.
+-->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Balanced package UX prototype · DraftXSpace</title>
+<style>
+:root{
+  --lx-canvas:#fff;--lx-surface-raised:#f8f9fa;--lx-surface-muted:#f1f3f5;--lx-foreground:#0d1117;--lx-text-muted:#5d6673;
+  --lx-border:#d1d5db;--lx-primary:#1a3a5c;--lx-primary-pressed:#142e4a;--lx-focus:#0e5a96;--lx-success:#1f6b45;--lx-warning:#765700;--lx-danger:#a51d2d;
+  --lx-role-surface-bg:var(--lx-canvas);--lx-role-surface-raised-bg:var(--lx-surface-raised);--lx-role-surface-muted-bg:var(--lx-surface-muted);
+  --lx-role-text:var(--lx-foreground);--lx-role-text-muted:var(--lx-text-muted);--lx-role-border:var(--lx-border);
+  --lx-role-action-primary-bg:var(--lx-primary);--lx-role-action-primary-bg-hover:var(--lx-primary-pressed);--lx-role-action-primary-fg:var(--lx-canvas);
+  --lx-role-focus-ring:var(--lx-focus);--lx-role-status-success:var(--lx-success);--lx-role-status-warning:var(--lx-warning);--lx-role-status-danger:var(--lx-danger);
+  --lx-font-sans:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  --lx-font-size-body:1rem;--lx-font-size-metadata:.875rem;--lx-font-size-compact:.8125rem;--lx-font-size-label:.75rem;
+  --lx-font-weight-medium:600;--lx-font-weight-strong:700;--lx-line-height-body:1.5;--lx-line-height-reading:1.65;
+  --lx-space-1:.25rem;--lx-space-2:.5rem;--lx-space-3:.75rem;--lx-space-4:1rem;--lx-space-5:1.5rem;
+  --lx-radius-control:.25rem;--lx-radius-panel:.5rem;--lx-border-width:1px;
+  /* from origin/dev App.css :root */
+  --lx-verification:#244f7e;--lx-line-height-compact:1.25;--lx-focus-width:.1875rem;--lx-focus-offset:.1875rem;
+  --lx-control-height:2.5rem;--lx-control-padding-block:.625rem;--lx-control-padding-inline:.875rem;--lx-motion-control:160ms;
+}
+*{box-sizing:border-box}
+body{background:var(--lx-role-surface-bg);color:var(--lx-role-text);font-family:var(--lx-font-sans);font-size:var(--lx-font-size-body);line-height:var(--lx-line-height-body);margin:0}
+.writing-surface{--lx-writing-gutter:clamp(.75rem,3vw,3rem);--lx-writing-serif:Georgia,"Times New Roman",serif;--lx-writing-shadow:0 .75rem 2.5rem color-mix(in srgb,var(--lx-role-text) 12%,transparent);min-height:100vh;color:var(--lx-role-text);background:var(--lx-role-surface-muted-bg)}
+.writing-header,.writing-editor-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--lx-space-2);padding:var(--lx-space-2) var(--lx-writing-gutter);background:var(--lx-role-surface-bg);border-bottom:var(--lx-border-width) solid var(--lx-role-border)}
+.writing-header h1{margin:0;color:var(--lx-primary);font-size:1.125rem;font-weight:var(--lx-font-weight-strong);letter-spacing:-.025em}
+.writing-header>span{flex:1;min-width:8rem;margin-inline-start:var(--lx-space-2);color:var(--lx-role-text-muted);font-size:var(--lx-font-size-compact)}
+.writing-editor-actions{row-gap:var(--lx-space-1);align-items:start;background:transparent;padding-inline:var(--lx-space-3)}
+.writing-surface :is(.writing-header,.writing-editor-actions,.writing-chat-drawer) button,.writing-header select{min-height:2rem;padding:var(--lx-space-1) var(--lx-space-2);border:var(--lx-border-width) solid transparent;border-radius:var(--lx-radius-control);background:transparent;color:var(--lx-role-text);font-size:var(--lx-font-size-compact);font-weight:var(--lx-font-weight-medium);cursor:pointer;font-family:inherit}
+.writing-surface :is(.writing-header,.writing-editor-actions,.writing-chat-drawer) button:hover:not(:disabled){background:var(--lx-role-surface-muted-bg)}
+.writing-surface button:disabled{opacity:.55;cursor:not-allowed}
+.writing-surface :focus-visible{outline:2px solid var(--lx-role-focus-ring);outline-offset:2px}
+/* App.css 392-399 global focus ring (verbatim) */
+button:focus-visible,textarea:focus-visible,select:focus-visible,input:focus-visible{outline:var(--lx-focus-width) solid var(--lx-role-focus-ring);outline-offset:var(--lx-focus-offset)}
+.writing-workspace{--lx-navigation-width:240px;--lx-assistant-width:340px;display:grid;grid-template-columns:var(--lx-navigation-width) 6px minmax(0,1fr) 6px var(--lx-assistant-width);min-height:calc(100dvh - 3rem);align-items:stretch}
+.writing-navigation{grid-column:1;min-width:0;padding:var(--lx-space-4) var(--lx-space-3);background:var(--lx-role-surface-raised-bg)}
+.divider{background:var(--lx-role-border);width:1px;justify-self:center}
+.writing-document{grid-column:3;min-width:0}
+.writing-chat-drawer{grid-column:5;min-width:0;padding:var(--lx-space-4);background:var(--lx-role-surface-raised-bg);position:sticky;top:0;align-self:start;max-height:calc(100dvh - 3rem);overflow:auto}
+.writing-pane-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--lx-space-2);margin-bottom:var(--lx-space-3)}
+.writing-pane-heading h2{margin:0;font-size:var(--lx-font-size-metadata);font-weight:var(--lx-font-weight-strong)}
+.writing-navigation button{padding:var(--lx-space-2);min-height:2.5rem;border:var(--lx-border-width) solid transparent;border-radius:var(--lx-radius-control);background:transparent;color:var(--lx-role-text);cursor:pointer;font:inherit;font-size:var(--lx-font-size-compact)}
+.writing-navigation button:hover:not(:disabled){background:var(--lx-role-surface-muted-bg)}
+.writing-icon-button{width:2rem;min-width:2rem!important;padding:0!important;font-size:1.25rem!important;line-height:1;color:var(--lx-role-text-muted)!important;min-height:2rem!important}
+.writing-navigation input:not([type=checkbox]),.writing-navigation select{font:inherit;font-size:var(--lx-font-size-compact);padding:var(--lx-space-1) var(--lx-space-2);min-height:2rem;border:var(--lx-border-width) solid var(--lx-role-border);border-radius:var(--lx-radius-control);background:var(--lx-role-surface-bg);color:var(--lx-role-text);max-width:100%}
+/* package tree — copied */
+.lx-package-tree ul{list-style:none;margin:0;padding:0}
+.lx-package-tree [role="group"]{padding-left:var(--lx-space-3)}
+.lx-package-tree__row{display:flex;gap:var(--lx-space-1);align-items:baseline;padding:var(--lx-space-2);border-radius:var(--lx-radius-control);cursor:pointer;overflow-wrap:anywhere;font-size:var(--lx-font-size-metadata)}
+.lx-package-tree__row:hover{background:var(--lx-role-surface-muted-bg)}
+.lx-package-tree [role="treeitem"]:focus-visible>.lx-package-tree__row,.lx-package-tree [role="treeitem"].is-focus>.lx-package-tree__row{outline:2px solid var(--lx-primary);outline-offset:-2px}
+.lx-package-tree [role="treeitem"]:focus{outline:none}
+.lx-package-tree__item--active>.lx-package-tree__row{background:var(--lx-role-surface-muted-bg);box-shadow:inset 2px 0 var(--lx-primary)}
+.lx-package-tree__twisty,.lx-package-tree__count{color:var(--lx-role-text-muted)}
+.lx-package-tree__status{min-height:1lh;margin:var(--lx-space-2) 0;color:var(--lx-role-text-muted);font-size:var(--lx-font-size-compact)}
+.lx-package-tree__actions{display:flex;flex-wrap:wrap;gap:var(--lx-space-1);align-items:end;margin-bottom:var(--lx-space-3)}
+.lx-package-tree__actions form{display:contents}
+.lx-package-tree__actions label{display:flex;flex-direction:column;gap:var(--lx-space-1);font-size:var(--lx-font-size-compact)}
+.lx-package-tree [role="alertdialog"],.lx-package-tree__check{padding:var(--lx-space-2);border:var(--lx-border-width) solid var(--lx-role-border);border-radius:var(--lx-radius-panel)}
+/* new: export */
+.lx-package-tree__export{display:flex;flex-direction:column;gap:var(--lx-space-1);width:100%;margin-top:var(--lx-space-1);padding-top:var(--lx-space-2);border-top:var(--lx-border-width) solid var(--lx-role-border)}
+.lx-package-tree__export fieldset{display:flex;gap:var(--lx-space-3);margin:0;padding:0;border:0}
+.lx-package-tree__export legend{padding:0;margin-bottom:var(--lx-space-1);font-size:var(--lx-font-size-label);color:var(--lx-role-text-muted)}
+.lx-package-tree__export fieldset label{flex-direction:row;align-items:center;gap:var(--lx-space-1)}
+.lx-package-tree__export input[type=checkbox]{accent-color:var(--lx-primary);margin:0}
+.lx-package-tree__export>button{align-self:start}
+.lx-package-tree__check{width:100%;border-color:var(--lx-role-status-warning);font-size:var(--lx-font-size-compact)}
+.lx-package-tree__check h3{margin:0 0 var(--lx-space-1);font-size:var(--lx-font-size-compact);color:var(--lx-role-status-warning)}
+.lx-package-tree__check p{margin:0 0 var(--lx-space-2)}
+.lx-package-tree__check ul{margin:0 0 var(--lx-space-2)!important}
+.lx-package-tree__check li{margin-bottom:var(--lx-space-2)}
+.lx-package-tree__check a{color:var(--lx-primary);font-weight:var(--lx-font-weight-medium);text-underline-offset:.15em}
+.lx-package-tree__check li span{display:block;color:var(--lx-role-text-muted)}
+.lx-package-tree__check mark{background:color-mix(in srgb,var(--lx-role-status-warning) 16%,transparent);color:var(--lx-role-text);padding:0 .15em;border-radius:2px}
+.lx-package-tree__check .row{display:flex;gap:var(--lx-space-1);flex-wrap:wrap}
+.lx-package-tree__check .row button:first-child{background:var(--lx-role-action-primary-bg);color:var(--lx-role-action-primary-fg)}
+.lx-package-tree__check .row button:first-child:hover{background:var(--lx-role-action-primary-bg-hover)}
+.lx-package-tree__status.error{color:var(--lx-role-status-danger)}
+/* doc tabs (workspace documents) */
+.lx-doc-tab{display:flex;padding:var(--lx-space-3);border-radius:var(--lx-radius-control);font-size:var(--lx-font-size-metadata);cursor:pointer}
+.lx-doc-tab:hover{background:var(--lx-role-surface-muted-bg)}
+.lx-doc-type-chip{font-size:var(--lx-font-size-label);color:var(--lx-role-text-muted);margin-left:auto}
+/* field panel — copied from App.css (ADR 0005 A3); now the body of the right pane's Fields tab */
+.lx-field-panel{color:var(--lx-role-text);font-size:var(--lx-font-size-compact)}
+.lx-field-panel h2{margin:0 0 var(--lx-space-2);font-size:1rem}
+.lx-field-panel h3{margin:var(--lx-space-3) 0 var(--lx-space-1);font-size:var(--lx-font-size-compact)}
+.lx-field-panel details{margin-top:var(--lx-space-3)}
+.lx-field-panel summary{cursor:pointer;font-weight:var(--lx-font-weight-medium)}
+.lx-field-panel__row{display:flex;flex-direction:column;gap:var(--lx-space-1);margin-top:var(--lx-space-2)}
+.lx-field-panel__row input:not([type="checkbox"]),.lx-field-panel__row textarea,.lx-field-panel__row select{width:100%;box-sizing:border-box;font:inherit;padding:var(--lx-space-1) var(--lx-space-2);min-height:2rem;border:var(--lx-border-width) solid var(--lx-role-border);border-radius:var(--lx-radius-control);background:var(--lx-role-surface-bg);color:var(--lx-role-text)}
+.lx-field-panel__row small{color:var(--lx-role-text-muted)}
+.writing-surface .lx-field-panel button{align-self:flex-start;margin:var(--lx-space-1) var(--lx-space-1) 0 0;font:inherit;padding:var(--lx-space-1) var(--lx-space-2);border:var(--lx-border-width) solid var(--lx-role-border);border-radius:var(--lx-radius-control);background:var(--lx-role-surface-bg);color:var(--lx-role-text);cursor:pointer}
+.lx-field-panel ul{margin:var(--lx-space-1) 0 0;padding-left:var(--lx-space-4)}
+.lx-field-panel p{margin:0}
+.lx-field-panel__group{margin-top:var(--lx-space-2);border:var(--lx-border-width) solid var(--lx-role-border);border-radius:var(--lx-radius-control)}
+.lx-field-panel__override{margin-top:var(--lx-space-1);padding:var(--lx-space-2);border-inline-start:3px solid var(--lx-primary);background:var(--lx-role-surface-bg)}
+.lx-field-panel__override dl{margin:var(--lx-space-1) 0}
+.lx-field-panel__override dt{font-weight:var(--lx-font-weight-medium)}
+.lx-field-panel__override dd{margin:0 0 var(--lx-space-1);white-space:pre-wrap;overflow-wrap:anywhere}
+.lx-field-panel__stale,.lx-field-panel__warning{color:var(--lx-role-status-warning)}
+.lx-field-panel__banner,.lx-field-panel__missing{padding:var(--lx-space-2);border-inline-start:3px solid var(--lx-role-status-warning);background:var(--lx-role-surface-bg)}
+.lx-field-panel__banner{margin-top:var(--lx-space-2)}
+/* prototype: how "highlight the override's row" looks after following a warning link */
+.lx-field-panel__override.is-highlight{outline:2px solid var(--lx-role-status-warning);outline-offset:2px;background:color-mix(in srgb,var(--lx-role-status-warning) 10%,var(--lx-role-surface-bg))}
+.lx-field-panel__row.is-missing input{border-color:var(--lx-role-status-warning)}
+/* v3 panes: collapse via the app's existing data-*-open grid rules (App.css 1649-1652), plus a thin rail on the right */
+.writing-workspace[data-navigation-open="false"]{grid-template-columns:0 0 minmax(0,1fr) 6px var(--lx-assistant-width)}
+.writing-workspace[data-assistant-open="false"]{grid-template-columns:var(--lx-navigation-width) 6px minmax(0,1fr) 6px 2.75rem}
+.writing-workspace[data-navigation-open="false"][data-assistant-open="false"]{grid-template-columns:0 0 minmax(0,1fr) 6px 2.75rem}
+.writing-workspace[data-navigation-open="false"] .writing-navigation,.writing-workspace[data-navigation-open="false"]>.divider:first-of-type,.writing-workspace[data-assistant-open="false"] .writing-chat-drawer{display:none}
+.writing-workspace[data-assistant-open="true"] .writing-rail{display:none}
+.writing-rail{grid-column:5;display:flex;flex-direction:column;align-items:center;gap:var(--lx-space-1);padding-block:var(--lx-space-3);background:var(--lx-role-surface-raised-bg)}
+.writing-rail button{display:grid;place-items:center;width:2.25rem;height:2.25rem;padding:0;border:var(--lx-border-width) solid transparent;border-radius:var(--lx-radius-control);background:transparent;color:var(--lx-role-text-muted);cursor:pointer}
+.writing-rail button:hover{background:var(--lx-role-surface-muted-bg)}
+.writing-rail button[aria-pressed="true"]{color:var(--lx-primary)}
+.writing-rail hr{width:1.5rem;margin:var(--lx-space-1) 0;border:0;border-top:var(--lx-border-width) solid var(--lx-role-border)}
+.lx-icon{width:1.125rem;height:1.125rem;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.show-nav{margin-right:var(--lx-space-1)}
+.has-icon{display:inline-flex!important;align-items:center;gap:var(--lx-space-1)}
+.lx-package-tree__row .lx-icon,.lx-doc-tab .lx-icon{width:1rem;height:1rem;align-self:center;color:var(--lx-role-text-muted)}
+.lx-package-tree__label{flex:1;min-width:0}
+.lx-package-tree__issues{display:flex;align-items:center;gap:2px;margin-top:2px;white-space:nowrap;font-size:var(--lx-font-size-label);color:var(--lx-role-status-warning);font-weight:var(--lx-font-weight-medium)}
+.lx-package-tree__issues .lx-icon{color:currentColor!important;width:.875rem!important;height:.875rem!important}
+.lx-package-new{margin-top:var(--lx-space-3);padding-top:var(--lx-space-2);border-top:var(--lx-border-width) solid var(--lx-role-border);font-size:var(--lx-font-size-compact)}
+.lx-package-new summary{cursor:pointer;font-weight:var(--lx-font-weight-medium);padding-block:var(--lx-space-1)}
+.lx-package-new .lx-package-tree__actions{margin-top:var(--lx-space-2)}
+.lx-field-panel strong .lx-icon{width:.875rem;height:.875rem;vertical-align:-2px}
+.lx-field-panel__banner p .lx-icon{display:inline;width:1rem;height:1rem;vertical-align:-3px}
+/* v6/v7 Documents tree: one 16px icon size, one gap (--lx-space-1), icon buttons with a 24px hit area */
+.lx-icon{width:1rem;height:1rem}
+.lx-package-tree__row{align-items:center}
+.lx-package-tree__heading{padding:var(--lx-space-2) var(--lx-space-2) var(--lx-space-1);font-size:var(--lx-font-size-label);font-weight:var(--lx-font-weight-medium);color:var(--lx-role-text-muted)}
+.writing-navigation .lx-row-btn{display:inline-grid;place-items:center;flex:none;width:1.5rem;min-width:1.5rem;min-height:1.5rem;height:1.5rem;padding:0;border:0;border-radius:var(--lx-radius-control);background:transparent;color:var(--lx-role-text-muted);cursor:pointer}
+.writing-navigation .lx-row-btn:hover{background:var(--lx-role-surface-bg);color:var(--lx-role-text)}
+.writing-navigation .lx-row-btn[aria-expanded="true"]{background:var(--lx-role-surface-bg);color:var(--lx-primary)}
+.lx-row-btn:disabled{opacity:.4;cursor:not-allowed}
+/* row tools overlay the row end so hidden tools reserve no width and labels keep one line */
+.lx-package-tree__row{position:relative}
+.lx-row-tools{position:absolute;right:var(--lx-space-1);top:50%;transform:translateY(-50%);display:flex;gap:2px;padding-left:var(--lx-space-1);background:var(--lx-role-surface-muted-bg);border-radius:var(--lx-radius-control)}
+.lx-row-tool,.lx-row-tools{visibility:hidden}
+.lx-package-tree__row:hover :is(.lx-row-tool,.lx-row-tools),.lx-package-tree__row:focus-within :is(.lx-row-tool,.lx-row-tools),
+.is-focus>.lx-package-tree__row :is(.lx-row-tool,.lx-row-tools),.lx-package-tree__item--active>.lx-package-tree__row :is(.lx-row-tool,.lx-row-tools),
+.lx-row-btn[aria-expanded="true"]{visibility:visible}
+.lx-drag{display:inline-grid;place-items:center;width:1rem;flex:none;color:var(--lx-role-text-muted);cursor:grab}
+.lx-package-tree__item.is-dragging>.lx-package-tree__row{opacity:.5}
+.lx-package-tree__item.is-drop>.lx-package-tree__row{box-shadow:inset 0 2px var(--lx-primary)}
+.lx-package-tree__twisty{display:inline-grid;place-items:center;width:1rem;flex:none}
+.lx-package-tree__rename{flex:1;min-width:0}
+.lx-row-pop{margin:0 0 var(--lx-space-1) var(--lx-space-4);padding:var(--lx-space-1);border:var(--lx-border-width) solid var(--lx-role-border);border-radius:var(--lx-radius-panel);background:var(--lx-role-surface-bg);font-size:var(--lx-font-size-compact)}
+.writing-navigation .lx-row-pop [role=menuitem]{display:flex;width:100%;align-items:center;gap:var(--lx-space-1);min-height:2rem;padding:var(--lx-space-1) var(--lx-space-2);text-align:left;font-size:var(--lx-font-size-compact)}
+.lx-row-pop [role=menuitem][aria-disabled="true"]{color:var(--lx-role-text-muted);cursor:default}
+.lx-row-pop p{margin:0 0 var(--lx-space-1);padding:var(--lx-space-1) var(--lx-space-2)}
+.lx-row-pop .row{display:flex;gap:var(--lx-space-1)}
+.writing-navigation .lx-row-pop .row button{min-height:2rem;padding:var(--lx-space-1) var(--lx-space-2);border:var(--lx-border-width) solid var(--lx-role-border)}
+.writing-navigation .lx-row-pop .row button.danger{background:var(--lx-role-status-danger);border-color:var(--lx-role-status-danger);color:var(--lx-role-action-primary-fg)}
+/* review overlay: dashed marker on icons proposed in v5 (not app UI) */
+.lx-proposed{display:inline-flex;outline:1px dashed var(--lx-role-text-muted);outline-offset:1px;border-radius:2px}
+body.hide-proposed .lx-proposed{display:none}
+/* tab strips (left: icon + label, right: text) */
+.lx-pane-tabs{display:flex;gap:var(--lx-space-1);margin-bottom:var(--lx-space-3);border-bottom:var(--lx-border-width) solid var(--lx-role-border)}
+.writing-surface .lx-pane-tabs [role=tab]{display:flex;align-items:center;gap:var(--lx-space-1);min-height:2.25rem;padding:var(--lx-space-1) var(--lx-space-2);margin-bottom:-1px;border:0;border-bottom:2px solid transparent;border-radius:var(--lx-radius-control) var(--lx-radius-control) 0 0;background:transparent;color:var(--lx-role-text-muted);font:inherit;font-size:var(--lx-font-size-compact);font-weight:var(--lx-font-weight-medium);cursor:pointer}
+.writing-surface .lx-pane-tabs [role=tab]:hover{background:var(--lx-role-surface-muted-bg)}
+.writing-surface .lx-pane-tabs [role=tab][aria-selected="true"]{color:var(--lx-primary);border-bottom-color:var(--lx-primary)}
+.lx-pane-tabs--icons [role=tab]{flex:1;min-width:0;padding-inline:2px!important;flex-direction:column;gap:2px!important;font-size:var(--lx-font-size-label)!important}
+.lx-pane-head{display:flex;align-items:flex-end;gap:var(--lx-space-1)}
+.lx-pane-head .lx-pane-tabs{min-width:0}
+.lx-pane-head .lx-pane-tabs{flex:1}
+.lx-pane-head .writing-icon-button{margin-bottom:var(--lx-space-2)}
+.lx-package-card__matter{margin:0;font-size:var(--lx-font-size-label);color:var(--lx-role-text-muted)}
+.lx-package-card__title{margin:0 0 var(--lx-space-3);font-size:var(--lx-font-size-body);font-weight:var(--lx-font-weight-strong);overflow-wrap:anywhere}
+.lx-pane-title{margin:0 0 var(--lx-space-2);font-size:var(--lx-font-size-metadata);font-weight:var(--lx-font-weight-strong)}
+.lx-outline{list-style:none;margin:0;padding:0;font-size:var(--lx-font-size-metadata)}
+.lx-outline li{padding-left:var(--lx-space-3)}
+.lx-outline li.lvl1{padding-left:0;font-weight:var(--lx-font-weight-medium)}
+.lx-outline a{display:block;padding:var(--lx-space-1) var(--lx-space-2);border-radius:var(--lx-radius-control);color:var(--lx-role-text);text-decoration:none}
+.lx-outline a:hover{background:var(--lx-role-surface-muted-bg)}
+.lx-assistant-composer{display:grid;gap:var(--lx-space-2);margin-top:var(--lx-space-4)}
+.lx-assistant-composer textarea{font:inherit;font-size:var(--lx-font-size-compact);padding:var(--lx-space-2);border:var(--lx-border-width) solid var(--lx-role-border);border-radius:var(--lx-radius-control);background:var(--lx-role-surface-bg);color:var(--lx-role-text);resize:vertical}
+/* center */
+.paper{max-width:54rem;margin:var(--lx-space-4) auto;padding:clamp(1.5rem,5vw,4rem);background:var(--lx-role-surface-bg);box-shadow:var(--lx-writing-shadow);font-family:var(--lx-writing-serif);line-height:var(--lx-line-height-reading);min-height:60vh}
+.paper h2{text-align:center;font-size:1.125rem;margin:0 0 var(--lx-space-4)}
+.paper p{margin:0 0 var(--lx-space-3)}
+.paper .field{background:color-mix(in srgb,var(--lx-role-status-warning) 16%,transparent);padding:0 .2em;border-radius:2px;font-family:var(--lx-font-sans);font-size:.9em}
+.paper .typing{border-right:2px solid var(--lx-primary)}
+.save-state{margin-left:auto;font-size:var(--lx-font-size-label);color:var(--lx-role-text-muted);align-self:center}
+.drawer-note{font-size:var(--lx-font-size-compact);color:var(--lx-role-text-muted)}
+/* prototype controls */
+.proto{position:fixed;right:1rem;bottom:1rem;z-index:10;width:16rem;padding:.75rem;background:#1f2328;color:#e6edf3;border-radius:.5rem;font:12px/1.4 var(--lx-font-sans);box-shadow:0 .5rem 1.5rem rgba(0,0,0,.3)}
+.proto b{display:block;margin-bottom:.4rem;font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:#9aa4ae}
+.proto label{display:flex;gap:.4rem;align-items:center;margin:.2rem 0}
+.proto .legend{margin:.4rem 0 0;color:#9aa4ae}
+.proto .legend i{display:inline-block;width:.8rem;height:.8rem;outline:1px dashed #9aa4ae;vertical-align:-2px}
+.proto .jump{display:flex;flex-wrap:wrap;gap:.25rem;margin-top:.5rem}
+.proto button{font:inherit;font-size:11px;padding:.2rem .45rem;border-radius:.25rem;border:1px solid #444c56;background:#2d333b;color:#e6edf3;cursor:pointer}
+.proto button:hover{background:#373e47}
+
+/* Variant A — balanced: text-led navigation, contextual icon actions, full drafting context. */
+.proto{display:none}
+.writing-navigation .lx-row-tools{visibility:visible}
+.lx-package-tree__row{padding-block:var(--lx-space-2)}
+.lx-package-tree__row .lx-row-tools{background:var(--lx-role-surface-raised-bg)}
+</style>
+</head>
+<body>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <symbol id="i-package" viewBox="0 0 24 24"><path d="M3 7l9-4 9 4v10l-9 4-9-4z"/><path d="M3 7l9 4 9-4M12 11v10"/></symbol>
+  <symbol id="i-docs" viewBox="0 0 24 24"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5M8 13h8M8 17h6"/></symbol>
+  <symbol id="i-outline" viewBox="0 0 24 24"><path d="M4 6h16M8 12h12M8 18h12"/><circle cx="4" cy="12" r=".6"/><circle cx="4" cy="18" r=".6"/></symbol>
+  <symbol id="i-fields" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="1"/><rect x="3" y="14" width="18" height="6" rx="1"/><path d="M6 7h5M6 17h5"/></symbol>
+  <symbol id="i-assistant" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></symbol>
+  <symbol id="i-matter" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="1.5"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M3 12h18"/></symbol>
+  <symbol id="i-stack" viewBox="0 0 24 24"><path d="M12 3l9 4.5-9 4.5-9-4.5z"/><path d="M3 12l9 4.5 9-4.5M3 16.5l9 4.5 9-4.5"/></symbol>
+  <symbol id="i-stack-plus" viewBox="0 0 24 24"><path d="M11 3L3 7l8 4 8-4z"/><path d="M3 11.5l8 4 3-1.5M3 16l8 4 3-1.5M19 14v6M16 17h6"/></symbol>
+  <symbol id="i-page" viewBox="0 0 24 24"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5"/></symbol>
+  <symbol id="i-page-plus" viewBox="0 0 24 24"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5M12 11v6M9 14h6"/></symbol>
+  <symbol id="i-raw" viewBox="0 0 24 24"><path d="M13 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h5"/><path d="M13 3l5 5v2M13 3v5h5M14 20l1-3 5-5 2 2-5 5z"/></symbol>
+  <symbol id="i-warning" viewBox="0 0 24 24"><path d="M12 3.5L2.5 20h19z"/><path d="M12 10v4.5M12 17.5v.01"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M4 20h16"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-chev-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-chev-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-grip" viewBox="0 0 24 24"><circle cx="9" cy="6" r=".8"/><circle cx="15" cy="6" r=".8"/><circle cx="9" cy="12" r=".8"/><circle cx="15" cy="12" r=".8"/><circle cx="9" cy="18" r=".8"/><circle cx="15" cy="18" r=".8"/></symbol>
+</svg>
+<div class="writing-surface">
+  <header class="writing-header">
+    <h1>DraftXSpace</h1><span id="hdr-title">Affidavit of J. Smith</span>
+    <select aria-label="Drafting role"><option>Litigation drafter</option></select>
+    <button type="button">Sign out</button>
+  </header>
+
+  <div class="writing-workspace" id="ws" data-navigation-open="true" data-assistant-open="true">
+    <aside class="writing-navigation" aria-label="Workspace navigation">
+      <div class="writing-pane-heading"><h2>Workspace</h2><button type="button" class="writing-icon-button" id="hide-nav" aria-label="Collapse navigation" title="Collapse navigation">‹</button></div>
+        <div class="lx-pane-tabs lx-pane-tabs--icons" role="tablist" aria-label="Workspace views" id="left-tabs">
+          <button type="button" role="tab" id="lt-package" data-tab="package" aria-controls="lp-package" aria-label="Package" title="Package"><svg class="lx-icon" aria-hidden="true"><use href="#i-package"/></svg><span aria-hidden="true">Package</span></button>
+          <button type="button" role="tab" id="lt-docs" data-tab="documents" aria-controls="lp-docs" aria-label="Documents" title="Documents"><svg class="lx-icon" aria-hidden="true"><use href="#i-docs"/></svg><span aria-hidden="true">Documents</span></button>
+          <button type="button" role="tab" id="lt-outline" data-tab="outline" aria-controls="lp-outline" aria-label="Outline" title="Outline"><svg class="lx-icon" aria-hidden="true"><use href="#i-outline"/></svg><span aria-hidden="true">Outline</span></button>
+        </div>
+
+      <div role="tabpanel" id="lp-package" aria-labelledby="lt-package">
+        <section class="lx-package-tree" aria-labelledby="pkg-title">
+          <p class="lx-package-card__matter" id="pkg-matter"></p>
+          <h3 class="lx-package-card__title" id="pkg-title"></h3>
+          <div id="actions"></div>
+          <p role="status" aria-live="polite" class="lx-package-tree__status" id="status"></p>
+        </section>
+      </div>
+      <div role="tabpanel" id="lp-docs" aria-labelledby="lt-docs" hidden>
+        <section class="lx-package-tree">
+          <ul role="tree" aria-label="Matters and packages" id="tree"></ul>
+          <p role="status" aria-live="polite" class="lx-package-tree__status" id="tree-status"></p>
+          <div id="doc-actions"></div>
+        </section>
+        <div class="lx-doc-tabs">
+          <div class="lx-doc-tab has-icon"><span class="lx-proposed"><svg class="lx-icon" aria-hidden="true"><use href="#i-raw"/></svg></span><span>Raw intake notes</span><span class="lx-doc-type-chip">Raw</span></div>
+        </div>
+        <button type="button" class="lx-doc-new-template has-icon" style="margin-block:var(--lx-space-3)"><span class="lx-proposed"><svg class="lx-icon" aria-hidden="true"><use href="#i-page-plus"/></svg></span>New from template</button>
+      </div>
+      <div role="tabpanel" id="lp-outline" aria-labelledby="lt-outline" hidden>
+        <h3 class="lx-pane-title" id="outline-title" hidden></h3>
+        <ol class="lx-outline" id="outline"></ol>
+      </div>
+    </aside>
+    <div class="divider"></div>
+
+    <section class="writing-document" aria-label="Document">
+      <div class="writing-editor-actions">
+        <button type="button" class="writing-icon-button show-nav" id="show-nav" aria-label="Show navigation" title="Show navigation" hidden>☰</button>
+        <button type="button">New agreement</button>
+        <button type="button">Ask about document</button>
+        <button type="button" disabled>Rewrite selection</button>
+        <button type="button">Saved text</button>
+        <span class="save-state" id="save-state">Saved</span>
+      </div>
+      <article class="paper" id="paper"></article>
+    </section>
+    <div class="divider"></div>
+
+    <aside class="writing-chat-drawer" aria-label="Document side pane">
+      <div class="lx-pane-head">
+        <div class="lx-pane-tabs" role="tablist" aria-label="Side pane" id="right-tabs">
+          <button type="button" role="tab" id="rt-fields" data-tab="fields" aria-controls="rp-fields"><span class="lx-proposed"><svg class="lx-icon" aria-hidden="true"><use href="#i-fields"/></svg></span>Fields</button>
+          <button type="button" role="tab" id="rt-assistant" data-tab="assistant" aria-controls="rp-assistant"><span class="lx-proposed"><svg class="lx-icon" aria-hidden="true"><use href="#i-assistant"/></svg></span>Assistant</button>
+        </div>
+        <button type="button" class="writing-icon-button" id="hide-right" aria-label="Collapse side pane" title="Collapse side pane">›</button>
+      </div>
+      <div role="tabpanel" id="rp-fields" aria-labelledby="rt-fields">
+        <div class="lx-field-panel" id="fields"></div>
+      </div>
+      <div role="tabpanel" id="rp-assistant" aria-labelledby="rt-assistant" hidden>
+        <p class="drawer-note">Ask about the open document or request a rewrite of a selection.</p>
+        <form class="lx-assistant-composer" onsubmit="return false"><label class="drawer-note" for="ask">Ask the Assistant</label><textarea id="ask" rows="3" placeholder="e.g. Is the chronology consistent with paragraph 2?"></textarea></form>
+      </div>
+    </aside>
+    <nav class="writing-rail" id="rail" aria-label="Side pane (collapsed)">
+      <button type="button" id="show-right" aria-label="Expand side pane" title="Expand side pane">‹</button>
+      <hr>
+      <button type="button" data-tab="fields" aria-label="Fields" title="Fields"><svg class="lx-icon" aria-hidden="true"><use href="#i-fields"/></svg></button>
+      <button type="button" data-tab="assistant" aria-label="Assistant" title="Assistant"><svg class="lx-icon" aria-hidden="true"><use href="#i-assistant"/></svg></button>
+    </nav>
+  </div>
+</div>
+
+<div class="proto" aria-label="Prototype controls">
+  <b>Prototype controls</b>
+  <label><input type="checkbox" id="c-problems" checked> Check finds problems</label>
+  <label><input type="checkbox" id="c-unsaved"> Unsaved text in open doc (Q4)</label>
+  <label><input type="checkbox" id="c-fail"> Export fails</label>
+  <label><input type="checkbox" id="c-proposed" checked> Show proposed icons (v5)</label>
+  <p class="legend"><i></i> dashed box = proposed icon</p>
+  <div class="jump">
+    <button data-jump="idle">Idle</button><button data-jump="warning">Warning</button><button data-jump="exporting">Exporting…</button><button data-jump="done">Exported</button><button data-jump="reset">Reset</button>
+  </div>
+</div>
+
+<script>
+const PKG = { id:"p1", title:"Motion Record of the Plaintiff", slug:"motion-record-of-the-plaintiff", members:["d1","d2","d3"], deleted:false };
+const inPkg = (id) => PKG.members.includes(id);
+// Shared records (synthetic). Overrides keep a basis; "stale" = basis differs from the current inherited value (ADR 0005 A6).
+const PROCEEDING = { court:"Ontario Superior Court of Justice", fileNumber:"CV-26-00718342", type:"action", stage:"Pleadings closed",
+  groups:[{ id:"pl", one:"Plaintiff", many:"Plaintiffs" }, { id:"df", one:"Defendant", many:"Defendants" }] };
+const MATTER = { client:"Northwind Shipping Inc.", firmFileNumber:"NW-2026-014", parties:[{ id:"a", kind:"plaintiff", name:"Northwind Shipping Inc." }, { id:"b", kind:"defendant", name:"Harbour Terminals Corp." }] };
+const COURT = { "court:name":"Ontario Superior Court of Justice", "court:address":"330 University Avenue, Toronto ON" };
+const REF_LABEL = { "proceeding:fileNumber":"Court file number", "matter:client":"Client" };
+const inherited = (ref) => ref === "proceeding:fileNumber" ? PROCEEDING.fileNumber : ref === "matter:client" ? MATTER.client : "";
+const DOCS = [
+  { id:"d1", title:"Notice of Motion", template:true,
+    fields:[{ id:"returnDate", label:"Return date", type:"date", required:true, value:"" }, { id:"relief", label:"Relief sought", type:"text", required:true, value:"Production of maintenance logs" }],
+    overrides:{ "proceeding:fileNumber":{ value:"CV-26-00718341", basis:"CV-26-00718341" } },
+    body:[["Court File No. ", ["ref","proceeding:fileNumber"]],["The Plaintiff will make a motion to a Judge on ", ["field","returnDate","[Return date]"], ", or as soon after that time as the motion can be heard, at 330 University Avenue, Toronto."],["THE MOTION IS FOR ", ["field","relief","[Relief sought]"], "."]] },
+  { id:"d2", title:"Affidavit of J. Smith", template:true,
+    fields:[{ id:"deponent", label:"Deponent", type:"text", required:true, value:"J. Smith" }, { id:"dateSworn", label:"Date sworn", type:"date", required:true, value:"" }, { id:"commissioner", label:"Commissioner", type:"text", required:false, value:"" }],
+    overrides:{ "matter:client":{ value:"Northwind Shipping Ltd.", basis:"Northwind Shipping Ltd." } },
+    body:[["I, ", ["field","deponent","[Deponent]"], ", of the City of Toronto, MAKE OATH AND SAY:"],["1. I am the operations manager of ", ["ref","matter:client"], ", the Plaintiff, and have knowledge of the matters below."],["2. On March 4, the vessel was berthed at Harbour Terminal 3 when the crane failed."],["SWORN before me on ", ["field","dateSworn","[Date sworn]"], "."]] },
+  { id:"d3", title:"Chronology Notes", body:[["March 2 — Harbour emails maintenance schedule."],["March 4 — Crane failure at Terminal 3."],["March 9 — Northwind demand letter."]] },
+  { id:"d4", title:"Draft Factum", body:[["PART I — OVERVIEW"],["This motion concerns the Defendant's refusal to produce maintenance records."]] },
+];
+const missingOf = (d) => (d.fields ?? []).filter(f => f.required && !f.value);
+const staleOf = (d) => Object.entries(d.overrides ?? {}).filter(([ref, o]) => o.basis !== inherited(ref)).map(([ref]) => ref);
+const problems = () => PKG.members.map(doc).map(d => ({ doc:d, stale:staleOf(d), missing:missingOf(d) })).filter(p => p.stale.length || p.missing.length);
+
+let S = { menu:"", renaming:false, collapsed:new Set(), treeStatus:"", drag:"", focus:"d:p1:d2", active:"d2", cover:true, index:true, phase:"idle", status:"", statusError:false, typed:false, highlight:"",
+  leftTab:"package", leftOpen:true, rightTab:"fields", rightOpen:true };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const doc = (id) => DOCS.find(d => d.id === id);
+const title = (id) => doc(id).title;
+const fid = (docId, row) => `fp-${docId}-${row}`.replace(/[^A-Za-z0-9_.-]/g, "_");
+
+const ic = (id) => `<svg class="lx-icon" aria-hidden="true"><use href="#i-${id}"/></svg>`;
+const pi = (id) => `<span class="lx-proposed">${ic(id)}</span>`; // icon proposed in v5
+const issuesOf = (d) => !inPkg(d.id) ? 0 : staleOf(d).length + missingOf(d).length;
+const issues = (n) => n ? `<span class="lx-package-tree__issues">${pi("warning")}${n} issue${n===1?"":"s"}</span>` : "";
+const btn = (act, icon, label, extra="") => `<button type="button" class="lx-row-btn" data-act="${act}" aria-label="${esc(label)}" title="${esc(label)}" ${extra}>${ic(icon)}</button>`;
+function row(key, label, content, children, selected, after=""){
+  const focus = key === S.focus, expanded = children != null && !S.collapsed.has(key);
+  return `<li role="treeitem" data-key="${key}" aria-label="${esc(label)}" tabindex="${focus?0:-1}" ${children!=null?`aria-expanded="${expanded}"`:""} ${selected?'aria-selected="true"':""} ${key.startsWith("d:p1:")?'draggable="true"':""}
+    class="lx-package-tree__item${selected?" lx-package-tree__item--active":""}${focus?" is-focus":""}${S.drag===key?" is-dragging":""}">
+    <div class="lx-package-tree__row">${children!=null?`<span aria-hidden="true" class="lx-package-tree__twisty">${ic(expanded?"chev-down":"chev-right")}</span>`:""}${content}</div>
+    ${after}${children!=null && expanded ? `<ul role="group">${children}</ul>` : ""}</li>`;
+}
+function packageMenu(){
+  if (S.menu === "add") return `<div class="lx-row-pop" role="menu" aria-label="Add document to ${esc(PKG.title)}">
+    <button type="button" role="menuitem" data-act="existing">${ic("page")}Add existing document…</button>
+    <button type="button" role="menuitem" data-act="template">${ic("page-plus")}New from template…</button></div>`;
+  if (S.menu === "existing") { const free = DOCS.filter(d => !inPkg(d.id));
+    return `<div class="lx-row-pop" role="menu" aria-label="Add existing document">${free.length ? free.map(d => `<button type="button" role="menuitem" data-act="add" data-doc="${d.id}">${ic("page")}${esc(d.title)}</button>`).join("")
+      : `<button type="button" role="menuitem" aria-disabled="true">Every document is already in this package</button>`}</div>`; }
+  if (S.menu === "delete") return `<div class="lx-row-pop" role="alertdialog" aria-labelledby="del-q"><p id="del-q">Delete package? Documents are kept.</p>
+    <div class="row"><button type="button" class="danger" data-act="del-yes">Delete</button><button type="button" data-act="del-no">Cancel</button></div></div>`;
+  return "";
+}
+function renderTree(){
+  const issueLabel = (d) => { const n = issuesOf(d); return n ? `, ${n} issue${n===1?"":"s"}` : ""; };
+  const n = PKG.members.length;
+  const members = PKG.members.map(doc).map((d,i) => row(`d:p1:${d.id}`, `Tab ${i+1}: ${d.title}${issueLabel(d)}`,
+    `<span class="lx-drag" aria-hidden="true" title="Drag to reorder">${ic("grip")}</span>${pi("page")}<span class="lx-package-tree__label"><span class="lx-package-tree__count">Tab&nbsp;${i+1}</span> <span class="lx-package-tree__title">${esc(d.title)}</span>${issues(issuesOf(d))}</span>
+    <span class="lx-row-tools">${btn("up","up",`Move ${d.title} up`, i===0?"disabled":"")}${btn("down","down",`Move ${d.title} down`, i===n-1?"disabled":"")}${btn("remove","x",`Remove ${d.title} from ${PKG.title}`)}</span>`, null, d.id===S.active)).join("");
+  const loose = DOCS.filter(d => !inPkg(d.id) || PKG.deleted).map(d => row(`d:l:${d.id}`, d.title, `<span class="lx-package-tree__twisty"></span>${pi("page")}<span class="lx-package-tree__title">${esc(d.title)}</span>`, null, d.id===S.active)).join("");
+  const name = S.renaming ? `<input class="lx-package-tree__rename" id="rename" aria-label="Package name" maxlength="120" value="${esc(PKG.title)}">`
+    : `<span class="lx-package-tree__label">${esc(PKG.title)} <span class="lx-package-tree__count">(${n})</span></span>`;
+  const pkg = PKG.deleted ? "" : row("k:p1", `Package: ${PKG.title}, ${n} document${n===1?"":"s"}`,
+    `${btn("menu","plus",`Add document to ${PKG.title}`, `aria-haspopup="menu" aria-expanded="${["add","existing"].includes(S.menu)}"`).replace('lx-row-btn"','lx-row-btn lx-row-tool"')}${pi("stack")}${name}
+    <span class="lx-row-tools">${btn("rename","pencil",`Rename ${PKG.title}`)}${btn("delete","trash",`Delete ${PKG.title}`)}</span>`, members, false, packageMenu());
+  $("tree").innerHTML = row("m:m1","Matter: Northwind v. Harbour",`${pi("matter")}<strong class="lx-package-tree__label">Northwind v. Harbour</strong>`,
+    `<li role="presentation" class="lx-package-tree__heading">Package contents</li>${pkg || `<li role="presentation" class="lx-package-tree__heading" style="font-weight:normal">No packages</li>`}` +
+    row("l:m1","Not in a package","<em>Not in a package</em>", loose));
+  $("tree-status").textContent = S.treeStatus;
+}
+function packageActions(){
+  const lock = S.phase === "saving" || S.phase === "exporting" || S.phase === "checking";
+  let label = "Export package";
+  if (S.phase === "saving") label = "Saving…";
+  if (S.phase === "checking") label = "Checking…";
+  if (S.phase === "exporting") label = "Exporting…";
+  const btn = `<button type="button" id="export" class="has-icon" ${lock || S.phase==="warning" ? "disabled" : ""} ${S.phase==="exporting"?'aria-busy="true"':""}>${pi("download")}${label}</button>`;
+  const btnWrap = btn;
+  return `<div class="lx-package-tree__actions" role="group" aria-label="Package ${PKG.title}">
+    <div class="lx-package-tree__export">
+      <fieldset ${lock||S.phase==="warning"?"disabled":""}><legend>Front matter</legend>
+        <label><input type="checkbox" id="cover" ${S.cover?"checked":""}> Cover page</label>
+        <label><input type="checkbox" id="index" ${S.index?"checked":""}> Index</label>
+      </fieldset>
+      ${btnWrap}
+      ${S.phase==="warning" ? warning() : ""}
+    </div>
+  </div>`;
+}
+function warning(){
+  const list = problems();
+  const items = list.map(p => {
+    const tab = PKG.members.indexOf(p.doc.id)+1;
+    const lines = [
+      ...p.stale.map(ref => `<span>Outdated override: <a href="#" data-goto="override" data-doc="${p.doc.id}" data-ref="${ref}">${REF_LABEL[ref]}</a></span>`),
+      ...p.missing.map(f => `<span>Missing required field: <a href="#" data-goto="field" data-doc="${p.doc.id}" data-ref="${f.id}"><mark>[${esc(f.label)}]</mark></a></span>`),
+    ].join("");
+    return `<li><strong>Tab ${tab} · ${esc(p.doc.title)}</strong>${lines}</li>`;
+  }).join("");
+  return `<div class="lx-package-tree__check" role="alertdialog" aria-labelledby="chk-h" aria-describedby="chk-d">
+    <h3 id="chk-h">Check before exporting</h3>
+    <p id="chk-d">${list.length} document${list.length===1?"":"s"} need${list.length===1?"s":""} attention. You can still export; empty fields appear as highlighted markers in the file.</p>
+    <ul>${items}</ul>
+    <div class="row"><button type="button" id="anyway">Export anyway</button><button type="button" id="cancel">Cancel</button></div>
+  </div>`;
+}
+function newPackageForm(){
+  return `<details class="lx-package-new" id="new-pkg" ${S.newOpen?"open":""}><summary>New package</summary>
+    <form class="lx-package-tree__actions"><label>New package in Northwind v. Harbour <input required maxlength="120"></label><button type="button" class="has-icon">${pi("stack-plus")}Create package</button></form></details>`;
+}
+function docActions(){
+  const d = doc(S.active);
+  return `<div class="lx-package-tree__actions" role="group" aria-label="Document ${d.title}">
+    <form><label>Rename document <input required placeholder="${d.title}"></label><button type="button" class="has-icon">${pi("pencil")}Rename document</button></form>
+    <label>Matter <select><option>Northwind v. Harbour</option><option>No matter</option></select></label>
+    <button type="button" class="has-icon">${pi("trash")}Delete document</button></div>`;
+}
+
+// ── Field panel (mirrors CompTemplateFieldPanel; existing UI, now drawn on the right) ──
+function textRow(d, rowId, label, value, opts={}){
+  const id = fid(d.id, rowId);
+  return `<div class="lx-field-panel__row${opts.missing?" is-missing":""}"><label for="${id}">${esc(label)}</label>
+    <input id="${id}" type="${opts.type ?? "text"}" value="${esc(value)}" ${opts.field?`data-field="${opts.field}"`:""}>${opts.hint ?? ""}</div>`;
+}
+function overrideBlock(d, ref){
+  const o = d.overrides?.[ref];
+  if (!o) return `<button type="button">Override for this document</button>`;
+  const stale = o.basis !== inherited(ref);
+  return `<div class="lx-field-panel__override${S.highlight===ref?" is-highlight":""}" role="group" aria-label="${REF_LABEL[ref]} override" id="${fid(d.id, `override-ref-${ref}`)}" tabindex="-1">
+    <p><strong>${pi("pencil")} Overridden here</strong>${stale?` <strong class="lx-field-panel__stale">${pi("warning")} Source changed</strong>`:""}</p>
+    <dl><div><dt>Inherited</dt><dd>${esc(inherited(ref))}</dd></div><div><dt>This document</dt><dd>${esc(o.value)}</dd></div>${stale?`<div><dt>Was</dt><dd>${esc(o.basis)}</dd></div>`:""}</dl>
+    ${stale?`<button type="button" data-keep="${ref}">Keep mine</button><button type="button" data-usenew="${ref}">Use new</button>`:""}<button type="button">Edit</button><button type="button" data-reset="${ref}">Reset</button>
+  </div>`;
+}
+function fieldPanel(d){
+  const missing = missingOf(d), stale = staleOf(d), keys = Object.keys(d.overrides ?? {});
+  return `
+    ${missing.length ? `<section aria-label="Missing required fields" class="lx-field-panel__missing">
+      <p>${missing.length} required field${missing.length===1?"":"s"} missing:</p>
+      <ul>${missing.map(f => `<li><button type="button" data-focus-field="${f.id}">${esc(f.label)}</button></li>`).join("")}</ul></section>` : ""}
+    ${stale.length ? `<div role="status" class="lx-field-panel__banner"><p>${ic("warning")} ${stale.length} override${stale.length===1?" has":"s have"} changed sources.</p>
+      <ul>${stale.map(ref => `<li><button type="button" data-focus-override="${ref}">${REF_LABEL[ref]}</button></li>`).join("")}</ul><button type="button">Dismiss</button></div>` : ""}
+    ${keys.length ? `<section aria-label="Overrides in this document" style="margin-top:var(--lx-space-2)"><p>${keys.length} override${keys.length===1?"":"s"} in this document:</p>
+      <ul>${keys.map(ref => `<li><button type="button" data-focus-override="${ref}">${REF_LABEL[ref]}</button></li>`).join("")}</ul></section>` : ""}
+    <details open><summary>This document</summary>
+      ${d.fields.map(f => textRow(d, `field:${f.id}`, `${f.label}${f.required?" (required)":""}`, f.value, { type:f.type, field:f.id, missing:f.required && !f.value })).join("")}
+    </details>
+    <details open><summary>Proceeding</summary>
+      <div class="lx-field-panel__row"><label for="${fid(d.id,"proceeding:court")}">Court</label><select id="${fid(d.id,"proceeding:court")}"><option>${PROCEEDING.court}</option><option>Ontario Court of Appeal</option></select><small>Proceeding · used in 2 documents</small></div>
+      ${textRow(d, "proceeding:fileNumber", "Court file number", PROCEEDING.fileNumber, { hint:`<small>Proceeding · used in 2 documents</small>${overrideBlock(d, "proceeding:fileNumber")}` })}
+      <div class="lx-field-panel__row"><label for="${fid(d.id,"proceeding:type")}">Proceeding type</label><select id="${fid(d.id,"proceeding:type")}"><option>action</option><option>application</option></select><small>Proceeding</small></div>
+      ${textRow(d, "proceeding:stage", "Stage", PROCEEDING.stage, { hint:"<small>Proceeding</small>" })}
+      ${PROCEEDING.groups.map(g => `<fieldset class="lx-field-panel__group"><legend>Party group ${g.many}</legend>
+        ${textRow(d, `proceeding:group.${g.id}.one`, "Label (one party)", g.one, { hint:"<small>Proceeding</small>" })}
+        ${textRow(d, `proceeding:group.${g.id}.many`, "Label (several parties)", g.many, { hint:"<small>Proceeding</small>" })}</fieldset>`).join("")}
+    </details>
+    <details open><summary>Matter</summary>
+      ${textRow(d, "matter:client", "Client", MATTER.client, { hint:`<small>Matter · used in 2 documents</small>${overrideBlock(d, "matter:client")}` })}
+      ${textRow(d, "matter:firmFileNumber", "Firm file number", MATTER.firmFileNumber, { hint:"<small>Matter</small>" })}
+      ${MATTER.parties.map(p => textRow(d, `matter:party.${p.id}`, `Party name (${p.kind})`, p.name, { hint:"<small>Matter</small>" })).join("")}
+    </details>
+    <details open><summary>Court (read-only)</summary>
+      ${Object.entries(COURT).map(([ref, v]) => `<div class="lx-field-panel__row"><span>${ref === "court:name" ? "Court name" : "Court address"}: ${esc(v)}</span><small>Court</small><button type="button">Override for this document</button></div>`).join("")}
+    </details>`;
+}
+// Opens any collapsed <details> around the target first (same as focusRow in the panel).
+function focusRow(id){
+  const el = document.getElementById(id); if (!el) return;
+  for (let n = el.parentElement; n; n = n.parentElement) if (n instanceof HTMLDetailsElement) n.open = true;
+  el.scrollIntoView({ block:"center" }); el.focus();
+}
+// Warning link: left pane stays on Package (warning stays visible), open the document, Fields tab on the right (expanded), then focus or highlight.
+function openAt(docId, kind, ref){
+  S.active = docId; S.focus = `d:p1:${docId}`; S.status = `Opened ${title(docId)}`;
+  S.highlight = kind === "override" ? ref : "";
+  S.leftOpen = true; S.leftTab = "package"; S.rightOpen = true; S.rightTab = "fields";
+  render();
+  focusRow(kind === "field" ? fid(docId, `field:${ref}`) : fid(docId, `override-ref-${ref}`));
+}
+
+function render(){
+  renderTree();
+  const st = $("status");
+  st.textContent = S.status; st.classList.toggle("error", S.statusError);
+  // Package tab: the package holding the open document (the only package in this synthetic matter).
+  const focusedPkg = !PKG.deleted && inPkg(S.active);
+  $("pkg-matter").textContent = "Northwind v. Harbour";
+  $("pkg-title").textContent = focusedPkg ? `${PKG.title} (${PKG.members.length})` : "No package";
+  $("actions").innerHTML = (focusedPkg ? packageActions() : `<p class="drawer-note">${esc(title(S.active))} is not in a package. Open a package document from Documents.</p>`) + newPackageForm();
+  $("new-pkg").ontoggle = e => { S.newOpen = e.target.open; };
+  $("doc-actions").innerHTML = docActions();
+  const d = doc(S.active);
+  $("hdr-title").textContent = d.title;
+  const part = (p) => !Array.isArray(p) ? esc(p)
+    : p[0] === "ref" ? esc(d.overrides?.[p[1]]?.value ?? inherited(p[1]))
+    : (() => { const f = d.fields.find(x => x.id === p[1]); return f.value ? esc(f.value) : `<span class="field">${p[2]}</span>`; })();
+  $("paper").innerHTML = `<h2>${d.title.toUpperCase()}</h2>` + d.body.map((parts, i) => `<p>${parts.map(part).join("")}${S.typed && i===d.body.length-2 ? ` <span class="typing">The crane had failed twice before.</span>` : ""}</p>`).join("");
+  $("save-state").textContent = S.phase==="saving" ? "Saving…" : S.typed ? "Unsaved changes" : "Saved";
+  $("fields").innerHTML = d.template ? fieldPanel(d) : `<p class="drawer-note">${esc(d.title)} is not from a template, so it has no fields.</p>`;
+  renderPanes();
+  if (focusedPkg) {
+    $("cover").onchange = e => { S.cover = e.target.checked; };
+    $("index").onchange = e => { S.index = e.target.checked; };
+    const ex = $("export"); if (ex) ex.onclick = startExport;
+    if ($("anyway")) { $("anyway").onclick = () => runExport(); $("cancel").onclick = () => { S.phase="idle"; S.status=""; render(); $("export").focus(); }; }
+  }
+  document.querySelectorAll("[data-goto]").forEach(a => a.onclick = e => { e.preventDefault(); openAt(a.dataset.doc, a.dataset.goto, a.dataset.ref); });
+  document.querySelectorAll("[data-focus-field]").forEach(b => b.onclick = () => focusRow(fid(d.id, `field:${b.dataset.focusField}`)));
+  document.querySelectorAll("[data-focus-override]").forEach(b => b.onclick = () => { S.highlight = b.dataset.focusOverride; render(); focusRow(fid(d.id, `override-ref-${S.highlight}`)); });
+  document.querySelectorAll("#fields [data-field]").forEach(i => i.onchange = () => { d.fields.find(f => f.id === i.dataset.field).value = i.value; render(); });
+  document.querySelectorAll("#fields [data-keep]").forEach(b => b.onclick = () => { d.overrides[b.dataset.keep].basis = inherited(b.dataset.keep); S.highlight=""; render(); });
+  document.querySelectorAll("#fields [data-usenew],#fields [data-reset]").forEach(b => b.onclick = () => { delete d.overrides[b.dataset.usenew ?? b.dataset.reset]; S.highlight=""; render(); });
+  const rn = $("rename"); if (rn) { rn.focus(); rn.select(); }
+}
+// ── Documents tree: rows, row icon buttons, keyboard (as drafting-package-tree.tsx) and drag ──
+const say = (msg) => { S.treeStatus = msg; };
+const refocus = (key) => { S.focus = key; render(); document.querySelector(`#tree [data-key="${CSS.escape(key)}"]`)?.focus(); };
+function move(id, delta){
+  const i = PKG.members.indexOf(id), j = i + delta;
+  if (j < 0 || j >= PKG.members.length) return;
+  PKG.members.splice(i, 1); PKG.members.splice(j, 0, id);
+  say(`Moved ${title(id)} to position ${j+1}`);
+}
+function addMember(id){ PKG.members.push(id); say(`Added to ${PKG.title} at position ${PKG.members.length}`); }
+let newCount = 0;
+function treeAction(act, li, b){
+  const id = li.dataset.key.split(":")[2];
+  if (act === "menu") S.menu = S.menu ? "" : "add";
+  else if (act === "existing") S.menu = "existing";
+  else if (act === "add") { addMember(b.dataset.doc); S.menu = ""; }
+  else if (act === "template") {
+    const d = { id:`n${++newCount}`, title:`Untitled document ${newCount}`, body:[["New document from template."]] };
+    DOCS.push(d); OUTLINE[d.id] = [d.title]; addMember(d.id); S.menu = ""; openDoc(d.id); S.focus = `d:p1:${d.id}`;
+  }
+  else if (act === "rename") { S.renaming = true; S.menu = ""; }
+  else if (act === "delete") S.menu = "delete";
+  else if (act === "del-no") { S.menu = ""; return refocus("k:p1"); }
+  else if (act === "del-yes") { PKG.deleted = true; S.menu = ""; say(`Deleted ${PKG.title}. Its documents are kept.`); return refocus("m:m1"); }
+  else if (act === "up" || act === "down") { move(id, act === "up" ? -1 : 1); return refocus(li.dataset.key); }
+  else if (act === "remove") { PKG.members = PKG.members.filter(x => x !== id); say(`Removed ${title(id)} from ${PKG.title}`); return refocus("k:p1"); }
+  render();
+  const pop = document.querySelector("#tree .lx-row-pop :is([role=menuitem],button)"); if (pop && S.menu) pop.focus();
+}
+const tree = $("tree");
+tree.onclick = e => {
+  const li = e.target.closest("[role=treeitem]"); if (!li || e.target.closest("input")) return;
+  const b = e.target.closest("[data-act]");
+  if (b) { e.stopPropagation(); if (!b.disabled && b.getAttribute("aria-disabled") !== "true") treeAction(b.dataset.act, li, b); return; }
+  const key = li.dataset.key; S.focus = key; S.highlight = ""; S.menu = "";
+  if (key.startsWith("d:")) openDoc(key.split(":")[2]);
+  else S.collapsed.has(key) ? S.collapsed.delete(key) : S.collapsed.add(key);
+  render(); li.isConnected ? li.focus() : document.querySelector(`#tree [data-key="${CSS.escape(key)}"]`)?.focus();
+};
+tree.onkeydown = e => {
+  if (e.target.id === "rename") {
+    if (e.key === "Enter") { const v = e.target.value.trim(); if (v) { PKG.title = v; say(`Renamed package to ${v}`); } S.renaming = false; refocus("k:p1"); }
+    if (e.key === "Escape") { S.renaming = false; refocus("k:p1"); }
+    return;
+  }
+  if (e.key === "Escape" && S.menu) { S.menu = ""; return refocus("k:p1"); }
+  const li = e.target.closest("[role=treeitem]"); if (!li || e.target !== li) return;
+  const key = li.dataset.key, rows = [...tree.querySelectorAll("[role=treeitem]")], i = rows.indexOf(li);
+  if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown") && key.startsWith("d:p1:")) { e.preventDefault(); move(key.split(":")[2], e.key === "ArrowUp" ? -1 : 1); return refocus(key); }
+  const open = li.getAttribute("aria-expanded");
+  let to;
+  if (e.key === "ArrowDown") to = rows[i+1]; else if (e.key === "ArrowUp") to = rows[i-1];
+  else if (e.key === "Home") to = rows[0]; else if (e.key === "End") to = rows.at(-1);
+  else if (e.key === "ArrowRight") { if (open === "false") { S.collapsed.delete(key); e.preventDefault(); return refocus(key); } if (open === "true") to = li.querySelector("[role=treeitem]"); }
+  else if (e.key === "ArrowLeft") { if (open === "true") { S.collapsed.add(key); e.preventDefault(); return refocus(key); } to = li.parentElement.closest("[role=treeitem]"); }
+  else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); li.click(); return; }
+  else if (e.key === "F2" && key === "k:p1") { e.preventDefault(); S.renaming = true; render(); return; }
+  else return;
+  e.preventDefault(); if (to) refocus(to.dataset.key);
+};
+tree.ondragstart = e => { const li = e.target.closest("[draggable=true]"); if (!li) return; S.drag = li.dataset.key; e.dataTransfer.effectAllowed = "move"; li.classList.add("is-dragging"); };
+tree.ondragover = e => { const li = e.target.closest("[draggable=true]"); if (!S.drag || !li) return; e.preventDefault(); tree.querySelectorAll(".is-drop").forEach(x => x.classList.remove("is-drop")); li.classList.add("is-drop"); };
+tree.ondrop = e => { const li = e.target.closest("[draggable=true]"); if (!S.drag || !li) return; e.preventDefault();
+  const id = S.drag.split(":")[2]; move(id, PKG.members.indexOf(li.dataset.key.split(":")[2]) - PKG.members.indexOf(id)); const k = S.drag; S.drag = ""; refocus(k); };
+tree.ondragend = () => { S.drag = ""; tree.querySelectorAll(".is-drop,.is-dragging").forEach(x => x.classList.remove("is-drop","is-dragging")); };
+// Opening a template document makes Fields the right-pane tab; collapsed state is left alone.
+function openDoc(id){ S.active = id; S.highlight = ""; S.rightTab = doc(id).template ? "fields" : "assistant"; }
+
+// ── Panes: left icon tabs (Package / Documents / Outline), right tabs (Fields / Assistant), both collapsible ──
+var OUTLINE = { d1:["Notice of Motion","The motion is for","Grounds for the motion","Documentary evidence"],
+  d2:["Affidavit of J. Smith","Background","The crane failure","Sworn"], d3:["Chronology Notes","March 2","March 4","March 9"], d4:["Part I — Overview","Part II — Facts","Part III — Issues"] };
+function renderPanes(){
+  const ws = $("ws");
+  ws.dataset.navigationOpen = S.leftOpen; ws.dataset.assistantOpen = S.rightOpen;
+  $("show-nav").hidden = S.leftOpen;
+  for (const [tabs, key] of [["left-tabs","leftTab"],["right-tabs","rightTab"]])
+    document.querySelectorAll(`#${tabs} [role=tab]`).forEach(t => {
+      const on = t.dataset.tab === S[key];
+      t.setAttribute("aria-selected", on); t.tabIndex = on ? 0 : -1;
+      $(t.getAttribute("aria-controls")).hidden = !on;
+    });
+  document.querySelectorAll("#rail [data-tab]").forEach(b => b.setAttribute("aria-pressed", b.dataset.tab === S.rightTab));
+  $("outline-title").textContent = doc(S.active).title;
+  $("outline").innerHTML = OUTLINE[S.active].map((h, i) => `<li${i ? "" : ' class="lvl1"'}><a href="#">${esc(h)}</a></li>`).join("");
+}
+function wireTabs(id, key){
+  const tabs = [...document.querySelectorAll(`#${id} [role=tab]`)];
+  tabs.forEach((t, i) => {
+    t.onclick = () => { S[key] = t.dataset.tab; render(); };
+    t.onkeydown = e => {
+      const n = { ArrowRight:1, ArrowDown:1, ArrowLeft:-1, ArrowUp:-1 }[e.key]; if (!n && e.key !== "Home" && e.key !== "End") return;
+      e.preventDefault();
+      const next = e.key === "Home" ? tabs[0] : e.key === "End" ? tabs.at(-1) : tabs[(i + n + tabs.length) % tabs.length];
+      S[key] = next.dataset.tab; render(); next.focus();
+    };
+  });
+}
+wireTabs("left-tabs", "leftTab"); wireTabs("right-tabs", "rightTab");
+$("hide-nav").onclick = () => { S.leftOpen = false; render(); $("show-nav").focus(); };
+$("show-nav").onclick = () => { S.leftOpen = true; render(); document.querySelector("#left-tabs [aria-selected=true]").focus(); };
+$("hide-right").onclick = () => { S.rightOpen = false; render(); $("show-right").focus(); };
+$("show-right").onclick = () => { S.rightOpen = true; render(); document.querySelector("#right-tabs [aria-selected=true]").focus(); };
+document.querySelectorAll("#rail [data-tab]").forEach(b => b.onclick = () => { S.rightTab = b.dataset.tab; S.rightOpen = true; render(); document.querySelector("#right-tabs [aria-selected=true]").focus(); });
+
+const wait = (ms) => new Promise(r => setTimeout(r, ms));
+async function startExport(){
+  S.status=""; S.statusError=false;
+  if (S.typed) { S.phase="saving"; render(); await wait(900); S.typed=false; }
+  S.phase="checking"; render(); await wait(500);
+  if ($("c-problems").checked && problems().length) { S.phase="warning"; render(); document.querySelector(".lx-package-tree__check a")?.focus(); return; }
+  runExport();
+}
+async function runExport(){
+  S.phase="exporting"; S.status=""; render(); await wait(1600);
+  if ($("c-fail").checked) { S.phase="idle"; S.statusError=true; S.status="Export failed. The server could not build the package; try again."; }
+  else { S.phase="done"; S.status=`Exported ${PKG.slug}.docx`; }
+  render(); if (S.phase==="done") S.phase="idle";
+}
+$("c-proposed").onchange = e => document.body.classList.toggle("hide-proposed", !e.target.checked);
+$("c-unsaved").onchange = e => { S.typed = e.target.checked; render(); };
+document.querySelectorAll("[data-jump]").forEach(b => b.onclick = () => {
+  const j = b.dataset.jump; S.leftTab="package"; S.leftOpen=true; S.statusError=false; S.highlight=""; if (!inPkg(S.active) && PKG.members.length) S.active=PKG.members[0];
+  if (j==="reset") { location.reload(); return; }
+  else if (j==="idle") { S.phase="idle"; S.status=""; }
+  else if (j==="warning") { S.phase="warning"; S.status=""; }
+  else if (j==="exporting") { S.phase="exporting"; S.status=""; }
+  else if (j==="done") { S.phase="done"; S.status=`Exported ${PKG.slug}.docx`; }
+  render(); if (S.phase==="done") S.phase="idle";
+});
+render();
+</script>
+</body>
+</html>

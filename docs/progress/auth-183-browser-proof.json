@@ -1,0 +1,281 @@
+{
+  "issue": 183,
+  "kind": "ephemeral synthetic HTTPS browser verification",
+  "generatedAt": "2026-12-14T06:26:36.920Z",
+  "repository": "/mnt/docker-ssd/romeshh/sites/linchpin-dev/.worktrees/auth-browser-pilot",
+  "repositoryHead": "73ce74e193788a1e8645f1f22026f309e24f1c49",
+  "binary": {
+    "path": "/mnt/docker-ssd/romeshh/sites/linchpin-dev/.worktrees/auth-browser-pilot/target/debug/auth-server",
+    "sha256": "7d6ddd73b00f01911fd8248ec154e4ddfe277425869e3d35e0f0df5e2d146e1b"
+  },
+  "browser": {
+    "executable": "/usr/bin/google-chrome",
+    "product": "Google Chrome",
+    "version": "157.0.0.0",
+    "executableVersion": "Google Chrome 157.0.8103.38",
+    "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/157.0.0.0 Safari/537.36",
+    "mode": "headless persistent throwaway profile"
+  },
+  "fixture": {
+    "hostname": "auth.example.invalid",
+    "origin": "https://auth.example.invalid",
+    "listener": "127.0.0.1:42099 (TLS) -> 127.0.0.1:33991 (auth-server)",
+    "tls": "self-signed throwaway certificate for auth.example.invalid",
+    "admin": "ada@example.invalid",
+    "mail": "local fake sendmail executable, messages recorded only to owner-only scratch",
+    "store": "/run/user/1000/linchpin-auth-browser-proof/data"
+  },
+  "secureContext": true,
+  "checks": [
+    {
+      "id": "bootstrap_synthetic_admin",
+      "passed": true,
+      "detail": "bootstrap CLI reported complete"
+    },
+    {
+      "id": "owned_service_listening_loopback",
+      "passed": true,
+      "detail": "service reports a loopback ephemeral listener"
+    },
+    {
+      "id": "loopback_tls_terminator_ready",
+      "passed": true,
+      "detail": "TLS terminator on 127.0.0.1:42099, synthetic cert for auth.example.invalid"
+    },
+    {
+      "id": "secure_context_true",
+      "passed": true,
+      "detail": "window.isSecureContext === true under synthetic TLS fixture"
+    },
+    {
+      "id": "synthetic_origin_matches_fixture",
+      "passed": true,
+      "detail": "origin https://auth.example.invalid"
+    },
+    {
+      "id": "csp_response_header_expected",
+      "passed": true,
+      "detail": "exact CSP on the staff sign-in document"
+    },
+    {
+      "id": "auth_js_fetched",
+      "passed": true,
+      "detail": "1 /auth.js response(s)"
+    },
+    {
+      "id": "auth_js_real_response",
+      "passed": true,
+      "detail": "served 200 text/javascript"
+    },
+    {
+      "id": "staff_labels_in_accessibility_tree",
+      "passed": true,
+      "detail": "ariaSnapshot carries heading, email textbox and Send code button"
+    },
+    {
+      "id": "status_live_region_on_login",
+      "passed": true,
+      "detail": "p#status role=status aria-live=polite"
+    },
+    {
+      "id": "preauth_cookie_present",
+      "passed": true,
+      "detail": "pre-auth binding cookie issued by GET /"
+    },
+    {
+      "id": "preauth_cookie_flags",
+      "passed": true,
+      "detail": {
+        "name": "__Host-auth-preauth",
+        "domain": "auth.example.invalid",
+        "path": "/",
+        "secure": true,
+        "httpOnly": true,
+        "sameSite": "Strict",
+        "hostOnly": true,
+        "hostPrefixed": true,
+        "hasExpiry": true
+      }
+    },
+    {
+      "id": "cookie_values_redacted",
+      "passed": true,
+      "detail": "cookie values and CSRF/token values are never written to evidence",
+      "informational": true
+    },
+    {
+      "id": "keyboard_tab_to_email_and_type",
+      "passed": true,
+      "detail": "reached #email after 1 Tab(s); synthetic address typed"
+    },
+    {
+      "id": "email_form_submitted_to_code_page",
+      "passed": true,
+      "detail": "Enter on Send code reached the code page"
+    },
+    {
+      "id": "code_received_via_fake_sendmail",
+      "passed": true,
+      "detail": "8-digit code extracted from msg-1797229595038787724-1140429.eml (value redacted)"
+    },
+    {
+      "id": "code_labels_in_accessibility_tree",
+      "passed": true,
+      "detail": "ariaSnapshot carries code textbox, Sign in and Resend code buttons"
+    },
+    {
+      "id": "code_form_autocomplete_one_time_code",
+      "passed": true,
+      "detail": "one-time-code autocomplete"
+    },
+    {
+      "id": "wrong_code_shows_live_status",
+      "passed": true,
+      "detail": "visible #status text after wrong code, role=status aria-live=polite"
+    },
+    {
+      "id": "wrong_code_no_navigation",
+      "passed": true,
+      "detail": "URL and navigation count unchanged after wrong code"
+    },
+    {
+      "id": "correct_code_signs_in",
+      "passed": true,
+      "detail": "correct code from the fake mailbox signed the synthetic admin in"
+    },
+    {
+      "id": "signed_in_labels_in_accessibility_tree",
+      "passed": true,
+      "detail": "ariaSnapshot carries heading, welcome text and Sign out button"
+    },
+    {
+      "id": "session_cookie_present",
+      "passed": true,
+      "detail": "session cookie issued after code verification"
+    },
+    {
+      "id": "session_cookie_flags",
+      "passed": true,
+      "detail": {
+        "name": "__Host-auth-session",
+        "domain": "auth.example.invalid",
+        "path": "/",
+        "secure": true,
+        "httpOnly": true,
+        "sameSite": "Strict",
+        "hostOnly": true,
+        "hostPrefixed": true,
+        "hasExpiry": true
+      }
+    },
+    {
+      "id": "preauth_cleared_on_sign_in",
+      "passed": true,
+      "detail": "pre-auth cookie cleared after verification"
+    },
+    {
+      "id": "signed_in_csrf_present",
+      "passed": true,
+      "detail": "session CSRF attribute present (value redacted)"
+    },
+    {
+      "id": "reload_keeps_session_and_csrf",
+      "passed": true,
+      "detail": "session survives reload and CSRF is re-derived identically (redacted)"
+    },
+    {
+      "id": "sign_out_returns_to_login",
+      "passed": true,
+      "detail": "sign-out via keyboard returned to the staff sign-in page"
+    },
+    {
+      "id": "session_cookie_removed",
+      "passed": true,
+      "detail": "no session cookie after sign-out"
+    },
+    {
+      "id": "revoked_session_row_retained",
+      "passed": true,
+      "detail": "store keeps exactly one session row, revoked=1, after sign-out"
+    },
+    {
+      "id": "audit_events",
+      "passed": true,
+      "detail": {
+        "bootstrap": 1,
+        "code_issued": 1,
+        "code_verified": 2,
+        "notice_delivery": 1,
+        "sign_in": 1,
+        "sign_out": 1
+      },
+      "informational": true
+    },
+    {
+      "id": "no_csp_or_script_console_failures",
+      "passed": true,
+      "detail": "no CSP, script or uncaught console errors"
+    },
+    {
+      "id": "console_errors_only_deliberate_wrong_code_400",
+      "passed": true,
+      "detail": "the only console error is the deliberate wrong-code response (400)"
+    },
+    {
+      "id": "no_page_errors",
+      "passed": true,
+      "detail": "no pageerror events"
+    },
+    {
+      "id": "no_external_host_requests",
+      "passed": true,
+      "detail": "every request stayed on auth.example.invalid"
+    }
+  ],
+  "evidence": {
+    "screenshots": [
+      "/tmp/linchpin-auth-browser-proof/shots/01-staff-sign-in.png",
+      "/tmp/linchpin-auth-browser-proof/shots/02-enter-code.png",
+      "/tmp/linchpin-auth-browser-proof/shots/03-wrong-code.png",
+      "/tmp/linchpin-auth-browser-proof/shots/04-signed-in.png",
+      "/tmp/linchpin-auth-browser-proof/shots/05-after-sign-out.png"
+    ],
+    "ariaSnapshots": [
+      "/tmp/linchpin-auth-browser-proof/aria/01-staff-sign-in.txt",
+      "/tmp/linchpin-auth-browser-proof/aria/02-enter-code.txt",
+      "/tmp/linchpin-auth-browser-proof/aria/03-wrong-code.txt",
+      "/tmp/linchpin-auth-browser-proof/aria/04-signed-in.txt",
+      "/tmp/linchpin-auth-browser-proof/aria/05-after-sign-out.txt"
+    ],
+    "consoleErrors": [
+      "Failed to load resource: the server responded with a status of 400 (Bad Request)"
+    ],
+    "pageErrors": [],
+    "externalRequests": [],
+    "abortedExternal": [],
+    "csp": {
+      "document": "default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      "authJs": {
+        "status": 200,
+        "contentType": "text/javascript; charset=utf-8",
+        "cacheControl": "no-store"
+      }
+    },
+    "logs": [
+      "/tmp/linchpin-auth-browser-proof/logs/auth-server.log"
+    ],
+    "report": "/tmp/linchpin-auth-browser-proof/report.json"
+  },
+  "limitations": [
+    "HTTPS trust is a synthetic fixture: Chromium ran with Playwright ignoreHTTPSErrors against a throwaway self-signed certificate for auth.example.invalid. Operator certificate trust in the real deployment was NOT established or tested.",
+    "Chromium was not given the fixture CA and no OS/NSS trust store was modified.",
+    "This proves browser flow behavior, secure-context gating, cookie flags and CSP handling for the fixture. It is not a screen-reader test and not a penetration test.",
+    "The auth store data directory lives under /run/user/1000 (owner-only, clean ancestor chain) because ~/.local and ~/.local/state are group-writable and /tmp is world-writable; the store correctly refuses both.",
+    "Resend cooldown and long-timeout mail paths are not exercised here; wrong-code, correct-code, reload and sign-out are."
+  ],
+  "claimsNotMade": [
+    "No claim of screen-reader usability.",
+    "No claim of trusted production HTTPS or operator certificate trust.",
+    "No claim about real mail delivery or a real MTA."
+  ]
+}

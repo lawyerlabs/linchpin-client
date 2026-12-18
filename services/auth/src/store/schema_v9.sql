@@ -1,0 +1,2 @@
+-- Link attribution is applied conditionally by `migrate`: 9d020b682 accidentally
+-- added this column to its already-released v8 schema.

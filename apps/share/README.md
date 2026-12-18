@@ -1,0 +1,15 @@
+# LinchpinShare native sender
+
+This guide covers native Share. For browser sending, see the [linchpin-web runbook](../../deploy/linchpin-web/README.md#browser-share-optional). Public recipients use the separate [viewer](../../ee/services/share/viewer/README.md).
+
+Run `cargo run --locked -p linchpin-share --bin linchpin-share`. The app uses the shared native Linchpin theme and Unified workspace. Message Options are at Start, note/files/review in the centre, and My shares at End. Device enrolment and status live in Settings → Device settings, a dedicated centre view with Back to message. Narrow windows show one supporting view at a time; explicit return controls preserve the draft, review and keyboard focus. Settings remains reachable from the collapsed Start rail or the narrow Message actions menu.
+
+There is no built-in server, token or enrolment code. The app and CLI use `LINCHPIN_SHARE_CREDENTIALS` or the bridge's platform settings location. `--credentials FILE` selects an explicit file. Ask the firm administrator for a short-lived enrolment code and enter it with the server URL in Settings → Device settings. Credentials are never document fixtures. `device-status` and `commands` are headless entry points; `share-cli` provides headless sharing. MCP is deferred.
+
+Add a file by its native filesystem path; the worker takes one bounded in-memory snapshot. Disk edits after that do not silently change the attachment. Compose the note, choose expiry/read-once/password, and review the exact note, file sizes, SHA-256 digests and options. Edits invalidate review. Upload requires a separate action. IO, review hashes, encryption and network calls run on a bounded worker with one in-flight task. Editing and closing are gated while it owns the snapshot. Failure returns the same workflow for an explicit retry, without generating another link or share.
+
+Copy link and Copy password are separate actions. The link is held only in memory and is lost when this window closes. The app does not save plaintext drafts. Starting a new message or closing with unsent content requires explicit discard confirmation. No unconfigured service or failed request is presented as success.
+
+English labels are translation keys through Craft; retained egui editors use translated visible labels as their accessibility names. The app follows system appearance and text scaling. Keyboard/AccessKit tests, real native AT-SPI checks, screenshots and a human screen-reader session establish different levels of evidence; consult the acceptance report for what actually ran. Automated trees alone do not establish screen-reader qualification.
+
+Native builds explicitly enable the pinned eframe `clipboard` feature. Without it the framework simulates an in-app clipboard, which is insufficient for sending a link to another application. Native OS clipboard testing is therefore separate from controller/AccessKit tests. Use a target directory dedicated to this checkout for acceptance; do not treat artifacts overwritten by another worktree as proof of this revision.

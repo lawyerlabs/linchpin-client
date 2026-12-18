@@ -1,0 +1,15 @@
+application: linchpin-admin
+  frame:  [390 × 760]
+    panel: 
+      toggle button: Task [53 × 60]
+      toggle button: Navigate [76 × 60]
+      toggle button: Evidence [77 × 60]
+    panel: 
+      label: Linchpin Admin [84 × 16]
+      label: System & backups [133 × 20]
+      panel: Task detail views [68 × 30]
+        radio button: Service check [30 × 30]
+        radio button: Backup evidence [30 × 30]
+      label: What the check verifies [169 × 20]
+      label: The fixture exercises the availability check and retry. It cannot verify a firm service or backup. [343 × 42]
+    status bar: Evidence

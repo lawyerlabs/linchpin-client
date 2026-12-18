@@ -1,0 +1,596 @@
+{
+  "issue": 184,
+  "kind": "ephemeral synthetic HTTPS browser verification (membership administration)",
+  "generatedAt": "2026-12-14T06:42:30.234Z",
+  "repository": "/mnt/docker-ssd/romeshh/sites/linchpin-dev/.worktrees/auth-browser-pilot",
+  "repositoryHead": "fd2b56b07124f2b4ed4856c53a086e6f26ad561c",
+  "sourceState": {
+    "workingTreeModified": true,
+    "modifiedFiles": [
+      "ervices/auth/src/auth.js",
+      "services/auth/src/error.rs",
+      "services/auth/src/router.rs",
+      "services/auth/src/store/challenge.rs",
+      "services/auth/src/store/mod.rs",
+      "services/auth/tests/it/main.rs",
+      "docs/progress/auth-184-membership.md",
+      "services/auth/src/store/membership.rs",
+      "services/auth/tests/it/membership.rs"
+    ],
+    "note": "Binary built from the current working tree while the #184 implementation was uncommitted."
+  },
+  "binary": {
+    "path": "/mnt/docker-ssd/romeshh/sites/linchpin-dev/.worktrees/auth-browser-pilot/target/debug/auth-server",
+    "sha256": "39f0e714ad9697416b0cd288f4beee124762553240b80eb98ff3224db17f6485"
+  },
+  "browser": {
+    "executable": "/usr/bin/google-chrome",
+    "product": "Google Chrome",
+    "version": "157.0.0.0",
+    "executableVersion": "Google Chrome 157.0.8103.38",
+    "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/157.0.0.0 Safari/537.36",
+    "mode": "headless Chromium, two isolated ephemeral contexts (administrator and staff)"
+  },
+  "fixture": {
+    "hostname": "auth.example.invalid",
+    "origin": "https://auth.example.invalid",
+    "listener": "127.0.0.1:41785 (TLS) -> 127.0.0.1:42045 (auth-server)",
+    "tls": "self-signed throwaway certificate for auth.example.invalid",
+    "administrator": "ada.184@example.invalid",
+    "secondAdministrator": "bea.184@example.invalid",
+    "staff": "staff.184@example.invalid",
+    "mail": "local fake sendmail executable, login-code and notice messages recorded only to owner-only scratch",
+    "store": "/run/user/1000/linchpin-auth-184-browser-proof/data"
+  },
+  "secureContext": true,
+  "checks": [
+    {
+      "id": "bootstrap_synthetic_admin",
+      "passed": true,
+      "detail": "bootstrap CLI reported complete"
+    },
+    {
+      "id": "owned_service_listening_loopback",
+      "passed": true,
+      "detail": "service reports a loopback ephemeral listener"
+    },
+    {
+      "id": "loopback_tls_terminator_ready",
+      "passed": true,
+      "detail": "TLS terminator on 127.0.0.1:41785, synthetic cert for auth.example.invalid"
+    },
+    {
+      "id": "secure_context_true",
+      "passed": true,
+      "detail": "window.isSecureContext === true under synthetic TLS fixture"
+    },
+    {
+      "id": "synthetic_origin_matches_fixture",
+      "passed": true,
+      "detail": "origin https://auth.example.invalid"
+    },
+    {
+      "id": "csp_response_header_expected",
+      "passed": true,
+      "detail": "exact CSP on the staff sign-in document"
+    },
+    {
+      "id": "auth_js_fetched",
+      "passed": true,
+      "detail": "1 /auth.js response(s)"
+    },
+    {
+      "id": "auth_js_real_response",
+      "passed": true,
+      "detail": "served 200 text/javascript"
+    },
+    {
+      "id": "staff_labels_in_accessibility_tree",
+      "passed": true,
+      "detail": "ariaSnapshot carries heading, email textbox and Send code button"
+    },
+    {
+      "id": "preauth_cookie_present",
+      "passed": true,
+      "detail": "pre-auth binding cookie issued by GET /"
+    },
+    {
+      "id": "preauth_cookie_flags",
+      "passed": true,
+      "detail": {
+        "name": "__Host-auth-preauth",
+        "domain": "auth.example.invalid",
+        "path": "/",
+        "secure": true,
+        "httpOnly": true,
+        "sameSite": "Strict",
+        "hostOnly": true,
+        "hostPrefixed": true,
+        "hasExpiry": true
+      }
+    },
+    {
+      "id": "cookie_values_redacted",
+      "passed": true,
+      "detail": "cookie values and CSRF/token/code values are never written to evidence",
+      "informational": true
+    },
+    {
+      "id": "keyboard_reached_email",
+      "passed": true,
+      "detail": "reached #email after 1 Tab(s) and typed the synthetic address"
+    },
+    {
+      "id": "admin_code_received",
+      "passed": true,
+      "detail": "8-digit code extracted from msg-1797230535634549920-1354635.eml (value redacted)",
+      "informational": true
+    },
+    {
+      "id": "code_labels_in_accessibility_tree",
+      "passed": true,
+      "detail": "ariaSnapshot carries code textbox, Sign in and Resend code buttons"
+    },
+    {
+      "id": "admin_code_sign_in",
+      "passed": true,
+      "detail": "synthetic bootstrap administrator signed in with the mailed code"
+    },
+    {
+      "id": "admin_signed_in_labels_in_accessibility_tree",
+      "passed": true,
+      "detail": "ariaSnapshot carries welcome text, Manage staff link and Sign out button"
+    },
+    {
+      "id": "admin_session_cookie_flags",
+      "passed": true,
+      "detail": {
+        "name": "__Host-auth-session",
+        "domain": "auth.example.invalid",
+        "path": "/",
+        "secure": true,
+        "httpOnly": true,
+        "sameSite": "Strict",
+        "hostOnly": true,
+        "hostPrefixed": true,
+        "hasExpiry": true
+      }
+    },
+    {
+      "id": "manage_staff_reached_by_keyboard",
+      "passed": true,
+      "detail": "Tab to the Manage staff link and Enter opened /admin"
+    },
+    {
+      "id": "admin_status_live_region",
+      "passed": true,
+      "detail": "p#status role=status aria-live=polite is present on the Manage staff page"
+    },
+    {
+      "id": "keyboard_reached_member_name",
+      "passed": true,
+      "detail": "Tab moved to the display-name field"
+    },
+    {
+      "id": "keyboard_reached_member_admin",
+      "passed": true,
+      "detail": "Tab moved to the Administrator checkbox"
+    },
+    {
+      "id": "staff_checkbox_left_unchecked",
+      "passed": true,
+      "detail": "ordinary staff created without the administrator checkbox"
+    },
+    {
+      "id": "staff_created_via_form",
+      "passed": true,
+      "detail": {
+        "name": "Staff Synthetic",
+        "email": "staff.184@example.invalid",
+        "status": "Active",
+        "role": "Staff",
+        "button": "Disable Staff Synthetic"
+      }
+    },
+    {
+      "id": "keyboard_reached_member_admin_second",
+      "passed": true,
+      "detail": "Tab moved to the Administrator checkbox"
+    },
+    {
+      "id": "second_admin_checkbox_checked",
+      "passed": true,
+      "detail": "second administrator created with the checkbox checked by keyboard"
+    },
+    {
+      "id": "second_admin_created_via_form",
+      "passed": true,
+      "detail": {
+        "name": "Bea Synthetic",
+        "email": "bea.184@example.invalid",
+        "status": "Active",
+        "role": "Administrator",
+        "button": "Disable Bea Synthetic"
+      }
+    },
+    {
+      "id": "table_status_role_accessible",
+      "passed": true,
+      "detail": "ariaSnapshot exposes the Staff members table with Name/Email/Status/Role column headers"
+    },
+    {
+      "id": "create_posts_succeeded",
+      "passed": true,
+      "detail": "POST /admin/users statuses 200,200"
+    },
+    {
+      "id": "keyboard_reached_email",
+      "passed": true,
+      "detail": "reached #email after 1 Tab(s) and typed the synthetic address"
+    },
+    {
+      "id": "staff_code_received",
+      "passed": true,
+      "detail": "8-digit code extracted from msg-1797230540321507348-1355551.eml (value redacted)",
+      "informational": true
+    },
+    {
+      "id": "staff_code_sign_in",
+      "passed": true,
+      "detail": "synthetic ordinary staff signed in in a separate browser context"
+    },
+    {
+      "id": "staff_signed_in_without_admin_link",
+      "passed": true,
+      "detail": "staff signed-in page has no admin link"
+    },
+    {
+      "id": "staff_session_cookie_flags",
+      "passed": true,
+      "detail": {
+        "name": "__Host-auth-session",
+        "domain": "auth.example.invalid",
+        "path": "/",
+        "secure": true,
+        "httpOnly": true,
+        "sameSite": "Strict",
+        "hostOnly": true,
+        "hostPrefixed": true,
+        "hasExpiry": true
+      }
+    },
+    {
+      "id": "staff_forbidden_admin_access",
+      "passed": true,
+      "detail": "/admin returned 403 for the signed-in ordinary staff session"
+    },
+    {
+      "id": "staff_disabled_via_keyboard_form",
+      "passed": true,
+      "detail": {
+        "name": "Staff Synthetic",
+        "email": "staff.184@example.invalid",
+        "status": "Disabled",
+        "role": "Staff",
+        "button": "Re-enable Staff Synthetic"
+      }
+    },
+    {
+      "id": "disable_post_succeeded",
+      "passed": true,
+      "detail": "POST /admin/users/disable statuses 200"
+    },
+    {
+      "id": "staff_session_retained_revoked",
+      "passed": true,
+      "detail": "sessions retained: total=2, revoked=1, staff=1, staff_revoked=1"
+    },
+    {
+      "id": "disable_audit_recorded",
+      "passed": true,
+      "detail": "audit_events carry user_created and user_disabled"
+    },
+    {
+      "id": "existing_staff_session_rejected",
+      "passed": true,
+      "detail": "the retained staff session no longer reaches the signed-in page after disablement"
+    },
+    {
+      "id": "disabled_staff_session_admin_rejected",
+      "passed": true,
+      "detail": "/admin returned 401 for the retained staff session after disablement"
+    },
+    {
+      "id": "keyboard_reached_email",
+      "passed": true,
+      "detail": "reached #email after 1 Tab(s) and typed the synthetic address"
+    },
+    {
+      "id": "disabled_sign_in_shows_generic_response",
+      "passed": true,
+      "detail": "the disabled address receives the identical generic code page"
+    },
+    {
+      "id": "disabled_sign_in_sends_no_code_mail",
+      "passed": true,
+      "detail": "no new login-code message was recorded for the disabled address"
+    },
+    {
+      "id": "disabled_attempt_is_dummy_transaction",
+      "passed": true,
+      "detail": "staff login transactions: total=2, unbound(dummy)=1, consumed=1 (no member-bound code issued to the disabled account)"
+    },
+    {
+      "id": "staff_reenabled_via_keyboard_form",
+      "passed": true,
+      "detail": {
+        "name": "Staff Synthetic",
+        "email": "staff.184@example.invalid",
+        "status": "Active",
+        "role": "Staff",
+        "button": "Disable Staff Synthetic"
+      }
+    },
+    {
+      "id": "enable_post_succeeded",
+      "passed": true,
+      "detail": "POST /admin/users/enable statuses 200"
+    },
+    {
+      "id": "staff_old_session_cookie_retained",
+      "passed": true,
+      "detail": "the old staff session cookie is still present in the staff context (value redacted)"
+    },
+    {
+      "id": "old_staff_session_still_rejected",
+      "passed": true,
+      "detail": "the pre-disable session is still rejected from /admin after re-enablement (status 401)"
+    },
+    {
+      "id": "old_staff_session_does_not_render_signed_in",
+      "passed": true,
+      "detail": "the retained revoked session does not render the signed-in page after re-enablement"
+    },
+    {
+      "id": "staff_start_again_by_keyboard",
+      "passed": true,
+      "detail": "Start again link opened a fresh staff sign-in form by keyboard"
+    },
+    {
+      "id": "keyboard_reached_email",
+      "passed": true,
+      "detail": "reached #email after 1 Tab(s) and typed the synthetic address"
+    },
+    {
+      "id": "fresh_staff_code_received",
+      "passed": true,
+      "detail": "8-digit code extracted from msg-1797230548739823193-1357194.eml (value redacted)",
+      "informational": true
+    },
+    {
+      "id": "fresh_staff_sign_in_after_reenable",
+      "passed": true,
+      "detail": "the re-enabled staff signed in fresh while the old session stayed revoked"
+    },
+    {
+      "id": "second_admin_disabled_via_keyboard_form",
+      "passed": true,
+      "detail": {
+        "name": "Bea Synthetic",
+        "email": "bea.184@example.invalid",
+        "status": "Disabled",
+        "role": "Administrator",
+        "button": "Re-enable Bea Synthetic"
+      }
+    },
+    {
+      "id": "last_active_admin_error_visible_live",
+      "passed": true,
+      "detail": "the refusal is visible in the p#status role=status aria-live=polite region"
+    },
+    {
+      "id": "last_active_admin_no_navigation",
+      "passed": true,
+      "detail": "still on https://auth.example.invalid/admin"
+    },
+    {
+      "id": "last_active_admin_remains_active",
+      "passed": true,
+      "detail": {
+        "admin": "Active",
+        "secondAdmin": "Disabled"
+      }
+    },
+    {
+      "id": "last_admin_refusal_post_status",
+      "passed": true,
+      "detail": "POST /admin/users/disable statuses 200,200,409"
+    },
+    {
+      "id": "refused_last_admin_writes_no_membership_audit",
+      "passed": true,
+      "detail": "membership audit rows unchanged across the refused mutation: [[\"user_created\",2],[\"user_disabled\",2],[\"user_reenabled\",1]]"
+    },
+    {
+      "id": "final_user_roles_and_states",
+      "passed": true,
+      "detail": [
+        [
+          "ada.184@example.invalid",
+          1,
+          1
+        ],
+        [
+          "bea.184@example.invalid",
+          0,
+          1
+        ],
+        [
+          "staff.184@example.invalid",
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "final_sessions_retained_revoked",
+      "passed": true,
+      "detail": "sessions total=3, revoked=1; staff total=2, revoked=1, live=1"
+    },
+    {
+      "id": "membership_audit_rows",
+      "passed": true,
+      "detail": {
+        "bootstrap:succeeded": 1,
+        "code_issued:succeeded": 4,
+        "code_verified:succeeded": 3,
+        "notice_delivery:succeeded": 3,
+        "sign_in:succeeded": 3,
+        "user_created:succeeded": 2,
+        "user_disabled:succeeded": 2,
+        "user_reenabled:succeeded": 1
+      }
+    },
+    {
+      "id": "sign_in_audit_rows",
+      "passed": true,
+      "detail": {
+        "bootstrap:succeeded": 1,
+        "code_issued:succeeded": 4,
+        "code_verified:succeeded": 3,
+        "notice_delivery:succeeded": 3,
+        "sign_in:succeeded": 3,
+        "user_created:succeeded": 2,
+        "user_disabled:succeeded": 2,
+        "user_reenabled:succeeded": 1
+      }
+    },
+    {
+      "id": "final_staff_transactions_consistent",
+      "passed": true,
+      "detail": "staff login transactions total=3, dummy=1, consumed=2"
+    },
+    {
+      "id": "no_csp_or_script_console_failures",
+      "passed": true,
+      "detail": "no CSP, script or uncaught console errors"
+    },
+    {
+      "id": "console_errors_only_deliberate_http_statuses",
+      "passed": true,
+      "detail": "the only console errors are deliberate 401/403/409 responses"
+    },
+    {
+      "id": "no_page_errors",
+      "passed": true,
+      "detail": "no pageerror events"
+    },
+    {
+      "id": "no_external_host_requests",
+      "passed": true,
+      "detail": "every request stayed on auth.example.invalid"
+    }
+  ],
+  "evidence": {
+    "screenshots": [
+      "/tmp/linchpin-auth-184-browser-proof/shots/01-staff-sign-in.png",
+      "/tmp/linchpin-auth-184-browser-proof/shots/02-enter-code.png",
+      "/tmp/linchpin-auth-184-browser-proof/shots/03-admin-signed-in.png",
+      "/tmp/linchpin-auth-184-browser-proof/shots/04-admin-table.png",
+      "/tmp/linchpin-auth-184-browser-proof/shots/05-staff-signed-in.png",
+      "/tmp/linchpin-auth-184-browser-proof/shots/06-staff-admin-forbidden.png",
+      "/tmp/linchpin-auth-184-browser-proof/shots/07-admin-disabled-staff.png",
+      "/tmp/linchpin-auth-184-browser-proof/shots/08-staff-session-rejected.png",
+      "/tmp/linchpin-auth-184-browser-proof/shots/09-disabled-sign-in-generic.png",
+      "/tmp/linchpin-auth-184-browser-proof/shots/10-admin-reenabled-staff.png",
+      "/tmp/linchpin-auth-184-browser-proof/shots/11-staff-fresh-signed-in.png",
+      "/tmp/linchpin-auth-184-browser-proof/shots/12-admin-disabled-second-admin.png",
+      "/tmp/linchpin-auth-184-browser-proof/shots/13-last-admin-error.png"
+    ],
+    "ariaSnapshots": [
+      "/tmp/linchpin-auth-184-browser-proof/aria/01-staff-sign-in.txt",
+      "/tmp/linchpin-auth-184-browser-proof/aria/02-enter-code.txt",
+      "/tmp/linchpin-auth-184-browser-proof/aria/03-admin-signed-in.txt",
+      "/tmp/linchpin-auth-184-browser-proof/aria/04-admin-table.txt",
+      "/tmp/linchpin-auth-184-browser-proof/aria/05-staff-signed-in.txt",
+      "/tmp/linchpin-auth-184-browser-proof/aria/06-staff-admin-forbidden.txt",
+      "/tmp/linchpin-auth-184-browser-proof/aria/07-admin-disabled-staff.txt",
+      "/tmp/linchpin-auth-184-browser-proof/aria/08-staff-session-rejected.txt",
+      "/tmp/linchpin-auth-184-browser-proof/aria/09-disabled-sign-in-generic.txt",
+      "/tmp/linchpin-auth-184-browser-proof/aria/10-admin-reenabled-staff.txt",
+      "/tmp/linchpin-auth-184-browser-proof/aria/11-staff-fresh-signed-in.txt",
+      "/tmp/linchpin-auth-184-browser-proof/aria/12-admin-disabled-second-admin.txt",
+      "/tmp/linchpin-auth-184-browser-proof/aria/13-last-admin-error.txt"
+    ],
+    "postStatuses": [
+      {
+        "path": "/login",
+        "status": 200
+      },
+      {
+        "path": "/login/verify",
+        "status": 200
+      },
+      {
+        "path": "/admin/users",
+        "status": 200
+      },
+      {
+        "path": "/admin/users",
+        "status": 200
+      },
+      {
+        "path": "/admin/users/disable",
+        "status": 200
+      },
+      {
+        "path": "/admin/users/enable",
+        "status": 200
+      },
+      {
+        "path": "/admin/users/disable",
+        "status": 200
+      },
+      {
+        "path": "/admin/users/disable",
+        "status": 409
+      }
+    ],
+    "consoleErrors": [
+      "Failed to load resource: the server responded with a status of 403 (Forbidden)",
+      "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "Failed to load resource: the server responded with a status of 409 (Conflict)"
+    ],
+    "pageErrors": [],
+    "externalRequests": [],
+    "abortedExternal": [],
+    "csp": {
+      "document": "default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      "authJs": {
+        "status": 200,
+        "contentType": "text/javascript; charset=utf-8"
+      }
+    },
+    "logs": [
+      "/tmp/linchpin-auth-184-browser-proof/logs/auth-server.log"
+    ],
+    "mailDirectory": "/tmp/linchpin-auth-184-browser-proof/mail",
+    "report": "/tmp/linchpin-auth-184-browser-proof/report.json"
+  },
+  "limitations": [
+    "HTTPS trust is a synthetic fixture: headless Chromium ran with Playwright ignoreHTTPSErrors against a throwaway self-signed certificate for auth.example.invalid. Operator certificate trust in the real deployment was NOT established or tested.",
+    "Chromium was not given the fixture CA and no OS, NSS or global browser trust store was modified. No everyday browser profile was touched.",
+    "This proves browser flow behavior, secure-context gating, cookie flags, CSP handling, membership administration UI behavior and SQLite state for the fixture. It is not a screen-reader test and not a penetration test.",
+    "Two isolated browser contexts in one throwaway Chromium instance model two people; they are not two separate machines or credential stores.",
+    "Membership success messages are transient before the /admin redirect, so success is proven by the POST status plus the resulting accessible table row; the last-active-admin error is proven directly in the live status region.",
+    "Passkey ceremonies (#185) and device credential families (#186) are not implemented or exercised, and no revocation claim is made for them.",
+    "The source tree was mid-#184 implementation (uncommitted working tree) when the binary was built; the recorded binary SHA-256 is the exact server exercised."
+  ],
+  "claimsNotMade": [
+    "No claim of screen-reader usability.",
+    "No claim of trusted production HTTPS or operator certificate trust.",
+    "No claim about real mail delivery or a real MTA.",
+    "No claim about passkey or device-credential revocation (#185/#186)."
+  ]
+}

@@ -1,0 +1,31 @@
+[package]
+name = "linchpin-web-share-module"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Linchpin share publishing browser module"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+linchpin-share-workflow = { path = "../../../crates/share-workflow" }
+qrcode = { version = "0.15", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
+zeroize = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3.106"
+wasm-bindgen = "0.2.129"
+wasm-bindgen-futures = "0.4.79"
+web-sys = { version = "0.3.106", features = ["Blob", "Clipboard", "Crypto", "Document", "DomStringMap", "MutationObserver", "MutationObserverInit", "Element", "Event", "EventTarget", "File", "FileList", "Headers", "HtmlButtonElement", "HtmlElement", "HtmlFormElement", "HtmlInputElement", "HtmlSelectElement", "HtmlTextAreaElement", "Navigator", "ReadableStream", "ReadableStreamDefaultReader", "Request", "RequestCache", "RequestCredentials", "RequestInit", "RequestRedirect", "Response", "Window"] }
+
+[dev-dependencies]
+pollster = "1.0.1"
+
+[lints]
+workspace = true

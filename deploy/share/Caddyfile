@@ -1,0 +1,12 @@
+{
+	admin off
+	# Requests can carry share IDs and authentication headers. Keep proxy request
+	# and error records out of logs; the app emits sanitized route-template logs.
+	log default {
+		output discard
+	}
+}
+
+{$SHARE_HOST} {
+	import /etc/share-proxy/proxy.conf
+}

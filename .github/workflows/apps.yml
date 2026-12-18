@@ -1,0 +1,84 @@
+name: Rust apps CI
+
+on:
+  push:
+    branches: [linchpin-apps-dev, dev, main]
+    paths: ["apps/**", "crates/**", "ee/services/share/**", "services/linchpin-web/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
+  pull_request:
+    paths: ["apps/**", "crates/**", "ee/services/share/**", "services/linchpin-web/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
+  workflow_dispatch:
+    inputs:
+      product:
+        description: Apps to check
+        type: choice
+        options: [all, sign, share, admin, linchpin-web]
+        default: all
+      rebuild:
+        description: Discard this runner's app build output before compiling
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-apps-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: [self-hosted, linux, local-ci]
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Select affected apps
+        id: select
+        shell: bash
+        run: |
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:/home/ghrunner/.cargo/bin:$PATH"
+          python3 .github/scripts/test_select_app_checks.py
+          python3 .github/scripts/select-app-checks.py
+      - uses: ./.github/actions/prepare-apps
+        if: steps.select.outputs.packages != ''
+        with:
+          wasm: ${{ steps.select.outputs.sign == 'true' || steps.select.outputs.share == 'true' || steps.select.outputs.linchpin-web == 'true' }}
+          rebuild: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild }}
+      - name: Formatting
+        if: steps.select.outputs.packages != ''
+        run: cargo fmt --all --check
+      - name: Clippy
+        if: steps.select.outputs.packages != ''
+        shell: bash
+        env:
+          PACKAGES: ${{ steps.select.outputs.packages }}
+        run: |
+          read -ra packages <<< "$PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          cargo clippy "${args[@]}" --all-targets --locked -- -D warnings
+      - name: Tests
+        if: steps.select.outputs.packages != ''
+        shell: bash
+        env:
+          PACKAGES: ${{ steps.select.outputs.packages }}
+        run: |
+          read -ra packages <<< "$PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          cargo test "${args[@]}" --locked
+      - name: Sign library WASM compatibility
+        if: steps.select.outputs.sign == 'true'
+        run: cargo check -p linchpin-sign --lib --target wasm32-unknown-unknown --locked
+      - name: Share browser modules
+        if: steps.select.outputs.share == 'true'
+        run: cargo check -p linchpin-share-workflow -p linchpin-share-viewer --target wasm32-unknown-unknown --locked
+      - name: Staff Share browser module
+        if: steps.select.outputs.linchpin-web == 'true'
+        run: cargo check -p linchpin-web-share-module --target wasm32-unknown-unknown --locked

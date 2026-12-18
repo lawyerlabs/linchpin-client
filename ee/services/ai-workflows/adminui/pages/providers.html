@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Provider connections · Linchpin AI</title>
+  <link rel="stylesheet" href="/settings.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to provider connections</a>
+  <header class="bar"><div class="bar-inner">
+    <span class="brand">Linchpin AI</span>
+    <form method="post" action="/auth/logout"><button type="submit">Sign out</button></form>
+  </div></header>
+  <div class="shell">
+    <nav class="directory" aria-label="Settings directory">
+      <p class="group-label">Access</p>
+      <ul><li><a href="/settings#admin-access">Admin access</a></li></ul>
+      <p class="group-label">AI</p>
+      <ul><li><a href="/settings/providers" aria-current="page">Provider connections</a></li>{{if .ModelSettings}}<li><a href="/settings/models">Models and access</a></li>{{end}}</ul>
+    </nav>
+    <main id="main" class="page" tabindex="-1">
+      <header class="page-heading">
+        <h1>Provider connections</h1>
+        <p>Storing a credential does not test it, approve models, or enable workflows.</p>
+        {{if .ModelSettings}}<p class="notice">Local synthetic mode: use a placeholder key only. No provider is contacted.</p>{{end}}
+      </header>
+      {{if not .Items}}
+      <p class="notice">Provider connections are not configured. Ask your deployment operator to set up credential storage.</p>
+      {{end}}
+      {{range .Items}}
+      <section class="panel setting" aria-labelledby="provider-{{.ID}}">
+        <div class="setting-heading">
+          <h2 id="provider-{{.ID}}">{{.Label}}</h2>
+          <span class="badge">{{if .Status.Connected}}Credential stored{{else}}No credential stored{{end}}</span>
+        </div>
+        <div class="provider-actions">
+          <form class="provider-form" method="post" action="/settings/providers/save" autocomplete="off">
+            <input type="hidden" name="provider" value="{{.ID}}">
+            <label for="key-{{.ID}}">{{.Label}} API key</label>
+            <input id="key-{{.ID}}" type="password" name="key" autocomplete="off" spellcheck="false" required maxlength="4096">
+            <label class="agreement"><input type="checkbox" name="disclosure" value="{{$.Disclosure}}" required>
+              <span>I acknowledge that approved workflows may send firm content to {{.Label}}. The firm must review the provider's terms and data handling before use.</span>
+            </label>
+            <button type="submit">{{if .Status.Connected}}Replace{{else}}Save{{end}} {{.Label}} key</button>
+          </form>
+          {{if eq .ID "openrouter"}}
+          {{if not $.Offline}}
+          <form class="provider-form" method="post" action="/settings/providers/openrouter/start">
+            <label class="agreement"><input type="checkbox" name="disclosure" value="{{$.Disclosure}}" required>
+              <span>I acknowledge that approved workflows may send firm content to OpenRouter. The firm must review the provider's terms and data handling before use.</span>
+            </label>
+            <button type="submit">Authorize in browser</button>
+          </form>
+          {{else}}<p>Browser authorization is unavailable in local test mode.</p>{{end}}
+          {{end}}
+          {{if .Status.Connected}}
+          <form class="provider-form" method="post" action="/settings/providers/disconnect">
+            <input type="hidden" name="provider" value="{{.ID}}">
+            <p id="disconnect-{{.ID}}">Disconnecting removes the local credential. Revoke it separately at the provider if it should no longer be usable there.</p>
+            <button type="submit" aria-describedby="disconnect-{{.ID}}">Disconnect {{.Label}}</button>
+          </form>
+          {{end}}
+          {{if and (eq .ID "openrouter") .Status.Connected (not $.Offline)}}
+            {{if .Test}}
+            <form class="provider-form" method="post" action="/settings/providers/openrouter/test" aria-labelledby="openrouter-test-heading">
+              <h3 id="openrouter-test-heading">Live synthetic test</h3>
+              <p>Send one fixed synthetic prompt to {{.Test.Model}} via {{.Test.Provider}}. This is a billable request using the stored OpenRouter credential. Run it only if that credential has an approved US$0.01 spending limit. It does not send document text or enable workflows.</p>
+              <input type="hidden" name="generation" value="{{.Status.Generation}}">
+              <label class="agreement"><input type="checkbox" name="confirm" value="yes" required><span>I approve this one synthetic request.</span></label>
+              <button type="submit">Run one synthetic test</button>
+            </form>
+            {{else}}
+            <p>Live testing is not armed. Contact the deployment operator to authorize a single synthetic test.</p>
+            {{end}}
+          {{end}}
+        </div>
+      </section>
+      {{end}}
+    </main>
+  </div>
+</body>
+</html>

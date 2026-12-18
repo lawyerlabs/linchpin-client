@@ -1,0 +1,306 @@
+# ADR 0015: Firm container stack with a Linchpin-operated API
+
+**Status:** Accepted by the operator on 2026-12-15. Partially implemented. The authority enrolment and credential check, mail relay, and signing firm mode have landed. The complete installer, staff-web Sign integration and firm stack remain open. Auth,
+Sign and Share owner review applies to each implementing change.
+
+**Issues:** Epic [#273](https://github.com/lawyerlabs/linchpin-dev/issues/273).
+Sign PWA [#278](https://github.com/lawyerlabs/linchpin-dev/issues/278).
+Builds on [ADR 0012](0012-staff-sign-in-and-private-network.md),
+[ADR 0013](0013-auth-service-admission.md) and
+[ADR 0014](0014-staff-browser-access.md). Amends ADR 0013 and ADR 0014 for
+Sign (Decision 4). Keeps [ADR 0008](0008-api-only-signing-licence-boundary.md)
+unchanged. See the [ADR index](INDEX.md).
+
+## Context
+
+A firm must be able to sign and share without help from us. The person who
+installs Linchpin is not technical. They install it from GitHub, at the
+screen of the firm's always-on Windows PC. The operator requires a
+containerized stack.
+
+Evidence from `linchpin-apps-dev` at `454aacc96`:
+
+- `staff-web` serves the installable PWA (manifest, service worker, offline
+  shell), Admin plan activation and browser Share with in-page Rust/WASM
+  encryption. `/app/sign` says Sign is not available in the browser yet
+  (#278 is open).
+- `deploy/staff-web/` runs host binaries behind `tailscale serve`.
+  `deploy/share/compose.yaml` is a hardened container pattern for Share.
+  Auth and `staff-web` have no container image.
+- `staff-web` refuses a non-loopback listen address. Share's staff listener
+  and `staff_origin` also require loopback.
+- Auth sends mail through one configured sendmail-compatible executable
+  (`email_delivery.executable`). The configuration holds no provider
+  credentials.
+- ADR 0008 states that Linchpin operates the signing provider. Firms do not
+  run Documenso, and no installer, mirror or backup bundle may carry its
+  binaries.
+- The signing service checks each staff request against the firm's Auth
+  (`/internal/v1/admission/check`). That only works when the signing
+  service can reach the firm's Auth. In this design it cannot: the firm is
+  not on our tailnet, and ADR 0012 §3 and §5 keep `/internal/*` off the
+  internet.
+
+## Decision
+
+### 1. One container stack per firm
+
+- One Compose project on the firm PC holds Auth, `staff-web`, Share, a
+  one-time init container, a backup container and Tailscale sidecars.
+- Auth, `staff-web` and Share join the network namespace of the staff
+  Tailscale sidecar (`network_mode: service:…`). Loopback addresses stay
+  valid, so the loopback checks above stay unchanged.
+- The stack publishes no host ports.
+- Images are pinned by digest. Containers run as a non-root user with the
+  hardening from `deploy/share/compose.yaml` (read-only root, no new
+  privileges, all capabilities dropped).
+- Compose stays portable, so the same stack can later run on a Docker
+  engine without Docker Desktop, or on Linux.
+
+### 2. The firm owns its tailnet
+
+- The firm creates and owns its Tailscale account. Linchpin is not on it.
+- Staff reach the staff origin over the firm tailnet, as ADR 0014
+  Decision 1 says. Staff install the PWA from Edge or Chrome. Staff devices
+  need no Docker.
+
+### 3. Share recipients reach a separate public node through Funnel
+
+- A second Tailscale sidecar, with its own node name, serves the Share
+  public recipient listener through Tailscale Funnel. It serves only the
+  recipient routes (`/s/{id}`, `/v1/shares/*`, `/assets/*`).
+- The public node has a different hostname from the staff origin. Reason:
+  browsers send cookies to every port of a host. A Funnel port on the staff
+  hostname would receive `__Host-auth-session`. A separate hostname keeps
+  ADR 0014's rule that recipient routes are never served on the staff
+  origin.
+- Share's public listener binds only the stack's internal Compose network
+  address, which the public sidecar reaches. It never binds `0.0.0.0`, so
+  the staff tailnet address does not serve recipient routes. Share's public
+  `--listen` already accepts a non-loopback address; its private listeners
+  stay on loopback. `--trusted-proxy` names only the public sidecar.
+- The firm must allow Funnel in its tailnet policy. The setup app guides
+  this step.
+- Not verified: which Tailscale plan a firm needs for two nodes plus
+  Funnel, and Funnel's bandwidth limits. Check before release.
+
+### 4. Sign goes through a Linchpin-operated API (relay)
+
+Linchpin runs one internet-facing service, the **Linchpin API**. Each firm's stack calls
+it over outbound HTTPS. It never calls a firm. The Linchpin API is not one
+new program. It is the existing hosted licensing authority plus a multi-tenant
+signing service.
+
+- **Firm credential.** The firm credential is the existing annual licence
+  fetch credential (#311): the deployment UUID plus a 32-byte random
+  credential that `staff-web` creates once. The licensing authority stores
+  only its SHA-256 digest and is the single place that checks and revokes
+  it.
+- **Enrolment is separate from buying.** The setup app enrols the
+  deployment with the licensing authority, which records the credential
+  digest with Free status. Buying later attaches a grant to that same
+  enrolment (ADR 0016). So:
+  - an enrolled firm with no grant, or an expired grant, uses Sign, mail and
+    updates at Free limits;
+  - an active grant removes only the Free caps (ADR 0016 Decision 1);
+  - a revoked enrolment refuses the credential on every online service on
+    the next call. Revocation does not reach an offline product; a receipt
+    still lapses at its expiry (ADR 0016).
+- **Enrolment abuse control.** Enrolment needs no code from Linchpin.
+  The authority rate-limits enrolment per source address and globally, and
+  limits mail and Sign sends per firm. One-time setup codes were rejected:
+  each install would need Linchpin.
+- **Sign request.**
+  1. `staff-web` checks the request against the firm's Auth admission
+     (operation `sign.submission.send` or `sign.submission.read`, audience
+     `linchpin:sign:staff`), on loopback.
+  2. If Auth allows it, `staff-web` sends the request to the Linchpin API
+     with the firm credential and the Auth user ID. The user ID is the firm
+     stack's assertion, not proof; the Linchpin API records it only for the
+     firm's own audit.
+  3. The signing service checks the firm credential with the licensing
+     authority, which answers with the firm's plan (Free, or Paid until a
+     date). The signing service applies that plan's send allowance and uses
+     the firm's own Documenso team.
+  4. `staff-web` gets status by polling the Linchpin API.
+- **Trust.** The Linchpin API trusts the firm stack for the user decision.
+  It trusts nobody for the firm decision: the credential limits any misuse
+  to that firm's allowance and Documenso team.
+- **Amendment to ADR 0013/0014 for Sign only.** For the
+  `linchpin:sign:staff` audience, the firm's `staff-web` makes the
+  admission check in place of the product, because the product cannot reach
+  Auth. Share and management audiences keep the ADR 0013 path unchanged.
+- **One multi-tenant signing service.** One process serves every firm. It
+  maps each deployment to its Documenso team, its uncertain-send journal and
+  its allowance. One firm's state, journal or uncertain send never blocks or
+  reaches another firm.
+- **Allowance.** The signing service counts accepted sends per firm. Free
+  allows five per UTC month (ADR 0016 Decision 1); Paid removes the cap.
+  The plan comes from the licensing authority on each check, so Sign in firm
+  mode stores no receipt. Admin's Sign plan status becomes a read that
+  `staff-web` relays from the Linchpin API. Share keeps its local receipt
+  (ADR 0016 Decision 8).
+- **Signer links** go to the public signer pages that Linchpin hosts
+  (ADR 0012 §7).
+- Documenso stays a separately deployed service that only Linchpin
+  operates (ADR 0008).
+
+### 5. Sign-in email relays through the Linchpin API (first release)
+
+- The firm image ships a small sendmail-compatible relay program in
+  Auth's `email_delivery.executable` slot. It posts each message to the
+  licensing authority with the firm credential. The authority already sends
+  mail through a transactional provider (Brevo SMTP) with rate limits.
+- Mail needs an enrolment that is not revoked, Free or Paid. Mail is not
+  a paid feature.
+- The relay endpoint accepts only Auth's three fixed message types (sign-in
+  code, new sign-in, new device signed in), so it is not an open relay. It
+  logs no address, code or message body.
+- Sign-in codes pass through Linchpin. A code only works on the firm
+  tailnet, which Linchpin cannot reach.
+- A firm can later use its own mail by changing that one setting. Auth
+  does not change.
+
+### 6. Backups go to a local folder; off-site is out of scope
+
+- The backup container makes one nightly encrypted archive of Auth data,
+  Share data and stack secrets (Tailscale state, firm credential).
+- The encryption key is held only by the firm. The setup app shows it once
+  for the user to print or save. The stack accepts no real data until the
+  user confirms they saved it.
+- One copy goes to a local folder that the user picks (USB drive or network
+  share).
+- The off-site copy is out of scope for the Linchpin API. It may become a
+  separate plugin, decided later. Until then a firm has local backups only,
+  and the setup app says so.
+- Every archive is restored into a scratch copy and checked. The scratch
+  copy never starts Tailscale or calls the Linchpin API. The setup app
+  shows the date of the last verified backup, and warns when it is old or
+  missing.
+- Before real client data goes in, the firm must complete one manual
+  restore on other hardware. During that drill the original stays offline,
+  because the restored copy carries the same deployment ID, credential and
+  Tailscale identity. A restore kept alongside the original must be made a
+  clone: a new deployment ID, a new enrolment and a new Tailscale node
+  (ADR 0016 Consequences).
+- The operator approved the archive prerequisites: `filippo.io/age` v1.4.0 with
+  X25519 recipients and a versioned, authenticated archive. The backup key is
+  never written into the archive or the backup tree, and the archive is written
+  only to a protected offline local stage. This is recorded at the fixture level
+  in `deploy/firm/backup/`; production readiness still waits for the manual
+  restore drill on other hardware (above). No live quiescence, production key
+  custody, scheduled backup, Windows durability or restore qualification is
+  claimed here.
+
+### 7. Updates
+
+- The Linchpin API publishes the approved version and its release type.
+- Nothing installs automatically until images are signed and the stack
+  verifies the signature before it runs an image. Until then every update,
+  security releases included, waits for one click.
+- `GET /v1/firm/release` authenticates the enrolled firm and serves only a
+  pre-signed manifest: product, release ID and monotonic revision, security or
+  feature type, state, and the fixed stack roles pinned to GHCR SHA-256 image
+  references. The setup app verifies it using its embedded rotating public-key
+  keyring; an unavailable, invalid, or withdrawn manifest blocks a new update,
+  never a current verified stack.
+- The firm-local manifest is schema 2. Its ordered image roles are
+  `staff-web`, `auth`, `share`, `init`, `backup`, and `tailscale`. Both
+  Tailscale nodes use the same verified image digest with separate state.
+  Hosted Signing and Documenso are not firm-local images. The existing
+  schema 1 remains verifiable for compatibility but is not a firm-stack
+  installation plan. Do not select a schema 2 envelope for the feed until
+  the setup verifier and stack artifact can consume it.
+- The first installer release requires explicit firm-admin approval for all
+  updates; automatic/staged security rollout and offline update bundles are
+  deferred.
+- **Feature releases** wait for one click in the setup app.
+- Every update runs: backup, update, health check, rollback on failure.
+- The Linchpin API can stop a release.
+
+### 8. A setup app hides Docker and Tailscale
+
+The setup app runs on the firm PC. It installs or checks the container
+engine, signs in to Tailscale, enrols with the Linchpin API (Free status), saves the
+backup key, starts the stack and shows status, backups and updates.
+
+## Considered options
+
+Sign without Linchpin on the firm tailnet:
+
+- **A. Firm checks, then relays with a firm credential (chosen).** Smallest
+  change. The code paths already exist. No new cryptography.
+- **B. Auth signs a short-lived pass that the Linchpin API verifies.** It
+  binds each pass to one PDF, but ADR 0013 rejected offline verification
+  because revocation waits for expiry. The firm PC holds the signing key in
+  both A and B, so B adds little protection against a compromised firm PC.
+  Deferred. PDF-hash binding can be added to A later.
+- **C. Expose Auth admission through Funnel.** Rejected. It puts internal
+  routes on the internet (ADR 0012 §3, §5).
+- **D. A firm-held tunnel that Linchpin queries through.** Rejected.
+  Complex, and a dropped connection breaks Sign.
+
+Other choices:
+
+- **Each firm runs Documenso.** Rejected by ADR 0008 Decision 3.
+- **Firm SMTP or a firm-owned email provider account.** Deferred. Too hard
+  for the person who installs it.
+- **Off-site backup in the Linchpin API.** Deferred. Local copies do not
+  survive fire or ransomware, so off-site storage is still needed. It may
+  ship as a separate plugin.
+- **Signing process per firm.** Rejected. Less code change, but one
+  container, Documenso token and state directory per firm to operate.
+- **Fully automatic or fully manual updates.** Rejected. Automatic updates
+  send a bad feature release to every firm at once. Manual updates leave
+  firms without security fixes.
+
+## Consequences
+
+- The Linchpin API reuses the licensing authority's credential store, SMTP
+  and deployment. New work: enrolment with Free status, a credential check
+  other services can call that returns the plan, revocation that applies to
+  online services on the next call, the mail relay endpoint, a
+  firm-credential mode and multi-tenancy in the signing service, and release
+  control. Multi-tenancy is the largest piece: today the signing service has
+  one Documenso team, one journal, one allowance and one state lock.
+- Linchpin becomes a dependency for Sign, staff sign-in email and updates.
+  Share for existing staff keeps working when the Linchpin API is down. A
+  new sign-in code cannot be sent while it is down.
+- Privacy: Linchpin processes firm data on the firm's behalf (PIPEDA). Sign
+  documents and signer details pass through the signing service and
+  Documenso; sign-in email carries staff addresses and codes. Firms need a
+  processor statement before real client data goes in. Share content never
+  reaches Linchpin.
+- Rate limits on the licensing authority and signing service are
+  per process. They hold only while each runs as one instance; scaling out
+  needs shared limits.
+- #278 still blocks "firms can sign".
+- Docker Desktop risks: the stack stays down after a reboot until someone
+  signs in to Windows; Docker Desktop reset options delete volumes; its
+  licence is free only below 250 employees and US$10M revenue. The setup
+  app must cover these, or a later release must move to an engine without
+  Docker Desktop.
+- `lawyerlabs/linchpin-dev` is private, and this branch must not be pushed
+  to a public repository. Firms cannot download from it. Publishing images
+  and the setup app needs a separately authorized public release location.
+- Tests must show: no host ports; the staff origin answers only tailnet
+  peers; the public node serves only recipient routes; the signing service
+  and mail relay refuse a revoked enrolment; an expired grant falls back to
+  Free; one firm cannot read or block another firm's submissions; a
+  restore from the local copy works.
+
+## Not decided here
+
+- The exact wire format of the enrolment call and of the plan answer from
+  the credential check. This ADR settles the tenancy that ADR 0008 left
+  open: one multi-tenant signing service.
+- Off-site backup (possibly a separate plugin).
+- How the Linchpin API checks Auth's effect-phase decision for Sign, which
+  the Linchpin API cannot ask Auth for.
+- The archive format and encryption library are settled for the prerequisite
+  (`filippo.io/age` v1.4.0 with X25519 recipients, §6), but production key
+  custody, scheduling and the second-hardware restore qualification remain
+  open.
+- How images are signed and verified.
+- The setup app's technology and how it is signed for Windows.
+- Whether a firm can run without the Linchpin API (Share only).

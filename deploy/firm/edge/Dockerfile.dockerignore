@@ -1,0 +1,12 @@
+**
+!deploy/
+!deploy/firm/
+!deploy/firm/edge/
+!deploy/firm/edge/main.go
+!deploy/firm/edge/LICENSE-TAILSCALE
+!deploy/firm/recipient-relay/
+!deploy/firm/recipient-relay/go.mod
+!deploy/firm/recipient-relay/main.go
+!LICENSE-MIT
+!LICENSE-APACHE
+!NOTICE

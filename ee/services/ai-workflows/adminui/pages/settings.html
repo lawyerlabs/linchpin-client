@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Settings · Linchpin AI</title>
+  <link rel="stylesheet" href="/settings.css">
+  <script src="/passkeys.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to settings content</a>
+  <header class="bar">
+    <div class="bar-inner">
+      <span class="brand">Linchpin AI</span>
+      <form method="post" action="/auth/logout"><button type="submit">Sign out</button></form>
+    </div>
+  </header>
+  <div class="shell">
+    <nav class="directory" aria-label="Settings directory">
+      <p class="group-label">Access</p>
+      <ul><li><a href="#admin-access">Admin access</a></li></ul>
+      <p class="group-label">AI</p>
+      <ul><li><a href="/settings/providers">Provider connections</a></li>{{if .ModelSettings}}<li><a href="/settings/models">Models and access</a></li>{{end}}</ul>
+    </nav>
+    <main id="main" class="page" tabindex="-1">
+      <header class="page-heading"><h1>Settings</h1></header>
+      <section class="panel setting" aria-labelledby="admin-access">
+        <h2 id="admin-access" tabindex="-1">Admin access</h2>
+        <p>You are signed in as a firm administrator.</p>
+      </section>
+      <section class="panel setting auth-form" aria-labelledby="invite-heading">
+        <h2 id="invite-heading">Invite an administrator</h2>
+        <p>Verify with your passkey to create one invitation. The code expires in 10 minutes. Share it directly with the intended administrator and ask them to use <a href="/join">Join as an administrator</a>.</p>
+        <form id="passkey-form" data-purpose="invite-issue" method="post" action="/auth/invite-issue/begin">
+          <button type="submit" disabled>Verify and create invitation</button>
+        </form>
+        <div id="issued-invite" hidden>
+          <label for="issued-code">Invitation code</label>
+          <input id="issued-code" type="text" readonly autocomplete="off" spellcheck="false">
+        </div>
+        <form id="cancel-invite" method="post" action="/auth/invite/cancel">
+          <button type="submit">Cancel my outstanding invitation</button>
+        </form>
+        <p id="passkey-status" role="status">Use a current browser with passkey support and JavaScript enabled to create an invitation.</p>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

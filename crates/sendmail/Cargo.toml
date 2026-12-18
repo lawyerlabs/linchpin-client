@@ -1,0 +1,33 @@
+[package]
+name = "linchpin-sendmail"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Synchronous sendmail-compatible mail transport shared by Linchpin services"
+
+[lib]
+name = "linchpin_sendmail"
+path = "src/lib.rs"
+
+[dependencies]
+rustix = { version = "1.1.6", features = ["process"] }
+# SMTP transport: rustls (ring) with the OS verifier, versions already in the lockfile.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
+serde = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+serde_json = { workspace = true }
+# Test-only certificates for the loopback SMTP stub (MIT OR Apache-2.0).
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true

@@ -1,0 +1,524 @@
+{
+  "issue": 186,
+  "kind": "ephemeral synthetic native Sign sign-in proof (Linux)",
+  "generatedAt": "2026-12-14T14:20:07.301Z",
+  "repositoryHead": "ffd8e739fd86e6a0007fa51157e2f6f6c4bc21b3",
+  "workingTreeModified": true,
+  "authServerSha256": "3d56a85b335d795c6424c6746664731940c01d409a949413c63ad90a8dac9b67",
+  "probeSha256": "707e2a0bfebf5de8946b0a4f35f55ccaa58520a607cb0103a373e3208c934b66",
+  "browser": "Google Chrome 157.0.8103.38",
+  "ok": true,
+  "failure": null,
+  "checks": [
+    {
+      "id": "private_bus_owned",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "unreachable_bootstrap",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "unreachable_first_signin_is_distinct",
+      "passed": true,
+      "detail": {
+        "status": "Server configured. Not signed in.",
+        "message": "Server unreachable. Check the private network connection."
+      }
+    },
+    {
+      "id": "unreachable_did_not_launch_browser",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "unreachable_did_not_issue_or_save_credentials",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "unreachable-01-initial-signin_state_stable_across_capture",
+      "passed": true,
+      "detail": {
+        "before": "Server configured. Not signed in.",
+        "after": "Server configured. Not signed in."
+      }
+    },
+    {
+      "id": "persist_bootstrap",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "persist-01-connected_state_stable_across_capture",
+      "passed": true,
+      "detail": {
+        "before": "Server configured. Not signed in.",
+        "after": "Server configured. Not signed in."
+      }
+    },
+    {
+      "id": "persist_redirect_is_literal_loopback",
+      "passed": true,
+      "detail": "127.0.0.1"
+    },
+    {
+      "id": "persist_wrong_state_ignored",
+      "passed": true,
+      "detail": {
+        "http": 400,
+        "status": "Waiting for the browser. Finish signing in there, or cancel."
+      }
+    },
+    {
+      "id": "persist_right_state_bad_code_not_consumed",
+      "passed": true,
+      "detail": {
+        "http": 400,
+        "status": "Waiting for the browser. Finish signing in there, or cancel.",
+        "message": "An unrelated sign-in response was ignored. Continue in the browser."
+      }
+    },
+    {
+      "id": "persist_listener_closed_after_success",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "persist-02-signed-in_state_stable_across_capture",
+      "passed": true,
+      "detail": {
+        "before": "Last verified as Ada Synthetic",
+        "after": "Last verified as Ada Synthetic"
+      }
+    },
+    {
+      "id": "persist_one_device_one_code_consumed",
+      "passed": true,
+      "detail": {
+        "devices": 1,
+        "revoked": 0,
+        "access": 1,
+        "refresh": 1,
+        "refreshUsed": 0,
+        "refreshSealed": 0,
+        "codes": 1,
+        "consumed": 1,
+        "active": 1
+      }
+    },
+    {
+      "id": "persist_keyring_item_added",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "persist_owned_keyring_restarted",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "persist_fresh_app_starts_signed_out",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "persist_restored_after_restart",
+      "passed": true,
+      "detail": {
+        "status": "Last verified as Ada Synthetic",
+        "message": null
+      }
+    },
+    {
+      "id": "persist-03-restored-fresh-process_state_stable_across_capture",
+      "passed": true,
+      "detail": {
+        "before": "Last verified as Ada Synthetic",
+        "after": "Last verified as Ada Synthetic"
+      }
+    },
+    {
+      "id": "persist_refresh_rotated",
+      "passed": true,
+      "detail": {
+        "before": {
+          "refresh": 1,
+          "used": 0
+        },
+        "after": {
+          "refresh": 2,
+          "used": 1
+        }
+      }
+    },
+    {
+      "id": "revoke_bootstrap",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "revoke_redirect_is_literal_loopback",
+      "passed": true,
+      "detail": "127.0.0.1"
+    },
+    {
+      "id": "revoke_listener_closed_after_success",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "revoke_server_device_revoked",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "revoke_rejected_immediately",
+      "passed": true,
+      "detail": {
+        "status": "Server configured. Not signed in.",
+        "message": "This device was signed out remotely."
+      }
+    },
+    {
+      "id": "revoke-01-rejected_state_stable_across_capture",
+      "passed": true,
+      "detail": {
+        "before": "Server configured. Not signed in.",
+        "after": "Server configured. Not signed in."
+      }
+    },
+    {
+      "id": "disable_bootstrap",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "disable-01-member-signed-in_state_stable_across_capture",
+      "passed": true,
+      "detail": {
+        "before": "Last verified as Sam Synthetic",
+        "after": "Last verified as Sam Synthetic"
+      }
+    },
+    {
+      "id": "disable_rejected",
+      "passed": true,
+      "detail": {
+        "status": "Server configured. Not signed in.",
+        "message": "This account is disabled."
+      }
+    },
+    {
+      "id": "disable_message_distinct_from_revoked",
+      "passed": true,
+      "detail": {
+        "disabled": "This account is disabled.",
+        "revoked": "This device was signed out remotely."
+      }
+    },
+    {
+      "id": "disable-02-rejected_state_stable_across_capture",
+      "passed": true,
+      "detail": {
+        "before": "Server configured. Not signed in.",
+        "after": "Server configured. Not signed in."
+      }
+    },
+    {
+      "id": "signout_bootstrap",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "signout_redirect_is_literal_loopback",
+      "passed": true,
+      "detail": "127.0.0.1"
+    },
+    {
+      "id": "signout_listener_closed_after_success",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "signout_keyring_item_present",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "signout_status",
+      "passed": true,
+      "detail": {
+        "status": "Server configured. Not signed in.",
+        "message": "Signed out on this device and the server."
+      }
+    },
+    {
+      "id": "signout-01-signed-out_state_stable_across_capture",
+      "passed": true,
+      "detail": {
+        "before": "Server configured. Not signed in.",
+        "after": "Server configured. Not signed in."
+      }
+    },
+    {
+      "id": "signout_server_revoked",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "signout_protected_copy_deleted",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "signout_fresh_restore_not_signed_in",
+      "passed": true,
+      "detail": {
+        "status": "Server configured. Not signed in.",
+        "message": null
+      }
+    },
+    {
+      "id": "signout-02-fresh-restore_state_stable_across_capture",
+      "passed": true,
+      "detail": {
+        "before": "Server configured. Not signed in.",
+        "after": "Server configured. Not signed in."
+      }
+    },
+    {
+      "id": "cancel_bootstrap",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "cancel_listener_open_while_waiting",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "cancel-01-waiting_state_stable_across_capture",
+      "passed": true,
+      "detail": {
+        "before": "Waiting for the browser. Finish signing in there, or cancel.",
+        "after": "Waiting for the browser. Finish signing in there, or cancel."
+      }
+    },
+    {
+      "id": "cancel_listener_closed",
+      "passed": true,
+      "detail": {
+        "status": "Server configured. Not signed in.",
+        "message": "Sign-in cancelled."
+      }
+    },
+    {
+      "id": "cancel-02-cancelled_state_stable_across_capture",
+      "passed": true,
+      "detail": {
+        "before": "Server configured. Not signed in.",
+        "after": "Server configured. Not signed in."
+      }
+    },
+    {
+      "id": "timeout_listener_closed",
+      "passed": true,
+      "detail": {
+        "status": "Server configured. Not signed in.",
+        "message": "Sign-in timed out."
+      }
+    },
+    {
+      "id": "cancel-03-timed-out_state_stable_across_capture",
+      "passed": true,
+      "detail": {
+        "before": "Server configured. Not signed in.",
+        "after": "Server configured. Not signed in."
+      }
+    },
+    {
+      "id": "cancel_nothing_issued_or_stored",
+      "passed": true,
+      "detail": {
+        "devices": 0,
+        "revoked": 0,
+        "access": 0,
+        "refresh": 0,
+        "refreshUsed": 0,
+        "refreshSealed": 0,
+        "codes": 0,
+        "consumed": 0,
+        "active": 1
+      }
+    },
+    {
+      "id": "peer_budget_respected",
+      "passed": true,
+      "detail": {
+        "persist": 2,
+        "revoke": 1,
+        "disable": 2,
+        "signout": 1
+      }
+    },
+    {
+      "id": "address_budget_respected",
+      "passed": true,
+      "detail": {
+        "persist:ada.186@example.invalid": 1,
+        "revoke:ada.186@example.invalid": 1,
+        "disable:ada.186@example.invalid": 1,
+        "disable:sam.186@example.invalid": 1,
+        "signout:ada.186@example.invalid": 1
+      }
+    },
+    {
+      "id": "no_page_errors",
+      "passed": true,
+      "detail": 0
+    }
+  ],
+  "budget": {
+    "peer": {
+      "persist": 2,
+      "revoke": 1,
+      "disable": 2,
+      "signout": 1
+    },
+    "address": {
+      "persist:ada.186@example.invalid": 1,
+      "revoke:ada.186@example.invalid": 1,
+      "disable:ada.186@example.invalid": 1,
+      "disable:sam.186@example.invalid": 1,
+      "signout:ada.186@example.invalid": 1
+    }
+  },
+  "evidence": {
+    "screenshots": [
+      "/tmp/linchpin-auth-186-native-proof/shots/unreachable-01-initial-signin.png",
+      "/tmp/linchpin-auth-186-native-proof/shots/persist-01-connected.png",
+      "/tmp/linchpin-auth-186-native-proof/shots/persist-02-signed-in.png",
+      "/tmp/linchpin-auth-186-native-proof/shots/persist-03-restored-fresh-process.png",
+      "/tmp/linchpin-auth-186-native-proof/shots/revoke-01-rejected.png",
+      "/tmp/linchpin-auth-186-native-proof/shots/disable-01-member-signed-in.png",
+      "/tmp/linchpin-auth-186-native-proof/shots/disable-02-rejected.png",
+      "/tmp/linchpin-auth-186-native-proof/shots/signout-01-signed-out.png",
+      "/tmp/linchpin-auth-186-native-proof/shots/signout-02-fresh-restore.png",
+      "/tmp/linchpin-auth-186-native-proof/shots/cancel-01-waiting.png",
+      "/tmp/linchpin-auth-186-native-proof/shots/cancel-02-cancelled.png",
+      "/tmp/linchpin-auth-186-native-proof/shots/cancel-03-timed-out.png"
+    ],
+    "consoleErrorCount": 4,
+    "pageErrorCount": 0,
+    "captureManifest": [
+      {
+        "file": "cancel-01-waiting.accesskit.json",
+        "sha256": "937e93f9c39e0dbca25f639394c64d2febf41d805cec96c671e2f9ed1b93b299"
+      },
+      {
+        "file": "cancel-01-waiting.png",
+        "sha256": "4c91914fae437ef15205509775d7537070f411bf63add6b0ab1d0fcc95eb283a"
+      },
+      {
+        "file": "cancel-02-cancelled.accesskit.json",
+        "sha256": "ddf34e2e76834d71deda4d658d6a1459977e94446af4e8abae10770e681aca1d"
+      },
+      {
+        "file": "cancel-02-cancelled.png",
+        "sha256": "59d6b593fe2596d7b0093f36825861bed973e308fbf3422c8b2a1a5e72055de2"
+      },
+      {
+        "file": "cancel-03-timed-out.accesskit.json",
+        "sha256": "26cc981b368d6810c20c10f0737b31c5563896cee2348f64a10caae8d3a99a0d"
+      },
+      {
+        "file": "cancel-03-timed-out.png",
+        "sha256": "4c91914fae437ef15205509775d7537070f411bf63add6b0ab1d0fcc95eb283a"
+      },
+      {
+        "file": "disable-01-member-signed-in.accesskit.json",
+        "sha256": "03d7c97d22765b82dbb1fd5d476ddbec8702848847ad09dcf87fecd4f3b649a1"
+      },
+      {
+        "file": "disable-01-member-signed-in.png",
+        "sha256": "33d96cd5198f5f31d7182e0b6b99451af85822186dbed8c6efd5069ae8efe9ce"
+      },
+      {
+        "file": "disable-02-rejected.accesskit.json",
+        "sha256": "4aa6d27eb52d862ec4c668b69391c5b4d4eba08babe4076129c03854aec0ec5f"
+      },
+      {
+        "file": "disable-02-rejected.png",
+        "sha256": "5637f95d27fcd86f9dcd648a6c195efde9ce96833d9a94441e9a5e91c78f5dd8"
+      },
+      {
+        "file": "persist-01-connected.accesskit.json",
+        "sha256": "3d94429498ab5aa882482ee8e100aaa175d3e0de163c35dd5d20900921e59d42"
+      },
+      {
+        "file": "persist-01-connected.png",
+        "sha256": "28742cfbca8452dda12de1382a2df73cfc3967a65d2a6802b1797060170bd430"
+      },
+      {
+        "file": "persist-02-signed-in.accesskit.json",
+        "sha256": "af445f4030c7dda8e5759c44b2143bf6ea79c412cbfd38a49cc28442ac7574de"
+      },
+      {
+        "file": "persist-02-signed-in.png",
+        "sha256": "002db55c69446b304bc0c4e2fd7901baf48c305ab51638bb4649495de59e21bb"
+      },
+      {
+        "file": "persist-03-restored-fresh-process.accesskit.json",
+        "sha256": "ca76461282b75339f52226574fd9a38cc1880cc921f852645d31453623d9bc8b"
+      },
+      {
+        "file": "persist-03-restored-fresh-process.png",
+        "sha256": "002db55c69446b304bc0c4e2fd7901baf48c305ab51638bb4649495de59e21bb"
+      },
+      {
+        "file": "revoke-01-rejected.accesskit.json",
+        "sha256": "2742a2b3af782a5b4baf4ac4108a232f32538f3693ee3d6b2bbf1b78e9527043"
+      },
+      {
+        "file": "revoke-01-rejected.png",
+        "sha256": "8ce41ed0eac3aa795715642d889b832fbfcd169904c27da61928faee2cf54982"
+      },
+      {
+        "file": "signout-01-signed-out.accesskit.json",
+        "sha256": "a5ac5a206f41f8c90554bbe7f86a8f4750bb2bed87539f5e1059f7489dac8b4b"
+      },
+      {
+        "file": "signout-01-signed-out.png",
+        "sha256": "2b787afe5c1a3a0387b3a9234b7961bd89672117d8c2b61f2c98f919e6c68435"
+      },
+      {
+        "file": "signout-02-fresh-restore.accesskit.json",
+        "sha256": "11117495bb86a2789a5059e9964364a18cd994dab37d97096a404294fd036d10"
+      },
+      {
+        "file": "signout-02-fresh-restore.png",
+        "sha256": "f1b6a752d67b2fbcfc77e145f04b4bc8a7a748a6d6233f41ab14e05df4d163a0"
+      },
+      {
+        "file": "unreachable-01-initial-signin.accesskit.json",
+        "sha256": "12dfd97b97460b38702e195e80a94dde7c570eae64fdfb306dc46e885b443e84"
+      },
+      {
+        "file": "unreachable-01-initial-signin.png",
+        "sha256": "efe48fb56bdbd48d22ad6a44b579c45fec9df9417307e86370e8bbeed753de61"
+      }
+    ],
+    "note": "Capture files remain ephemeral under /tmp; hashes record the artifacts inspected. All 12 paired AccessKit trees were inspected; representative images were visually reviewed. No real screen reader was used."
+  },
+  "limitations": [
+    "Linux only, on owned Xvfb displays with a private dbus-daemon and an isolated GNOME Keyring secrets daemon; not a real desktop session.",
+    "Synthetic TLS: owned throwaway CA and auth.localhost leaf. The native client verified it via Trust::Roots; Chrome alone ran with --ignore-certificate-errors.",
+    "Fake sendmail; synthetic identities; email-code sign-in only (no passkey, hardware or platform authenticator).",
+    "UI actions use production Account methods via stdin, not keyboard; native keyboard and screen-reader behaviour are not covered here.",
+    "Refresh rotation is observed only if restore performs a refresh; the check fails rather than assumes it.",
+    "No deployment, network, or penetration testing."
+  ]
+}

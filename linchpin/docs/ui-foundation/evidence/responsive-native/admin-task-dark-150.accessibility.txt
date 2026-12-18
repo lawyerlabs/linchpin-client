@@ -1,0 +1,20 @@
+application: linchpin-admin
+  frame:  [390 × 760]
+    panel: 
+      toggle button: Task [80 × 90]
+      toggle button: Navigate [114 × 90]
+      toggle button: Evidence [116 × 90]
+    panel: 
+      label: Linchpin Admin [127 × 24]
+      heading: System & backups [254 × 39]
+      label: Synthetic fixture. No firm services contacted. [278 × 63]
+      label: Service availability and backup readiness are checked separately. [345 × 96]
+      label: Service availability [203 × 30]
+      label: The synthetic Sign and Share services responded. [324 × 62]
+      button: Check service availability [284 × 51]
+      label: Backup readiness [192 × 30]
+      label: Unverified. No backup evidence is connected. [350 × 35]
+      button: AI provider connections [267 × 0]
+      button: AI model configuration [257 × 0]
+      scroll bar:  [15 × 382]
+    status bar: 

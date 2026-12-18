@@ -1,0 +1,96 @@
+//! Deployment-wide quota, recorded in the same transaction as publication.
+
+use super::entitlement::{PlanStatus, observe_plan};
+use super::{Result, Store};
+use crate::{ApiError, entitlement::valid_installation_id};
+use chrono::{DateTime, Datelike, Months};
+use linchpin_share_workflow::wire::ErrorCode;
+use rusqlite::{Transaction, params};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+const FREE_LIMIT: u64 = 5;
+
+pub(super) struct PlanAuthority {
+    deployment_id: String,
+    trusted_keys: BTreeMap<String, [u8; 32]>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct ShareUsage {
+    pub plan: PlanStatus,
+    pub used: u64,
+    /// Absent for a current paid Share grant.
+    pub limit: Option<u64>,
+    pub remaining: Option<u64>,
+    pub resets_at: i64,
+    pub observed_at: i64,
+    pub entitlement_expires_at: Option<i64>,
+}
+
+impl Store {
+    /// Bind the entire Share router to one provisioned deployment. The
+    /// composition root owns the configuration and key set.
+    pub fn with_plan_authority(mut self, deployment_id: String, trusted_keys: BTreeMap<String, [u8; 32]>) -> Result<Self> {
+        if !valid_installation_id(&deployment_id) {
+            return Err(ErrorCode::InvalidRequest.into());
+        }
+        self.plan = Some(Arc::new(PlanAuthority { deployment_id, trusted_keys }));
+        Ok(self)
+    }
+
+    /// Apply an activation already admitted by the private management handler.
+    /// The deadline is measured from its Auth effect request, and checked
+    /// after obtaining the SQLite transaction. Disclosure requires a fresh,
+    /// separate Auth check at the management boundary.
+    pub fn activate_bound_plan_before(&self, receipt: &str, effect_expires: std::time::Instant) -> Result<PlanStatus> {
+        let plan = self.plan.as_deref().ok_or(ApiError(ErrorCode::ServiceUnavailable))?;
+        self.activate_plan_effect(&plan.deployment_id, receipt, |id| plan.trusted_keys.get(id).copied(), Some(effect_expires))
+    }
+
+    /// Service-owned snapshot for a caller already admitted by private staff
+    /// authorization. Missing or unverifiable plans return unavailable.
+    pub fn plan_usage(&self) -> Result<ShareUsage> {
+        let plan = self.plan.as_deref().ok_or(ApiError(ErrorCode::ServiceUnavailable))?;
+        self.tx(|tx, now| plan.snapshot(tx, now).map(|(status, _)| status))
+    }
+}
+
+impl PlanAuthority {
+    pub(super) fn snapshot(&self, tx: &Transaction<'_>, now: i64) -> Result<(ShareUsage, i64)> {
+        let (plan, entitlement_expires_at) = observe_plan(tx, now, &self.deployment_id, |id| self.trusted_keys.get(id).copied())?;
+        let limit = match plan {
+            PlanStatus::Free | PlanStatus::Expired => Some(FREE_LIMIT),
+            PlanStatus::Active => None,
+            PlanStatus::Unavailable => return Err(ErrorCode::ServiceUnavailable.into()),
+        };
+        let date = DateTime::from_timestamp(now, 0).and_then(|now| now.date_naive().with_day(1)).ok_or(ApiError(ErrorCode::ServiceUnavailable))?;
+        let boundary = |date: chrono::NaiveDate| date.and_hms_opt(0, 0, 0).map(|midnight| midnight.and_utc().timestamp());
+        let month_start = boundary(date).ok_or(ApiError(ErrorCode::ServiceUnavailable))?;
+        let resets_at = date.checked_add_months(Months::new(1)).and_then(boundary).ok_or(ApiError(ErrorCode::ServiceUnavailable))?;
+        let used = tx.query_row("SELECT COUNT(*) FROM publication_usage WHERE month_start = ?1", [month_start], |row| row.get(0))?;
+        Ok((
+            ShareUsage {
+                plan,
+                used,
+                limit,
+                remaining: limit.map(|limit| limit.saturating_sub(used)),
+                resets_at,
+                observed_at: now,
+                entitlement_expires_at,
+            },
+            month_start,
+        ))
+    }
+
+    /// The caller commits this transaction even on quota refusal so a verified
+    /// time observation cannot be rolled back along with a denied publication.
+    pub(super) fn record_publication(&self, tx: &Transaction<'_>, now: i64, share_id: &str) -> Result<bool> {
+        let (status, month_start) = self.snapshot(tx, now)?;
+        if status.remaining == Some(0) {
+            return Ok(false);
+        }
+        tx.execute("INSERT INTO publication_usage (share_id, month_start) VALUES (?1, ?2)", params![share_id, month_start])?;
+        Ok(true)
+    }
+}

@@ -1,0 +1,17 @@
+# Staff shell slice (#273)
+
+The Rust-rendered shell surrounds the existing work areas without moving their controls or changing product operations. Profile links to the existing `/app/admin` plan and usage route; Auth remains responsible for account management. Settings and Assistant state their unavailability. Native disclosures make the surrounding panels keyboard operable without additional browser script or cross-route state.
+
+The rail reuses the original Linchpin icon geometry recorded in the [approved prototype provenance](../../linchpin/plans/prototypes/current/staff-web-workspace-provenance.md). The browser guard now treats Share's form submission as Review, not completion; a reset clears unsaved form state, and an update from another tab does not reload an active draft.
+
+Linux verification: workspace formatting, 98 scoped Staff Web tests and Clippy passed. The synthetic browser shell test used real local Auth and verified keyboard skip/collapse, navigation, Profile → Plan & usage and the Review guard, with screenshots and ARIA snapshots at 1440, 850 and 390 CSS pixels. The Sign browser harness passed the accepted case and passed recovery on a focused rerun (the first combined run returned disconnected before any firm request). No #280 Windows, human screen-reader, integrated product or visual acceptance is implied.
+
+The follow-through groups the real Share and Sign controls into Workspace and Tools tabs, with keyboard arrow traversal and shortcuts in collapsed panels. Share appends files, displays supported raster previews locally, shows metadata otherwise, and keeps its current link-settings context. Visiting other staff apps from Share retains its files, note, preview selection and current review in this tab. Each switch fetches a fresh authorized page; a changed or rejected session discards the retained view. Reload recovery is not offered. Busy protections for Share and Sign are independent. Sign retains its existing WASM PDF view, field editing, explicit Send and durable recovery.
+
+The Linux browser rehearsal with real local Auth and compiled Share WASM checks two files, local image rendering, review, switching away and back, and clearing the view after session change. The compiled Sign WASM was separately exercised in accepted-send and lost-response recovery against local test stubs. No protected response, draft or file is intentionally cached to disk by the shell.
+
+After rebasing onto `402d82d2f`, all 99 Staff Web tests, scoped Clippy, local Auth plus Share browser checks, and both Sign browser journeys passed on Linux. The shell browser regression also checks that a failed Sign module boot offers a separate tab without losing the retained Share review.
+
+The interaction code is a draft for browser testing, not an amendment to ADR 0014. Before landing, move the new handwritten tab, preview and workspace-navigation code into an approved Rust/WASM path, or obtain an explicit ADR amendment covering that narrowly scoped browser code.
+
+Remaining differences from the prototype include polished matching rail geometry and context tooltip, firm identity/search integration, PDF page thumbnails and multipage Share previews. Do not imply these exist. Windows #280 still needs a supported Edge tab and installed-PWA run on the final candidate, including one-session recovery after the audience-budget fix, revocation, update protection and a human screen-reader pass. Do not treat the previous integrated Windows run without this shell as render or interaction qualification.

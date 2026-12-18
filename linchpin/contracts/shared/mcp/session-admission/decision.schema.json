@@ -1,0 +1,1 @@
+{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"decision.schema.json","type":"object","additionalProperties":false,"required":["decision","reason","contract_version"],"properties":{"decision":{"type":"string","enum":["allowed","denied","unavailable"]},"reason":{"type":"string","minLength":1},"contract_version":{"const":1}}}

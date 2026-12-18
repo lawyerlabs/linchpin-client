@@ -1,0 +1,5 @@
+# Staff Web: shared task workspace (#273)
+
+Sign and Share use a common task toolbar, docked panel treatment and compact rails. Tools starts collapsed, and the app rail remains in view as the workspace scrolls. Share offers Add files in the empty preview and returns focus to the preview after direct file selection on narrow screens. The toolbar opens the existing Review controls; it does not send or publish. Sign status and recovery actions stay available when Tools is collapsed.
+
+Verified with the Staff Web package tests, the synthetic Share shell browser suite, and both actual-binary Sign send scenarios (accepted and lost-response recovery, one provider POST each). Checked rendered toolbar states and paired accessibility trees at 1440, 850 and 390 CSS px, plus the no-JavaScript fallbacks. Auth and product WASM binaries were reused from compatible local builds. This is not full prototype alignment or Windows screen-reader qualification. Profile/Admin, Settings, Auth styling and further preview capabilities are separate work.

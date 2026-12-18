@@ -1,0 +1,176 @@
+{
+  "schema": 1,
+  "description": "Synthetic LP2 Ed25519 vectors for annual bundle verification; public keys and signed synthetic claims only, no private key. An LP2 receipt is valid only under a key ID starting with lp2-, an LP1 receipt is invalid under one, and an LP2 period may not exceed 5*366*86400 seconds. Key k1 is a non-lp2 key that must not validate LP2.",
+  "keys": {
+    "lp2-k1": "TVP1iWBS_84464P1iYE1AK4KcXo2Eh-tUNxti44kVGE",
+    "k1": "gjO7A7OQmTZahr_q1Zhp4aF4Bu91dtqB2pub1m8794c",
+    "lp2-authority-test": "IMkWe6QzpzzpAtx-QMrBcqI2cOVzrngEOxRZ-ZkOHr4"
+  },
+  "vectors": [
+    {
+      "name": "annual_bundle_valid",
+      "token": "LP2.lp2-k1.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJyZXZpc2lvbiI6MSwiaXNzdWVkX2F0IjoxODAwMDAwMDAwLCJleHBpcmVzX2F0IjoxODMxNjIyNDAwLCJmZWF0dXJlcyI6WyJzaWduLnVubGltaXRlZF9zZW5kcyIsInNoYXJlLnVubGltaXRlZF9jcmVhdGlvbnMiXX0._SwpQdG9kuJe46ez5uoSJmRqC1ZDkFz5ZGR4iPvQ09NalYLJ3KrmutyGRDWxUx6lQWXj2LEr8h9X1EOa8V-gDA",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "valid",
+      "receipt": {
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "revision": 1,
+        "issued_at": 1800000000,
+        "expires_at": 1831622400,
+        "features": [
+          "sign.unlimited_sends",
+          "share.unlimited_creations"
+        ]
+      }
+    },
+    {
+      "name": "early_renewal_beyond_one_year",
+      "token": "LP2.lp2-k1.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJyZXZpc2lvbiI6MiwiaXNzdWVkX2F0IjoxODAwMDAwMDAwLCJleHBpcmVzX2F0IjoxODYwNDgwMDAwLCJmZWF0dXJlcyI6WyJzaWduLnVubGltaXRlZF9zZW5kcyIsInNoYXJlLnVubGltaXRlZF9jcmVhdGlvbnMiXX0.NM7m6pn9VBe2u0w7uE3QIi7cvoWBBlEf4tor5MZvbePrY2ERT2ns-z9UgVIcQj27JPsZjnl4ekibc3i1XzxlAw",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "valid",
+      "receipt": {
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "revision": 2,
+        "issued_at": 1800000000,
+        "expires_at": 1860480000,
+        "features": [
+          "sign.unlimited_sends",
+          "share.unlimited_creations"
+        ]
+      }
+    },
+    {
+      "name": "annual_expiry",
+      "token": "LP2.lp2-k1.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJyZXZpc2lvbiI6MSwiaXNzdWVkX2F0IjoxODAwMDAwMDAwLCJleHBpcmVzX2F0IjoxODMxNjIyNDAwLCJmZWF0dXJlcyI6WyJzaWduLnVubGltaXRlZF9zZW5kcyIsInNoYXJlLnVubGltaXRlZF9jcmVhdGlvbnMiXX0._SwpQdG9kuJe46ez5uoSJmRqC1ZDkFz5ZGR4iPvQ09NalYLJ3KrmutyGRDWxUx6lQWXj2LEr8h9X1EOa8V-gDA",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1831622400,
+      "status": "expired",
+      "receipt": {
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "revision": 1,
+        "issued_at": 1800000000,
+        "expires_at": 1831622400,
+        "features": [
+          "sign.unlimited_sends",
+          "share.unlimited_creations"
+        ]
+      }
+    },
+    {
+      "name": "wrong_installation",
+      "token": "LP2.lp2-k1.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJyZXZpc2lvbiI6MSwiaXNzdWVkX2F0IjoxODAwMDAwMDAwLCJleHBpcmVzX2F0IjoxODMxNjIyNDAwLCJmZWF0dXJlcyI6WyJzaWduLnVubGltaXRlZF9zZW5kcyIsInNoYXJlLnVubGltaXRlZF9jcmVhdGlvbnMiXX0._SwpQdG9kuJe46ez5uoSJmRqC1ZDkFz5ZGR4iPvQ09NalYLJ3KrmutyGRDWxUx6lQWXj2LEr8h9X1EOa8V-gDA",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3302",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": null
+    },
+    {
+      "name": "single_feature_is_not_bundle",
+      "token": "LP2.lp2-k1.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJyZXZpc2lvbiI6MSwiaXNzdWVkX2F0IjoxODAwMDAwMDAwLCJleHBpcmVzX2F0IjoxODMxNjIyNDAwLCJmZWF0dXJlcyI6WyJzaWduLnVubGltaXRlZF9zZW5kcyJdfQ.rEm0dz6CUqkNefsYGSljcbSCQPgHtkhMjDnCe-b7foo11qdIrjUbm8HdzKMP7Azseydz2ypIztZ-OB3xwr-CAQ",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": null
+    },
+    {
+      "name": "duplicate_feature",
+      "token": "LP2.lp2-k1.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJyZXZpc2lvbiI6MSwiaXNzdWVkX2F0IjoxODAwMDAwMDAwLCJleHBpcmVzX2F0IjoxODMxNjIyNDAwLCJmZWF0dXJlcyI6WyJzaWduLnVubGltaXRlZF9zZW5kcyIsInNoYXJlLnVubGltaXRlZF9jcmVhdGlvbnMiLCJzaWduLnVubGltaXRlZF9zZW5kcyJdfQ.oOpzalvLIA3i21OW5cFAEd1W8mf0IvVSN5D61Bv1JG_oK8bKve8nbxbcbnLcVZira0CEbJgbnR_Hh-8s7jBAAA",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": null
+    },
+    {
+      "name": "duplicate_field",
+      "token": "LP2.lp2-k1.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJyZXZpc2lvbiI6MSwicmV2aXNpb24iOjIsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTgzMTYyMjQwMCwiZmVhdHVyZXMiOlsic2lnbi51bmxpbWl0ZWRfc2VuZHMiLCJzaGFyZS51bmxpbWl0ZWRfY3JlYXRpb25zIl19.KRBKzM0S_l5xLuJKsUUjFjYG1oR38iSy6iK0AWBuIHFYG1_w-hhtaldOYGtYdOj7i-MhqRAv-wyMO2W_H9p9BA",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": null
+    },
+    {
+      "name": "unknown_version",
+      "token": "LP3.lp2-k1.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJyZXZpc2lvbiI6MSwiaXNzdWVkX2F0IjoxODAwMDAwMDAwLCJleHBpcmVzX2F0IjoxODMxNjIyNDAwLCJmZWF0dXJlcyI6WyJzaWduLnVubGltaXRlZF9zZW5kcyIsInNoYXJlLnVubGltaXRlZF9jcmVhdGlvbnMiXX0.YUNfb8GsLsERjuImobmmuPa1zX93ZFyJDh8IuugS9YUP5PnfvzdQxdQ4iu-KgGs142Yi2HX0zfNzu4cPn6ehDQ",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": null
+    },
+    {
+      "name": "old_version_still_limited",
+      "token": "LP1.k1.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJyZXZpc2lvbiI6MSwiaXNzdWVkX2F0IjoxODAwMDAwMDAwLCJleHBpcmVzX2F0IjoxODMxNjIyNDAwLCJmZWF0dXJlcyI6WyJzaWduLnVubGltaXRlZF9zZW5kcyIsInNoYXJlLnVubGltaXRlZF9jcmVhdGlvbnMiXX0.fySiTi8ADvzk2KnzsGcYjixRU84LqqanH7SJAvxgCc1dK59rFCGsCuDjxiSZVG2lDHmwMhjkYdEW0_MQNXhOBg",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": null
+    },
+    {
+      "name": "future_issuance",
+      "token": "LP2.lp2-k1.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJyZXZpc2lvbiI6MSwiaXNzdWVkX2F0IjoxODAwMDAwMDAwLCJleHBpcmVzX2F0IjoxODMxNjIyNDAwLCJmZWF0dXJlcyI6WyJzaWduLnVubGltaXRlZF9zZW5kcyIsInNoYXJlLnVubGltaXRlZF9jcmVhdGlvbnMiXX0._SwpQdG9kuJe46ez5uoSJmRqC1ZDkFz5ZGR4iPvQ09NalYLJ3KrmutyGRDWxUx6lQWXj2LEr8h9X1EOa8V-gDA",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1799999999,
+      "status": "invalid",
+      "receipt": null
+    },
+    {
+      "name": "lp2_under_non_lp2_key_id",
+      "token": "LP2.k1.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJyZXZpc2lvbiI6MSwiaXNzdWVkX2F0IjoxODAwMDAwMDAwLCJleHBpcmVzX2F0IjoxODMxNjIyNDAwLCJmZWF0dXJlcyI6WyJzaWduLnVubGltaXRlZF9zZW5kcyIsInNoYXJlLnVubGltaXRlZF9jcmVhdGlvbnMiXX0.89HXYr61tEYypYBO1f_y4_6hBeLf-S7uRnP8HXbViBqIksL3R4wIHPtKrzUGTl9RtiCls_ciHI1HKWygxedFAw",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": null
+    },
+    {
+      "name": "lp1_under_lp2_key_id",
+      "token": "LP1.lp2-k1.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJyZXZpc2lvbiI6MSwiaXNzdWVkX2F0IjoxODAwMDAwMDAwLCJleHBpcmVzX2F0IjoxODAwNjA0ODAwLCJmZWF0dXJlcyI6WyJzaWduLnVubGltaXRlZF9zZW5kcyIsInNoYXJlLnVubGltaXRlZF9jcmVhdGlvbnMiXX0.elmDDCkRdBqHWwBlck1o8CkoE1cVAIKQayxKo7ctatQrXuQ-zl0xnBhxF6OxaPJ5u38T8NbgPib0RL33axYyDA",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": null
+    },
+    {
+      "name": "lp2_over_five_years",
+      "token": "LP2.lp2-k1.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJyZXZpc2lvbiI6MSwiaXNzdWVkX2F0IjoxODAwMDAwMDAwLCJleHBpcmVzX2F0IjoxOTU4MTEyMDAxLCJmZWF0dXJlcyI6WyJzaWduLnVubGltaXRlZF9zZW5kcyIsInNoYXJlLnVubGltaXRlZF9jcmVhdGlvbnMiXX0.pKFb6OOrFYPg_9KhJDjaiQ7vyCiljc2JF2WcuDh0Ad7tkvrm4fgXi5n8rJRJ1mSpIyT4acAcOE9w-pc792MmDg",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": null
+    },
+    {
+      "name": "lp2_at_five_year_ceiling",
+      "token": "LP2.lp2-k1.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJyZXZpc2lvbiI6MSwiaXNzdWVkX2F0IjoxODAwMDAwMDAwLCJleHBpcmVzX2F0IjoxOTU4MTEyMDAwLCJmZWF0dXJlcyI6WyJzaWduLnVubGltaXRlZF9zZW5kcyIsInNoYXJlLnVubGltaXRlZF9jcmVhdGlvbnMiXX0.LHLXvY-c1qqrl7hhcGTTV3LU4vc0FRytvxl1le5zkCjJPdnUTjabpADdKVVU8qNJKQO-OAlBh8EWt_qLuPhdBQ",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "valid",
+      "receipt": {
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "revision": 1,
+        "issued_at": 1800000000,
+        "expires_at": 1958112000,
+        "features": [
+          "sign.unlimited_sends",
+          "share.unlimited_creations"
+        ]
+      }
+    },
+    {
+      "name": "authority_issued_bundle",
+      "token": "LP2.lp2-authority-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJyZXZpc2lvbiI6MSwiaXNzdWVkX2F0IjoxODAwMDAwMDAwLCJleHBpcmVzX2F0IjoxODMxNjIyNDAwLCJmZWF0dXJlcyI6WyJzaWduLnVubGltaXRlZF9zZW5kcyIsInNoYXJlLnVubGltaXRlZF9jcmVhdGlvbnMiXX0.2-tsDGDtaae-axy8tqdUvsu9FkYMwyBbEHqgpN-92_vjwQD5GBMFBHbqCLCvNm_furHzTooMCCJd-eTNNhc4Cg",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "valid",
+      "receipt": {
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "revision": 1,
+        "issued_at": 1800000000,
+        "expires_at": 1831622400,
+        "features": [
+          "sign.unlimited_sends",
+          "share.unlimited_creations"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,340 @@
+Linchpin
+Copyright (c) 2026 LawyerLabs Inc. and the Linchpin contributors.
+
+Except where a file or directory carries a different licence, this repository is
+dual-licensed under the terms in LICENSE-MIT and LICENSE-APACHE. First-party files
+under ee/ are governed by ee/LICENSE and are not open source (see LICENSE).
+Third-party and imported files retain their own copyright, licence and notice
+requirements, listed below.
+
+The Linchpin name, wordmark, logos and the Linchpin wheel mark are trademarks of
+LawyerLabs Inc. They are not open source and are not covered by the licence above.
+Brand assets shipped in this repository (for example the Setup logo and window icon
+under apps/firm-setup/assets/, and the staff browser icons under
+services/linchpin-web/assets/) are operator-authorized use only; per-asset
+provenance and rights are recorded in ATTRIBUTION.md.
+
+Inherited WordCraft and Craft material
+Copyright (c) 2026 ArtCraft Team and the WordCraft contributors.
+Licensed under the MIT License or the Apache License, Version 2.0, at your option
+(LICENSE-MIT, LICENSE-APACHE).
+
+The ArtCraft name, wordmark and logos are trademarks of the ArtCraft Team. They are
+not open source and are not covered by the license above; their terms are in the
+ArtCraft brand terms file (docs/brand/LICENSE-brand.txt) distributed with the
+upstream WordCraft source, which is not included in this repository.
+
+Third-party material
+
+Linchpin Share uses unmodified ring 0.17.14 (Apache-2.0 AND ISC) and
+base64 0.23.1 (MIT OR Apache-2.0) to verify signed plan receipts.
+Preserve the upstream licence and notice files in distributions:
+https://crates.io/crates/ring/0.17.14
+https://crates.io/crates/base64/0.23.1
+
+Linchpin Auth uses unmodified psl 2.1.278 and psl-types 2.0.11 (MIT OR
+Apache-2.0), rustix 1.1.6 (Apache-2.0 WITH LLVM-exception OR Apache-2.0
+OR MIT), hmac 0.13.0 and sha2 0.11.1 (each MIT OR Apache-2.0), and
+zeroize 1.9.1 (MIT OR Apache-2.0). Sources and upstream licence files are
+available in the corresponding crates.io packages: https://crates.io/crates/psl/2.1.278,
+https://crates.io/crates/psl-types/2.0.11,
+https://crates.io/crates/rustix/1.1.6, https://crates.io/crates/hmac/0.13.0,
+https://crates.io/crates/sha2/0.11.1, and
+https://crates.io/crates/zeroize/1.9.1. Preserve their licence files in distributions.
+
+Linchpin Auth also uses unmodified webauthn-rs 0.6.3, webauthn-rs-core 0.6.3,
+webauthn-rs-proto 0.6.3, webauthn-attestation-ca 0.6.3 and crypto-glue 0.2.3
+under MPL-2.0. Their source and licence files are available at:
+https://crates.io/crates/webauthn-rs/0.6.3
+https://crates.io/crates/webauthn-rs-core/0.6.3
+https://crates.io/crates/webauthn-rs-proto/0.6.3
+https://crates.io/crates/webauthn-attestation-ca/0.6.3
+https://crates.io/crates/crypto-glue/0.2.3
+No source from these packages is modified or vendored here. Distributions
+must retain their licence and notice files and this source-availability notice.
+
+
+This product bundles third-party material under its own licenses, listed below. The per-file
+list (author, source, license) is in ATTRIBUTION.md.
+
+The separate Linchpin AI admin console has its own third-party dependency notices in
+ee/services/ai-workflows/adminui/NOTICE.
+
+- Inter (used through the Craft default font stack; licence text in assets/fonts/OFL-Inter.txt) — SIL Open Font License 1.1.
+- No Source Sans 3, Source Serif 4 or JetBrains Mono font files are shipped in this repository.
+- Japanese fonts (craft-fonts): builds made with craft-fonts (CRAFT_FONTS_DIR; all official
+  releases) embed the fonts listed in
+  https://github.com/storytold/craft-fonts/blob/main/ATTRIBUTION.md (BIZ UDPGothic, BIZ UDMincho,
+  Shippori Mincho), under the SIL Open Font License 1.1. Their licence texts ship with the
+  packages as OFL-<family>.txt. Builds without CRAFT_FONTS_DIR do not include them.
+- Language data (craft-i18n): the word lists, dictionaries and hyphenation patterns below are embedded at build
+  time from https://github.com/storytold/craft-i18n (language-data/, CRAFT_I18N_DIR at the commit
+  in craft-i18n.rev; all official releases) by craft-proof (storytold/craft-libs). Builds without
+  CRAFT_I18N_DIR do not include them.
+- English word list (craft-i18n language-data/en-us/en-us.dic) — derived from the Moby Hyphenator II list by
+  Grady Ward, public domain (Project Gutenberg eBook #3204). The hyphenation patterns
+  (craft-i18n language-data/en-us/hyphenation.pat) were trained from it and are released as CC0-1.0.
+- English spelling dictionaries (craft-i18n language-data/en-us, en-gb and en-ca: spelling.aff and
+  spelling.dic) — the SCOWL rel-2026.02.25 Hunspell dictionaries en_US, en_GB-ise and en_CA from
+  https://wordlist.aspell.net, bundled unmodified. Their upstream notice (embedded too, for the
+  About window) is language-data/en-us/LICENCE-SCOWL.txt in craft-i18n. The word lists:
+
+    Copyright 2000-2026 by Kevin Atkinson
+
+    Permission to use, copy, modify, distribute, and sell any part of SCOWLv2, or
+    word lists created from it, is hereby granted without fee, provided that the
+    above copyright notice appears in all copies and that both the above
+    copyright notice and this notice appear in supporting documentation.  Kevin
+    Atkinson makes no representations about the suitability of this database for
+    any purpose.  It is provided "as is" without express or implied warranty.
+
+  The Australian data:
+
+    Copyright 2016 by Benjamin Titze
+
+    Permission to use, copy, modify, distribute and sell this array, the
+    associated software, and its documentation for any purpose is hereby
+    granted without fee, provided that the above copyright notice appears
+    in all copies and that both that copyright notice and this permission
+    notice appear in supporting documentation. Benjamin Titze makes no
+    representations about the suitability of this array for any
+    purpose. It is provided "as is" without express or implied warranty.
+
+  The affix files, a modified version of Geoff Kuenning's Ispell english.aff:
+
+    Copyright 1993, Geoff Kuenning, Granada Hills, CA
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions
+    are met:
+
+    1. Redistributions of source code must retain the above copyright
+       notice, this list of conditions and the following disclaimer.
+    2. Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in the
+       documentation and/or other materials provided with the distribution.
+    3. All modifications to the source code must be clearly marked as
+       such.  Binary redistributions based on modified source code
+       must be clearly marked as modified versions in the documentation
+       and/or other materials provided with the distribution.
+    (clause 4 removed with permission from Geoff Kuenning)
+    5. The name of Geoff Kuenning may not be used to endorse or promote
+       products derived from this software without specific prior
+       written permission.
+
+    THIS SOFTWARE IS PROVIDED BY GEOFF KUENNING AND CONTRIBUTORS ``AS IS'' AND
+    ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+    IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+    ARE DISCLAIMED.  IN NO EVENT SHALL GEOFF KUENNING OR CONTRIBUTORS BE LIABLE
+    FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+    DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+    OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+    HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+    LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+    OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+    SUCH DAMAGE.
+- Polish hyphenation patterns (craft-i18n language-data/pl/hyphenation.pat) — hyph-pl.tex from the hyph-utf8
+  package, Copyright (C) 1987-1995 Hanna Kołodziejska, Bogusław Jackowski, Marek Ryćko, bundled
+  unmodified and used under the MIT License; the copyright and permission notice is in the file.
+- Portuguese hyphenation patterns (craft-i18n language-data/pt/hyphenation.pat) — hyph-pt.tex from the hyph-utf8
+  package, bundled unmodified and used under the BSD 3-Clause License:
+
+    Copyright (C) 1987, 1994, 1996, 2015 Pedro J. de Rezende, 1996, 2015 J. Joao Dias Almeida,
+    2024 Leonardo Araujo and Aline Benevides
+
+    Redistribution and use in source and binary forms, with or without modification, are
+    permitted provided that the following conditions are met:
+    * Redistributions of source code must retain the above copyright notice, this list of
+      conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright notice, this list of
+      conditions and the following disclaimer in the documentation and/or other materials
+      provided with the distribution.
+    * Neither the name of the University of Campinas, of the University of Minho nor the names
+      of its contributors may be used to endorse or promote products derived from this software
+      without specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS
+    OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+    MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL PEDRO
+    J. DE REZENDE OR J.JOAO DIAS ALMEIDA BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+    EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+    GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+    ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+    NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
+    OF THE POSSIBILITY OF SUCH DAMAGE.
+- German hyphenation patterns (craft-i18n language-data/de/hyphenation.pat) — hyph-de-1996.tex (reformed spelling)
+  from the hyph-utf8 package, bundled unmodified and used under the MIT License; the copyright
+  and permission notice is in the file:
+
+    Copyright (c) 2013-2024 Stephan Hennig, Werner Lemberg, Günter Milde, Sander van Geloven,
+    Georg Pfeiffer, Gisbert W. Selke, Tobias Wendorf, Keno Wehr
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy of this
+    software and associated documentation files (the "Software"), to deal in the Software
+    without restriction, including without limitation the rights to use, copy, modify, merge,
+    publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
+    to whom the Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all copies or
+    substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+    INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+    PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+    FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+    OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+- Italian hyphenation patterns (craft-i18n language-data/it/hyphenation.pat) — hyph-it.tex from the hyph-utf8
+  package, Copyright (C) 2008-2011 Claudio Beccari, bundled unmodified and used under the MIT
+  License (offered under LPPL 1.3+ or MIT); the copyright and permission notice is in the file:
+
+    Copyright (C) 2008-2011 Claudio Beccari
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy of this
+    software and associated documentation files (the "Software"), to deal in the Software
+    without restriction, including without limitation the rights to use, copy, modify, merge,
+    publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
+    to whom the Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all copies or
+    substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+    INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+    PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+    FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+    OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+- Application-drawn UI icons (crates/ui-egui/src/icons.rs) are original work, MIT OR Apache-2.0;
+  the bundled egui font icons have the separate notice below.
+
+Rust dependencies (egui, eframe, vello_cpu, skrifa, harfrust, krilla, quick-xml, zip, image, …)
+are permissively licensed (MIT/Apache-2.0/BSD/ISC/Zlib) and fetched through crates.io or pinned Git sources.
+The craft-pdf writer and Krilla 0.8.2 backend are pinned to storytold/craft-libs revision
+b926b5c03e256c86ca10934f58d03f628810b5b7. The backend retains its MIT OR Apache-2.0 licensing
+and upstream bundled material; see that revision's licenses/pdf-writer/ and ATTRIBUTION.md.
+The backend patch prevents finalization during an unwind and rejects a writer after failed
+cleanup. WordCraft enables only writing; PDF import and its image decoders are not enabled.
+
+No Microsoft, Adobe, Avid or Autodesk icons, images, templates or artwork are included.
+
+Bundled egui font icons
+
+The canonical egui0.37 dependency includes egui-icons.ttf (a small subset of emoji-icon-font)
+through default_fonts, and emoji-icon-font.ttf through monochrome_emoji_fonts. Both are embedded
+by the UI font definitions. Their upstream project is https://github.com/jslegers/emoji-icon-font;
+the exact copyright and permission notice from the pinned egui dependency follows.
+
+MIT License
+
+Copyright (c) 2014 John Slegers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Linux Wayland window decorations
+-------------------------------
+sctk-adwaita 0.10.1 (https://github.com/PolyMeilex/sctk-adwaita,
+commit d5f343c45c04d4a026db57f76760819b7325db00) is used by winit on Linux
+for vector window controls. Its title-font features are disabled: no Cantarell
+font is embedded by this dependency and no font file is added to this repo.
+
+sctk-adwaita's MIT licence:
+
+MIT License
+
+Copyright (c) 2022 Bartłomiej Maryńczak
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Linchpin native presentation configuration
+-----------------------------------------
+crates/linchpin-theme/assets/linchpin-theme.json and linchpin-sizes.json are original
+Linchpin contributor work under this repository's MIT OR Apache-2.0 licence.
+Light-mode design inputs follow the owner-selected first-party Unified drafting
+workspace in linchpin/plans/prototypes/; the inventory records earlier Sign v2 inputs. Native dark/contrast adaptations and
+Craft configuration were authored for this implementation. No third-party code,
+font, artwork or prototype application runtime is included in these assets.
+
+Linchpin Sign uses the existing Craft embedded Inter Regular and SemiBold interface
+stack (craft-libs 21804e1e7e523b7d17d6ad6b80d401eee3e14320,
+crates/ui-contract/fonts/inter). Copyright (c) 2016 The Inter Project Authors
+(https://github.com/rsms/inter). Licensed under the SIL Open Font License 1.1;
+see assets/fonts/OFL-Inter.txt and the pinned upstream fonts/inter/OFL.txt.
+No font file is newly copied into the Sign application.
+
+Linchpin Sign native PDF preview
+--------------------------------
+The native preview links craft-pdf and its raster dependencies from the existing
+Craft revision and crates.io releases pinned in Cargo.lock. Package versions,
+original release sources and licence expressions are recorded in
+`docs/dependencies/sign-preview.md`; their upstream copyright and licence notices
+remain applicable. No provider server source, proprietary PDF asset or font file
+is copied into the Sign application by this change.
+
+LinchpinShare capability-scoped download IO
+-----------------------------------------
+cap-std 4.0.3 is an unmodified dependency from the Bytecode Alliance
+(https://github.com/bytecodealliance/cap-std), used under its MIT OR Apache-2.0
+licence option. Source and licence notices ship through Cargo dependency
+licensing; no upstream source or asset is copied into this repository.
+
+Geist font files optionally fetched for the approved workspace design study:
+Copyright 2026 The Geist Project Authors (https://github.com/vercel/geist-font).
+SIL Open Font License 1.1. Source pinned to d07fbc10040381664adb11ca590ba9402ee1914c.
+See linchpin/plans/prototypes/current/OFL-Geist.txt, LICENSE-Geist.txt and font-provenance.json.
+Fonts remain in an ignored preview cache, not embedded in an application.
+
+Geist interface fonts (committed):
+Copyright 2026 The Geist Project Authors (https://github.com/vercel/geist-font).
+SIL Open Font License 1.1; unmodified fonts from commit d07fbc10040381664adb11ca590ba9402ee1914c.
+See crates/linchpin-theme/licences/OFL-Geist.txt and LICENSE-Geist.txt.
+The TTF files are embedded in native apps and the WOFF2 files are served by Linchpin Web.
+Release packaging must include the notices in crates/linchpin-theme/licences/.
+
+Linchpin Sign development submission dependencies
+-----------------------------------------------
+The native loopback client uses unmodified ureq, base64, getrandom and zeroize
+crate releases already pinned in Cargo.lock, under their MIT OR Apache-2.0
+licence options. Exact versions and original-source licence expressions are
+recorded in docs/dependencies/sign-submission.md. Their upstream copyright and
+licence notices remain applicable; no provider source or asset is copied.
+
+Linchpin native staff identity
+-----------------------------
+The native identity client and Auth device protocol use unmodified zbus 5.19.0
+(MIT), ureq 3.5.0 (MIT OR Apache-2.0), subtle 2.6.1 (BSD-3-Clause), aes-gcm 0.11.1
+(Apache-2.0 OR MIT), hkdf 0.13.0, base64 0.23.1 and url 2.5.8 (MIT OR Apache-2.0).
+Their original copyright and licence notices remain applicable. The locked Linux
+normal/build graph and source releases are recorded in
+`docs/dependencies/auth-native.json`; distribution packaging must retain the
+upstream notices. No third-party source or credentials are copied into this
+change. Linux protected storage communicates with the operator's existing Secret
+Service over its standard D-Bus interface; no keyring implementation is vendored.
+
+Linchpin Share recipient-link QR code
+-------------------------------------
+The browser Share module uses unmodified qrcode 0.15.0 (MIT OR Apache-2.0,
+copyright 2016 kennytm) with default features off, pinned in Cargo.lock, to
+draw the recipient-link QR code. Its original copyright and licence notices
+remain applicable. No source is copied.

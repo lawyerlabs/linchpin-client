@@ -1,0 +1,5 @@
+# Private Staff Web Serve rehearsal
+
+On a Linux host with Tailscale 1.104.5, the synthetic `scripts/test-staff-auth-https.py` Serve rehearsal passed from an existing tailnet peer. A separate userspace node enrolled, obtained an HTTPS certificate, and responded to a tailnet peer probe. A trusted HTTPS client loaded Auth, used stub mail to sign in, and reached Staff Web only with the configured private Auth CA. The staff edge refused the internal admission route; after sign-out `/app/` refused the session. The test node was logged out and observed offline; the host node remained running.
+
+The separate synthetic Share node enrolled, obtained an HTTPS certificate, and passed the loopback recipient allowlist rehearsal. Its temporary Funnel configuration was accepted, but the probe did not get a successful verified HTTPS response via public DNS within the readiness window. The node was shut down and observed offline; host Funnel remained off. No real Share or staff route was exposed. Public Funnel is not yet qualified. This evidence does not qualify a real firm deployment, the Windows installer, or installed Edge.

@@ -1,0 +1,1343 @@
+{
+  "appearance": "SystemState { appearance: SystemAppearance { mode: Some(Dark), contrast: Some(Standard), reduced_motion: Some(false) }, generation: 5 }",
+  "background": [
+    17,
+    27,
+    39,
+    255
+  ],
+  "draft_choice": false,
+  "fields": [
+    {
+      "id": 2,
+      "recipient": 1
+    }
+  ],
+  "finalized_tree": true,
+  "last_announcement": "Unsaved edits are not on disk. The draft is kept. Resolve them before closing.",
+  "native_pixels_per_point": 1.0,
+  "nodes": [
+    {
+      "children": [
+        8191090390020565918
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#17342588369435763900",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 17342588369435763900,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        17460328464735705005
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#2218249611776995329",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 2218249611776995329,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        14353282417261781135,
+        1952274622219885261,
+        8751063678777261142,
+        5297677088229913580
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#15822576676975532291",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 15822576676975532291,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        5396861315561174672,
+        14295530670579800360,
+        18081883681699492844
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#3782036453924615690",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 3782036453924615690,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        2218249611776995329
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#11639788939939538507",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 11639788939939538507,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#16644422738085138955",
+      "label": "Page 1 of 1: rendered preview image of synthetic.pdf. Document text is not available in this preview.",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 16644422738085138955,
+      "read_only": false,
+      "rect": [
+        24.0,
+        575.34375,
+        235.5625,
+        849.6875
+      ],
+      "role": "Image",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        18332470998144463996,
+        16874566812070409448,
+        16052077625257420318,
+        17778520633804130703,
+        1558126190373410022,
+        437761614945602332,
+        2893076157636007968
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#1952274622219885261",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 1952274622219885261,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        4211632429780268648
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#14353282417261781135",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 14353282417261781135,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#5396861315561174672",
+      "label": "Prepare",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 5396861315561174672,
+      "read_only": false,
+      "rect": [
+        14.0,
+        363.65625,
+        84.90625,
+        423.65625
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "Some(False)",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#14732079083284116049",
+      "label": "Autosave failed. Your latest edit is not saved on this device: Local file error: Is a directory (os error 21)",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 14732079083284116049,
+      "read_only": false,
+      "rect": [
+        12.0,
+        88.0,
+        248.0,
+        136.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Autosave failed. Your latest edit is not saved on this device: Local file error: Is a directory (os error 21)"
+    },
+    {
+      "children": [
+        17061057519676989399,
+        3214560758571104282,
+        14732079083284116049,
+        14414297510492529462,
+        4174715174646085784
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#17515736452424794322",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 17515736452424794322,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#9946386924048457808",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 9946386924048457808,
+      "read_only": false,
+      "rect": [
+        36.0,
+        120.0,
+        173.28799438476562,
+        136.0
+      ],
+      "role": "TextRun",
+      "selected": null,
+      "toggled": "None",
+      "value": "Is a directory (os error 21)"
+    },
+    {
+      "children": [
+        13480627003135797436
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#10582402232654837268",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 10582402232654837268,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#17778520633804130703",
+      "label": "Zoom out",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 17778520633804130703,
+      "read_only": false,
+      "rect": [
+        115.90625,
+        335.0,
+        203.65625,
+        348.65625
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        13541230311378697814,
+        4853867659864822550
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#8751063678777261142",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 8751063678777261142,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#17061057519676989399",
+      "label": "synthetic.pdf",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 17061057519676989399,
+      "read_only": false,
+      "rect": [
+        12.0,
+        8.0,
+        106.5,
+        28.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "synthetic.pdf"
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": true,
+      "hidden": false,
+      "id": "#4174715174646085784",
+      "label": "Retry save",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 4174715174646085784,
+      "read_only": false,
+      "rect": [
+        12.0,
+        144.0,
+        107.90625,
+        178.0
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#13541230311378697814",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 13541230311378697814,
+      "read_only": false,
+      "rect": [
+        0.0,
+        458.0,
+        246.65625,
+        543.3125
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "synthetic.pdf \u00b7 bb81e1e7 \u00b7 612\u00d7792 pt, 0\u00b0 \u00b7 2 ms \u00b7 cache 1 page(s) 0.5/128 MiB"
+    },
+    {
+      "children": [
+        17121547163059754226,
+        7248011995095911933
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#3214560758571104282",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 3214560758571104282,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#4853867659864822550",
+      "label": null,
+      "labelled_by": [],
+      "live": "Some(Polite)",
+      "node_id": 4853867659864822550,
+      "read_only": false,
+      "rect": [
+        0.0,
+        522.65625,
+        0.0,
+        543.3125
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#437761614945602332",
+      "label": "Zoom in",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 437761614945602332,
+      "read_only": false,
+      "rect": [
+        94.375,
+        348.65625,
+        172.71875,
+        348.65625
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#8764164045013657953",
+      "label": null,
+      "labelled_by": [],
+      "live": "Some(Polite)",
+      "node_id": 8764164045013657953,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "Status",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": false,
+      "focused": false,
+      "hidden": false,
+      "id": "#16052077625257420318",
+      "label": "Next page",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 16052077625257420318,
+      "read_only": false,
+      "rect": [
+        0.0,
+        335.0,
+        93.90625,
+        348.65625
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#17881106642696000799",
+      "label": null,
+      "labelled_by": [],
+      "live": "Some(Polite)",
+      "node_id": 17881106642696000799,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Autosave failed. Your latest edit is not saved on this device: Local file error: Is a directory (os error 21)"
+    },
+    {
+      "children": [],
+      "enabled": false,
+      "focused": false,
+      "hidden": false,
+      "id": "#2893076157636007968",
+      "label": "Fit width",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 2893076157636007968,
+      "read_only": false,
+      "rect": [
+        0.0,
+        348.65625,
+        83.59375,
+        348.65625
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        17342588369435763900
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#4208330005993838241",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 4208330005993838241,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        17711850859892560291,
+        13180443496061761267,
+        7391347182251770363
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#18356943641707106210",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 18356943641707106210,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        10582402232654837268
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#17711850859892560291",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 17711850859892560291,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "Pane",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        18356943641707106210,
+        16183332960058273262,
+        17881106642696000799,
+        8764164045013657953
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#13826925289788388",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 13826925289788388,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "Window",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        16644422738085138955
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#8191090390020565918",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 8191090390020565918,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        17055553910072136046,
+        11144390876074387114
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#1558126190373410022",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 1558126190373410022,
+      "read_only": false,
+      "rect": [
+        0.0,
+        330.0,
+        234.0,
+        394.65625
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Fit width (35%)"
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#13576458309953111714",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 13576458309953111714,
+      "read_only": false,
+      "rect": [
+        250.0,
+        194.0,
+        260.0,
+        348.65625
+      ],
+      "role": "ScrollBar",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#14295530670579800360",
+      "label": "Document",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 14295530670579800360,
+      "read_only": false,
+      "rect": [
+        86.90625,
+        363.65625,
+        171.6875,
+        423.65625
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "Some(True)",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#8580215177962830441",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 8580215177962830441,
+      "read_only": false,
+      "rect": [
+        36.0,
+        104.0,
+        238.33334350585938,
+        120.0
+      ],
+      "role": "TextRun",
+      "selected": null,
+      "toggled": "None",
+      "value": "saved on this device: Local file error: "
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#13670949747325512490",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 13670949747325512490,
+      "read_only": false,
+      "rect": [
+        36.0,
+        88.0,
+        243.6666717529297,
+        104.0
+      ],
+      "role": "TextRun",
+      "selected": null,
+      "toggled": "None",
+      "value": "Autosave failed. Your latest edit is not "
+    },
+    {
+      "children": [
+        15822576676975532291
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#4901367451417086697",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 4901367451417086697,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#18081883681699492844",
+      "label": "Review",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 18081883681699492844,
+      "read_only": false,
+      "rect": [
+        173.6875,
+        363.65625,
+        241.40625,
+        423.65625
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "Some(False)",
+      "value": null
+    },
+    {
+      "children": [
+        3782036453924615690
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#17460328464735705005",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 17460328464735705005,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#16183332960058273262",
+      "label": null,
+      "labelled_by": [],
+      "live": "Some(Polite)",
+      "node_id": 16183332960058273262,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Unsaved edits are not on disk. The draft is kept. Resolve them before closing."
+    },
+    {
+      "children": [
+        17403771130051594472
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#4211632429780268648",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 4211632429780268648,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#17403771130051594472",
+      "label": "Document details",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 17403771130051594472,
+      "read_only": false,
+      "rect": [
+        16.0,
+        210.0,
+        155.53125,
+        254.0
+      ],
+      "role": "DisclosureTriangle",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        15063230108332673397
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#16874566812070409448",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 16874566812070409448,
+      "read_only": false,
+      "rect": [
+        126.0,
+        278.0,
+        202.84375,
+        322.0
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Page 1 of 1"
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#17121547163059754226",
+      "label": "Review draft",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 17121547163059754226,
+      "read_only": false,
+      "rect": [
+        12.0,
+        41.0,
+        121.0,
+        75.0
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        11639788939939538507
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#13180443496061761267",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 13180443496061761267,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "Pane",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#17055553910072136046",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 17055553910072136046,
+      "read_only": false,
+      "rect": [
+        211.3333282470703,
+        330.0,
+        234.0,
+        374.0
+      ],
+      "role": "TextRun",
+      "selected": null,
+      "toggled": "None",
+      "value": "Fit "
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#15063230108332673397",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 15063230108332673397,
+      "read_only": false,
+      "rect": [
+        126.0,
+        278.0,
+        202.8106689453125,
+        322.0
+      ],
+      "role": "TextRun",
+      "selected": null,
+      "toggled": "None",
+      "value": "Page 1 of 1"
+    },
+    {
+      "children": [
+        15134901037234891707
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#14414297510492529462",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 14414297510492529462,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#11144390876074387114",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 11144390876074387114,
+      "read_only": false,
+      "rect": [
+        0.0,
+        374.0,
+        86.38400268554688,
+        394.65625
+      ],
+      "role": "TextRun",
+      "selected": null,
+      "toggled": "None",
+      "value": "width (35%)"
+    },
+    {
+      "children": [
+        4208330005993838241,
+        3138101274433300530
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#5297677088229913580",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 5297677088229913580,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#3138101274433300530",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 3138101274433300530,
+      "read_only": false,
+      "rect": [
+        250.0,
+        551.3125,
+        260.0,
+        631.3125
+      ],
+      "role": "ScrollBar",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        17515736452424794322,
+        4901367451417086697,
+        13576458309953111714
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#8942560726134093178",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 8942560726134093178,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "GenericContainer",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [
+        13670949747325512490,
+        8580215177962830441,
+        9946386924048457808
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": true,
+      "id": "#15134901037234891707",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 15134901037234891707,
+      "read_only": true,
+      "rect": [
+        36.0,
+        88.0,
+        243.65625,
+        136.0
+      ],
+      "role": "MultilineTextInput",
+      "selected": null,
+      "toggled": "None",
+      "value": "Autosave failed. Your latest edit is not saved on this device: Local file error: Is a directory (os error 21)"
+    },
+    {
+      "children": [
+        8942560726134093178
+      ],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#7391347182251770363",
+      "label": null,
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 7391347182251770363,
+      "read_only": false,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "Pane",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#13480627003135797436",
+      "label": "Unsaved edits are not on disk. The draft is kept. Resolve them before closing.",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 13480627003135797436,
+      "read_only": false,
+      "rect": [
+        8.0,
+        440.65625,
+        238.0,
+        504.65625
+      ],
+      "role": "Label",
+      "selected": null,
+      "toggled": "None",
+      "value": "Unsaved edits are not on disk. The draft is kept. Resolve them before closing."
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "hidden": false,
+      "id": "#7248011995095911933",
+      "label": "Document actions",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 7248011995095911933,
+      "read_only": false,
+      "rect": [
+        129.0,
+        36.0,
+        173.0,
+        80.0
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": false,
+      "focused": false,
+      "hidden": false,
+      "id": "#18332470998144463996",
+      "label": "Previous page",
+      "labelled_by": [],
+      "live": "None",
+      "node_id": 18332470998144463996,
+      "read_only": false,
+      "rect": [
+        0.0,
+        283.0,
+        118.46875,
+        317.0
+      ],
+      "role": "Button",
+      "selected": null,
+      "toggled": "None",
+      "value": null
+    }
+  ],
+  "open": true,
+  "pixels_per_point": 1.5,
+  "recipients": 2,
+  "review": false,
+  "save_error": "Local file error: Is a directory (os error 21)",
+  "system_text_scale": 1.5,
+  "window_height_points": 506.65625,
+  "window_points": 260.0
+}

@@ -1,0 +1,11 @@
+# #280 workspace delegation budget regression and rerun
+
+The integrated Windows run on #350 reached 32 live browser-session delegations across Home, Admin, Share, and Sign. Auth returned 429; Sign displayed “disconnected” while its Send outcome was still unknown. The request recovered after older tokens expired; no second Send was needed.
+
+`4b92479f6` changes the browser issuance budget to 32 live tokens per session and registered audience. Native issuance remains per device; token lifetime, audience/credential binding, and revocation are unchanged. This prevents traffic for the shell or another workspace from consuming Sign's budget, not throttling within one audience.
+
+- `other_staff_audiences_do_not_starve_sign_status_recovery`: reproduced HTTP 429 before the fix and passed afterward. Existing same-audience 429, session expiry, revocation, and audience checks passed. Auth integration: 206 passed; Auth Clippy and workspace formatting passed.
+- Linux Chrome: one real synthetic sign-in, Admin plan checks, Share publish, and lost Sign response recovered without waiting, with 35 live tokens across audiences. One hosted POST, one hosted status GET, and one fake-MTA acceptance.
+- Windows 11 Pro build 26300 / Edge 159.0.4402.55: same real synthetic Auth and staff-web, real Share, stub hosted Sign and mail; matching private HTTPS and disposable profile. The tab saved the draft; the installed PWA confirmed standalone mode and used the same session. Lost-response recovery and invitation acceptance passed without a pause, a new sign-in, or a second Send. There were 38 live tokens across audiences (none over its ceiling), one hosted POST, one hosted status GET, and one fake-MTA acceptance. The accepted record reopened after reload without a PDF or another Send action.
+
+No live provider or real mail was used. Narrator was out of scope. This rerun closes the observed cross-audience starvation check on the tested candidate, not the full #280 acceptance matrix. The fixture, disposable Windows debugger, and loopback forwards were stopped. The operator removed the temporary current-user CA; a follow-up verified that it was absent, removed the staged public certificate, and confirmed that the local and Windows test ports were closed.

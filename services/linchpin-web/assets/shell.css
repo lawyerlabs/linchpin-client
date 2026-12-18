@@ -1,0 +1,333 @@
+@font-face { font-family: Geist; font-weight: 400; font-display: swap; src: url(/app/fonts/Geist-Regular.woff2) format('woff2'); }
+@font-face { font-family: Geist; font-weight: 500; font-display: swap; src: url(/app/fonts/Geist-Medium.woff2) format('woff2'); }
+@font-face { font-family: Geist; font-weight: 600; font-display: swap; src: url(/app/fonts/Geist-SemiBold.woff2) format('woff2'); }
+/* Roles copied from crates/linchpin-theme/assets/linchpin-theme.json (light and dark). */
+:root {
+  color-scheme: light dark;
+  --text-normal: #07090e; /* linchpin-theme.json light text.normal */
+  --text-muted: #565e69; /* linchpin-theme.json light text.muted */
+  --text-on-strong: #ffffff; /* linchpin-theme.json light text.on_strong */
+  --text-on-selected: #0d1117; /* linchpin-theme.json light text.on_selected */
+  --surface-background: #ffffff; /* linchpin-theme.json light surface.background */
+  --surface-page: #ffffff; /* linchpin-theme.json light surface.page */
+  --surface-panel: #f8f9fa; /* linchpin-theme.json light surface.panel */
+  --surface-canvas: #f0f3f5; /* linchpin-theme.json light surface.canvas */
+  --line-border: #caced3; /* linchpin-theme.json light line.border */
+  --line-control-edge: #73808e; /* linchpin-theme.json light line.control_edge */
+  --line-focus: #115a8b; /* linchpin-theme.json light line.focus */
+  --accent-text: #16324d; /* linchpin-theme.json light accent.text */
+  --accent-strong: #16324d; /* linchpin-theme.json light accent.strong */
+  --accent-border: #115a8b; /* linchpin-theme.json light accent.border */
+  --state-hover: #e9edf2; /* linchpin-theme.json light state.hover */
+  --state-selected: #e8eff7; /* linchpin-theme.json light state.selected */
+  --status-bad-fg: #892122; /* linchpin-theme.json light status.bad.fg */
+  --status-warn-bg: #fff7e4; /* linchpin-theme.json light status.warn.bg */
+  /* Sizes copied from crates/linchpin-theme/assets/linchpin-sizes.json, expressed in rem. */
+  --radius-button: 0.375rem; /* linchpin-sizes.json radius.button (6px) */
+  --radius-control: 0.375rem; /* linchpin-sizes.json radius.control (6px) */
+  --radius-surface: 0.25rem; /* linchpin-sizes.json radius.surface (4px) */
+  --radius-panel: 0; /* linchpin-sizes.json radius.panel (0px) */
+  --size-control-md: 2.75rem; /* linchpin-sizes.json size.control.md (44px) */
+  --size-rail-width: 3rem; /* linchpin-sizes.json size.rail.width (48px) */
+  --size-rail-button: 2.125rem; /* linchpin-sizes.json size.rail.button (34px) */
+  --size-panel-header: 4rem; /* linchpin-sizes.json size.panel_header (64px) */
+  --size-dock-column: 18.5rem; /* linchpin-sizes.json size.dock.column (296px) */
+  --type-body-size: 1rem; /* linchpin-sizes.json typography.body.size (16px) */
+  --type-label-size: 0.875rem; /* linchpin-sizes.json typography.label.size (14px) */
+  --type-caption-size: 0.75rem; /* linchpin-sizes.json typography.caption.size (12px) */
+  --type-heading-size: 0.9375rem; /* linchpin-sizes.json typography.heading.size (15px) */
+  --type-title-size: 1.25rem; /* linchpin-sizes.json typography.title.size (20px) */
+  --type-title-line: 1.625rem; /* linchpin-sizes.json typography.title.line_height (26px) */
+  /* Tooltip elevation. The shared theme defines no shadow role yet, so this stays here. */
+  --elevation-shadow: 0 3px 8px #10203024;
+}
+@media (prefers-color-scheme: dark) { :root {
+  --text-normal: #f1f4f8; /* linchpin-theme.json dark text.normal */
+  --text-muted: #becadb; /* linchpin-theme.json dark text.muted */
+  --text-on-strong: #0d1b2a; /* linchpin-theme.json dark text.on_strong */
+  --text-on-selected: #f1f4f8; /* linchpin-theme.json dark text.on_selected */
+  --surface-background: #111b27; /* linchpin-theme.json dark surface.background */
+  --surface-page: #111b27; /* linchpin-theme.json dark surface.page */
+  --surface-panel: #172332; /* linchpin-theme.json dark surface.panel */
+  --surface-canvas: #0b131e; /* linchpin-theme.json dark surface.canvas */
+  --line-border: #506279; /* linchpin-theme.json dark line.border */
+  --line-control-edge: #7f94ad; /* linchpin-theme.json dark line.control_edge */
+  --line-focus: #8fc4ff; /* linchpin-theme.json dark line.focus */
+  --accent-text: #b7d4f1; /* linchpin-theme.json dark accent.text */
+  --accent-strong: #91b6dc; /* linchpin-theme.json dark accent.strong */
+  --accent-border: #8fc4ff; /* linchpin-theme.json dark accent.border */
+  --state-hover: #293c52; /* linchpin-theme.json dark state.hover */
+  --state-selected: #2b4868; /* linchpin-theme.json dark state.selected */
+  --status-bad-fg: #ffb5bd; /* linchpin-theme.json dark status.bad.fg */
+  --status-warn-bg: #40331d; /* linchpin-theme.json dark status.warn.bg */
+} }
+* { box-sizing: border-box; }
+body { margin: 0; font: var(--type-body-size)/1.5 Geist, system-ui, sans-serif; color: var(--text-normal); background: var(--surface-background); }
+a { color: var(--accent-text); }
+:focus-visible { outline: 3px solid var(--line-focus); outline-offset: 2px; }
+.skip { position: absolute; left: -999px; }
+.skip:focus { left: 8px; top: 8px; background: var(--surface-page); padding: 8px; z-index: 2; }
+nav ul { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
+nav a { display: flex; align-items: center; min-height: var(--size-control-md); padding: 8px 12px; border-radius: var(--radius-control); text-decoration: none; }
+nav a[aria-current="page"] { background: var(--text-normal); color: var(--surface-background); }
+main { margin: 0 auto; padding: 16px; }
+#net:empty { margin: 0; }
+#update, #net:not(:empty) { margin: 0; padding: 8px 16px; background: var(--status-warn-bg); border-bottom: 1px solid var(--line-border); }
+.card { border: 1px solid var(--line-border); border-radius: var(--radius-surface); padding: 12px 16px; margin: 0 0 16px; }
+.error { color: var(--status-bad-fg); font-weight: 600; }
+button, textarea { font: inherit; }
+textarea { width: 100%; min-height: 6rem; }
+button { min-height: var(--size-control-md); padding: 8px 12px; }
+
+/* Sign: the page raster is drawn at device pixels; show it at the viewer width. */
+.sign-page { display: block; width: 100%; height: auto; border: 1px solid var(--line-border); }
+
+/* Sign: overlay wrapper positions field buttons absolutely over the canvas. */
+.sign-overlay { position: relative; display: inline-block; }
+
+/* Sign panel forms: one control per row, full panel width. */
+.sign-form-group { margin: 0 0 12px; }
+.sign-form-group > label { display: block; margin-bottom: 4px; }
+.sign-form-group > :is(input, select, textarea, button) { width: 100%; }
+/* Sign drop zone fills the empty preview; dashed border and weight mark drag, not colour alone. */
+.sign-drop-zone { display: flex; align-items: center; justify-content: center; min-height: calc(100dvh - 140px); padding: 24px; border: 2px dashed var(--line-control-edge); border-radius: var(--radius-surface); text-align: center; cursor: pointer; }
+.sign-drop-zone.is-dragging { border: 3px solid var(--accent-strong); background: var(--state-selected); }
+.sign-drop-zone:focus-within { outline: 3px solid var(--line-focus); outline-offset: 2px; }
+.sign-drop-link { text-decoration: underline; }
+/* With a PDF showing, the zone shrinks to a strip so the file can still be replaced. */
+.product-preview-content:has(#sign-viewer:not([hidden])) .sign-drop-zone { min-height: 0; padding: 8px; margin-bottom: 12px; }
+/* Sign error line under the recipient form. */
+.sign-error { color: var(--status-bad-fg); font-weight: 700; }
+
+/* Sign field buttons: absolute over canvas, labelled by kind text, bordered.
+   Colour is not the only signal: selected state also uses a dashed border and bold text. */
+.sign-field {
+    position: absolute;
+    cursor: pointer;
+    background: var(--surface-page);
+    border: 2px solid var(--accent-border);
+    border-radius: var(--radius-control);
+    color: var(--accent-text);
+    font: inherit;
+    font-size: var(--type-caption-size);
+    overflow: hidden;
+    padding: 0 4px;
+    text-align: center;
+    /* Small boxes show one line; the full label stays in the accessible name. */
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+/* Sign overlay boxes are sized over the page raster; keep them out of the 44px control floor. */
+.sign-field { min-height: 0; touch-action: none; }
+.sign-field:focus-visible { outline-color: var(--line-focus); }
+.sign-field--selected {
+    background: var(--state-selected);
+    border: 3px dashed var(--accent-border);
+    color: var(--text-on-selected);
+    font-weight: 700;
+    outline: 3px solid var(--line-focus);
+    outline-offset: 2px;
+}
+
+/* Staff workspace: native disclosures retain keyboard and no-script operation. */
+.staff-shell { display: flex; min-height: 100dvh; align-items: stretch; }
+.staff-shell :is(input, select, canvas, img, fieldset, .sign-overlay) { min-width: 0; max-width: 100%; }
+/* 2px side padding keeps the 44px rail links inside the 48px rail. */
+.app-rail { flex: 0 0 var(--size-rail-width); display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px 2px; background: var(--surface-panel); border-right: 1px solid var(--line-border); }
+.app-rail .brand { display: block; width: var(--size-rail-button); height: var(--size-rail-button); }
+.app-rail ul { display: flex; flex-direction: column; }
+.app-rail a { display: grid; place-items: center; width: var(--size-control-md); min-height: var(--size-control-md); height: var(--size-control-md); padding: 0; border: 1px solid transparent; border-radius: var(--radius-control); color: var(--accent-strong); }
+.app-rail a:hover { background: var(--state-hover); }
+.app-rail a[aria-current="page"] { border-color: var(--accent-strong); background: var(--state-selected); color: var(--accent-strong); }
+.app-rail svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.rail-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.app-rail .rail-account { margin-top: auto; }
+/* Firm name is too long for the 48px rail. It stays in the accessibility tree; Admin shows and edits it. */
+.app-rail .firm-name { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.assistant > summary { cursor: pointer; padding: 16px; font-weight: 600; }
+.assistant p { padding: 0 16px 16px; }
+.staff-shell main { flex: 1 1 0; min-width: 0; width: 100%; overflow-wrap: anywhere; }
+/* Product controls remain in their original forms and fieldsets. Native disclosures
+   offer keyboard-operable sections without taking over product event handling. */
+.product-grid { overflow-wrap: normal; --workspace-width: minmax(14rem, var(--size-dock-column)); --tools-width: minmax(14rem, var(--size-dock-column)); display: grid; grid-template-columns: var(--workspace-width) minmax(16rem, 1fr) var(--tools-width); gap: 0; align-items: stretch; min-height: 100dvh; }
+.product-grid:has(> .product-workspace[data-collapsed="yes"]) { --workspace-width: 3.5rem; }
+.product-grid:has(> .product-tools[data-collapsed="yes"]) { --tools-width: 3.5rem; }
+.product-panel-heading { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 4px; }
+.product-rail-icon { display: grid; place-items: center; min-width: var(--size-control-md); min-height: var(--size-control-md); padding: 0; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--accent-strong); }
+.product-rail-icon:hover { background: var(--state-hover); }
+.product-rail-icon svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.product-panel[data-collapsed="yes"] .product-panel-heading h2 { display: none; }
+.product-rail-context:not([hidden]) { position: relative; display: flex; min-height: var(--size-control-md); }
+.product-context-tip { position: absolute; z-index: 3; inset-block-start: 100%; inset-inline-end: 0; width: min(16rem, calc(100vw - 1rem)); padding: 8px 12px; background: var(--surface-background); color: var(--text-normal); border: 1px solid var(--line-border); border-radius: var(--radius-surface); box-shadow: var(--elevation-shadow); }
+.product-shortcuts:not([hidden]) { display: flex; flex-direction: column; gap: 4px; border-top: 1px solid var(--line-border); padding-top: 4px; }
+.product-grid > * { min-width: 0; }
+.product-grid code { overflow-wrap: anywhere; }
+.product-panel h2, .product-preview h2 { margin: 0 0 12px; font-size: var(--type-body-size); }
+.product-panel details { padding: 8px 0; }
+.product-panel summary { font-weight: 600; }
+.product-panel .assistant p { padding: 0; }
+.product-panel fieldset { margin: 0 0 16px; }
+.product-panel :is(input:not([type=checkbox]), select) { max-width: 100%; }
+.product-tablist { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--line-border); margin: 0 0 12px; padding-bottom: 4px; }
+.product-tablist button { min-height: var(--size-control-md); padding: 4px 8px; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--accent-strong); }
+#share-file-preview { display: block; width: auto; max-width: 100%; max-height: 55vh; margin: 0 auto; object-fit: contain; }
+#share-file-preview[hidden] { display: none; }
+#share-file-list { padding-inline-start: 0; list-style: none; }
+#share-file-list button { display: flex; align-items: center; gap: 8px; max-width: 100%; overflow-wrap: anywhere; text-align: start; }
+#share-file-list button > span:last-child { min-width: 0; }
+#share-file-list button small { display: block; font-weight: normal; }
+#share-file-description { overflow-wrap: anywhere; }
+#share-file-list .share-file-icon { display: grid; place-items: end center; flex: none; width: 2.2rem; height: 2.7rem; padding-bottom: 4px; border: 1px solid currentColor; border-radius: var(--radius-surface); font-size: .6rem; font-weight: 700; }
+.preview-navigator button[aria-pressed="true"] { border: 2px solid var(--accent-strong); font-weight: 600; }
+#sign-page-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-block: 8px; }
+#sign-page-list button { max-width: 100%; width: 100%; }
+.sign-recip-card { border: 1px solid var(--line-control-edge); border-radius: var(--radius-surface); padding: 8px; background: var(--surface-page); list-style: none; }
+.sign-recip-card strong, .sign-recip-meta { display: block; overflow-wrap: anywhere; }
+.sign-recip-meta { color: var(--text-muted); font-size: var(--type-caption-size); }
+#sign-page-numbers button[aria-pressed="true"] { border: 2px solid var(--accent-strong); font-weight: 600; }
+#sign-recip-list { display: flex; flex-direction: column; gap: 8px; padding-inline-start: 0; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#sign-page-list canvas { display: block; max-width: 100%; max-height: 160px; width: auto; height: auto; margin: auto; }
+#sign-page-list small { display: block; font-weight: normal; }
+@media (max-width: 700px) {
+ .product-grid { display: flex; flex-direction: column; }
+ .product-grid > * { width: 100%; }
+ .product-panel[data-collapsed="yes"] { display: flex; align-items: start; flex-wrap: wrap; gap: 4px; }
+ .product-rail-context:empty { display: none; }
+ .product-context-tip { inset-inline-end: auto; inset-inline-start: 0; width: min(16rem, calc(100vw - 8rem)); }
+ .product-shortcuts:not([hidden]) { flex-direction: row; flex-wrap: wrap; border-top: 0; border-inline-start: 1px solid var(--line-border); padding-top: 0; padding-inline-start: 4px; }
+ .app-rail { flex-wrap: wrap; }
+ .app-rail .rail-account { margin-left: auto; }
+}
+
+/* Integrated staff product surface, shared by Sign and Share. */
+body:has(.product-grid) { font: var(--type-label-size)/1.5 Geist, system-ui, sans-serif; color: var(--text-normal); }
+.staff-shell:has(.product-grid) { flex-wrap: nowrap; align-content: stretch; }
+.staff-shell:has(.product-grid) .app-rail {
+ flex: 0 0 var(--size-rail-width); flex-direction: column; flex-wrap: nowrap; align-items: center;
+ align-self: flex-start; position: sticky; top: 0; height: 100dvh; overflow-y: auto;
+ border-right: 1px solid var(--line-border); border-bottom: 0;
+}
+.staff-shell:has(.product-grid) .app-rail ul { flex-direction: column; }
+.staff-shell:has(.product-grid) .app-rail .rail-account { margin: auto 0 0; }
+.staff-shell main.product-main:has(.product-grid) { padding: 0; }
+/* The taskbar title is the page h1 while the workspace shows; display:none also removes the outer h1 from the accessibility tree. */
+.product-main:has(#share-compose:not([hidden])) > h1, .product-main:has(#sign-workspace:not([hidden])) > h1 { display: none; }
+.product-panel { background: var(--surface-panel); border: 0; border-radius: var(--radius-panel); padding: 12px 16px; }
+.product-workspace { border-right: 1px solid var(--line-border); display: flex; flex-direction: column; }
+.product-tools { border-left: 1px solid var(--line-border); }
+.product-panel-heading h2 { margin: 0; font-size: var(--type-heading-size); }
+.product-workspace > .product-panel-heading { margin-bottom: 12px; }
+.product-panel p { margin: 12px 0; }
+.product-panel details { border: 0; }
+.product-preview { border: 0; border-radius: var(--radius-panel); background: var(--surface-canvas); padding: 0; min-height: 100dvh; }
+.product-preview-content { padding: 16px; }
+.product-tablist { flex-wrap: nowrap; gap: 0; margin: 12px -16px 0; padding: 0 16px; }
+.product-tablist button { flex: 1; border: 0; border-bottom: 2px solid transparent; border-radius: var(--radius-panel); }
+.product-tablist button[aria-selected="true"] { border: 0; border-bottom: 2px solid var(--accent-strong); background: transparent; }
+.product-panel[data-collapsed="yes"] { padding: 4px; }
+.product-panel[data-collapsed="yes"] .product-panel-heading { min-height: var(--size-control-md); }
+.product-rail-context:not([hidden]) { min-height: var(--size-control-md); }
+.product-signed-in { margin-top: auto; font-size: var(--type-caption-size); color: var(--text-muted); }
+.product-taskbar { min-height: var(--size-panel-header); padding: 8px 24px; background: var(--surface-page); border-bottom: 1px solid var(--line-border); display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.product-taskbar h1, .product-taskbar h2 { margin: 0; font-size: var(--type-title-size); line-height: var(--type-title-line); }
+.product-taskbar p { margin: 0; color: var(--text-muted); font-size: var(--type-caption-size); }
+.product-taskbar button, #share-empty-add { border: 1px solid var(--line-control-edge); border-radius: var(--radius-control); background: var(--surface-page); color: var(--accent-strong); font: inherit; cursor: pointer; }
+#share-open-review, .product-taskbar [data-panel-tab="sign-tools-view-1-tab"] { background: var(--accent-strong); color: var(--text-on-strong); border-color: var(--accent-strong); font-weight: 600; }
+.share-preview-content h2 { font-size: var(--type-title-size); }
+.share-preview-content p { color: var(--text-muted); }
+/* Panels pin to the viewport and scroll inside, so their headings and collapse buttons stay reachable in short or zoomed windows (#405). Stacked layouts keep natural height. */
+.product-panel { position: sticky; top: 0; height: 100dvh; overflow-y: auto; overscroll-behavior: contain; }
+.product-panel-heading { position: sticky; top: -12px; margin-top: -12px; padding-top: 12px; background: var(--surface-panel); z-index: 2; }
+.product-panel[data-collapsed="yes"] .product-panel-heading { top: -4px; margin-top: -4px; padding-top: 4px; }
+@media (max-width: 1100px) {
+ .product-grid { --workspace-width: minmax(11rem, 15rem); --tools-width: minmax(11rem, 15rem); }
+}
+@media (max-width: 700px) {
+ .product-panel { position: static; height: auto; overflow: visible; }
+ .product-panel-heading, .product-panel[data-collapsed="yes"] .product-panel-heading { position: static; top: auto; margin-top: 0; padding-top: 0; }
+ .product-grid { display: flex; min-height: 100dvh; }
+ .product-grid > * { width: 100%; }
+ .product-panel { border: 0; border-bottom: 1px solid var(--line-border); }
+ .product-panel[data-collapsed="yes"] { padding: 0 4px; flex-wrap: nowrap; }
+ .product-preview { min-height: 60vh; flex: 1; }
+ .product-taskbar { flex-wrap: wrap; padding: 8px 16px; }
+ .product-taskbar > div { width: 100%; }
+ .share-preview-content { margin: 12px; padding: 16px; }
+}
+
+/* Share drop zone: drag state uses border weight and style, not colour alone. No motion. */
+[data-share-drop] { padding: 8px 12px; border: 2px dashed var(--line-control-edge); border-radius: var(--radius-surface); }
+[data-share-drop].is-dragging { border: 3px solid var(--accent-strong); outline: 3px solid var(--line-focus); outline-offset: 2px; background: var(--state-selected); }
+
+/* Control layer. Zero-specificity (:where) so every existing class or id rule still wins.
+   Borders have three roles: --line-border divides regions, --line-control-edge outlines controls, --accent-strong marks selection. */
+:where(button, input, select, textarea) { font: inherit; }
+:where(button) { min-height: var(--size-control-md); padding: 8px 12px; border: 1px solid var(--line-control-edge); border-radius: var(--radius-control); background: var(--surface-page); color: var(--accent-strong); cursor: pointer; }
+:where(button:hover:not(:disabled)) { background: var(--state-hover); }
+:where(button:disabled) { cursor: not-allowed; opacity: .6; }
+button[type="submit"], #share-publish, #sign-send { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--text-on-strong); font-weight: 600; }
+button[type="submit"]:hover:not(:disabled), #share-publish:hover:not(:disabled), #sign-send:hover:not(:disabled) { background: var(--accent-strong); filter: brightness(1.15); }
+:where(input:not([type="checkbox"], [type="radio"], [type="file"], [type="hidden"]), select, textarea) { min-height: var(--size-control-md); padding: 8px 12px; border: 1px solid var(--line-control-edge); border-radius: var(--radius-control); background-color: var(--surface-page); color: var(--text-normal); max-width: 100%; }
+:where(textarea) { min-height: 6rem; resize: vertical; }
+:where(input:disabled, select:disabled, textarea:disabled) { opacity: .6; cursor: not-allowed; }
+:where(input[aria-invalid="true"], input:user-invalid, textarea:user-invalid) { border-color: var(--status-bad-fg); }
+:where(select) { appearance: none; padding-inline-end: 2rem; background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%); background-position: calc(100% - 17px) 50%, calc(100% - 12px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
+:where(input[type="checkbox"], input[type="radio"]) { appearance: none; flex: none; display: inline-grid; place-content: center; width: 1.25rem; height: 1.25rem; margin: 0 .5rem 0 0; vertical-align: middle; border: 1px solid var(--line-control-edge); background: var(--surface-page); cursor: pointer; }
+:where(input[type="checkbox"]) { border-radius: var(--radius-control); }
+:where(input[type="radio"]) { border-radius: 50%; }
+:where(input[type="checkbox"]:checked, input[type="radio"]:checked) { background: var(--accent-strong); border-color: var(--accent-strong); }
+:where(input[type="checkbox"]:checked)::after { content: ""; width: .35rem; height: .65rem; margin-top: -2px; border: solid var(--text-on-strong); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+:where(input[type="radio"]:checked)::after { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: var(--text-on-strong); }
+:where(input[type="file"]) { max-width: 100%; color: var(--text-normal); font-size: var(--type-label-size); }
+input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-end: 8px; padding: 4px 8px; border: 1px solid var(--line-control-edge); border-radius: var(--radius-control); background: var(--surface-page); color: var(--accent-strong); font: inherit; cursor: pointer; }
+:where(fieldset) { min-width: 0; margin: 0; padding: 0; border: 0; }
+:where(legend) { padding: 0; margin-bottom: 8px; font-weight: 600; }
+.product-panel summary, .assistant > summary { display: flex; align-items: center; gap: .5rem; min-height: var(--size-control-md); list-style: none; cursor: pointer; }
+.product-panel summary::-webkit-details-marker, .assistant > summary::-webkit-details-marker { display: none; }
+.product-panel summary::before, .assistant > summary::before { content: ""; flex: none; width: .45rem; height: .45rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.product-panel details[open] > summary::before, .assistant[open] > summary::before { transform: rotate(45deg); }
+@media (forced-colors: active) {
+  :where(input[type="checkbox"], input[type="radio"]) { appearance: auto; }
+  :where(select) { appearance: auto; }
+}
+
+:where(table) { border-collapse: collapse; }
+:where(th, td) { padding: 8px 12px; text-align: start; border-bottom: 1px solid var(--line-border); }
+
+/* Reduced motion: remove nonessential transitions, animations and smooth scroll. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
+.product-tablist .rail-label { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
+.product-tablist button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.product-tablist .product-rail-icon { min-width: 0; }
+.product-tablist .product-rail-icon svg { flex: none; width: 1rem; height: 1rem; }
+/* Three labelled tabs can exceed the tools panel width: wrap them. */
+.product-tools .product-tablist { flex-wrap: wrap; }
+.product-tools .product-tablist button { flex: 1 1 auto; white-space: nowrap; }
+
+
+/* Sent shares list (#405). */
+#share-sent-list { list-style: none; margin: 0; padding: 0; }
+#share-sent-list li { margin: 0 0 0.75rem; }
+#share-delete-confirm { margin-top: 0.75rem; }
+/* T5b: share layout; prose stays readable up to 70ch. */
+.product-preview:has(> .share-preview-content) { display: flex; flex-direction: column; }
+.share-preview-content { flex: 1; max-width: none; margin: 12px; padding: 24px; background: none; }
+.share-preview-content > :is(p, h2, ul) { max-width: 70ch; }
+.product-tools p:has(> input[type="checkbox"]) { display: flex; align-items: flex-start; gap: .5rem; }
+.product-tools p:has(> input[type="checkbox"]) > label { flex: 1; min-width: 0; }
+.product-tools p:has(> input[type="checkbox"]) > input { margin-top: 4px; }
+.product-tablist .rail-label { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
+.product-tablist button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.product-tablist .product-rail-icon { width: 1rem; height: 1rem; }
+/* T6: recipient-link QR. The SVG carries its own white quiet zone, so it scans in any theme. */
+#share-qr { margin: 0 0 1rem; }
+#share-qr-svg svg { display: block; width: 200px; max-width: 100%; height: auto; }
+#share-qr figcaption { max-width: 40ch; margin-top: .5rem; }
+
+/* Offline page (SH-05): the wheel mark and a restrained column, reusing shell tokens.
+   The mark is inlined so it renders with no network and no service-worker cache entry. */
+.offline { max-width: 32rem; margin: 0 auto; padding: 48px 24px; }
+.offline .brand { display: block; width: var(--size-rail-width); height: var(--size-rail-width); margin-bottom: 16px; }

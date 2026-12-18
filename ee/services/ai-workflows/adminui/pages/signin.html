@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Admin sign-in · Linchpin AI</title>
+  <link rel="stylesheet" href="/settings.css">
+  <script src="/passkeys.js" defer></script>
+</head>
+<body class="entry">
+  <main class="entry-panel panel" aria-labelledby="page-title">
+    <header>
+      <p class="brand">Linchpin AI</p>
+      <h1 id="page-title">Admin sign-in</h1>
+      <p>Use a passkey you enrolled for this deployment.</p>
+    </header>
+    <form id="passkey-form" data-purpose="login">
+      <button type="submit" disabled>Sign in with a passkey</button>
+    </form>
+    <p id="passkey-status" role="status">Use a current browser with passkey support and JavaScript enabled.</p>
+    <nav class="entry-links" aria-label="Admin access"><a href="/setup">First admin setup</a></nav>
+  </main>
+</body>
+</html>

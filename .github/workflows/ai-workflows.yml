@@ -1,0 +1,80 @@
+name: AI workflows
+
+on:
+  push:
+    branches: [linchpin-apps-dev]
+    paths:
+      - "ee/services/ai-workflows/**"
+      - "apps/admin/**"
+      - "crates/linchpin-theme/**"
+      - "crates/linchpin-workspace/**"
+      - ".github/workflows/ai-workflows.yml"
+      - ".github/actions/prepare-apps/**"
+      - ".github/scripts/prepare-apps-cache.py"
+      - ".github/scripts/test_prepare_apps_cache.py"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+  pull_request:
+    branches: [linchpin-apps-dev]
+    paths:
+      - "ee/services/ai-workflows/**"
+      - "apps/admin/**"
+      - "crates/linchpin-theme/**"
+      - "crates/linchpin-workspace/**"
+      - ".github/workflows/ai-workflows.yml"
+      - ".github/actions/prepare-apps/**"
+      - ".github/scripts/prepare-apps-cache.py"
+      - ".github/scripts/test_prepare_apps_cache.py"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-workflows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: [self-hosted, linux, local-ci]
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      GOTOOLCHAIN: local
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ee/services/ai-workflows/adminui/go.mod
+          cache: false
+      - name: Check Go formatting
+        run: |
+          unformatted="$(gofmt -l ee/services/ai-workflows)"
+          if [ -n "$unformatted" ]; then
+            printf '::error::Run gofmt on these files:\n%s\n' "$unformatted"
+            exit 1
+          fi
+      - name: Test workflow module
+        working-directory: ee/services/ai-workflows
+        run: go test -mod=readonly -race -count=1 ./...
+      - name: Test AI admin module
+        working-directory: ee/services/ai-workflows/adminui
+        run: go test -mod=readonly -race -count=1 ./...
+      - uses: ./.github/actions/prepare-apps
+      - name: Build native Admin TLS probe
+        run: cargo build --locked -p linchpin-admin --example ai_activity_probe
+      - name: Exercise native Admin against the AI service over loopback TLS
+        working-directory: ee/services/ai-workflows/adminui
+        run: |
+          go test -mod=readonly -race -count=1 \
+            -run '^(TestSharedAIReadsEnforcePermissionsAcrossRestart|TestSyntheticRuntimeMux)$' . \
+            -args -native-activity-probe "$CARGO_TARGET_DIR/debug/examples/ai_activity_probe"

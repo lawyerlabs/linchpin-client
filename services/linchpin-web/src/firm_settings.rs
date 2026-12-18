@@ -1,0 +1,658 @@
+//! Firm-wide settings store (issue #383).
+//!
+//! Settings are stored encrypted in `<state_dir>/firm-settings.bin` with a
+//! dedicated key `<state_dir>/firm.key` (AES-256-GCM, same format as the draft
+//! store).  Record format: `version(1) ‖ nonce(12) ‖ AES-256-GCM(JSON)`.
+//! Saves are atomic (temp file, fsync, rename).
+//!
+//! This file is not part of the operator backup (ADR 0017 decision 1).
+
+use crate::sign_drafts::{DraftError, atomic_write, ensure_private_dir, load_or_create_key};
+use aes_gcm::Aes256Gcm;
+use aes_gcm::aead::{Aead, KeyInit, Nonce, Payload};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+const VERSION: u8 = 1;
+const NONCE_LEN: usize = 12;
+const GCM_TAG_LEN: usize = 16;
+const MAX_RECORD: usize = 65_536; // generous: JSON is tiny
+/// Largest JSON payload whose sealed record still fits `MAX_RECORD`.
+const JSON_CAP: usize = MAX_RECORD - (1 + NONCE_LEN + GCM_TAG_LEN);
+const KEY_FILE: &str = "firm.key";
+const SETTINGS_FILE: &str = "firm-settings.bin";
+
+/// Maximum byte length of a firm name (UTF-8 characters, not bytes).
+/// 120 characters covers any real firm name; the form enforces `maxlength="120"`.
+pub const FIRM_NAME_MAX_CHARS: usize = 120;
+
+/// Typed errors. Messages never include key or settings content.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SettingsError {
+    /// Key file missing, wrong type/permissions/length, or symlink.
+    BadKey(&'static str),
+    /// Stored record is corrupt, truncated, or not decryptable.
+    Corrupt,
+    /// Filesystem, random-source or clock failure.
+    Io(String),
+    /// Input refused before any write (bad name or actor).
+    Invalid(&'static str),
+    /// The new record would exceed `MAX_RECORD`. Refused before any write; the stored record is unchanged.
+    TooLarge,
+}
+
+impl std::fmt::Display for SettingsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadKey(why) => write!(f, "firm settings key: {why}"),
+            Self::Corrupt => f.write_str("firm settings record is corrupt"),
+            Self::Io(e) => write!(f, "firm settings I/O: {e}"),
+            Self::Invalid(why) => f.write_str(why),
+            Self::TooLarge => f.write_str("firm settings record would exceed the storage cap"),
+        }
+    }
+}
+
+impl std::error::Error for SettingsError {}
+
+/// Firm-wide settings. All fields are optional so old records forward-decode cleanly.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct FirmSettings {
+    /// Operator-supplied display name for the firm, e.g. "Acme Law LLP".
+    #[serde(default)]
+    pub firm_name: Option<String>,
+    /// Opaque user id of the last admin who changed firm_name.
+    #[serde(default)]
+    pub firm_name_actor: Option<String>,
+    /// Append-only audit of firm-name changes, stored in the same record as the settings
+    /// so the audit cannot diverge from them. Names are not stored here.
+    #[serde(default)]
+    pub firm_name_history: Vec<FirmNameChange>,
+    /// Firm default subject for Sign invitation emails. None = built-in default.
+    #[serde(default)]
+    pub invite_subject: Option<String>,
+    /// Firm default message body for Sign invitation emails. None = built-in default.
+    #[serde(default)]
+    pub invite_message: Option<String>,
+    /// Opaque user id of the last admin who changed invite_subject or invite_message.
+    #[serde(default)]
+    pub invite_actor: Option<String>,
+    /// Append-only audit of invitation-text changes and resets. Text is not stored here.
+    #[serde(default)]
+    pub invite_history: Vec<InviteChange>,
+}
+
+/// One firm-name change. The name itself is not kept; only who and when.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FirmNameChange {
+    /// Opaque user id of the admin who made the change.
+    pub actor: String,
+    /// UTC time of the change.
+    pub changed_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// One invitation-text change or reset. The text itself is not kept; only who and when.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InviteChange {
+    /// Opaque user id of the admin who made the change.
+    pub actor: String,
+    /// UTC time of the change.
+    pub changed_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Maximum byte length of an opaque actor id. Ids are short (e.g. 32 hex chars).
+pub const ACTOR_MAX_LEN: usize = 128;
+
+/// Encrypted, atomic settings store rooted at a state directory.
+// Debug intentionally omits the cipher key.
+pub struct FirmSettingsStore {
+    path: PathBuf,
+    state_dir: PathBuf,
+    cipher: Aes256Gcm,
+    /// Serializes read-modify-write so two admin saves cannot lose a field.
+    write: Mutex<()>,
+}
+
+impl std::fmt::Debug for FirmSettingsStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FirmSettingsStore").field("state_dir", &self.state_dir).finish_non_exhaustive()
+    }
+}
+
+impl FirmSettingsStore {
+    /// Opens the store (creating the key if absent). Does not lock `state_dir`;
+    /// the caller must have already opened the `DraftStore` for exclusive ownership.
+    pub fn open(state_dir: &Path) -> Result<Self, SettingsError> {
+        ensure_private_dir(state_dir)?;
+        let key = load_or_create_key(&state_dir.join(KEY_FILE), state_dir)?;
+        let cipher = Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| SettingsError::BadKey("length"))?;
+        Ok(Self { path: state_dir.join(SETTINGS_FILE), state_dir: state_dir.to_owned(), cipher, write: Mutex::new(()) })
+    }
+
+    /// Reads the current settings. Returns `Default` if the file is absent
+    /// (first start before any admin has written settings).
+    pub fn read(&self) -> Result<FirmSettings, SettingsError> {
+        match self.read_record()? {
+            Some(record) => self.decrypt(&record),
+            None => Ok(FirmSettings::default()),
+        }
+    }
+
+    /// Writes new settings atomically. `update` receives the current settings
+    /// (or default) and must return the new value. Refuses (`TooLarge`) before
+    /// replacing the stored record if the new record exceeds `MAX_RECORD`.
+    pub fn update<F>(&self, update: F) -> Result<FirmSettings, SettingsError>
+    where
+        F: FnOnce(FirmSettings) -> FirmSettings,
+    {
+        let _guard = self.write.lock().map_err(|_| SettingsError::Io("settings lock poisoned".to_owned()))?;
+        let current = self.read()?;
+        self.commit(update(current))
+    }
+
+    /// Sets the firm name and appends one history entry (actor and UTC time, no name)
+    /// in the same atomic write. Refuses invalid input before any write.
+    ///
+    /// Tradeoff: the history is kept in full, so the record grows with every change.
+    /// When the next change would push the record past `MAX_RECORD`, this returns
+    /// `TooLarge` and stores nothing. The audit is never truncated to make room.
+    pub fn set_firm_name(&self, name: &str, actor: &str) -> Result<FirmSettings, SettingsError> {
+        validate_firm_name(name).map_err(SettingsError::Invalid)?;
+        validate_actor(actor).map_err(SettingsError::Invalid)?;
+        let _guard = self.write.lock().map_err(|_| SettingsError::Io("settings lock poisoned".to_owned()))?;
+        let mut next = self.read()?;
+        next.firm_name = Some(name.to_owned());
+        next.firm_name_actor = Some(actor.to_owned());
+        next.firm_name_history.push(FirmNameChange { actor: actor.to_owned(), changed_at: system_now()? });
+        self.commit(next)
+    }
+
+    /// Sets the invitation subject and message (`Some`), or resets to the built-in
+    /// text (`None`). Appends one history entry (actor and UTC time, no text) in the
+    /// same atomic write. Refuses invalid input before any write. Same cap rule as `set_firm_name`.
+    pub fn set_invitation(&self, text: Option<(String, String)>, actor: &str) -> Result<FirmSettings, SettingsError> {
+        if let Some((subject, message)) = &text {
+            validate_invitation(subject, message).map_err(SettingsError::Invalid)?;
+        }
+        validate_actor(actor).map_err(SettingsError::Invalid)?;
+        let _guard = self.write.lock().map_err(|_| SettingsError::Io("settings lock poisoned".to_owned()))?;
+        let mut next = self.read()?;
+        (next.invite_subject, next.invite_message) = text.unzip();
+        next.invite_actor = Some(actor.to_owned());
+        next.invite_history.push(InviteChange { actor: actor.to_owned(), changed_at: system_now()? });
+        self.commit(next)
+    }
+
+    /// Encrypts and atomically replaces the record. Caller holds `write`.
+    fn commit(&self, next: FirmSettings) -> Result<FirmSettings, SettingsError> {
+        let json = to_capped_json(&next)?;
+        let record = self.seal(&json)?;
+        atomic_write(&self.state_dir, &self.path, &record)?;
+        Ok(next)
+    }
+
+    /// Reads at most `MAX_RECORD + 1` bytes. Oversize files are refused before decryption.
+    fn read_record(&self) -> Result<Option<Vec<u8>>, SettingsError> {
+        use std::io::Read as _;
+        let file = match std::fs::File::open(&self.path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io(e)),
+        };
+        let mut record = Vec::new();
+        file.take(MAX_RECORD as u64 + 1).read_to_end(&mut record).map_err(io)?;
+        if record.len() > MAX_RECORD {
+            return Err(SettingsError::Corrupt);
+        }
+        Ok(Some(record))
+    }
+
+    fn seal(&self, json: &[u8]) -> Result<Vec<u8>, SettingsError> {
+        let mut nonce_raw = [0u8; NONCE_LEN];
+        getrandom::fill(&mut nonce_raw).map_err(|e| SettingsError::Io(format!("getrandom: {e}")))?;
+        let ciphertext = self
+            .cipher
+            .encrypt(&Nonce::<Aes256Gcm>::from(nonce_raw), Payload { msg: json, aad: b"firm-settings" })
+            .map_err(|_| SettingsError::Io("encryption failed".to_owned()))?;
+        let mut record = Vec::with_capacity(1 + NONCE_LEN + ciphertext.len());
+        record.push(VERSION);
+        record.extend_from_slice(&nonce_raw);
+        record.extend_from_slice(&ciphertext);
+        Ok(record)
+    }
+
+    fn decrypt(&self, record: &[u8]) -> Result<FirmSettings, SettingsError> {
+        if record.len() < 1 + NONCE_LEN + GCM_TAG_LEN || record.len() > MAX_RECORD {
+            return Err(SettingsError::Corrupt);
+        }
+        if record[0] != VERSION {
+            return Err(SettingsError::Corrupt);
+        }
+        let nonce_arr: [u8; NONCE_LEN] = record[1..1 + NONCE_LEN].try_into().map_err(|_| SettingsError::Corrupt)?;
+        let ct = &record[1 + NONCE_LEN..];
+        let plain = self
+            .cipher
+            .decrypt(&Nonce::<Aes256Gcm>::from(nonce_arr), Payload { msg: ct, aad: b"firm-settings" })
+            .map_err(|_| SettingsError::Corrupt)?;
+        serde_json::from_slice(&plain).map_err(|_| SettingsError::Corrupt)
+    }
+}
+
+/// Validates a proposed firm name: non-empty, ≤ 120 Unicode chars, no ASCII
+/// control characters. Tabs and newlines are control characters and are refused.
+pub fn validate_firm_name(s: &str) -> Result<(), &'static str> {
+    if s.is_empty() {
+        return Err("firm name must not be empty");
+    }
+    if s.chars().count() > FIRM_NAME_MAX_CHARS {
+        return Err("firm name must be 120 characters or fewer");
+    }
+    // Unicode controls (incl. U+0085) and line/paragraph separators: the name goes into mail headers later.
+    if s.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
+        return Err("firm name must not contain control characters");
+    }
+    Ok(())
+}
+
+/// Validates an opaque actor id: non-empty, ≤ `ACTOR_MAX_LEN` bytes, no control characters.
+pub fn validate_actor(s: &str) -> Result<(), &'static str> {
+    if s.is_empty() {
+        return Err("actor must not be empty");
+    }
+    if s.len() > ACTOR_MAX_LEN {
+        return Err("actor id is too long");
+    }
+    if s.chars().any(char::is_control) {
+        return Err("actor id must not contain control characters");
+    }
+    Ok(())
+}
+
+/// Validates an invitation subject and message with the shared template rules.
+pub fn validate_invitation(subject: &str, message: &str) -> Result<(), &'static str> {
+    crate::invite_template::validate_subject(subject)?;
+    crate::invite_template::validate_message(message)
+}
+
+fn io(e: std::io::Error) -> SettingsError {
+    SettingsError::Io(e.to_string())
+}
+
+/// A `Vec<u8>` that refuses to grow past `limit`, so an oversize payload is never built in full.
+struct CappedBuf {
+    buf: Vec<u8>,
+    limit: usize,
+}
+
+impl std::io::Write for CappedBuf {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.buf.len() + data.len() > self.limit {
+            return Err(std::io::Error::other("record cap exceeded"));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Serializes settings to at most `JSON_CAP` bytes. Overflow is `TooLarge`.
+fn to_capped_json(settings: &FirmSettings) -> Result<Vec<u8>, SettingsError> {
+    let mut out = CappedBuf { buf: Vec::new(), limit: JSON_CAP };
+    serde_json::to_writer(&mut out, settings).map_err(|e| if e.is_io() { SettingsError::TooLarge } else { SettingsError::Io(e.to_string()) })?;
+    Ok(out.buf)
+}
+
+/// UTC wall-clock time with second precision (no `clock` feature on the workspace chrono).
+fn system_now() -> Result<chrono::DateTime<chrono::Utc>, SettingsError> {
+    utc_from_system_time(std::time::SystemTime::now())
+}
+
+/// Fails closed: a pre-epoch or unrepresentable time is an error, never a fallback timestamp.
+fn utc_from_system_time(t: std::time::SystemTime) -> Result<chrono::DateTime<chrono::Utc>, SettingsError> {
+    let clock = |why| SettingsError::Io(format!("system clock {why}"));
+    let secs = t.duration_since(std::time::UNIX_EPOCH).map_err(|_| clock("is before the Unix epoch"))?.as_secs();
+    let secs = i64::try_from(secs).map_err(|_| clock("is unrepresentable"))?;
+    chrono::DateTime::from_timestamp(secs, 0).ok_or_else(|| clock("is unrepresentable"))
+}
+
+/// The key and file helpers are shared with the draft store; keep this store's own error type.
+impl From<DraftError> for SettingsError {
+    fn from(e: DraftError) -> Self {
+        match e {
+            DraftError::BadKey(why) => Self::BadKey(why),
+            DraftError::Corrupt => Self::Corrupt,
+            other => Self::Io(other.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn tmpdir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("linchpin-fs-{}", std::process::id()));
+        // Each test needs a unique subdir; include a random suffix.
+        let mut raw = [0u8; 4];
+        getrandom::fill(&mut raw).unwrap();
+        let suffix: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        let dir = dir.join(suffix);
+        fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        dir
+    }
+
+    #[test]
+    fn round_trip_firm_name() {
+        let dir = tmpdir();
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        // Missing file → default.
+        let d = store.read().unwrap();
+        assert!(d.firm_name.is_none());
+        // Write and read back.
+        store
+            .update(|mut s| {
+                s.firm_name = Some("Test Law LLP".to_owned());
+                s.firm_name_actor = Some("00112233445566778899aabbccddeeff".to_owned());
+                s
+            })
+            .unwrap();
+        let d = store.read().unwrap();
+        assert_eq!(d.firm_name.as_deref(), Some("Test Law LLP"));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn missing_file_returns_default() {
+        let dir = tmpdir();
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        let d = store.read().unwrap();
+        assert_eq!(d.firm_name, None);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn tampered_record_returns_corrupt() {
+        let dir = tmpdir();
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        store
+            .update(|mut s| {
+                s.firm_name = Some("Original".to_owned());
+                s
+            })
+            .unwrap();
+        // Flip a byte in the record.
+        let mut record = fs::read(&store.path).unwrap();
+        let last = record.len() - 1;
+        record[last] ^= 0xff;
+        fs::write(&store.path, &record).unwrap();
+        assert_eq!(store.read().unwrap_err(), SettingsError::Corrupt);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn validate_firm_name_ok() {
+        assert!(validate_firm_name("Acme Law LLP").is_ok());
+        assert!(validate_firm_name("a").is_ok());
+        // Exactly 120 chars.
+        let s = "x".repeat(120);
+        assert!(validate_firm_name(&s).is_ok());
+    }
+
+    #[test]
+    fn validate_firm_name_errors() {
+        assert!(validate_firm_name("").is_err());
+        // 121 chars.
+        let s = "x".repeat(121);
+        assert!(validate_firm_name(&s).is_err());
+        // Control char (newline).
+        assert!(validate_firm_name("Firm\nName").is_err());
+        // Control char (tab).
+        assert!(validate_firm_name("Firm\tName").is_err());
+        // Null byte.
+        assert!(validate_firm_name("Firm\0Name").is_err());
+        assert!(validate_firm_name("Firm\u{85}Name").is_err());
+        assert!(validate_firm_name("Firm\u{2028}Name").is_err());
+    }
+
+    #[test]
+    fn set_firm_name_keeps_history_across_reopen() {
+        let dir = tmpdir();
+        {
+            let store = FirmSettingsStore::open(&dir).unwrap();
+            store.set_firm_name("First LLP", "actor-a").unwrap();
+            store.set_firm_name("Second LLP", "actor-b").unwrap();
+        }
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        let s = store.set_firm_name("Third LLP", "actor-a").unwrap();
+        assert_eq!(s.firm_name.as_deref(), Some("Third LLP"));
+        assert_eq!(s.firm_name_actor.as_deref(), Some("actor-a"));
+        let actors: Vec<&str> = s.firm_name_history.iter().map(|h| h.actor.as_str()).collect();
+        assert_eq!(actors, ["actor-a", "actor-b", "actor-a"]);
+        // Reopen again: history is durable and the stored record holds no firm names.
+        let d = FirmSettingsStore::open(&dir).unwrap().read().unwrap();
+        assert_eq!(d.firm_name_history.len(), 3);
+        // History stores no names: a superseded name must not appear in the record.
+        let history_json = serde_json::to_string(&d.firm_name_history).unwrap();
+        assert!(!history_json.contains("First LLP"));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn set_firm_name_refuses_invalid_input_without_write() {
+        let dir = tmpdir();
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        store.set_firm_name("Kept LLP", "actor-a").unwrap();
+        assert!(matches!(store.set_firm_name("", "actor-a"), Err(SettingsError::Invalid(_))));
+        assert!(matches!(store.set_firm_name("Ok", ""), Err(SettingsError::Invalid(_))));
+        assert!(matches!(store.set_firm_name("Ok", "bad\nactor"), Err(SettingsError::Invalid(_))));
+        let d = store.read().unwrap();
+        assert_eq!(d.firm_name.as_deref(), Some("Kept LLP"));
+        assert_eq!(d.firm_name_history.len(), 1);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn legacy_record_without_history_decodes() {
+        let dir = tmpdir();
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        // Pre-history payload: only the two original fields.
+        let legacy = br#"{"firm_name":"Old LLP","firm_name_actor":"actor-old"}"#;
+        let record = store.seal(legacy).unwrap();
+        fs::write(&store.path, &record).unwrap();
+        let d = store.read().unwrap();
+        assert_eq!(d.firm_name.as_deref(), Some("Old LLP"));
+        assert!(d.firm_name_history.is_empty());
+        // A new change appends to the (empty) history.
+        let d = store.set_firm_name("New LLP", "actor-new").unwrap();
+        assert_eq!(d.firm_name_history.len(), 1);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn oversized_file_refused_before_decrypt() {
+        let dir = tmpdir();
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        store.set_firm_name("Safe LLP", "actor-a").unwrap();
+        let before = fs::read(&store.path).unwrap();
+        let big = vec![VERSION; MAX_RECORD + 1];
+        fs::write(&store.path, &big).unwrap();
+        assert_eq!(store.read().unwrap_err(), SettingsError::Corrupt);
+        assert_eq!(store.set_firm_name("X", "actor-a").unwrap_err(), SettingsError::Corrupt);
+        // Restore original bytes: the valid record is still readable after the refusal path.
+        fs::write(&store.path, &before).unwrap();
+        assert_eq!(store.read().unwrap().firm_name.as_deref(), Some("Safe LLP"));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn oversized_write_refused_without_clobber() {
+        let dir = tmpdir();
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        // Realistic 32-hex actor ids and whole-second UTC times, so every entry has the same JSON width.
+        let actor = |i: usize| format!("{:032x}", i + 1);
+        let at = |i: usize| chrono::DateTime::from_timestamp(1_800_000_000 + i as i64 * 60, 0).unwrap();
+        let settings = |n: usize| FirmSettings {
+            firm_name: Some("Kept LLP".to_owned()),
+            firm_name_actor: Some(actor(n.saturating_sub(1))),
+            firm_name_history: (0..n).map(|i| FirmNameChange { actor: actor(i), changed_at: at(i) }).collect(),
+            ..Default::default()
+        };
+        let record_len = |n: usize| 1 + NONCE_LEN + GCM_TAG_LEN + serde_json::to_vec(&settings(n)).unwrap().len();
+        // Largest history whose record still fits the cap. Computed in memory: no writes.
+        let mut n = 0;
+        while record_len(n + 1) <= MAX_RECORD {
+            n += 1;
+        }
+        // One write seeds the near-cap audit.
+        store.update(|_| settings(n)).unwrap();
+        let before = fs::read(&store.path).unwrap();
+        assert_eq!(before.len(), record_len(n));
+        assert!(before.len() <= MAX_RECORD);
+        // The next change adds one entry of the same width, so it must exceed the cap.
+        let err = store.set_firm_name("Kept LLP", &actor(n)).unwrap_err();
+        assert_eq!(err, SettingsError::TooLarge);
+        // Refusal leaves the stored bytes and the decoded audit exactly as they were.
+        assert_eq!(fs::read(&store.path).unwrap(), before, "refused write must not touch the record");
+        let d = store.read().unwrap();
+        assert_eq!(d.firm_name_history.len(), n);
+        assert_eq!(d.firm_name_history.first().map(|h| h.actor.as_str()), Some(actor(0).as_str()));
+        assert_eq!(d.firm_name_history.last().map(|h| h.actor.as_str()), Some(actor(n - 1).as_str()));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn oversized_update_refused_bytes_unchanged() {
+        let dir = tmpdir();
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        store
+            .update(|mut s| {
+                s.firm_name = Some("Kept LLP".to_owned());
+                s
+            })
+            .unwrap();
+        let before = fs::read(&store.path).unwrap();
+        // JSON with an empty name is the base; the name bytes fill the rest of the cap exactly.
+        let named = |n: usize| FirmSettings { firm_name: Some("x".repeat(n)), ..FirmSettings::default() };
+        let base = to_capped_json(&named(0)).unwrap().len();
+        store.update(|_| named(JSON_CAP - base)).unwrap();
+        let at_cap = fs::read(&store.path).unwrap();
+        assert_eq!(at_cap.len(), MAX_RECORD);
+        // One byte over the JSON cap: refused, and the stored record keeps its exact bytes.
+        assert_eq!(store.update(|_| named(JSON_CAP - base + 1)).unwrap_err(), SettingsError::TooLarge);
+        assert_eq!(fs::read(&store.path).unwrap(), at_cap, "refused update must not touch the record");
+        assert_ne!(before, at_cap);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn system_clock_fails_closed() {
+        use std::time::{Duration, UNIX_EPOCH};
+        assert!(utc_from_system_time(UNIX_EPOCH - Duration::from_secs(1)).is_err(), "pre-epoch must fail");
+        let far = UNIX_EPOCH.checked_add(Duration::from_secs(1_000_000_000_000_000)).expect("representable by SystemTime");
+        assert!(utc_from_system_time(far).is_err(), "beyond chrono range must fail");
+        assert_eq!(utc_from_system_time(UNIX_EPOCH + Duration::from_secs(60)).unwrap().timestamp(), 60);
+    }
+
+    #[test]
+    fn set_invitation_keeps_history_across_reopen_and_reset() {
+        let dir = tmpdir();
+        {
+            let store = FirmSettingsStore::open(&dir).unwrap();
+            store.set_firm_name("Firm LLP", "actor-n").unwrap();
+            store.set_invitation(Some(("Subj".to_owned(), "Msg".to_owned())), "actor-a").unwrap();
+        }
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        let s = store.set_invitation(None, "actor-b").unwrap();
+        assert_eq!(s.invite_subject, None);
+        assert_eq!(s.invite_message, None);
+        assert_eq!(s.invite_actor.as_deref(), Some("actor-b"));
+        let actors: Vec<&str> = s.invite_history.iter().map(|h| h.actor.as_str()).collect();
+        assert_eq!(actors, ["actor-a", "actor-b"]);
+        // Name and its history are untouched by the invitation writes.
+        assert_eq!(s.firm_name.as_deref(), Some("Firm LLP"));
+        assert_eq!(s.firm_name_history.len(), 1);
+        // Reopen: the audit is durable and holds no invitation text.
+        let d = FirmSettingsStore::open(&dir).unwrap().read().unwrap();
+        assert_eq!(d.invite_history.len(), 2);
+        let json = serde_json::to_string(&d.invite_history).unwrap();
+        assert!(!json.contains("Subj") && !json.contains("Msg"));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn set_invitation_refuses_invalid_input_without_write() {
+        let dir = tmpdir();
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        store.set_invitation(Some(("Kept".to_owned(), "Kept".to_owned())), "actor-a").unwrap();
+        let before = fs::read(&store.path).unwrap();
+        let bad_subject = Some(("".to_owned(), "Ok".to_owned()));
+        let bad_field = Some(("Ok".to_owned(), "{unknown}".to_owned()));
+        assert!(matches!(store.set_invitation(bad_subject, "actor-a"), Err(SettingsError::Invalid(_))));
+        assert!(matches!(store.set_invitation(bad_field, "actor-a"), Err(SettingsError::Invalid(_))));
+        assert!(matches!(store.set_invitation(None, ""), Err(SettingsError::Invalid(_))));
+        assert_eq!(fs::read(&store.path).unwrap(), before, "refused write must not touch the record");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn legacy_record_without_invite_history_decodes() {
+        let dir = tmpdir();
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        let legacy = br#"{"firm_name":"Old LLP","invite_subject":"S","invite_message":"M","invite_actor":"a"}"#;
+        fs::write(&store.path, store.seal(legacy).unwrap()).unwrap();
+        let d = store.read().unwrap();
+        assert_eq!(d.invite_subject.as_deref(), Some("S"));
+        assert!(d.invite_history.is_empty());
+        let d = store.set_invitation(None, "actor-new").unwrap();
+        assert_eq!(d.invite_history.len(), 1);
+        assert_eq!(d.firm_name.as_deref(), Some("Old LLP"));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn oversized_invite_write_refused_without_clobber() {
+        let dir = tmpdir();
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        let actor = |i: usize| format!("{:032x}", i + 1);
+        let at = |i: usize| chrono::DateTime::from_timestamp(1_800_000_000 + i as i64 * 60, 0).unwrap();
+        let settings = |n: usize| FirmSettings {
+            firm_name: Some("Kept LLP".to_owned()),
+            invite_subject: Some("S".to_owned()),
+            invite_message: Some("M".to_owned()),
+            invite_actor: Some(actor(n.saturating_sub(1))),
+            invite_history: (0..n).map(|i| InviteChange { actor: actor(i), changed_at: at(i) }).collect(),
+            ..Default::default()
+        };
+        let record_len = |n: usize| 1 + NONCE_LEN + GCM_TAG_LEN + serde_json::to_vec(&settings(n)).unwrap().len();
+        let mut n = 0;
+        while record_len(n + 1) <= MAX_RECORD {
+            n += 1;
+        }
+        store.update(|_| settings(n)).unwrap();
+        let before = fs::read(&store.path).unwrap();
+        let text = Some(("S".to_owned(), "M".to_owned()));
+        assert_eq!(store.set_invitation(text, &actor(n)).unwrap_err(), SettingsError::TooLarge);
+        assert_eq!(fs::read(&store.path).unwrap(), before, "refused write must not touch the record");
+        let d = store.read().unwrap();
+        assert_eq!(d.invite_history.len(), n);
+        assert_eq!(d.invite_history.first().map(|h| h.actor.as_str()), Some(actor(0).as_str()));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn key_file_mode_is_0600() {
+        use std::os::unix::fs::MetadataExt as _;
+        let dir = tmpdir();
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        let _ = store.read().unwrap();
+        let key_path = dir.join(KEY_FILE);
+        let meta = fs::metadata(&key_path).unwrap();
+        assert_eq!(meta.mode() & 0o777, 0o600, "firm.key must be mode 0600");
+        fs::remove_dir_all(dir).ok();
+    }
+}

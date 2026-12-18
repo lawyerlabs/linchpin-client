@@ -1,0 +1,171 @@
+# Backup role: proposed fixture-only gate
+
+**Synthetic library experiment; production readiness is unavailable.** There is
+no backup image, command, probe or verified production backup. Do not wire this
+experiment into cutover. ADR 0015 §6 records the operator-approved prerequisites
+for the archive format (`filippo.io/age` v1.4.0 with X25519 recipients and a
+versioned, authenticated archive); this directory is a synthetic fixture, not
+that production implementation.
+
+## Implemented and tested vs fixture-only
+
+- **Format and typed API:** a versioned, authenticated v1 payload whose header,
+  fixed role names and order, lengths and values a test pins independently of
+  `Seal`. `Seal` and `Restore` accept only X25519 recipient and identity types;
+  they provide no general `age` recipient API or operator key-string parser.
+- **Tested rejection:** a scrypt archive presented with an X25519 identity,
+  missing recipient or identity, wrong key, tampered, truncated, oversize,
+  malformed and noncanonical archives are rejected before any scratch file
+  exists. Publication never replaces an existing archive.
+- **Fixture-only:** the only inputs are the three fixed synthetic literals.
+  There is no source-directory reader, no scheduled run, no backup-key
+  generation or custody, and no archive of live firm state. The link-count check
+  fails closed where the platform exposes no link count (for example Windows),
+  so `Seal` refuses rather than read state it cannot verify.
+- **Excluded by design:** no backup key is written into the archive or the
+  backup tree. The archive is intended only for a protected offline local stage;
+  the fixture does not enforce a destination.
+- **Not qualified:** no production readiness until the manual restore drill on
+  other hardware (ADR 0015 §6); no live quiescence, production key custody,
+  scheduled backups, Windows durability or restore qualification is claimed.
+
+## Executable fixture experiment
+
+The separate Go module in this directory uses `filippo.io/age` v1.4.0 with
+X25519 recipients and an in-memory identity, never command-line credentials.
+Its original synthetic inputs are the three literals returned by `Fixture()`.
+`Create` accepts only those exact values; it does not read a source directory or
+accept arbitrary data. It reconstructs the fixed payload after validation, so
+it neither reads live data nor relies on a caller's unsupported assertion that a
+live filesystem is quiescent. This deliberately cannot back up a real or
+caller-defined snapshot. Concurrent mutation of caller values is not supported.
+
+The encrypted plaintext format is the exact byte sequence from `canonical()`:
+`LINCHPIN-FIXTURE-SNAPSHOT-V1`, NUL, and the fixed `auth`, `share`, `stack`
+role labels and fixture values. It has no variable paths, lengths, links or
+metadata; exact equality rejects every other payload, including alternate
+versions, duplicate roles, traversal and overflowing length claims. Ciphertext
+is bounded at 4096 bytes and authenticated plaintext at 1024 bytes; the entire
+plaintext is authenticated through EOF and checked before scratch files exist.
+
+The caller must provide an `os.Root` for a private disposable directory it
+exclusively controls. The implementation does not establish that directory's
+provenance, protect against a hostile concurrent owner, or qualify filesystems.
+It verifies a scratch restore, then syncs a temporary file and uses a hard link
+to publish fixed `backup.age` atomically without overwrite. Filesystems without
+hard-link support fail; directory sync, power-loss durability and Windows
+semantics are not qualified. Success describes only this experiment, not an
+operational backup or a readiness probe. Cleanup errors are returned; removal
+of confidential data cannot be guaranteed after an OS or storage failure.
+
+Run `go test -count=1 ./...` and `go vet ./...` in this directory with Go
+1.25 or newer. The Go module is independent of the root workspace. Its test
+keys are created in memory; test fixtures are authored here, not client data.
+See `ATTRIBUTION.md`, `NOTICE` and `licenses/` for dependency notices.
+Production quiescence, source validation, key custody, Windows durability and
+independent security review remain separate gates.
+
+## Existing evidence, not a general backup implementation
+
+- [ADR 0015 §6](../../../docs/adr/linchpin-dev/0015-firm-container-stack.md)
+  requires an encrypted local archive, a firm-held key and a checked scratch
+  restore. It settles the format and library prerequisite; production key
+  custody, scheduling and the second-hardware restore drill remain open.
+- [Share stage 7](../../../docs/progress/2026-12-14-share-stage7-operations.md)
+  records a synthetic stopped-service full-state restore, including offline WAL
+  recovery and integrity/behavior checks. It does not prove Auth or stack-secret
+  recovery, encrypted archive security, or production readiness.
+- [Recovery core](../../../docs/progress/firm-setup-344-recovery-core.md)
+  accepts a previously verified backup as an external input; it does not verify
+  backups or provide an operational adapter. A nonempty reference alone is not
+  evidence for this gate.
+
+## Proposed fixed gate for a future production-oriented implementation
+
+The only permitted target is a purpose-built, disposable synthetic fixture;
+no live firm state, real credentials or documents. A caller assertion or a
+marker file alone cannot establish that a source is synthetic or quiescent.
+The trusted fixture harness must create the entire source itself, stop and join
+all fixture writers before sealing it, and retain exclusive control until the
+archive read completes. Unknown provenance, a running or unjoined writer,
+changed contents, inaccessible state, or inability to establish that control
+must refuse the attempt, not fall back to a live snapshot. Do not connect to a
+network service or operate Docker, Tailscale or proprietary tools.
+
+The harness owns one private fixture root containing distinct source, output
+and scratch directories. No reads or writes outside that root are permitted,
+except the executable/runtime needed to run the eventual test. Use root-relative
+operations that cannot follow symlinks, hard links, mount points, special files,
+path traversal or path aliases outside the designated directories; reject such
+entries, including in the archive before extraction. Refuse overlapping
+source, output and scratch directories. Never overwrite an existing archive;
+failed attempts leave no archive advertised as verified and clean up scratch
+without touching anything outside the fixture root.
+
+The future approved format must provide authenticated encryption of both file
+contents and archive metadata, using a reviewed, licence-approved library and
+format, not a new cryptographic construction. The test secret must be obtained
+through a private non-argv, non-environment channel under harness control; it
+must never appear in command arguments, environment, output, logs, evidence or
+the archive. Only synthetic non-secret test data may be archived. No plaintext
+archive or decrypted copy may be written outside private scratch. Authentication
+must succeed before any restored content is accepted; wrong secrets, corruption,
+truncation and unsupported formats fail closed.
+
+Bound each attempt to 60 seconds total, at most 128 regular files, 16 MiB total
+uncompressed content, 16 MiB per file and 32 MiB archive input. Enforce limits
+while reading and extracting, not only from untrusted advertised sizes. Reject
+extra, missing, duplicate or unexpected paths and metadata; no links, devices or
+absolute paths. These are proposed fixture limits, not production sizing.
+
+A successful result requires all of the following in the same attempt:
+
+1. The controlled source is quiescent and passes the fixture and path checks.
+2. One authenticated encrypted archive is created within the output directory.
+3. That exact archive is authenticated and restored into a fresh private scratch
+   directory within the bounds, without any network or service startup.
+4. The restored file set and bytes match the sealed source; fixture-specific
+   offline validation passes; scratch is removed successfully.
+5. A bounded check of the same completed attempt observes all these facts. An
+   absent, stale, partial, mismatched, timed-out or unverifiable result is not
+   ready. A prior successful run does not make a later failed run ready.
+
+Do not use the gate to claim durable storage, a production recovery point,
+application consistency, restore-to-new-hardware readiness, or cutover safety.
+Do not invent an endpoint, command or evidence schema until its producer and
+consumer are designed together.
+
+## Acceptance cases for the future implementation
+
+These are **specified future gate tests**, not claims about the executable
+fixture experiment above. Each case uses a fresh harness-created synthetic fixture and checks
+that only the designated fixture root was accessed. All failure cases must
+produce no verified result and must not damage the source or any pre-existing
+output.
+
+| Case | Required observable result |
+| --- | --- |
+| Sealed quiescent fixture within every bound, correct secret | Exactly one encrypted archive; offline scratch restore equals the original paths and bytes; scratch removed; this attempt alone is ready. |
+| Unknown source, external path, live writer, failed stop/join or source changes while read | Refuse; no verified archive and no readiness. |
+| Symlink, hard link, special file, mount point, overlap or path escaping the fixture root | Refuse before accessing the target; no verified result. |
+| Wrong secret, altered or truncated archive, unsupported format | Authentication/validation fails; no restored content accepted and no readiness. |
+| Archive has traversal, absolute, duplicate, unexpected, missing, linked or special entries | Refuse extraction/verification; no access outside scratch and no readiness. |
+| File count, measured file/total/encoded bytes exceed a bound, or 60 seconds elapse | Abort boundedly; no verified result. Exactly-at-limit inputs remain eligible. |
+| Restore mismatch, offline validation failure, scratch cleanup failure, or output already exists | Fail without reporting ready or overwriting existing output. |
+| Secret is a distinctive synthetic sentinel | It occurs in neither argv, environment, logs, evidence nor archive, and is not included as source content. |
+| Earlier success followed by missing, stale, failed or mismatched attempt evidence | Current readiness is unavailable/false; no reuse of prior success. |
+
+The future suite must exercise boundary and adversarial inputs and demonstrate
+that its tests actually fail when the corresponding safeguard is removed.
+Inspection of a contract is not a substitute for those tests.
+
+## Production exclusions
+
+Scheduling, key generation and custody, actual Auth/Share/stack-secret capture,
+consistent live snapshots, remote or removable destinations, retention,
+monitoring, production-size limits, crash durability, secure deletion, host
+isolation and access control are not implemented or qualified. ADR 0015 also
+requires a manual restore drill on other hardware before real client data, with
+the original offline; cloning requires a distinct identity and enrolment. No
+backup key may be included in its own archive, even when future archives contain
+other stack secrets. No cutover, rollback or production readiness is provided.

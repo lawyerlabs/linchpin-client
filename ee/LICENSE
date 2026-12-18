@@ -1,0 +1,70 @@
+Linchpin ee License
+
+Copyright (c) 2026 LawyerLabs Inc. All rights reserved.
+
+This license applies to every file under the ee/ directory of this repository.
+
+1. Not open source. These files are not open source. They are not licensed
+   under the Apache License, Version 2.0, or under any OSI-approved license.
+   The Apache grant in the root LICENSE does not cover them. Do not describe
+   them as open source.
+
+2. No grant by default. You may read these files. You may not use, copy,
+   modify, merge, publish, distribute, sublicense, host, or sell them, in whole
+   or in part, except under a separate written commercial license from
+   LawyerLabs Inc. or as section 6 or 7 permits.
+
+3. Contributions. Do not submit changes to files under ee/ unless LawyerLabs
+   Inc. has agreed to accept them in writing.
+
+4. Names. This license grants no right to use "Linchpin" or "LawyerLabs".
+
+5. No warranty. These files are provided "AS IS", without warranty of any
+   kind, express or implied.
+
+6. Module grant. The modules under ee/ are available only with the permission
+   of LawyerLabs Inc.
+   Despite section 2, LawyerLabs Inc. grants you a non-exclusive,
+   non-transferable licence to use the files of a module under ee/, but
+   only:
+   (a) as part of an unmodified official Linchpin release image or binary
+       published by LawyerLabs Inc.;
+   (b) on infrastructure you control, for your own organisation's use; and
+   (c) while that module is enabled for your installation or workspace by a
+       receipt, credential or licence file issued by the official LawyerLabs
+       licensing service.
+   LawyerLabs Inc. gives its permission for a module only by issuing that
+   receipt, credential or licence file, on the terms it sets for that
+   module. For example, the AI assistant is enabled in exchange for a
+   verified email address. A module
+   included in an official release but not enabled this way is not
+   licensed for use. Your licence for a module ends when its receipt,
+   credential or licence file expires or is revoked.
+   This grant does not permit you to copy, modify, redistribute, sublicense,
+   host for third parties, or sell those files.
+
+7. Share firm deployment grant. LawyerLabs Inc. grants your firm a
+   non-exclusive, non-transferable licence to run the unmodified Share server
+   and recipient viewer in an official Share image published by LawyerLabs Inc.
+   and identified by its digest in a Linchpin release signed by LawyerLabs Inc.
+   Your firm may run the image on infrastructure it controls for its own use
+   and serve share recipients through the image's intended recipient interface.
+   This grant covers the free and paid features made available by the image
+   under the applicable plan. It grants no rights to redistribute the image,
+   operate it on behalf of another firm, or use the enterprise source to build
+   your own image. Existing grants for previously distributed versions and
+   separately licensed components remain in effect.
+
+8. Circumvention. The grant in section 6 or 7 does not apply, and any use of
+   files under ee/ is unlicensed, if you or anyone acting for you:
+   (a) removes, disables, bypasses or modifies the licence check, the
+       receipt or credential verification, or the licensing service
+       settings built into an official release;
+   (b) uses a receipt, credential or licence file that the official
+       licensing service did not issue, or one issued for a different
+       installation or workspace;
+   (c) runs files under ee/ from a build that LawyerLabs Inc. did not
+       publish; or
+   (d) helps anyone else do any of these.
+   Such use is a breach of this license and infringes LawyerLabs Inc.'s
+   copyright.

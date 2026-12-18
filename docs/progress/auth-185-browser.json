@@ -1,0 +1,437 @@
+{
+  "issue": 185,
+  "kind": "ephemeral synthetic HTTPS WebAuthn browser verification",
+  "generatedAt": "2026-12-14T12:48:42.867Z",
+  "repositoryHead": "223a49e5e6c30008a466a2f081ae35f1cdf2de67",
+  "workingTreeModified": true,
+  "binarySha256": "5821bc6c301856476629288d29f969bc025534c942b2183bfe7b40c2b5580b12",
+  "browser": "Google Chrome 157.0.8103.38",
+  "interaction": "All submitted form buttons reached by Tab and activated with Enter",
+  "authenticator": "CDP WebAuthn virtual authenticator: ctap2_1, internal, resident key, user verification, automatic presence",
+  "ok": true,
+  "failure": null,
+  "checks": [
+    {
+      "id": "a_bootstrap",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "a_ada.185@example.invalid_email_start_1",
+      "passed": true,
+      "detail": 200
+    },
+    {
+      "id": "a_ada_email1_signin",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "a_ada_register_passkey",
+      "passed": true,
+      "detail": {
+        "status": 200,
+        "before": 0,
+        "after": 1
+      }
+    },
+    {
+      "id": "a_ada_signout",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "a_ada_passkey_signin",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "a_create_bea_admin",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "a_bea.185@example.invalid_email_start_1",
+      "passed": true,
+      "detail": 200
+    },
+    {
+      "id": "a_bea_email1_signin",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "a_bea_enables_strict",
+      "passed": true,
+      "detail": {
+        "status": 200,
+        "on": true
+      }
+    },
+    {
+      "id": "a_ada_signout_before_email_only",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "a_ada.185@example.invalid_email_start_2",
+      "passed": true,
+      "detail": 200
+    },
+    {
+      "id": "a_ada_email2_only_rejected",
+      "passed": true,
+      "detail": {
+        "status": 403
+      }
+    },
+    {
+      "id": "a_bea_grants_recovery",
+      "passed": true,
+      "detail": {
+        "status": 200,
+        "present": true
+      }
+    },
+    {
+      "id": "a_ada.185@example.invalid_email_start_3",
+      "passed": true,
+      "detail": 200
+    },
+    {
+      "id": "a_ada_email3_recovery_signin",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "a_ada_last_key_removed",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "a_marker_retained_after_last_key_removal",
+      "passed": true,
+      "detail": {
+        "retained": true,
+        "everRegistered": true,
+        "live": 0,
+        "revoked": 1
+      }
+    },
+    {
+      "id": "a_ada_signout_after_removal",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "a_removed_key_assertion_rejected",
+      "passed": true,
+      "detail": {
+        "status": 400
+      }
+    },
+    {
+      "id": "b_bootstrap",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "b_ada.185@example.invalid_email_start_1",
+      "passed": true,
+      "detail": 200
+    },
+    {
+      "id": "b_ada_email1_signin",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "b_create_sam_staff",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "b_sam.185@example.invalid_email_start_1",
+      "passed": true,
+      "detail": 200
+    },
+    {
+      "id": "b_sam_email1_signin",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "b_sam_register_passkey",
+      "passed": true,
+      "detail": {
+        "status": 200
+      }
+    },
+    {
+      "id": "b_ada_disables_sam",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "b_sam_session_rejected_when_disabled",
+      "passed": true,
+      "detail": 401
+    },
+    {
+      "id": "b_disabled_sam_passkey_rejected",
+      "passed": true,
+      "detail": {
+        "status": 400
+      }
+    },
+    {
+      "id": "b_ada_reenables_sam",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "b_old_session_still_rejected",
+      "passed": true,
+      "detail": 401
+    },
+    {
+      "id": "b_retained_key_fresh_passkey_signin",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "c_bootstrap",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "c_ada.185@example.invalid_email_start_1",
+      "passed": true,
+      "detail": 200
+    },
+    {
+      "id": "c_ada_email1_signin",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "c_ada_register_old_rp",
+      "passed": true,
+      "detail": {
+        "status": 200
+      }
+    },
+    {
+      "id": "c_ada_old_rp_label",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "c_create_bea_admin",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "c_bea.185@example.invalid_email_start_1",
+      "passed": true,
+      "detail": 200
+    },
+    {
+      "id": "c_bea_email1_signin",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "c_bea_enables_strict",
+      "passed": true,
+      "detail": {
+        "status": 200,
+        "on": true
+      }
+    },
+    {
+      "id": "c_ada_signout",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "c_restart_same_origin_same_db_new_rp",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "c_bea_admin_session_preserved",
+      "passed": true,
+      "detail": 200
+    },
+    {
+      "id": "c_old_rp_signature_rejected",
+      "passed": true,
+      "detail": {
+        "status": 400
+      }
+    },
+    {
+      "id": "c_ada.185@example.invalid_email_start_2",
+      "passed": true,
+      "detail": 200
+    },
+    {
+      "id": "c_ada_email2_only_blocked",
+      "passed": true,
+      "detail": {
+        "status": 403
+      }
+    },
+    {
+      "id": "c_bea_grants_recovery",
+      "passed": true,
+      "detail": {
+        "status": 200,
+        "present": true
+      }
+    },
+    {
+      "id": "c_ada.185@example.invalid_email_start_3",
+      "passed": true,
+      "detail": 200
+    },
+    {
+      "id": "c_ada_email3_recovery_signin",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "c_ada_register_new_rp",
+      "passed": true,
+      "detail": {
+        "status": 200
+      }
+    },
+    {
+      "id": "c_new_rp_key_listed",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "c_ada_signout_new_rp",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "c_ada_new_rp_passkey_signin",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "id": "peer_budget_respected",
+      "passed": true,
+      "detail": {
+        "a": 6,
+        "b": 4,
+        "c": 6
+      }
+    },
+    {
+      "id": "email_budget_respected",
+      "passed": true,
+      "detail": {
+        "a:ada.185@example.invalid": 3,
+        "a:bea.185@example.invalid": 1,
+        "b:ada.185@example.invalid": 1,
+        "b:sam.185@example.invalid": 1,
+        "c:ada.185@example.invalid": 3,
+        "c:bea.185@example.invalid": 1
+      }
+    },
+    {
+      "id": "real_credentials_api_used",
+      "passed": true,
+      "detail": {
+        "create": 4,
+        "get": 6
+      }
+    },
+    {
+      "id": "single_old_rp_request",
+      "passed": true,
+      "detail": 1
+    },
+    {
+      "id": "no_page_errors",
+      "passed": true,
+      "detail": 0
+    },
+    {
+      "id": "only_expected_http_console_errors",
+      "passed": true,
+      "detail": 7
+    },
+    {
+      "id": "no_external_hosts",
+      "passed": true,
+      "detail": []
+    }
+  ],
+  "counts": {
+    "create": 4,
+    "get": 6,
+    "oldRpRequests": 1,
+    "mailsRead": 10,
+    "emailStarts": {
+      "a:ada.185@example.invalid": 3,
+      "a:bea.185@example.invalid": 1,
+      "b:ada.185@example.invalid": 1,
+      "b:sam.185@example.invalid": 1,
+      "c:ada.185@example.invalid": 3,
+      "c:bea.185@example.invalid": 1
+    },
+    "passkeyStarts": {
+      "a": 2,
+      "b": 2,
+      "c": 2
+    }
+  },
+  "evidence": {
+    "screenshots": [
+      "/tmp/linchpin-auth-185-browser-proof/shots/a-01-ada-passkeys.png",
+      "/tmp/linchpin-auth-185-browser-proof/shots/a-02-ada-passkey-signed-in.png",
+      "/tmp/linchpin-auth-185-browser-proof/shots/a-03-bea-admin-strict.png",
+      "/tmp/linchpin-auth-185-browser-proof/shots/a-04-ada-email-only-rejected.png",
+      "/tmp/linchpin-auth-185-browser-proof/shots/a-05-ada-recovered.png",
+      "/tmp/linchpin-auth-185-browser-proof/shots/a-06-ada-no-passkeys.png",
+      "/tmp/linchpin-auth-185-browser-proof/shots/a-07-removed-key-rejected.png",
+      "/tmp/linchpin-auth-185-browser-proof/shots/b-01-admin-reenabled.png",
+      "/tmp/linchpin-auth-185-browser-proof/shots/b-02-sam-fresh-passkey.png",
+      "/tmp/linchpin-auth-185-browser-proof/shots/c-01-bea-after-restart.png",
+      "/tmp/linchpin-auth-185-browser-proof/shots/c-02-old-rp-rejected.png",
+      "/tmp/linchpin-auth-185-browser-proof/shots/c-03-ada-new-rp-passkeys.png",
+      "/tmp/linchpin-auth-185-browser-proof/shots/c-04-ada-new-rp-signed-in.png"
+    ],
+    "ariaSnapshots": [
+      "/tmp/linchpin-auth-185-browser-proof/aria/a-01-ada-passkeys.txt",
+      "/tmp/linchpin-auth-185-browser-proof/aria/a-02-ada-passkey-signed-in.txt",
+      "/tmp/linchpin-auth-185-browser-proof/aria/a-03-bea-admin-strict.txt",
+      "/tmp/linchpin-auth-185-browser-proof/aria/a-04-ada-email-only-rejected.txt",
+      "/tmp/linchpin-auth-185-browser-proof/aria/a-05-ada-recovered.txt",
+      "/tmp/linchpin-auth-185-browser-proof/aria/a-06-ada-no-passkeys.txt",
+      "/tmp/linchpin-auth-185-browser-proof/aria/a-07-removed-key-rejected.txt",
+      "/tmp/linchpin-auth-185-browser-proof/aria/b-01-admin-reenabled.txt",
+      "/tmp/linchpin-auth-185-browser-proof/aria/b-02-sam-fresh-passkey.txt",
+      "/tmp/linchpin-auth-185-browser-proof/aria/c-01-bea-after-restart.txt",
+      "/tmp/linchpin-auth-185-browser-proof/aria/c-02-old-rp-rejected.txt",
+      "/tmp/linchpin-auth-185-browser-proof/aria/c-03-ada-new-rp-passkeys.txt",
+      "/tmp/linchpin-auth-185-browser-proof/aria/c-04-ada-new-rp-signed-in.txt"
+    ],
+    "consoleErrorCount": 7,
+    "pageErrorCount": 0
+  },
+  "limitations": [
+    "Synthetic TLS: Chrome ran with ignoreHTTPSErrors against a throwaway self-signed certificate; no trust store was changed.",
+    "Virtual authenticator, not a hardware or platform authenticator; no key material was exported or read.",
+    "The old-RP negative uses a test wrapper that sets rpId example.invalid on the server-issued options; the signature is real.",
+    "Marker retention is read from the explicit durable marker and live/revoked key counts.",
+    "Not a screen-reader or penetration test."
+  ],
+  "provenance": "Original project harness authored by operator-authorized Combo Opus in OpenCode, reviewed and fixed by parent; synthetic identities and owned local fixtures."
+}
