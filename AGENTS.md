@@ -78,7 +78,7 @@ rules for code outside `ee/`, continue to apply.
 
 ## This repository: Linchpin Client
 
-- `dev` is the development/integration branch in the public `lawyerlabs/linchpin-client` repository. Feature branches start from `origin/dev` and target `dev`. `prepare/linchpin-client` in `lawyerlabs/linchpin-dev` is reference-only, not a development destination.
+- `prepare/linchpin-client` is the development/integration branch in the public `lawyerlabs/linchpin-client` repository. Feature branches start from `origin/prepare/linchpin-client` and target `prepare/linchpin-client`. The same-named branch in `lawyerlabs/linchpin-dev` is reference-only, not a development destination.
 - Never merge or push private `lawyerlabs/linchpin-dev` ancestry here. Transfer only reviewed missing changes with provenance and public-content checks; do not overwrite newer client-native work with routine snapshots.
 - Layout: `apps/firm-setup/` owns native firm Setup, enrolment and preparation; `crates/linchpin-windows-store/` owns its protected Windows store; `services/linchpin-web/` owns the local web service; `deploy/firm/` owns firm deployment and qualification. `apps/sign/` owns native Sign and its local preparation model/theme; `crates/share-workflow/` owns Share crypto/wire/state; `ee/services/share/` owns Share storage, device credentials and sender HTTP. No WordCraft or PDFCraft application source is required.
 - Keep Sign, Share and firm Setup independently owned. Do not introduce dependencies on another app's crates. The older `sign-workflow` crate belongs to the monorepo/PDF consumer and is not part of this workspace.
