@@ -22,9 +22,21 @@ impl LocalCredentialStore {
         Store::new(super::windows_store::WindowsBackend::for_current_user()?).installation_deployment()
     }
 
+    /// Read the exact credential promoted by enrolment. Never stages or replaces one.
+    #[cfg(all(windows, feature = "protected-store"))]
+    pub fn load_enrolled(&self, deployment: &str) -> Result<[u8; 32], StoreError> {
+        Store::new(super::windows_store::WindowsBackend::for_current_user()?).load_enrolled(deployment)
+    }
+
     /// This installation's deployment, staged on first use in the protected store.
     #[cfg(not(all(windows, feature = "protected-store")))]
     pub fn installation_deployment(&self) -> Result<String, StoreError> {
+        Err(StoreError)
+    }
+
+    /// Enrolled credentials are unavailable without the protected backend.
+    #[cfg(not(all(windows, feature = "protected-store")))]
+    pub fn load_enrolled(&self, _deployment: &str) -> Result<[u8; 32], StoreError> {
         Err(StoreError)
     }
 }
@@ -176,6 +188,25 @@ impl<B: ProtectedBackend> Store<B> {
     }
 }
 
+impl<B: ProtectedBackend> Store<B> {
+    /// Return only a fully promoted credential whose pending and usable records agree.
+    pub fn load_enrolled(&self, deployment: &str) -> Result<[u8; 32], StoreError> {
+        if !valid_deployment(deployment) {
+            return Err(StoreError);
+        }
+        self.backend.transaction(|tx| {
+            let pending = Zeroizing::new(tx.read_pending()?.ok_or(StoreError)?);
+            let credential = Zeroizing::new(parse_pending(&pending, deployment)?);
+            let usable = Zeroizing::new(tx.read_usable()?.ok_or(StoreError)?);
+            let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(credential.as_ref()));
+            if usable.as_slice() != encoded.as_bytes() {
+                return Err(StoreError);
+            }
+            Ok(*credential)
+        })
+    }
+}
+
 impl<B: ProtectedBackend> CredentialStore for Store<B> {
     fn load_or_stage(&self, deployment: &str) -> Result<[u8; 32], StoreError> {
         if !valid_deployment(deployment) {
@@ -284,12 +315,15 @@ mod tests {
     fn staging_and_promotion_are_idempotent_and_bound_to_one_deployment() {
         let store = Store::new(Mutex::new(Memory::default()));
         let first = store.load_or_stage(DEPLOYMENT).ok().expect("stage");
+        assert!(store.load_enrolled(DEPLOYMENT).is_err());
         assert_eq!(store.load_or_stage(DEPLOYMENT).ok(), Some(first));
         assert!(store.load_or_stage(OTHER).is_err());
         assert!(store.promote(DEPLOYMENT, &[9; 32]).is_err());
         let path = store.promote(DEPLOYMENT, &first).ok().expect("promote");
         assert_eq!(store.promote(DEPLOYMENT, &first).ok(), Some(path));
         assert_eq!(store.load_or_stage(DEPLOYMENT).ok(), Some(first));
+        assert_eq!(store.load_enrolled(DEPLOYMENT).ok(), Some(first));
+        assert!(store.load_enrolled(OTHER).is_err());
         let state = store.backend.lock().expect("lock");
         assert_eq!(state.usable.as_deref(), Some(URL_SAFE_NO_PAD.encode(first).as_bytes()));
         assert!(state.pending.is_some());

@@ -89,8 +89,8 @@ pub struct LicenceConfig {
     pub origin: String,
     /// UUID assigned to this deployment at registration.
     pub deployment_id: String,
-    /// Path to the 32-byte random credential file (base64url no-pad, created on
-    /// first start if absent; never overwritten).
+    /// Path to the Setup-provisioned 32-byte random credential file (base64url
+    /// no-pad). Startup refuses an absent file; it never creates or replaces it.
     pub credential_file: PathBuf,
 }
 
@@ -100,12 +100,12 @@ pub struct LicenceConfig {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanConfig {
-    /// Sign management HTTP base URL (private, loopback or VPN), e.g.
-    /// `http://127.0.0.1:8100`.
+    /// Sign management HTTPS base URL (private, loopback or VPN), e.g.
+    /// `https://sign.example.invalid`.
     pub sign_origin: String,
     /// Path to the service credential for `linchpin:sign:management`.
     pub sign_credential_file: PathBuf,
-    /// Share management HTTP base URL.
+    /// Share management HTTPS base URL.
     pub share_origin: String,
     /// Path to the service credential for `linchpin:share:management`.
     pub share_credential_file: PathBuf,
