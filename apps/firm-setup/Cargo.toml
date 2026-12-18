@@ -18,6 +18,7 @@ windows-pilot = ["protected-store"]
 
 [dependencies]
 base64.workspace = true
+cap-std = "4.0.3"
 craft-ui-shell.workspace = true
 ed25519-dalek = { version = "3", default-features = false }
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "x11", "wayland"] }
