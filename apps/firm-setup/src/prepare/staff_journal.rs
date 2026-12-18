@@ -19,7 +19,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::full_id;
+use super::{full_id, resume::Artifact};
 
 /// On-disk format version. A record with any other value is rejected.
 pub const FORMAT: u32 = 1;
@@ -331,6 +331,30 @@ pub fn next_step(events: &[Event]) -> Result<Step, JournalError> {
         Some(EventName::WebServiceContainerId) => Ok(Step::CreateWebContainer),
         Some(EventName::ShareServiceContainerId) => Ok(Step::CreateShareContainer),
         Some(EventName::LicenceImported) => Ok(Step::ImportLicence),
+    }
+}
+
+/// The durable artifact a fail-closed gap names, if any. [`next_step`] refuses
+/// to guess at a `*Started` whose matching `*Persisted` is the next event; where
+/// that gap is a credential or the Web configuration, this returns the artifact
+/// the operator must resolve, so the decision can be offered to the
+/// verified-resume seam. An interrupted fixture prepare names no artifact, and a
+/// history that is not a valid [`ORDER`] prefix (or a malformed payload) returns
+/// `None`, so a mismatch is never mistaken for a resumable boundary.
+pub fn gap(events: &[Event]) -> Option<Artifact> {
+    for (index, event) in events.iter().enumerate() {
+        if ORDER.get(index).copied() != Some(event.name()) || event.validate().is_err() {
+            return None;
+        }
+    }
+    match ORDER.get(events.len()).copied()? {
+        EventName::WebCredentialPersisted => Some(Artifact::WebCredential),
+        EventName::SignCredentialPersisted => Some(Artifact::SignCredential),
+        EventName::ShareCredentialPersisted => Some(Artifact::ShareCredential),
+        EventName::WebConfigurationPersisted => Some(Artifact::WebConfiguration),
+        // The fixture prepare gap and every non-gap boundary name no durable
+        // artifact the resume policy can act on.
+        _ => None,
     }
 }
 
@@ -879,6 +903,35 @@ mod tests {
                 None => assert_eq!(got, Err(JournalError::SavedState), "at gap {count}"),
             }
         }
+    }
+
+    #[test]
+    fn gap_names_the_artifact_only_at_a_durable_fail_closed_boundary() {
+        let events = complete_events();
+        // Each prefix length `next_step` fails closed at, and the artifact it
+        // names. A fixture prepare gap names none.
+        let named = [
+            (1, None),
+            (5, Some(Artifact::WebCredential)),
+            (9, Some(Artifact::SignCredential)),
+            (11, Some(Artifact::ShareCredential)),
+            (13, Some(Artifact::WebConfiguration)),
+        ];
+        for (count, want) in named {
+            assert_eq!(gap(&events[..count]), want, "at prefix {count}");
+        }
+        // A valid prefix whose next event is idempotent, and the full history,
+        // name no gap.
+        assert_eq!(gap(&events[..0]), None);
+        assert_eq!(gap(&events), None);
+        // A history that is not a valid prefix, or a malformed payload, is never
+        // treated as a resumable boundary.
+        let mut out_of_order = events[..1].to_vec();
+        out_of_order.push(events[2].clone());
+        assert_eq!(gap(&out_of_order), None);
+        let mut malformed = events[..3].to_vec();
+        malformed.push(Event::AuthInstallationId("bad".to_owned()));
+        assert_eq!(gap(&malformed), None);
     }
 
     #[test]

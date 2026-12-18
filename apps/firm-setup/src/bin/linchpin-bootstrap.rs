@@ -647,7 +647,7 @@ mod windows {
                 let _ = sender.send(Event::Connected(Arc::new(device)));
                 outcome(StepResult::Passed, "The private Linchpin device is connected.")
             }
-            Err(PilotError::SavedState) => {
+            Err(PilotError::SavedState | PilotError::Conflict(_)) => {
                 outcome(StepResult::Recovery, "A saved device record cannot be trusted. Contact your administrator before continuing.")
             }
             Err(PilotError::Operation) => outcome(
@@ -691,6 +691,10 @@ mod windows {
             Err(PilotError::SavedState) => {
                 outcome(StepResult::Recovery, "A saved staff stack record does not match this device or release. Contact your administrator.")
             }
+            Err(PilotError::Conflict(_)) => outcome(
+                StepResult::Recovery,
+                "A preparation file was left half-written and could not be verified. It has been preserved; contact your administrator before continuing.",
+            ),
             Err(PilotError::Operation) => {
                 outcome(StepResult::Failed, "Staff setup stopped. Retry to check saved containers and the enrolled credential.")
             }
