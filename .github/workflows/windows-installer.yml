@@ -7,7 +7,7 @@ name: Windows installer package
 
 on:
   push:
-    branches: [prepare/linchpin-client]
+    branches: [dev]
     paths:
       - "apps/firm-setup/**"
       - "crates/linchpin-windows-store/**"
@@ -15,7 +15,7 @@ on:
       - "Cargo.lock"
       - ".github/workflows/windows-installer.yml"
   pull_request:
-    branches: [prepare/linchpin-client]
+    branches: [dev]
     paths:
       - "apps/firm-setup/**"
       - "crates/linchpin-windows-store/**"
