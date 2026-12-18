@@ -13,6 +13,8 @@ pub mod operation;
 #[cfg(target_os = "linux")]
 pub mod outcome;
 #[cfg(any(windows, test))]
+pub mod resume;
+#[cfg(any(windows, test))]
 pub(crate) mod serve_policy;
 #[cfg(any(windows, test))]
 pub mod staff_journal;
@@ -44,6 +46,12 @@ pub struct PullError;
 pub enum PilotError {
     Operation,
     SavedState,
+    /// A durable preparation artifact was left half-written and cannot be
+    /// verified, so it is preserved and the run stops. Carries the artifact the
+    /// operator must resolve; unlike `SavedState` it is a named file, not merely
+    /// a journal mismatch.
+    #[cfg(any(windows, test))]
+    Conflict(resume::Artifact),
 }
 
 impl From<PullError> for PilotError {

@@ -9,7 +9,7 @@ use serde_json::Value;
 use zeroize::Zeroizing;
 
 use super::{
-    PilotError, PullError, full_id, serve_policy,
+    PilotError, PullError, full_id, resume, serve_policy,
     staff_journal::{self, Binding, Event, JournalError, LegacyRecord, Opened, StaffJournal, Step},
     tailscale_device::{CLI, SOCKET, StaffDevice, capture, wslc_path},
     wslc::{PreparedImages, run_wslc, run_wslc_stdin},
@@ -168,6 +168,38 @@ fn journal_error(error: JournalError) -> PilotError {
     }
 }
 
+/// The next step, or the fail-closed outcome for a gap the planner refuses to
+/// guess at. [`staff_journal::next_step`] treats a `*Started` with no matching
+/// `*Persisted`, and an interrupted fixture prepare, as `SavedState`; where the
+/// gap names a durable artifact, the verified-resume seam decides whether it may
+/// be reused instead.
+fn next_or_gap(events: &[Event]) -> Result<Step, PilotError> {
+    match staff_journal::next_step(events) {
+        Ok(step) => Ok(step),
+        Err(JournalError::SavedState) => Err(gap_error(events)),
+        Err(error) => Err(journal_error(error)),
+    }
+}
+
+/// Resolve a gap the planner fails closed at. An interrupted fixture prepare
+/// names no artifact and stays `SavedState`. A named credential or the Web
+/// configuration is offered to the verified-resume seam: with no live verifier
+/// the pilot seam observes `Conflict`, so the artifact is preserved and the run
+/// stops with [`PilotError::Conflict`] instead of re-creating it.
+fn gap_error(events: &[Event]) -> PilotError {
+    let Some(artifact) = staff_journal::gap(events) else {
+        return PilotError::SavedState;
+    };
+    match resume::resume(&resume::PilotSeam, artifact, || Err(resume::Error::Operation)) {
+        Err(resume::Error::Conflict(_)) => PilotError::Conflict(artifact),
+        Err(resume::Error::Operation) => PilotError::Operation,
+        // Unreachable with the fail-closed pilot seam: reuse is permitted only
+        // after a `Verified` observation, which the seam never reports. Keep the
+        // planner's stop if a real verifier is ever wired in.
+        Ok(()) => PilotError::SavedState,
+    }
+}
+
 fn binding_matches(binding: &Binding, device: &StaffDevice, images: [&str; 4]) -> bool {
     binding.device_container_id == device.container_id
         && binding.hostname == device.hostname
@@ -304,7 +336,7 @@ pub fn start(
         progress("Preparing the synthetic firm…");
         loop {
             let suffix = suffix.as_deref().ok_or(PilotError::SavedState)?;
-            match staff_journal::next_step(journal.events()).map_err(journal_error)? {
+            match next_or_gap(journal.events())? {
                 Step::Done => break,
                 Step::PrepareFixture => {
                     // The prepare helper regenerates the CA and keys, so record the
