@@ -437,3 +437,14 @@ fn a_signed_withdrawal_is_distinct_from_an_invalid_release() {
     let release = verify(&signed(&raw, &test_signer())).unwrap();
     assert_eq!(release.manifest().state, ReleaseState::Withdrawn);
 }
+
+#[test]
+fn trusted_key_ids_carry_their_public_key_fingerprint() {
+    use sha2::{Digest as _, Sha256};
+    assert_eq!(super::KEYS.len(), 2);
+    for (id, key) in super::KEYS {
+        let fingerprint: String = Sha256::digest(key)[..4].iter().map(|byte| format!("{byte:02x}")).collect();
+        assert!(id.ends_with(&format!("-{fingerprint}")), "{id}");
+    }
+    assert!(super::KEYS.iter().all(|(id, _)| *id != "release-20261215-ab7028ec"));
+}

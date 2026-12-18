@@ -47,7 +47,7 @@ delta.
 
 ## Open items and limits
 
-- The embedded production key `release-20261215-ab7028ec` has signed no v3 release;
+- The embedded production keys (`release-20261218-b164cfbb`, recovery `recovery-20261218-82a1f218`) have signed no v3 release;
   production acceptance is unproven.
 - The `windows-pilot` trust mode is unchanged: it keeps verifying its embedded
   schema-2 pilot fixture under the pilot key/domain only. The pilot private key is not

@@ -34,13 +34,23 @@ pub(crate) const IMAGE_ROLES: [&str; 6] = ["linchpin-web", "auth", "share", "ini
 const PAYLOAD_ROLES_V3: [&str; 3] = ["setup", "docs-msi", "credential-store-provisioner"];
 type Key = (&'static str, [u8; 32]);
 // Public only. Changing trust roots requires an application update.
-const KEYS: &[Key] = &[(
-    "release-20261215-ab7028ec",
-    [
-        62, 6, 173, 202, 240, 75, 161, 116, 130, 109, 106, 65, 196, 183, 229, 127, 109, 137, 238, 137, 173, 213, 204, 170, 71, 173, 41, 83, 142, 181,
-        71, 58,
-    ],
-)];
+// Rotation: a release signed by the recovery key may ship a build that trusts a new release key.
+const KEYS: &[Key] = &[
+    (
+        "release-20261218-b164cfbb",
+        [
+            43, 20, 142, 119, 172, 151, 131, 237, 20, 166, 147, 82, 159, 210, 51, 10, 24, 49, 34, 141, 191, 74, 93, 218, 71, 93, 200, 19, 207, 14,
+            222, 197,
+        ],
+    ),
+    (
+        "recovery-20261218-82a1f218",
+        [
+            151, 59, 239, 151, 19, 29, 44, 205, 74, 62, 155, 233, 164, 62, 129, 59, 170, 50, 224, 147, 241, 200, 74, 241, 229, 14, 170, 135, 84, 10,
+            9, 66,
+        ],
+    ),
+];
 
 #[cfg(feature = "windows-pilot")]
 const PILOT_KEYS: &[Key] = &[(
