@@ -36,13 +36,15 @@ administration.
 
 ## Why Linchpin
 
-- **Your server, your data.** The firm runs the services; there is no Linchpin
-  cloud holding your documents.
+- **Your server, your data.** The firm runs Share, sign-in and administration
+  on its own server. Sending documents for signature will use a hosted signing
+  service (see the table below).
 - **Shares are encrypted before they leave the sender's device.** The Share
-  service stores only ciphertext; it never receives the file contents, the key
-  in the link, or the share password.
-- **Sign prepares documents on your machine.** Opening, previewing and placing
-  fields upload nothing.
+  server never receives readable file contents or notes, the key in the link,
+  or the share password. It does keep operational records, such as expiry
+  times and recipient IP addresses in the firm's audit log.
+- **Native Sign prepares documents on your machine.** Opening, previewing and
+  placing fields upload nothing.
 - **Open source outside `ee/`.** Read it, audit it, build it yourself.
 
 ## What runs where
@@ -50,10 +52,11 @@ administration.
 | Part | Where it happens |
 | --- | --- |
 | Share: encrypting files and notes | The sender's device (native app, CLI or browser module) |
-| Share: storing encrypted shares | Your firm's Share server. It holds ciphertext and metadata, never plaintext, link keys or passwords |
+| Share: storing encrypted shares | Your firm's Share server. It holds encrypted files and notes plus operational records (expiry, token hashes, recipient IPs in audit events), never readable contents, link keys or passwords |
 | Share: opening a share | The recipient's browser, which decrypts locally. The key travels in the link fragment, which browsers do not send to the server |
-| Sign: opening, previewing, placing fields | Your machine. Nothing is uploaded |
-| Sign: sending for signature | Not generally available. It will go through a firm-configured signing service, with provider credentials kept server-side |
+| Native Sign: opening, previewing, placing fields | Your machine. Nothing is uploaded |
+| Browser Sign (optional): drafts | Your firm's Linchpin Web server, stored encrypted |
+| Sign: sending for signature | Not generally available. It goes through a hosted Linchpin signing API; provider credentials stay server-side, never on staff devices |
 | Sign-in and administration | Your firm's Auth service and the native Admin console |
 
 ## What we don't claim
