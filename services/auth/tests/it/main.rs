@@ -637,9 +637,9 @@ mod cli {
         Command::new(env!("CARGO_BIN_EXE_auth-server")).args(args).output().unwrap()
     }
 
-    fn std_args(data: &Path, email: &str, name: &str) -> Vec<String> {
+    fn init_args(command: &str, data: &Path, email: &str, name: &str) -> Vec<String> {
         vec![
-            "bootstrap".into(),
+            command.into(),
             "--data-dir".into(),
             data.to_str().unwrap().into(),
             "--admin-email".into(),
@@ -647,6 +647,29 @@ mod cli {
             "--admin-name".into(),
             name.into(),
         ]
+    }
+
+    fn std_args(data: &Path, email: &str, name: &str) -> Vec<String> {
+        init_args("bootstrap", data, email, name)
+    }
+
+    fn resume_args(data: &Path, email: &str, name: &str) -> Vec<String> {
+        init_args("resume-init", data, email, name)
+    }
+
+    /// Runs one statement batch against a store's database, to build the partial
+    /// and ambiguous states the CLI must refuse.
+    fn sql(data: &Path, statement: &str) {
+        rusqlite::Connection::open(data.join("auth.db")).unwrap().execute_batch(statement).unwrap();
+    }
+
+    fn run_args(args: &[String]) -> std::process::Output {
+        run(&args.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    fn fresh_init(data: &Path, email: &str, name: &str) {
+        let out = run_args(&init_args("fresh-init", data, email, name));
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
 
     #[test]
@@ -810,6 +833,154 @@ mod cli {
         let out = command.output().unwrap();
         assert!(!out.status.success());
         assert!(!dir.path().join("relative-data").exists());
+    }
+
+    #[test]
+    fn resume_init_returns_the_existing_id_and_repeats_without_mutation() {
+        let dir = temp_root();
+        let data = dir.path().join("data");
+        fresh_init(&data, "owner@example.invalid", "Owner Name");
+        let expected = {
+            let store = Store::open(&data, Arc::new(ManualClock::new(T0))).unwrap();
+            assert_eq!(store.counts().unwrap(), counts(1, 1, 1, 2));
+            store.installation_id().unwrap().unwrap()
+        };
+        for _ in 0..2 {
+            let out = run_args(&resume_args(&data, "owner@example.invalid", "Owner Name"));
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert_eq!(stdout.trim(), format!("auth installation id: {expected}"));
+            assert!(!stdout.contains("owner@example.invalid") && !stdout.contains("Owner Name"));
+        }
+        // Read-only: the identity, counts and audit trail are unchanged.
+        let store = Store::open(&data, Arc::new(ManualClock::new(T0))).unwrap();
+        assert_eq!(store.installation_id().unwrap().unwrap(), expected);
+        assert_eq!(store.counts().unwrap(), counts(1, 1, 1, 2));
+    }
+
+    #[test]
+    fn resume_init_matches_the_normalized_owner() {
+        let dir = temp_root();
+        let data = dir.path().join("data");
+        fresh_init(&data, "owner@example.invalid", "Owner Name");
+        // Case and surrounding whitespace normalize to the stored owner.
+        let out = run_args(&resume_args(&data, "  OWNER@Example.Invalid  ", "  Owner Name  "));
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("auth installation id: "));
+    }
+
+    #[test]
+    fn resume_init_recovers_a_completed_bootstrap_and_installation() {
+        let dir = temp_root();
+        let data = dir.path().join("data");
+        assert!(run_args(&std_args(&data, "owner@example.invalid", "Owner Name")).status.success());
+        assert!(run(&["installation", "init", "--data-dir", data.to_str().unwrap()]).status.success());
+        let out = run_args(&resume_args(&data, "owner@example.invalid", "Owner Name"));
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).starts_with("auth installation id: lpa_"));
+    }
+
+    #[test]
+    fn resume_init_refuses_a_different_owner_without_echoing_input() {
+        let dir = temp_root();
+        let data = dir.path().join("data");
+        fresh_init(&data, "owner@example.invalid", "Owner Name");
+        let expected = Store::open(&data, Arc::new(ManualClock::new(T0))).unwrap().installation_id().unwrap().unwrap();
+        for (email, name) in [("other@example.invalid", "Owner Name"), ("owner@example.invalid", "Other Name")] {
+            let out = run_args(&resume_args(&data, email, name));
+            assert!(!out.status.success());
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(!stderr.contains(email) && !stderr.contains(name), "no personal input in output");
+        }
+        let store = Store::open(&data, Arc::new(ManualClock::new(T0))).unwrap();
+        assert_eq!(store.installation_id().unwrap().unwrap(), expected);
+        assert_eq!(store.counts().unwrap(), counts(1, 1, 1, 2));
+    }
+
+    #[test]
+    fn resume_init_refuses_partial_bootstrap_and_installation_only_state() {
+        // Bootstrap without an installation identity.
+        let dir = temp_root();
+        let boot = dir.path().join("boot");
+        let out = run_args(&std_args(&boot, "owner@example.invalid", "Owner Name"));
+        assert!(out.status.success());
+        assert!(!run_args(&resume_args(&boot, "owner@example.invalid", "Owner Name")).status.success());
+
+        // Installation identity without a bootstrap.
+        let inst = dir.path().join("inst");
+        assert!(run(&["installation", "init", "--data-dir", inst.to_str().unwrap()]).status.success());
+        assert!(!run_args(&resume_args(&inst, "owner@example.invalid", "Owner Name")).status.success());
+    }
+
+    #[test]
+    fn resume_init_refuses_inactive_non_admin_and_extra_user_state() {
+        let dir = temp_root();
+        for (label, statement) in [
+            ("inactive", "UPDATE users SET active = 0;"),
+            ("non-admin", "UPDATE users SET is_admin = 0;"),
+            (
+                "extra-user",
+                "INSERT INTO users (id, firm_id, email, display_name, active, is_admin, created_at) VALUES ('extra', 'firm', 'extra@example.invalid', 'Extra', 1, 0, 1);",
+            ),
+            (
+                "extra-admin",
+                "INSERT INTO users (id, firm_id, email, display_name, active, is_admin, created_at) VALUES ('extra', 'firm', 'extra@example.invalid', 'Extra', 1, 1, 1);",
+            ),
+        ] {
+            let data = dir.path().join(label);
+            fresh_init(&data, "owner@example.invalid", "Owner Name");
+            sql(&data, statement);
+            assert!(!run_args(&resume_args(&data, "owner@example.invalid", "Owner Name")).status.success(), "{label} must not resume");
+        }
+    }
+
+    #[test]
+    fn resume_init_refuses_a_malformed_installation_identity() {
+        let dir = temp_root();
+        let data = dir.path().join("data");
+        fresh_init(&data, "owner@example.invalid", "Owner Name");
+        // Passes the schema's length/prefix CHECK but is not lowercase hex.
+        let bad = format!("lpa_{}", "G".repeat(32));
+        sql(&data, &format!("UPDATE installation SET auth_installation_id = '{bad}';"));
+        assert!(!run_args(&resume_args(&data, "owner@example.invalid", "Owner Name")).status.success());
+    }
+
+    #[test]
+    fn resume_init_creates_nothing_when_the_store_is_missing_or_incomplete() {
+        let dir = temp_root();
+
+        // A missing data directory, including a missing intermediate, is never created.
+        let absent = dir.path().join("missing/data");
+        assert!(!run_args(&resume_args(&absent, "owner@example.invalid", "Owner Name")).status.success());
+        assert!(!dir.path().join("missing").exists(), "the recovery open must not create a data directory");
+
+        // An existing but empty directory (no auth.db) is not populated.
+        let empty = dir.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        std::fs::set_permissions(&empty, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!run_args(&resume_args(&empty, "owner@example.invalid", "Owner Name")).status.success());
+        assert!(std::fs::read_dir(&empty).unwrap().next().is_none(), "an empty directory stays empty");
+
+        // A valid store whose HMAC key file is missing fails without recreating it.
+        let data = dir.path().join("data");
+        fresh_init(&data, "owner@example.invalid", "Owner Name");
+        std::fs::remove_file(data.join("code-hmac.key")).unwrap();
+        assert!(!run_args(&resume_args(&data, "owner@example.invalid", "Owner Name")).status.success());
+        assert!(!data.join("code-hmac.key").exists(), "the recovery open must not create the key");
+    }
+
+    #[test]
+    fn resume_init_refuses_other_schema_versions_without_migrating() {
+        let dir = temp_root();
+        for (label, version) in [("older", 8), ("newer", 10)] {
+            let data = dir.path().join(label);
+            fresh_init(&data, "owner@example.invalid", "Owner Name");
+            sql(&data, &format!("PRAGMA user_version = {version};"));
+            assert!(!run_args(&resume_args(&data, "owner@example.invalid", "Owner Name")).status.success(), "{label} schema must be refused");
+            let conn = rusqlite::Connection::open(data.join("auth.db")).unwrap();
+            let after: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+            assert_eq!(after, version, "the recovery open must not migrate the store");
+        }
     }
 }
 

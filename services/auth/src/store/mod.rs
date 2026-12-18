@@ -7,7 +7,7 @@
 use crate::clock::Clock;
 use crate::error::AuthError;
 use crate::{ids, validate};
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -79,6 +79,14 @@ pub struct Counts {
     pub audit_events: i64,
 }
 
+/// The resume-relevant identity rows, read together by [`Store::resume_snapshot`].
+#[derive(Debug, Clone)]
+pub struct ResumeSnapshot {
+    pub counts: Counts,
+    pub user: Option<UserRecord>,
+    pub installation_id: Option<String>,
+}
+
 /// The identity store. Not `Clone`: concurrent bootstraps each open their own
 /// connection, which is exactly how the competing-bootstrap invariant is proven.
 pub struct Store {
@@ -138,6 +146,28 @@ impl Store {
         })?;
         file.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|_| AuthError::DataDirectory("cannot protect the database file"))?;
         Self::open_prepared(dir, clock, true, lock)
+    }
+
+    /// Opens an existing store for read-only recovery inspection. Unlike `open`
+    /// it creates nothing — no data directory, database or HMAC key — never
+    /// migrates, and requires the database to be at exactly the current schema
+    /// version. A missing path, database or key, or any other schema version,
+    /// fails closed without writing. Used by `resume-init`, which must not
+    /// bootstrap identity from a mistyped path.
+    pub fn open_existing_read_only(data_dir: &Path, clock: Arc<dyn Clock>) -> Result<Self, AuthError> {
+        let dir = verify_existing_data_dir(data_dir)?;
+        let lock = std::fs::File::open(&dir).map_err(|_| AuthError::DataDirectory("cannot open the data directory"))?;
+        lock.try_lock_shared().map_err(|_| AuthError::DataDirectory("initialization is in progress; retry after it finishes"))?;
+        let db_path = dir.join(DATABASE_FILE);
+        verify_existing_database_file(&db_path)?;
+        let conn = Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if usize::try_from(version).ok() != Some(MIGRATIONS.len()) {
+            return Err(AuthError::DataDirectory("the store is not at the current schema version"));
+        }
+        let hmac_key = read_existing_hmac_key(&dir)?;
+        Ok(Self { conn, clock, hmac_key, registry: Arc::new(admission::Registry::builtin()), _data_lock: lock })
     }
 
     /// Replaces the audience registry. Each product registers its own audience
@@ -241,6 +271,34 @@ impl Store {
             None => Ok(None),
         }
     }
+
+    /// Reads the counts, the first user and the installation id in one deferred
+    /// transaction, so `resume-init` cannot see a torn state if a writer commits
+    /// between the individual reads. The transaction takes a read lock for the
+    /// whole snapshot; the store is opened read-only for this path.
+    pub fn resume_snapshot(&self) -> Result<ResumeSnapshot, AuthError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let counts = tx.query_row(
+            "SELECT \
+             (SELECT COUNT(*) FROM firm), \
+             (SELECT COUNT(*) FROM users), \
+             (SELECT COUNT(*) FROM users WHERE is_admin = 1), \
+             (SELECT COUNT(*) FROM audit_events)",
+            [],
+            |row| Ok(Counts { firms: row.get(0)?, users: row.get(1)?, admins: row.get(2)?, audit_events: row.get(3)? }),
+        )?;
+        let user = {
+            let mut stmt = tx.prepare("SELECT id, email, display_name, active, is_admin, created_at FROM users ORDER BY created_at, id LIMIT 1")?;
+            let mut rows = stmt.query([])?;
+            match rows.next()? {
+                Some(row) => Some(user_from_row(row)?),
+                None => None,
+            }
+        };
+        let installation_id = tx.query_row("SELECT auth_installation_id FROM installation WHERE id = 1", [], |row| row.get(0)).optional()?;
+        tx.commit()?;
+        Ok(ResumeSnapshot { counts, user, installation_id })
+    }
 }
 
 fn user_from_row(row: &rusqlite::Row<'_>) -> Result<UserRecord, rusqlite::Error> {
@@ -312,6 +370,21 @@ fn migrate(conn: &mut Connection) -> Result<(), AuthError> {
 /// requirement is an operator-owned machine on a private network (ADR 0012),
 /// not a hostile local account.
 fn prepare_data_dir(raw: &Path) -> Result<PathBuf, AuthError> {
+    resolve_data_dir(raw, true)
+}
+
+/// The read-only sibling of `prepare_data_dir`: the same absolute-path
+/// normalization, ancestor, symlink, ownership and permission rules, but a
+/// missing directory or intermediate fails instead of being created, so a
+/// recovery open can never bootstrap a data directory.
+fn verify_existing_data_dir(raw: &Path) -> Result<PathBuf, AuthError> {
+    resolve_data_dir(raw, false)
+}
+
+/// Walks the normalized absolute path, checking every component. When
+/// `create_missing` is set a missing component is created owner-only (the normal
+/// open); otherwise a missing component fails the walk (the recovery open).
+fn resolve_data_dir(raw: &Path, create_missing: bool) -> Result<PathBuf, AuthError> {
     if !raw.is_absolute() {
         return Err(AuthError::DataDirectory("path must be absolute"));
     }
@@ -322,6 +395,9 @@ fn prepare_data_dir(raw: &Path) -> Result<PathBuf, AuthError> {
         match std::fs::symlink_metadata(&walked) {
             Ok(meta) => check_ancestor_meta(&meta)?,
             Err(error) if error.kind() == ErrorKind::NotFound => {
+                if !create_missing {
+                    return Err(AuthError::DataDirectory("the data directory does not exist"));
+                }
                 match std::fs::DirBuilder::new().mode(0o700).create(&walked) {
                     Ok(()) => {
                         // Normalize explicitly: the umask can only tighten the
@@ -429,6 +505,20 @@ fn prepare_database_file(db: &Path) -> Result<(), AuthError> {
             Err(_) => Err(AuthError::DataDirectory("cannot create the database file")),
         },
     }
+}
+
+/// Requires an existing database file that passes the same regular,
+/// singly-linked, service-user-owned, owner-only rules as
+/// `prepare_database_file`, creating nothing. A missing file fails closed.
+fn verify_existing_database_file(db: &Path) -> Result<(), AuthError> {
+    let meta = std::fs::symlink_metadata(db).map_err(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            AuthError::DataDirectory("the database file does not exist")
+        } else {
+            AuthError::DataDirectory("cannot inspect the database file")
+        }
+    })?;
+    check_database_meta(&meta)
 }
 
 /// The rollback-journal and WAL sidecars SQLite creates beside the database.
@@ -551,6 +641,13 @@ fn read_key_file(dir: &Path, path: &Path) -> Result<Zeroizing<Vec<u8>>, AuthErro
     let meta = file.metadata().map_err(|_| AuthError::DataDirectory("cannot inspect the HMAC key file"))?;
     check_key_file_meta(&meta)?;
     persist_key_file(dir, &file)?;
+    read_key_bytes(file)
+}
+
+/// Reads at most one byte past the key length from an already-open, already
+/// metadata-checked key file into zeroizing memory; the read buffer is zeroized
+/// on every path.
+fn read_key_bytes(file: std::fs::File) -> Result<Zeroizing<Vec<u8>>, AuthError> {
     let mut buf = Zeroizing::new([0u8; HMAC_KEY_BYTES + 1]);
     let mut filled = 0;
     let mut reader = file.take(buf.len() as u64);
@@ -563,6 +660,29 @@ fn read_key_file(dir: &Path, path: &Path) -> Result<Zeroizing<Vec<u8>>, AuthErro
         }
     }
     Ok(Zeroizing::new(buf[..filled].to_vec()))
+}
+
+/// Reads the existing HMAC key file for the read-only recovery open. The same
+/// symlink, hard-link, ownership and permission rules as the normal load apply,
+/// but a missing key fails closed and nothing is created, tightened or fsynced.
+fn read_existing_hmac_key(dir: &Path) -> Result<Zeroizing<Vec<u8>>, AuthError> {
+    let path = dir.join(HMAC_KEY_FILE);
+    let meta = std::fs::symlink_metadata(&path).map_err(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            AuthError::DataDirectory("the HMAC key file does not exist")
+        } else {
+            AuthError::DataDirectory("cannot inspect the HMAC key file")
+        }
+    })?;
+    check_key_file_meta(&meta)?;
+    let file = std::fs::File::open(&path).map_err(|_| AuthError::DataDirectory("cannot read the HMAC key file"))?;
+    let handle_meta = file.metadata().map_err(|_| AuthError::DataDirectory("cannot inspect the HMAC key file"))?;
+    check_key_file_meta(&handle_meta)?;
+    let key = read_key_bytes(file)?;
+    if key.len() != HMAC_KEY_BYTES {
+        return Err(AuthError::DataDirectory("HMAC key file has the wrong length"));
+    }
+    Ok(key)
 }
 
 /// Creates the key file with fresh random material and persists it; `Ok(None)`
