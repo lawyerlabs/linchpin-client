@@ -23,7 +23,7 @@ links were dead and `deploy/firm-stack/rehearse_signed.py` would fail (its
 - `deploy/firm-stack/README.md`: the "Signed offline boot proof" section now
   points at the checkout that carries the authority instead of naming in-repo
   paths that no longer exist.
-- `docs/adr/linchpin-dev/0015-firm-container-stack.md` and
+- `docs/adr/linchpin/0015-firm-container-stack.md` and
   `0016-annual-licensing.md`: the Linchpin API is described as the existing
   **hosted** licensing authority; the dead `ee/services/licensing/...` link is
   replaced with a phrase, per the `29f9124a4` convention for removed hosted

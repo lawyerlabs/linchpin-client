@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/adminui/internal/modeladmin"
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/adminui/internal/providerconn"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/adminui/internal/modeladmin"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/adminui/internal/providerconn"
 )
 
 const (

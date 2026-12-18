@@ -8,7 +8,7 @@
 
 LinchpinShare lets a lawyer send a note and files to an outside client through an end-to-end encrypted link. The sender sets an expiry, can make the link work for one read only, and can add a password. The server stores ciphertext only. The client opens the link in any browser, including a phone, and needs no account or install.
 
-LinchpinShare is the third shared Linchpin workflow, after Sign and AI rewrite ([workflow scaffold](https://github.com/lawyerlabs/linchpin-dev/blob/f01177f25/linchpin/contracts/firm-apps/workflows/README.md), [ADR 0007](https://github.com/lawyerlabs/linchpin-dev/blob/f01177f25/docs/adr/linchpin-dev/0007-firm-plugin-host.md)). It uses Sign's structure: a server, a host-neutral workflow core, a trusted bridge, and hosts.
+LinchpinShare is the third shared Linchpin workflow, after Sign and AI rewrite (workflow scaffold (internal), ADR 0007 (internal)). It uses Sign's structure: a server, a host-neutral workflow core, a trusted bridge, and hosts.
 
 ## 2. Scope
 

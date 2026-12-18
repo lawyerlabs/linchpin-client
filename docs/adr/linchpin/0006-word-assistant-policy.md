@@ -2,15 +2,15 @@
 
 **Status:** Provisionally approved by the owner as the policy basis for synthetic, mocked verification. Final acceptance and live use are not approved.
 
-**Tracks:** [#18](https://github.com/lawyerlabs/linchpin-dev/issues/18); precedes [#19](https://github.com/lawyerlabs/linchpin-dev/issues/19)
+**Tracks:** #18 (internal); precedes #19 (internal)
 
 ## Context and scope
 
-The owner confirmed AI assistance in the standalone Word drafting pilot and that Package [#17](https://github.com/lawyerlabs/linchpin-dev/issues/17) is not a prerequisite. This ADR proposes policy for one explicit `rewrite-selection` request against one open DOCX, not a Package, matter, chat or autonomous agent. #19 remains dependent on #18 and proves the review workflow with synthetic documents and a mocked provider. It is not authority to send client data or make live calls.
+The owner confirmed AI assistance in the standalone Word drafting pilot and that Package #17 (internal) is not a prerequisite. This ADR proposes policy for one explicit `rewrite-selection` request against one open DOCX, not a Package, matter, chat or autonomous agent. #19 remains dependent on #18 and proves the review workflow with synthetic documents and a mocked provider. It is not authority to send client data or make live calls.
 
 The [task inventory](../../../linchpin/docs/workspace/draftxspace-task-inventory.md) preserves protected-source and safe-review tasks, not DraftXSpace implementation. [ADR 0004](0004-shared-ai-workflow-api.md) is itself **Proposed**: it describes the shared named-workflow API and leaves desktop access to #18. The owner provisionally approved the Word-specific policy below. This does not change ADR 0004's status, finalize #18, or authorize deployment.
 
-Evidence is limited: [#40](https://github.com/lawyerlabs/linchpin-dev/issues/40) / [PR #43](https://github.com/lawyerlabs/linchpin-dev/pull/43) exercised a loopback fixture with a fake provider and synthetic text, including zero calls on rejected requests. [#41](https://github.com/lawyerlabs/linchpin-dev/issues/41) / [PR #44](https://github.com/lawyerlabs/linchpin-dev/pull/44) report a successful synthetic live rewrite through a pinned OmniRoute route and a no-fallback failure check; the test relied on the gateway to enforce the pin where upstream attribution was absent. Neither proves desktop authentication, source classification, safe editor application, provider retention, or approval for client data. Earlier blocked attempts in #41 are not evidence of a successful direct OpenAI call.
+Evidence is limited: #40 (internal) / PR #43 (internal) exercised a loopback fixture with a fake provider and synthetic text, including zero calls on rejected requests. #41 (internal) / PR #44 (internal) report a successful synthetic live rewrite through a pinned OmniRoute route and a no-fallback failure check; the test relied on the gateway to enforce the pin where upstream attribution was absent. Neither proves desktop authentication, source classification, safe editor application, provider retention, or approval for client data. Earlier blocked attempts in #41 are not evidence of a successful direct OpenAI call.
 
 ## Provisionally approved policy
 

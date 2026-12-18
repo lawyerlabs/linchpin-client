@@ -34,7 +34,7 @@ Both exited 0. The current app integration binary also passed all 11 tests with 
 
 ## Existing platform evidence; no new Windows run
 
-Existing [manual run 49207076608, attempt 2](https://github.com/lawyerlabs/linchpin-dev/actions/runs/49207076608), source `e6076a7bbd2b36fe87144c5e9956803f42019f49`, was read through GitHub job metadata only. macOS completed successfully. Windows `Check selected product` succeeded; cancellation affected `Post Restore compiled dependencies`, so the Windows job/workflow remains cancelled. This proves that selected build/test step passed on that source; it does not prove whole-workflow success or a native Windows/macOS GUI session. Windows work is stopped by the operator; no run was triggered or retried.
+Existing manual run 49207076608, attempt 2 (internal), source `e6076a7bbd2b36fe87144c5e9956803f42019f49`, was read through GitHub job metadata only. macOS completed successfully. Windows `Check selected product` succeeded; cancellation affected `Post Restore compiled dependencies`, so the Windows job/workflow remains cancelled. This proves that selected build/test step passed on that source; it does not prove whole-workflow success or a native Windows/macOS GUI session. Windows work is stopped by the operator; no run was triggered or retried.
 
 ## Scope limits
 

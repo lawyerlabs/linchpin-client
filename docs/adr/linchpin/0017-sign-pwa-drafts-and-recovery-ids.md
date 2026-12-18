@@ -4,8 +4,8 @@
 ([docs/intent/278-sign-pwa.md](../../intent/278-sign-pwa.md)). Auth and Sign
 owner review applies to this decision and each implementing change.
 
-**Issues:** Epic [#273](https://github.com/lawyerlabs/linchpin-dev/issues/273).
-Sign PWA [#278](https://github.com/lawyerlabs/linchpin-dev/issues/278).
+**Issues:** Epic #273 (internal).
+Sign PWA #278 (internal).
 Builds on [ADR 0014](0014-staff-browser-access.md) and
 [ADR 0015](0015-firm-container-stack.md). Narrows two ADR 0014 rules and
 reverses one ADR 0015 deferral, for Sign only. Specification: [docs/specs/sign-pwa.md](../../specs/sign-pwa.md).

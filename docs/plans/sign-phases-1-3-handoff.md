@@ -2,7 +2,7 @@
 
 Status of the native Sign work for #163, #133 (#135–#137), #164, #119, #108
 and #105. Nothing in this handoff is pushed. All branches are local in
-`~/sites/linchpin-dev/.worktrees/`.
+`<checkout>/.worktrees/`.
 
 ## Branches
 

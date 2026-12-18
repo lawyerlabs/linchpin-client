@@ -1,6 +1,6 @@
 # Sign and Share plan and usage contract proposal
 
-This records the earlier local plan/usage design. For annual terms, LP2 issuance, deployment binding and firm-mode Sign, use [ADR 0016](../../../../docs/adr/linchpin-dev/0016-annual-licensing.md) and [ADR 0015](../../../../docs/adr/linchpin-dev/0015-firm-container-stack.md).
+This records the earlier local plan/usage design. For annual terms, LP2 issuance, deployment binding and firm-mode Sign, use [ADR 0016](../../../../docs/adr/linchpin/0016-annual-licensing.md) and [ADR 0015](../../../../docs/adr/linchpin/0015-firm-container-stack.md).
 
 Contract for #246 under #245, based on `0be7e8aa9`. The owner approved the
 lifecycle, recovery and permission decisions below. The technical contract

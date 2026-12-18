@@ -5,9 +5,9 @@ owner review applies to each implementing change.
 
 **Rename (2026-12-16):** the `staff-web` service in this ADR is now `linchpin-web`, and its session audience is `linchpin:web:session`. No behaviour changed.
 
-**Issues:** Epic [#273](https://github.com/lawyerlabs/linchpin-dev/issues/273),
-[#274](https://github.com/lawyerlabs/linchpin-dev/issues/274) (front door),
-[#275](https://github.com/lawyerlabs/linchpin-dev/issues/275) (browser
+**Issues:** Epic #273 (internal),
+#274 (internal) (front door),
+#275 (internal) (browser
 sign-in). Builds on [ADR 0012](0012-staff-sign-in-and-private-network.md)
 and [ADR 0013](0013-auth-service-admission.md). Departs from Craft rule 11
 (Rust-only apps) for browser code; see Decision 5.

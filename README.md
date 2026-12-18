@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="apps/firm-setup/assets/linchpin-logo.svg" alt="Linchpin" width="360">
+</p>
+
 # Linchpin
 
 Linchpin is a set of legal tools a law firm runs on its own private server:
@@ -6,6 +10,10 @@ administration.
 
 **Status: Alpha.** Not production-ready. Learn more at
 [linchpinpractice.com](https://linchpinpractice.com).
+
+![Linchpin Sign preparing a synthetic three-page PDF: recipients on the left, the rendered page with a placed signature field in the centre, and field position controls on the right. Send is shown as not available.](apps/sign/evidence/workspace-260/dark-placement-verified.png)
+
+*Linchpin Sign preparing a synthetic test document locally. Nothing is uploaded.*
 
 ## Status
 
@@ -113,7 +121,7 @@ licensed.
 - `crates/` — shared Rust crates (Share workflow, Auth client, theme).
 - `ee/` — source-available enterprise code and services (Share, AI workflows).
 - `deploy/` — deployment references (Linchpin Web, firm image targets).
-- `docs/` — [architecture decisions](docs/adr/linchpin-dev/INDEX.md), specs,
+- `docs/` — [architecture decisions](docs/adr/linchpin/INDEX.md), specs,
   operations and engineering records ([docs/README.md](docs/README.md)).
 - `linchpin/` — contracts, design records and plans/prototypes.
 

@@ -9,10 +9,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/adminui/internal/modeladmin"
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/adminui/internal/providerconn"
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/internal/modelpolicy"
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/workflow"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/adminui/internal/modeladmin"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/adminui/internal/providerconn"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/internal/modelpolicy"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/workflow"
 )
 
 const modelSettingsPath = modeladmin.Path

@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/adminui/internal/providerconn"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/adminui/internal/providerconn"
 )
 
 func openConfiguredService(t *testing.T, host, firm string, options SyntheticOptions) (*SyntheticRuntime, *http.Cookie) {

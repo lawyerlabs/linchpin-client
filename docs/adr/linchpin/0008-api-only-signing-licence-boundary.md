@@ -1,6 +1,6 @@
 # ADR 0008: Keep LinchpinSign an independent API-only Community client
 
-**Status:** Accepted by the owner as a scoped architecture/licence-boundary decision; actual deployment verification remains open in [#126](https://github.com/lawyerlabs/linchpin-dev/issues/126). This records the owner's decision, not independent legal advice or a production clearance.
+**Status:** Accepted by the owner as a scoped architecture/licence-boundary decision; actual deployment verification remains open in #126 (internal). This records the owner's decision, not independent legal advice or a production clearance.
 
 **Date:** 2026-12-12
 
@@ -8,7 +8,7 @@
 
 LinchpinSign is a standalone sender app with its own preparation UI. It loads a PDF locally, places and assigns fields, and uploads only after explicit Send. A Linchpin-owned service holds provider credentials and calls Documenso. The product direction is Linchpin-operated hosting, not requiring firms to operate Documenso.
 
-[#115](https://github.com/lawyerlabs/linchpin-dev/issues/115) combined two questions: whether an independent proprietary API client needs a commercial licence merely for API use, and whether the specific hosted image/features/deliverables comply with their applicable terms. The owner accepted the API-only boundary and requested a written ADR and closure of that broad issue. These questions must no longer be represented as one unresolved architecture gate.
+#115 (internal) combined two questions: whether an independent proprietary API client needs a commercial licence merely for API use, and whether the specific hosted image/features/deliverables comply with their applicable terms. The owner accepted the API-only boundary and requested a written ADR and closure of that broad issue. These questions must no longer be represented as one unresolved architecture gate.
 
 ## Primary evidence
 
@@ -26,7 +26,7 @@ Other controlling or relevant sources are the tagged [root AGPL](https://github.
 2. Linchpin implements its own UI and service/adapter. Use documented Community endpoints; provider credentials and team/workspace mapping remain server-side. Do not incorporate Documenso server libraries or implementation, use its embedded editor, couple through shared database/private hooks, patch its server or unlock paid features under this decision.
 3. Keep Documenso a separately deployed pinned service. This decision does not authorize supplying its binaries through an installer, mirror, VM, backup bundle or offline distribution. Hosting and server conveyance are different; browser assets still need their applicable notices and licence treatment.
 4. Keep required notices and use only permitted signer-facing, branding and email capabilities. Owning the sender UI does not establish a right to every provider feature. Unknown entitlement-sensitive behavior must be resolved or omitted, not reported as supported.
-5. Replace the broad #115 gate with the bounded [deployment-conformance checklist #126](https://github.com/lawyerlabs/linchpin-dev/issues/126). It verifies the actual candidate digest, enabled/executed capabilities, delivered payloads/notices, relevant agreements and provider behavior before customer use. This is not a demand to reopen the settled API-only choice.
+5. Replace the broad #115 gate with the bounded deployment-conformance checklist #126 (internal). It verifies the actual candidate digest, enabled/executed capabilities, delivered payloads/notices, relevant agreements and provider behavior before customer use. This is not a demand to reopen the settled API-only choice.
 6. Preserve product safety independently: no upload before Send, caller/sender/firm authorization, exact snapshot binding, allowance enforcement once its hosted scope is decided, durable uncertainty and verified delivery of the signed PDF plus audit record. A licence-boundary decision proves none of these implementation results.
 
 ## Observations and limits
@@ -49,4 +49,4 @@ Revisit this ADR for server patches, linked/embedded provider code, paid feature
 
 ## Relationship to earlier records
 
-[ADR 0003](0003-shared-signing-service.md) established the provider-neutral service boundary and an earlier per-firm/draft milestone. This ADR settles only the API/licence boundary; it does not silently ratify a specific shared multi-tenant topology or restore provider-draft-before-Send behavior. The current journey remains [#117](https://github.com/lawyerlabs/linchpin-dev/issues/117) and the [approved Sign baseline](../../../linchpin/plans/workspace/linchpin-sign-user-journey-design.md). #115 is superseded by this scoped decision plus #126, not closed as proof that its original deployment checklist passed.
+[ADR 0003](0003-shared-signing-service.md) established the provider-neutral service boundary and an earlier per-firm/draft milestone. This ADR settles only the API/licence boundary; it does not silently ratify a specific shared multi-tenant topology or restore provider-draft-before-Send behavior. The current journey remains #117 (internal) and the [approved Sign baseline](../../../linchpin/plans/workspace/linchpin-sign-user-journey-design.md). #115 is superseded by this scoped decision plus #126, not closed as proof that its original deployment checklist passed.

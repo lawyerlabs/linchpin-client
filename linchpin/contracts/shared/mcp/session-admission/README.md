@@ -1,6 +1,6 @@
 # MCP session admission contract (v1, draft)
 
-Status: draft. Not implemented. Tracks lawyerlabs/linchpin-dev#140 under epic #139.
+Status: draft. Not implemented. Tracks internal issue #140 under epic #139.
 
 ## Scope
 

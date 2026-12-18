@@ -7,7 +7,7 @@ is a later destination for selected, tested integrations.
 
 The Share-only `linchpinshare-dev` branch remains a checkpoint. Do not develop two
 independent copies of the same product. Existing issue numbers belong to the
-private `lawyerlabs/linchpin-dev` repository. The combined branch is published as
+the private LawyerLabs development repository. The combined branch is published as
 `origin/linchpin-apps-dev`; individual local commits and feature branches may still
 be unpublished, so verify their status before handing work to another clone.
 
@@ -17,7 +17,7 @@ For browser UI work, use the [Linchpin Web workspace spec](staff-web-workspace.m
 and [approved prototype](../plans/prototypes/current/staff-web-workspace.html).
 The [prototype index](../plans/prototypes/README.md) records scope and precedence.
 
-The [ADR index](../../docs/adr/linchpin-dev/INDEX.md) links the current staff PWA,
+The [ADR index](../../docs/adr/linchpin/INDEX.md) links the current staff PWA,
 Auth admission, firm stack and licensing decisions. The [workspace README](../../README.md)
 lists the current components. Use the [linchpin-web runbook](../../deploy/linchpin-web/README.md)
 for host-based qualification and the [Share operations runbook](../../docs/operations/share.md)
@@ -36,7 +36,7 @@ The Rust apps workflow selects affected Sign, Share and Admin packages and
 their dependencies. The Go signing and AI workflow services have separate
 path-filtered checks. Auth server and linchpin-web source do not yet have
 automatic Rust package groups on this branch. Linchpin Web coverage is tracked in
-[#334](https://github.com/lawyerlabs/linchpin-dev/pull/334).
+#334 (internal).
 
 The automatic workflows use the existing private Linux `local-ci` pool. Their
 product-specific Cargo targets live outside checkout cleanup to retain builds.
@@ -52,7 +52,7 @@ The workflow retains its already-registered path (currently labelled Printing on
 default monorepo `dev`). To dispatch an approved manual platform run:
 
 ```sh
-gh workflow run printing.yml --repo lawyerlabs/linchpin-dev --ref linchpin-apps-dev -f product=both
+gh workflow run printing.yml --repo <private-repo> --ref <private-branch> -f product=both
 ```
 
 This command starts hosted jobs; it was not run during preparation. The combined
