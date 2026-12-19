@@ -655,6 +655,10 @@ mod windows {
                 outcome(StepResult::Recovery, "A saved device record cannot be trusted. Contact your administrator before continuing.")
             }
             Err(PilotError::OwnerMail(reason)) => outcome(StepResult::Recovery, reason.recovery()),
+            Err(PilotError::DeviceHealth) => outcome(
+                StepResult::Recovery,
+                "The firm device reports a health problem, such as a TLS certificate that cannot be renewed. Check the device in your tailnet, then retry.",
+            ),
             Err(PilotError::Operation) => outcome(
                 StepResult::Failed,
                 "Device setup stopped. Retry to resume a saved device. If creation was interrupted, contact your administrator.",
@@ -712,6 +716,10 @@ mod windows {
                 "A preparation file was left half-written and could not be verified. It has been preserved; contact your administrator before continuing.",
             ),
             Err(PilotError::OwnerMail(reason)) => outcome(StepResult::Recovery, reason.recovery()),
+            Err(PilotError::DeviceHealth) => outcome(
+                StepResult::Recovery,
+                "The firm device reports a health problem, such as a TLS certificate that cannot be renewed. Check the device in your tailnet, then retry.",
+            ),
             Err(PilotError::Operation) => {
                 outcome(StepResult::Failed, "Staff setup stopped. Retry to check saved containers and the enrolled credential.")
             }

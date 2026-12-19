@@ -58,6 +58,11 @@ pub enum PilotError {
     /// value names the fixed reason and never quotes the input.
     #[cfg(any(windows, test))]
     OwnerMail(mail_init::MailInitError),
+    /// The device reached a valid identity but reported a health problem (for
+    /// example a TLS certificate that cannot be renewed) that did not clear
+    /// within the retry bound. The health strings are never quoted.
+    #[cfg(any(windows, test))]
+    DeviceHealth,
 }
 
 impl From<PullError> for PilotError {
