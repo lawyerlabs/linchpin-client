@@ -67,11 +67,14 @@ func TestSealManifestRoundTrip(t *testing.T) {
 
 func TestSealManifestRefusesWriteDuringCapture(t *testing.T) {
 	root, id, m, _ := manifestFixture(t)
-	// Rewrite an already-read entry, as a still-running writer would. The
-	// post-read re-check must refuse rather than seal the changed mix.
+	// Rewrite an already-read entry with longer content, as a still-running
+	// writer would. The post-read re-check must refuse rather than seal the
+	// changed mix. The replacement is a different length so the size check
+	// catches it: a same-length rewrite is caught only by mtime, which is too
+	// coarse on some filesystems to test deterministically.
 	_, err := seal(root, id.Recipient(), m.Names, m.Digests, func(name string) error {
 		if name == "share.sqlite" {
-			return root.WriteFile("share.sqlite", []byte("changed during capture"), 0600)
+			return root.WriteFile("share.sqlite", []byte("changed during capture, now longer"), 0600)
 		}
 		return nil
 	})
