@@ -8,8 +8,7 @@
 
 use serde_json::{Map, Value};
 
-/// Funnel ports Tailscale allows.
-const FUNNEL_PORTS: [u16; 3] = [443, 8443, 10000];
+use super::recipient::FUNNEL_PORTS;
 
 /// `value` as an object whose keys are all in `allowed`. `None` for a non-object
 /// or an object carrying any other key, so a present unexpected key is refused.
