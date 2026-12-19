@@ -72,6 +72,22 @@ fn delayed_inspect_reply_cannot_substitute_for_restore() {
 }
 
 #[test]
+fn start_retries_a_transiently_busy_fixture_executable() {
+    let script = Script::new("read a; exec /bin/sleep 5");
+    // A live writer makes the exec target busy: exec fails ETXTBSY while the file
+    // is open for writing anywhere. Release it shortly, exactly as a racing fork's
+    // inherited descriptor would once that child execs, and require start to retry.
+    let hold = fs::OpenOptions::new().write(true).open(&script.path).unwrap();
+    let releaser = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(30));
+        drop(hold);
+    });
+    let fixture = Fixture::start(&script.path).expect("start must retry past a transient ETXTBSY");
+    drop(fixture);
+    releaser.join().unwrap();
+}
+
+#[test]
 fn rejects_short_late_and_repeated_operations() {
     let script = Script::new("read a; printf 'inspected short'; exit 0");
     assert!(Fixture::start(&script.path).unwrap().inspect(deadline()).is_err());
