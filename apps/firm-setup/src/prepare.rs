@@ -15,6 +15,8 @@ pub mod operation;
 pub mod outcome;
 pub mod recipient;
 #[cfg(any(windows, test))]
+pub(crate) mod recipient_policy;
+#[cfg(any(windows, test))]
 pub mod resume;
 #[cfg(any(windows, test))]
 pub(crate) mod serve_policy;
