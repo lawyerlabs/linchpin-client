@@ -7,7 +7,7 @@ name: Services and Go
 
 on:
   push:
-    branches: [prepare/linchpin-client, dev]
+    branches: [dev]
     paths:
       - "services/auth/**"
       - "crates/**"
@@ -16,7 +16,7 @@ on:
       - "deploy/firm/release-signer/**"
       - ".github/workflows/services-and-go.yml"
   pull_request:
-    branches: [prepare/linchpin-client, dev]
+    branches: [dev]
     paths:
       - "services/auth/**"
       - "crates/**"
