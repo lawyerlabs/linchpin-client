@@ -1,5 +1,5 @@
 //! Recipient validation for the Sign page. Mirrors `packageInput.validate` in
-//! `services/signing/package.go` so the page refuses what Signing would refuse.
+//! the hosted Signing package so the page refuses what Signing would refuse.
 //!
 //! Signing accepts an email only when Go's `mail.ParseAddress` returns no display name and an
 //! address byte-equal to the input. That leaves a bare `local@domain`: `local` and `domain` are

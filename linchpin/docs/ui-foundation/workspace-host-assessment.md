@@ -2,7 +2,7 @@
 
 Status: the assessment below preceded the owner selecting the full Sign task as a starting foundation and authorizing its native port. See [the native implementation record](native-full-task-implementation.md). The alternative document-side-panel option and any assistant/document-ownership changes remain unapproved.
 
-The served accounting reference (`http://100.78.252.74:8896/accounting-ai-panel.html`) matches the repository's archived first-party artifact, SHA-256 `f1b9bc2d73a509c4a0cb015ff35d85adc5cfbacaba3a3c86de0c3f9e3eee3c71`. Browser captures with accessibility trees and measured region geometry are retained at `/mnt/sata/linchpin-theme-correction/accounting-composition-assessment/` for closed, conversation-open and 800px-wide states. These are simulated reference states, not a real assistant integration.
+The served accounting reference (`http://100.78.252.74:8896/accounting-ai-panel.html`) matches the repository's archived first-party artifact, SHA-256 `f1b9bc2d73a509c4a0cb015ff35d85adc5cfbacaba3a3c86de0c3f9e3eee3c71`. Browser captures with accessibility trees and measured region geometry are retained at `<scratch>/linchpin-theme-correction/accounting-composition-assessment/` for closed, conversation-open and 800px-wide states. These are simulated reference states, not a real assistant integration.
 
 ## What the reference changes
 

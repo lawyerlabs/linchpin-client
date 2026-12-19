@@ -9,15 +9,25 @@ rust-version.workspace = true
 [features]
 # Enables the test-only Python and Docker Compose render rehearsal.
 compose-rehearsal = []
+# Compiles in the protected Windows credential store used by enrolment.
+protected-store = []
+# Uses the non-pilot release verifier with protected enrolment; no pilot trust.
+production = ["protected-store"]
 # Trusts only the dedicated synthetic Windows pilot release key.
-windows-pilot = []
+windows-pilot = ["protected-store"]
 
 [dependencies]
 base64.workspace = true
+cap-std = "4.0.3"
+# Owner-only file creation on Windows uses the same protected-write helper the
+# rest of the workspace uses (crates/share-client/src/credentials.rs).
+craft-platform = { workspace = true }
 craft-ui-shell.workspace = true
 ed25519-dalek = { version = "3", default-features = false }
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "x11", "wayland"] }
 egui.workspace = true
+getrandom.workspace = true
+linchpin-sendmail = { path = "../../crates/sendmail" }
 linchpin-theme = { path = "../../crates/linchpin-theme" }
 # ureq-proto traces raw request bytes, including firm credentials. Disable log trace at compile time.
 log = { workspace = true, features = ["max_level_debug"] }

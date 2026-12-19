@@ -61,7 +61,7 @@ impl fmt::Display for Error {
             Error::NoReview => write!(f, "Review the draft before sending."),
             Error::IdsExhausted => write!(f, "No more ids are available in this draft."),
             Error::DigestMismatch => write!(f, "The PDF does not match the saved draft."),
-            Error::Locked => write!(f, "This draft is open in another LinchpinSign window."),
+            Error::Locked => write!(f, "This draft is open in another Linchpin Sign window."),
             Error::Io(e) => write!(f, "Local file error: {e}"),
             Error::Format(e) => write!(f, "Saved draft is not readable: {e}"),
         }
@@ -554,7 +554,51 @@ fn lock_path(draft: &Path) -> PathBuf {
 /// The per-user draft path for an opened PDF, in the platform data folder. Never beside the PDF.
 /// The folder is created if missing. Fails with `Error::Io` when no home or data folder is set.
 pub fn local_draft_path(pdf_path: &Path, digest: Digest32) -> Result<PathBuf> {
-    local_draft_path_in(&draft_root()?, pdf_path, digest)
+    local_draft_path_in_data_dir(&draft_data_root()?, pdf_path, digest)
+}
+
+/// The legacy and current paths for one canonical PDF and its bytes, without filesystem changes.
+pub fn local_draft_paths(pdf_path: &Path, digest: Digest32) -> Result<[PathBuf; 2]> {
+    let canonical = fs::canonicalize(pdf_path).map_err(|e| Error::Io(e.to_string()))?;
+    let data_dir = draft_data_root()?;
+    Ok([
+        draft_file(&data_dir.join("LinchpinSign").join("drafts"), &canonical, digest),
+        draft_file(&data_dir.join("Linchpin Sign").join("drafts"), &canonical, digest),
+    ])
+}
+
+/// Resolves and exclusively owns a local draft. The legacy lock also guards path selection.
+pub fn lock_local_draft(pdf_path: &Path, digest: Digest32) -> Result<(PathBuf, DraftLock)> {
+    lock_local_draft_in_data_dir(&draft_data_root()?, pdf_path, digest)
+}
+
+fn lock_local_draft_in_data_dir(data_dir: &Path, pdf_path: &Path, digest: Digest32) -> Result<(PathBuf, DraftLock)> {
+    let canonical = fs::canonicalize(pdf_path).map_err(|e| Error::Io(e.to_string()))?;
+    let legacy_root = data_dir.join("LinchpinSign").join("drafts");
+    fs::create_dir_all(&legacy_root).map_err(|e| Error::Io(e.to_string()))?;
+    let legacy = draft_file(&legacy_root, &canonical, digest);
+    let selection = DraftLock::acquire(&legacy)?;
+    if legacy.try_exists().map_err(|e| Error::Io(e.to_string()))? {
+        return Ok((legacy, selection));
+    }
+
+    let new_root = data_dir.join("Linchpin Sign").join("drafts");
+    fs::create_dir_all(&new_root).map_err(|e| Error::Io(e.to_string()))?;
+    let draft = draft_file(&new_root, &canonical, digest);
+    let lock = DraftLock::acquire(&draft)?;
+    drop(selection);
+    Ok((draft, lock))
+}
+
+fn local_draft_path_in_data_dir(data_dir: &Path, pdf_path: &Path, digest: Digest32) -> Result<PathBuf> {
+    let canonical = fs::canonicalize(pdf_path).map_err(|e| Error::Io(e.to_string()))?;
+    let legacy = draft_file(&data_dir.join("LinchpinSign").join("drafts"), &canonical, digest);
+    if legacy.try_exists().map_err(|e| Error::Io(e.to_string()))? {
+        return Ok(legacy);
+    }
+    let root = data_dir.join("Linchpin Sign").join("drafts");
+    fs::create_dir_all(&root).map_err(|e| Error::Io(e.to_string()))?;
+    Ok(draft_file(&root, &canonical, digest))
 }
 
 /// Like `local_draft_path`, but under `root`. The name is the SHA-256 of the canonical PDF path
@@ -562,11 +606,15 @@ pub fn local_draft_path(pdf_path: &Path, digest: Digest32) -> Result<PathBuf> {
 pub fn local_draft_path_in(root: &Path, pdf_path: &Path, digest: Digest32) -> Result<PathBuf> {
     let canonical = fs::canonicalize(pdf_path).map_err(|e| Error::Io(e.to_string()))?;
     fs::create_dir_all(root).map_err(|e| Error::Io(e.to_string()))?;
-    let path_id = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
-    Ok(root.join(format!("{}-{}.json", hex(&path_id), hex(&digest))))
+    Ok(draft_file(root, &canonical, digest))
 }
 
-fn draft_root() -> Result<PathBuf> {
+fn draft_file(root: &Path, canonical_pdf: &Path, digest: Digest32) -> PathBuf {
+    let path_id = Sha256::digest(canonical_pdf.as_os_str().as_encoded_bytes());
+    root.join(format!("{}-{}.json", hex(&path_id), hex(&digest)))
+}
+
+fn draft_data_root() -> Result<PathBuf> {
     let base = if cfg!(target_os = "macos") {
         env_dir("HOME")?.join("Library").join("Application Support")
     } else if cfg!(windows) {
@@ -578,7 +626,7 @@ fn draft_root() -> Result<PathBuf> {
             None => env_dir("HOME")?.join(".local").join("share"),
         }
     };
-    Ok(base.join("LinchpinSign").join("drafts"))
+    Ok(base)
 }
 
 fn env_dir(name: &str) -> Result<PathBuf> {
@@ -740,4 +788,125 @@ fn validate_email_shape(email: &str) -> Result<()> {
         return Err(Error::InvalidEmail);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod draft_path_tests {
+    use super::*;
+
+    fn fixture(name: &str) -> (PathBuf, PathBuf, Pdf) {
+        let data_dir = std::env::temp_dir().join(format!("linchpin-sign-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&data_dir);
+        fs::create_dir_all(&data_dir).expect("create synthetic data directory");
+        let pdf_path = data_dir.join("input.pdf");
+        fs::write(&pdf_path, b"%PDF-1.4\n% synthetic draft-path fixture\n%%EOF\n").expect("write synthetic PDF");
+        let pdf = Pdf::load(&pdf_path).expect("load synthetic PDF");
+        (data_dir, pdf_path, pdf)
+    }
+
+    #[test]
+    fn new_drafts_use_the_spaced_product_directory() {
+        let (data_dir, pdf_path, pdf) = fixture("new-draft-root");
+        let draft = local_draft_path_in_data_dir(&data_dir, &pdf_path, pdf.digest()).expect("resolve new draft");
+
+        assert_eq!(draft.parent(), Some(data_dir.join("Linchpin Sign").join("drafts").as_path()));
+        assert!(draft.parent().expect("draft parent").is_dir());
+        assert!(!data_dir.join("LinchpinSign").exists());
+
+        let prep = Preparation::new(pdf.clone());
+        prep.save(&draft).expect("save new draft");
+        assert_eq!(Preparation::reopen(pdf, &draft).expect("reopen new draft").pdf().digest(), prep.pdf().digest());
+        Preparation::discard(&draft).expect("discard new draft");
+        fs::remove_dir_all(data_dir).expect("clean synthetic data directory");
+    }
+
+    #[test]
+    fn an_existing_legacy_draft_wins_without_moving_or_merging_the_new_draft() {
+        let (data_dir, pdf_path, pdf) = fixture("legacy-draft-root");
+        let legacy = local_draft_path_in(&data_dir.join("LinchpinSign").join("drafts"), &pdf_path, pdf.digest()).expect("legacy path");
+        let new = local_draft_path_in(&data_dir.join("Linchpin Sign").join("drafts"), &pdf_path, pdf.digest()).expect("new path");
+
+        let mut legacy_prep = Preparation::new(pdf.clone());
+        legacy_prep.set_message("legacy".into());
+        legacy_prep.save(&legacy).expect("save legacy draft");
+        let mut new_prep = Preparation::new(pdf.clone());
+        new_prep.set_message("new".into());
+        new_prep.save(&new).expect("save new draft");
+
+        let resolved = local_draft_path_in_data_dir(&data_dir, &pdf_path, pdf.digest()).expect("resolve existing legacy draft");
+        assert_eq!(resolved, legacy);
+        assert_eq!(Preparation::reopen(pdf.clone(), &resolved).expect("reopen legacy draft").message(), "legacy");
+
+        let lock = DraftLock::acquire(&resolved).expect("lock legacy draft");
+        assert_eq!(DraftLock::acquire(&resolved).map(|_| ()), Err(Error::Locked));
+        Preparation::discard(&resolved).expect("discard resolved legacy draft");
+        assert!(!legacy.exists());
+        assert!(new.exists());
+        drop(lock);
+
+        let resolved = local_draft_path_in_data_dir(&data_dir, &pdf_path, pdf.digest()).expect("resolve remaining new draft");
+        assert_eq!(resolved, new);
+        assert_eq!(Preparation::reopen(pdf, &resolved).expect("reopen new draft").message(), "new");
+        fs::remove_dir_all(data_dir).expect("clean synthetic data directory");
+    }
+
+    #[test]
+    fn a_new_draft_is_owned_atomically_and_can_be_relocked_after_release() {
+        let (data_dir, pdf_path, pdf) = fixture("new-draft-ownership");
+        let new = local_draft_path_in(&data_dir.join("Linchpin Sign").join("drafts"), &pdf_path, pdf.digest()).expect("new path");
+
+        let (draft, owner) = lock_local_draft_in_data_dir(&data_dir, &pdf_path, pdf.digest()).expect("own new draft");
+        assert_eq!(draft, new);
+        assert!(matches!(lock_local_draft_in_data_dir(&data_dir, &pdf_path, pdf.digest()), Err(Error::Locked)));
+        drop(owner);
+
+        let (retry, owner) = lock_local_draft_in_data_dir(&data_dir, &pdf_path, pdf.digest()).expect("retry after release");
+        assert_eq!(retry, new);
+        drop(owner);
+        fs::remove_dir_all(data_dir).expect("clean synthetic data directory");
+    }
+
+    #[test]
+    fn an_existing_legacy_draft_returns_its_live_lock() {
+        let (data_dir, pdf_path, pdf) = fixture("legacy-draft-ownership");
+        let legacy = local_draft_path_in(&data_dir.join("LinchpinSign").join("drafts"), &pdf_path, pdf.digest()).expect("legacy path");
+        Preparation::new(pdf.clone()).save(&legacy).expect("save legacy draft");
+
+        let (draft, owner) = lock_local_draft_in_data_dir(&data_dir, &pdf_path, pdf.digest()).expect("own legacy draft");
+        assert_eq!(draft, legacy);
+        assert!(matches!(lock_local_draft_in_data_dir(&data_dir, &pdf_path, pdf.digest()), Err(Error::Locked)));
+
+        drop(owner);
+        fs::remove_dir_all(data_dir).expect("clean synthetic data directory");
+    }
+
+    #[test]
+    fn legacy_lock_residue_does_not_select_or_block_the_new_draft() {
+        let (data_dir, pdf_path, pdf) = fixture("legacy-lock-residue");
+        let legacy = local_draft_path_in(&data_dir.join("LinchpinSign").join("drafts"), &pdf_path, pdf.digest()).expect("legacy path");
+        let new = local_draft_path_in(&data_dir.join("Linchpin Sign").join("drafts"), &pdf_path, pdf.digest()).expect("new path");
+        drop(DraftLock::acquire(&legacy).expect("create lock residue"));
+        assert!(lock_path(&legacy).exists());
+
+        let (draft, owner) = lock_local_draft_in_data_dir(&data_dir, &pdf_path, pdf.digest()).expect("own new draft despite residue");
+        assert_eq!(draft, new);
+
+        drop(owner);
+        fs::remove_dir_all(data_dir).expect("clean synthetic data directory");
+    }
+
+    #[test]
+    fn a_locked_legacy_selection_guard_blocks_without_locking_the_new_draft() {
+        let (data_dir, pdf_path, pdf) = fixture("locked-legacy-selection");
+        let legacy = local_draft_path_in(&data_dir.join("LinchpinSign").join("drafts"), &pdf_path, pdf.digest()).expect("legacy path");
+        let new = local_draft_path_in(&data_dir.join("Linchpin Sign").join("drafts"), &pdf_path, pdf.digest()).expect("new path");
+        let selection = DraftLock::acquire(&legacy).expect("first opener's selection guard");
+
+        assert!(matches!(lock_local_draft_in_data_dir(&data_dir, &pdf_path, pdf.digest()), Err(Error::Locked)));
+        let new_lock = DraftLock::acquire(&new).expect("blocked opener must not own the new draft");
+
+        drop(new_lock);
+        drop(selection);
+        fs::remove_dir_all(data_dir).expect("clean synthetic data directory");
+    }
 }

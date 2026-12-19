@@ -6,7 +6,7 @@ The presentation tracks a successful write/resume/retry before saying Saved on t
 
 ## Evidence
 
-- Native synthetic lifecycle evidence: `/mnt/sata/linchpin-theme-correction/sign-stage3-final/{light,dark}/native-run/`. Captures pair PNGs with finalized AccessKit JSON for initial/open, saved recipient, reopened draft, failed save, retry and closed document.
+- Native synthetic lifecycle evidence: `<scratch>/linchpin-theme-correction/sign-stage3-final/{light,dark}/native-run/`. Captures pair PNGs with finalized AccessKit JSON for initial/open, saved recipient, reopened draft, failed save, retry and closed document.
 - Both runs verify keyboard entry and Add recipient, explicit focused Resume, blocked document/window close after an actual filesystem save failure, retry durably writing both recipients, safe Cancel focus and explicit draft deletion/close.
 - The proof host reports egui's `Event::SystemTheme`, which the pinned runtime's installed reader consumes. Its earlier RawInput.system_theme-only override did not reach that path. The current dark evidence records `Some(Dark)` and the actual dark palette; it is an integration-event fixture, not a second live OS-preference experiment.
 - The focused regression verifies diagnostics are initially hidden and Saved does not appear until a successful edit writes a draft. Existing preparation and recovery tests pass.

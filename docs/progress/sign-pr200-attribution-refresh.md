@@ -19,4 +19,4 @@ Share workflow WASM and staged diff checks all passed again, using the same
 locked/offline commands as the first resolution. The Go suite and native capture
 matrix were not repeated because Sign/service source and package versions did
 not change. Logs are under
-`/mnt/sata/tmp/claude-1000/sign-pr200-refresh/`. Phase 3 remains paused and separate.
+`<scratch>/tmp/claude-1000/sign-pr200-refresh/`. Phase 3 remains paused and separate.

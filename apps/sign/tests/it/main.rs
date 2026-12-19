@@ -254,6 +254,13 @@ fn every_allowed_operation_runs_without_a_service() {
 }
 
 #[test]
+fn locked_error_uses_the_spaced_product_name() {
+    let message = Error::Locked.to_string();
+    assert!(message.contains("Linchpin Sign"), "{message}");
+    assert!(!message.contains("LinchpinSign"), "{message}");
+}
+
+#[test]
 fn second_lock_is_blocked_while_the_first_lives_and_released_on_drop() {
     let dir = temp_dir("lock-lifecycle");
     let draft = dir.join("draft.json");

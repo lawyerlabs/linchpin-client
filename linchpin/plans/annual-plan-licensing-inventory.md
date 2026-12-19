@@ -21,8 +21,9 @@ it does not change the currently enforced receipt or seat policy.
 
 ## Existing components
 
-- `services/signing/internal/entitlement` and `services/share/src/entitlement.rs`
-  independently verify the same installation-bound `LP1` Ed25519 receipt.
+- The hosted signing adapter's entitlement package and
+  `services/share/src/entitlement.rs` independently verify the same
+  installation-bound `LP1` Ed25519 receipt.
   Both reject a validity interval greater than seven days. Each service owns
   activation, allowance decisions and durable accounting; Admin presents them.
 - `~/sites/shared/layer-licence` at `9f08570dd` is the existing first-party

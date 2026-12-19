@@ -1,0 +1,113 @@
+// Command release-signer signs a firm release manifest (schema 3) into the envelope that
+// Setup verifies in apps/firm-setup/src/release.rs. Standard library only.
+//
+// The Ed25519 seed (base64) comes from LINCHPIN_RELEASE_SIGNING_KEY; it is never a flag,
+// so it cannot appear in process listings or shell history. Usage:
+//
+//	(read -rs LINCHPIN_RELEASE_SIGNING_KEY; export LINCHPIN_RELEASE_SIGNING_KEY; release-signer -key-id release-20261218-b164cfbb manifest.json > envelope.json)
+package main
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+)
+
+const (
+	domain       = "linchpin-release-v3\x00"
+	maxEnvelope  = 16 * 1024 // must match MAX_ENVELOPE_BYTES in release.rs
+	seedEnvName  = "LINCHPIN_RELEASE_SIGNING_KEY"
+	keyIDTrailer = 8 // hex characters of sha256(public key) that end every key id
+)
+
+// keyFromSeed decodes the base64 seed.
+func keyFromSeed(b64 string) (ed25519.PrivateKey, error) {
+	seed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
+	if err != nil || len(seed) != ed25519.SeedSize {
+		return nil, errors.New("signing key must be a base64 Ed25519 seed (32 bytes)")
+	}
+	return ed25519.NewKeyFromSeed(seed), nil
+}
+
+// checkKeyID refuses a seed whose public key does not match the id's trailing fingerprint,
+// so a wrong secret cannot produce an envelope that names a key it does not belong to.
+func checkKeyID(keyID string, pub ed25519.PublicKey) error {
+	sum := sha256.Sum256(pub)
+	want := hex.EncodeToString(sum[:keyIDTrailer/2])
+	if !strings.HasSuffix(keyID, "-"+want) {
+		return fmt.Errorf("key id %q does not match the signing key (fingerprint %s)", keyID, want)
+	}
+	return nil
+}
+
+// sign returns the envelope. The manifest bytes are signed and embedded verbatim.
+func sign(key ed25519.PrivateKey, keyID string, manifest []byte) ([]byte, error) {
+	// Signed verbatim: surrounding whitespace is rejected, never silently trimmed.
+	if !json.Valid(manifest) || manifest[0] != '{' || manifest[len(manifest)-1] != '}' {
+		return nil, errors.New("manifest must be one JSON object with no surrounding whitespace")
+	}
+	signature := base64.StdEncoding.EncodeToString(ed25519.Sign(key, append([]byte(domain), manifest...)))
+	idJSON, _ := json.Marshal(keyID)
+	// Concatenated, not formatted into a template: the manifest must stay byte-exact, because
+	// Setup verifies the signature over the raw bytes it reads back (release.rs RawValue).
+	envelope := []byte("{\n  \"key_id\": ")
+	envelope = append(envelope, idJSON...)
+	envelope = append(envelope, ",\n  \"manifest\": "...)
+	envelope = append(envelope, manifest...)
+	envelope = append(envelope, ",\n  \"signature\": "...)
+	envelope = append(envelope, strconv.Quote(signature)...)
+	envelope = append(envelope, "\n}\n"...)
+	if len(envelope) > maxEnvelope {
+		return nil, fmt.Errorf("envelope is %d bytes; Setup accepts at most %d", len(envelope), maxEnvelope)
+	}
+	return []byte(envelope), nil
+}
+
+func run(keyID string, args []string, seed string) ([]byte, error) {
+	if keyID == "" || len(args) != 1 {
+		return nil, errors.New("usage: release-signer -key-id ID manifest.json")
+	}
+	key, err := keyFromSeed(seed)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkKeyID(keyID, key.Public().(ed25519.PublicKey)); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(args[0])
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	manifest, err := io.ReadAll(io.LimitReader(f, maxEnvelope+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(manifest) > maxEnvelope {
+		return nil, fmt.Errorf("manifest exceeds %d bytes", maxEnvelope)
+	}
+	return sign(key, keyID, manifest)
+}
+
+func main() {
+	keyID := flag.String("key-id", "", "id of the trusted release key, as listed in release.rs")
+	flag.Parse()
+	out, err := run(*keyID, flag.Args(), os.Getenv(seedEnvName))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "release-signer:", err)
+		os.Exit(1)
+	}
+	if _, err := os.Stdout.Write(out); err != nil {
+		fmt.Fprintln(os.Stderr, "release-signer:", err)
+		os.Exit(1)
+	}
+}

@@ -71,20 +71,25 @@ relay only in recipient mode, at `127.0.0.1:8080`, forwarding to that origin.
 The container must not publish this loopback port. Do not put credentials in
 this file: the relay origin is passed as a non-secret process argument.
 
-Each instance requires its **own new empty** writable `/var/lib/tailscale`
-directory owned by UID/GID 10001. Missing configuration, invalid mode or
-origin, missing state directory, or any pre-existing entry there fails closed
-before starting either child. The empty-state requirement deliberately prevents
-restart or reuse of any prior Tailscale identity or persisted Serve/Funnel
-configuration. The supervisor starts no provisioning or routing commands;
-control socket and state must not be exposed to other containers or users.
-There is consequently **no supported onboarding, restart, persistence,
-identity recovery, Serve, or Funnel workflow** in this candidate. Do not work
-around this restriction using existing state, a separate CLI, or credentials.
-Operator material and a separately reviewed implementation are required before
-any such operation, including explicit safe shutdown, authorization and state
-recovery. Neither configuration nor startup implies readiness or permission to
-expose a recipient service.
+Each instance requires its **own** writable `/var/lib/tailscale` directory owned
+by UID/GID 10001. On first use the supervisor writes a private role marker
+(`.linchpin-role`) into it; on restart it requires that same marker, so a
+restart reuses whatever Tailscale state that directory already holds. This
+candidate cannot enrol a node itself; an identity must be established outside
+it. A directory
+that already belongs to the other role, or a non-empty directory with no
+marker, fails closed before either child starts, so staff and recipient state
+are never shared. Missing configuration or an invalid mode or origin also fail
+closed. The supervisor starts no provisioning or routing commands; control
+socket and state must not be exposed to other containers or users. There is
+still **no supported onboarding, identity recovery, Serve, or Funnel workflow**
+in this candidate, and no tailnet or hostname check: the image has no Tailscale
+CLI, so pinning a restart to the expected tailnet and hostname is enforced on
+the Windows staff device, not here. Do not work around this using a separate
+CLI or credentials. Operator material and a separately reviewed implementation
+are required before any such operation, including explicit safe shutdown,
+authorization and state recovery. Neither configuration nor startup implies
+readiness or permission to expose a recipient service.
 
 The two modes do not establish network isolation, a recipient-only upstream,
 TLS, health checks, ACLs, or a reviewed production topology. Restrict all

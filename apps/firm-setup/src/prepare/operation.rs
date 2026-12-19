@@ -76,8 +76,8 @@ pub(crate) fn execute_with(
         return Err(Error::Release(Failure::EnvelopeChanged));
     }
     let release = verify(&current).map_err(|error| Error::Release(Failure::InvalidRelease(error)))?;
-    if !release.is_published_v2() {
-        return Err(Error::Release(Failure::NotPublishedV2));
+    if !release.is_published() {
+        return Err(Error::Release(Failure::NotPublished));
     }
     let guard = PreparationGuard::acquire(directory).map_err(Error::State)?;
     guard.check_with(&release, verify).map_err(Error::State)?;
@@ -94,7 +94,7 @@ pub(crate) fn execute_with(
                 Failure::PullFailed => outcome::FailureClass::PullFailed,
                 Failure::ImageMismatch => outcome::FailureClass::ImageMismatch,
                 Failure::InvalidRelease(_) => outcome::FailureClass::InvalidRelease,
-                Failure::NotPublishedV2 => outcome::FailureClass::NotPublishedV2,
+                Failure::NotPublished => outcome::FailureClass::NotPublished,
                 Failure::EnvelopeChanged => outcome::FailureClass::EnvelopeChanged,
             },
         },

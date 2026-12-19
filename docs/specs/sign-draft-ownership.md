@@ -1,6 +1,6 @@
 # LinchpinSign local draft ownership
 
-Specification for [#133](https://github.com/lawyerlabs/linchpin-dev/issues/133). It applies after the standalone local-preparation implementation in #118 / PR #134 is merged.
+Specification for #133 (internal). It applies after the standalone local-preparation implementation in #118 / PR #134 is merged.
 
 ## Objective
 

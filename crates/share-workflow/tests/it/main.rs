@@ -493,6 +493,13 @@ fn compute_vectors() -> serde_json::Value {
     })
 }
 
+#[test]
+fn invalid_link_error_uses_the_product_name_with_a_space() {
+    let message = Error::InvalidLink.to_string();
+    assert!(message.contains("Linchpin Share"), "{message}");
+    assert!(!message.contains("LinchpinShare"), "{message}");
+}
+
 /// The wire bytes must not change within envelope version 1: other implementations (the WASM
 /// viewer, later clients) check themselves against this file.
 #[test]

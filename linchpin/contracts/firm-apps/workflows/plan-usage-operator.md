@@ -1,6 +1,6 @@
 # Configure Plan & usage in a test deployment
 
-This procedure is for the local-receipt integration path. For the current firm-stack model, see [ADR 0015](../../../../docs/adr/linchpin-dev/0015-firm-container-stack.md) and [ADR 0016](../../../../docs/adr/linchpin-dev/0016-annual-licensing.md).
+This procedure is for the local-receipt integration path. For the current firm-stack model, see [ADR 0015](../../../../docs/adr/linchpin/0015-firm-container-stack.md) and [ADR 0016](../../../../docs/adr/linchpin/0016-annual-licensing.md).
 
 Use the [Plan & usage contract](plan-usage-proposed.md) for the receipt format,
 allowance policy and restore requirements. This procedure describes the local

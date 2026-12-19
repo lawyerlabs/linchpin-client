@@ -1,0 +1,33 @@
+# Documentation index
+
+This file points at the engineering records in this repository. For what
+Linchpin is and how to build it, start with the [root README](../README.md).
+
+## `docs/`
+
+- `adr/` — architecture decision records.
+- `intent/` — confirmed product intent.
+- `specs/` — specifications.
+- `plans/` — plans.
+- `operations/` — runbooks and operational notes.
+- `dependencies/` — dependency records.
+- `progress/` — dated progress fragments.
+
+## `linchpin/`
+
+- `contracts/` — product and service contracts.
+- `docs/` — design and development records.
+- `plans/` — plans and `plans/prototypes/`.
+
+## Evidence folders
+
+- `apps/sign/evidence/`
+- `linchpin/docs/ui-foundation/evidence/`
+
+## Note on these records
+
+Progress notes, plans, prototypes and evidence are engineering records kept for
+transparency. They may describe historical or proposed work, reference internal
+issue numbers, and are not product documentation or release claims. Treat the
+[current README](../README.md) and [PRODUCT.md](../PRODUCT.md) as the source for
+what Linchpin is.

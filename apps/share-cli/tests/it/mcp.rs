@@ -29,6 +29,18 @@ fn uploaded_link(credentials: &Path, password: &str) -> String {
 }
 
 #[test]
+fn user_facing_mcp_text_uses_the_spaced_product_name() {
+    let root = tempfile::tempdir().unwrap();
+    let mut tools = mcp::tools(PathBuf::from("synthetic-credentials.json"), root.path().canonicalize().unwrap());
+    let instructions = tools.instructions();
+    assert!(instructions.contains("Linchpin Share"), "{instructions}");
+    assert!(!instructions.contains("LinchpinShare"), "{instructions}");
+    let listed = serde_json::to_string(&tools.list()).unwrap();
+    assert!(listed.contains("Linchpin Share link"), "{listed}");
+    assert!(!listed.contains("LinchpinShare"), "{listed}");
+}
+
+#[test]
 fn share_create_is_unavailable_and_uploads_nothing() {
     let (_server, credentials) = sender();
     let write_root = tempfile::tempdir().unwrap();

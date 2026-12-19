@@ -17,9 +17,12 @@ fn development_service() -> Result<Option<DevelopmentService>, eframe::Error> {
 }
 fn main() -> eframe::Result {
     let service = development_service()?;
+    let mut options = eframe::NativeOptions::default();
+    options.viewport =
+        options.viewport.with_icon(egui::IconData { rgba: include_bytes!("../../../assets/linchpin-icon.rgba").to_vec(), width: 128, height: 128 });
     eframe::run_native(
         "Linchpin Sign",
-        eframe::NativeOptions::default(),
+        options,
         Box::new(move |cc| {
             SignApp::install(&cc.egui_ctx)?;
             let mut app = SignApp::new();

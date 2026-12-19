@@ -253,7 +253,11 @@ async fn handle(State(browser): State<Browser>, ConnectInfo(peer): ConnectInfo<S
 async fn page_for(browser: &Browser, path: &str, uri: &axum::http::Uri, headers: &HeaderMap) -> Response {
     match path {
         "/auth.js" => ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("auth.js")).into_response(),
-        "/auth.css" => ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], include_str!("auth.css")).into_response(),
+        "/auth.css" => (
+            [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+            concat!(include_str!("../../../assets/browser-tokens.css"), "\n", include_str!("auth.css")),
+        )
+            .into_response(),
         "/" | "/login" => match staff_next(uri.query()) {
             Some(next) => staff_login(browser, headers, &next).await,
             None => page(browser, headers, None, signed_out_notice(uri.query())).await,
@@ -291,18 +295,27 @@ async fn route(browser: &Browser, peer: SocketAddr, method: &Method, uri: &axum:
         // Native client calls: no browser cookies or Origin; proof is the
         // code/verifier or the refresh token in the bounded JSON body.
         native_json(browser, path, headers, body).await
-    } else if single_header(headers, "origin") != Some(browser.origin.as_str()) || single_header(headers, "x-csrf-token").is_none() {
-        StatusCode::FORBIDDEN.into_response()
-    } else if !browser_post(path) {
-        StatusCode::NOT_FOUND.into_response()
-    } else if single_header(headers, "content-type") != Some("application/x-www-form-urlencoded") {
-        StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response()
     } else {
-        let limit = if path.starts_with("/passkeys/") && path.ends_with("/finish") { PASSKEY_BODY_LIMIT } else { 2048 };
-        match tokio::time::timeout(Duration::from_secs(5), to_bytes(body, limit)).await {
-            Ok(Ok(bytes)) => mutate(browser, peer, path, headers, &bytes).await,
-            _ => StatusCode::BAD_REQUEST.into_response(),
-        }
+        browser_form_post(browser, peer, path, headers, body).await
+    }
+}
+
+/// A same-origin browser form POST: Origin and CSRF header, a known path, a
+/// form body within its size limit and a read deadline, then `mutate`.
+async fn browser_form_post(browser: &Browser, peer: SocketAddr, path: &str, headers: &HeaderMap, body: Body) -> Response {
+    if single_header(headers, "origin") != Some(browser.origin.as_str()) || single_header(headers, "x-csrf-token").is_none() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !browser_post(path) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if single_header(headers, "content-type") != Some("application/x-www-form-urlencoded") {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
+    let limit = if path.starts_with("/passkeys/") && path.ends_with("/finish") { PASSKEY_BODY_LIMIT } else { 2048 };
+    match tokio::time::timeout(Duration::from_secs(5), to_bytes(body, limit)).await {
+        Ok(Ok(bytes)) => mutate(browser, peer, path, headers, &bytes).await,
+        _ => StatusCode::BAD_REQUEST.into_response(),
     }
 }
 
