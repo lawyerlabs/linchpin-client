@@ -76,6 +76,20 @@ licence, notices, and provenance; do not infer permission for third-party code.
 All other rules, including the allowlist for third-party dependencies and the
 rules for code outside `ee/`, continue to apply.
 
+## Linchpin shared libraries
+
+The operator has designated `lawyerlabs/linchpin-libs` as the home for reusable
+Linchpin code. It applies to rules 9 and 10 as follows:
+
+- New reusable parsers, codecs, protocols and widgets that Linchpin owns go in
+  `lawyerlabs/linchpin-libs`, not in an app crate. Existing `storytold/craft-libs`
+  crates remain in use; LawyerLabs does not patch or fork upstream.
+- Git dependencies may come from `storytold` or `lawyerlabs/linchpin-libs`. All
+  `linchpin-libs` crates use one `rev` that is merged on its `main`, and a `rev`
+  move is its own PR, as rule 10 requires for craft-libs.
+- `linchpin-libs` is `MIT OR Apache-2.0`. It holds no app-specific policy and no
+  `ee/` code, and it must not depend on any Sign, Share or Setup crate.
+
 ## This repository: Linchpin Client
 
 - `prepare/linchpin-client` is the development/integration branch in the public `lawyerlabs/linchpin-client` repository. `dev` is the staging branch and `main` is production; both receive reviewed promotions from the branch below, not feature or fix branches. Feature branches start from `origin/prepare/linchpin-client` and target `prepare/linchpin-client`. The same-named branch in the private LawyerLabs development repository is reference-only, not a development destination.
