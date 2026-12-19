@@ -131,3 +131,39 @@ fn pending_without_marker_still_requires_investigation() {
     assert_eq!(status(root.path()).unwrap(), Status::Interrupted);
     assert!(matches!(begin(root.path(), intent()), Err(Error::Interrupted)));
 }
+
+#[test]
+fn marker_without_record_is_fenced_not_empty() {
+    // A crash between the durable intent marker (marker sync plus directory sync)
+    // and the record rename leaves the marker with no record on disk. Observation
+    // must fail closed as Interrupted and a new attempt must be fenced, never Empty
+    // or a free retry, which would let the intent be replayed.
+    let root = tempfile::tempdir().unwrap();
+    drop(begin(root.path(), intent()).unwrap());
+    fs::remove_file(root.path().join(RECORD)).unwrap();
+    // A crash mid-write also leaves an unrenamed temporary beside the record.
+    fs::write(root.path().join(".tmp-abandoned"), b"partial").unwrap();
+    assert_eq!(status(root.path()).unwrap(), Status::Interrupted);
+    assert!(matches!(begin(root.path(), intent()), Err(Error::Busy)));
+}
+
+#[test]
+fn terminal_binding_requires_a_strictly_later_generation_of_the_same_target() {
+    // Only some terminal outcomes reopen. Completed and verified-rollback attempts
+    // must reject the same or an earlier generation, and another target, so a
+    // trusted recovery cannot replay an intent or downgrade the installation.
+    for terminal in [Terminal::Succeeded, Terminal::VerifiedRollback] {
+        let root = tempfile::tempdir().unwrap();
+        begin(root.path(), intent()).unwrap().finish(terminal).unwrap();
+        // A non-positive generation is not a valid binding at all.
+        assert!(matches!(begin_bound(root.path(), Binding { target: "fixture-target".into(), generation: 0 }, intent()), Err(Error::InvalidIntent)));
+        // The same generation can never re-enter, and neither can another target.
+        assert!(matches!(
+            begin_bound(root.path(), Binding { target: "fixture-target".into(), generation: 1 }, intent()),
+            Err(Error::ApprovalConflict)
+        ));
+        assert!(matches!(begin_bound(root.path(), Binding { target: "other-target".into(), generation: 2 }, intent()), Err(Error::ApprovalConflict)));
+        // Only a strictly later generation of the same target proceeds.
+        assert!(begin_bound(root.path(), Binding { target: "fixture-target".into(), generation: 2 }, intent()).is_ok());
+    }
+}
