@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["apps/admin", "apps/firm-setup", "apps/share", "apps/share-cli", "apps/sign", "crates/auth-client", "crates/linchpin-theme", "crates/linchpin-windows-store", "crates/linchpin-workspace", "crates/sendmail", "crates/share-client", "crates/share-workflow", "services/auth", "ee/services/share", "ee/services/share/viewer", "services/linchpin-web", "services/linchpin-web/share-module", "services/linchpin-web/sign-module"]
 # The preview spike keeps its own manifest and lockfile when rebased onto this branch.
-exclude = ["investigations/shared-ui/sign-pdf-preview"]
+exclude = ["investigations/shared-ui/sign-pdf-preview", "investigations/doc-convert-ocr-spike"]
 
 [workspace.package]
 version = "0.21.0"

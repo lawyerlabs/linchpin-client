@@ -6,13 +6,12 @@ changing code.
 
 ## Branches and pull requests
 
-- Branch per issue off `prepare/linchpin-client`: cut a branch from
-  `origin/prepare/linchpin-client` and open the pull request against it. One issue,
+- Branch per issue off `dev`: cut a branch from
+  `origin/dev` and open the pull request against it. One issue,
   one branch, one pull request.
-- Work moves through three tiers: `prepare/linchpin-client` (integration, where
-  development happens) → `dev` (staging) → `main` (production). Do not open
-  feature or fix pull requests against `dev` or `main`; they receive reviewed
-  promotions from the tier below.
+- Work moves through two tiers: `dev` (integration, where development happens)
+  → `main` (production). Do not open feature or fix pull requests against
+  `main`; it receives reviewed promotions from `dev`.
 - One issue per pull request. Search open and closed issues and pull requests
   first; if the work is already done, say so and stop.
 - Claim an issue in a comment before writing code, and say there if you stop, so

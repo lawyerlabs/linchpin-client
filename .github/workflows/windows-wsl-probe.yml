@@ -6,7 +6,7 @@ name: Windows WSL 2 probe
 
 on:
   pull_request:
-    branches: [prepare/linchpin-client]
+    branches: [dev]
     paths:
       - ".github/workflows/windows-wsl-probe.yml"
   workflow_dispatch:

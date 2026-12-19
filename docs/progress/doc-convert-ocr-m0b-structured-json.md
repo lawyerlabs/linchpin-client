@@ -1,0 +1,5 @@
+# Document conversion: M0b structured JSON spike
+
+The spike's `json` command writes one schema for text PDFs, scanned PDFs and PNG or JPEG images. Each page has regions with text, a bbox in page coordinates, provenance and OCR confidence. OCR boxes are mapped through each image's placement matrix, so a scanned Letter page reports 612×792 points.
+
+The synthetic invoice and receipt fixtures were run offline. Every key value, amount and date was recovered verbatim on all five inputs. Table recovery failed. Native `extract_tables` on the text invoice dropped the Description column and folded in the totals. `detect_tables_from_spans` found no table in the OCR'd invoice, because the models return whole lines, not words. It over-merged the receipt and split decimals (`29.38` → `29 38`). Structured extraction should group OCR lines by bbox and map them through the admin schema, with staff review, not rely on the library's table detection. The fixtures are clean renders. Skewed, low-contrast and real scans belong to the M2 gates. Details are in `investigations/doc-convert-ocr-spike/EVIDENCE.md`.
