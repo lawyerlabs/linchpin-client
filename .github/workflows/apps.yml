@@ -33,8 +33,6 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
-      # Shared pool server (sccache.service in lawyerlabs/shared gh-runner); not for release workflows.
-      RUSTC_WRAPPER: sccache
       CARGO_BUILD_JOBS: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -85,6 +83,3 @@ jobs:
       - name: Staff Share browser module
         if: steps.select.outputs.linchpin-web == 'true'
         run: cargo check -p linchpin-web-share-module --target wasm32-unknown-unknown --locked
-      - name: sccache stats
-        if: always()
-        run: sccache --show-stats

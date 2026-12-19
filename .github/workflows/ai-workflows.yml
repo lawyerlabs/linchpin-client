@@ -46,8 +46,6 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
-      # Shared pool server (sccache.service in lawyerlabs/shared gh-runner); not for release workflows.
-      RUSTC_WRAPPER: sccache
       CARGO_BUILD_JOBS: 2
       GOTOOLCHAIN: local
       GOWORK: "off"
@@ -81,6 +79,3 @@ jobs:
           go test -mod=readonly -race -count=1 \
             -run '^(TestSharedAIReadsEnforcePermissionsAcrossRestart|TestSyntheticRuntimeMux)$' . \
             -args -native-activity-probe "$CARGO_TARGET_DIR/debug/examples/ai_activity_probe"
-      - name: sccache stats
-        if: always()
-        run: sccache --show-stats
