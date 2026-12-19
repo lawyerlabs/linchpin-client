@@ -4084,6 +4084,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "linchpin-graph"
+version = "0.21.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "linchpin-sendmail"
 version = "0.21.0"
 dependencies = [

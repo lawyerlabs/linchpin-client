@@ -1,0 +1,22 @@
+[package]
+name = "linchpin-graph"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file = "../../LICENSE"
+publish = false
+description = "ee structured extraction: dictated-schema facts with provenance and abstention. No model calls, no schema induction."
+
+[lib]
+name = "linchpin_graph"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { workspace = true }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true
