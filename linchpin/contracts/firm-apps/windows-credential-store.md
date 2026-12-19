@@ -1,6 +1,6 @@
 # Windows firm credential store — security contract (#341)
 
-This document records the boundary for the missing native backend of `apps/firm-setup/src/enrolment/local_store.rs`. The current installer cannot enrol a real host. It states the approved contract, the checks the app performs on every run, and the qualification still required. It is not authorization to add unsafe code, publish a dependency, or use real credentials.
+This document records the boundary for the native backend of `apps/firm-setup/src/enrolment/local_store.rs`. Real host enrolment requires Windows, the `protected-store` feature and a configured HTTPS authority. It states the approved contract, the checks the app performs on every run, and the qualification still required. It is not authorization to add unsafe code, publish a dependency, or use real credentials.
 
 ## Decision summary
 
@@ -9,7 +9,7 @@ This document records the boundary for the missing native backend of `apps/firm-
 - Layout: a machine-wide root on the system volume, resolved through the machine ProgramData known folder (not per-user, not redirectable): `<ProgramData>\Linchpin\CredentialStore\<SID>`. The volume must be a fixed local NTFS volume.
 - Identity: the provisioner records an anchor; the app verifies ancestry, owner, DACL and the anchor on every run.
 - Native code: in this repository's crate `crates/linchpin-windows-store`, behind opaque owned-handle types. It is the only Linchpin crate allowed `unsafe`; the rest of Linchpin stays `unsafe`-free.
-- Status: the Windows qualification below passed on Windows 11 Pro build 26300 / NTFS (2026-12-18). Real enrolment is still disabled (fail-closed) in this code; turning it on is the next production-installer change, which the operator has approved.
+- Status: the existing protected-store qualification below passed on Windows 11 Pro build 26300 / NTFS (2026-12-18). The new Setup enrolment flow has not completed Windows runtime qualification; credential handoff and production initialization remain later slices.
 
 ## Store layout and provisioning
 
@@ -68,19 +68,19 @@ Setup distinguishes these conditions and names the remedy for each. Messages nev
 
 ## IT recovery procedure
 
-Retirement and revocation behaviour of the enrolment authority is not yet specified and is a gate for real enrolment (see below). Until it is, each procedure assumes the administrator can retire the old credential with the authority.
+Recovery requires the authority actions below before local state is removed. A revoked deployment cannot enrol again, so these procedures create a new deployment and credential; they never overwrite an existing usable record.
 
 1. Designated profile deleted or account replaced: the administrator retires the old credential with the enrolment authority, removes the old `<SID>` leaf and anchor, provisions for the new account, and enrols again.
 2. Machine reimaged: the same as (1) on the new image, with the old credential retired.
 3. Credential rotation: no in-place overwrite ever. Retire with the authority, remove the leaf, re-provision, and re-enrol.
 
-## Open questions (gates for real enrolment)
+## Authority recovery decisions
 
-Both questions are answered by the licensing authority as built (`ee/services/licensing`, `firm.go`):
+The licensing authority as built (`ee/services/licensing`, `firm.go`) supplies these decisions:
 
 - A second account enrols the same installation: the authority stores only SHA-256 of the credential per deployment. The same credential again answers 204; a different credential answers 409 and changes nothing, so a second account that generates its own credential cannot enrol that deployment. The pilot supports one designated account per installation.
 - Retirement and revocation: an operator runs `licensing firm revoke <deployment>`. The credential is refused by every firm-facing service on its next call, and that deployment cannot enrol again, so recovery enrols a new deployment. `licensing bundle bind` moves a paid grant's digest after out-of-band verification. There is no firm-side rotation and credentials do not expire.
-- The Windows qualification checklist below passed on Windows 11 Pro build 26300 / NTFS, and the operator decided on 2026-12-18 to turn real enrolment on in the next production installer.
+- Setup integration: this change wires real enrolment into Setup behind `protected-store`. The qualification below applies to the existing protected store, not the new Setup flow; Windows/MSVC compilation and Windows runtime qualification of that flow remain outstanding.
 
 Known limitation, deferred on purpose to the next version (#446): the designated account is the security boundary for the whole firm stack, not only this store, because Firm Setup starts the stack with `wslc` as that account. Malware running as that account is out of scope. Use a dedicated designated account that nobody uses for mail, browsing or installs.
 
@@ -110,3 +110,24 @@ Run only with generated synthetic metadata and credentials, a disposable local d
 Each result must record the Windows edition and build, the filesystem, the Linchpin commit.
 
 Recorded run: Windows 11 Pro build 26300, NTFS, WSL and `wslc` 3.0.5, commit `ab75ebdf7` (125 passed, 0 failed, 1 blocked, 7 not run) with `deploy/firm/windows/qualify/run-over-ssh.sh`, plus the restart check on the same commit. Synthetic credentials and SHA-256 digests only.
+
+## Enrolment in Setup
+
+The Setup wizard (`linchpin-bootstrap`) includes a **Firm enrolment** step between Device and Stack.
+When the user arrives at that step, Setup:
+
+1. Offers a "Protect the credential folder" button, which launches
+   `linchpin-provision-credential-store.exe` through a UAC elevation prompt, then calls
+   `WindowsBackend::diagnose()` to report whether the store is ready.
+2. Offers an "Enrol this installation" button, which calls `installation_deployment()` (staging a UUID
+   v4 deployment on first use), then calls `enrol()` over HTTPS to the configured authority.
+
+The authority origin is baked in at build time via the `LINCHPIN_ENROL_ORIGIN` environment variable
+(exposed through `enrolment::configured_origin()`). A build without that variable set cannot enrol;
+Setup shows a plain message instead of a disabled button.
+
+The `protected-store` Cargo feature enables the protected credential store and gates enrolment in Setup.
+`windows-pilot` implies `protected-store`. No `production` feature exists yet; production initialization is
+T04 and production release trust is T05. The existing synthetic pilot stages remain synthetic and are not production qualification.
+
+Handing the credential to the firm stack is not wired yet; that handoff remains T03.

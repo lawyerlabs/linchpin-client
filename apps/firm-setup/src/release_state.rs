@@ -5,7 +5,7 @@
 //! it is not a monotonic counter protected against an administrator replacing or
 //! deleting local files. A later install must verify the current feed separately.
 
-use crate::release::{MAX_ENVELOPE_BYTES, ReleaseState, VerifiedRelease, VerifyError, verify_envelope};
+use crate::release::{MAX_ENVELOPE_BYTES, ReleaseState, VerifiedRelease, VerifyError, verify_configured};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -36,17 +36,62 @@ pub enum RecordOutcome {
     Unchanged,
 }
 
-/// Read the last recorded envelope and verify it again with the embedded keys.
+/// Why a candidate update was not selected. Selection never mutates state.
+#[derive(Debug)]
+pub enum SelectError {
+    /// The envelope or manifest failed verification under the configured trust mode.
+    Invalid(VerifyError),
+    /// The candidate is a signed withdrawal, which cannot start an update.
+    Withdrawn,
+    /// The recorded state is corrupt or was verified by a different trust mode.
+    Corrupt,
+    /// The candidate is the same or an older revision than the recorded release.
+    Replay,
+    /// The candidate reuses a revision already bound to a different manifest digest.
+    DigestMismatch,
+    Io(io::Error),
+}
+
+/// Select a candidate update signed by the configured trust mode. The candidate
+/// must be published, strictly newer than the recorded release, and its immutable
+/// manifest digest must not equivocate an already recorded revision. The returned
+/// release is bound to that digest. This reads state only and never writes.
+pub fn select(directory: &Path, envelope: &[u8]) -> Result<VerifiedRelease, SelectError> {
+    select_with(directory, envelope, verify_configured)
+}
+
+pub(crate) fn select_with(directory: &Path, envelope: &[u8], verify: Verify) -> Result<VerifiedRelease, SelectError> {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+
+    let candidate = verify(envelope).map_err(SelectError::Invalid)?;
+    if candidate.manifest().state != ReleaseState::Published {
+        return Err(SelectError::Withdrawn);
+    }
+    // Load with the same trust mode, so a record written by another mode fails closed.
+    let previous = load(directory, verify).map_err(|error| match error {
+        RecordError::Io(error) => SelectError::Io(error),
+        _ => SelectError::Corrupt,
+    })?;
+    let Some(previous) = previous else { return Ok(candidate) };
+    match candidate.manifest().revision.cmp(&previous.manifest().revision) {
+        Greater => Ok(candidate),
+        Less => Err(SelectError::Replay),
+        Equal if candidate.manifest_hash() == previous.manifest_hash() => Err(SelectError::Replay),
+        Equal => Err(SelectError::DigestMismatch),
+    }
+}
+
+/// Read the last recorded envelope and verify it again with the configured trust mode.
 /// Corrupt data isn't treated as a first run. This function never creates files.
 pub fn load_accepted(directory: &Path) -> Result<Option<VerifiedRelease>, RecordError> {
-    load(directory, verify_envelope)
+    load(directory, verify_configured)
 }
 
 /// Record signed metadata after an explicit acceptance. This only writes local
 /// metadata; it grants no authority to install and does not pull any images.
 /// `directory` must be on a local filesystem that supports atomic replacement.
 pub fn record_accepted(directory: &Path, envelope: &[u8]) -> Result<RecordOutcome, RecordError> {
-    record(directory, envelope, verify_envelope)
+    record(directory, envelope, verify_configured)
 }
 
 fn load(directory: &Path, verify: Verify) -> Result<Option<VerifiedRelease>, RecordError> {

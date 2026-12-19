@@ -1,6 +1,6 @@
 # LinchpinShare operations runbook (stage 7)
 
-This runbook covers standalone Share deployment and verification. The [firm-stack ADR](../adr/linchpin-dev/0015-firm-container-stack.md) governs the target PWA deployment, including separate staff and public recipient hostnames.
+This runbook covers standalone Share deployment and verification. The [firm-stack ADR](../adr/linchpin/0015-firm-container-stack.md) governs the target PWA deployment, including separate staff and public recipient hostnames.
 
 **Status:** Stage 7 operations guide for the Rust Share service (`ee/services/share`). Isolated synthetic deployment evidence is recorded separately; public DNS, public CA issuance and production deployment are not claimed. Synthetic fixtures only; no credentials, tokens or client data appear here.
 

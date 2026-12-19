@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/adminui"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/adminui"
 	"golang.org/x/sys/unix"
 )
 

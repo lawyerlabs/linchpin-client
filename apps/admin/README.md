@@ -1,6 +1,6 @@
 # Firm administration
 
-This guide describes the native Admin console. Staff browser administration uses Auth pages for identity and linchpin-web for plan activation. See the [ADR index](../../docs/adr/linchpin-dev/INDEX.md) for the PWA scope and firm setup direction.
+This guide describes the native Admin console. Staff browser administration uses Auth pages for identity and linchpin-web for plan activation. See the [ADR index](../../docs/adr/linchpin/INDEX.md) for the PWA scope and firm setup direction.
 
 Home for the shared firm administration console in the Sign/Share development
 workspace. This records the owner-agreed navigation and responsibilities; the

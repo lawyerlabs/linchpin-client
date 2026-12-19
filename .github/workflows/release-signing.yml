@@ -1,0 +1,164 @@
+name: Release signing
+
+# T10b. Builds production-trust Setup and the credential-store provisioner from a release tag,
+# signs the provisioner first and Setup last with Azure Artifact Signing, timestamps both, checks
+# the signatures and publisher, and records build provenance. Nothing is published.
+#
+# Runs only for `v*` tags, only in the protected `release` environment (owner approval, `v*` tags
+# only), and only once the repository variable ARTIFACT_SIGNING_PROFILE names a certificate profile
+# whose identity validation completed. Azure sign-in is OIDC federation scoped to that environment;
+# no secret is stored. The IDs below are identifiers, not credentials. Pull requests never run this.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-signing-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RUST_TOOLCHAIN: "1.98.1"
+  AZURE_TENANT_ID: 7ef04b53-bf02-4f40-96e3-0af5692f3d59
+  AZURE_CLIENT_ID: a8f9c21f-689b-4ce8-8a33-5e6c2bc59457
+  AZURE_SUBSCRIPTION_ID: 7f64c26a-39fc-4dce-9952-65b167449905
+  SIGNING_ENDPOINT: https://eus.codesigning.azure.net/
+  SIGNING_ACCOUNT: LawyerLabs
+  TIMESTAMP_URL: http://timestamp.acs.microsoft.com
+
+jobs:
+  sign:
+    if: vars.ARTIFACT_SIGNING_PROFILE != ''
+    runs-on: windows-2025
+    timeout-minutes: 90
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal --target x86_64-pc-windows-msvc
+          rustup default $env:RUST_TOOLCHAIN
+          rustc -V; cargo -V
+      - name: Build in production trust mode
+        shell: pwsh
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc -p linchpin-firm-setup --features production --bin linchpin-provision-credential-store --bin linchpin-bootstrap
+          if ($LASTEXITCODE -ne 0) { throw 'Production build failed.' }
+          $out = 'target\x86_64-pc-windows-msvc\release'
+          New-Item -ItemType Directory 'stage\embedded', 'stage\setup' | Out-Null
+          Copy-Item "$out\linchpin-provision-credential-store.exe" 'stage\embedded\'
+          Copy-Item "$out\linchpin-bootstrap.exe" 'stage\setup\LinchpinSetup.exe'
+      - name: Reject pilot trust in the artifacts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($exe in Get-ChildItem stage -Recurse -Filter *.exe) {
+            $bytes = [IO.File]::ReadAllBytes($exe.FullName)
+            foreach ($text in @([Text.Encoding]::ASCII.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes))) {
+              if ($text.Contains('windows-pilot-5a362ce126c2')) { throw "$($exe.Name) carries synthetic pilot trust." }
+            }
+          }
+      - name: Azure sign-in (OIDC, release environment only)
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+      # Embedded components are signed before the outer Setup, so Setup is always signed last.
+      - name: Sign embedded components
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ env.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ env.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\stage\embedded
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: ${{ env.TIMESTAMP_URL }}
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Sign Setup
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ env.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ env.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\stage\setup
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: ${{ env.TIMESTAMP_URL }}
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Check signatures, timestamps and publisher
+        shell: pwsh
+        env:
+          EXPECTED_PUBLISHER: ${{ vars.ARTIFACT_SIGNING_PUBLISHER }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:EXPECTED_PUBLISHER) { throw 'Set ARTIFACT_SIGNING_PUBLISHER to the validated legal name.' }
+          foreach ($exe in Get-ChildItem stage -Recurse -Filter *.exe) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $exe.FullName
+            if ($sig.Status -ne 'Valid') { throw "$($exe.Name): signature $($sig.Status)" }
+            if (-not $sig.TimeStamperCertificate) { throw "$($exe.Name): no timestamp" }
+            $cn = $sig.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+            if ($cn -ne $env:EXPECTED_PUBLISHER) { throw "$($exe.Name): publisher '$cn' is not the expected publisher" }
+            "$($exe.Name): valid, timestamped, $cn"
+          }
+      - name: Hash and write build metadata
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory 'dist' | Out-Null
+          Copy-Item 'stage\setup\LinchpinSetup.exe', 'stage\embedded\linchpin-provision-credential-store.exe' 'dist\'
+          Get-ChildItem dist -File | Sort-Object Name | ForEach-Object {
+            '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Set-Content 'dist\FILES.sha256' -Encoding ascii
+          @(
+            'Signed production trust-mode build. Not published and not production-qualified.'
+            "tag: $env:GITHUB_REF_NAME"
+            "commit: $env:GITHUB_SHA"
+            "workflow run: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            "toolchain: $(rustc -V); $(cargo -V)"
+            'target: x86_64-pc-windows-msvc, +crt-static, --locked --release, --features production'
+            'order: embedded components signed before Setup; RFC 3161 SHA-256 timestamps'
+          ) | Set-Content 'dist\BUILD-INFO.txt' -Encoding utf8
+      - name: Record build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/LinchpinSetup.exe
+            dist/linchpin-provision-credential-store.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linchpin-signed-${{ github.ref_name }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 90

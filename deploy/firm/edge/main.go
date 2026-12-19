@@ -4,12 +4,14 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -17,6 +19,7 @@ import (
 
 const configPath = "/etc/linchpin-edge/mode"
 const stateDir = "/var/lib/tailscale"
+const markerName = ".linchpin-role"
 
 type config struct{ mode, upstream string }
 
@@ -51,6 +54,51 @@ func parseConfig(data []byte) (config, error) {
 	return config{mode: "recipient", upstream: lines[1]}, nil
 }
 
+// prepareState makes the state directory usable by this role and only this role.
+// On first use it writes a role marker; on restart it requires that marker, so
+// state already present is reused by the same role only, while a directory that
+// belongs to the other role, or an unmarked one, fails closed. Staff and
+// recipient therefore never share persisted Tailscale state.
+func prepareState(dir, mode string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return errors.New("state directory unavailable")
+	}
+	marker := filepath.Join(dir, markerName)
+	if len(entries) == 0 {
+		// O_EXCL refuses an entry (including a symlink) created since the listing.
+		f, err := os.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return errors.New("state directory is not writable")
+		}
+		_, err = f.WriteString(mode + "\n")
+		if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+			return errors.New("state directory is not writable")
+		}
+		return nil
+	}
+	unmarked := errors.New("state directory belongs to another role or is unmarked")
+	info, err := os.Lstat(marker)
+	if err != nil || !info.Mode().IsRegular() {
+		return unmarked
+	}
+	f, err := os.Open(marker)
+	if err != nil {
+		return unmarked
+	}
+	defer f.Close()
+	// Read only the regular file Lstat saw; a swap to a symlink or another file is refused.
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return unmarked
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 64))
+	if err != nil || string(data) != mode+"\n" {
+		return unmarked
+	}
+	return nil
+}
+
 func run() error {
 	if len(os.Args) != 1 {
 		return errors.New("arguments are not accepted")
@@ -63,9 +111,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	entries, err := os.ReadDir(stateDir)
-	if err != nil || len(entries) != 0 {
-		return errors.New("a new empty state directory is required")
+	if err := prepareState(stateDir, c.mode); err != nil {
+		return err
 	}
 
 	daemon := exec.Command("/opt/linchpin/bin/tailscaled", "--tun=userspace-networking", "--state="+stateDir+"/tailscaled.state", "--socket="+stateDir+"/tailscaled.sock")
@@ -100,7 +147,7 @@ func run() error {
 			_ = cmd.Process.Kill()
 		}
 	}
-	return errors.New("edge stopped; a fresh state directory is required")
+	return errors.New("edge stopped")
 }
 
 func main() {

@@ -1,7 +1,7 @@
 # Private staff identity pilot
 
 Specification for the shared staff identity pilot. It implements the first
-deployable part of [ADR 0012](adr/linchpin-dev/0012-staff-sign-in-and-private-network.md)
+deployable part of [ADR 0012](adr/linchpin/0012-staff-sign-in-and-private-network.md)
 for one firm deployment. The current deliverable is issues #181–#185: the Gate A
 private-browser pilot only. The desktop loopback flow, device tokens, refresh
 rotation, PKCE and native clients are deferred to issue #186; their specification

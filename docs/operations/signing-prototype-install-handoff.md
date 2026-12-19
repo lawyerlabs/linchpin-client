@@ -9,7 +9,7 @@ future native Sign client and the separately operated Documenso service. This is
 not an instruction to install Documenso, expose an API remotely, connect the Rust
 app, send an invitation or qualify production use.
 
-Source is the private `lawyerlabs/linchpin-dev` repository. The reviewed Phase 2
+Source is the private LawyerLabs development repository. The reviewed Phase 2
 service changes are local at commit `7404b5e1a` on `feat/sign-164-placement`.
 The active checkout is `.worktrees/sign-164-placement/`; do not edit it or move
 its branch. Use a separate checkout of that commit for installation/build work.

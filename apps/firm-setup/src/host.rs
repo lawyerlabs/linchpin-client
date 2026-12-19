@@ -218,6 +218,7 @@ fn run_windows_probe() -> Option<String> {
     let modules = executable.parent()?.join("Modules");
     let mut child = Command::new(executable)
         .env("PSModulePath", modules)
+        .env_remove(crate::prepare::mail_init::OWNER_MAIL_ENV)
         .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_SCRIPT])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

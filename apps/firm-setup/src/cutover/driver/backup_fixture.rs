@@ -118,6 +118,33 @@ impl Wire {
     }
 }
 
+/// Exec'ing a freshly written script races other threads' forks: the forked child
+/// carries the script's inherited write descriptor until it execs, and exec fails
+/// ETXTBSY while any write description is live. That window is transient and widens
+/// under load, so retry briefly rather than fail fixture setup. `spawn` is
+/// documented as unbounded by the caller's deadline, consistent with this retry.
+fn spawn_child(executable: &Path, scratch: &tempfile::TempDir, socket: &UnixStream) -> io::Result<Child> {
+    let mut attempts = 0;
+    loop {
+        let mut command = Command::new(executable);
+        command
+            .arg("-test.run=^TestFixtureChild$")
+            .env_clear()
+            .env("LINCHPIN_FIXTURE_CHILD", "1")
+            .env("TMPDIR", scratch.path())
+            .stdin(Stdio::from(OwnedFd::from(socket.try_clone()?)))
+            .stdout(Stdio::from(OwnedFd::from(socket.try_clone()?)))
+            .stderr(Stdio::null());
+        match command.spawn() {
+            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy && attempts < 100 => {
+                attempts += 1;
+                thread::sleep(Duration::from_millis(1));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Owns exactly one child. `executable` must be supplied by trusted fixture setup,
 /// never by a user or a wire message. Wire exchanges and normal exit observation
 /// share the caller's deadline. OS spawn and forced child reaping are not hard
@@ -140,16 +167,7 @@ impl Fixture {
         let scratch = tempfile::tempdir()?;
         let (parent, child_socket) = UnixStream::pair()?;
         parent.set_nonblocking(true)?;
-        let input = child_socket.try_clone()?;
-        let child = Command::new(executable)
-            .arg("-test.run=^TestFixtureChild$")
-            .env_clear()
-            .env("LINCHPIN_FIXTURE_CHILD", "1")
-            .env("TMPDIR", scratch.path())
-            .stdin(Stdio::from(OwnedFd::from(input)))
-            .stdout(Stdio::from(OwnedFd::from(child_socket)))
-            .stderr(Stdio::null())
-            .spawn()?;
+        let child = spawn_child(executable, &scratch, &child_socket)?;
         Ok(Self {
             child,
             wire: Wire(parent),

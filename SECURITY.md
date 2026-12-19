@@ -5,7 +5,7 @@ client data.
 
 ## Supported versions
 
-Only the latest `main` and `dev` branches receive security fixes. Older commits,
+Only the latest `main` and `prepare/linchpin-client` branches receive security fixes. Older commits,
 branches and tags are not supported. Synthetic pilot releases are test-only and
 are not covered.
 

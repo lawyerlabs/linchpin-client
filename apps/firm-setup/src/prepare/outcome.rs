@@ -8,7 +8,7 @@
 //! storage primitive, not evidence of confirmation or a pull by itself. The
 //! coordinator must call `begin_for` before any pull and publish the actual checked result.
 
-use crate::release::{ROLES_V2, VerifiedRelease};
+use crate::release::{IMAGE_ROLES, VerifiedRelease};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -30,13 +30,15 @@ pub enum Error {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FailureClass {
     InvalidRelease,
-    NotPublishedV2,
+    /// The old wire value `NotPublishedV2` stays readable so an existing journal loads.
+    #[serde(alias = "NotPublishedV2")]
+    NotPublished,
     EnvelopeChanged,
     PullFailed,
     ImageMismatch,
 }
 
-/// Only the verified prefix of the fixed v2 role order may be recorded.
+/// Only the verified prefix of the fixed image role order may be recorded.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Terminal {
@@ -177,9 +179,9 @@ fn valid_terminal(terminal: &Terminal) -> bool {
         Terminal::Prepared { verified_roles } => (verified_roles, true),
         Terminal::Failed { verified_roles, .. } => (verified_roles, false),
     };
-    roles.len() <= ROLES_V2.len()
-        && (!prepared || roles.len() == ROLES_V2.len())
-        && roles.iter().zip(ROLES_V2).all(|(actual, expected)| actual == expected)
+    roles.len() <= IMAGE_ROLES.len()
+        && (!prepared || roles.len() == IMAGE_ROLES.len())
+        && roles.iter().zip(IMAGE_ROLES).all(|(actual, expected)| actual == expected)
 }
 
 fn read_record(directory: &Path) -> Result<Option<Record>, Error> {

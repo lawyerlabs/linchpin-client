@@ -179,7 +179,7 @@ fn fresh_driver_observes_interruption_without_replay() {
     assert!(fake.calls.is_empty());
 }
 
-const FIXTURE: &str = include_str!("../../../../../linchpin/contracts/firm-apps/fixtures/release-v2-envelope.json");
+const FIXTURE: &str = include_str!("../../../../../linchpin/contracts/firm-apps/fixtures/release-v3-envelope.json");
 
 struct FixtureFeed;
 impl ReleaseFeed for FixtureFeed {

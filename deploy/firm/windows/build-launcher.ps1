@@ -5,6 +5,7 @@ param([Parameter(Mandatory)][string]$OutputDirectory, [switch]$SyntheticPilot)
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\..')).Path
 $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
+$previousRustflags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
 $exe = Join-Path $output 'LinchpinSetup.exe'
 if (Test-Path -LiteralPath $exe) { throw 'Choose a fresh output directory. The previous launcher was preserved.' }
 if ($env:OS -ne 'Windows_NT') { throw 'Build the launcher on Windows with the Rust MSVC toolchain.' }
@@ -19,7 +20,8 @@ try {
     $metadata = $metadataJson | ConvertFrom-Json
     $featureArgs = @()
     if ($SyntheticPilot) { $featureArgs = @('--features', 'windows-pilot') }
-    & cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C", "target-feature=+crt-static"]' build --locked --release --target $target -p linchpin-firm-setup --bin linchpin-bootstrap @featureArgs
+    $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+    & cargo build --locked --release --target $target -p linchpin-firm-setup --bin linchpin-bootstrap @featureArgs
     if ($LASTEXITCODE -ne 0) { throw 'The Windows launcher build failed.' }
     $source = Join-Path $metadata.target_directory "$target\release\linchpin-bootstrap.exe"
     New-Item -ItemType Directory -Path $output -Force | Out-Null
@@ -33,5 +35,6 @@ try {
         Scope = if ($SyntheticPilot) { 'Unsigned synthetic pilot launcher' } else { 'Unsigned prerequisite preview' }
     }
 } finally {
+    $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $previousRustflags
     Pop-Location
 }
