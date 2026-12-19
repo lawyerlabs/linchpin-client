@@ -46,7 +46,7 @@ independently of the licensing authority.
 
 ## Development
 
-Start scoped feature work from `linchpin-apps-dev`. Coordinate root Cargo, CI and
+Start scoped feature work from `prepare/linchpin-client`. Coordinate root Cargo, CI and
 contract changes with other agents. Update the Auth server and its scoped checks when behavior changes.
 
 See the [combined development guide](../../linchpin/docs/apps-development.md),

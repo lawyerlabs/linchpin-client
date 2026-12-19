@@ -62,7 +62,7 @@ checks, accessible interaction and verification. Preserve repository-native UI,
 theme, translation and automation requirements. Test destructive or externally
 visible actions with synthetic fixtures and stubs until separately authorized.
 
-Develop on scoped branches from `linchpin-apps-dev`; coordinate shared manifests,
+Develop on scoped branches from `prepare/linchpin-client`; coordinate shared manifests,
 contracts and CI with other agents. See the
 [combined development guide](../../linchpin/docs/apps-development.md).
 
