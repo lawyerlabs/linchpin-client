@@ -71,6 +71,8 @@ struct Status {
 struct Device {
     #[serde(rename = "DNSName")]
     dns_name: String,
+    #[serde(rename = "TailscaleIPs", default)]
+    ips: Vec<String>,
 }
 
 /// Whether `name` is a syntactically valid Tailscale device DNS name:
@@ -105,6 +107,23 @@ pub fn authenticated_hostname(json: &[u8]) -> Option<String> {
     let name = status.device?.dns_name;
     let name = name.strip_suffix('.').unwrap_or(&name);
     valid_hostname(name).then(|| name.to_ascii_lowercase())
+}
+
+/// The device's own Tailscale IPv4 (100.64.0.0/10) from a running backend, or None.
+/// The address may identify the node; do not log it.
+pub fn tailscale_ipv4(json: &[u8]) -> Option<std::net::Ipv4Addr> {
+    if json.len() > MAX_STATUS {
+        return None;
+    }
+    let status: Status = serde_json::from_slice(json).ok()?;
+    if status.backend_state != "Running" {
+        return None;
+    }
+    status.device?.ips.iter().find_map(|entry| {
+        let addr: std::net::Ipv4Addr = entry.parse().ok()?;
+        let octets = addr.octets();
+        (octets[0] == 100 && (64..=127).contains(&octets[1])).then_some(addr)
+    })
 }
 
 /// Whether a `status --json` result reports at least one health problem.
@@ -262,5 +281,41 @@ mod tests {
     fn malformed_status_is_not_unhealthy_and_yields_no_hostname() {
         assert!(!unhealthy(b"not json"));
         assert!(authenticated_hostname(b"not json").is_none());
+    }
+
+    #[test]
+    fn running_status_yields_first_cgnat_ipv4() {
+        let status =
+            br#"{"BackendState":"Running","Self":{"DNSName":"device.example-tailnet.ts.net.","TailscaleIPs":["100.64.0.1","fd7a:115c:a1e0::1"]}}"#;
+        assert_eq!(tailscale_ipv4(status), Some("100.64.0.1".parse().unwrap()));
+        // Malformed and non-CGNAT entries are skipped; a later valid entry wins.
+        let status = br#"{"BackendState":"Running","Self":{"DNSName":"device.example-tailnet.ts.net.","TailscaleIPs":["not-an-ip","192.168.1.1","100.100.0.2"]}}"#;
+        assert_eq!(tailscale_ipv4(status), Some("100.100.0.2".parse().unwrap()));
+        for status in [
+            r#"{"BackendState":"Running","Self":{"DNSName":"device.example-tailnet.ts.net.","TailscaleIPs":["fd7a:115c:a1e0::1"]}}"#,
+            r#"{"BackendState":"Running","Self":{"DNSName":"device.example-tailnet.ts.net."}}"#,
+            r#"{"BackendState":"NeedsLogin","Self":{"DNSName":"device.example-tailnet.ts.net.","TailscaleIPs":["100.64.0.1"]}}"#,
+            r#"{"BackendState":"Running","Self":{"DNSName":"device.example-tailnet.ts.net.","TailscaleIPs":["192.168.1.1","127.0.0.1","10.0.0.1"]}}"#,
+            r#"{"BackendState":"Running","Self":null}"#,
+            "not json",
+        ] {
+            assert!(tailscale_ipv4(status.as_bytes()).is_none(), "accepted {status}");
+        }
+        assert!(tailscale_ipv4(&vec![b' '; MAX_STATUS + 1]).is_none());
+    }
+
+    #[test]
+    fn cgnat_boundaries_are_inclusive_at_64_and_127_only() {
+        for (entry, accepted) in [
+            ("100.63.255.255", false),
+            ("100.64.0.0", true),
+            ("100.127.255.255", true),
+            ("100.128.0.0", false),
+            ("99.127.0.1", false),
+            ("101.64.0.1", false),
+        ] {
+            let status = format!(r#"{{"BackendState":"Running","Self":{{"DNSName":"device.example-tailnet.ts.net.","TailscaleIPs":["{entry}"]}}}}"#);
+            assert_eq!(tailscale_ipv4(status.as_bytes()).is_some(), accepted, "{entry}");
+        }
     }
 }
