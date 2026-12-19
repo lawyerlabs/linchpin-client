@@ -15,7 +15,7 @@ Status: done on Linux; Windows unverified. See `docs/progress/doc-convert-ocr-m0
 
 ## 1. Ship native PDF/DOCX through the CLI
 
-**Files:** root `Cargo.toml` / `Cargo.lock`, `crates/doc-convert/`, `apps/convert-cli/`. One conversion entry point owns detection, limits and result semantics; the CLI owns file I/O and presentation. No dependency on Sign or Share app crates.
+**Files:** `doc-convert` crate in `lawyerlabs/linchpin-libs` (its own PR, merged first); then here, root `Cargo.toml` / `Cargo.lock` (git dependency at the merged `rev`) and `apps/convert-cli/`. One conversion entry point owns detection, limits and result semantics; the CLI owns file I/O and presentation. No dependency on Sign or Share app crates.
 
 - Land one vertical test: CLI reads a synthetic PDF, emits Markdown and identifies it as unredacted. Reserve stdout for Markdown and put warnings and diagnostics on stderr. No success status or Markdown artifact for unsupported or failed conversions.
 - Add DOCX through the same entry point. Test text order, headings, lists and table shape. Check whether the DOCX library's limit setters are process-wide; if so, use one fixed policy rather than changing them per request. Prove the chosen limits reject excessive expansion rather than returning truncated Markdown as success.
@@ -25,7 +25,7 @@ Status: done on Linux; Windows unverified. See `docs/progress/doc-convert-ocr-m0
 
 ## 2. Add optional offline OCR
 
-**Files:** `crates/doc-convert/` and `apps/convert-cli/`; no new service. Use the approved path from step 0. Accept models through operator configuration, not per-input file paths. Leave native text extraction usable with no models installed. Add PNG and JPEG input through the same entry point; an image is always OCR'd.
+**Files:** `doc-convert` in `lawyerlabs/linchpin-libs`, then a `rev` move and `apps/convert-cli/` here; no new service. Use the approved path from step 0. Accept models through operator configuration, not per-input file paths. Leave native text extraction usable with no models installed. Add PNG and JPEG input through the same entry point; an image is always OCR'd.
 
 - Route per page. Use native extraction for text pages and OCR for eligible scan pages, preserving page order. Distinguish a document with separate text and scan pages from a single page containing both; only claim mixed-content coverage where tests prove it. Preserve native text when OCR fails and mark omitted pages or regions explicitly as partial, not complete success. If nothing can be extracted, return typed non-success. Report real OCR confidence when available, not a fabricated value for native or failed pages; label recognized text approximate and unredacted.
 - Add bounded decode/inference tests and a release benchmark on the intended minimum Windows hardware (plus Linux). Include clean, skewed, low-contrast, small-print and table scans. Record character error rate, errors in dates and amounts, page latency and peak memory. Run two independent gates: (1) scanned PDFs and (2) standalone images, each with its own corpus and thresholds agreed before using the results. Either can pass alone and enable its input type; if a gate fails, keep that input unavailable and native conversion available. Do not infer a hardware cutoff from a single timing.
