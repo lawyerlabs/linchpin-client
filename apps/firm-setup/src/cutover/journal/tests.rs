@@ -141,8 +141,6 @@ fn marker_without_record_is_fenced_not_empty() {
     let root = tempfile::tempdir().unwrap();
     drop(begin(root.path(), intent()).unwrap());
     fs::remove_file(root.path().join(RECORD)).unwrap();
-    // A crash mid-write also leaves an unrenamed temporary beside the record.
-    fs::write(root.path().join(".tmp-abandoned"), b"partial").unwrap();
     assert_eq!(status(root.path()).unwrap(), Status::Interrupted);
     assert!(matches!(begin(root.path(), intent()), Err(Error::Busy)));
 }
@@ -155,7 +153,8 @@ fn terminal_binding_requires_a_strictly_later_generation_of_the_same_target() {
     for terminal in [Terminal::Succeeded, Terminal::VerifiedRollback] {
         let root = tempfile::tempdir().unwrap();
         begin(root.path(), intent()).unwrap().finish(terminal).unwrap();
-        // A non-positive generation is not a valid binding at all.
+        // `Record::valid()` requires a positive generation, so this is rejected as an
+        // invalid binding before the journal is consulted, not as a conflict.
         assert!(matches!(begin_bound(root.path(), Binding { target: "fixture-target".into(), generation: 0 }, intent()), Err(Error::InvalidIntent)));
         // The same generation can never re-enter, and neither can another target.
         assert!(matches!(

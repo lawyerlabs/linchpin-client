@@ -5,8 +5,7 @@
 - `apps/firm-setup/src/cutover/journal/tests.rs`: two tests.
   - `marker_without_record_is_fenced_not_empty` — a marker with no record (the crash
     window between the durable intent marker and the record rename) observes as
-    `Interrupted` and fences a new attempt (`Busy`); an unrenamed temporary left by a
-    mid-write crash does not change the outcome.
+    `Interrupted` and fences a new attempt (`Busy`).
   - `terminal_binding_requires_a_strictly_later_generation_of_the_same_target` — after
     a `Succeeded` or `VerifiedRollback` terminal, only a strictly later generation of
     the same target reopens; equal and other-target bindings are `ApprovalConflict`;
