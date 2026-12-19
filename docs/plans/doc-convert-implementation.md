@@ -1,6 +1,6 @@
 # Build plan: local document conversion (ADR 0020)
 
-Status: ready for the compatibility spike; no implementation yet. [ADR 0020](../adr/linchpin/0020-local-document-conversion.md) defines the proposed scope: free, offline, single-file PDF/DOCX/image to unredacted Markdown. Start each implementation branch from current `origin/prepare/linchpin-client` and target `prepare/linchpin-client`.
+Status: ready for the compatibility spike; no implementation yet. [ADR 0020](../adr/linchpin/0020-local-document-conversion.md) defines the proposed scope: free, offline, single-file PDF/DOCX/image to unredacted Markdown. Start each implementation branch from current `origin/dev` and target `dev`.
 
 **First usable slice:** convert a selectable-text PDF or DOCX from the CLI and get Markdown plus an unredacted warning. A scanned PDF without OCR must produce a clear non-success result. No GUI, embedded-image extraction, standalone image input (arrives with OCR in step 2), structured field extraction, redaction, identifier warnings, batch workflows, or entitlement changes in this build.
 
