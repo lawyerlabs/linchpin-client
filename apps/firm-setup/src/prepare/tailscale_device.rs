@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use super::{
     PilotError, PullError,
-    tailscale_auth::{ApprovalLink, SavedIdentity, authenticated_hostname, parse_approval_line, read_output_line},
+    tailscale_auth::{ApprovalLink, SavedIdentity, authenticated_hostname, parse_approval_line, read_output_line, unhealthy},
     wslc::{PreparedImages, run_wslc},
 };
 
@@ -216,6 +216,25 @@ pub fn connect(images: &PreparedImages, mut approval: impl FnMut(ApprovalLink)) 
             request_approval(&wslc, &id, &mut approval)?;
             capture(&wslc, &status)?
         }
+    };
+    // A valid identity that still reports a health problem (for example a pending
+    // TLS certificate) is not yet acceptable and usually clears during initial
+    // provisioning, so keep polling within the same bound before failing closed.
+    let status_bytes = if authenticated_hostname(&status_bytes).is_some() && unhealthy(&status_bytes) {
+        let mut healthy = None;
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(500));
+            if let Ok(bytes) = capture(&wslc, &status)
+                && authenticated_hostname(&bytes).is_some()
+                && !unhealthy(&bytes)
+            {
+                healthy = Some(bytes);
+                break;
+            }
+        }
+        healthy.ok_or(PilotError::DeviceHealth)?
+    } else {
+        status_bytes
     };
     let hostname = match &saved_identity {
         // Reconnecting to another tailnet or hostname must not adopt it silently.

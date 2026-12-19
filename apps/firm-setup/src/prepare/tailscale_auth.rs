@@ -63,6 +63,8 @@ struct Status {
     backend_state: String,
     #[serde(rename = "Self")]
     device: Option<Device>,
+    #[serde(default, rename = "Health")]
+    health: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -103,6 +105,21 @@ pub fn authenticated_hostname(json: &[u8]) -> Option<String> {
     let name = status.device?.dns_name;
     let name = name.strip_suffix('.').unwrap_or(&name);
     valid_hostname(name).then(|| name.to_ascii_lowercase())
+}
+
+/// Whether a `status --json` result reports at least one health problem.
+/// True only when the JSON parses and `Health` is present and non-empty; an
+/// absent, null or empty `Health`, or malformed JSON, is not unhealthy.
+/// The problem strings can name hosts or domains, so this returns only a flag
+/// and never the contents.
+pub fn unhealthy(json: &[u8]) -> bool {
+    if json.len() > MAX_STATUS {
+        return false;
+    }
+    let Ok(status) = serde_json::from_slice::<Status>(json) else {
+        return false;
+    };
+    status.health.is_some_and(|health| !health.is_empty())
 }
 
 /// The authenticated hostname of one enrolled device, persisted so a restart
@@ -214,5 +231,36 @@ mod tests {
         for value in ["", "ts.net.", "device.ts.net.evil", "-device.example.ts.net", "device..example.ts.net", "device.example.ts.net/path"] {
             assert!(SavedIdentity::parse(value).is_none(), "accepted {value}");
         }
+    }
+
+    #[test]
+    fn a_running_status_without_health_is_not_unhealthy() {
+        let status = br#"{"BackendState":"Running","Self":{"DNSName":"device.example-tailnet.ts.net."}}"#;
+        assert_eq!(authenticated_hostname(status).as_deref(), Some("device.example-tailnet.ts.net"));
+        assert!(!unhealthy(status));
+    }
+
+    #[test]
+    fn a_null_health_is_not_unhealthy() {
+        assert!(!unhealthy(br#"{"BackendState":"Running","Self":{"DNSName":"device.example.ts.net."},"Health":null}"#));
+    }
+
+    #[test]
+    fn an_empty_health_is_not_unhealthy() {
+        assert!(!unhealthy(br#"{"BackendState":"Running","Self":{"DNSName":"device.example.ts.net."},"Health":[]}"#));
+    }
+
+    #[test]
+    fn a_cert_fetch_warning_is_unhealthy_while_the_hostname_still_parses() {
+        let status = br#"{"BackendState":"Running","Self":{"DNSName":"device.example-tailnet.ts.net."},"Health":["Fetching TLS certificate via ACME for: node.example.ts.net"]}"#;
+        assert!(unhealthy(status));
+        // The two gates are independent: an unhealthy node can still have a valid identity.
+        assert_eq!(authenticated_hostname(status).as_deref(), Some("device.example-tailnet.ts.net"));
+    }
+
+    #[test]
+    fn malformed_status_is_not_unhealthy_and_yields_no_hostname() {
+        assert!(!unhealthy(b"not json"));
+        assert!(authenticated_hostname(b"not json").is_none());
     }
 }
