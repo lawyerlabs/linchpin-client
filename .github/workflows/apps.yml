@@ -2,7 +2,7 @@ name: Rust apps CI
 
 on:
   push:
-    branches: [prepare/linchpin-client, dev, main]
+    branches: [dev, main]
     paths: ["apps/**", "crates/**", "ee/services/share/**", "services/linchpin-web/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
   pull_request:
     paths: ["apps/**", "crates/**", "ee/services/share/**", "services/linchpin-web/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
