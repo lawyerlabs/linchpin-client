@@ -34,6 +34,10 @@ func TestRelayBoundary(t *testing.T) {
 		{"GET", "/v1/shares/abc/claim", false}, {"POST", "/v1/shares/abc/objects/0", false},
 		{"GET", "/s/%61bc", false}, {"GET", "/s/abc%2Fdef", false}, {"GET", "/s/../assets/boot.js", false},
 		{"GET", "/assets/other.js", false}, {"GET", "/s/abc?x=1", false},
+		// Staff-only surfaces must not be reachable through the recipient relay.
+		{"GET", "/", false}, {"GET", "/login", false}, {"GET", "/app/", false},
+		{"GET", "/app/admin/onboarding", false}, {"GET", "/health", false},
+		{"GET", "/v1/shares", false}, {"GET", "/v1/shares/abc", false},
 	} {
 		req, err := http.NewRequest(tc.method, relay.URL+tc.path, strings.NewReader("{}"))
 		if err != nil {

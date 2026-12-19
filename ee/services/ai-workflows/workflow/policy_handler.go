@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/internal/modelpolicy"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/internal/modelpolicy"
 )
 
 // AdmissionGate serializes dispatch admission with changes to the caller grants,

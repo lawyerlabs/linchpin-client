@@ -1,7 +1,7 @@
 # Auth browser pilot — implementation plan
 
 Planning record for issues #181–#185 (Gate A browser pilot). Turns accepted
-[ADR 0012](../adr/linchpin-dev/0012-staff-sign-in-and-private-network.md) and
+[ADR 0012](../adr/linchpin/0012-staff-sign-in-and-private-network.md) and
 [docs/auth-identity-pilot-draft.md](../auth-identity-pilot-draft.md) into decisions and an
 implementation order. No code ships from this plan. The draft specification remains the
 behavioural spec; the accepted ADR governs any conflict.

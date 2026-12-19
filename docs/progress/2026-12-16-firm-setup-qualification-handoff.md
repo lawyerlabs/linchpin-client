@@ -1,6 +1,6 @@
 # Firm setup: synthetic milestone complete, pilot installer pending
 
-[#326](https://github.com/lawyerlabs/linchpin-dev/issues/326) remains the release-control tracker. The synthetic implementation milestone is complete: [#352](https://github.com/lawyerlabs/linchpin-dev/pull/352) merged the verifier foundation; [#363](https://github.com/lawyerlabs/linchpin-dev/pull/363) merged the signed-stack rehearsal and confirmed preparation; [#367](https://github.com/lawyerlabs/linchpin-dev/pull/367) merged the disposable apply and recovery rehearsal. The administrative closure of #342–#344 was not acceptance of a production installer.
+#326 (internal) remains the release-control tracker. The synthetic implementation milestone is complete: #352 (internal) merged the verifier foundation; #363 (internal) merged the signed-stack rehearsal and confirmed preparation; #367 (internal) merged the disposable apply and recovery rehearsal. The administrative closure of #342–#344 was not acceptance of a production installer.
 
 The native `linchpin-firm-setup [--status] [--candidate ENVELOPE.json]` app remains read-only. It reports prerequisites and verifies a candidate envelope. It does not enrol a host, pull images, install or update a stack, or restore service state. The merged preparation and cutover libraries and fixture drivers are development evidence, not an operator install entry point. The [Stage 4 rehearsal](2026-12-16-firm-stage-4-cutover-rehearsal.md) verified rollback with fixed fixture data, not recovery of actual Auth or Share state.
 

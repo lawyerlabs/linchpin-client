@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/adminui"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/adminui"
 )
 
 func TestPrivateSyntheticConfig(t *testing.T) {

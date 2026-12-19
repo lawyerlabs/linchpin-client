@@ -1455,6 +1455,28 @@ fn licence_credential_file_is_created_private_and_reused() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn windows_fixture_plan_origins_satisfy_web_transport_validation() {
+    let fixture = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/firm/windows/wslc-fixture.sh"));
+    for key in ["sign_origin", "share_origin"] {
+        let field = format!("\"{key}\":\"");
+        let value = fixture.split_once(&field).and_then(|(_, rest)| rest.split_once('"')).map(|(value, _)| value).unwrap();
+        linchpin_auth_client::Server::parse(value).unwrap();
+    }
+}
+
+#[test]
+fn licence_missing_credential_is_not_created_on_load() {
+    use linchpin_web::licence::load_credential;
+    let dir = std::env::temp_dir().join(format!("linchpin-web-missing-cred-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("credential");
+    assert!(load_credential(&path).is_err());
+    assert!(!path.exists(), "strict loading must not replace an absent enrolled credential");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 // ── #383: firm name ─────────────────────────────────────────────────────────
 
 mod firm_name {

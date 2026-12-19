@@ -1,6 +1,9 @@
 #!/bin/sh
 set -eu
 umask 077
+licence_json() {
+    printf '{"origin":"%s","deployment_id":"%s","credential_file":"/fixture/firm.credential"}' "$1" "$2"
+}
 host=staff.example.invalid
 if [ "$1" = web ]; then
     host=${3:-$host}
@@ -37,11 +40,115 @@ MAIL
 JSON
         chown 10001:10001 ca.pem server.key server.pem auth.json
         ;;
+    product-id)
+        printf 'lps_%s\n' "$(openssl rand -hex 16)"
+        ;;
     web)
         case "$2" in lpa_*) ;; *) exit 2;; esac
         case "$2" in *[!a-zA-Z0-9_-]*) exit 2;; esac
-        printf '{"listen":"127.0.0.1:7000","auth_origin":"https://127.0.0.1:8080","auth_ca_file":"/fixture/ca.pem","auth_installation_id":"%s","audience":"linchpin:web:session","service_credential_file":"/fixture/web.credential","expected_hostname":"%s"}\n' "$2" "$host" >/fixture/web.json
+        deployment=$4
+        origin=$5
+        case "$deployment" in *[!0-9a-f-]*|'') exit 2;; esac
+        printf '%s' "$deployment" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        [ "$deployment" != 00000000-0000-0000-0000-000000000000 ]
+        case "$origin" in https://*) ;; *) exit 2;; esac
+        case "$origin" in *[!A-Za-z0-9.:/_-]*|'') exit 2;; esac
+        for product in "$6" "$7"; do
+            case "$product" in *[!a-z0-9_]*|'') exit 2;; esac
+            printf '%s' "$product" | grep -Eq '^lps_[0-9a-f]{32}$'
+        done
+        licence=$(licence_json "$origin" "$deployment")
+        printf '{"listen":"127.0.0.1:7000","auth_origin":"https://127.0.0.1:8080","auth_ca_file":"/fixture/ca.pem","auth_installation_id":"%s","audience":"linchpin:web:session","service_credential_file":"/fixture/web.credential","expected_hostname":"%s","plan":{"sign_origin":"https://sign.example.invalid","sign_credential_file":"/fixture/sign.credential","share_origin":"https://share.example.invalid","share_credential_file":"/fixture/share.credential","admission":{"sign_installation_id":"%s","share_installation_id":"%s"}},"licence":%s}\n' "$2" "$host" "$6" "$7" "$licence" >/fixture/web.json
         chown 10001:10001 /fixture/web.json
+        ;;
+    licence)
+        deployment=$2
+        origin=$3
+        case "$deployment" in *[!0-9a-f-]*|'') exit 2;; esac
+        printf '%s' "$deployment" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        [ "$deployment" != 00000000-0000-0000-0000-000000000000 ]
+        case "$origin" in https://*) ;; *) exit 2;; esac
+        case "$origin" in *[!A-Za-z0-9.:/_-]*|'') exit 2;; esac
+        expected=$(licence_json "$origin" "$deployment")
+        [ -f /fixture/web.json ]
+        actual=$(awk '
+            function bad() { exit 2 }
+            function ws( c) { while (p <= n && (c = substr(s, p, 1)) ~ /[ \t\r\n]/) p++ }
+            function string( c, out) {
+                ws(); if (substr(s, p, 1) != "\"") bad(); p++; out = ""
+                while (p <= n) {
+                    c = substr(s, p++, 1)
+                    if (c == "\"") return out
+                    if (c == "\\" || c ~ /[\000-\037]/) bad()
+                    out = out c
+                }
+                bad()
+            }
+            function value( c, start) {
+                ws(); c = substr(s, p, 1)
+                if (c == "\"") { string(); return }
+                if (c == "{") { object(); return }
+                if (c == "[") { array(); return }
+                start = p
+                while (p <= n && substr(s, p, 1) !~ /[ \t\r\n,\]}]/) p++
+                if (substr(s, start, p - start) !~ /^(true|false|null|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?)$/) bad()
+            }
+            function object( key) {
+                p++; ws(); if (substr(s, p, 1) == "}") { p++; return }
+                while (1) {
+                    key = string(); ws(); if (substr(s, p++, 1) != ":") bad(); value(); ws()
+                    if (substr(s, p, 1) == "}") { p++; return }
+                    if (substr(s, p++, 1) != ",") bad()
+                }
+            }
+            function array() {
+                p++; ws(); if (substr(s, p, 1) == "]") { p++; return }
+                while (1) {
+                    value(); ws(); if (substr(s, p, 1) == "]") { p++; return }
+                    if (substr(s, p++, 1) != ",") bad()
+                }
+            }
+            {
+                s = s $0 "\n"
+            }
+            END {
+                n = length(s); p = 1; ws(); if (substr(s, p++, 1) != "{") bad()
+                while (1) {
+                    ws(); if (substr(s, p, 1) == "}") { p++; break }
+                    key = string(); if (++seen[key] != 1) bad(); ws(); if (substr(s, p++, 1) != ":") bad(); ws()
+                    start = p; value()
+                    if (key == "licence") { if (++licences != 1) bad(); licence = substr(s, start, p - start) }
+                    ws(); if (substr(s, p, 1) == "}") { p++; break }
+                    if (substr(s, p++, 1) != ",") bad()
+                }
+                ws(); if (p != n + 1 || licences != 1) bad()
+                print licence
+            }
+        ' /fixture/web.json) || exit 2
+        [ "$actual" = "$expected" ]
+        input=$(mktemp /fixture/.firm-input.XXXXXXXX)
+        candidate=$(mktemp /fixture/.firm-credential.XXXXXXXX)
+        trap 'rm -f "$input" "$candidate"' EXIT
+        cat >"$input"
+        size=$(wc -c <"$input")
+        case "$size" in
+            43) cat "$input" >"$candidate";;
+            44)
+                [ "$(tail -c 1 "$input" | od -An -t u1 | tr -d ' ')" = 10 ]
+                dd if="$input" of="$candidate" bs=43 count=1 status=none
+                ;;
+            *) exit 2;;
+        esac
+        grep -Eq '^[A-Za-z0-9_-]{43}$' "$candidate"
+        tail -c 1 "$candidate" | grep -Eq '^[AEIMQUYcgkosw048]$'
+        chown 10001:10001 "$candidate"
+        chmod 0600 "$candidate"
+        target=/fixture/firm.credential
+        if [ -e "$target" ] || [ -L "$target" ]; then
+            [ -f "$target" ] && [ ! -L "$target" ] && [ "$(stat -c '%a:%u:%g' "$target")" = 600:10001:10001 ] && cmp -s "$candidate" "$target"
+        else
+            ln "$candidate" "$target"
+        fi
         ;;
     check)
         status() {

@@ -1,4 +1,4 @@
-//! Own one private staff device for the Windows pilot.
+//! Own the private staff and recipient Tailscale devices for the Windows pilot.
 use std::{
     fs::{self, File, OpenOptions},
     io::{BufReader, Read, Seek, SeekFrom, Write},
@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use super::{
     PilotError, PullError,
-    tailscale_auth::{ApprovalLink, authenticated_hostname, parse_approval_line, read_output_line},
+    tailscale_auth::{ApprovalLink, SavedIdentity, authenticated_hostname, parse_approval_line, read_output_line, unhealthy},
     wslc::{PreparedImages, run_wslc},
 };
 
@@ -119,9 +119,29 @@ pub(super) fn persist(file: &mut File, value: &str) -> Result<(), PullError> {
     file.write_all(value.as_bytes()).and_then(|()| file.sync_all()).map_err(|_| PullError)
 }
 
-/// Creates a device once, or resumes the exact saved container. An interrupted
-/// creation with no recorded container ID requires operator recovery.
-pub fn connect(images: &PreparedImages, mut approval: impl FnMut(ApprovalLink)) -> Result<StaffDevice, PilotError> {
+/// Connects the private staff device for the Windows pilot.
+pub fn connect(images: &PreparedImages, approval: impl FnMut(ApprovalLink)) -> Result<StaffDevice, PilotError> {
+    connect_device(images, approval, "staff-device", "staff")
+}
+
+/// Connects the firm recipient device on its own dedicated node (operator
+/// decision #4). Only the persisted state file and container name differ from
+/// [`connect`]; the flow itself is shared.
+pub fn connect_recipient(images: &PreparedImages, approval: impl FnMut(ApprovalLink)) -> Result<StaffDevice, PilotError> {
+    connect_device(images, approval, "recipient-device", "recipient")
+}
+
+/// Creates a device once, or resumes the exact saved container and identity.
+/// A saved hostname pins reconnection to the same tailnet and node: a device
+/// that reappears elsewhere fails closed as untrusted saved state. An
+/// interrupted creation with no recorded container ID requires operator
+/// recovery.
+fn connect_device(
+    images: &PreparedImages,
+    mut approval: impl FnMut(ApprovalLink),
+    state_file: &str,
+    container_suffix: &str,
+) -> Result<StaffDevice, PilotError> {
     let image = images.image_id("tailscale").ok_or(PullError)?;
     let wslc = wslc_path()?;
     let local = winsafe::SHGetKnownFolderPath(&winsafe::co::KNOWNFOLDERID::LocalAppData, winsafe::co::KF::DEFAULT, None).map_err(|_| PullError)?;
@@ -131,13 +151,13 @@ pub fn connect(images: &PreparedImages, mut approval: impl FnMut(ApprovalLink)) 
     }
     let root = local.join("LinchpinWindowsPilot");
     fs::create_dir_all(&root).map_err(|_| PullError)?;
-    let mut intent = OpenOptions::new().read(true).append(true).create(true).open(root.join("staff-device")).map_err(|_| PullError)?;
+    let mut intent = OpenOptions::new().read(true).append(true).create(true).open(root.join(state_file)).map_err(|_| PullError)?;
     intent.try_lock().map_err(|_| PullError)?;
     let mut raw = Vec::new();
     (&intent).take(1025).read_to_end(&mut raw).map_err(|_| PullError)?;
     let saved = String::from_utf8(raw).map_err(|_| PilotError::SavedState)?;
     let resuming = !saved.is_empty();
-    let (token, id) = if saved.is_empty() {
+    let (token, id, saved_identity) = if saved.is_empty() {
         let random = tempfile::Builder::new().prefix("pilot-").rand_bytes(24).tempdir_in(&root).map_err(|_| PullError)?;
         let token = random.path().file_name().and_then(|name| name.to_str()).ok_or(PullError)?.to_owned();
         if !valid_token(&token) {
@@ -155,7 +175,7 @@ pub fn connect(images: &PreparedImages, mut approval: impl FnMut(ApprovalLink)) 
                 "--pull",
                 "never",
                 "--name",
-                &format!("linchpin-{token}-staff"),
+                &format!("linchpin-{token}-{container_suffix}"),
                 "--restart",
                 "always",
                 "--label",
@@ -171,16 +191,22 @@ pub fn connect(images: &PreparedImages, mut approval: impl FnMut(ApprovalLink)) 
         }
         inspect(&wslc, &id, image, &token, &volume)?;
         persist(&mut intent, &format!("{id}\n"))?;
-        (token, id)
+        (token, id, None)
     } else {
         let mut lines = saved.lines();
-        let (Some(token), Some(saved_image), Some(id), None) = (lines.next(), lines.next(), lines.next(), lines.next()) else {
+        let (token, saved_image, id, saved_hostname, extra) = (lines.next(), lines.next(), lines.next(), lines.next(), lines.next());
+        let (Some(token), Some(saved_image), Some(id), None) = (token, saved_image, id, extra) else {
             return Err(PilotError::SavedState);
         };
         if saved.len() > 1024 || !saved.ends_with('\n') || !valid_token(token) || saved_image != image || !full_id(id) {
             return Err(PilotError::SavedState);
         }
-        (token.to_owned(), id.to_owned())
+        // A saved hostname pins reconnection to the enrolled tailnet and node.
+        let identity = match saved_hostname {
+            Some(hostname) => Some(SavedIdentity::parse(hostname).ok_or(PilotError::SavedState)?),
+            None => None,
+        };
+        (token.to_owned(), id.to_owned(), identity)
     };
     let volume = format!("linchpin-{token}-tailscale");
     let running = match inspect(&wslc, &id, image, &token, &volume) {
@@ -192,19 +218,49 @@ pub fn connect(images: &PreparedImages, mut approval: impl FnMut(ApprovalLink)) 
         run_wslc(&wslc, &["start", &id], Stdio::null(), None, 30)?;
     }
     let status = ["exec", &id, CLI, SOCKET, "status", "--json"];
-    let mut connected = None;
+    let mut status_bytes = None;
     for _ in 0..10 {
         if let Ok(bytes) = capture(&wslc, &status) {
-            connected = authenticated_hostname(&bytes);
+            status_bytes = Some(bytes);
             break;
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    let hostname = match connected {
-        Some(host) => host,
-        None => {
+    // A reachable but unauthenticated node (for example `NeedsLogin`) still needs approval.
+    let status_bytes = match status_bytes {
+        Some(bytes) if authenticated_hostname(&bytes).is_some() => bytes,
+        _ => {
             request_approval(&wslc, &id, &mut approval)?;
-            authenticated_hostname(&capture(&wslc, &status)?).ok_or(PullError)?
+            capture(&wslc, &status)?
+        }
+    };
+    // A valid identity that still reports a health problem (for example a pending
+    // TLS certificate) is not yet acceptable and usually clears during initial
+    // provisioning, so keep polling within the same bound before failing closed.
+    let status_bytes = if authenticated_hostname(&status_bytes).is_some() && unhealthy(&status_bytes) {
+        let mut healthy = None;
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(500));
+            if let Ok(bytes) = capture(&wslc, &status)
+                && authenticated_hostname(&bytes).is_some()
+                && !unhealthy(&bytes)
+            {
+                healthy = Some(bytes);
+                break;
+            }
+        }
+        healthy.ok_or(PilotError::DeviceHealth)?
+    } else {
+        status_bytes
+    };
+    let hostname = match &saved_identity {
+        // Reconnecting to another tailnet or hostname must not adopt it silently.
+        Some(identity) if !identity.accepts(&status_bytes) => return Err(PilotError::SavedState),
+        Some(identity) => identity.hostname().to_owned(),
+        None => {
+            let hostname = authenticated_hostname(&status_bytes).ok_or(PullError)?;
+            persist(&mut intent, &format!("{hostname}\n"))?;
+            hostname
         }
     };
     Ok(StaffDevice { container_id: id, hostname, token, root })
@@ -217,6 +273,7 @@ fn valid_token(token: &str) -> bool {
 fn request_approval(wslc: &Path, id: &str, approval: &mut impl FnMut(ApprovalLink)) -> Result<(), PullError> {
     let mut child = Command::new(wslc)
         .args(["exec", id, CLI, SOCKET, "up"])
+        .env_remove(super::mail_init::OWNER_MAIL_ENV)
         .creation_flags(0x0800_0000)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

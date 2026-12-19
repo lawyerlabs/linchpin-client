@@ -37,7 +37,7 @@ origin. Linchpin Web exchanges it for request-scoped delegated credentials on
 the server. Existing desktop clients use the separate browser-to-loopback
 device flow. External recipients use separate product-specific public routes.
 
-The [ADR index](../../docs/adr/linchpin-dev/INDEX.md) points to the sign-in,
+The [ADR index](../../docs/adr/linchpin/INDEX.md) points to the sign-in,
 private network, admission and deployment details. See [native Auth](../../docs/auth-native.md)
 for the device flow and [RP recovery](../../docs/auth-rp-recovery.md) for
 passkey recovery. The firm-stack target uses the mail relay in ADR 0015.
@@ -52,7 +52,7 @@ contract changes with other agents. Update the Auth server and its scoped checks
 See the [combined development guide](../../linchpin/docs/apps-development.md),
 [Sign journey](../../linchpin/plans/workspace/linchpin-sign-user-journey-design.md)
 and [Share specification](../../linchpin/docs/secure-share-spec.md). Existing issue
-numbers refer to `lawyerlabs/linchpin-dev`.
+numbers refer to the private LawyerLabs development repository.
 
 Use synthetic fixtures. Keep real credentials, client records, runtime databases
 and generated keys outside Git. No live delivery, deployment or production

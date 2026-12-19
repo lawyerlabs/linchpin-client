@@ -12,12 +12,16 @@ name = "linchpin_sendmail"
 path = "src/lib.rs"
 
 [dependencies]
-rustix = { version = "1.1.6", features = ["process"] }
 # SMTP transport: rustls (ring) with the OS verifier, versions already in the lockfile.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
 serde = { workspace = true }
 zeroize = { workspace = true }
+
+# The sendmail-executable transport spawns the child in its own process group
+# and reaps it without racing a recycled pgid: unix only.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["process"] }
 
 [dev-dependencies]
 tempfile = "3"

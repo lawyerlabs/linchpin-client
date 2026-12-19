@@ -13,19 +13,44 @@ pub(crate) mod tests;
 
 const DOMAIN_V1: &[u8] = b"linchpin-release-v1\0";
 const DOMAIN_V2: &[u8] = b"linchpin-release-v2\0";
+const DOMAIN_V3: &[u8] = b"linchpin-release-v3\0";
 pub(crate) const MAX_ENVELOPE_BYTES: usize = 16 * 1024;
 const MAX_REVISION: u64 = (1 << 53) - 1;
+// The normal firm-stack build accepts only the payload-manifest schema; older
+// schemas stay verifiable through the test/interop seam only.
+const MIN_SCHEMA: u64 = 3;
+const CHANNEL: &str = "stable";
+const REPOSITORY: &str = "ghcr.io/lawyerlabs/linchpin/";
+// The synthetic Windows pilot is a documented exception: its schema-2 fixture is
+// still accepted under the pilot key/domain until the T05 pilot root replaces it.
+#[cfg(feature = "windows-pilot")]
+const ACCEPTED_SCHEMA: u64 = 2;
+#[cfg(not(feature = "windows-pilot"))]
+const ACCEPTED_SCHEMA: u64 = MIN_SCHEMA;
+#[cfg(feature = "windows-pilot")]
+const PILOT_REPOSITORY: &str = "ghcr.io/lawyerlabs/linchpin-pilot/";
 const ROLES_V1: [&str; 4] = ["staff-web", "auth", "share", "signing"];
-pub(crate) const ROLES_V2: [&str; 6] = ["linchpin-web", "auth", "share", "init", "backup", "tailscale"];
+pub(crate) const IMAGE_ROLES: [&str; 6] = ["linchpin-web", "auth", "share", "init", "backup", "tailscale"];
+const PAYLOAD_ROLES_V3: [&str; 3] = ["setup", "docs-msi", "credential-store-provisioner"];
 type Key = (&'static str, [u8; 32]);
 // Public only. Changing trust roots requires an application update.
-const KEYS: &[Key] = &[(
-    "release-20261215-ab7028ec",
-    [
-        62, 6, 173, 202, 240, 75, 161, 116, 130, 109, 106, 65, 196, 183, 229, 127, 109, 137, 238, 137, 173, 213, 204, 170, 71, 173, 41, 83, 142, 181,
-        71, 58,
-    ],
-)];
+// Rotation: a release signed by the recovery key may ship a build that trusts a new release key.
+const KEYS: &[Key] = &[
+    (
+        "release-20261218-b164cfbb",
+        [
+            43, 20, 142, 119, 172, 151, 131, 237, 20, 166, 147, 82, 159, 210, 51, 10, 24, 49, 34, 141, 191, 74, 93, 218, 71, 93, 200, 19, 207, 14,
+            222, 197,
+        ],
+    ),
+    (
+        "recovery-20261218-82a1f218",
+        [
+            151, 59, 239, 151, 19, 29, 44, 205, 74, 62, 155, 233, 164, 62, 129, 59, 170, 50, 224, 147, 241, 200, 74, 241, 229, 14, 170, 135, 84, 10,
+            9, 66,
+        ],
+    ),
+];
 
 #[cfg(feature = "windows-pilot")]
 const PILOT_KEYS: &[Key] = &[(
@@ -43,6 +68,8 @@ pub enum VerifyError {
     UnknownKey,
     Signature,
     Manifest,
+    /// The release is valid but signed for a different channel than this build accepts.
+    Channel,
 }
 
 #[derive(Debug, Deserialize)]
@@ -63,7 +90,13 @@ pub struct Manifest {
     pub revision: u64,
     pub release_type: ReleaseType,
     pub state: ReleaseState,
+    /// Signed channel; schema 3 only, absent from schemas 1 and 2.
+    #[serde(default)]
+    pub channel: Option<String>,
     pub images: Vec<Image>,
+    /// Signed update payloads; schema 3 only, absent from schemas 1 and 2.
+    #[serde(default)]
+    pub payloads: Vec<Payload>,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq, Clone, Copy)]
@@ -87,6 +120,15 @@ pub struct Image {
     pub reference: String,
 }
 
+/// A signed update payload beyond the fixed container images: the repository-free
+/// file name and its lowercase-hex SHA-256 digest.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Payload {
+    pub role: String,
+    pub sha256: String,
+}
+
 #[derive(Debug)]
 pub struct VerifiedRelease {
     manifest: Manifest,
@@ -98,9 +140,11 @@ impl VerifiedRelease {
         &self.manifest
     }
 
-    /// Whether this verified release describes a published v2 stack; not authorization to apply it.
-    pub fn is_published_v2(&self) -> bool {
-        self.manifest.schema == 2 && self.manifest.state == ReleaseState::Published
+    /// Whether this verified release is published under a schema this build's
+    /// configured trust mode accepts; not authorization to apply it. Images and
+    /// payloads were already validated against that schema at verification.
+    pub fn is_published(&self) -> bool {
+        self.manifest.state == ReleaseState::Published && self.manifest.schema >= ACCEPTED_SCHEMA
     }
 
     pub(crate) fn manifest_hash(&self) -> [u8; 32] {
@@ -108,8 +152,39 @@ impl VerifiedRelease {
     }
 }
 
+/// Verify the normal firm-stack release: the payload-manifest schema on the
+/// configured channel. Older schemas and other channels fail closed.
 pub fn verify_envelope(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {
-    verify_with_keys(raw, KEYS)
+    require_configured(verify_with_keys(raw, KEYS)?, CHANNEL)
+}
+
+/// Enforce the minimum accepted schema and the build's expected channel on an
+/// already signature-verified release.
+fn require_configured(release: VerifiedRelease, channel: &str) -> Result<VerifiedRelease, VerifyError> {
+    if release.manifest.schema < MIN_SCHEMA {
+        return Err(VerifyError::Manifest);
+    }
+    if release.manifest.channel.as_deref() != Some(channel) {
+        return Err(VerifyError::Channel);
+    }
+    Ok(release)
+}
+
+/// Verify an envelope with the release trust compiled into this build: the
+/// dedicated synthetic pilot root under `windows-pilot`, otherwise the normal
+/// firm-stack root. The two modes are mutually exclusive at compile time, so a
+/// release trusted by the other mode is refused as an unknown signer.
+#[cfg(feature = "windows-pilot")]
+pub fn verify_configured(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {
+    verify_windows_pilot(raw)
+}
+
+/// Verify an envelope with the release trust compiled into this build: the
+/// dedicated synthetic pilot root under `windows-pilot`, otherwise the normal
+/// firm-stack root.
+#[cfg(not(feature = "windows-pilot"))]
+pub fn verify_configured(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {
+    verify_envelope(raw)
 }
 
 /// Verify only the dedicated synthetic Windows pilot release.
@@ -120,8 +195,9 @@ pub fn verify_windows_pilot(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> 
 
 #[cfg(feature = "windows-pilot")]
 fn verify_windows_pilot_with(raw: &[u8], keys: &[Key]) -> Result<VerifiedRelease, VerifyError> {
-    let release = verify_with_keys_at(raw, keys, "ghcr.io/lawyerlabs/linchpin-pilot/")?;
-    if release.manifest.release_id != "synthetic-windows-pilot-d30e51910" || !release.is_published_v2() {
+    let release = verify_with_keys_at(raw, keys, PILOT_REPOSITORY)?;
+    // Pilot exception is schema-2 only; schema 3 must go through the channel-checked path.
+    if release.manifest.schema != 2 || release.manifest.release_id != "synthetic-windows-pilot-d30e51910" || !release.is_published() {
         return Err(VerifyError::Manifest);
     }
     Ok(release)
@@ -148,7 +224,7 @@ fn read_with(path: &Path, verify: fn(&[u8]) -> Result<VerifiedRelease, VerifyErr
 }
 
 fn verify_with_keys(raw: &[u8], keys: &[Key]) -> Result<VerifiedRelease, VerifyError> {
-    verify_with_keys_at(raw, keys, "ghcr.io/lawyerlabs/linchpin/")
+    verify_with_keys_at(raw, keys, REPOSITORY)
 }
 
 fn verify_with_keys_at(raw: &[u8], keys: &[Key], repository: &str) -> Result<VerifiedRelease, VerifyError> {
@@ -166,6 +242,7 @@ fn verify_with_keys_at(raw: &[u8], keys: &[Key], repository: &str) -> Result<Ver
     let domain = match decoded.schema {
         1 => DOMAIN_V1,
         2 => DOMAIN_V2,
+        3 => DOMAIN_V3,
         _ => return Err(VerifyError::Manifest),
     };
     let mut message = Vec::with_capacity(domain.len() + manifest.len());
@@ -184,7 +261,7 @@ impl Manifest {
     fn valid(&self, repository: &str) -> bool {
         let roles: &[&str] = match self.schema {
             1 => &ROLES_V1,
-            2 => &ROLES_V2,
+            2 | 3 => &IMAGE_ROLES,
             _ => return false,
         };
         self.product == "linchpin"
@@ -192,6 +269,26 @@ impl Manifest {
             && (1..=MAX_REVISION).contains(&self.revision)
             && self.images.len() == roles.len()
             && self.images.iter().zip(roles).all(|(image, role)| image.valid_for(role, repository))
+            && self.attachments_valid()
+    }
+
+    /// Schema 3 carries a signed channel and an exact, ordered payload allowlist;
+    /// schemas 1 and 2 must not carry either field.
+    fn attachments_valid(&self) -> bool {
+        match self.schema {
+            3 => {
+                self.channel.as_deref().is_some_and(valid_id)
+                    && self.payloads.len() == PAYLOAD_ROLES_V3.len()
+                    && self.payloads.iter().zip(PAYLOAD_ROLES_V3).all(|(payload, role)| payload.valid_for(role))
+            }
+            _ => self.channel.is_none() && self.payloads.is_empty(),
+        }
+    }
+}
+
+impl Payload {
+    fn valid_for(&self, role: &str) -> bool {
+        self.role == role && self.sha256.len() == 64 && self.sha256.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
     }
 }
 

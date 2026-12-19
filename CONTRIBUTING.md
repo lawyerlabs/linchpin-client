@@ -6,10 +6,13 @@ changing code.
 
 ## Branches and pull requests
 
-- The development branch is `dev`. Branch from `origin/dev` and open pull
-  requests against `dev`.
-- `main` receives reviewed releases of `dev`. Do not open feature pull requests
-  against `main`.
+- Branch per issue off `prepare/linchpin-client`: cut a branch from
+  `origin/prepare/linchpin-client` and open the pull request against it. One issue,
+  one branch, one pull request.
+- Work moves through three tiers: `prepare/linchpin-client` (integration, where
+  development happens) → `dev` (staging) → `main` (production). Do not open
+  feature or fix pull requests against `dev` or `main`; they receive reviewed
+  promotions from the tier below.
 - One issue per pull request. Search open and closed issues and pull requests
   first; if the work is already done, say so and stop.
 - Claim an issue in a comment before writing code, and say there if you stop, so

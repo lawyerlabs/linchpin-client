@@ -604,6 +604,17 @@ async fn delegate_then_check_over_http_has_the_contract_shape() {
     assert_eq!(keys, ["audience", "auth_installation_id", "delegated_token", "expires_at"]);
     assert_eq!(d["auth_installation_id"], w.store.installation_id().unwrap().unwrap());
     let token = d["delegated_token"].as_str().unwrap();
+    // Setup's credential-reuse probe gets a denial, never an operation allow.
+    let audits = |w: &W| -> i64 { raw(&w.data).query_row("SELECT COUNT(*) FROM audit_events", [], |row| row.get(0)).unwrap() };
+    let before = audits(&w);
+    let probe = check_body(&"0".repeat(64));
+    let (status, _, body) = call(&app, post("/internal/v1/admission/check", Some(&svc), "application/json", probe.to_string())).await;
+    let r: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!((r["decision"].as_str(), r["deny_reason"].as_str()), (Some("deny"), Some("not_authenticated")));
+    assert_eq!(r["auth_installation_id"].as_str(), Some(w.store.installation_id().unwrap().unwrap().as_str()));
+    assert!(r["user_id"].is_null() && r["device_id"].is_null() && r["firm_id"].is_null());
+    assert_eq!(audits(&w), before, "the credential-reuse probe must not mutate audit state");
     let (status, headers, body) =
         call(&app, post("/internal/v1/admission/check", Some(&svc), "application/json", check_body(token).to_string())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -636,13 +647,6 @@ async fn delegate_then_check_over_http_has_the_contract_shape() {
         (Some("allow"), Some("b".repeat(32).as_str()), Some("admission"))
     );
     assert!(r["deny_reason"].is_null() && r["decided_at"].as_i64().unwrap() > 0);
-    // A denial is HTTP 200 and nulls identity.
-    let (status, _, body) =
-        call(&app, post("/internal/v1/admission/check", Some(&svc), "application/json", check_body(&"0".repeat(64)).to_string())).await;
-    assert_eq!(status, StatusCode::OK);
-    let r: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!((r["decision"].as_str(), r["deny_reason"].as_str()), (Some("deny"), Some("not_authenticated")));
-    assert!(r["user_id"].is_null() && r["device_id"].is_null() && r["firm_id"].is_null());
 }
 
 #[tokio::test]
@@ -658,6 +662,9 @@ async fn the_check_endpoint_rejects_bad_callers_and_bad_bodies_without_a_decisio
     let mut other = ok.clone();
     other["audience"] = AI.into();
     assert_eq!(call(&app, post(url, Some(&svc), "application/json", other.to_string())).await.0, StatusCode::FORBIDDEN);
+    let mut wrong_product = ok.clone();
+    wrong_product["product_installation_id"] = "lps_00000000000000000000000000000009".into();
+    assert_eq!(call(&app, post(url, Some(&svc), "application/json", wrong_product.to_string())).await.0, StatusCode::FORBIDDEN);
     let mut unknown = ok.clone();
     unknown["extra"] = 1.into();
     assert_eq!(call(&app, post(url, Some(&svc), "application/json", unknown.to_string())).await.0, StatusCode::BAD_REQUEST);

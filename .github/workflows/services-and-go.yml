@@ -1,0 +1,88 @@
+name: Services and Go
+
+# Gates the auth service and the firm Go tooling, which the app and installer workflows do not
+# touch: services/auth/** was not in any workflow's path filters, and neither deploy/firm/backup
+# nor deploy/firm/release-signer was checked anywhere. Path filters are the union of every module
+# below plus crates/** and Cargo.lock, since the auth service depends on workspace crates.
+
+on:
+  push:
+    branches: [prepare/linchpin-client, dev]
+    paths:
+      - "services/auth/**"
+      - "crates/**"
+      - "Cargo.lock"
+      - "deploy/firm/backup/**"
+      - "deploy/firm/release-signer/**"
+      - ".github/workflows/services-and-go.yml"
+  pull_request:
+    branches: [prepare/linchpin-client, dev]
+    paths:
+      - "services/auth/**"
+      - "crates/**"
+      - "Cargo.lock"
+      - "deploy/firm/backup/**"
+      - "deploy/firm/release-signer/**"
+      - ".github/workflows/services-and-go.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: services-and-go-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust-services:
+    name: Rust auth service
+    runs-on: [self-hosted, linux, local-ci]
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-apps
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy -p linchpin-auth-server --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test -p linchpin-auth-server --locked
+
+  go:
+    name: Go ${{ matrix.module }}
+    runs-on: [self-hosted, linux, local-ci]
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [deploy/firm/backup, deploy/firm/release-signer]
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache: false
+      - name: Check Go formatting
+        working-directory: ${{ matrix.module }}
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            printf '::error::Run gofmt on these files:\n%s\n' "$unformatted"
+            exit 1
+          fi
+      - name: Vet
+        working-directory: ${{ matrix.module }}
+        run: go vet ./...
+      - name: Tests
+        working-directory: ${{ matrix.module }}
+        run: go test -race ./...

@@ -1,4 +1,4 @@
-//! Windows launcher for the six-stage synthetic prerequisite bootstrap.
+//! Windows launcher for the seven-stage Windows setup bootstrap.
 //!
 //! Only the current stage is shown. Each stage revalidates itself on entry, and
 //! verifying a release again invalidates every later stage and its prepared
@@ -31,11 +31,15 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(windows)]
 mod windows {
-    use base64::{Engine, engine::general_purpose::STANDARD};
+    use base64::{
+        Engine,
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    };
     use craft_ui_shell::{runtime::frame::FrameInput, shell::embed};
     use linchpin_firm_setup::{
+        enrolment::configured_origin,
         prepare::{
-            PilotError, staff_pilot, tailscale,
+            PilotError, mail_init, staff_pilot, tailscale,
             tailscale_auth::{ApprovalLink, read_output_line},
             tailscale_device, wslc,
         },
@@ -105,6 +109,8 @@ mod windows {
                     prepared: None,
                     approval: None,
                     device: None,
+                    enrolled: None,
+                    store_problem: None,
                     pilot: None,
                     synthetic_code: None,
                 }))
@@ -127,6 +133,9 @@ mod windows {
         prepared: Option<Arc<wslc::PreparedImages>>,
         approval: Option<ApprovalLink>,
         device: Option<Arc<tailscale_device::StaffDevice>>,
+        /// The enrolled deployment ID. Not secret.
+        enrolled: Option<String>,
+        store_problem: Option<&'static str>,
         pilot: Option<Arc<staff_pilot::RunningPilot>>,
         synthetic_code: Option<zeroize::Zeroizing<String>>,
     }
@@ -164,6 +173,7 @@ mod windows {
                     Step::Release => self.show_release(ui),
                     Step::Images => self.show_images(ui),
                     Step::Device => self.show_device(ui),
+                    Step::Enrolment => self.show_enrolment(ui),
                     Step::Stack => self.show_stack(ui),
                     Step::Onboarding => self.show_onboarding(ui),
                 }
@@ -193,6 +203,13 @@ mod windows {
                     Ok(Event::Candidate(value)) => self.candidate = Some(value),
                     Ok(Event::Prepared(value)) => self.prepared = Some(value),
                     Ok(Event::Connected(value)) => self.device = Some(value),
+                    #[cfg(feature = "protected-store")]
+                    Ok(Event::Enrolled(deployment)) => {
+                        self.enrolled = Some(deployment);
+                        self.store_problem = None;
+                    }
+                    #[cfg(feature = "protected-store")]
+                    Ok(Event::StoreProblem(text)) => self.store_problem = Some(text),
                     Ok(Event::PilotReady(value)) => self.pilot = Some(value),
                     Ok(Event::Done(outcome)) => break Some(outcome),
                     Err(TryRecvError::Disconnected) => {
@@ -207,6 +224,8 @@ mod windows {
                     self.status = outcome.status;
                     if self.pending_is_stage {
                         self.wizard.record(outcome.result);
+                    } else {
+                        self.wizard.finish_unrecorded();
                     }
                 }
                 None => self.pending = Some(pending),
@@ -220,12 +239,10 @@ mod windows {
             self.output.push_back(line);
         }
 
-        /// Start the current stage's worker. `records` is false for the onboarding
-        /// code reader, which must never mark a stage complete.
+        /// Start a worker. Non-stage workers invalidate any earlier pass but cannot
+        /// record a verdict; only a later stage worker can pass the stage again.
         fn spawn(&mut self, name: &'static str, records: bool, status: &'static str, work: impl FnOnce(SyncSender<Event>) + Send + 'static) {
-            if records {
-                self.wizard.begin();
-            }
+            self.wizard.begin();
             self.pending_is_stage = records;
             let (sender, receiver) = sync_channel(128);
             match std::thread::Builder::new().name(name.into()).spawn(move || work(sender)) {
@@ -236,6 +253,8 @@ mod windows {
                 Err(_) => {
                     if records {
                         self.wizard.record(StepResult::Failed);
+                    } else {
+                        self.wizard.finish_unrecorded();
                     }
                     self.status = "Setup could not start this step. Close and reopen Linchpin Setup to try again.";
                 }
@@ -254,7 +273,7 @@ mod windows {
                     self.clear_downstream();
                     self.spawn("linchpin-release-preview", true, "Checking signed release metadata…", run_release);
                 }
-                Step::Images | Step::Device | Step::Stack | Step::Onboarding => {}
+                Step::Images | Step::Device | Step::Enrolment | Step::Stack | Step::Onboarding => {}
             }
         }
 
@@ -264,6 +283,8 @@ mod windows {
             self.candidate = None;
             self.prepared = None;
             self.device = None;
+            self.enrolled = None;
+            self.store_problem = None;
             self.pilot = None;
             self.synthetic_code = None;
             self.output.clear();
@@ -293,8 +314,8 @@ mod windows {
                     self.wizard.back();
                     self.status = "";
                 }
-                if ui.add_enabled(self.wizard.next_enabled(), egui::Button::new("Next")).clicked() {
-                    self.wizard.advance();
+                if ui.add_enabled(self.wizard.next_enabled(self.pending.is_some()), egui::Button::new("Next")).clicked() {
+                    self.wizard.advance(self.pending.is_some());
                     self.status = "";
                 }
                 if ui.add_enabled(self.pending.is_none(), egui::Button::new("Close")).clicked() {
@@ -374,6 +395,7 @@ mod windows {
             {
                 self.prepared = None;
                 self.device = None;
+                self.enrolled = None;
                 self.pilot = None;
                 self.synthetic_code = None;
                 self.spawn("linchpin-download-release", true, "Downloading and inspecting approved images…", move |sender| {
@@ -405,6 +427,7 @@ mod windows {
                 && let Some(images) = self.prepared.clone()
             {
                 self.device = None;
+                self.enrolled = None;
                 self.pilot = None;
                 self.synthetic_code = None;
                 self.spawn(
@@ -413,6 +436,44 @@ mod windows {
                     "Connecting the Linchpin device. Approve it when the sign-in button appears.",
                     move |sender| run_device(sender, images),
                 );
+            }
+        }
+
+        fn show_enrolment(&mut self, ui: &mut egui::Ui) {
+            self.header(
+                ui,
+                "Firm enrolment",
+                "Setup protects a folder that only this Windows account can read, then registers this installation with the Linchpin licensing service using a new firm credential.",
+            );
+            if let Some(problem) = self.store_problem {
+                ui.label(problem);
+            }
+            if let Some(deployment) = &self.enrolled {
+                ui.label(format!("Enrolled deployment: {deployment}"));
+            }
+            if self.wizard.current_gate() == Gate::Recovery {
+                recovery_notice(ui);
+                return;
+            }
+            if configured_origin().is_none() {
+                ui.label("This build of Setup cannot enrol: it was built without a licensing service address. Use a production build.");
+                return;
+            }
+            #[cfg(not(feature = "protected-store"))]
+            ui.label("This build of Setup does not include the protected credential store.");
+            #[cfg(feature = "protected-store")]
+            {
+                if action_button(ui, self.ready_to_act(), "Protect the credential folder") {
+                    self.enrolled = None;
+                    self.store_problem = None;
+                    self.spawn("linchpin-store-provision", false, "Waiting for administrator approval…", run_provision);
+                }
+                let label = if self.enrolled.is_some() { "Check again" } else { "Enrol this installation" };
+                if action_button(ui, self.ready_to_act(), label) {
+                    self.enrolled = None;
+                    self.store_problem = None;
+                    self.spawn("linchpin-enrol", true, "Enrolling this installation…", run_enrol);
+                }
             }
         }
 
@@ -430,24 +491,31 @@ mod windows {
                 return;
             }
             let label = if self.pilot.is_some() { "Check again" } else { "Start synthetic Linchpin pilot" };
-            let ready = self.ready_to_act() && self.prepared.is_some() && self.device.is_some();
+            let ready =
+                self.ready_to_act() && self.prepared.is_some() && self.device.is_some() && self.enrolled.is_some() && configured_origin().is_some();
             if action_button(ui, ready, label)
-                && let (Some(images), Some(device)) = (self.prepared.clone(), self.device.clone())
+                && let (Some(images), Some(device), Some(deployment)) = (self.prepared.clone(), self.device.clone(), self.enrolled.clone())
             {
                 self.pilot = None;
                 self.synthetic_code = None;
-                self.spawn("linchpin-staff-start", true, "Starting the synthetic firm…", move |sender| run_stack(sender, images, device));
+                self.spawn("linchpin-staff-start", true, "Starting the synthetic firm…", move |sender| {
+                    run_stack(sender, images, device, deployment)
+                });
             }
         }
 
         fn show_onboarding(&mut self, ui: &mut egui::Ui) {
-            self.header(
-                ui,
-                "Administrator onboarding",
-                "Open administrator onboarding in your browser and sign in with the synthetic administrator account. Reading a code here never completes onboarding.",
-            );
+            #[cfg(feature = "production")]
+            let description = "Open administrator onboarding in your browser and sign in with the firm owner account you confirmed by email.";
+            #[cfg(not(feature = "production"))]
+            let description = "Open administrator onboarding in your browser and sign in with the synthetic administrator account. Reading a code here never completes onboarding.";
+            self.header(ui, "Administrator onboarding", description);
             if let Some(pilot) = &self.pilot {
-                ui.label(format!("Sign in with {} to open administrator onboarding.", staff_pilot::ADMIN_EMAIL));
+                #[cfg(feature = "production")]
+                let sign_in = "Sign in with the firm owner account to open administrator onboarding.".to_owned();
+                #[cfg(not(feature = "production"))]
+                let sign_in = format!("Sign in with {} to open administrator onboarding.", staff_pilot::ADMIN_EMAIL);
+                ui.label(sign_in);
                 self.browser_failed |= browser_button(ui, "Open administrator onboarding", &pilot.onboarding_url);
             }
             if let Some(code) = &self.synthetic_code {
@@ -470,6 +538,12 @@ mod windows {
         Candidate(Arc<release::VerifiedRelease>),
         Prepared(Arc<wslc::PreparedImages>),
         Connected(Arc<tailscale_device::StaffDevice>),
+        /// Enrolment succeeded; carries the deployment ID (not a secret).
+        #[cfg(feature = "protected-store")]
+        Enrolled(String),
+        /// Store diagnosis found a problem; carries the remedy text.
+        #[cfg(feature = "protected-store")]
+        StoreProblem(&'static str),
         PilotReady(Arc<staff_pilot::RunningPilot>),
         Done(Outcome),
     }
@@ -522,7 +596,7 @@ mod windows {
         #[cfg(not(feature = "windows-pilot"))]
         let candidate = release::read_candidate(&candidate);
         let release = match candidate {
-            Ok(Ok(release)) if release.is_published_v2() => release,
+            Ok(Ok(release)) if release.is_published() => release,
             Ok(_) => return outcome(StepResult::Failed, "The release signature or published release metadata could not be verified."),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return outcome(StepResult::Failed, "Place the approved release.json beside Setup, then check the release again.");
@@ -577,9 +651,15 @@ mod windows {
                 let _ = sender.send(Event::Connected(Arc::new(device)));
                 outcome(StepResult::Passed, "The private Linchpin device is connected.")
             }
-            Err(PilotError::SavedState) => {
+            Err(PilotError::SavedState | PilotError::Conflict(_)) => {
                 outcome(StepResult::Recovery, "A saved device record cannot be trusted. Contact your administrator before continuing.")
             }
+            Err(PilotError::OwnerMail(reason)) => outcome(StepResult::Recovery, reason.recovery()),
+            Err(PilotError::Recipient(reason)) => outcome(StepResult::Recovery, reason.recovery()),
+            Err(PilotError::DeviceHealth) => outcome(
+                StepResult::Recovery,
+                "The firm device reports a health problem, such as a TLS certificate that cannot be renewed. Check the device in your tailnet, then retry.",
+            ),
             Err(PilotError::Operation) => outcome(
                 StepResult::Failed,
                 "Device setup stopped. Retry to resume a saved device. If creation was interrupted, contact your administrator.",
@@ -588,8 +668,41 @@ mod windows {
         let _ = sender.send(Event::Done(finished));
     }
 
-    fn run_stack(sender: SyncSender<Event>, images: Arc<wslc::PreparedImages>, device: Arc<tailscale_device::StaffDevice>) {
-        let finished = match staff_pilot::start(&images, &device, |stage| {
+    fn run_stack(sender: SyncSender<Event>, images: Arc<wslc::PreparedImages>, device: Arc<tailscale_device::StaffDevice>, deployment: String) {
+        use linchpin_firm_setup::enrolment::{https::HttpsTransport, local_store::LocalCredentialStore};
+        use zeroize::Zeroizing;
+
+        let Some(origin) = configured_origin() else {
+            let _ = sender.send(Event::Done(outcome(StepResult::Failed, "This build of Setup has no licensing service address.")));
+            return;
+        };
+        if HttpsTransport::new(origin).is_err() {
+            let _ = sender.send(Event::Done(outcome(StepResult::Failed, "The licensing service address in this build is invalid.")));
+            return;
+        }
+        let credential = match LocalCredentialStore.load_enrolled(&deployment) {
+            Ok(credential) => Zeroizing::new(credential),
+            Err(_) => {
+                let _ = sender.send(Event::Done(outcome(
+                    StepResult::Failed,
+                    "The enrolled credential is unavailable or inconsistent. Recheck firm enrolment before starting services.",
+                )));
+                return;
+            }
+        };
+        let credential = Zeroizing::new(URL_SAFE_NO_PAD.encode(credential.as_ref()));
+        // shortcut: env-var JSON is the interim owner/SMTP input channel; upgrade when Setup grows an interactive prompt
+        let owner_mail = match mail_init::provided_from_env() {
+            Ok(provided) => provided,
+            Err(_) => {
+                let _ = sender.send(Event::Done(outcome(
+                    StepResult::Failed,
+                    "The Linchpin owner mail setting from the environment is malformed. Correct it before starting the firm services.",
+                )));
+                return;
+            }
+        };
+        let finished = match staff_pilot::start(&images, &device, &deployment, origin, &credential, owner_mail, |stage| {
             let _ = sender.try_send(Event::Output(stage.to_owned()));
         }) {
             Ok(pilot) => {
@@ -599,9 +712,107 @@ mod windows {
             Err(PilotError::SavedState) => {
                 outcome(StepResult::Recovery, "A saved staff stack record does not match this device or release. Contact your administrator.")
             }
-            Err(PilotError::Operation) => outcome(StepResult::Failed, "Staff setup stopped. Retry to check saved containers."),
+            Err(PilotError::Conflict(_)) => outcome(
+                StepResult::Recovery,
+                "A preparation file was left half-written and could not be verified. It has been preserved; contact your administrator before continuing.",
+            ),
+            Err(PilotError::OwnerMail(reason)) => outcome(StepResult::Recovery, reason.recovery()),
+            Err(PilotError::Recipient(reason)) => outcome(StepResult::Recovery, reason.recovery()),
+            Err(PilotError::DeviceHealth) => outcome(
+                StepResult::Recovery,
+                "The firm device reports a health problem, such as a TLS certificate that cannot be renewed. Check the device in your tailnet, then retry.",
+            ),
+            Err(PilotError::Operation) => {
+                outcome(StepResult::Failed, "Staff setup stopped. Retry to check saved containers and the enrolled credential.")
+            }
         };
         let _ = sender.send(Event::Done(finished));
+    }
+
+    /// Runs the provisioner elevated through a UAC prompt, then reports whether the store verifies.
+    /// The verdict is never recorded against the stage; only `run_enrol` can pass it.
+    #[cfg(feature = "protected-store")]
+    fn run_provision(sender: SyncSender<Event>) {
+        let finished = provision(&sender);
+        let _ = sender.send(Event::Done(finished));
+    }
+
+    #[cfg(feature = "protected-store")]
+    fn provision(sender: &SyncSender<Event>) -> Outcome {
+        use linchpin_firm_setup::enrolment::windows_store::WindowsBackend;
+        use linchpin_windows_store::Sid;
+
+        let Ok(user) = Sid::current_user() else {
+            return outcome(StepResult::Failed, "Setup could not determine the current Windows account.");
+        };
+        let Ok(executable) = std::env::current_exe() else {
+            return outcome(StepResult::Failed, "Setup could not locate its own folder.");
+        };
+        let provisioner = executable.with_file_name("linchpin-provision-credential-store.exe");
+        // The path is placed inside a single-quoted PowerShell string, so a quote could end it early.
+        let Some(provisioner) = provisioner.to_str().filter(|path| !path.contains('\'')) else {
+            return outcome(StepResult::Failed, "Setup is in a folder whose name Setup cannot pass safely. Move Setup to a simpler folder.");
+        };
+        let Ok(system) = winsafe::GetSystemDirectory() else {
+            return outcome(StepResult::Failed, "Setup could not locate the Windows system directory.");
+        };
+        let powershell = std::path::Path::new(&system).join("WindowsPowerShell/v1.0/powershell.exe");
+        let command =
+            format!("$p = Start-Process -FilePath '{provisioner}' -ArgumentList '--account','{user}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode");
+        // A cancelled UAC prompt makes Start-Process fail; the store check below decides the real state.
+        let launched = Command::new(powershell)
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &command])
+            .env_remove(mail_init::OWNER_MAIL_ENV)
+            .creation_flags(0x0800_0000)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if launched.is_err() {
+            return outcome(StepResult::Failed, "Setup could not start the provisioning command.");
+        }
+        match WindowsBackend::diagnose() {
+            Ok(()) => outcome(StepResult::Failed, "The credential folder is protected. Enrol this installation next."),
+            Err(problem) => {
+                let _ = sender.try_send(Event::StoreProblem(problem.remedy()));
+                outcome(StepResult::Failed, "The credential folder is not ready. See the details above.")
+            }
+        }
+    }
+
+    #[cfg(feature = "protected-store")]
+    fn run_enrol(sender: SyncSender<Event>) {
+        let finished = enrol_installation(&sender);
+        let _ = sender.send(Event::Done(finished));
+    }
+
+    #[cfg(feature = "protected-store")]
+    fn enrol_installation(sender: &SyncSender<Event>) -> Outcome {
+        use linchpin_firm_setup::enrolment::{
+            EnrolError, enrol, enrol_error_message, https::HttpsTransport, local_store::LocalCredentialStore, windows_store::WindowsBackend,
+        };
+
+        if let Err(problem) = WindowsBackend::diagnose() {
+            let _ = sender.try_send(Event::StoreProblem(problem.remedy()));
+            return outcome(StepResult::Failed, "The credential folder is not ready. See the details above.");
+        }
+        let Some(origin) = configured_origin() else {
+            return outcome(StepResult::Failed, "This build of Setup cannot enrol: it was built without a licensing service address.");
+        };
+        let Ok(transport) = HttpsTransport::new(origin) else {
+            return outcome(StepResult::Failed, "The licensing service address in this build is invalid.");
+        };
+        let Ok(deployment) = LocalCredentialStore.installation_deployment() else {
+            return outcome(StepResult::Failed, enrol_error_message(EnrolError::Local));
+        };
+        match enrol(&deployment, &LocalCredentialStore, &transport) {
+            Ok(_) => {
+                let _ = sender.send(Event::Enrolled(deployment));
+                outcome(StepResult::Passed, "This installation is enrolled with the Linchpin licensing service.")
+            }
+            Err(EnrolError::Denied) => outcome(StepResult::Recovery, enrol_error_message(EnrolError::Denied)),
+            Err(error) => outcome(StepResult::Failed, enrol_error_message(error)),
+        }
     }
 
     /// Reading a code never completes onboarding, so this verdict is not recorded.
@@ -644,6 +855,7 @@ mod windows {
         let encoded = STANDARD.encode(loader.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
         let mut process = Command::new(executable)
             .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", &encoded])
+            .env_remove(mail_init::OWNER_MAIL_ENV)
             .creation_flags(0x0800_0000)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

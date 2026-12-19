@@ -3,10 +3,10 @@
 For #219. **Status: agreed by the operator on 2026-12-14; implementation pending.** Nothing in this file is implemented unless
 the [current pilot](#current-implemented-pilot) section says so. The
 operator chose online Auth admission (Option A in
-[ADR 0013](../../../../docs/adr/linchpin-dev/0013-auth-service-admission.md)).
+[ADR 0013](../../../../docs/adr/linchpin/0013-auth-service-admission.md)).
 The exact strings, numbers and limits in [approved values](#approved-values)
 were approved by the operator on 2026-12-14. The accepted
-[staff identity ADR](../../../../docs/adr/linchpin-dev/0012-staff-sign-in-and-private-network.md)
+[staff identity ADR](../../../../docs/adr/linchpin/0012-staff-sign-in-and-private-network.md)
 governs the boundary.
 
 This contract covers staff management of Share: readiness, senders,

@@ -187,6 +187,28 @@ pub(crate) fn valid_deployment(value: &str) -> bool {
         && bytes.iter().any(|b| matches!(b, b'1'..=b'9' | b'a'..=b'f'))
 }
 
+/// The firm authority origin baked in at build time with LINCHPIN_ENROL_ORIGIN. `None` means this build
+/// cannot enrol, and Setup must say so instead of pretending to succeed.
+pub fn configured_origin() -> Option<&'static str> {
+    option_env!("LINCHPIN_ENROL_ORIGIN").filter(|v| !v.is_empty())
+}
+
+/// Plain-English, secret-free description of an enrolment failure.
+pub fn enrol_error_message(error: EnrolError) -> &'static str {
+    match error {
+        EnrolError::InvalidDeployment => "This installation's deployment record is invalid. Contact Linchpin support.",
+        EnrolError::Local => "Setup could not save the firm credential in the protected store. Check the store, then try again.",
+        EnrolError::Unavailable => {
+            "The Linchpin licensing service could not be reached. Check the internet connection and try again; the saved credential is kept."
+        }
+        EnrolError::Denied => "The Linchpin licensing service refused this installation. Contact Linchpin support; do not delete the saved records.",
+        EnrolError::InvalidResponse => "The Linchpin licensing service gave an unexpected answer. Try again later; the saved credential is kept.",
+        EnrolError::LocalAfterRemote => {
+            "The licensing service accepted this installation, but Setup could not finish saving it. Try again; the same credential will be reused."
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "enrolment/tests.rs"]
 mod tests;

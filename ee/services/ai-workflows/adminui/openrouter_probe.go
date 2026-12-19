@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/adminui/internal/openroutertransport"
-	"github.com/lawyerlabs/linchpin-dev/ee/services/ai-workflows/adminui/internal/providerconn"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/adminui/internal/openroutertransport"
+	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/adminui/internal/providerconn"
 )
 
 // OpenRouterTestConfig is trusted operator configuration, never browser input.

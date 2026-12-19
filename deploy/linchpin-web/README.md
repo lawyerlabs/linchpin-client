@@ -1,6 +1,6 @@
 # linchpin-web front door — setup and qualification
 
-This is the host-binary qualification setup. The target [firm container stack](../../docs/adr/linchpin-dev/0015-firm-container-stack.md) has its own setup and recovery requirements. Auth must register the session-only linchpin-web audience before this setup can start against it.
+This is the host-binary qualification setup. The target [firm container stack](../../docs/adr/linchpin/0015-firm-container-stack.md) has its own setup and recovery requirements. Auth must register the session-only linchpin-web audience before this setup can start against it.
 
 This directory contains the deployment artefacts for the Linchpin staff PWA
 front door (issue #274, ADR 0014).
@@ -214,10 +214,13 @@ the licensing authority, it asks Auth for `sign.plan.activate` and
 cannot spend a licence code or bind the deployment credential.
 
 The setup app must enrol the credential in `licence.credential_file` with
-the licensing authority (`POST /v1/firm/enrol`) before the first purchase.
-After enrolment, the authority refuses a licence code sent with any other
-credential, and the code stays unused. Firm mail uses the same file
-(`LINCHPIN_FIRM_CREDENTIAL_FILE`).
+the licensing authority (`POST /v1/firm/enrol`) before the first purchase and
+provision that exact file before linchpin-web starts. An absent, unreadable or
+invalid file refuses startup; the service never generates a replacement. After
+enrolment, the authority refuses a licence code sent with any other credential,
+and the code stays unused. Firm mail uses the same file
+(`LINCHPIN_FIRM_CREDENTIAL_FILE`). The Auth product credentials used by
+`plan.admission` remain separate and are not the firm licence credential.
 
 ## Browser Share (optional)
 

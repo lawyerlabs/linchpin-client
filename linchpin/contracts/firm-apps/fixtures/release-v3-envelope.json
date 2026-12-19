@@ -1,0 +1,23 @@
+{
+  "key_id": "synthetic-release-test",
+  "manifest": {
+    "schema": 3, "product": "linchpin",
+    "release_id": "synthetic-stack-interop-v3", "revision": 9007199254740991,
+    "release_type": "security", "state": "published",
+    "channel": "stable",
+    "images": [
+      {"role": "linchpin-web", "reference": "ghcr.io/lawyerlabs/linchpin/linchpin-web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      {"role": "auth", "reference": "ghcr.io/lawyerlabs/linchpin/auth@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+      {"role": "share", "reference": "ghcr.io/lawyerlabs/linchpin/share@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
+      {"role": "init", "reference": "ghcr.io/lawyerlabs/linchpin/init@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"},
+      {"role": "backup", "reference": "ghcr.io/lawyerlabs/linchpin/backup@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"},
+      {"role": "tailscale", "reference": "ghcr.io/lawyerlabs/linchpin/tailscale@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"}
+    ],
+    "payloads": [
+      {"role": "setup", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
+      {"role": "docs-msi", "sha256": "2222222222222222222222222222222222222222222222222222222222222222"},
+      {"role": "credential-store-provisioner", "sha256": "3333333333333333333333333333333333333333333333333333333333333333"}
+    ]
+  },
+  "signature": "NfinMfmevwmAYWL36F3TuW/i8KdHPQvcRRqKtyfGMxDFRf2rC7UXeq6psafsbp45keXLmiyEbgcsiQxZNGCTCQ=="
+}
