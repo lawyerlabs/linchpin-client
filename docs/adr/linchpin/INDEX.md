@@ -37,3 +37,4 @@ and browser Sign release still need qualification.
 | [0020 — Free local document conversion to Markdown](0020-local-document-conversion.md) | Proposed. Single-file PDF/DOCX to Markdown, local and free; batch is enterprise. |
 | [0021 — Firm-hosted redaction](0021-firm-hosted-redaction.md) | Proposed. Redaction runs only on firm-controlled infrastructure; free tier 5 documents/month. |
 | [0022 — Linchpin Capture, bot-free local meeting notes](0022-local-meeting-capture.md) | Proposed. Local recording and transcription; deferred until firm demand. |
+| [0023 — One firm admin console in Web](0023-single-admin-console.md) | Proposed. `/app/admin` is the only admin console; native Admin retires; AI admin moves under Auth; service named Web. |
