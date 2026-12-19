@@ -21,6 +21,9 @@ pub const RECIPIENT_URL_ENV: &str = "LINCHPIN_RECIPIENT_URL";
 /// Overall bound: `https://` + a 253-byte host + `:` + a five-digit port.
 const MAX_LENGTH: usize = 8 + 253 + 1 + 5;
 
+/// Operator decision #4: the recipient edge funnels only on these ports.
+const FUNNEL_PORTS: [u16; 3] = [443, 8443, 10000];
+
 /// A validated, normalized recipient URL: `https://host[:port]` with a lowercased
 /// host and no path, query or fragment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +36,15 @@ impl RecipientUrl {
 
     pub fn into_string(self) -> String {
         self.0
+    }
+
+    /// The normalized authority as (host, optional port).
+    fn host_port(&self) -> (&str, Option<u16>) {
+        let authority = self.0.strip_prefix("https://").unwrap_or(&self.0);
+        match authority.split_once(':') {
+            Some((host, port)) => (host, port.parse().ok()),
+            None => (authority, None),
+        }
     }
 }
 
@@ -49,6 +61,9 @@ pub enum RecipientError {
     Synthetic,
     /// The recipient host is the staff device's own hostname (decision #4).
     StaffHost,
+    /// The announced URL does not name the recipient node's own host, or its
+    /// port is not an approved Funnel port.
+    Mismatch,
 }
 
 impl RecipientError {
@@ -60,6 +75,7 @@ impl RecipientError {
             Self::Invalid => "The firm recipient URL must be a plain https:// host, optionally with a port, and no path, query or fragment.",
             Self::Synthetic => "The firm recipient URL uses a reserved synthetic domain; set the firm's real recipient host.",
             Self::StaffHost => "The recipient URL must name a recipient node, never the staff device's own hostname.",
+            Self::Mismatch => "The announced recipient URL must name the recipient node's own host on an approved Funnel port (443, 8443 or 10000).",
         }
     }
 }
@@ -122,6 +138,21 @@ pub fn public_url(input: &str, staff_hostname: &str) -> Result<RecipientUrl, Rec
         Some(port) => format!("https://{host}:{port}"),
         None => format!("https://{host}"),
     }))
+}
+
+/// Whether `url` names the recipient node's own host on an approved Funnel port.
+/// `node_hostname` is the recipient node's Tailscale DNS name. Host comparison is
+/// case- and trailing-dot-insensitive; a URL with no port implies 443.
+/// Fixed phrase on refusal; never quotes either input.
+pub fn matches_recipient_node(url: &RecipientUrl, node_hostname: &str) -> Result<(), RecipientError> {
+    let (host, port) = url.host_port();
+    if !same_host(host, node_hostname) {
+        return Err(RecipientError::Mismatch);
+    }
+    if !FUNNEL_PORTS.contains(&port.unwrap_or(443)) {
+        return Err(RecipientError::Mismatch);
+    }
+    Ok(())
 }
 
 /// Whether `host` is a syntactically valid DNS name: at least two labels, each
@@ -233,16 +264,62 @@ mod tests {
     }
 
     #[test]
+    fn approved_funnel_ports_on_the_recipient_node_match() {
+        const NODE: &str = "recipient.tailnet.ts.net";
+        for input in [
+            "https://recipient.tailnet.ts.net",
+            "https://recipient.tailnet.ts.net:443",
+            "https://recipient.tailnet.ts.net:8443",
+            "https://recipient.tailnet.ts.net:10000",
+        ] {
+            let url = public_url(input, STAFF).unwrap();
+            assert_eq!(matches_recipient_node(&url, NODE), Ok(()), "{input}");
+        }
+        // Case and a trailing dot on the node hostname still match.
+        let url = public_url("https://recipient.tailnet.ts.net:8443", STAFF).unwrap();
+        assert_eq!(matches_recipient_node(&url, "RECIPIENT.Tailnet.TS.NET."), Ok(()));
+    }
+
+    #[test]
+    fn wrong_host_or_unapproved_port_is_a_mismatch() {
+        const NODE: &str = "recipient.tailnet.ts.net";
+        for input in [
+            "https://recipient.tailnet.ts.net:844",
+            "https://recipient.tailnet.ts.net:80",
+            "https://recipient.tailnet.ts.net:8080",
+            "https://other.tailnet.ts.net:8443",
+            "https://recipient.firm.com:8443",
+        ] {
+            let url = public_url(input, STAFF).unwrap();
+            assert_eq!(matches_recipient_node(&url, NODE), Err(RecipientError::Mismatch), "{input}");
+        }
+        let url = public_url("https://recipient.tailnet.ts.net", STAFF).unwrap();
+        assert_eq!(matches_recipient_node(&url, ""), Err(RecipientError::Mismatch));
+    }
+
+    #[test]
     fn a_refusal_never_echoes_the_input() {
         for bad in ["not a url", "https://bad/invalid path", "https://recipient.example.invalid"] {
             let error = public_url(bad, STAFF).unwrap_err();
             assert!(!error.recovery().contains(bad), "recovery echoed the input");
         }
+        // A mismatch refusal must not echo either input.
+        let url = public_url("https://recipient.tailnet.ts.net:8080", STAFF).unwrap();
+        let error = matches_recipient_node(&url, "other.tailnet.ts.net").unwrap_err();
+        assert!(!error.recovery().contains(url.as_str()));
+        assert!(!error.recovery().contains("other.tailnet.ts.net"));
     }
 
     #[test]
     fn every_recipient_error_has_a_fixed_recovery_phrase() {
-        for error in [RecipientError::Missing, RecipientError::Input, RecipientError::Invalid, RecipientError::Synthetic, RecipientError::StaffHost] {
+        for error in [
+            RecipientError::Missing,
+            RecipientError::Input,
+            RecipientError::Invalid,
+            RecipientError::Synthetic,
+            RecipientError::StaffHost,
+            RecipientError::Mismatch,
+        ] {
             assert!(!error.recovery().is_empty());
         }
     }
