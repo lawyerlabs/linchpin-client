@@ -194,3 +194,152 @@ not exercised here.
 - Licence allowlist: **PASS** except the unlicensed spike crate itself (§4).
 - Windows check: **NOT VERIFIED** — host toolchain gap (§6).
 - Root workspace still excludes the spike (own lockfile, own `[workspace]`).
+
+## M0b — structured JSON: receipts and invoices
+
+New `json` subcommand emits one schema for every input type (serde/serde_json
+added to the spike crate):
+
+```
+{ source_file,
+  pages: [ { index, width, height,
+             regions: [ { kind, text, bbox, provenance, confidence? } ],
+             tables:  [ { bbox?, rows: [[cell,...]], provenance } ] } ] }
+```
+
+Routes: text-PDF page → `extract_structured` + `extract_tables`
+(`provenance: native_text`); scanned-PDF page → OCR every embedded image and
+map image pixels to page points through the image CTM (`ocr`); image file →
+OCR, page space is image pixels (`ocr`).
+
+New synthetic fixtures (all invented; `fixtures/README.md`):
+`invoice.png` + `invoice-scan.pdf` (image only), `invoice-text.pdf` (same
+content as a **real text layer**: hand-written PDF, Base14 Helvetica,
+`Tm`/`Tj`, correct `xref`), `receipt.jpg` + `receipt-scan.pdf`, and ground
+truth `invoice.expected.json` / `receipt.expected.json` shaped
+`{kv, amounts, dates, table}`.
+
+### Commands
+
+```
+M=$HOME/.cache/linchpin-apps/ocr-models/monkt-ppocr-en
+BIN=$HOME/.cache/linchpin-apps/target-doc-convert-ocr-spike/release/ocr-spike
+
+unshare -rn $BIN json "$M/ch_PP-OCRv3_det.onnx" "$M/en_PP-OCRv5_mobile_rec.onnx" \
+  "$M/en_PP-OCRv5_dict.txt" <file> > fixtures/out/<stem>.json
+# run for invoice-text.pdf, invoice-scan.pdf, invoice.png, receipt.jpg,
+# receipt-scan.pdf; then:
+python3 fixtures/score.py
+```
+
+`fixtures/score.py` pairs each `out/*.json` with the expected file whose stem
+is the part before the first `-`, and scores kv/amounts/dates as verbatim
+substring matches in the joined region text.
+
+### Sample JSON (trimmed)
+
+`invoice-text.pdf` — native text route; note the table grid keeps only
+Qty/Unit price/Amount and folds the totals in:
+
+```json
+{ "source_file": "fixtures/out/invoice-text.pdf",
+  "pages": [ { "index": 0, "width": 612.0, "height": 792.0,
+    "regions": [
+      { "kind": "BodyBlock", "text": "Lakeshore Legal Services Invoice No: INV-2026-0042 …",
+        "bbox": {"x": 48.0, "y": 505.44, "width": 281.60352, "height": 238.56},
+        "provenance": "native_text" },
+      { "kind": "BodyBlock", "text": "Unit price Amount 150.00 300.00 …",
+        "bbox": {"x": 384.0, "y": 439.68, "width": 137.6333, "height": 165.12},
+        "provenance": "native_text" },
+      { "kind": "MarginalLabel", "text": "2 3 1 5",
+        "bbox": {"x": 312.0, "y": 505.44, "width": 5.8713684, "height": 75.359985},
+        "provenance": "native_text" } ],
+    "tables": [ { "bbox": {"x": 312.0, "y": 439.68, "width": 209.6333, "height": 165.12},
+      "rows": [
+        ["Qty", "Unit price", "Amount"],
+        ["2", "150.00", "300.00"],
+        ["3", "75.00", "225.00"],
+        ["…", "…", "…"],
+        ["", "Subtotal", "985.00"],
+        ["", "HST 13%", "128.05"],
+        ["", "Total", "1113.05"] ],
+      "provenance": "native_text" } ] } ] }
+```
+
+`invoice-scan.pdf` — OCR route; spans placed in page points, no table:
+
+```json
+{ "source_file": "fixtures/out/invoice-scan.pdf",
+  "pages": [ { "index": 0, "width": 612.0, "height": 792.0,
+    "regions": [
+      { "kind": "TextLine", "text": "HST 13%",
+        "bbox": {"x": 383.57767, "y": 459.47766, "width": 52.06967, "height": 11.644623},
+        "provenance": "ocr", "confidence": 0.9998 },
+      "… 31 TextLine regions in total …" ],
+    "tables": [] } ] }
+```
+
+### Score
+
+```
+| Fixture | kv | amounts | dates | table | dims got/exp | cells |
+|---|---|---|---|---|---|---|
+| invoice-png.json | 100% | 100% | 100% | n | 0x0/5x4 | -- |
+| invoice-scan.json | 100% | 100% | 100% | n | 0x0/5x4 | -- |
+| invoice-text.json | 100% | 100% | 100% | y | 8x3/5x4 | n/a |
+| receipt-jpg.json | 100% | 100% | 100% | y | 10x4/4x2 | n/a |
+| receipt-scan.json | 100% | 100% | 100% | y | 10x4/4x2 | n/a |
+```
+
+Every expected kv value, amount and date appears verbatim in the joined region
+text on all five fixtures — via native regions on `invoice-text.pdf`, via OCR
+spans on the other four. Table structure is where both routes fall short.
+
+### Native `extract_tables` on `invoice-text.pdf` — works, wrong columns
+
+It does detect a grid (bbox x=312..521.6, 8 rows × 3 cols) and the cells it
+keeps are verbatim, but the columns are wrong against the visual 5×4 table:
+
+- the **Description column is dropped** — item names never enter the grid;
+  they surface as separate `BodyBlock` / `MarginalLabel` regions
+  ("Unit price Amount 150.00 300.00 …", "2 3 1 5");
+- Qty / Unit price / Amount are kept;
+- the Subtotal / HST / Total rows fold into the grid (3 extra rows).
+
+Cell exact-match is not computed because dimensions do not match expected.
+
+### `detect_tables_from_spans` on OCR line-level spans — partial
+
+- `invoice-scan.pdf` and `invoice.png`: **0 tables**, even though the 31
+  spans are correctly placed. The default config finds no table in these
+  column-aligned line spans.
+- `receipt-scan.pdf` / `receipt.jpg`: one **over-merged 10×4 grid** (expected
+  4×2 items table): store name and datetime header rows, the 4 item rows,
+  Subtotal/Tax/Total and the Payment row all fold into a single grid.
+  Item names land in column 0, right-aligned prices in column 3, and columns
+  1–2 are empty — the merge happens where a right-aligned price column meets
+  empty spacer columns, and header/total lines are not separated from items.
+  Decimal points are dropped inside cells: `"29.38"` → `"29 38"`,
+  `"3.38"` → `"3 38"`.
+- Table bboxes are not trustworthy even when rows are: `receipt-scan`'s
+  mapped bbox is y=-325.4, 723×699, hanging off the 432×414-point page;
+  `receipt-jpg`'s is 2009 wide on a 1200-px image. Region bboxes on the same
+  outputs are placed correctly in-page.
+
+### Placement
+
+OCR bounding rects are mapped from image-pixel space to page space through
+the image's CTM (`matrix()`/`bbox()` from pdf_oxide). `invoice-scan.pdf` and
+M0's `scan.pdf` yield 612×792-point pages (US Letter); the receipt fixture
+embedded at 200 dpi yields 432×414 points. The image route keeps raw pixel
+space: `invoice.png` = 2550×3300, `receipt.jpg` = 1200×1150. Every CTM-mapped
+region bbox falls inside its page's MediaBox.
+
+### Takeaway for the plan
+
+Text plus amounts/dates are reliable from both the native and OCR routes.
+Table structure is not: native extraction drops columns from a clean text
+invoice, and OCR span detection either finds nothing (invoice) or returns an
+over-merged grid with mangled cells (receipt). A doc-convert design that needs
+true tables must infer columns/rows itself (e.g. clustering span x positions)
+rather than rely on either pdf_oxide default.
