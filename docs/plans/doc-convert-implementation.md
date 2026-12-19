@@ -1,96 +1,49 @@
-# Doc-convert implementation plan (ADR 0020)
+# Build plan: local document conversion (ADR 0020)
 
-Status: plan only. ADR 0020 is amended to include local OCR via
-`pdf_oxide`'s `ocr-tract` feature (pure-Rust `tract-onnx` backend, local
-model files only, no network). Nothing is implemented yet.
+Status: ready for the compatibility spike; no implementation yet. [ADR 0020](../adr/linchpin/0020-local-document-conversion.md) defines the proposed scope: free, offline, single-file PDF/DOCX/image to unredacted Markdown. Start each implementation branch from current `origin/dev` and target `dev`.
 
-Branch: `feat/doc-convert-ocr` off `feat/doc-convert` (PR #32).
-Integration branch: `prepare/linchpin-client`.
+**First usable slice:** convert a selectable-text PDF or DOCX from the CLI and get Markdown plus an unredacted warning. A scanned PDF without OCR must produce a clear non-success result. No GUI, embedded-image extraction, standalone image input (arrives with OCR in step 2), structured field extraction, redaction, identifier warnings, batch workflows, or entitlement changes in this build.
 
-## Gates before any code
+## 0. Prove the dependency and OCR paths
 
-1. **Licence gate (rule 26).** Verify `tract-onnx`, `ndarray` and the OCR
-   model weights + dictionary files (PaddleOCR family, Apache-2.0) against
-   `standards/licences.md`; record model provenance (source, version,
-   checksum) in the crate. Do not ship models until this is done.
-2. **MCP admission contract.** The `product` enum has no convert product;
-   decide the mapping (contract change or alias) before MCP ships.
-3. **Host app decision.** `apps/convert-cli` (new) vs. an existing CLI.
-   Default: new `apps/convert-cli`, depending only on `crates/doc-convert`.
+Status: done on Linux; Windows unverified. See `docs/progress/doc-convert-ocr-m0-spike.md`.
 
-## Phase 1 — engine crate (`crates/doc-convert`)
 
-- Crate skeleton under root MIT/Apache licence, `unsafe` forbidden,
-  `scripts/cargo-local.sh` for builds.
-- `pdf_oxide` pinned `0.3.78`, `default-features = false`, features
-  `["ocr-tract"]` only. `office_oxide` pinned `0.1.17`, with
-  `limits::set_max_text_chars` / `set_max_memory_bytes` set before reading.
-- One public entry point: convert a single file → typed result
-  (`Ok` / `Unsupported` / `Error`), carrying provenance
-  (`NativeText` / `Ocr` / `Fallback`), per-page confidence, the
-  `unredacted` label, and dropped-content notes.
-- PDF routing: native extraction where a text layer exists; per-page
-  `needs_ocr` / `extract_text_with_ocr` for scanned, image-text and mixed
-  pages. OCR-to-nothing or missing models → `Fallback` / `Unsupported`,
-  never an empty success, never mislabelled `Ocr`.
-- OCR models are local files only (path via config / `$PDF_OXIDE_MODEL_DIR`);
-  no download code, no `ureq`. Model absence reports `unavailable` truthfully.
-- DOCX: headings, paragraphs, lists, tables; limit breach is an error
-  before full expansion.
-- CPU floor: below it, OCR reports `unavailable` (threshold decided in
-  Phase 3 benchmarking); native extraction still works.
-- Synthetic fixtures only, with provenance recorded. Hostile-input sweep
-  joins the crate's tests (malformed/truncated inputs must error, not panic).
+- Check the exact pinned releases (`pdf_oxide` 0.3.78, `office_oxide` 0.1.17) and the actually resolved feature trees against the Craft licence allowlist before adding dependencies. Record the native-only and OCR-enabled results separately. For OCR, also record each model and dictionary's source, version, redistribution terms and digest. Start with one approved English model set, provisioned as local files; no installer or downloader in this slice.
+- After licence clearance, use a standalone spike to build `pdf_oxide` with defaults off and `ocr-tract` only. Verify on Linux and Windows that it accepts explicit local models and produces text and confidence for one synthetic single-image scan without network access. Inspect the resolved feature tree for HTTP clients and native inference runtimes. Keep `ocr`/`ocr-ort` off. Save the commands, feature tree and observed results in a progress fragment.
+- **Known pin constraint:** 0.3.78 gates automatic OCR routing on `ocr`, and its direct `ocr_page` processes only the largest embedded image. Do not use the automatic route or claim complete extraction for tiled scans or mixed-content pages using the largest-image helper. Spike an explicit `OcrEngine` path that returns recognized regions and confidence. If full-page rasterization or a version/feature change is needed, record the tradeoff and update the ADR before widening scope. The native CLI can proceed while OCR is blocked.
 
-## Phase 2 — surfaces
+## 1. Ship native PDF/DOCX through the CLI
 
-- One registered convert command; app, CLI and MCP all call it.
-- `apps/convert-cli`: CLI + MCP. MCP refuses to start without
-  `--automation-read-root` and `--automation-write-root`, refuses paths
-  outside them, runs session admission before the protocol loop.
-- GUI deferred; thin GUI later, on the same command.
+**Files:** root `Cargo.toml` / `Cargo.lock`, `crates/doc-convert/`, `apps/convert-cli/`. One conversion entry point owns detection, limits and result semantics; the CLI owns file I/O and presentation. No dependency on Sign or Share app crates.
 
-## Phase 3 — OCR quality gate
+- Land one vertical test: CLI reads a synthetic PDF, emits Markdown and identifies it as unredacted. Reserve stdout for Markdown and put warnings and diagnostics on stderr. No success status or Markdown artifact for unsupported or failed conversions.
+- Add DOCX through the same entry point. Test text order, headings, lists and table shape. Check whether the DOCX library's limit setters are process-wide; if so, use one fixed policy rather than changing them per request. Prove the chosen limits reject excessive expansion rather than returning truncated Markdown as success.
+- Cover wrong/unsupported formats, malformed inputs and missing text. Establish input, page and output bounds with boundary tests. Record dropped content; never treat empty output as successful extraction. Use synthetic fixtures with provenance, no document text in logs, and no `unsafe` in first-party code.
 
-- Benchmark on synthetic scanned fixtures (clean scan, low-contrast,
-  skewed, dense table): character accuracy, page time on the CPU floor,
-  model size. Decide ship/no-ship for OCR and the `unavailable` threshold.
-- If accuracy is unacceptable for legal text, OCR ships as
-  `unavailable` by default and native extraction remains the v1 story;
-  the ADR stays honest either way.
-- Model provisioning: user-initiated download, cached locally, following
-  the Capture STT pattern. Never automatic, never at conversion time.
+**Exit:** both formats work offline from the CLI with documented limits, non-success outcomes, and focused tests. The OCR and MCP gates do not block this slice.
 
-## Phase 4 — hardening
+## 2. Add optional offline OCR
 
-- Identifier warning (optional, counts only, never masks) — decide ship.
-- Limit values (`set_max_text_chars`, `set_max_memory_bytes`) from
-  fixture measurements.
-- Licence scan of the full dependency tree (all targets, incl. `r-efi`).
+**Files:** `crates/doc-convert/` and `apps/convert-cli/`; no new service. Use the approved path from step 0. Accept models through operator configuration, not per-input file paths. Leave native text extraction usable with no models installed. Add PNG and JPEG input through the same entry point; an image is always OCR'd.
 
-## Acceptance (from ADR 0020)
+- Route per page. Use native extraction for text pages and OCR for eligible scan pages, preserving page order. Distinguish a document with separate text and scan pages from a single page containing both; only claim mixed-content coverage where tests prove it. Preserve native text when OCR fails and mark omitted pages or regions explicitly as partial, not complete success. If nothing can be extracted, return typed non-success. Report real OCR confidence when available, not a fabricated value for native or failed pages; label recognized text approximate and unredacted.
+- Add bounded decode/inference tests and a release benchmark on the intended minimum Windows hardware (plus Linux). Include clean, skewed, low-contrast, small-print and table scans. Record character error rate, errors in dates and amounts, page latency and peak memory. Run two independent gates: (1) scanned PDFs and (2) standalone images, each with its own corpus and thresholds agreed before using the results. Either can pass alone and enable its input type; if a gate fails, keep that input unavailable and native conversion available. Do not infer a hardware cutoff from a single timing.
 
-- Text PDF → Markdown contains known body phrases in source order;
-  larger heading text becomes a Markdown heading, body text does not.
-- Image-only PDF with models → OCR'd Markdown with `Ocr` provenance and
-  confidence; without models → `unsupported`, not empty success.
-- Mixed PDF → native text pages native, scanned pages OCR'd only.
-- DOCX with heading styles, bulleted/numbered lists and a table →
-  headings, list items, Markdown table with the same row/column count.
-- Limit breach rejected with an error before full expansion.
-- Malformed/truncated inputs error without panic; in hostile-input sweep.
-- CLI and MCP results include the `unredacted` label; MCP refuses
-  missing roots and out-of-root paths.
-- Dependency tree contains no network client; crate has no `unsafe`.
+**Exit:** a synthetic scan produces checked text with page provenance while offline; missing/bad models, blank pages and unsupported layouts are reported truthfully; quality, resource and licensing gates are recorded.
 
-## Checks (per AGENTS.md)
+## 3. Add MCP after admission is settled
 
-`cargo fmt --all --check`,
-`cargo clippy --workspace --all-targets --locked -- -D warnings`,
-`cargo test --workspace --locked` (via `scripts/cargo-local.sh`).
+**Files:** `apps/convert-cli/` plus a separate reviewed contract change under `linchpin/contracts/shared/mcp/session-admission/` if required. Resolve the missing convert product identifier before publishing any MCP tool. Reuse the shared admission and filesystem boundary patterns, not another app's crate.
 
-## Effort estimate
+- Route the CLI and MCP through the same registered conversion command. Require both automation roots and run admission before protocol startup. Accept input and output only inside their respective roots; fail without producing output on access denial. Test missing roots, denied admission, out-of-root paths and symlink escapes. Preserve the engine's unredacted, approximate, partial and unsupported states in structured results.
 
-One developer: Phase 1 ≈ 1–2 weeks, Phase 2 ≈ 1 week, Phase 3 ≈ 3–5 days
-(plus model provisioning), Phase 4 ≈ 2–3 days. The licence gate and the
-admission-contract decision are the main schedule risks, not the code.
+**Exit:** one admitted request converts a synthetic file within the roots; denied requests never read or write document data. GUI remains deferred.
+
+## Later: structured extraction (enterprise)
+
+Out of this plan. Firm-hosted in `ee/services/convert` under its own ADR: admin-defined schemas (receipts and invoices first) read from the same OCR output, with staff review before any field is usable. The M0b spike tests whether the layout and table JSON can feed it.
+
+## Verification for implementation PRs
+
+Run focused crate tests first, then the checks in `AGENTS.md` through `scripts/cargo-local.sh`: format, locked workspace Clippy/tests, and the existing Share and Sign WASM checks. Inspect the resolved feature tree with and without OCR and include Windows build and offline smoke evidence for the OCR PR. Append one progress fragment per change. Stop after the applicable exit criteria; do not fold in unrelated features.
