@@ -33,3 +33,4 @@ and browser Sign release still need qualification.
 | [0011 — Unsupported platforms](0011-unsupported-platforms.md) | Accepted. NixOS, Nix packaging and BSDs are outside Linchpin's supported platform scope. |
 | [0017 — Sign PWA drafts and recovery IDs](0017-sign-pwa-drafts-and-recovery-ids.md) | Proposed. Sign drafts and mail stay in the firm stack, with non-authorizing recovery IDs in the browser; narrows 0014 and 0015 for Sign only. |
 | [0018 — Staff workspace browser enhancements](0018-staff-workspace-browser-enhancement.md) | Accepted. Narrow presentation, local preview and same-tab navigation exception to ADR 0014; no product or release-policy change. |
+| [0020 — Free local document conversion to Markdown](0020-local-document-conversion.md) | Proposed. Single-file PDF/DOCX to Markdown, local and free; batch is enterprise. |
