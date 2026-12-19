@@ -1,0 +1,9 @@
+# Document conversion: M0 OCR spike
+
+A standalone spike (`investigations/doc-convert-ocr-spike/`, excluded from the workspace) builds `pdf_oxide` 0.3.78 with default features off and `ocr-tract` only. With the network disabled (`unshare -rn`) on Linux, it OCRs a synthetic PNG scan and a synthetic single-image PDF. Mean confidence is about 0.98, and text similarity to the ground truth is about 0.95. The misses are trailing full stops, a ruled line and one case flip. Each page takes about 3–4 s and peak memory stays under 270 MiB. The resolved tree adds only `tract-onnx` and `ndarray`. No HTTP client and no native inference runtime is present, and all 266 crates are on the licence allowlist. The release binary is about 34 MiB. Commands and raw output are in `investigations/doc-convert-ocr-spike/EVIDENCE.md`.
+
+The model set is `monkt/paddleocr-onnx` at commit `7b02d0a`: PP-OCRv3 detection, English PP-OCRv5 mobile recognition and its dictionary, all Apache-2.0. The files are provisioned outside Git. Provenance and SHA-256 digests are recorded with the files. The library's default detection source (`deepghs/paddleocr`) is rejected because its licence is not on the allowlist.
+
+`ocr_page` and `extract_text_with_ocr` choose only the largest embedded image. When equal-sized tiles tie, they pick the last one. On a two-tile page they returned no text. OCR must therefore run `OcrEngine::ocr_image` on each embedded image. Standalone images use the same call, so image input needs no separate engine.
+
+Open: Windows. `cargo check` for Windows targets fails in a build script for `psm`, a `tract` dependency, because this host has no Windows C toolchain. Windows build and runtime are unverified. The accuracy cost of pairing the v3 detection model with the v5 recognition model is unmeasured beyond this fixture. The M2 quality gate remains.

@@ -1,0 +1,22 @@
+# M0 spike (ADR 0020 / docs/plans). Standalone: excluded from the root
+# workspace, own lockfile. Not production code.
+# Also listed in the root workspace `exclude`; this empty table makes the
+# discovery robust when the checkout is a git worktree nested under the repo.
+[workspace]
+
+[package]
+name = "doc-convert-ocr-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "ocr-spike"
+path = "src/main.rs"
+
+[dependencies]
+pdf_oxide = { version = "=0.3.78", default-features = false, features = ["ocr-tract"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[profile.release]
+opt-level = 3

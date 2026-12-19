@@ -1,0 +1,4 @@
+pdf_oxide v0.3.78
+└── pdf_oxide feature "ocr-tract"
+    └── doc-convert-ocr-spike v0.0.0 (/home/romeshh/orca/workspaces/linchpin-client/dev/.worktrees/spike-doc-convert-ocr-m0/investigations/doc-convert-ocr-spike)
+        └── doc-convert-ocr-spike feature "default" (command-line)

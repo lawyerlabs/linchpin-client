@@ -1,0 +1,31 @@
+spans=7 conf_min=0.9682 conf_mean=0.9844 total_conf=0.9844 elapsed_ms=3977
+  span[0] conf=0.9987 text="30 April 2026, by cheque payable to the firm"
+  span[1] conf=0.9707 text="A. Example, Barrister & Solicitor"
+  span[2] conf=0.9682 text="AGREEMENT dated 12 March 2026"
+  span[3] conf=0.9760 text="1. The Client shall pay $4,250.00 on or before"
+  span[4] conf=0.9997 text="Signed:"
+  span[5] conf=0.9791 text="and John Q. Sample, of the City of Toronto"
+  span[6] conf=0.9982 text="THIS AGREEMENT is made between Sample Holdings Inc"
+	Command being timed: "/home/romeshh/.cache/linchpin-apps/target-doc-convert-ocr-spike/release/ocr-spike image /home/romeshh/.cache/linchpin-apps/ocr-models/monkt-ppocr-en/ch_PP-OCRv3_det.onnx /home/romeshh/.cache/linchpin-apps/ocr-models/monkt-ppocr-en/en_PP-OCRv5_mobile_rec.onnx /home/romeshh/.cache/linchpin-apps/ocr-models/monkt-ppocr-en/en_PP-OCRv5_dict.txt fixtures/out/scan.png"
+	User time (seconds): 3.70
+	System time (seconds): 0.26
+	Percent of CPU this job got: 97%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:04.05
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 196164
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 0
+	Minor (reclaiming a frame) page faults: 111687
+	Voluntary context switches: 2
+	Involuntary context switches: 491
+	Swaps: 0
+	File system inputs: 240
+	File system outputs: 0
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

@@ -1,0 +1,4 @@
+Licence scan — cargo metadata --format-version 1; allowlist per rule 26
+total packages: 266
+not on allowlist: 1
+  doc-convert-ocr-spike 0.0.0: ''
