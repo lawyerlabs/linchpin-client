@@ -35,4 +35,5 @@ and browser Sign release still need qualification.
 | [0018 — Staff workspace browser enhancements](0018-staff-workspace-browser-enhancement.md) | Accepted. Narrow presentation, local preview and same-tab navigation exception to ADR 0014; no product or release-policy change. |
 | [0019 — Per-module entitlements](0019-per-module-entitlements.md) | Proposed. One receipt per module; LP2 stays valid. Needs owner approval. |
 | [0020 — Free local document conversion to Markdown](0020-local-document-conversion.md) | Proposed. Single-file PDF/DOCX to Markdown, local and free; batch is enterprise. |
+| [0021 — Firm-hosted redaction](0021-firm-hosted-redaction.md) | Proposed. Redaction runs only on firm-controlled infrastructure; free tier 5 documents/month. |
 | [0022 — Linchpin Capture, bot-free local meeting notes](0022-local-meeting-capture.md) | Proposed. Local recording and transcription; deferred until firm demand. |
