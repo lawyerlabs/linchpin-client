@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 use super::{
     PilotError, PullError, full_id,
     mail_init::{self, Provided},
-    resume, serve_policy,
+    recipient, resume, serve_policy,
     staff_journal::{self, Binding, Event, JournalError, LegacyRecord, Opened, StaffJournal, Step},
     tailscale_device::{CLI, SOCKET, StaffDevice, capture, wslc_path},
     wslc::{PreparedImages, run_wslc, run_wslc_stdin},
@@ -286,6 +286,16 @@ pub fn start(
     if owner_mail.is_none() && mail_init::PRODUCTION {
         return Err(PilotError::OwnerMail(mail_init::MailInitError::OwnerMailInput));
     }
+    // A production build requires the real firm recipient URL; it never announces
+    // the synthetic fixture. A supplied URL is validated either build. The staff
+    // node's own hostname is never accepted (operator decision #4). Read here,
+    // not threaded through the launcher: the URL is not a secret, and a
+    // parameter would exceed the denied `too_many_arguments` bound.
+    let recipient = match recipient::from_env().map_err(PilotError::Recipient)? {
+        Some(text) => recipient::public_url(&text, &device.hostname).map_err(PilotError::Recipient)?.into_string(),
+        None if mail_init::PRODUCTION => return Err(PilotError::Recipient(recipient::RecipientError::Missing)),
+        None => recipient::FIXTURE_RECIPIENT_URL.to_owned(),
+    };
     let wslc = wslc_path()?;
     let helper = images.image_id("init").ok_or(PullError)?;
     let auth = images.image_id("auth").ok_or(PullError)?;
@@ -299,25 +309,22 @@ pub fn start(
     let share_mount = format!("type=volume,source={prefix}-share,target=/state");
     let share_init = format!("type=volume,source={prefix}-share,target=/share");
     let network = format!("container:{}", device.container_id);
-    let args: [&[&str]; 3] = [
-        &["serve", "--config", "/fixture/auth.json", "--admission"],
-        &["--config", "/fixture/web.json"],
-        &[
-            "serve",
-            "--db",
-            "/state/data/share.sqlite",
-            "--blobs",
-            "/state/data/blobs",
-            "--listen",
-            "127.0.0.1:8081",
-            "--recipient-listen",
-            "127.0.0.1:8082",
-            "--public-url",
-            "https://recipient.example.invalid",
-            "--viewer-dir",
-            "/opt/linchpin/share-viewer",
-        ],
+    let share_args: [&str; 13] = [
+        "serve",
+        "--db",
+        "/state/data/share.sqlite",
+        "--blobs",
+        "/state/data/blobs",
+        "--listen",
+        "127.0.0.1:8081",
+        "--recipient-listen",
+        "127.0.0.1:8082",
+        "--public-url",
+        recipient.as_str(),
+        "--viewer-dir",
+        "/opt/linchpin/share-viewer",
     ];
+    let args: [&[&str]; 3] = [&["serve", "--config", "/fixture/auth.json", "--admission"], &["--config", "/fixture/web.json"], &share_args];
     let mounts: [&[&str]; 3] = [&[&auth_mount, &fixture_read], &[&fixture_read], &[&share_mount]];
     let stem = device.root.join("staff-stack");
 

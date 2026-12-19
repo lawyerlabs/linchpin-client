@@ -13,6 +13,7 @@ pub mod mail_init;
 pub mod operation;
 #[cfg(target_os = "linux")]
 pub mod outcome;
+pub mod recipient;
 #[cfg(any(windows, test))]
 pub mod resume;
 #[cfg(any(windows, test))]
@@ -63,6 +64,11 @@ pub enum PilotError {
     /// within the retry bound. The health strings are never quoted.
     #[cfg(any(windows, test))]
     DeviceHealth,
+    /// The firm recipient public URL could not be prepared (absent in a
+    /// production build, or not a plain https host, or a reserved/staff host).
+    /// The inner value names the fixed reason and never quotes the input.
+    #[cfg(any(windows, test))]
+    Recipient(recipient::RecipientError),
 }
 
 impl From<PullError> for PilotError {
