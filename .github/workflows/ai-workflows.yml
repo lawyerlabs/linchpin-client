@@ -2,7 +2,7 @@ name: AI workflows
 
 on:
   push:
-    branches: [linchpin-apps-dev]
+    branches: [prepare/linchpin-client, dev]
     paths:
       - "ee/services/ai-workflows/**"
       - "apps/admin/**"
@@ -16,7 +16,7 @@ on:
       - "Cargo.lock"
       - ".cargo/**"
   pull_request:
-    branches: [linchpin-apps-dev]
+    branches: [prepare/linchpin-client, dev]
     paths:
       - "ee/services/ai-workflows/**"
       - "apps/admin/**"

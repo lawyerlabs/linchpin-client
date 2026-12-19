@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -56,7 +57,15 @@ func sign(key ed25519.PrivateKey, keyID string, manifest []byte) ([]byte, error)
 	}
 	signature := base64.StdEncoding.EncodeToString(ed25519.Sign(key, append([]byte(domain), manifest...)))
 	idJSON, _ := json.Marshal(keyID)
-	envelope := fmt.Sprintf("{\n  \"key_id\": %s,\n  \"manifest\": %s,\n  \"signature\": %q\n}\n", idJSON, manifest, signature)
+	// Concatenated, not formatted into a template: the manifest must stay byte-exact, because
+	// Setup verifies the signature over the raw bytes it reads back (release.rs RawValue).
+	envelope := []byte("{\n  \"key_id\": ")
+	envelope = append(envelope, idJSON...)
+	envelope = append(envelope, ",\n  \"manifest\": "...)
+	envelope = append(envelope, manifest...)
+	envelope = append(envelope, ",\n  \"signature\": "...)
+	envelope = append(envelope, strconv.Quote(signature)...)
+	envelope = append(envelope, "\n}\n"...)
 	if len(envelope) > maxEnvelope {
 		return nil, fmt.Errorf("envelope is %d bytes; Setup accepts at most %d", len(envelope), maxEnvelope)
 	}
