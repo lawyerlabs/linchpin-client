@@ -1,0 +1,4 @@
+=== page 0: type=ScannedPage needs_ocr=true images=1
+--- explicit image[0] 2550x3300 text: AGREEMENT dated 12 March 2026 THIS AGREEMENT is made between Sample Holdings Inc and John Q. Sample, of the City of Toronto 1. The Client shall pay $4,250.00 on or before 30 April 2026, by cheque payable to the firm Signed: A. Example, Barrister & Solicitor
+--- ocr_page(largest-image helper) text: AGREEMENT dated 12 March 2026 THIS AGREEMENT is made between Sample Holdings Inc and John Q. Sample, of the City of Toronto 1. The Client shall pay $4,250.00 on or before 30 April 2026, by cheque payable to the firm Signed: A. Example, Barrister & Solicitor
+--- ocr::extract_text_with_ocr text: AGREEMENT dated 12 March 2026 THIS AGREEMENT is made between Sample Holdings Inc and John Q. Sample, of the City of Toronto 1. The Client shall pay $4,250.00 on or before 30 April 2026, by cheque payable to the firm Signed: A. Example, Barrister & Solicitor

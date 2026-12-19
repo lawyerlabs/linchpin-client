@@ -1,0 +1,26 @@
+# M0 spike (ADR 0020 / docs/plans). Standalone: excluded from the root
+# workspace, own lockfile. Not production code.
+# Also listed in the root workspace `exclude`; this empty table makes the
+# discovery robust when the checkout is a git worktree nested under the repo.
+[workspace]
+
+[package]
+name = "doc-convert-ocr-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "ocr-spike"
+path = "src/main.rs"
+
+[dependencies]
+pdf_oxide = { version = "=0.3.78", default-features = false, features = ["ocr-tract"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# M0b: structured JSON output. serde is already a transitive dep of pdf_oxide;
+# serde_json is new. Both MIT OR Apache-2.0 (recorded in EVIDENCE.md / licenses).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
