@@ -1,4 +1,4 @@
-//! Own one private staff device for the Windows pilot.
+//! Own the private staff and recipient Tailscale devices for the Windows pilot.
 use std::{
     fs::{self, File, OpenOptions},
     io::{BufReader, Read, Seek, SeekFrom, Write},
@@ -119,12 +119,29 @@ pub(super) fn persist(file: &mut File, value: &str) -> Result<(), PullError> {
     file.write_all(value.as_bytes()).and_then(|()| file.sync_all()).map_err(|_| PullError)
 }
 
+/// Connects the private staff device for the Windows pilot.
+pub fn connect(images: &PreparedImages, approval: impl FnMut(ApprovalLink)) -> Result<StaffDevice, PilotError> {
+    connect_device(images, approval, "staff-device", "staff")
+}
+
+/// Connects the firm recipient device on its own dedicated node (operator
+/// decision #4). Only the persisted state file and container name differ from
+/// [`connect`]; the flow itself is shared.
+pub fn connect_recipient(images: &PreparedImages, approval: impl FnMut(ApprovalLink)) -> Result<StaffDevice, PilotError> {
+    connect_device(images, approval, "recipient-device", "recipient")
+}
+
 /// Creates a device once, or resumes the exact saved container and identity.
 /// A saved hostname pins reconnection to the same tailnet and node: a device
 /// that reappears elsewhere fails closed as untrusted saved state. An
 /// interrupted creation with no recorded container ID requires operator
 /// recovery.
-pub fn connect(images: &PreparedImages, mut approval: impl FnMut(ApprovalLink)) -> Result<StaffDevice, PilotError> {
+fn connect_device(
+    images: &PreparedImages,
+    mut approval: impl FnMut(ApprovalLink),
+    state_file: &str,
+    container_suffix: &str,
+) -> Result<StaffDevice, PilotError> {
     let image = images.image_id("tailscale").ok_or(PullError)?;
     let wslc = wslc_path()?;
     let local = winsafe::SHGetKnownFolderPath(&winsafe::co::KNOWNFOLDERID::LocalAppData, winsafe::co::KF::DEFAULT, None).map_err(|_| PullError)?;
@@ -134,7 +151,7 @@ pub fn connect(images: &PreparedImages, mut approval: impl FnMut(ApprovalLink)) 
     }
     let root = local.join("LinchpinWindowsPilot");
     fs::create_dir_all(&root).map_err(|_| PullError)?;
-    let mut intent = OpenOptions::new().read(true).append(true).create(true).open(root.join("staff-device")).map_err(|_| PullError)?;
+    let mut intent = OpenOptions::new().read(true).append(true).create(true).open(root.join(state_file)).map_err(|_| PullError)?;
     intent.try_lock().map_err(|_| PullError)?;
     let mut raw = Vec::new();
     (&intent).take(1025).read_to_end(&mut raw).map_err(|_| PullError)?;
@@ -158,7 +175,7 @@ pub fn connect(images: &PreparedImages, mut approval: impl FnMut(ApprovalLink)) 
                 "--pull",
                 "never",
                 "--name",
-                &format!("linchpin-{token}-staff"),
+                &format!("linchpin-{token}-{container_suffix}"),
                 "--restart",
                 "always",
                 "--label",
