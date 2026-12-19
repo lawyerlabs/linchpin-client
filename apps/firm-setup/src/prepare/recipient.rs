@@ -21,8 +21,10 @@ pub const RECIPIENT_URL_ENV: &str = "LINCHPIN_RECIPIENT_URL";
 /// Overall bound: `https://` + a 253-byte host + `:` + a five-digit port.
 const MAX_LENGTH: usize = 8 + 253 + 1 + 5;
 
-/// Operator decision #4: the recipient edge funnels only on these ports.
-const FUNNEL_PORTS: [u16; 3] = [443, 8443, 10000];
+/// The public ports Tailscale Funnel allows: the recipient edge funnels only on
+/// these (operator decision #4). Owned here; `recipient_policy` reuses it so the
+/// recipient-URL check and the serve-status policy cannot drift apart.
+pub(crate) const FUNNEL_PORTS: [u16; 3] = [443, 8443, 10000];
 
 /// A validated, normalized recipient URL: `https://host[:port]` with a lowercased
 /// host and no path, query or fragment.
