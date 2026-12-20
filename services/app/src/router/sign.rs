@@ -735,7 +735,7 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
             return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "firm_mail_unavailable"));
         }
         let text = invitation_text(&a, &draft.package)?;
-        deliver_slot(&a, &id, &owner, &sub, &draft.package, (text.0.as_str(), text.1.as_str()), slot, confirm_duplicate);
+        deliver_slot(&a, &id, &owner, &sub, &draft.package, (text.0.as_str(), text.1.as_str()), (slot, confirm_duplicate));
         a.phase(&first, op, Phase::Disclosure, &sub.request_id, Some(&owner))?;
         Ok(accepted(&a, &id))
     })
@@ -750,8 +750,7 @@ fn deliver_slot(
     sub: &Submission,
     package: &serde_json::Value,
     (subject, message): (&str, &str),
-    slot: u8,
-    confirm_duplicate: bool,
+    (slot, confirm_duplicate): (u8, bool),
 ) {
     let Some(mail) = &a.sign.mail else { return };
     let Ok(expected) = mailboxes(package) else { return };
@@ -765,10 +764,10 @@ fn deliver_slot(
     };
     let existing =
         sub.ledger.iter().find(|e| e.kind == crate::sign_drafts::LedgerKind::Invitation && e.slot == crate::sign_drafts::LedgerSlot::Index(slot));
-    if let Some(entry) = existing {
-        if entry.outcome.is_some() || !confirm_duplicate {
-            return;
-        }
+    if let Some(entry) = existing
+        && (entry.outcome.is_some() || !confirm_duplicate)
+    {
+        return;
     }
     let Ok(link) = a.sign.firm.recipient_link(request, owner, recipient.id) else { return };
     if a.check(SignOperation::SubmissionSend, Phase::Effect, request, Some(owner)).is_err() {
