@@ -1,5 +1,10 @@
 # Linchpin apps development base
 
+> **Branch model note.** The branch narrative below is historical. For current
+> PR targets, follow `AGENTS.md` (`## This repository: Linchpin Client`): feature
+> and fix branches start from and target `origin/dev` in `lawyerlabs/linchpin-client`.
+> `prepare/linchpin-client` and `linchpin-apps-dev` are not development destinations.
+
 `linchpin-apps-dev` is the integration branch for Sign, Share, Admin, Auth and
 their supporting services. WordCraft and PDFCraft source lives elsewhere.
 Changes scoped to the extracted workspace target this branch. Monorepo `dev`
