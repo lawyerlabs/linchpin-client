@@ -76,6 +76,9 @@ jobs:
           args=()
           for package in "${packages[@]}"; do args+=(-p "$package"); done
           cargo test "${args[@]}" --locked
+      - name: Graph evaluator formatting
+        if: steps.select.outputs.graph == 'true'
+        run: cargo fmt --manifest-path ee/crates/graph/eval/Cargo.toml --all --check
       - name: Graph evaluator lint
         if: steps.select.outputs.graph == 'true'
         run: cargo clippy --manifest-path ee/crates/graph/eval/Cargo.toml --all-targets --locked -- -D warnings
