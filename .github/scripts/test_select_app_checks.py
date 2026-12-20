@@ -63,6 +63,10 @@ class SelectionTests(unittest.TestCase):
     def test_deleted_crate_unknown_to_current_graph_checks_all(self):
         self.assertEqual(self.selected(["crates/removed/src/lib.rs"]), list(selection.GROUPS))
 
+    def test_service_move_pair_keeps_full_coverage(self):
+        paths = ["services/linchpin-web/src/router.rs", "services/app/src/router.rs"]
+        self.assertEqual(self.selected(paths), list(selection.GROUPS))
+
     def test_cross_app_move_checks_both_owners(self):
         self.assertEqual(self.selected(["apps/sign/src/old.rs", "apps/admin/src/new.rs"]), ["sign", "admin"])
 
