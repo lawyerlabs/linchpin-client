@@ -5,11 +5,11 @@
     "release_id": "synthetic-interop", "revision": 9007199254740991,
     "release_type": "security", "state": "published",
     "images": [
-      {"role": "staff-web", "reference": "ghcr.io/lawyerlabs/linchpin/staff-web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+      {"role": "app", "reference": "ghcr.io/lawyerlabs/linchpin/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
       {"role": "auth", "reference": "ghcr.io/lawyerlabs/linchpin/auth@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
       {"role": "share", "reference": "ghcr.io/lawyerlabs/linchpin/share@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
       {"role": "signing", "reference": "ghcr.io/lawyerlabs/linchpin/signing@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
     ]
   },
-  "signature": "k2CfbizJkHG1C8ygkCiEytszu4ilp7yPSwSyuOWdq95QJHqKqRJUWhN98vApn0g61qXYIbyILT4EOt4cRWlwCA=="
+  "signature": "VLXXkVG80PiUjt7qpec74j0U0x2zgZe+OKTqwLny4attzl9wrtrrFJyyaD72D7P7/RWaPlGvEYP8g+cR0mPyAg=="
 }

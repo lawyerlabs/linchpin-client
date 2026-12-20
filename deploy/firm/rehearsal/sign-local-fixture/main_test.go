@@ -35,7 +35,7 @@ func TestSigningAcceptsOnlyMeasuredCanonicalRows(t *testing.T) {
 	b, _ = json.Marshal(tagged)
 	invalid = append(invalid, b)
 	invalid = append(invalid, []byte(strings.Replace(string(valid), `"role":`, `"unexpected":1,"role":`, 1)))
-	invalid = append(invalid, []byte(strings.Replace(string(valid), `"role":`, `"role":"linchpin-web","role":`, 1)))
+	invalid = append(invalid, []byte(strings.Replace(string(valid), `"role":`, `"role":"app","role":`, 1)))
 	for _, input := range invalid {
 		if _, err := sign(bytes.NewReader(input)); err == nil {
 			t.Fatalf("accepted invalid input: %.100s", input)

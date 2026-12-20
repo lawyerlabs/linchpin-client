@@ -1,4 +1,4 @@
-//! `linchpin-web`: Linchpin staff browser PWA — session bridge and front door.
+//! `linchpin-app`: Linchpin staff browser PWA — session bridge and front door.
 //!
 //! Reads a JSON config file given as `--config FILE`.  Binds on a loopback
 //! port; `tailscale serve` proxies the public HTTPS surface to it.
@@ -7,19 +7,19 @@
 //! cookie.  The service exchanges it for a short-lived delegated token
 //! server-side; the session token and delegated token never reach the browser.
 
-use linchpin_auth_client::members::MembersClient;
-use linchpin_auth_client::{Secret, Server, Trust, admission::PlanProduct, session_bridge::SessionBridge};
-use linchpin_web::{
+use linchpin_app::{
     config::Config,
     people::{Members, ShareManagement, ShareManagementClient},
     router,
 };
+use linchpin_auth_client::members::MembersClient;
+use linchpin_auth_client::{Secret, Server, Trust, admission::PlanProduct, session_bridge::SessionBridge};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-const USAGE: &str = "usage: linchpin-web --config FILE";
+const USAGE: &str = "usage: linchpin-app --config FILE";
 
 struct StderrLogger;
 impl log::Log for StderrLogger {
@@ -135,7 +135,7 @@ fn main() -> ExitCode {
                 Ok(s) => s,
                 Err(_) => return fail("plan.share_origin must be an https:// URL"),
             };
-            use linchpin_web::plan::{PlanExchange, ProductPlanBridge};
+            use linchpin_app::plan::{PlanExchange, ProductPlanBridge};
             let bridge = ProductPlanBridge::new_with_auth_trust(
                 server.clone(),
                 sign_cred,
@@ -195,7 +195,7 @@ fn main() -> ExitCode {
             if !is_uuid {
                 return fail("licence.deployment_id must be a UUID");
             }
-            use linchpin_web::licence::{HttpLicenceAuthority, load_credential};
+            use linchpin_app::licence::{HttpLicenceAuthority, load_credential};
             let cred = match load_credential(&lc.credential_file) {
                 Ok(c) => c,
                 Err(e) => return fail(&format!("licence credential: {e}")),
@@ -208,7 +208,7 @@ fn main() -> ExitCode {
     };
     let sign_drafts = sign.as_ref().and_then(|sign| sign.drafts.clone());
     let firm_settings = match config.sign.as_ref() {
-        Some(sc) => match linchpin_web::firm_settings::FirmSettingsStore::open(&sc.state_dir) {
+        Some(sc) => match linchpin_app::firm_settings::FirmSettingsStore::open(&sc.state_dir) {
             Ok(store) => Some(Arc::new(store)),
             Err(e) => return fail(&format!("sign.state_dir (firm settings): {e}")),
         },
@@ -269,8 +269,8 @@ async fn shutdown() {
 }
 
 /// Validates the `share` block and loads its files. Errors name the field, never a secret.
-fn build_share(sc: &linchpin_web::config::ShareConfig, server: &Server, installation: &str, trust: &Trust) -> Result<router::ShareState, String> {
-    use linchpin_web::share;
+fn build_share(sc: &linchpin_app::config::ShareConfig, server: &Server, installation: &str, trust: &Trust) -> Result<router::ShareState, String> {
+    use linchpin_app::share;
     share::check_staff_origin(&sc.staff_origin).map_err(str::to_owned)?;
     share::check_public_origin(&sc.public_origin).map_err(str::to_owned)?;
     let cred = read_cred(&sc.credential_file).map_err(|e| format!("cannot read share.credential_file: {e}"))?;
@@ -286,14 +286,14 @@ fn build_share(sc: &linchpin_web::config::ShareConfig, server: &Server, installa
 
 /// Build the Sign boundary from server-owned configuration, never browser headers.
 fn build_sign(
-    sc: &linchpin_web::config::SignConfig,
-    licence: Option<&linchpin_web::config::LicenceConfig>,
+    sc: &linchpin_app::config::SignConfig,
+    licence: Option<&linchpin_app::config::LicenceConfig>,
     server: &Server,
     issuer: &str,
     trust: &Trust,
 ) -> Result<Option<router::SignState>, String> {
+    use linchpin_app::{firm_sign, licence::load_credential, share::ModuleFiles};
     use linchpin_auth_client::admission::SignAdmission;
-    use linchpin_web::{firm_sign, licence::load_credential, share::ModuleFiles};
     let (origin, file, installation_id) = match (&sc.firm_origin, &sc.credential_file, &sc.installation_id) {
         (Some(origin), Some(file), Some(installation)) => (origin, file, installation),
         (None, None, None) if sc.mail.is_none() => {
@@ -316,9 +316,9 @@ fn build_sign(
     let firm_credential = load_credential(&licence.credential_file).map_err(|_| "cannot load firm credential")?;
     let firm = firm_sign::FirmSign::new(origin, licence.deployment_id.clone(), Arc::new(firm_credential));
     let files = ModuleFiles::load(&sc.module_dir, "sign").map_err(|_| "cannot load sign.module_dir")?;
-    let drafts = linchpin_web::sign_drafts::DraftStore::open(&sc.state_dir).map_err(|e| format!("sign.state_dir: {e}"))?;
+    let drafts = linchpin_app::sign_drafts::DraftStore::open(&sc.state_dir).map_err(|e| format!("sign.state_dir: {e}"))?;
     // Reads the SMTP password file now, so a missing secret refuses the start.
-    let mail = sc.mail.as_ref().map(linchpin_web::sign_mail::transport).transpose()?;
+    let mail = sc.mail.as_ref().map(linchpin_app::sign_mail::transport).transpose()?;
     Ok(Some(router::SignState {
         exchange: Arc::new(exchange),
         admission: Arc::new(admission),
@@ -332,8 +332,8 @@ fn build_sign(
 
 /// Auth admission clients for licence actions, on the plan credentials.
 fn build_admission(
-    pc: &linchpin_web::config::PlanConfig,
-    ad: &linchpin_web::config::AdmissionConfig,
+    pc: &linchpin_app::config::PlanConfig,
+    ad: &linchpin_app::config::AdmissionConfig,
     server: &Server,
     issuer: &str,
     trust: &Trust,
@@ -400,7 +400,7 @@ mod tests {
 
     #[test]
     fn auth_ca_is_optional_and_invalid_roots_fail_closed() {
-        let config = r#"{"listen":"127.0.0.1:7000","auth_origin":"https://localhost:8443","auth_installation_id":"lpa_test","audience":"linchpin:web:session","service_credential_file":"unused","expected_hostname":"localhost"}"#;
+        let config = r#"{"listen":"127.0.0.1:7000","auth_origin":"https://localhost:8443","auth_installation_id":"lpa_test","audience":"linchpin:app:session","service_credential_file":"unused","expected_hostname":"localhost"}"#;
         let parsed: Config = serde_json::from_str(config).unwrap();
         assert!(parsed.auth_ca_file.is_none());
         assert!(matches!(load_auth_trust(None).unwrap(), Trust::Platform));
@@ -411,13 +411,13 @@ mod tests {
         let server = Server::parse("https://localhost:8443").unwrap();
         for pem in [b"".as_slice(), b"not a certificate"] {
             let trust = Trust::Roots(Arc::new(pem.to_vec()));
-            assert!(SessionBridge::new(server.clone(), &trust, Secret::from_string("0".repeat(64)), "linchpin:web:session", "lpa_test").is_err());
+            assert!(SessionBridge::new(server.clone(), &trust, Secret::from_string("0".repeat(64)), "linchpin:app:session", "lpa_test").is_err());
         }
     }
 
     #[test]
     fn auth_ca_file_read_is_bounded_and_missing_fails() {
-        let dir = std::env::temp_dir().join(format!("linchpin-web-ca-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("linchpin-app-ca-test-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let file = dir.join("ca.pem");
         assert!(load_auth_trust(Some(&file)).is_err());

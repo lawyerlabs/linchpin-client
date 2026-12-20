@@ -90,7 +90,7 @@ fn foreign_or_partial_record_is_never_replaced() {
 #[test]
 fn unbound_existing_record_fails_closed() {
     let root = tempfile::tempdir().unwrap();
-    let bytes = br#"{"format":1,"attempt":1,"terminal":{"Prepared":{"verified_roles":["linchpin-web","auth","share","init","backup","tailscale"]}}}"#;
+    let bytes = br#"{"format":1,"attempt":1,"terminal":{"Prepared":{"verified_roles":["app","auth","share","init","backup","tailscale"]}}}"#;
     fs::write(root.path().join(RECORD), bytes).unwrap();
     assert_eq!(status(root.path()), Err(Error::Corrupt));
     assert_eq!(begin(root.path()).err(), Some(Error::Corrupt));

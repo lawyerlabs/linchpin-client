@@ -5,7 +5,7 @@ Status: In development. Last updated 2026-12-20.
 ## Intended customer workflow
 
 - **Manage the firm in the browser.** The administrator signs in to the
-  firm's Linchpin Web workspace over the firm's Tailscale network.
+  firm's Linchpin browser application workspace over the firm's Tailscale network.
 - **Keep deployment separate from access.** Provisioning the firm stack and
   enrolling it in the firm's tailnet are operator tasks, not alternate ways
   for staff to use Linchpin. The full onboarding workflow is not qualified.

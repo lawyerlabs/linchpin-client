@@ -16,7 +16,7 @@ import (
 
 const maxInput = 8192
 
-var roles = [...]string{"linchpin-web", "auth", "share", "init", "backup", "tailscale"}
+var roles = [...]string{"app", "auth", "share", "init", "backup", "tailscale"}
 
 type image struct {
 	Role      string `json:"role"`

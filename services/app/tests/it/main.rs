@@ -4,12 +4,12 @@ use axum::{
     body::Body,
     http::{Request, StatusCode, header},
 };
-use linchpin_auth_client::{Error as AuthError, Result as AuthResult, Secret, admission::PlanProduct, plan::PlanSnapshot};
-use linchpin_web::{
+use linchpin_app::{
     licence::{LicenceAuthority, LicenceError, Receipt},
     plan::{PlanBridgeError, PlanExchange},
     router::{AppState, Exchange, LicenceState, routes},
 };
+use linchpin_auth_client::{Error as AuthError, Result as AuthResult, Secret, admission::PlanProduct, plan::PlanSnapshot};
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -837,7 +837,7 @@ async fn admin_activate_unknown_product_is_404() {
 
 // ── browser Share proxy (#279) ───────────────────────────────────────────────
 
-use linchpin_web::{
+use linchpin_app::{
     router::ShareState,
     share::{ForwardError, Method, ModuleFiles, Reply, ShareExchange, ShareForward, Upstream},
 };
@@ -1287,7 +1287,7 @@ async fn proxy_delete_rejects_bad_id_without_upstream() {
 
 // ── real-socket forwarder (#279 review) ──────────────────────────────────────
 
-use linchpin_web::share::{HttpForward, check_public_origin};
+use linchpin_app::share::{HttpForward, check_public_origin};
 use std::io::{Read, Write};
 
 fn upstream_request() -> Upstream {
@@ -1556,8 +1556,8 @@ async fn licence_admin_page_has_labelled_controls_and_fingerprint() {
 
 #[test]
 fn licence_credential_file_is_created_private_and_reused() {
-    use linchpin_web::licence::load_or_create_credential;
-    let dir = std::env::temp_dir().join(format!("linchpin-web-cred-{}", std::process::id()));
+    use linchpin_app::licence::load_or_create_credential;
+    let dir = std::env::temp_dir().join(format!("linchpin-app-cred-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("credential");
     let _ = std::fs::remove_file(&path);
@@ -1587,8 +1587,8 @@ fn windows_fixture_plan_origins_satisfy_web_transport_validation() {
 
 #[test]
 fn licence_missing_credential_is_not_created_on_load() {
-    use linchpin_web::licence::load_credential;
-    let dir = std::env::temp_dir().join(format!("linchpin-web-missing-cred-{}", std::process::id()));
+    use linchpin_app::licence::load_credential;
+    let dir = std::env::temp_dir().join(format!("linchpin-app-missing-cred-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("credential");
@@ -1601,13 +1601,13 @@ fn licence_missing_credential_is_not_created_on_load() {
 
 mod firm_name {
     use super::*;
-    use linchpin_web::firm_settings::FirmSettingsStore;
+    use linchpin_app::firm_settings::FirmSettingsStore;
 
     fn store() -> (Arc<FirmSettingsStore>, std::path::PathBuf) {
         let mut raw = [0u8; 8];
         getrandom::fill(&mut raw).unwrap();
         let suffix: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-        let root = std::env::temp_dir().join(format!("linchpin-web-firm-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("linchpin-app-firm-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let dir = root.join(suffix);
         (Arc::new(FirmSettingsStore::open(&dir).unwrap()), dir)
@@ -1759,7 +1759,7 @@ mod firm_name {
         let stored = store.read().unwrap();
         assert!(stored.invite_subject.is_none() && stored.invite_message.is_none());
         let (_, page) = send_on(app, admin_get()).await;
-        assert!(page.contains(&format!("value=\"{}\"", linchpin_web::invite_template::DEFAULT_SUBJECT)));
+        assert!(page.contains(&format!("value=\"{}\"", linchpin_app::invite_template::DEFAULT_SUBJECT)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2131,12 +2131,12 @@ mod firm_name {
 
 mod sign_relay {
     use super::*;
-    use linchpin_auth_client::admission::{AdmissionError, Phase, SignGrant, SignOperation};
-    use linchpin_web::{
+    use linchpin_app::{
         firm_sign::{FirmError, FirmForward, Method as FirmMethod, Request as FirmRequest},
         router::{SignAuthorize, SignExchange, SignIdentity, SignState},
         share::{ModuleFiles, Reply},
     };
+    use linchpin_auth_client::admission::{AdmissionError, Phase, SignGrant, SignOperation};
 
     const USER: &str = "0123456789abcdef0123456789abcdef";
     const OTHER: &str = "fedcba9876543210fedcba9876543210";
@@ -2197,18 +2197,18 @@ mod sign_relay {
             self.calls.lock().unwrap().push((request.method, request.submission_id.into(), request.user_id.into(), request.body.to_vec()));
             self.answer.lock().unwrap().take().unwrap_or(Err(FirmError::NotSent))
         }
-        fn destination(&self, _: &str) -> Result<linchpin_web::firm_sign::Destination, FirmError> {
+        fn destination(&self, _: &str) -> Result<linchpin_app::firm_sign::Destination, FirmError> {
             if *self.fail_destination.lock().unwrap() {
                 return Err(FirmError::NotSent);
             }
-            Ok(linchpin_web::firm_sign::Destination {
+            Ok(linchpin_app::firm_sign::Destination {
                 destination_id: "synthetic-dest".into(),
                 destination_name: Some(self.name.clone()),
                 firm_mail_ready: true,
             })
         }
-        fn recipients(&self, _: &str, _: &str) -> Result<Vec<linchpin_web::firm_sign::Recipient>, FirmError> {
-            Ok(vec![linchpin_web::firm_sign::Recipient { id: 17, email: "signer@example.invalid".into(), signing_order: 1 }])
+        fn recipients(&self, _: &str, _: &str) -> Result<Vec<linchpin_app::firm_sign::Recipient>, FirmError> {
+            Ok(vec![linchpin_app::firm_sign::Recipient { id: 17, email: "signer@example.invalid".into(), signing_order: 1 }])
         }
         fn recipient_link(&self, _: &str, _: &str, _: u64) -> Result<zeroize::Zeroizing<String>, FirmError> {
             Ok(zeroize::Zeroizing::new("https://sign.example.invalid/sign/synthetic-token".into()))
@@ -2264,7 +2264,7 @@ mod sign_relay {
     pub(super) fn mount(answer: Result<Reply, FirmError>, dir: &sign_drafts::Dir) -> (AppState, Arc<Auth>, Arc<Firm>) {
         let (mut app, auth, firm) = state(answer);
         let cfg = Arc::get_mut(app.sign.as_mut().unwrap()).unwrap();
-        cfg.drafts = Some(Arc::new(linchpin_web::sign_drafts::DraftStore::open(&dir.0).unwrap()));
+        cfg.drafts = Some(Arc::new(linchpin_app::sign_drafts::DraftStore::open(&dir.0).unwrap()));
         cfg.mail = Some(Arc::new(linchpin_sendmail::FakeSink::new()));
         (app, auth, firm)
     }
@@ -2355,7 +2355,7 @@ mod sign_relay {
 
     #[tokio::test]
     async fn lost_response_recovers_after_reopen_without_a_second_post() {
-        use linchpin_web::{firm_sign::sha256_hex, sign_drafts::DraftStore};
+        use linchpin_app::{firm_sign::sha256_hex, sign_drafts::DraftStore};
         let mut random = [0; 16];
         getrandom::fill(&mut random).unwrap();
         let dir = std::env::temp_dir().join(format!("sign-http-{}", sha256_hex(&random)));
@@ -2428,7 +2428,7 @@ mod sign_relay {
 
     #[tokio::test]
     async fn invitation_uses_firm_subject_then_draft_message_then_server_link() {
-        use linchpin_web::{firm_settings::FirmSettingsStore, firm_sign::sha256_hex, sign_drafts::DraftStore};
+        use linchpin_app::{firm_settings::FirmSettingsStore, firm_sign::sha256_hex, sign_drafts::DraftStore};
         let mut random = [0; 16];
         getrandom::fill(&mut random).unwrap();
         let dir = std::env::temp_dir().join(format!("sign-invite-{}", sha256_hex(&random)));
@@ -2474,7 +2474,7 @@ mod sign_relay {
 
     #[tokio::test]
     async fn defaults_endpoint_returns_firm_message_or_built_in_default() {
-        use linchpin_web::{firm_settings::FirmSettingsStore, firm_sign::sha256_hex, invite_template::DEFAULT_MESSAGE, sign_drafts::DraftStore};
+        use linchpin_app::{firm_settings::FirmSettingsStore, firm_sign::sha256_hex, invite_template::DEFAULT_MESSAGE, sign_drafts::DraftStore};
         let mut random = [0; 16];
         getrandom::fill(&mut random).unwrap();
         let dir = std::env::temp_dir().join(format!("sign-defaults-{}", sha256_hex(&random)));
@@ -2510,7 +2510,7 @@ mod sign_relay {
 
     #[tokio::test]
     async fn corrupt_configured_settings_defaults_is_503_not_builtin() {
-        use linchpin_web::{firm_settings::FirmSettingsStore, invite_template::DEFAULT_MESSAGE};
+        use linchpin_app::{firm_settings::FirmSettingsStore, invite_template::DEFAULT_MESSAGE};
         let dir = sign_drafts::Dir::new();
         let (mut app, _, _) = sign_relay::mount(Err(FirmError::Unknown), &dir);
         app.firm_settings = Some(Arc::new(FirmSettingsStore::open(&dir.0).unwrap()));
@@ -2526,7 +2526,7 @@ mod sign_relay {
 
     #[tokio::test]
     async fn corrupt_settings_send_is_503_before_any_submission() {
-        use linchpin_web::{firm_settings::FirmSettingsStore, sign_drafts::DraftStore};
+        use linchpin_app::{firm_settings::FirmSettingsStore, sign_drafts::DraftStore};
         let dir = sign_drafts::Dir::new();
         let (mut app, auth, firm) = mount(Err(FirmError::Unknown), &dir);
         let sink = Arc::new(linchpin_sendmail::FakeSink::new());
@@ -2560,14 +2560,14 @@ mod sign_relay {
 
 mod destination_shell {
     use super::*;
+    use linchpin_app::firm_settings::FirmSettingsStore;
     use linchpin_auth_client::admission::{Phase, SignOperation};
-    use linchpin_web::firm_settings::FirmSettingsStore;
 
     fn store() -> (Arc<FirmSettingsStore>, std::path::PathBuf) {
         let mut raw = [0u8; 8];
         getrandom::fill(&mut raw).unwrap();
         let suffix: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-        let root = std::env::temp_dir().join(format!("linchpin-web-dest-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("linchpin-app-dest-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let dir = root.join(suffix);
         (Arc::new(FirmSettingsStore::open(&dir).unwrap()), dir)
@@ -2575,7 +2575,7 @@ mod destination_shell {
 
     /// Sign-enabled app with an admin session and an optional firm store.
     fn sign_app(store: Option<Arc<FirmSettingsStore>>, dir: &sign_drafts::Dir) -> (AppState, Arc<sign_relay::Auth>, Arc<sign_relay::Firm>) {
-        let (mut app, auth, firm) = sign_relay::mount(Ok(linchpin_web::share::Reply { status: 200, body: vec![] }), dir);
+        let (mut app, auth, firm) = sign_relay::mount(Ok(linchpin_app::share::Reply { status: 200, body: vec![] }), dir);
         app.firm_settings = store;
         (app, auth, firm)
     }
@@ -2722,7 +2722,7 @@ mod destination_shell {
 
 mod people {
     use super::*;
-    use linchpin_web::people::{
+    use linchpin_app::people::{
         Member, MemberDevice, MemberLink, MemberPasskey, Members, ShareAdd, ShareEnrolment, ShareManagement, ShareManagementError, ShareSender,
     };
     use std::sync::Mutex;
@@ -2902,9 +2902,9 @@ mod people {
             self.calls.lock().unwrap().push("code".into());
             Ok(ShareEnrolment { code: "SYNTH-SHARE-CODE".into(), expires_at: 0 })
         }
-        fn devices(&self, _: Secret, _: &str) -> Result<Vec<linchpin_web::people::ShareDevice>, ShareManagementError> {
+        fn devices(&self, _: Secret, _: &str) -> Result<Vec<linchpin_app::people::ShareDevice>, ShareManagementError> {
             let revoked = *self.revoked.lock().unwrap();
-            let mut devices = vec![linchpin_web::people::ShareDevice {
+            let mut devices = vec![linchpin_app::people::ShareDevice {
                 device_id: "dev_live".into(),
                 sender_id: "snd_test".into(),
                 name: "Laptop".into(),
@@ -2912,7 +2912,7 @@ mod people {
                 revoked_at: revoked.then_some(1),
             }];
             if *self.second_device.lock().unwrap() {
-                devices.push(linchpin_web::people::ShareDevice {
+                devices.push(linchpin_app::people::ShareDevice {
                     device_id: "dev_second".into(),
                     sender_id: "snd_test".into(),
                     name: "Tablet".into(),
@@ -2920,7 +2920,7 @@ mod people {
                     revoked_at: None,
                 });
             }
-            devices.push(linchpin_web::people::ShareDevice {
+            devices.push(linchpin_app::people::ShareDevice {
                 device_id: "dev_revoked".into(),
                 sender_id: "snd_test".into(),
                 name: "Old phone".into(),

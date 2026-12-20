@@ -13,13 +13,13 @@ verifies the exact envelope in the Rust test-only verifier, and refuses to run
 unless the verified rows match the measurements. It never trusts a tag for
 execution or turns on pulling.
 
-Supply disposable Auth, linchpin-web and Share images with their normal
+Supply disposable Auth, app and Share images with their normal
 entrypoints, a candidate edge image, and the two role-labelled images from
 `fixture_roles/launcher.py`. The edge check expects the Share viewer at
 `/opt/linchpin/share-viewer`. The already-cached Ubuntu helper specified in
 `deploy/firm-stack/rehearse_offline.py` must be available. This uses real local
 Docker containers and disposable state, not Docker preview alone. It runs the
-fixture roles, a fresh offline Auth/linchpin-web/Share smoke, then an internal
+fixture roles, a fresh offline Auth/app/Share smoke, then an internal
 bridge and edge rehearsal against the verified Share image. The latter prints
 `NON-READY` when Share is stopped and the recipient relay returns HTTP 502.
 Neither role fixtures nor that narrow readiness transition certify the entire
@@ -58,8 +58,8 @@ command is an unauthenticated draft for review, not a verifier interface.
 
 ## Intended topology, not an isolation guarantee
 
-Auth has separate TLS private and staff-facing loopback listeners; linchpin-web
-uses the private HTTPS origin and fixture CA. Linchpin Web and the Share sender
+Auth has separate TLS private and staff-facing loopback listeners; app
+uses the private HTTPS origin and fixture CA. Linchpin browser application and the Share sender
 listener use different loopback sockets. Share's recipient-only socket is on the
 proposed private bridge, and the recipient edge's proposed loopback relay points
 only there. No listener is published to the host. The bridge, relay inclusion in
@@ -74,7 +74,7 @@ synthetic and generated in a disposable private fixture environment; no real
 credentials, client documents, external services or persistent firm data are
 permitted. No fixture provisioning or host-path safety check exists here.
 
-Only linchpin-web's existing HTTP endpoint is named, and that probe would prove
+Only app's existing HTTP endpoint is named, and that probe would prove
 only that endpoint, not end-to-end health. Init, backup, edge, Auth and Share
 health are unavailable. In particular init has no successful one-shot evidence
 and backup has no verified-backup evidence: both are failures for readiness,

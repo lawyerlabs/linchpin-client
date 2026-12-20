@@ -42,13 +42,13 @@ def make_plan(images):
         'bindings': {
             'auth-private': '127.0.0.1:8080',
             'auth-staff': '127.0.0.1:8083',
-            'linchpin-web': '127.0.0.1:7000',
+            'app': '127.0.0.1:7000',
             'share-sender': '127.0.0.1:8081',
             'share-recipient': '172.30.0.2:8082',
             'recipient-relay': '127.0.0.1:8084',
         },
         'network': {
-            'staff-namespace': ['auth', 'linchpin-web', 'share', 'tailscale-staff'],
+            'staff-namespace': ['auth', 'app', 'share', 'tailscale-staff'],
             'recipient-namespace': ['tailscale-recipient'],
             'recipient-only-bridge': {'share': '172.30.0.2', 'tailscale-recipient': '172.30.0.3'},
             'note': 'Proposed isolation only; no network is created or qualified.',
@@ -65,18 +65,18 @@ def make_plan(images):
                 'data_directory': '/state',
                 'email_delivery': {'executable': '/bin/true'},
             },
-            'linchpin-web': {
+            'app': {
                 'listen': '127.0.0.1:7000',
                 'auth_origin': 'https://127.0.0.1:8080',
                 'auth_ca_file': '/fixture/ca.pem',
                 'auth_installation_id': 'GENERATED_SYNTHETIC_INSTALLATION_ID',
-                'audience': 'linchpin:web:session',
-                'service_credential_file': '/fixture/linchpin-web.credential',
+                'audience': 'linchpin:app:session',
+                'service_credential_file': '/fixture/app.credential',
                 'expected_hostname': 'staff.example.invalid',
             },
         },
         'services': {
-            'linchpin-web': _service('linchpin-web', namespace='staff', command=['--config', '/fixture/linchpin-web.json'], mounts=['fixture/config:/fixture:ro'], health='HTTP /health on 127.0.0.1:7000 only; not stack readiness'),
+            'app': _service('app', namespace='staff', command=['--config', '/fixture/app.json'], mounts=['fixture/config:/fixture:ro'], health='HTTP /health on 127.0.0.1:7000 only; not stack readiness'),
             'auth': _service('auth', namespace='staff', command=['serve', '--config', '/fixture/auth.json', '--admission'], mounts=['fixture/config:/fixture:ro', 'fixture/auth:/state:rw']),
             'share': _service('share', namespace='staff', command=['serve', '--db', '/state/share.sqlite', '--blobs', '/state/blobs', '--listen', '127.0.0.1:8081', '--recipient-listen', '172.30.0.2:8082', '--public-url', 'https://recipient.example.invalid', '--viewer-dir', '/opt/linchpin/share-viewer'], mounts=['fixture/share:/state:rw']),
             'init': _service('init', namespace='none', command=[], mounts=['fixture/data:/var/lib/linchpin:rw']),

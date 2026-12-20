@@ -1,5 +1,5 @@
 [package]
-name = "linchpin-web-share-module"
+name = "linchpin-app-share-module"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

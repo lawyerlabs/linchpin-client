@@ -1,6 +1,6 @@
 //! The browser half of the share module: it wires the `/app/share` page to [`crate::flow`]. Keys,
 //! passwords and plaintext stay in this module's memory; only ciphertext and the share envelope
-//! leave it, through linchpin-web's same-origin proxy. Status texts never carry a link, key,
+//! leave it, through linchpin-app's same-origin proxy. Status texts never carry a link, key,
 //! password or file name.
 
 use crate::flow::{self, Reply, Stop, Transport};

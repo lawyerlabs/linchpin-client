@@ -154,13 +154,13 @@ fn selection_fails_closed_on_malformed_current_state_without_replacing_it() {
 
 #[cfg(feature = "windows-pilot")]
 #[test]
-fn configured_selection_accepts_the_synthetic_pilot_release_only() {
+fn configured_selection_rejects_the_legacy_synthetic_pilot_role() {
     use crate::release::tests::synthetic_v2;
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     let pilot = include_bytes!("../../tests/fixtures/synthetic-windows-pilot-release.json");
-    assert!(select(path, pilot).is_ok());
+    assert!(matches!(select(path, pilot), Err(SelectError::Invalid(VerifyError::Manifest))));
     // A normal firm-stack release is signed by the other, uncompiled trust mode.
     assert!(matches!(select(path, &synthetic_v2("published")), Err(SelectError::Invalid(VerifyError::UnknownKey))));
 }

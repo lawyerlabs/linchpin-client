@@ -1,7 +1,7 @@
 //! Draft store behaviour: encryption at rest, expiry, limits, key file, atomic save,
 //! concurrency guards, and state-dir ownership.
 
-use linchpin_web::sign_drafts::{DraftError, DraftStore, InvitationOutcome, InvitationStatus, SubmissionOutcome, SubmissionStatus};
+use linchpin_app::sign_drafts::{DraftError, DraftStore, InvitationOutcome, InvitationStatus, SubmissionOutcome, SubmissionStatus};
 use std::cell::Cell;
 use std::path::PathBuf;
 
@@ -29,7 +29,7 @@ impl Dir {
         let mut raw = [0u8; 8];
         getrandom::fill(&mut raw).unwrap();
         let name: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-        let p = std::env::temp_dir().join(format!("linchpin-web-drafts-{name}"));
+        let p = std::env::temp_dir().join(format!("linchpin-app-drafts-{name}"));
         // Do NOT pre-create; DraftStore::open creates it at 0700.
         Self(p)
     }

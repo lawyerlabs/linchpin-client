@@ -1,5 +1,5 @@
 //! Server-side session-to-delegated-token bridge for the staff browser PWA
-//! (ADR 0014, #275).  `linchpin-web` holds a service credential and calls
+//! (ADR 0014, #275).  `linchpin-app` holds a service credential and calls
 //! [`SessionBridge::exchange`] once per inbound browser request.
 
 use crate::{

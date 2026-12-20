@@ -26,7 +26,7 @@ pub fn preflight(root: &Path) -> Result<Outcome, &'static str> {
             return Err("root is not a real directory");
         }
     }
-    for name in ["auth", "share", "linchpin-web", "tailscale-staff", "tailscale-recipient", "share/blobs"] {
+    for name in ["auth", "share", "app", "tailscale-staff", "tailscale-recipient", "share/blobs"] {
         let path = root.join(name);
         match fs::create_dir(&path) {
             Ok(()) => (),

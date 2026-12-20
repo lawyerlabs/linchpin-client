@@ -6,7 +6,7 @@
     "release_type": "security", "state": "published",
     "channel": "stable",
     "images": [
-      {"role": "linchpin-web", "reference": "ghcr.io/lawyerlabs/linchpin/linchpin-web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      {"role": "app", "reference": "ghcr.io/lawyerlabs/linchpin/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
       {"role": "auth", "reference": "ghcr.io/lawyerlabs/linchpin/auth@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
       {"role": "share", "reference": "ghcr.io/lawyerlabs/linchpin/share@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
       {"role": "init", "reference": "ghcr.io/lawyerlabs/linchpin/init@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"},
@@ -19,5 +19,5 @@
       {"role": "credential-store-provisioner", "sha256": "3333333333333333333333333333333333333333333333333333333333333333"}
     ]
   },
-  "signature": "NfinMfmevwmAYWL36F3TuW/i8KdHPQvcRRqKtyfGMxDFRf2rC7UXeq6psafsbp45keXLmiyEbgcsiQxZNGCTCQ=="
+  "signature": "S1MVKAC5+mAoGMn5GEEHOvSTD04IFUH3a7JhMXNLh1vHBGZY2OddKiF/UEemQI6HCvahIaSKDoBHhgcHuC4RAQ=="
 }

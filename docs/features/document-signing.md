@@ -5,7 +5,7 @@ Status: In development. Last updated 2026-12-20.
 ## What a customer can do
 
 - **Prepare and send a request in the browser.** Staff connect through the
-  firm's Tailscale network, then sign in to Linchpin Web. They can save a
+  firm's Tailscale network, then sign in to Linchpin browser application. They can save a
   draft on the firm's server and send a reviewed request.
   Saved drafts are encrypted on the firm's server, and unsent drafts expire
   after 30 days. Send works only after the firm configures the hosted signing
@@ -44,7 +44,7 @@ Status: In development. Last updated 2026-12-20.
 - Spec: [Sign PWA](../specs/sign-pwa.md),
   [Sign draft ownership](../specs/sign-draft-ownership.md)
 - Progress: [278 browser rehearsal](../progress/2026-12-15-278-sign-browser-synthetic.md),
-  [278 browser Send through Linchpin Web](../progress/2026-12-15-278-sign-real-staff-browser.md),
+  [278 browser Send through Linchpin browser application](../progress/2026-12-15-278-sign-real-staff-browser.md),
   [phase 1 verification](../progress/2026-12-13-sign-phase1-verification.md)
 - Code: [browser Sign routes](../../services/app/src/router/sign.rs),
   [firm relay](../../services/app/src/firm_sign.rs),

@@ -15,7 +15,7 @@ pub struct Config {
     /// Auth installation ID (`lpa_…`) this deployment is bound to.
     pub auth_installation_id: String,
     /// Audience registered for session delegation, e.g.
-    /// `linchpin:web:session`.
+    /// `linchpin:app:session`.
     pub audience: String,
     /// Path to a file containing the 64-character hex service credential.
     pub service_credential_file: PathBuf,
@@ -116,7 +116,7 @@ pub struct PlanConfig {
     pub admission: Option<AdmissionConfig>,
 }
 
-/// Product installation IDs (`lps_…`) that let linchpin-web ask Auth whether a
+/// Product installation IDs (`lps_…`) that let linchpin-app ask Auth whether a
 /// session may activate a plan before it calls the licensing authority.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]

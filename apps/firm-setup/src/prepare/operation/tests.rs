@@ -71,7 +71,7 @@ fn partial_failure_is_journalled_and_stops_pulling() {
     assert!(matches!(result, Completion::Attempted(Err(PrepareFailure { reason: Failure::PullFailed, .. }))));
     assert_eq!(engine.calls, 2);
     assert!(
-        matches!(outcome::status(dir.path()).unwrap(), outcome::Status::Failed { verified_roles, class: outcome::FailureClass::PullFailed, .. } if verified_roles == ["linchpin-web"])
+        matches!(outcome::status(dir.path()).unwrap(), outcome::Status::Failed { verified_roles, class: outcome::FailureClass::PullFailed, .. } if verified_roles == ["app"])
     );
 }
 

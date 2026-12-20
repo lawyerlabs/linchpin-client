@@ -4,14 +4,14 @@ The operator-approved schema 2 resolves the role mismatch between the signed rel
 
 | Component | Firm-local schema 2 role |
 | --- | --- |
-| Linchpin Web, Auth, Share | `linchpin-web`, `auth`, `share` |
+| Linchpin browser application, Auth, Share | `app`, `auth`, `share` |
 | Init and backup | `init`, `backup` |
 | Staff and recipient Tailscale sidecars | `tailscale`: both use the same verified digest with separate node identities and state |
 | Hosted Signing and Documenso | None; these are not firm-local images |
 
-Schema 2 requires exactly one image per role, in this order: `linchpin-web`, `auth`, `share`, `init`, `backup`, `tailscale`. Its Ed25519 signing input is `linchpin-release-v2\x00` followed by the exact manifest bytes. References must match `ghcr.io/lawyerlabs/linchpin/<role>@sha256:<64 lowercase hex>` for their role. These registry paths are contract requirements, not evidence that images have been built, published, or are available.
+Schema 2 requires exactly one image per role, in this order: `app`, `auth`, `share`, `init`, `backup`, `tailscale`. Its Ed25519 signing input is `linchpin-release-v2\x00` followed by the exact manifest bytes. References must match `ghcr.io/lawyerlabs/linchpin/<role>@sha256:<64 lowercase hex>` for their role. These registry paths are contract requirements, not evidence that images have been built, published, or are available.
 
-Existing schema 1 remains valid and verifiable with its original `linchpin-release-v1\x00` context and ordered roles `staff-web`, `auth`, `share`, `signing`; it is not a firm-stack installation plan. The authority serves one configured pre-signed envelope, not parallel schema feeds. Do not select schema 2 for the live feed until both the setup verifier and the deployable stack artifact can consume it. Do not work around the contract with independently pinned sidecars, invented entrypoints, or a hosted signing container installed at the firm.
+Schema 1 is retired: Setup rejects it, including its former `staff-web` role, and it is not a firm-stack installation plan. The authority serves one configured pre-signed envelope, not parallel schema feeds. Do not select schema 2 for the live feed until both the setup verifier and the deployable stack artifact can consume it. Do not work around the contract with independently pinned sidecars, invented entrypoints, or a hosted signing container installed at the firm.
 
 ## Remaining work
 

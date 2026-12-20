@@ -10,9 +10,9 @@ x-preview: &preview
   security_opt: [no-new-privileges:true]
 
 services:
-  linchpin-web:
+  app:
     <<: *preview
-    image: ${FIRM_IMAGE_LINCHPIN_WEB:?Preview requires a linchpin-web image}
+    image: ${FIRM_IMAGE_APP:?Preview requires an app image}
     network_mode: service:staff-edge
   auth:
     <<: *preview

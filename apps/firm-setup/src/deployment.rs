@@ -21,7 +21,7 @@ pub enum Error {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Health {
-    /// This checks the existing linchpin-web endpoint only, not the rest of the stack.
+    /// This checks the existing app endpoint only, not the rest of the stack.
     LoopbackHttp { port: u16, path: &'static str, timeout_seconds: u8, deadline_seconds: u8 },
     /// No qualified probe is available; this is not a successful health check.
     Unavailable,
@@ -133,7 +133,7 @@ fn propose(images: &[ImageInput<'_>], data: &str, backup: &str) -> Result<Artifa
         return Err(Error::Paths);
     }
     let specs = [
-        ("linchpin-web", 0, Network::StaffNamespace, Health::LoopbackHttp { port: 7000, path: "/health", timeout_seconds: 2, deadline_seconds: 30 }),
+        ("app", 0, Network::StaffNamespace, Health::LoopbackHttp { port: 7000, path: "/health", timeout_seconds: 2, deadline_seconds: 30 }),
         ("auth", 1, Network::StaffNamespace, Health::Unavailable),
         ("share", 2, Network::StaffNamespace, Health::Unavailable),
         ("tailscale-staff", 5, Network::StaffSidecar, Health::Unavailable),
@@ -148,7 +148,7 @@ fn propose(images: &[ImageInput<'_>], data: &str, backup: &str) -> Result<Artifa
     let mounts = [
         ("auth", "auth", "/var/lib/linchpin/auth", false),
         ("share", "share", "/var/lib/linchpin/share", false),
-        ("linchpin-web", "linchpin-web", "/var/lib/linchpin/linchpin-web", false),
+        ("app", "app", "/var/lib/linchpin/app", false),
         ("tailscale-staff", "tailscale-staff", "/var/lib/tailscale", false),
         ("tailscale-recipient", "tailscale-recipient", "/var/lib/tailscale", false),
         ("init", "", "/var/lib/linchpin", false),

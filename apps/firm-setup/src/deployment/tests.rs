@@ -14,10 +14,10 @@ fn exact_signed_roles_map_to_fixed_services_without_hosted_signing() {
     assert_eq!(staff.role(), "tailscale");
     assert!(artifact.services().iter().all(|s| s.role() != "signing"));
     assert_eq!(
-        artifact.services().iter().find(|s| s.name() == "linchpin-web").unwrap().health(),
+        artifact.services().iter().find(|s| s.name() == "app").unwrap().health(),
         Health::LoopbackHttp { port: 7000, path: "/health", timeout_seconds: 2, deadline_seconds: 30 }
     );
-    assert!(artifact.services().iter().filter(|s| s.name() != "linchpin-web").all(|s| s.health() == Health::Unavailable));
+    assert!(artifact.services().iter().filter(|s| s.name() != "app").all(|s| s.health() == Health::Unavailable));
     assert_eq!(staff.network(), Network::StaffSidecar);
     assert_eq!(recipient.network(), Network::RecipientSidecar);
     assert!(!artifact.is_ready_to_apply());
@@ -35,7 +35,7 @@ fn invalid_role_sets_and_image_references_fail_closed() {
     bad.swap(0, 1);
     assert!(check(&bad));
     let mut bad = images();
-    bad[1].role = "linchpin-web";
+    bad[1].role = "app";
     assert!(check(&bad));
     for reference in [
         "ghcr.io/lawyerlabs/linchpin/auth:latest".to_owned(),
