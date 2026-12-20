@@ -573,6 +573,19 @@ async fn onboarding_requires_an_admin_session_and_lists_setup_destinations() {
     let body = std::str::from_utf8(&body).unwrap();
     assert!(body.contains("href=\"/app/admin/people\""));
     assert!(body.contains("href=\"/app/admin\""));
+    for (href, label) in [
+        ("/app/admin/people", "People & access"),
+        ("/app/admin/signing", "Signing setup"),
+        ("/app/admin/sharing", "Secure sharing"),
+        ("/app/admin/email", "Email delivery"),
+        ("/app/admin/audit", "Activity & audit"),
+        ("/app/admin/system", "System & backups"),
+        ("/app/admin", "Plan & usage"),
+    ] {
+        assert!(body.contains(&format!("href=\"{href}\"")), "missing {label} destination");
+    }
+    assert_eq!(body.matches("<span class=\"status\">Not verified</span>").count(), 7);
+    assert!(!body.contains("><Verified</"), "checklist must not infer verification from configured links");
     let admin = routes(make_state(true))
         .oneshot(Request::builder().uri("/app/admin").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
         .await
