@@ -84,4 +84,6 @@ jobs:
         run: cargo check -p linchpin-share-workflow -p linchpin-share-viewer --target wasm32-unknown-unknown --locked
       - name: Staff Share browser module
         if: steps.select.outputs.linchpin-web == 'true'
-        run: cargo check -p linchpin-web-share-module --target wasm32-unknown-unknown --locked
+        env:
+          BROWSER_SHARE_MODULE: ${{ steps.select.outputs.browser_share_module }}
+        run: cargo check -p "$BROWSER_SHARE_MODULE" --target wasm32-unknown-unknown --locked
