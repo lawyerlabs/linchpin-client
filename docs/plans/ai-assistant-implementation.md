@@ -59,15 +59,15 @@ New crate `ee/crates/assistant` (under `ee/LICENSE`), added to the root workspac
 
 ### Task 3: Loopback provider client with tool calls
 
-**Description:** Chat-completions client that sends history, tool definitions and tool results to a loopback endpoint only. Lands in `lawyerlabs/linchpin-libs` as its own PR, then a pin move here.
+**Description:** Chat-completions client that sends history, tool definitions and tool results to a loopback endpoint only. Lands in `lawyerlabs/linchpin-libs` as its own PR, then a pin move here. Depends on the rule 8 loopback exception (lawyerlabs/linchpin-libs#27); the HTTP dependency must pass the licence allowlist and be recorded in `ATTRIBUTION.md` and `NOTICE`.
 
 **Acceptance criteria:**
-- [ ] Refuses non-loopback endpoints, proxies and redirects before sending.
+- [ ] Accepts only literal loopback IPs (no host names); ignores proxies; refuses redirects; finite timeouts.
 - [ ] Parses tool calls and final replies; incomplete finish reasons are errors, not answers.
 - [ ] Provider and host error text is never echoed to the caller.
 
 **Verification:** tests against a local mock server, including a redirect and a non-loopback endpoint.
-**Dependencies:** None. **Scope:** M.
+**Dependencies:** lawyerlabs/linchpin-libs#27. **Scope:** M.
 
 ### Task 4: Agent loop with guard on every turn
 
