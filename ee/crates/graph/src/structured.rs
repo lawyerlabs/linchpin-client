@@ -119,7 +119,7 @@ fn unfold(text: &str) -> Vec<Property> {
         if raw.starts_with([' ', '\t'])
             && let Some(last) = out.last_mut()
         {
-            last.value.push_str(raw.trim_start());
+            last.value.push_str(&raw[1..]); // Unfolding removes exactly one leading space/tab (RFC 5545/6350).
             last.end = line_no;
             continue;
         }

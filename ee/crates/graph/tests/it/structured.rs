@@ -46,6 +46,17 @@ fn ics_events_cite_lines_and_parties_attend() {
 }
 
 #[test]
+fn ics_folded_continuation_keeps_intentional_whitespace() {
+    // RFC 5545 unfolding removes exactly one leading space/tab, so a
+    // continuation with two leading spaces retains one: "Alpha Beta".
+    let mut g = Graph::new();
+    ingest_ics(&mut g, "folded.ics", b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nSUMMARY:Alpha\n  Beta\nEND:VEVENT\nEND:VCALENDAR\n")
+        .unwrap();
+    let event = g.events().values().find(|e| e.label == "Alpha Beta").expect("folded summary retains one space");
+    assert!(event.mentions.iter().any(|m| m.locator == Locator::Lines { start: 4, end: 5 } && m.text == "Alpha Beta"));
+}
+
+#[test]
 fn ics_without_vevent_is_rejected() {
     let mut g = Graph::new();
     assert!(ingest_ics(&mut g, "empty.ics", b"BEGIN:VCALENDAR\nEND:VCALENDAR\n").is_err());
