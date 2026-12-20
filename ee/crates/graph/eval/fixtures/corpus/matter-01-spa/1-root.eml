@@ -1,0 +1,22 @@
+From: Alice Example <alice@firm.example>
+To: Bob Example <bob@client.example>
+Date: Mon, 3 Mar 2025 09:15:00 +0000
+Message-ID: <m01-1@firm.example>
+Subject: SPA signing
+Content-Type: multipart/mixed; boundary="corpus-boundary"
+
+--corpus-boundary
+Content-Type: text/plain; charset="us-ascii"
+
+Bob,
+
+The SPA is signed as of 1 March 2025. Completion payment is due 30 days after signing.
+
+Alice
+--corpus-boundary
+Content-Type: text/plain; name="SPA-final.txt"
+Content-Disposition: attachment; filename="SPA-final.txt"
+Content-Transfer-Encoding: base64
+
+U1BBIGJldHdlZW4gQWxpY2UgRXhhbXBsZSBhbmQgQm9iIEV4YW1wbGUuClNpZ25lZCAxIE1hcmNoIDIwMjUuDENvbXBsZXRpb24gcGF5bWVudCBkdWUgMzAgZGF5cyBhZnRlciBzaWduaW5nLg==
+--corpus-boundary--

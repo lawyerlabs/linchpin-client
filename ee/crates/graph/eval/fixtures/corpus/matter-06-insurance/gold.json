@@ -1,0 +1,81 @@
+{
+  "matter": "matter-06-insurance",
+  "entities": [
+    {
+      "type": "party",
+      "key": "judy@firm.example",
+      "evidence": "judy@firm.example"
+    },
+    {
+      "type": "party",
+      "key": "karl@client.example",
+      "evidence": "karl@client.example"
+    },
+    {
+      "type": "document",
+      "key": "claim.txt",
+      "evidence": "claim.txt"
+    }
+  ],
+  "relations": [
+    {
+      "subject": "judy@firm.example",
+      "predicate": "sent",
+      "object": "source:1-root.eml",
+      "evidence": "judy@firm.example"
+    },
+    {
+      "subject": "karl@client.example",
+      "predicate": "received",
+      "object": "source:1-root.eml",
+      "evidence": "karl@client.example"
+    },
+    {
+      "subject": "karl@client.example",
+      "predicate": "sent",
+      "object": "source:2-reply.eml",
+      "evidence": "karl@client.example"
+    },
+    {
+      "subject": "judy@firm.example",
+      "predicate": "received",
+      "object": "source:2-reply.eml",
+      "evidence": "judy@firm.example"
+    },
+    {
+      "subject": "claim.txt",
+      "predicate": "attached_to",
+      "object": "source:1-root.eml",
+      "evidence": "claim.txt"
+    }
+  ],
+  "events": [
+    {
+      "label": "Email sent",
+      "date": "2025-03-17",
+      "participants": [
+        "judy@firm.example"
+      ],
+      "evidence": "Mon, 17 Mar 2025 09:00:00 +0000"
+    },
+    {
+      "label": "Email sent",
+      "date": "2025-03-18",
+      "participants": [
+        "karl@client.example"
+      ],
+      "evidence": "Tue, 18 Mar 2025 09:00:00 +0000"
+    }
+  ],
+  "body_facts": [
+    {
+      "label": "Insurer reply due",
+      "participants": [
+        "karl@client.example"
+      ],
+      "evidence": "reply due 27 March 2025",
+      "date": "2025-03-27"
+    }
+  ],
+  "abstentions": []
+}

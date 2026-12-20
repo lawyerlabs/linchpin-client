@@ -1,0 +1,93 @@
+{
+  "matter": "matter-01-spa",
+  "entities": [
+    {
+      "type": "party",
+      "key": "alice@firm.example",
+      "evidence": "alice@firm.example"
+    },
+    {
+      "type": "party",
+      "key": "bob@client.example",
+      "evidence": "bob@client.example"
+    },
+    {
+      "type": "document",
+      "key": "SPA-final.txt",
+      "evidence": "SPA-final.txt"
+    }
+  ],
+  "relations": [
+    {
+      "subject": "alice@firm.example",
+      "predicate": "sent",
+      "object": "source:1-root.eml",
+      "evidence": "alice@firm.example"
+    },
+    {
+      "subject": "bob@client.example",
+      "predicate": "received",
+      "object": "source:1-root.eml",
+      "evidence": "bob@client.example"
+    },
+    {
+      "subject": "SPA-final.txt",
+      "predicate": "attached_to",
+      "object": "source:1-root.eml",
+      "evidence": "SPA-final.txt"
+    },
+    {
+      "subject": "bob@client.example",
+      "predicate": "sent",
+      "object": "source:2-reply.eml",
+      "evidence": "bob@client.example"
+    },
+    {
+      "subject": "alice@firm.example",
+      "predicate": "received",
+      "object": "source:2-reply.eml",
+      "evidence": "alice@firm.example"
+    }
+  ],
+  "events": [
+    {
+      "label": "Email sent",
+      "date": "2025-03-03",
+      "participants": [
+        "alice@firm.example"
+      ],
+      "evidence": "Mon, 3 Mar 2025"
+    },
+    {
+      "label": "Email sent",
+      "date": "2025-03-04",
+      "participants": [
+        "bob@client.example"
+      ],
+      "evidence": "Tue, 4 Mar 2025"
+    }
+  ],
+  "body_facts": [
+    {
+      "label": "SPA signed",
+      "participants": [
+        "alice@firm.example",
+        "bob@client.example"
+      ],
+      "evidence": "Signed 1 March 2025",
+      "date": "2025-03-01"
+    },
+    {
+      "label": "Completion payment due",
+      "participants": [
+        "bob@client.example"
+      ],
+      "evidence": "30 days after signing",
+      "relative": {
+        "days": 30,
+        "anchor": "SPA signed"
+      }
+    }
+  ],
+  "abstentions": []
+}

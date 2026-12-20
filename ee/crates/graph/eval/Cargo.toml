@@ -1,0 +1,29 @@
+[package]
+name = "linchpin-graph-eval"
+version = "0.21.0"
+edition = "2024"
+rust-version = "1.95"
+license-file = "../../../LICENSE"
+publish = false
+description = "Step 11 evaluation harness for linchpin-graph: synthetic corpus and scoring against graph outputs. No model, no network."
+
+# Detached from the workspace: this harness must not pull the graph crate
+# into workspace-wide builds until the operator integrates it. Run with:
+#   cargo test --manifest-path ee/crates/graph/eval/Cargo.toml
+#   cargo clippy --manifest-path ee/crates/graph/eval/Cargo.toml --all-targets -- -D warnings
+[workspace]
+
+[dependencies]
+linchpin-graph = { path = "../" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+sha2 = "0.11"
+
+[lints]
+rust.unsafe_code = "forbid"
+clippy.cognitive_complexity = "deny"
+clippy.wildcard_imports = "deny"
+clippy.dbg_macro = "warn"
+clippy.todo = "warn"
+clippy.too_many_arguments = "deny"

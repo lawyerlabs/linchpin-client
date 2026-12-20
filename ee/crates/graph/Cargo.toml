@@ -1,0 +1,26 @@
+[package]
+name = "linchpin-graph"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file = "../../LICENSE"
+publish = false
+description = "ee matter graph: entities, relations and dated events backed by cited source text. Dictated types, no guessed facts."
+
+[lib]
+name = "linchpin_graph"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+chrono = { workspace = true, features = ["serde"] }
+mail-parser = "=0.11.9"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true

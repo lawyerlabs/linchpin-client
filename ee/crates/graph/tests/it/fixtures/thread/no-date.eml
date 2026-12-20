@@ -1,0 +1,6 @@
+From: Dave Example <dave@example.com>
+To: Alice Example <alice@example.com>
+Message-ID: <nodate-1@example.com>
+Subject: No date here
+
+This message has no Date header.

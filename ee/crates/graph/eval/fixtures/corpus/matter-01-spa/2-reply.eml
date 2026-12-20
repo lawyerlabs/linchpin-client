@@ -1,0 +1,16 @@
+From: Bob Example <bob@client.example>
+To: Alice Example <alice@firm.example>
+Date: Tue, 4 Mar 2025 10:00:00 +0000
+Message-ID: <m01-2@client.example>
+In-Reply-To: <m01-1@firm.example>
+References: <m01-1@firm.example>
+Subject: Re: SPA signing
+
+Alice,
+
+Confirmed. We will prepare funds.
+
+Bob
+
+On Mon, 3 Mar 2025 Alice wrote:
+> The SPA is signed as of 1 March 2025.

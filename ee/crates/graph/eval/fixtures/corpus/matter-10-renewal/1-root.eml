@@ -1,0 +1,22 @@
+From: Carol Example <carol@firm.example>
+To: Bob Example <bob@client.example>
+Date: Thu, 27 Mar 2025 09:00:00 +0000
+Message-ID: <matter-1@x.example>
+Subject: Matter update
+Content-Type: multipart/mixed; boundary="corpus-boundary"
+
+--corpus-boundary
+Content-Type: text/plain; charset="us-ascii"
+
+Bob,
+
+See attached / details below.
+
+Carol
+--corpus-boundary
+Content-Type: text/plain; name="renewal.txt"
+Content-Disposition: attachment; filename="renewal.txt"
+Content-Transfer-Encoding: base64
+
+UmVuZXdhbCBlZmZlY3RpdmUgMSBBcHJpbCAyMDI1Lg==
+--corpus-boundary--
