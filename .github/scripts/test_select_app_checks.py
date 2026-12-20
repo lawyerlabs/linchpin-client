@@ -109,6 +109,46 @@ class SelectionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "linchpin-graph"):
                 self.selected_without("linchpin-graph", None)
 
+    def rebased_metadata(self, with_attachments=False):
+        packages = [{**p, "manifest_path": p["manifest_path"].replace("/synthetic", str(self.root)),
+                     "dependencies": [{**d, "path": d["path"].replace("/synthetic", str(self.root))} for d in p["dependencies"]]}
+                    for p in self.metadata["packages"]]
+        if with_attachments:
+            packages.append({"name": "linchpin-graph-attachments",
+                             "manifest_path": str(self.root / "ee/crates/graph-attachments/Cargo.toml"),
+                             "dependencies": []})
+        return {"packages": packages}
+
+    def test_graph_attachments_included_when_manifest_present(self):
+        with TemporaryDirectory() as directory:
+            self.root = Path(directory)
+            manifest = self.root / "ee/crates/graph-attachments/Cargo.toml"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text('[package]\nname = "linchpin-graph-attachments"\n', encoding="utf-8")
+            metadata = self.rebased_metadata(with_attachments=True)
+            self.assertEqual(selection.select(metadata, self.root, ["ee/crates/graph-attachments/src/lib.rs"]), ["graph"])
+            self.assertEqual(selection.select(metadata, self.root, ["ee/crates/graph/src/lib.rs"]), ["sign", "graph"])
+            self.assertEqual(selection.select(metadata, self.root, None, "graph"), ["graph"])
+            self.assertIn("linchpin-graph-attachments", selection.effective_groups(self.root)["graph"])
+
+    def test_graph_attachments_manifest_without_metadata_fails(self):
+        with TemporaryDirectory() as directory:
+            self.root = Path(directory)
+            manifest = self.root / "ee/crates/graph-attachments/Cargo.toml"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text('[package]\nname = "linchpin-graph-attachments"\n', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "linchpin-graph-attachments"):
+                selection.select(self.rebased_metadata(), self.root, ["apps/sign/src/ui.rs"])
+            with self.assertRaisesRegex(ValueError, "linchpin-graph-attachments"):
+                selection.select(self.rebased_metadata(), self.root, None, "graph")
+
+    def test_graph_attachments_absent_before_landing(self):
+        with TemporaryDirectory() as directory:
+            self.root = Path(directory)
+            self.assertNotIn("linchpin-graph-attachments", selection.effective_groups(self.root)["graph"])
+            self.assertEqual(selection.select(self.rebased_metadata(), self.root, ["apps/sign/src/ui.rs"]), ["sign"])
+            self.assertEqual(selection.select(self.rebased_metadata(), self.root, None), list(selection.GROUPS))
+
     def test_missing_unexpected_package_is_not_masked(self):
         with self.assertRaises(ValueError):
             self.selected_without("linchpin-sign", ["apps/sign/src/ui.rs"])

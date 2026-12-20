@@ -15,19 +15,29 @@ GROUPS = {
 }
 
 
+def effective_groups(root):
+    """Static groups, plus graph-attachments once its manifest lands."""
+    groups = {group: list(names) for group, names in GROUPS.items()}
+    if (Path(root) / "ee/crates/graph-attachments/Cargo.toml").is_file() \
+            and "linchpin-graph-attachments" not in groups["graph"]:
+        groups["graph"].append("linchpin-graph-attachments")
+    return groups
+
+
 def select(metadata, root, paths, product="all"):
-    if product not in ("all", *GROUPS):
+    groups = effective_groups(root)
+    if product not in ("all", *groups):
         raise ValueError("Unknown app selection")
     root = Path(root)
     packages = {p["name"]: p for p in metadata["packages"]}
-    missing = {name for names in GROUPS.values() for name in names if name not in packages}
+    missing = {name for names in groups.values() for name in names if name not in packages}
     # Allow CI to land before PR #72, but do not silently skip graph checks
     # when the crate is present or graph checks were requested explicitly.
     if product != "graph" and not (root / "ee/crates/graph/Cargo.toml").is_file():
         missing.discard("linchpin-graph")
     if missing:
         raise ValueError(f"Group packages missing from workspace metadata: {sorted(missing)}")
-    available = [group for group, names in GROUPS.items() if all(name in packages for name in names)]
+    available = [group for group, names in groups.items() if all(name in packages for name in names)]
     if paths is None or any(
         p in ("Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain", "rust-toolchain.toml")
         or p.startswith((".cargo/", ".github/")) for p in paths
@@ -61,7 +71,7 @@ def select(metadata, root, paths, product="all"):
                     todo.append(local)
         return found
 
-    return [group for group in available if changed & closure(GROUPS[group])]
+    return [group for group in available if changed & closure(groups[group])]
 
 
 def changed_paths(event, event_name):
@@ -89,10 +99,11 @@ if __name__ == "__main__":
     metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--locked", "--offline", "--format-version", "1"], text=True))
     product = event.get("inputs", {}).get("product", "all") if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" else "all"
     groups = select(metadata, root, changed_paths(event, os.environ["GITHUB_EVENT_NAME"]), product)
-    packages = list(dict.fromkeys(package for group in groups for package in GROUPS[group]))
+    effective = effective_groups(root)
+    packages = list(dict.fromkeys(package for group in groups for package in effective[group]))
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write("packages=" + " ".join(packages) + "\n")
-        for group in GROUPS:
+        for group in effective:
             output.write(f"{group}={'true' if group in groups else 'false'}\n")
     summary = "Selected app checks: " + (", ".join(groups) if groups else "none; no affected app code")
     print(summary)
