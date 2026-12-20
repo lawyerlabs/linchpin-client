@@ -778,6 +778,141 @@ fn deliver_slot(
     let _ = a.store.finish_ledger_entry(id, owner, request, crate::sign_drafts::LedgerKind::Invitation, crate::sign_drafts::LedgerSlot::Index(slot), finished);
 }
 
+fn record_store(a: &Access) -> Result<Arc<crate::sign_records::RecordStore>, Fault> {
+    a.sign.records.clone().ok_or_else(|| failure(StatusCode::NOT_FOUND, "not_found"))
+}
+
+fn record_error(e: crate::sign_records::RecordError) -> Fault {
+    Box::new(match e {
+        crate::sign_records::RecordError::NotFound => api_error(StatusCode::NOT_FOUND, "not_found"),
+        crate::sign_records::RecordError::TooLarge => api_error(StatusCode::BAD_GATEWAY, "provider_error"),
+        crate::sign_records::RecordError::Corrupt | crate::sign_records::RecordError::Io(_) => {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, "disconnected")
+        }
+    })
+}
+
+pub(super) async fn records_list(State(s): State<AppState>, headers: HeaderMap, uri: axum::http::Uri) -> Response {
+    let access = match Access::open(&s, &headers, false).await {
+        Ok(a) => a,
+        Err(r) => return *r,
+    };
+    let owner = if let Some(query) = uri.query() {
+        let mut fields = url::form_urlencoded::parse(query.as_bytes());
+        match (fields.next(), fields.next()) {
+            (Some((key, id)), None) if key == "owner" && firm_sign::valid_hex32(&id) => id.into_owned(),
+            _ => return *invalid(),
+        }
+    } else {
+        access.identity.user_id.clone()
+    };
+    run(access, move |a| {
+        let store = record_store(&a)?;
+        let id = &a.sign.installation_id;
+        let op = SignOperation::RecordList;
+        let first = a.check(op, Phase::Admission, id, Some(&owner))?;
+        let records = store.list().map_err(record_error)?;
+        a.phase(&first, op, Phase::Disclosure, id, Some(&owner))?;
+        let views: Vec<_> = records
+            .iter()
+            .filter(|m| m.owner_id == owner)
+            .map(|m| {
+                serde_json::json!({"id": m.id, "title": m.title, "owner_id": m.owner_id, "filed_at": m.filed_at, "signing_order": m.signing_order})
+            })
+            .collect();
+        Ok(fixed(StatusCode::OK, views))
+    })
+    .await
+}
+
+pub(super) async fn record_meta(State(s): State<AppState>, Path(id): Path<String>, headers: HeaderMap) -> Response {
+    let access = match Access::open(&s, &headers, false).await {
+        Ok(a) => a,
+        Err(r) => return *r,
+    };
+    run(access, move |a| {
+        check_id(&id)?;
+        let store = record_store(&a)?;
+        let Some(meta) = store.read_meta(&id).map_err(record_error)? else {
+            return Err(failure(StatusCode::NOT_FOUND, "not_found"));
+        };
+        let op = SignOperation::RecordRead;
+        let first = a.check(op, Phase::Admission, &id, Some(&meta.owner_id))?;
+        a.phase(&first, op, Phase::Disclosure, &id, Some(&meta.owner_id))?;
+        Ok(fixed(StatusCode::OK, meta))
+    })
+    .await
+}
+
+pub(super) async fn record_artifact(State(s): State<AppState>, Path((id, kind)): Path<(String, String)>, headers: HeaderMap) -> Response {
+    let access = match Access::open(&s, &headers, false).await {
+        Ok(a) => a,
+        Err(r) => return *r,
+    };
+    run(access, move |a| {
+        check_id(&id)?;
+        let kind = match kind.as_str() {
+            "signed" => firm_sign::ArtifactKind::Signed,
+            "certificate" => firm_sign::ArtifactKind::Certificate,
+            "audit-log" => firm_sign::ArtifactKind::AuditLog,
+            _ => return Err(invalid()),
+        };
+        let store = record_store(&a)?;
+        let Some(meta) = store.read_meta(&id).map_err(record_error)? else {
+            return Err(failure(StatusCode::NOT_FOUND, "not_found"));
+        };
+        let op = SignOperation::RecordRead;
+        let first = a.check(op, Phase::Admission, &id, Some(&meta.owner_id))?;
+        let bytes = store.read_artifact(&id, kind).map_err(record_error)?;
+        a.phase(&first, op, Phase::Disclosure, &id, Some(&meta.owner_id))?;
+        let mut resp = Response::new(Body::from(bytes));
+        *resp.status_mut() = StatusCode::OK;
+        let headers = resp.headers_mut();
+        for (key, value) in [(header::CONTENT_TYPE, "application/pdf"), (header::CACHE_CONTROL, "no-store"), (NOSNIFF, "nosniff")] {
+            if let Ok(v) = value.parse() {
+                headers.insert(key, v);
+            }
+        }
+        if let Ok(v) = format!("attachment; filename=\"{}.pdf\"", kind.as_path()).parse() {
+            headers.insert(header::CONTENT_DISPOSITION, v);
+        }
+        Ok(resp)
+    })
+    .await
+}
+
+pub(super) async fn record_delete(State(s): State<AppState>, Path(id): Path<String>, headers: HeaderMap, body: Body) -> Response {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ConfirmDelete {
+        confirm: bool,
+    }
+    let access = match Access::open(&s, &headers, true).await {
+        Ok(a) => a,
+        Err(r) => return *r,
+    };
+    let parsed = input::<ConfirmDelete>(&headers, body, 4096).await;
+    let parsed = match parsed {
+        Ok(p) if p.confirm => p,
+        Ok(_) => return api_error(StatusCode::BAD_REQUEST, "confirm_required"),
+        Err(r) => return *r,
+    };
+    let _ = parsed;
+    run(access, move |a| {
+        check_id(&id)?;
+        let store = record_store(&a)?;
+        let Some(meta) = store.read_meta(&id).map_err(record_error)? else {
+            return Err(failure(StatusCode::NOT_FOUND, "not_found"));
+        };
+        let op = SignOperation::RecordDelete;
+        let first = a.check(op, Phase::Admission, &id, Some(&meta.owner_id))?;
+        a.phase(&first, op, Phase::Effect, &id, Some(&meta.owner_id))?;
+        store.delete(&id, &a.identity.user_id).map_err(record_error)?;
+        a.phase(&first, op, Phase::Disclosure, &id, Some(&meta.owner_id))?;
+        Ok((StatusCode::NO_CONTENT, [(header::CACHE_CONTROL, "no-store")]).into_response())
+    })
+    .await}
+
 fn outcome_response(outcome: Known) -> Response {
     match outcome {
         Known::Accepted => fixed(StatusCode::OK, serde_json::json!({"status": "send_accepted"})),

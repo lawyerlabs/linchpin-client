@@ -10,6 +10,7 @@ use axum::{
 };
 use base64::Engine as _;
 use linchpin_auth_server::{
+    clock::Clock,
     mail::{FakeSink, MailTransport},
     router,
     store::admission::{

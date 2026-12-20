@@ -339,7 +339,8 @@ fn build_sign(
     let firm_credential = load_credential(&licence.credential_file).map_err(|_| "cannot load firm credential")?;
     let firm = firm_sign::FirmSign::new(origin, licence.deployment_id.clone(), Arc::new(firm_credential));
     let files = ModuleFiles::load(&sc.module_dir, "sign").map_err(|_| "cannot load sign.module_dir")?;
-    let drafts = linchpin_app::sign_drafts::DraftStore::open(&sc.state_dir).map_err(|e| format!("sign.state_dir: {e}"))?;
+    let drafts = Arc::new(linchpin_app::sign_drafts::DraftStore::open(&sc.state_dir).map_err(|e| format!("sign.state_dir: {e}"))?);
+    let records = Arc::new(linchpin_app::sign_records::RecordStore::new(drafts.records_dir(), Arc::clone(&drafts)));
     // Reads the SMTP password file now, so a missing secret refuses the start.
     let mail = sc.mail.as_ref().map(linchpin_app::sign_mail::transport).transpose()?;
     Ok(Some(router::SignState {
@@ -348,8 +349,9 @@ fn build_sign(
         firm: Arc::new(firm),
         files: Arc::new(files),
         installation_id: installation_id.clone(),
-        drafts: Some(Arc::new(drafts)),
+        drafts: Some(drafts),
         mail,
+        records: Some(records),
     }))
 }
 
