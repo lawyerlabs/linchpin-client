@@ -281,7 +281,7 @@ impl std::fmt::Display for MimeTextError {
             Self::InvalidMessage => "invalid email message",
             Self::InvalidPart => "invalid or ambiguous MIME part",
             Self::UnsupportedEncoding => "unsupported MIME content or encoding",
-            Self::InvalidText => "invalid or lossy MIME text",
+            Self::InvalidText => "invalid or lossy MIME content",
             Self::InvalidRange => "invalid MIME text range",
         })
     }
@@ -290,6 +290,9 @@ impl std::fmt::Display for MimeTextError {
 impl std::error::Error for MimeTextError {}
 
 fn strict_quoted_printable(raw: &[u8]) -> Option<Vec<u8>> {
+    if raw.iter().any(|b| !matches!(b, b'\t' | b'\r' | b'\n' | b' '..=b'~')) {
+        return None;
+    }
     let mut i = 0;
     while i < raw.len() {
         if raw[i] != b'=' {
@@ -346,6 +349,76 @@ fn valid_multipart(part: &MessagePart<'_>, bytes: &[u8]) -> bool {
     transfer_encoding(part).is_ok_and(|encoding| ["7bit", "8bit", "binary"].iter().any(|permitted| encoding.eq_ignore_ascii_case(permitted)))
 }
 
+fn resolved_part<'a, 'm>(msg: &'m Message<'a>, bytes: &[u8], path: &[usize]) -> Result<(u32, &'m MessagePart<'a>), MimeTextError> {
+    let mut id = 0;
+    let mut part = msg.parts.first().ok_or(MimeTextError::InvalidMessage)?;
+    for index in path {
+        if !valid_multipart(part, bytes) {
+            return Err(MimeTextError::InvalidPart);
+        }
+        id = *part.sub_parts().and_then(|children| children.get(*index)).ok_or(MimeTextError::InvalidPart)?;
+        part = msg.parts.get(id as usize).ok_or(MimeTextError::InvalidPart)?;
+    }
+    if part.is_encoding_problem || part.sub_parts().is_some() {
+        return Err(MimeTextError::InvalidPart);
+    }
+    Ok((id, part))
+}
+
+fn decoded_transfer(raw: &[u8], encoding: &str) -> Result<Vec<u8>, MimeTextError> {
+    if encoding.eq_ignore_ascii_case("base64") {
+        let mut compact = Vec::with_capacity(raw.len());
+        let mut padding = false;
+        let mut trailing_space = false;
+        for &byte in raw {
+            if matches!(byte, b' ' | b'\t' | b'\r' | b'\n') {
+                trailing_space |= padding;
+            } else {
+                if trailing_space {
+                    return Err(MimeTextError::InvalidText);
+                }
+                padding |= byte == b'=';
+                compact.push(byte);
+            }
+        }
+        base64::engine::general_purpose::STANDARD.decode(compact).map_err(|_| MimeTextError::InvalidText)
+    } else if encoding.eq_ignore_ascii_case("quoted-printable") {
+        strict_quoted_printable(raw).ok_or(MimeTextError::InvalidText)
+    } else if encoding.eq_ignore_ascii_case("7bit") || encoding.eq_ignore_ascii_case("8bit") || encoding.eq_ignore_ascii_case("binary") {
+        if encoding.eq_ignore_ascii_case("7bit") && !raw.is_ascii() {
+            return Err(MimeTextError::InvalidText);
+        }
+        Ok(raw.to_vec())
+    } else {
+        Err(MimeTextError::UnsupportedEncoding)
+    }
+}
+
+/// Resolve losslessly transfer-decoded bytes at a parser-classified attachment
+/// MIME path. This validates neither source identity, filename nor attachment
+/// classification, and does not establish that enumeration is exhaustive.
+/// It reparses the email on each call; callers must impose input and work limits.
+pub fn mime_attachment_bytes(bytes: &[u8], path: &[usize]) -> Result<Vec<u8>, MimeTextError> {
+    if bytes.len() > u32::MAX as usize {
+        return Err(MimeTextError::InvalidMessage);
+    }
+    let msg = parse(bytes).map_err(|_| MimeTextError::InvalidMessage)?;
+    let (id, part) = resolved_part(&msg, bytes, path)?;
+    if !msg.attachments.contains(&id)
+        || part.headers.iter().filter(|h| h.name == HeaderName::ContentType).count() > 1
+        || part.headers.iter().filter(|h| h.name == HeaderName::ContentDisposition).count() > 1
+    {
+        return Err(MimeTextError::InvalidPart);
+    }
+    let encoding = transfer_encoding(part)?;
+    let raw = bytes.get(part.offset_body as usize..part.offset_end as usize).ok_or(MimeTextError::InvalidPart)?;
+    let decoded = decoded_transfer(raw, encoding)?;
+    if decoded != part.contents() {
+        return Err(MimeTextError::InvalidText);
+    }
+    Ok(decoded)
+}
+
 /// Return the exact decoded text of an email's text/plain MIME part.
 ///
 /// Only the exact US-ASCII and UTF-8 charset names are accepted; HTML and
@@ -358,17 +431,7 @@ pub fn mime_text_part(bytes: &[u8], path: &[usize]) -> Result<String, MimeTextEr
         return Err(MimeTextError::InvalidMessage);
     }
     let msg = parse(bytes).map_err(|_| MimeTextError::InvalidMessage)?;
-    let mut part = msg.parts.first().ok_or(MimeTextError::InvalidMessage)?;
-    for index in path {
-        if !valid_multipart(part, bytes) {
-            return Err(MimeTextError::InvalidPart);
-        }
-        let id = *part.sub_parts().and_then(|children| children.get(*index)).ok_or(MimeTextError::InvalidPart)?;
-        part = msg.parts.get(id as usize).ok_or(MimeTextError::InvalidPart)?;
-    }
-    if part.is_encoding_problem || part.sub_parts().is_some() {
-        return Err(MimeTextError::InvalidPart);
-    }
+    let (_, part) = resolved_part(&msg, bytes, path)?;
     let mut content_headers = part.headers.iter().filter(|h| h.name == HeaderName::ContentType);
     let content_header = content_headers.next();
     if content_headers.next().is_some() {
@@ -398,33 +461,11 @@ pub fn mime_text_part(bytes: &[u8], path: &[usize]) -> Result<String, MimeTextEr
         return Err(MimeTextError::UnsupportedEncoding);
     }
     let encoding = transfer_encoding(part)?;
-    let raw = bytes.get(part.offset_body as usize..part.offset_end as usize).ok_or(MimeTextError::InvalidPart)?;
-    let decoded = if encoding.eq_ignore_ascii_case("base64") {
-        let mut compact = Vec::with_capacity(raw.len());
-        let mut padding = false;
-        let mut trailing_space = false;
-        for &byte in raw {
-            if matches!(byte, b' ' | b'\t' | b'\r' | b'\n') {
-                trailing_space |= padding;
-            } else {
-                if trailing_space {
-                    return Err(MimeTextError::InvalidText);
-                }
-                padding |= byte == b'=';
-                compact.push(byte);
-            }
-        }
-        base64::engine::general_purpose::STANDARD.decode(compact).map_err(|_| MimeTextError::InvalidText)?
-    } else if encoding.eq_ignore_ascii_case("quoted-printable") {
-        strict_quoted_printable(raw).ok_or(MimeTextError::InvalidText)?
-    } else if encoding.eq_ignore_ascii_case("7bit") || encoding.eq_ignore_ascii_case("8bit") {
-        if encoding.eq_ignore_ascii_case("7bit") && !raw.is_ascii() {
-            return Err(MimeTextError::InvalidText);
-        }
-        raw.to_vec()
-    } else {
+    if encoding.eq_ignore_ascii_case("binary") {
         return Err(MimeTextError::UnsupportedEncoding);
-    };
+    }
+    let raw = bytes.get(part.offset_body as usize..part.offset_end as usize).ok_or(MimeTextError::InvalidPart)?;
+    let decoded = decoded_transfer(raw, encoding)?;
     if (ascii && !decoded.is_ascii()) || decoded != part.contents() {
         return Err(MimeTextError::InvalidText);
     }
