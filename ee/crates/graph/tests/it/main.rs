@@ -295,6 +295,55 @@ fn from_json_unknown_source_rejected() {
     assert!(matches!(Graph::from_json(&serde_json::to_string(&json).unwrap()), Err(GraphError::UnknownSource(_))));
 }
 
+fn source_json(id: &str, parent: Option<&str>) -> serde_json::Value {
+    let mut v = serde_json::json!({ "id": id, "kind": "email", "path": format!("{id}.eml"), "content_hash": id });
+    if let Some(p) = parent {
+        v["parent"] = serde_json::json!(p);
+    }
+    v
+}
+
+#[test]
+fn from_json_self_parent_source_is_rejected() {
+    let (g, _) = graph_with_source();
+    let mut json = json_of(&g);
+    json["sources"] = serde_json::json!({ "src_self": source_json("src_self", Some("src_self")) });
+    assert!(Graph::from_json(&serde_json::to_string(&json).unwrap()).is_err(), "self-parent source must not load");
+}
+
+#[test]
+fn from_json_multi_source_parent_cycle_is_rejected() {
+    let (g, _) = graph_with_source();
+    let mut json = json_of(&g);
+    json["sources"] = serde_json::json!({
+        "src_a": source_json("src_a", Some("src_b")),
+        "src_b": source_json("src_b", Some("src_a")),
+    });
+    assert!(Graph::from_json(&serde_json::to_string(&json).unwrap()).is_err(), "cyclic source parents must not load");
+}
+
+#[test]
+fn from_json_missing_indirect_source_parent_is_rejected() {
+    let (g, _) = graph_with_source();
+    let mut json = json_of(&g);
+    json["sources"] = serde_json::json!({
+        "src_a": source_json("src_a", Some("src_b")),
+        "src_b": source_json("src_b", Some("src_missing")),
+    });
+    assert!(Graph::from_json(&serde_json::to_string(&json).unwrap()).is_err());
+}
+
+#[test]
+fn from_json_valid_source_chain_loads() {
+    let (g, _) = graph_with_source();
+    let mut json = json_of(&g);
+    json["sources"] = serde_json::json!({
+        "src_root": source_json("src_root", None),
+        "src_child": source_json("src_child", Some("src_root")),
+    });
+    assert!(Graph::from_json(&serde_json::to_string(&json).unwrap()).is_ok());
+}
+
 #[test]
 fn from_json_proposed_type_rejected() {
     let (mut g, src) = graph_with_source();
