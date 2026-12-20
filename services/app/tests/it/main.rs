@@ -571,8 +571,18 @@ async fn onboarding_requires_an_admin_session_and_lists_setup_destinations() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
     let body = std::str::from_utf8(&body).unwrap();
-    assert!(body.contains("href=\"/app/admin/people\""));
-    assert!(body.contains("href=\"/app/admin\""));
+    let (_, checklist) = body.split_once("<ol aria-label=\"Firm setup checklist\">").expect("named firm setup checklist");
+    let (checklist, _) = checklist.split_once("</ol>").expect("closed checklist");
+    for href in
+        ["/app/admin/people", "/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/audit", "/app/admin/system", "/app/admin"]
+    {
+        assert!(
+            checklist
+                .split("</li>")
+                .any(|item| item.contains(&format!("href=\"{href}\"")) && item.contains("<span class=\"status\">Not verified</span>")),
+            "missing unverified checklist item for {href}"
+        );
+    }
     let admin = routes(make_state(true))
         .oneshot(Request::builder().uri("/app/admin").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
         .await

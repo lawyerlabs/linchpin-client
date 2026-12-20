@@ -26,10 +26,11 @@ separate outcomes. For headless output, append `service-availability` after the
 fixture. Add `--retry` after `service-availability` to exercise explicit recovery, or run `cargo run --locked -p linchpin-admin -- service-availability`
 to see the default unavailable result.
 
-The native workspace has six task destinations and a setup checklist linking to
-them. Checklist entries stay unverified. System & backups has the read-only
-availability task. Fixture data stays in memory and no request reaches a firm
-server. Outside Plan & usage, protected operations and backup checks remain unavailable. See the
+The native workspace has six task destinations. Firm Setup opens the browser
+application for the firm setup checklist; this native workspace does not own
+that checklist. System & backups has the read-only availability task. Fixture
+data stays in memory and no request reaches a firm server. Outside Plan & usage,
+protected operations and backup checks remain unavailable. See the
 [proposed availability contract](service-availability.md).
 
 Under Activity & audit → AI activity, the same explicit fixtures exercise
