@@ -1,11 +1,13 @@
 # ADR 0019: Per-module entitlements
 
-**Status:** Proposed. Not implemented. Needs owner approval before any work,
-because it changes the LawyerLabs licensing service (outside this repository)
-and the plan format that shipped clients read. It authorizes no live
-issuance, payment, credential use or deployment.
+**Status:** Accepted by the owner on 2026-12-20 for the design and contract
+decisions below. Not implemented. Implementation contracts, live issuance,
+payment, credential use and deployment remain separate approvals; this record
+authorizes no live issuance, payment, credential use or deployment.
 
 **Date:** 2026-12-18
+
+**Owner decisions:** 2026-12-20 (records all prior open questions)
 
 Amends [ADR 0016](0016-annual-licensing.md). Builds on
 [ADR 0013](0013-auth-service-admission.md) and
@@ -49,47 +51,89 @@ Two code facts constrain rollout:
 
 ## Decision
 
-1. **Receipt shape: one receipt per module.** Each module gets its own
-   versioned receipt, following `layer-licence`'s existing
+1. **Receipt shape: one `LM1` receipt per module.** Each module gets its own
+   receipt, following `layer-licence`'s existing
    `Scope{Installation, Workspace, Module}` model. A receipt carries one
-   module `id` (closed list: `sign`, `share`, `redaction`,
-   `batch_conversion`, `mcp_gateway`), its own `expires_at` and optional
-   `monthly_limit` (absent = unlimited). This replaces the earlier
+   module `id` from the closed list `sign`, `share`, `redaction`,
+   `batch_conversion`, `mcp_gateway` and `chat`; `extraction` and `capture`
+   are deferred until separately approved. `chat` is receipt-gated with no
+   Free allowance until pricing is decided. The new `LM1` envelope uses
+   `lm1-` key IDs and the same Ed25519 envelope convention as `LP2`. Its
+   strict bounded JSON payload carries `installation_id`, `module`,
+   `revision`, `issued_at`, `expires_at` and optional `monthly_limit`.
+   `monthly_limit` is a positive integer; absent means unlimited and `0` is
+   invalid. The maximum term is five years. `revision` is monotonic per
+   `(installation_id, module)` and is a separate domain from `LP2`
+   revisions. Verifiers reject unknown module IDs. This replaces the earlier
    multi-module `LP3` proposal: one receipt per module needs no new
-   multi-module format, a module can be issued, renewed or revoked without
-   touching the others, and partial issuance is a normal state, not a
-   failure. Verifiers reject unknown module IDs. A new receipt version,
-   not a new `LP2` field, because `LP2` verifiers reject unknown fields by
-   design; changing that would weaken a checked rule.
-2. **LP2 stays valid.** Verifiers keep accepting `LP2` and map it to modules
-   `sign` and `share`, unlimited, to the receipt expiry. The authority keeps
-   issuing `LP2` to deployments whose clients cannot read per-module receipts.
-3. **Rollout order: tolerant clients first (option b).** Step 1 ships
-   clients and services that parse an optional `modules` field in
-   `PlanSnapshot` and accept per-module receipts, while still working without them. Step
-   2, only after those releases are the supported minimum, the service
-   starts issuing per-module receipts. Until then it sends today's
-   shape.
-   `deny_unknown_fields` stays; the field is added as a known optional field,
+   multi-module format, and a module can be issued, renewed or revoked
+   without touching the others. A new receipt version, not a new `LP2`
+   field, because `LP2` verifiers reject unknown fields by design; changing
+   that would weaken a checked rule.
+2. **`LP2` stays valid and grants are additive.** Verifiers keep accepting
+   `LP2` and map it to modules `sign` and `share`, unlimited, to the receipt
+   expiry. Any active verified grant covering a module contributes. A
+   per-module receipt cannot shorten, limit or revoke `LP2`-covered Sign and
+   Share while `LP2` is valid; module-specific Sign and Share terms take
+   effect at `LP2` expiry or renewal. `LP2` and module receipt revisions are
+   never compared. After the rollout gate clears, new or renewed Sign+Share
+   bundles issue separate `sign` and `share` module receipts; existing
+   `LP2` remains valid to expiry.
+3. **Module terms and renewal.** Modules have independent terms. Early
+   renewal extends from the module's current expiry; renewal after expiry
+   starts at activation; each receipt is capped at five years; modules need
+   not co-term with each other or with the bundle.
+4. **Rollout: request capability negotiation.** New clients request
+   module-aware responses using a versioned query or header on
+   `/manage/v1/plan` and `/v1/firm/check`. Services omit `modules` entirely,
+   including null or empty, unless requested. Old clients keep the legacy
+   response and new clients accept either shape. `deny_unknown_fields` stays:
+   when returned to a requesting client, `modules` is a known optional field,
    so strict parsing still guards against other drift.
-4. **`has_module(id)`.** Add one check in `crates/auth-client` that answers
-   whether a module is currently enabled for the deployment, from the
-   verified plan. Admin UI and `ee/` services use it. Free modules (per-app
+5. **`has_module(id)`.** Add one check in `crates/auth-client` that answers
+   whether a module is currently enabled for the deployment from active
+   verified grants. Admin UI and `ee/` services use it. Free modules (per-app
    MCP, single-file conversion) never call it.
-5. **Per-module allowance.** Each module may have a monthly limit, counted
-   per deployment per UTC month on the firm server that owns the module
-   (redaction: 5 documents on Free). Exhausting it returns a refusal the
-   client shows plainly. `validate()` must stop hard-coding `Some(5)` for
-   all products and read the limit per module.
-6. **Server-only enforcement.** Only `ee/` services enforce entitlements and
-   counts. Open client code reads state for display and never decides access.
-7. **Admin plan panel.** Shows one row per module: Included (with expiry),
-   Free with used / limit, Allowance used, Expired, or Not included in your
-   plan. Unknown or unverifiable state is shown as unavailable, not as Free
-   or paid.
-8. **Licensing service boundary.** The service receives licence data only
-   (deployment, credential digest, purchase, module list). No document,
-   file name or document count leaves the firm server.
+6. **Firm-mode Sign.** `/v1/firm/check` returns optional module state under
+   the same capability request. The hosted signing service is updated in
+   lockstep with the authority. Firm-mode Sign reads only its `sign` row and
+   stores no local receipt.
+7. **Per-module allowance and counting events.** Each module may have a
+   monthly limit, counted per deployment per UTC month on the firm server
+   that owns the module (redaction: 5 documents on Free). Exhausting it
+   returns a refusal the client shows plainly. `validate()` must stop
+   hard-coding `Some(5)` for all products and read the limit per module.
+   Redaction counts each document once on a successfully committed result,
+   using an idempotent reservation at admission that is released on failure
+   or cancellation; failed or abandoned work does not count, retries with the
+   same key do not recount, and partial batches count only completed
+   documents. Batch conversion counts completed converted files the same way.
+   MCP gateway and chat have no metered cap in v1; a receipt enables them.
+   Activation and renewal never reset usage.
+8. **Counter ownership, restore and server-only enforcement.** Only `ee/`
+   services enforce entitlements and counts. Open client code reads state for
+   display and never decides access. Each owning service keeps its own
+   durable ledger, committed atomically with the business effect or through
+   a durable idempotent reservation: Share keeps Share's ledger, redaction
+   owns redaction's, and conversion and gateway own theirs. No shared
+   counter crate is extracted until two implementations prove the same
+   needs. The authority receives no document counts. A verified
+   same-installation restore preserves deployment identity, receipt
+   revisions and ledger; a clone or unverifiable restore fails closed
+   pending reconciliation and never silently resets an allowance.
+9. **Refusal vocabulary.** New services use `module_not_included`,
+   `module_expired`, `capability_not_included`, `allowance_exceeded`
+   (HTTP 429 where HTTP) and `entitlement_unavailable` (HTTP 503). Share's
+   existing `allowance_exceeded`/429 contract is unchanged; Auth 401/403
+   stays separate. Each service maps the shared vocabulary to its transport.
+10. **Admin plan panel.** Module rows are named Sign, Share, Redaction,
+    Batch conversion, MCP gateway and Chat. States read `Included — expires
+    YYYY-MM-DD`, `Free — X of N used this month`, `Allowance used`,
+    `Expired`, `Not included in your plan` and `Unavailable`. Unknown or
+    unverifiable state is shown as Unavailable, not as Free or paid.
+11. **Licensing service boundary.** The service receives licence data only
+    (deployment, credential digest, purchase, module list). No document,
+    file name or document count leaves the firm server.
 
 ### What this changes in ADR 0016
 
@@ -109,11 +153,13 @@ admission before any authority call; new modules need their own
 
 ## Alternatives rejected
 
+- **Always returning optional `modules` in plan responses.** Shipped clients
+  use `deny_unknown_fields` and would reject every response with the field.
+  Capability-gated omission keeps them working without a new endpoint.
 - **New versioned plan endpoint only (option a).** Old clients would keep
   calling the old endpoint, so the service must run both shapes anyway, and
-  new clients gain nothing over a tolerant optional field. It adds a second
-  contract to secure and test. Rejected in favour of option b. It stays a
-  fallback if a shipped client cannot be updated.
+  new clients gain nothing over capability negotiation. It stays a fallback
+  if a shipped client cannot be updated.
 - **Add `modules` to `LP2`.** Breaks every `LP2` verifier, which rejects
   unknown fields.
 - **Enforce limits in clients.** Open code can be changed; it would not
@@ -127,20 +173,12 @@ admission before any authority call; new modules need their own
 
 - `LP2` (Sign+Share bundle) coexists with per-module receipts until
   `LP2` deployments renew or expire; a deployment may hold both.
-- Shipped clients keep working only if step 2 waits for step 1 to reach the
-  supported minimum. That gate needs a clear release check.
+- Shipped clients keep working because module-aware responses are only
+  returned when the caller requests the capability. The request marker
+  contract and shared conformance fixtures for `LM1` and the plan `modules`
+  row are needed before issuance changes.
 - Redaction, batch conversion and the MCP gateway each need a server-side
-  counter and a module check before they ship.
-
-## Open questions
-
-- Should Share's existing counter in `ee/services/share/src/store/entitlement.rs`
-  generalise into a shared per-module counter? To verify; not asserted here.
-- Does Sign in firm mode (authority plan on each check, ADR 0015 decision 4)
-  read `modules` from the same plan response, or need its own change?
-- How is "supported minimum client" defined and checked before step 2?
-- Which server counts redaction documents, and how does it survive restore
-  or clone (ADR 0016 consequences)?
-- Can modules have different terms from the bundle, and how do renewals
-  combine?
-- Exact module ID names (`batch_conversion`, `mcp_gateway`) and the admin panel wording need owner sign-off.
+  counter and module check before they ship. Share keeps its own ledger.
+- Remaining details are technical, not open decisions: the exact wire name
+  of the capability marker, conformance fixtures, and implementation and
+  release qualification.

@@ -5,8 +5,8 @@
 **Date:** 2026-12-18
 
 Builds on [ADR 0015](0015-firm-container-stack.md) and
-[ADR 0016](0016-annual-licensing.md). Depends on Proposed ADR 0019
-"Per-module entitlements" and Proposed ADR 0020 "Local document conversion".
+[ADR 0016](0016-annual-licensing.md). Depends on ADR 0019
+"Per-module entitlements" (accepted 2026-12-20) and Proposed ADR 0020 "Local document conversion".
 Proposes an amendment to [ADR 0004](0004-shared-ai-workflow-api.md) and
 [ADR 0006](0006-word-assistant-policy.md). See the [ADR index](INDEX.md).
 
@@ -23,7 +23,7 @@ unmodified official `ee/` image on its own infrastructure while a LawyerLabs
 receipt enables the module. Section 8 voids that grant if the licence check is
 removed or bypassed.
 
-ADR 0016 issues one receipt for the whole deployment. Proposed ADR 0019
+ADR 0016 issues one receipt for the whole deployment. ADR 0019
 replaces that with one receipt per module (`has_module`). Proposed ADR 0020 would let the
 free `crates/doc-convert` crate turn documents into markdown locally. That
 markdown is unredacted.
@@ -67,8 +67,9 @@ pattern.
    Redact mode destroys the map. (Behaviour adapted, clean room, from lawtrepreneur/tool-parse
    ADR-008; no code copied.)
 9. Logs never contain document text, token maps or restored values.
-10. Tiers are gated by the per-module receipt from ADR 0019. That ADR is a
-    blocker for building this module, not for this ADR.
+10. Tiers are gated by the per-module receipt from ADR 0019. ADR 0019 is
+    accepted; its implementation and receipt issuance are prerequisites for
+    building this module, not for this ADR.
 11. If accepted, this ADR would amend ADR 0004 and ADR 0006 only to allow
     reviewed, firm-hosted redaction output as an input to `ai-workflows`. Their
     ban on calling text anonymized stays. Their other rules (no whole-document
@@ -147,8 +148,8 @@ pattern.
 - Users get a reviewed, firm-controlled path to send less identifying text.
 - Detection quality is limited and must be stated plainly. Some identifiers
   will be missed.
-- Build is blocked on ADR 0019. The ADR 0004/0006 amendment needs its own
-  acceptance.
+- Build waits on ADR 0019 implementation. The ADR 0004/0006 amendment
+  needs its own acceptance.
 
 ## Open questions
 
