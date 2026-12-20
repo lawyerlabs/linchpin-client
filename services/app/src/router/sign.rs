@@ -6,7 +6,7 @@ use super::{
 use crate::{
     firm_sign::{self, FirmError},
     share,
-    sign_drafts::{Draft, DraftError, DraftStore, InvitationOutcome, InvitationStatus, Submission, SubmissionOutcome, SubmissionStatus},
+    sign_drafts::{Draft, DraftError, DraftStore, InvitationStatus, Submission, SubmissionOutcome, SubmissionStatus},
     sign_mail::{self, DeliveryOutcome},
 };
 use axum::{
@@ -536,7 +536,6 @@ fn mailboxes(package: &serde_json::Value) -> Result<Vec<String>, Fault> {
         return Err(invalid());
     }
     match package.get("signing_order").and_then(serde_json::Value::as_str) {
-        Some("sequential") if recipients.len() > 1 => return Err(failure(StatusCode::UNPROCESSABLE_ENTITY, "sequential_unavailable")),
         Some("parallel" | "sequential") => {}
         _ => return Err(invalid()),
     }
@@ -621,17 +620,17 @@ fn deliver(a: &Access, id: &str, sub: &Submission, package: &serde_json::Value, 
         if a.check(SignOperation::SubmissionSend, Phase::Effect, request, Some(user)).is_err() {
             break;
         }
-        if a.store.reserve_invitation(id, user, request, slot).is_err() {
+        if a.store.reserve_ledger_entry(id, user, request, slot, crate::sign_drafts::LedgerKind::Invitation, false).is_err() {
             continue;
         }
         let outcome =
             sign_mail::send_invitation(mail.as_ref(), &a.identity.profile.display_name, &a.identity.profile.email, email, &link, subject, message);
         let finished = match outcome {
-            DeliveryOutcome::Accepted => InvitationOutcome::Accepted,
-            DeliveryOutcome::Failed => InvitationOutcome::Failed,
+            DeliveryOutcome::Accepted => crate::sign_drafts::LedgerOutcome::Accepted,
+            DeliveryOutcome::Failed => crate::sign_drafts::LedgerOutcome::Failed,
             DeliveryOutcome::Uncertain => continue,
         };
-        let _ = a.store.finish_invitation(id, user, request, slot, finished);
+        let _ = a.store.finish_ledger_entry(id, user, request, slot, crate::sign_drafts::LedgerKind::Invitation, finished);
     }
 }
 
@@ -659,16 +658,35 @@ fn accepted(a: &Access, id: &str) -> Response {
 }
 
 pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String>, headers: HeaderMap, body: Body) -> Response {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct ConfirmInvitations {}
+    #[derive(Deserialize, Default)]
+    #[serde(deny_unknown_fields, default)]
+    struct InvitationBody {
+        kind: Option<InvitationBodyKind>,
+        slot: Option<u8>,
+        confirm_duplicate: Option<bool>,
+    }
+    #[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+    #[serde(rename_all = "snake_case")]
+    enum InvitationBodyKind {
+        Invitation,
+        CompletedCopy,
+        OwnerNotice,
+    }
     let access = match Access::open(&s, &headers, true).await {
         Ok(a) => a,
         Err(r) => return *r,
     };
-    if let Err(r) = input::<ConfirmInvitations>(&headers, body, 4096).await {
-        return *r;
-    }
+    let parsed: InvitationBody = match bounded(body, 4096).await {
+        Ok(bytes) if bytes.is_empty() => InvitationBody::default(),
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(b) => b,
+            Err(_) => return *invalid(),
+        },
+        Err(r) => return *r,
+    };
+    let kind = parsed.kind.unwrap_or(InvitationBodyKind::Invitation);
+    let slot = parsed.slot.unwrap_or(0);
+    let confirm_duplicate = parsed.confirm_duplicate.unwrap_or(false);
     run(access, move |a| {
         check_id(&id)?;
         let user = &a.identity.user_id;
@@ -676,6 +694,22 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
         let Some(sub) = sub.filter(|s| s.status == SubmissionStatus::Accepted) else {
             return Err(failure(StatusCode::CONFLICT, "not_accepted"));
         };
+        if slot >= 10 {
+            return Err(invalid());
+        }
+        match kind {
+            InvitationBodyKind::CompletedCopy | InvitationBodyKind::OwnerNotice => {
+                // TODO(PR6): load filed record and attach PDF.
+                return Err(failure(StatusCode::NOT_IMPLEMENTED, "not_implemented"));
+            }
+            InvitationBodyKind::Invitation => {}
+        }
+        if let Ok(Some(entry)) = a.store.ledger_entry(&id, user, &sub.request_id, slot)
+            && entry.outcome == crate::sign_drafts::LedgerOutcome::Uncertain
+            && !confirm_duplicate
+        {
+            return Err(failure(StatusCode::CONFLICT, "confirm_required"));
+        }
         let op = SignOperation::SubmissionSend;
         let first = a.check(op, Phase::Admission, &sub.request_id, Some(user))?;
         if a.sign.mail.is_none() {
@@ -683,11 +717,52 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
         }
         let draft = a.store.read(&id).map_err(store_error)?;
         let text = invitation_text(&a, &draft.package)?;
-        deliver(&a, &id, &sub, &draft.package, (text.0.as_str(), text.1.as_str()));
+        deliver_slot(&a, &id, &sub, &draft.package, (text.0.as_str(), text.1.as_str()), slot, confirm_duplicate);
         a.phase(&first, op, Phase::Disclosure, &sub.request_id, Some(user))?;
         Ok(accepted(&a, &id))
     })
     .await
+}
+
+/// Deliver one slot through the ledger: reserve before the mail call, finish after.
+fn deliver_slot(
+    a: &Access,
+    id: &str,
+    sub: &Submission,
+    package: &serde_json::Value,
+    (subject, message): (&str, &str),
+    slot: u8,
+    confirm_duplicate: bool,
+) {
+    let Some(mail) = &a.sign.mail else { return };
+    let Ok(expected) = mailboxes(package) else { return };
+    let Some(email) = expected.get(usize::from(slot)) else { return };
+    let request = &sub.request_id;
+    let user = &a.identity.user_id;
+    let Ok(recipients) = a.sign.firm.recipients(request, user) else { return };
+    let Some(recipient) =
+        recipients.iter().find(|r| r.signing_order == i32::from(slot) + 1 && linchpin_sendmail::recipient(&r.email).as_ref() == Ok(email))
+    else {
+        return;
+    };
+    if sub.invitations.get(usize::from(slot)).is_some_and(Option::is_some) && !confirm_duplicate {
+        return;
+    }
+    let Ok(link) = a.sign.firm.recipient_link(request, user, recipient.id) else { return };
+    if a.check(SignOperation::SubmissionSend, Phase::Effect, request, Some(user)).is_err() {
+        return;
+    }
+    if a.store.reserve_ledger_entry(id, user, request, slot, crate::sign_drafts::LedgerKind::Invitation, confirm_duplicate).is_err() {
+        return;
+    }
+    let outcome =
+        sign_mail::send_invitation(mail.as_ref(), &a.identity.profile.display_name, &a.identity.profile.email, email, &link, subject, message);
+    let finished = match outcome {
+        DeliveryOutcome::Accepted => crate::sign_drafts::LedgerOutcome::Accepted,
+        DeliveryOutcome::Failed => crate::sign_drafts::LedgerOutcome::Failed,
+        DeliveryOutcome::Uncertain => return,
+    };
+    let _ = a.store.finish_ledger_entry(id, user, request, slot, crate::sign_drafts::LedgerKind::Invitation, finished);
 }
 
 fn outcome_response(outcome: Known) -> Response {

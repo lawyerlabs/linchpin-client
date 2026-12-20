@@ -168,6 +168,31 @@ pub enum InvitationOutcome {
     Failed,
 }
 
+// stub: PR1 will own this — minimal ledger types until PR 1 lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LedgerKind {
+    Invitation,
+    CompletedCopy,
+    OwnerNotice,
+}
+/// stub: PR1 will own this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedgerSlot(pub u8);
+/// stub: PR1 will own this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LedgerOutcome {
+    Uncertain,
+    Accepted,
+    Failed,
+}
+/// stub: PR1 will own this.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LedgerEntry {
+    pub kind: LedgerKind,
+    pub slot: LedgerSlot,
+    pub outcome: LedgerOutcome,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SubmissionStatus {
     OutcomeUnknown,
@@ -413,6 +438,75 @@ impl DraftStore {
             InvitationOutcome::Failed => InvitationStatus::Failed,
         };
         self.update_invitation(id, owner, request_id, slot, Some(InvitationStatus::Uncertain), status)
+    }
+
+    /// stub: PR1 will own this. Invitation entries reuse the existing
+    /// slot markers; other kinds are not yet persisted.
+    pub fn reserve_ledger_entry(
+        &self,
+        id: &str,
+        owner: &str,
+        request_id: &str,
+        slot: u8,
+        kind: LedgerKind,
+        confirm_duplicate: bool,
+    ) -> Result<(), DraftError> {
+        if kind == LedgerKind::Invitation
+            && confirm_duplicate
+            && slot < 10
+            && let Ok(Some(sub)) = self.submission(id, owner)
+            && sub.request_id == request_id
+            && sub.invitations[usize::from(slot)] == Some(InvitationStatus::Uncertain)
+        {
+            let _guard = self.lock();
+            let mut draft = self.owned_live(id, owner)?;
+            if let Some(submission) = draft.submission.as_mut()
+                && submission.request_id == request_id
+                && submission.status == SubmissionStatus::Accepted
+            {
+                submission.invitations[usize::from(slot)] = None;
+                return self.write(&draft);
+            }
+            return Err(DraftError::SubmissionConflict);
+        }
+        match kind {
+            LedgerKind::Invitation => self.reserve_invitation(id, owner, request_id, slot),
+            _ => Err(DraftError::SubmissionConflict),
+        }
+    }
+
+    /// stub: PR1 will own this. Only definitive outcomes finish an entry.
+    pub fn finish_ledger_entry(
+        &self,
+        id: &str,
+        owner: &str,
+        request_id: &str,
+        slot: u8,
+        kind: LedgerKind,
+        outcome: LedgerOutcome,
+    ) -> Result<(), DraftError> {
+        match (kind, outcome) {
+            (LedgerKind::Invitation, LedgerOutcome::Accepted) => self.finish_invitation(id, owner, request_id, slot, InvitationOutcome::Accepted),
+            (LedgerKind::Invitation, LedgerOutcome::Failed) => self.finish_invitation(id, owner, request_id, slot, InvitationOutcome::Failed),
+            _ => Err(DraftError::SubmissionConflict),
+        }
+    }
+
+    /// stub: PR1 will own this. Invitation entries are read from slot markers.
+    pub fn ledger_entry(&self, id: &str, owner: &str, request_id: &str, slot: u8) -> Result<Option<LedgerEntry>, DraftError> {
+        let Some(sub) = self.submission(id, owner)? else { return Ok(None) };
+        if sub.request_id != request_id || slot >= 10 {
+            return Ok(None);
+        }
+        Ok(sub.invitations[usize::from(slot)].map(|status| LedgerEntry {
+            kind: LedgerKind::Invitation,
+            slot: LedgerSlot(slot),
+            outcome: match status {
+                InvitationStatus::Uncertain => LedgerOutcome::Uncertain,
+                InvitationStatus::Accepted => LedgerOutcome::Accepted,
+                InvitationStatus::Failed => LedgerOutcome::Failed,
+            },
+        }))
     }
 
     fn update_invitation(

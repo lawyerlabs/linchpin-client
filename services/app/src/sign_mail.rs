@@ -90,6 +90,123 @@ pub fn send_invitation(
     }
 }
 
+/// Event carried by an owner notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnerNoticeEvent {
+    Declined,
+    Expired,
+    Cancelled,
+}
+
+fn clean_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == '\n' {
+            out.push_str("\r\n");
+        } else if !c.is_control() {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn deliver_plain(
+    transport: &dyn MailTransport,
+    to_mailbox: &str,
+    reply_to_mailbox: &str,
+    subject: &str,
+    body: &str,
+    attachment: Option<&[u8]>,
+) -> DeliveryOutcome {
+    if to_mailbox.chars().any(char::is_control)
+        || reply_to_mailbox.chars().any(char::is_control)
+        || subject.chars().any(char::is_control)
+        || subject.len() > SUBJECT_MAX_BYTES
+    {
+        return DeliveryOutcome::Failed;
+    }
+    let Ok(to) = linchpin_sendmail::recipient(to_mailbox) else { return DeliveryOutcome::Failed };
+    let Ok(reply_to) = linchpin_sendmail::recipient(reply_to_mailbox) else { return DeliveryOutcome::Failed };
+    let encoded_subject = encode_subject(subject);
+    let clean_body = clean_text(body);
+    let headers = format!("To: {to}\r\nReply-To: {reply_to}\r\nSubject: {encoded_subject}\r\nMIME-Version: 1.0\r\n");
+    let mail_body = if let Some(pdf) = attachment {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(pdf);
+        let mut wrapped = String::with_capacity(encoded.len() + encoded.len() / 76);
+        for chunk in encoded.as_bytes().chunks(76) {
+            wrapped.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+            wrapped.push_str("\r\n");
+        }
+        format!(
+            "{headers}Content-Type: multipart/mixed; boundary=\"linchpin-signed\"\r\n\r\n--linchpin-signed\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{clean_body}\r\n--linchpin-signed\r\nContent-Type: application/pdf; name=\"signed-document.pdf\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"signed-document.pdf\"\r\n\r\n{wrapped}--linchpin-signed--\r\n"
+        )
+    } else {
+        format!("{headers}Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{clean_body}\r\n")
+    };
+    if mail_body.len() > MAX_LARGE_MESSAGE_BYTES {
+        return DeliveryOutcome::Failed;
+    }
+    match transport.deliver(&to, &mail_body) {
+        Ok(()) => DeliveryOutcome::Accepted,
+        Err(MailError::Failed) => DeliveryOutcome::Failed,
+        Err(MailError::Timeout) => DeliveryOutcome::Uncertain,
+    }
+}
+
+/// Completed-copy notice to a signer. No link or token. Attaches the signed
+/// PDF only when the whole message fits `MAX_LARGE_MESSAGE_BYTES`.
+pub struct CompletedCopy<'a> {
+    pub to_name: &'a str,
+    pub to_mailbox: &'a str,
+    pub reply_to_mailbox: &'a str,
+    pub title: &'a str,
+    pub firm_name: &'a str,
+    pub owner_name: &'a str,
+    pub completed_at: chrono::DateTime<chrono::Utc>,
+    pub signed_pdf_bytes: Option<&'a [u8]>,
+}
+
+pub fn send_completed_copy(transport: &dyn MailTransport, copy: &CompletedCopy<'_>) -> DeliveryOutcome {
+    let CompletedCopy { to_name, to_mailbox, reply_to_mailbox, title, firm_name, owner_name, completed_at, signed_pdf_bytes } = copy;
+    if [*to_name, *title, *firm_name, *owner_name].iter().any(|v| v.trim().is_empty() || v.chars().any(char::is_control)) {
+        return DeliveryOutcome::Failed;
+    }
+    let subject = format!("Signing complete: {title}");
+    let fits = signed_pdf_bytes.is_some_and(|pdf| pdf.len().saturating_mul(4) / 3 + 4096 <= MAX_LARGE_MESSAGE_BYTES);
+    let mut body = format!(
+        "{title} has been signed by all signers.\r\n\r\nCompleted: {}\r\nFirm: {firm_name}\r\nOwner: {owner_name}\r\n",
+        completed_at.to_rfc3339()
+    );
+    if signed_pdf_bytes.is_some() && !fits {
+        body.push_str("\r\nThe signed document is available from the owner.\r\n");
+    }
+    deliver_plain(transport, to_mailbox, reply_to_mailbox, &subject, &body, if fits { *signed_pdf_bytes } else { None })
+}
+
+/// Plain-text owner notice for a signing event. No link or token.
+pub fn send_owner_notice(
+    transport: &dyn MailTransport,
+    to_name: &str,
+    to_mailbox: &str,
+    reply_to_mailbox: &str,
+    title: &str,
+    signer_name: &str,
+    event: OwnerNoticeEvent,
+) -> DeliveryOutcome {
+    if [to_name, title, signer_name].iter().any(|v| v.trim().is_empty() || v.chars().any(char::is_control)) {
+        return DeliveryOutcome::Failed;
+    }
+    let (label, detail) = match event {
+        OwnerNoticeEvent::Declined => ("Declined", format!("{signer_name} declined to sign \"{title}\".")),
+        OwnerNoticeEvent::Expired => ("Expired", format!("The signing link for {signer_name} expired before they signed \"{title}\".")),
+        OwnerNoticeEvent::Cancelled => ("Cancelled", format!("The signing request for \"{title}\" was cancelled.")),
+    };
+    let subject = format!("Signing update: {title}");
+    let body = format!("{label}: {signer_name}\r\n\r\n{detail}\r\n");
+    deliver_plain(transport, to_mailbox, reply_to_mailbox, &subject, &body, None)
+}
+
 /// ASCII subjects pass through. Others become RFC 2047 `=?utf-8?B?..?=` words
 /// of at most 45 bytes each (75-char word limit), joined by header folding.
 fn encode_subject(subject: &str) -> String {
@@ -272,5 +389,53 @@ mod tests {
             })
             .collect();
         assert_eq!(decoded, subject);
+    }
+
+    #[test]
+    fn completed_copy_under_cap_attaches_pdf() {
+        let mail = Arc::new(FakeSink::new());
+        let at = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let copy = CompletedCopy {
+            to_name: "Signer",
+            to_mailbox: TO,
+            reply_to_mailbox: REPLY,
+            title: "Agreement",
+            firm_name: "Firm",
+            owner_name: OWNER,
+            completed_at: at,
+            signed_pdf_bytes: Some(b"%PDF-synthetic"),
+        };
+        assert_eq!(send_completed_copy(mail.as_ref(), &copy), DeliveryOutcome::Accepted);
+        let body = mail.deliveries()[0].1.clone();
+        assert!(body.contains("signed-document.pdf") && body.contains("Signing complete: Agreement") && !body.contains("/sign/"));
+    }
+
+    #[test]
+    fn completed_copy_over_cap_sends_without_attachment() {
+        let mail = Arc::new(FakeSink::new());
+        let at = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let big = vec![0u8; MAX_LARGE_MESSAGE_BYTES];
+        let copy = CompletedCopy {
+            to_name: "Signer",
+            to_mailbox: TO,
+            reply_to_mailbox: REPLY,
+            title: "Agreement",
+            firm_name: "Firm",
+            owner_name: OWNER,
+            completed_at: at,
+            signed_pdf_bytes: Some(&big),
+        };
+        assert_eq!(send_completed_copy(mail.as_ref(), &copy), DeliveryOutcome::Accepted);
+        let body = mail.deliveries()[0].1.clone();
+        assert!(body.contains("The signed document is available from the owner.") && !body.contains("signed-document.pdf"));
+    }
+
+    #[test]
+    fn owner_notice_each_event_sends_plain_text() {
+        for event in [OwnerNoticeEvent::Declined, OwnerNoticeEvent::Expired, OwnerNoticeEvent::Cancelled] {
+            let mail = Arc::new(FakeSink::new());
+            assert_eq!(send_owner_notice(mail.as_ref(), OWNER, REPLY, REPLY, "Agreement", "Signer", event), DeliveryOutcome::Accepted);
+            assert!(!mail.deliveries()[0].1.contains("/sign/"));
+        }
     }
 }
