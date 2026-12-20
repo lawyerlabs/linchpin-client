@@ -72,6 +72,111 @@ fn gold_relative_dates_resolve_from_anchors_and_no_anchor_stays_unresolved() {
 }
 
 #[test]
+fn gold_relative_chains_resolve_independently_of_annotation_order() {
+    let mut gold = adv_gold();
+    let fact = |label: &str, date, relative| linchpin_graph_eval::GoldBodyFact {
+        label: label.into(),
+        participants: Vec::new(),
+        evidence: "fixture".into(),
+        source_span: None,
+        date,
+        relative,
+    };
+    let relative = |anchor: &str, days| Some(linchpin_graph_eval::GoldRelative { anchor: anchor.into(), days });
+    gold.body_facts =
+        vec![fact("last", None, relative("middle", 2)), fact("middle", None, relative("first", 1)), fact("first", Some(day(2025, 3, 1)), None)];
+    let (resolved, unresolved) = resolve_gold_body_facts(&gold);
+    assert_eq!(resolved.get("last"), Some(&day(2025, 3, 4)));
+    assert!(unresolved.is_empty());
+    gold.body_facts.reverse();
+    assert_eq!(resolve_gold_body_facts(&gold), (resolved, unresolved));
+}
+
+#[test]
+fn gold_ambiguous_or_invalid_anchors_never_resolve_dependents() {
+    let mut gold = adv_gold();
+    let fact = |label: &str, date, relative| linchpin_graph_eval::GoldBodyFact {
+        label: label.into(),
+        participants: Vec::new(),
+        evidence: "fixture".into(),
+        source_span: None,
+        date,
+        relative,
+    };
+    let relative = |anchor: &str, days| Some(linchpin_graph_eval::GoldRelative { anchor: anchor.into(), days });
+    gold.body_facts = vec![
+        fact("duplicate", Some(day(2025, 3, 1)), None),
+        fact("duplicate", Some(day(2025, 3, 2)), None),
+        fact("dependent", None, relative("duplicate", 1)),
+        fact("cycle-a", None, relative("cycle-b", 1)),
+        fact("cycle-b", None, relative("cycle-a", 1)),
+        fact("cycle-dependent", None, relative("cycle-a", 1)),
+        fact("self-cycle", None, relative("self-cycle", 1)),
+        fact("blank-anchor", None, relative(" ", 1)),
+        fact(" ", Some(day(2025, 3, 1)), None),
+        fact("conflict", Some(day(2025, 3, 1)), relative("duplicate", 1)),
+        fact("undated", None, None),
+        fact("missing-anchor", None, relative("absent", 1)),
+        fact("overflow", None, relative("maximum", 1)),
+        fact("after-overflow", None, relative("overflow", -1)),
+        fact("extreme", None, relative("maximum", i64::MIN)),
+        fact("maximum", Some(chrono::NaiveDate::MAX), None),
+        fact("minimum", Some(chrono::NaiveDate::MIN), None),
+        fact("underflow", None, relative("minimum", -1)),
+    ];
+    let (resolved, unresolved) = resolve_gold_body_facts(&gold);
+    assert_eq!(resolved.len(), 2);
+    assert!(resolved.contains_key("maximum"));
+    for label in [
+        "duplicate",
+        "dependent",
+        "cycle-a",
+        "cycle-b",
+        "cycle-dependent",
+        "self-cycle",
+        "blank-anchor",
+        " ",
+        "conflict",
+        "undated",
+        "missing-anchor",
+        "overflow",
+        "after-overflow",
+        "extreme",
+        "underflow",
+    ] {
+        assert!(unresolved.iter().any(|item| item == label), "{label}: {unresolved:?}");
+    }
+}
+
+#[test]
+fn gold_body_date_can_use_a_unique_header_event_anchor() {
+    let mut gold = adv_gold();
+    gold.events.push(linchpin_graph_eval::GoldEvent {
+        label: "Notice sent".into(),
+        date: day(2025, 3, 1),
+        participants: Vec::new(),
+        evidence: "fixture".into(),
+    });
+    gold.body_facts.push(linchpin_graph_eval::GoldBodyFact {
+        label: "Response due".into(),
+        participants: Vec::new(),
+        evidence: "fixture".into(),
+        source_span: None,
+        date: None,
+        relative: Some(linchpin_graph_eval::GoldRelative { anchor: "Notice sent".into(), days: 14 }),
+    });
+    let (resolved, unresolved) = resolve_gold_body_facts(&gold);
+    assert_eq!(resolved.get("Response due"), Some(&day(2025, 3, 15)));
+    assert!(!resolved.contains_key("Notice sent"));
+    assert!(unresolved.is_empty());
+
+    gold.events.push(gold.events[0].clone());
+    let (resolved, unresolved) = resolve_gold_body_facts(&gold);
+    assert!(resolved.is_empty());
+    assert_eq!(unresolved, vec!["Response due"]);
+}
+
+#[test]
 fn deterministic_candidate_scores_header_gold_and_keeps_body_facts_pending() {
     for (dir, gold) in load_corpus(&corpus_dir()).unwrap() {
         let (graph, latencies) = build_matter(&dir).unwrap();

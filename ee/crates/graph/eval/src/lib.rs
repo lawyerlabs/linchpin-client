@@ -158,27 +158,67 @@ pub fn load_corpus(corpus_dir: &Path) -> Result<Vec<(PathBuf, Gold)>, String> {
 }
 
 /// Resolve gold `body_facts` internally: dated facts are anchors; relative
-/// facts resolve from a dated fact with the anchor label. Returns the
-/// resolved dates by label and the labels that stay unresolved (an
-/// expected `NoAnchor` case when the anchor has no known date).
+/// facts resolve through uniquely named body or header anchors regardless of annotation order.
+/// Missing, ambiguous, cyclic, conflicting and overflowing dates stay unresolved.
 pub fn resolve_gold_body_facts(gold: &Gold) -> (BTreeMap<String, NaiveDate>, Vec<String>) {
-    let mut resolved: BTreeMap<String, NaiveDate> = gold.body_facts.iter().filter_map(|f| f.date.map(|d| (f.label.clone(), d))).collect();
-    let mut unresolved = Vec::new();
+    enum Anchor<'a> {
+        Absolute(NaiveDate),
+        Relative(&'a GoldRelative),
+        Invalid,
+    }
+    let mut by_label: BTreeMap<&str, Option<Anchor<'_>>> = BTreeMap::new();
+    for event in &gold.events {
+        by_label.entry(event.label.as_str()).and_modify(|entry| *entry = None).or_insert(Some(Anchor::Absolute(event.date)));
+    }
     for fact in &gold.body_facts {
-        if let Some(rel) = &fact.relative {
-            match resolved.get(&rel.anchor) {
-                Some(base) => {
-                    let days = chrono::Days::new(rel.days.unsigned_abs());
-                    let date = if rel.days >= 0 { base.checked_add_days(days) } else { base.checked_sub_days(days) };
-                    match date {
-                        Some(d) => {
-                            resolved.insert(fact.label.clone(), d);
-                        }
-                        None => unresolved.push(fact.label.clone()),
-                    }
-                }
-                None => unresolved.push(fact.label.clone()),
+        let anchor = match (fact.date, &fact.relative) {
+            (Some(date), None) => Anchor::Absolute(date),
+            (None, Some(relative)) => Anchor::Relative(relative),
+            _ => Anchor::Invalid,
+        };
+        by_label.entry(fact.label.as_str()).and_modify(|entry| *entry = None).or_insert(Some(anchor));
+    }
+    let mut cache: BTreeMap<&str, Option<NaiveDate>> = BTreeMap::new();
+    for &label in by_label.keys() {
+        let mut current = label;
+        let mut seen = std::collections::HashSet::new();
+        let mut chain = Vec::new();
+        let mut date = loop {
+            if let Some(cached) = cache.get(current) {
+                break *cached;
             }
+            if current.trim().is_empty() || !seen.insert(current) {
+                break None;
+            }
+            let Some(Some(anchor)) = by_label.get(current) else { break None };
+            match anchor {
+                Anchor::Absolute(date) => {
+                    cache.insert(current, Some(*date));
+                    break Some(*date);
+                }
+                Anchor::Relative(relative) => {
+                    chain.push((current, relative.days));
+                    current = relative.anchor.as_str();
+                }
+                Anchor::Invalid => break None,
+            }
+        };
+        for (name, offset) in chain.into_iter().rev() {
+            let days = chrono::Days::new(offset.unsigned_abs());
+            date = date.and_then(|base| if offset >= 0 { base.checked_add_days(days) } else { base.checked_sub_days(days) });
+            cache.insert(name, date);
+        }
+        cache.entry(label).or_insert(date);
+    }
+    let mut resolved = BTreeMap::new();
+    let mut unresolved = Vec::new();
+    let body_labels: std::collections::BTreeSet<&str> = gold.body_facts.iter().map(|fact| fact.label.as_str()).collect();
+    for label in body_labels {
+        match cache.get(label).copied().flatten() {
+            Some(date) => {
+                resolved.insert(label.to_owned(), date);
+            }
+            None => unresolved.push(label.to_owned()),
         }
     }
     (resolved, unresolved)
