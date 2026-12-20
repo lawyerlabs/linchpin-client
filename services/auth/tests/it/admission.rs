@@ -788,6 +788,7 @@ mod session_bridge {
         let mut w = world();
         let session = browser_session(&mut w.store, "ada@example.invalid");
         let svc = service(&mut w, LINCHPIN_APP_SESSION_AUDIENCE);
+        assert!(w.store.session_delegate(&session, "linchpin:web:session").is_err());
         let d = w.store.session_delegate(&session, LINCHPIN_APP_SESSION_AUDIENCE).unwrap().delegated;
         let mut request = req(&d.token, "share.readiness.read", Phase::Admission, "share_installation", PRODUCT, None);
         request.audience = LINCHPIN_APP_SESSION_AUDIENCE.into();
