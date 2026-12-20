@@ -248,6 +248,31 @@ pub enum InvitationOutcome {
     Failed,
 }
 
+// stub: PR1 will own this — minimal ledger types until PR 1 lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LedgerKind {
+    Invitation,
+    CompletedCopy,
+    OwnerNotice,
+}
+/// stub: PR1 will own this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedgerSlot(pub u8);
+/// stub: PR1 will own this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LedgerOutcome {
+    Uncertain,
+    Accepted,
+    Failed,
+}
+/// stub: PR1 will own this.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LedgerEntry {
+    pub kind: LedgerKind,
+    pub slot: LedgerSlot,
+    pub outcome: LedgerOutcome,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SubmissionStatus {
     OutcomeUnknown,
