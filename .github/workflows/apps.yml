@@ -5,15 +5,15 @@ on:
   # delete/add pair when services/linchpin-web becomes services/app.
   push:
     branches: [dev, main]
-    paths: ["apps/**", "crates/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
+    paths: ["apps/**", "crates/**", "ee/crates/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
   pull_request:
-    paths: ["apps/**", "crates/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
+    paths: ["apps/**", "crates/**", "ee/crates/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
   workflow_dispatch:
     inputs:
       product:
         description: Apps to check
         type: choice
-        options: [all, sign, share, admin, linchpin-web]
+        options: [all, sign, share, admin, linchpin-web, graph]
         default: all
       rebuild:
         description: Discard this runner's app build output before compiling
@@ -76,6 +76,15 @@ jobs:
           args=()
           for package in "${packages[@]}"; do args+=(-p "$package"); done
           cargo test "${args[@]}" --locked
+      - name: Graph evaluator formatting
+        if: steps.select.outputs.graph == 'true'
+        run: cargo fmt --manifest-path ee/crates/graph/eval/Cargo.toml --all --check
+      - name: Graph evaluator lint
+        if: steps.select.outputs.graph == 'true'
+        run: cargo clippy --manifest-path ee/crates/graph/eval/Cargo.toml --all-targets --locked -- -D warnings
+      - name: Graph evaluator tests
+        if: steps.select.outputs.graph == 'true'
+        run: cargo test --manifest-path ee/crates/graph/eval/Cargo.toml --locked
       - name: Sign library WASM compatibility
         if: steps.select.outputs.sign == 'true'
         run: cargo check -p linchpin-sign --lib --target wasm32-unknown-unknown --locked

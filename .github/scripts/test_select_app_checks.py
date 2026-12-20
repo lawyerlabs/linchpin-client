@@ -3,6 +3,7 @@
 import copy
 import importlib.util
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -22,12 +23,14 @@ class SelectionTests(unittest.TestCase):
             "linchpin-share": "apps/share", "linchpin-share-cli": "apps/share-cli",
             "linchpin-share-server": "ee/services/share", "linchpin-share-viewer": "ee/services/share/viewer",
             "linchpin-web": "services/linchpin-web", "linchpin-web-share-module": "services/linchpin-web/share-module",
+            "linchpin-graph": "ee/crates/graph",
         }
         names.add("linchpin-theme")
         locations.update({name: "crates/" + name.removeprefix("linchpin-") for name in names if name not in locations})
         self.locations = locations
         graph = {name: [] for name in names}
-        graph["linchpin-sign"] = ["linchpin-workspace"]
+        graph["linchpin-sign"] = ["linchpin-workspace", "linchpin-graph"]
+        graph["linchpin-graph"] = []
         graph["linchpin-admin"] = ["linchpin-workspace", "linchpin-share-client", "linchpin-share-server"]
         graph["linchpin-workspace"] = ["linchpin-theme"]
         graph["linchpin-share"] = ["linchpin-theme", "linchpin-share-client"]
@@ -42,6 +45,10 @@ class SelectionTests(unittest.TestCase):
 
     def selected(self, paths, product="all"):
         return selection.select(self.metadata, self.root, paths, product)
+
+    def selected_without(self, name, paths, product="all"):
+        metadata = {"packages": [p for p in self.metadata["packages"] if p["name"] != name]}
+        return selection.select(metadata, self.root, paths, product)
 
     def test_browser_package_names_follow_current_manifest_directories(self):
         resolved = selection.resolved_groups(self.metadata, self.root)
@@ -105,6 +112,43 @@ class SelectionTests(unittest.TestCase):
         with patch.object(selection.subprocess, "run", return_value=SimpleNamespace(returncode=1)):
             self.assertIsNone(selection.changed_paths({"before": "a" * 40}, "push"))
         self.assertIsNone(selection.changed_paths({"before": "0" * 40}, "push"))
+
+    def test_graph_edit_selects_graph_and_dependents(self):
+        self.assertEqual(self.selected(["ee/crates/graph/src/lib.rs"]), ["sign", "graph"])
+        self.assertEqual(self.selected(["ee/crates/graph/tests/it/main.rs"]), ["sign", "graph"])
+        self.assertEqual(self.selected(None, "graph"), ["graph"])
+
+    def test_absent_graph_does_not_break_ordinary_selection(self):
+        available = [g for g in selection.GROUPS if g != "graph"]
+        self.assertEqual(self.selected_without("linchpin-graph", ["apps/sign/src/ui.rs"]), ["sign"])
+        self.assertEqual(self.selected_without("linchpin-graph", ["crates/share-workflow/src/lib.rs"]), ["share", "admin", "linchpin-web"])
+        self.assertEqual(self.selected_without("linchpin-graph", ["Cargo.toml"]), available)
+        self.assertEqual(self.selected_without("linchpin-graph", None), available)
+        self.assertEqual(self.selected_without("linchpin-graph", ["ee/crates/graph/src/lib.rs"]), available)
+        self.assertEqual(self.selected_without("linchpin-graph", ["crates/removed/src/lib.rs"]), available)
+
+    def test_graph_dispatch_reports_absent_package(self):
+        with self.assertRaisesRegex(ValueError, "linchpin-graph"):
+            self.selected_without("linchpin-graph", None, "graph")
+
+    def test_graph_manifest_without_workspace_membership_is_not_masked(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            metadata = copy.deepcopy(self.metadata)
+            for package in metadata["packages"]:
+                package["manifest_path"] = str(root / Path(package["manifest_path"]).relative_to(self.root))
+            manifest = root / "ee/crates/graph/Cargo.toml"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text('[package]\nname = "linchpin-graph"\n', encoding="utf-8")
+            metadata = {"packages": [p for p in metadata["packages"] if p["name"] != "linchpin-graph"]}
+            with self.assertRaisesRegex(ValueError, "linchpin-graph"):
+                selection.select(metadata, root, None)
+
+    def test_missing_unexpected_package_is_not_masked(self):
+        with self.assertRaises(ValueError):
+            self.selected_without("linchpin-sign", ["apps/sign/src/ui.rs"])
+        with self.assertRaises(ValueError):
+            self.selected_without("linchpin-sign", None)
 
     def test_docs_only_does_not_claim_app_execution(self):
         self.assertEqual(self.selected(["apps/admin/README.md"]), [])
