@@ -10,7 +10,7 @@ use linchpin_guard::{BlockCode, Decision, GuardRequest, Message as GuardMessage,
 
 use crate::provider::{ChatProvider, ProviderError, ProviderMessage, ToolDefinition};
 use crate::request::{ChatRequest, TurnRole, ValidationError};
-use crate::tools::ToolRegistry;
+use crate::tools::{RegistryCallError, ToolRegistry};
 
 /// Maximum tool-calling rounds per turn.
 pub const MAX_TOOL_ROUNDS: usize = 4;
@@ -88,8 +88,8 @@ impl Assistant {
                 } else {
                     match self.tools.call(&call.name, &call.arguments) {
                         Ok(result) => result,
-                        Err(err) if err.0 == "unknown tool" => UNKNOWN_TOOL_RESULT.to_owned(),
-                        Err(_) => TOOL_ERROR_RESULT.to_owned(),
+                        Err(RegistryCallError::UnknownTool) => UNKNOWN_TOOL_RESULT.to_owned(),
+                        Err(RegistryCallError::Failed(_)) => TOOL_ERROR_RESULT.to_owned(),
                     }
                 };
                 messages.push(ProviderMessage::Tool { call_id: call.id.clone(), text: result });
@@ -127,9 +127,21 @@ impl Assistant {
         {
             return Err(AssistantError::Blocked(BlockCode::STAGE_ERROR));
         }
-        let guarded: Vec<ProviderMessage> =
-            rewritten.messages.iter().zip(messages.iter()).map(|(guarded, original)| with_text(original, &guarded.text)).collect();
-        self.provider.complete(&guarded, tools, sink).map_err(AssistantError::Provider)
+        let mut guarded_messages = Vec::with_capacity(messages.len());
+        for (rewritten_msg, original) in rewritten.messages.iter().zip(messages.iter()) {
+            // An assistant message carrying tool calls is inspected as
+            // joined text, but its tool-call arguments cannot be rewritten
+            // through the guard: a changed guard text here would mean the
+            // rewrite is silently dropped, so fail closed instead.
+            if let ProviderMessage::Assistant { tool_calls, .. } = original
+                && !tool_calls.is_empty()
+                && rewritten_msg.text != to_guard_message(original).text
+            {
+                return Err(AssistantError::Blocked(BlockCode::STAGE_ERROR));
+            }
+            guarded_messages.push(with_text(original, &rewritten_msg.text));
+        }
+        self.provider.complete(&guarded_messages, tools, sink).map_err(AssistantError::Provider)
     }
 }
 
@@ -167,6 +179,10 @@ fn with_text(original: &ProviderMessage, text: &str) -> ProviderMessage {
     match original {
         ProviderMessage::System(_) => ProviderMessage::System(text.to_owned()),
         ProviderMessage::User(_) => ProviderMessage::User(text.to_owned()),
+        // Tool-call messages keep their original text: `text` here is the
+        // joined guard view (text plus call names/arguments), which must
+        // never be written back as the assistant text.
+        ProviderMessage::Assistant { tool_calls, .. } if !tool_calls.is_empty() => original.clone(),
         ProviderMessage::Assistant { tool_calls, .. } => ProviderMessage::Assistant { text: text.to_owned(), tool_calls: tool_calls.clone() },
         ProviderMessage::Tool { call_id, .. } => ProviderMessage::Tool { call_id: call_id.clone(), text: text.to_owned() },
     }

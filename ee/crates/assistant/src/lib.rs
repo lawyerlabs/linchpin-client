@@ -15,4 +15,4 @@ pub use agent::{Assistant, AssistantError, MAX_TOOL_CALLS_PER_ROUND, MAX_TOOL_RO
 pub use openai::{EndpointError, LocalOpenAiClient};
 pub use provider::{ChatProvider, ProviderError, ProviderErrorKind, ProviderMessage, ProviderReply, ToolCall, ToolDefinition};
 pub use request::{ChatRequest, MAX_HISTORY_TURNS, MAX_MESSAGE_CHARS, MAX_REQUEST_BYTES, Turn, TurnRole, ValidationError};
-pub use tools::{Tool, ToolError, ToolRegistry};
+pub use tools::{RegistryCallError, Tool, ToolError, ToolRegistry};

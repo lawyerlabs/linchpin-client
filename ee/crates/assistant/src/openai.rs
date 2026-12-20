@@ -156,14 +156,18 @@ fn map_ureq_error(err: ureq::Error) -> ProviderError {
 /// Read one line, counting it against the response cap.
 fn read_capped_line<R: Read>(reader: &mut BufReader<R>, seen: &mut usize, max: usize, line: &mut String) -> Result<bool, ProviderError> {
     line.clear();
-    let read = reader.read_line(line).map_err(map_read_error)?;
+    // Read at most one byte past the remaining budget, so a line without
+    // a newline cannot buffer unboundedly before the cap is checked.
+    let budget = max.saturating_sub(*seen);
+    let read = reader.by_ref().take((budget + 1) as u64).read_line(line).map_err(map_read_error)?;
     if read == 0 {
         return Ok(false);
     }
-    *seen += read;
-    if *seen > max {
+    let total = seen.saturating_add(read);
+    if total > max {
         return Err(ProviderError::new(ProviderErrorKind::TooLarge));
     }
+    *seen = total;
     Ok(true)
 }
 

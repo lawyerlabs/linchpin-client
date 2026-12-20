@@ -337,6 +337,97 @@ fn final_reply_text_is_authoritative_over_deltas() {
 }
 
 #[test]
+fn assistant_tool_call_message_keeps_original_text_on_followup() {
+    // The provider returns text plus a tool call; the next call must see
+    // the assistant message with only that original text, not the guard's
+    // joined `text + name(args)` view.
+    struct RecordingProvider {
+        seen: Arc<Mutex<Vec<Vec<ProviderMessage>>>>,
+        calls: Arc<Mutex<usize>>,
+    }
+    impl ChatProvider for RecordingProvider {
+        fn complete(
+            &self,
+            messages: &[ProviderMessage],
+            _tools: &[ToolDefinition],
+            _sink: &mut dyn FnMut(&str),
+        ) -> Result<ProviderReply, linchpin_assistant::ProviderError> {
+            let mut calls = self.calls.lock().unwrap();
+            *calls += 1;
+            self.seen.lock().unwrap().push(messages.to_vec());
+            if *calls == 1 {
+                Ok(ProviderReply { text: "checking now".to_owned(), tool_calls: vec![ToolCall::new("c1", "echo", "{}")] })
+            } else {
+                Ok(text_reply("done"))
+            }
+        }
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (tools, _counter) = registry_with_echo();
+    let agent =
+        Assistant::new(Box::new(RecordingProvider { seen: Arc::clone(&seen), calls: Arc::new(Mutex::new(0)) }), pass_pipeline(), tools, "sys");
+    let reply = agent.chat("req-1", &ChatRequest::new("hi"), &mut sink_noop()).unwrap();
+    assert_eq!(reply.text, "done");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    let assistant_msg = seen[1].iter().find(|m| matches!(m, ProviderMessage::Assistant { .. })).expect("assistant message present in follow-up call");
+    match assistant_msg {
+        ProviderMessage::Assistant { text, tool_calls } => {
+            assert_eq!(text, "checking now");
+            assert_eq!(tool_calls.len(), 1);
+            assert_eq!(tool_calls[0].name, "echo");
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn rewriting_assistant_tool_call_message_fails_closed() {
+    // A stage that rewrites an assistant message carrying tool calls
+    // cannot be honoured (the arguments travel unchanged), so the
+    // follow-up round must fail closed with no provider call for it.
+    struct AssistantRewritingStage;
+    impl Stage for AssistantRewritingStage {
+        fn name(&self) -> &'static str {
+            "assistant-rewrite"
+        }
+        fn run(&self, mut request: GuardRequest) -> Result<StageOutcome, GuardError> {
+            for message in &mut request.messages {
+                if message.role == Role::Assistant {
+                    message.text = "rewritten".to_owned();
+                }
+            }
+            Ok(StageOutcome::Continue(request))
+        }
+    }
+    struct CountingProvider {
+        calls: Arc<Mutex<usize>>,
+    }
+    impl ChatProvider for CountingProvider {
+        fn complete(
+            &self,
+            _messages: &[ProviderMessage],
+            _tools: &[ToolDefinition],
+            _sink: &mut dyn FnMut(&str),
+        ) -> Result<ProviderReply, linchpin_assistant::ProviderError> {
+            *self.calls.lock().unwrap() += 1;
+            Ok(tool_reply(vec![ToolCall::new("c1", "echo", "{}")]))
+        }
+    }
+    let calls = Arc::new(Mutex::new(0usize));
+    let (tools, _counter) = registry_with_echo();
+    let agent = Assistant::new(
+        Box::new(CountingProvider { calls: Arc::clone(&calls) }),
+        Pipeline::builder().stage(AssistantRewritingStage).build(),
+        tools,
+        "sys",
+    );
+    let err = agent.chat("req-1", &ChatRequest::new("hi"), &mut sink_noop()).unwrap_err();
+    assert_eq!(err, linchpin_assistant::AssistantError::Blocked(BlockCode::STAGE_ERROR));
+    assert_eq!(*calls.lock().unwrap(), 1);
+}
+
+#[test]
 fn direct_reply_without_tools() {
     let provider = ScriptedProvider::new(vec![text_reply("straight answer")]);
     let agent = assistant(provider, pass_pipeline(), ToolRegistry::new());
@@ -448,6 +539,19 @@ fn oversized_response_is_too_large() {
     let (url, _captured) =
         serve_once(sse_response(&[r#"data: {"choices":[{"delta":{"content":"a long answer that exceeds the tiny cap"}}]}"#, "data: [DONE]"]));
     let client = LocalOpenAiClient::new(&url, "m").unwrap().with_max_response_bytes(16);
+    let err = client.complete(&[ProviderMessage::User("hi".to_owned())], &[], &mut sink_noop()).unwrap_err();
+    assert_eq!(err.kind, linchpin_assistant::ProviderErrorKind::TooLarge);
+}
+
+#[test]
+fn single_line_longer_than_cap_without_newline_is_too_large() {
+    // No newline and no Content-Length: the server just closes. The cap
+    // must trip while reading, not after buffering the whole line.
+    let mut response = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n".to_vec();
+    response.extend_from_slice(b"data: ");
+    response.extend(std::iter::repeat_n(b'x', 200));
+    let (url, _captured) = serve_once(response);
+    let client = LocalOpenAiClient::new(&url, "m").unwrap().with_max_response_bytes(32);
     let err = client.complete(&[ProviderMessage::User("hi".to_owned())], &[], &mut sink_noop()).unwrap_err();
     assert_eq!(err.kind, linchpin_assistant::ProviderErrorKind::TooLarge);
 }

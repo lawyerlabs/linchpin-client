@@ -27,6 +27,27 @@ pub trait Tool {
     fn call(&self, arguments: &str) -> Result<String, ToolError>;
 }
 
+/// Why a registry lookup or execution failed. The agent maps each case
+/// to a fixed, model-facing result; neither variant carries tool text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegistryCallError {
+    /// No registered tool has the requested name.
+    UnknownTool,
+    /// A registered tool ran and failed.
+    Failed(ToolError),
+}
+
+impl std::fmt::Display for RegistryCallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RegistryCallError::UnknownTool => write!(f, "unknown tool"),
+            RegistryCallError::Failed(_) => write!(f, "tool error"),
+        }
+    }
+}
+
+impl std::error::Error for RegistryCallError {}
+
 /// The set of tools offered for a turn, looked up by name.
 #[derive(Default)]
 pub struct ToolRegistry {
@@ -51,10 +72,10 @@ impl ToolRegistry {
 
     /// Execute a tool by name. Unknown names and tool errors are reported
     /// to the caller, which turns them into fixed model-facing results.
-    pub fn call(&self, name: &str, arguments: &str) -> Result<String, ToolError> {
+    pub fn call(&self, name: &str, arguments: &str) -> Result<String, RegistryCallError> {
         match self.tools.iter().find(|tool| tool.name() == name) {
-            Some(tool) => tool.call(arguments),
-            None => Err(ToolError("unknown tool".to_owned())),
+            Some(tool) => tool.call(arguments).map_err(RegistryCallError::Failed),
+            None => Err(RegistryCallError::UnknownTool),
         }
     }
 }
