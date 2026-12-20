@@ -85,11 +85,19 @@ independently recorded email SHA-256 and checks the
 prediction's cited source, and reports unresolved or unverified gold and
 unmatched, unsupported or unverified predictions. A correct date counts only
 when the matching quote is verified. The denominator is the larger of the
-dated-gold and selected-prediction counts; empty input, unverified or unresolved gold, or any
-relative gold date or selected relative prediction whose anchor chain has not been checked produces no date
+dated-gold and selected-prediction counts; empty input, unverified or unresolved gold, unverified
+matched evidence, or any relative gold date or selected relative prediction whose anchor chain has not been checked produces no date
 accuracy. Unresolved gold dates are counted separately and excluded from the
 dated-gold count. The caller must submit every body-event
 prediction; omitting one would make the diagnostic incomplete. This function
 does not assess participant correctness or abstentions, prove semantic truth,
 or report a qualification pass. The regular baseline still leaves all body
 facts pending.
+
+For model output, `score_body_candidates` accepts the raw candidate occurrences
+before graph deduplication, with a distinct ID for each occurrence that does
+not collide with a graph event. Candidate source and relative-anchor references
+must exist in the supplied graph. This keeps
+duplicate outputs visible in the denominator without inserting pending
+candidates as usable graph facts. The caller remains responsible for supplying
+every occurrence; the report is not a qualification result.
