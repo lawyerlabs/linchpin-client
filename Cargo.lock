@@ -2149,7 +2149,7 @@ dependencies = [
 [[package]]
 name = "doc-convert"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=51e2b0f64663b5a112bce8493bf78fb2cc20559c#51e2b0f64663b5a112bce8493bf78fb2cc20559c"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=4c64d032a3dc6d284cdca4a1fc29f4730abd1916#4c64d032a3dc6d284cdca4a1fc29f4730abd1916"
 dependencies = [
  "image",
  "office_oxide",
