@@ -160,6 +160,10 @@ fn locator_label(locator: &Locator) -> String {
                 format!("mime part {}", path.iter().map(ToString::to_string).collect::<Vec<_>>().join("."))
             }
         }
+        Locator::MimeText { path, start, end } => {
+            let part = if path.is_empty() { "root".to_owned() } else { path.iter().map(ToString::to_string).collect::<Vec<_>>().join(".") };
+            format!("mime part {part}, text bytes {start}–{end}")
+        }
     }
 }
 
@@ -199,6 +203,15 @@ fn evidence_anchor(source: &linchpin_graph::Id, locator: &Locator) -> String {
             } else {
                 parts.extend(path.iter().map(ToString::to_string));
             }
+        }
+        Locator::MimeText { path, start, end } => {
+            parts.push("mime-text".to_owned());
+            if path.is_empty() {
+                parts.push("root".to_owned());
+            } else {
+                parts.extend(path.iter().map(ToString::to_string));
+            }
+            parts.extend(["start".to_owned(), start.to_string(), "end".to_owned(), end.to_string()]);
         }
     }
     use sha2::Digest;
@@ -354,6 +367,9 @@ mod tests {
             Locator::MimePart { path: vec![1] },
             Locator::MimePart { path: vec![0, 1] },
             Locator::MimePart { path: vec![] },
+            Locator::MimeText { path: vec![], start: 0, end: 4 },
+            Locator::MimeText { path: vec![1], start: 0, end: 4 },
+            Locator::MimeText { path: vec![1], start: 1, end: 4 },
         ]
         .iter()
         .map(|l| evidence_anchor(&src, l))
@@ -373,6 +389,7 @@ mod tests {
         assert_eq!(locator_label(&Locator::MimePart { path: vec![1] }), "mime part 1");
         assert_eq!(locator_label(&Locator::MimePart { path: vec![0, 1] }), "mime part 0.1");
         assert_eq!(locator_label(&Locator::MimePart { path: vec![] }), "mime part root");
+        assert_eq!(locator_label(&Locator::MimeText { path: vec![0, 1], start: 3, end: 9 }), "mime part 0.1, text bytes 3–9");
     }
 
     #[test]

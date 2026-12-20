@@ -153,8 +153,62 @@ fn graph_json_round_trips() {
     )
     .unwrap();
     let json = g.to_json().unwrap();
-    assert!(json.contains("\"version\": 1"));
+    assert!(json.contains("\"version\": 2"));
     assert_eq!(Graph::from_json(&json).unwrap(), g);
+}
+
+#[test]
+fn mime_text_span_round_trips_and_invalid_spans_are_rejected() {
+    let (mut graph, source) = graph_with_source();
+    let cite = |start, end| {
+        vec![Mention {
+            source: source.clone(),
+            locator: Locator::MimeText { path: vec![1], start, end },
+            text: "Review by Friday".to_owned(),
+            provenance: Provenance::Model,
+            confidence: None,
+        }]
+    };
+    assert_eq!(graph.add_entity("party", "Bob", cite(7, 7)), Err(GraphError::InvalidLocator));
+    assert_eq!(graph.add_entity("party", "Bob", cite(9, 7)), Err(GraphError::InvalidLocator));
+    assert_eq!(graph.add_entity("party", "Bob", cite(7, 8)), Err(GraphError::InvalidLocator));
+    recorded(graph.add_entity("party", "Bob", cite(7, 23)).unwrap());
+    let serialized = graph.to_json().unwrap();
+    assert_eq!(Graph::from_json(&serialized).unwrap(), graph);
+    let mut malformed: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+    let entity = malformed["entities"].as_object_mut().unwrap().values_mut().next().unwrap();
+    entity["mentions"][0]["locator"]["end"] = serde_json::json!(7);
+    assert_eq!(Graph::from_json(&malformed.to_string()), Err(GraphError::InvalidLocator));
+}
+
+#[test]
+fn version_one_graphs_upgrade_but_cannot_claim_new_locators() {
+    let (mut graph, source) = graph_with_source();
+    recorded(graph.add_entity("party", "Alice", mention(&source, "Alice")).unwrap());
+    let mut json: serde_json::Value = serde_json::from_str(&graph.to_json().unwrap()).unwrap();
+    json["version"] = serde_json::json!(1);
+    let upgraded = Graph::from_json(&json.to_string()).unwrap();
+    assert_eq!(upgraded, graph);
+    assert_eq!(upgraded.version(), 2);
+    assert!(upgraded.to_json().unwrap().contains("\"version\": 2"));
+
+    let entity = json["entities"].as_object_mut().unwrap().values_mut().next().unwrap();
+    entity["mentions"][0]["locator"] = serde_json::json!({"at":"mime_text", "path":[], "start":0, "end":5});
+    assert_eq!(Graph::from_json(&json.to_string()), Err(GraphError::InvalidLocator));
+}
+
+#[test]
+fn mime_text_span_requires_email_source() {
+    let mut graph = Graph::new();
+    let source = graph.add_source(Source::new(SourceKind::Sheet, "sheet.xlsx", "hash")).unwrap();
+    let mention = Mention {
+        source,
+        locator: Locator::MimeText { path: vec![], start: 0, end: 1 },
+        text: "x".into(),
+        provenance: Provenance::NativeText,
+        confidence: None,
+    };
+    assert_eq!(graph.add_entity("party", "x", vec![mention]), Err(GraphError::InvalidLocator));
 }
 
 #[test]
