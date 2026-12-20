@@ -15,6 +15,7 @@ use tower::ServiceExt;
 
 mod sign_drafts;
 mod sign_poller;
+mod sign_records;
 
 const HOST: &str = "firm.example.ts.net";
 const ADMIN_ID: &str = "00112233445566778899aabbccddeeff";
@@ -2258,6 +2259,7 @@ mod sign_relay {
             installation_id: "lps_11111111111111111111111111111111".into(),
             drafts: None,
             mail: None,
+            records: None,
         };
         let app = AppState {
             bridge: Arc::new(Stub(true)),

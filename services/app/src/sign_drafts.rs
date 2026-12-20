@@ -610,9 +610,35 @@ impl DraftStore {
         self.finish_ledger_entry(id, owner, request_id, LedgerKind::Invitation, LedgerSlot::Index(slot), outcome)
     }
 
-    /// Directory for raw filed records (PR 5 stub; PR 6 encrypts).
+    /// Directory for filed records.
     pub fn records_dir(&self) -> PathBuf {
         self.state_dir.join("records")
+    }
+
+    /// Encrypts `plain` with `aad` using this store's key.
+    /// Format: `version(1) ‖ nonce(12) ‖ AES-256-GCM(plain)`.
+    pub fn encrypt_record(&self, plain: &[u8], aad: &[u8]) -> Result<Vec<u8>, DraftError> {
+        let mut nonce = [0u8; NONCE_LEN];
+        getrandom::fill(&mut nonce).map_err(|e| DraftError::Io(format!("getrandom: {e}")))?;
+        let sealed = self
+            .cipher
+            .encrypt(&Nonce::<Aes256Gcm>::from(nonce), Payload { msg: plain, aad })
+            .map_err(|_| DraftError::Io("encrypt failed".to_owned()))?;
+        let mut record = Vec::with_capacity(1 + NONCE_LEN + sealed.len());
+        record.push(VERSION);
+        record.extend_from_slice(&nonce);
+        record.extend_from_slice(&sealed);
+        Ok(record)
+    }
+
+    /// Decrypts a record file (`version ‖ nonce ‖ ciphertext`) with `aad`.
+    pub fn decrypt_record(&self, blob: &[u8], aad: &[u8]) -> Result<Vec<u8>, DraftError> {
+        let (&version, rest) = blob.split_first().ok_or(DraftError::Corrupt)?;
+        if version != VERSION || rest.len() < NONCE_LEN + GCM_TAG_LEN {
+            return Err(DraftError::Corrupt);
+        }
+        let (nonce, sealed) = rest.split_at(NONCE_LEN);
+        self.cipher.decrypt(&Nonce::<Aes256Gcm>::from(nonce_arr(nonce)?), Payload { msg: sealed, aad }).map_err(|_| DraftError::Corrupt)
     }
 
     /// IDs with an active submission: OutcomeUnknown, Accepted, InProgress or Completed.

@@ -5,7 +5,6 @@
 //! Never sends to any address not in the snapshot.
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 
 use crate::{
@@ -20,26 +19,6 @@ use linchpin_sendmail::MailTransport;
 fn now_utc() -> chrono::DateTime<chrono::Utc> {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
     chrono::DateTime::from_timestamp(secs, 0).unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).unwrap())
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct RecordMeta {
-    id: String,
-    owner_id: String,
-    sender_id: String,
-    title: String,
-    signing_order: String,
-    completed_at: Option<String>,
-    filed_at: String,
-    signers: Vec<SignerMeta>,
-    artifact_sha256: HashMap<String, String>,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct SignerMeta {
-    name: String,
-    email: String,
-    signed_at: Option<String>,
 }
 
 pub fn poll_once(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, mail: &Arc<dyn MailTransport>) -> (usize, usize, usize, usize) {
@@ -282,7 +261,7 @@ fn poll_completed(
     snapshot: &SendSnapshot,
 ) -> Result<(usize, usize), ()> {
     let mut hashes = HashMap::new();
-    let mut signed_bytes: Option<Vec<u8>> = None;
+    let record_store = crate::sign_records::RecordStore::new(drafts.records_dir(), Arc::clone(drafts));
     for kind in [ArtifactKind::Signed, ArtifactKind::Certificate, ArtifactKind::AuditLog] {
         let reply = firm.artifact(request_id, owner, kind).map_err(|e| {
             log::warn!("sign poller {id}: artifact {kind:?} failed: {e:?}");
@@ -291,15 +270,11 @@ fn poll_completed(
             log::warn!("sign poller {id}: hash mismatch for {kind:?}, filing nothing");
             return Err(());
         }
-        if kind == ArtifactKind::Signed {
-            signed_bytes = Some(reply.bytes.clone());
-        }
         hashes.insert(kind.as_path().to_owned(), reply.sha256_hex.clone());
-        write_artifact_raw(&drafts.records_dir(), id, kind, &reply.bytes).map_err(|_| ())?;
+        record_store.write_artifact(id, kind, &reply.bytes).map_err(|_| ())?;
     }
-    let _ = signed_bytes;
     let now = now_utc();
-    let meta = RecordMeta {
+    let meta = crate::sign_records::RecordMeta {
         id: id.to_owned(),
         owner_id: owner.to_owned(),
         sender_id: snapshot.sender_user_id.clone(),
@@ -307,10 +282,14 @@ fn poll_completed(
         signing_order: snapshot.signing_order.clone(),
         completed_at: Some(now.to_rfc3339()),
         filed_at: now.to_rfc3339(),
-        signers: snapshot.signers.iter().map(|s| SignerMeta { name: s.name.clone(), email: s.mailbox.clone(), signed_at: None }).collect(),
+        signers: snapshot
+            .signers
+            .iter()
+            .map(|s| crate::sign_records::SignerMeta { name: s.name.clone(), email: s.mailbox.clone(), signed_at: None })
+            .collect(),
         artifact_sha256: hashes,
     };
-    write_meta_raw(&drafts.records_dir(), id, &serde_json::to_vec(&meta).map_err(|_| ())?).map_err(|_| ())?;
+    record_store.write_meta(id, &meta).map_err(|_| ())?;
     drafts.mark_filed(id, owner, request_id).map_err(|_| ())?;
     // Completed copies: signers, owner, sender if different.
     let mut targets: Vec<(LedgerSlot, String)> =
@@ -337,24 +316,4 @@ fn poll_completed(
         let _ = drafts.finish_ledger_entry(id, owner, request_id, LedgerKind::CompletedCopy, slot, map_outcome(outcome));
     }
     Ok((0, 1))
-}
-
-fn write_artifact_raw(records_dir: &Path, id: &str, kind: ArtifactKind, bytes: &[u8]) -> std::io::Result<()> {
-    // TODO(PR6): encrypt with draft key; PR 5 writes raw bytes.
-    let dir = records_dir.join(id);
-    std::fs::create_dir_all(&dir)?;
-    atomic_write(&dir, &dir.join(kind.filename()), bytes)
-}
-
-fn write_meta_raw(records_dir: &Path, id: &str, meta_bytes: &[u8]) -> std::io::Result<()> {
-    // shortcut: meta.bin is unencrypted JSON in PR 5; PR6 adds draft-key encryption with associated data
-    let dir = records_dir.join(id);
-    std::fs::create_dir_all(&dir)?;
-    atomic_write(&dir, &dir.join("meta.bin"), meta_bytes)
-}
-
-fn atomic_write(dir: &Path, dest: &Path, data: &[u8]) -> std::io::Result<()> {
-    let tmp = dir.join(format!("{}.tmp", dest.file_name().unwrap().to_string_lossy()));
-    std::fs::write(&tmp, data)?;
-    std::fs::rename(&tmp, dest)
 }
