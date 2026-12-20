@@ -78,3 +78,18 @@ existing in a source also does not establish the fact's meaning or its
 participants. Some participant labels appear to rely on email correspondence
 rather than an explicit participant statement and require independent semantic
 review before the annotations can be used as qualification gold.
+
+`score_body_events` is a separate diagnostic for explicitly selected event
+IDs. It matches exact labels one-to-one, checks the gold quote against the
+independently recorded email SHA-256 and checks the
+prediction's cited source, and reports unresolved or unverified gold and
+unmatched, unsupported or unverified predictions. A correct date counts only
+when the matching quote is verified. The denominator is the larger of the
+dated-gold and selected-prediction counts; empty input, unverified or unresolved gold, or any
+relative gold date or selected relative prediction whose anchor chain has not been checked produces no date
+accuracy. Unresolved gold dates are counted separately and excluded from the
+dated-gold count. The caller must submit every body-event
+prediction; omitting one would make the diagnostic incomplete. This function
+does not assess participant correctness or abstentions, prove semantic truth,
+or report a qualification pass. The regular baseline still leaves all body
+facts pending.

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use chrono::NaiveDate;
 use linchpin_graph::{Added, Entity, Event, Graph, Id, Locator, Mention, Provenance, Source, SourceKind, When};
-use linchpin_graph_eval::{build_matter, load_corpus, p95_ms, resolve_gold_body_facts, score, score_with_root};
+use linchpin_graph_eval::{build_matter, load_corpus, p95_ms, resolve_gold_body_facts, score, score_body_events, score_with_root};
 
 fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("corpus")
@@ -42,6 +42,9 @@ fn body_gold_quotes_identify_actual_decoded_mime_spans() {
             assert!(!fact.evidence.trim().is_empty(), "{}: empty evidence", fact.label);
             assert!(matches!(std::path::Path::new(&span.email).components().collect::<Vec<_>>().as_slice(), [std::path::Component::Normal(_)]));
             let bytes = std::fs::read(dir.join(&span.email)).unwrap();
+            use sha2::{Digest, Sha256};
+            let hash: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(span.sha256.as_deref(), Some(hash.as_str()), "{}: {}", gold.matter, fact.label);
             let message = mail_parser::MessageParser::default().parse(&bytes).expect("source email parses");
             let mut id = 0;
             for child in &span.mime_part {
@@ -174,6 +177,169 @@ fn gold_body_date_can_use_a_unique_header_event_anchor() {
     let (resolved, unresolved) = resolve_gold_body_facts(&gold);
     assert!(resolved.is_empty());
     assert_eq!(unresolved, vec!["Response due"]);
+}
+
+#[test]
+fn body_event_diagnostics_require_verified_gold_and_exact_cited_text() {
+    use sha2::{Digest, Sha256};
+    let (dir, gold) = load_corpus(&corpus_dir()).unwrap().into_iter().find(|(_, g)| g.matter == "matter-02-cc-alias").unwrap();
+    let fact = &gold.body_facts[0];
+    let span = fact.source_span.as_ref().unwrap();
+    let bytes = std::fs::read(dir.join(&span.email)).unwrap();
+    let hash: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let mut graph = Graph::new();
+    let src = graph.add_source(Source::new(SourceKind::Email, &span.email, &hash)).unwrap();
+    let mention = Mention {
+        source: src,
+        locator: Locator::MimeText { path: span.mime_part.clone(), start: span.start, end: span.end },
+        text: fact.evidence.clone(),
+        provenance: Provenance::Model,
+        confidence: None,
+    };
+    let good = match graph.add_event(&fact.label, When::Day { date: fact.date.unwrap() }, vec![], vec![mention.clone()]).unwrap() {
+        Added::Recorded(id) => id,
+        other => panic!("unexpected {other:?}"),
+    };
+    let wrong = match graph.add_event(&fact.label, When::Day { date: day(2025, 3, 13) }, vec![], vec![mention]).unwrap() {
+        Added::Recorded(id) => id,
+        other => panic!("unexpected {other:?}"),
+    };
+    let report = score_body_events(&gold, &graph, &[wrong, good.clone()], Some(&dir)).unwrap();
+    assert_eq!(report.gold_events, 2);
+    assert_eq!(report.unverified_gold_events, 0);
+    assert_eq!(report.matched_events, 1);
+    assert_eq!(report.supported_events, 1);
+    assert_eq!(report.date_correct, 1);
+    assert_eq!(report.unmatched_events, 1);
+    assert_eq!(report.date_accuracy, Some(0.5));
+    assert!(score_body_events(&gold, &graph, &[good.clone(), good.clone()], Some(&dir)).is_err());
+    assert!(score_body_events(&gold, &graph, &[Id("missing".into())], Some(&dir)).is_err());
+    let no_root = score_body_events(&gold, &graph, &[], None).unwrap();
+    assert_eq!(no_root.unverified_gold_events, 2);
+    assert_eq!(no_root.date_correct, 0);
+    assert_eq!(no_root.date_accuracy, None);
+    let mut bad_gold = gold.clone();
+    bad_gold.body_facts[0].source_span.as_mut().unwrap().email = "../outside.eml".into();
+    let report = score_body_events(&bad_gold, &graph, std::slice::from_ref(&good), Some(&dir)).unwrap();
+    assert_eq!(report.unverified_gold_events, 1);
+    assert_eq!(report.unmatched_events, 1);
+    assert_eq!(report.date_accuracy, None);
+    bad_gold = gold.clone();
+    bad_gold.body_facts[0].source_span.as_mut().unwrap().sha256 = Some("wrong".into());
+    assert_eq!(score_body_events(&bad_gold, &graph, std::slice::from_ref(&good), Some(&dir)).unwrap().date_accuracy, None);
+    let mut unresolved_gold = gold.clone();
+    let mut unresolved = unresolved_gold.body_facts[0].clone();
+    unresolved.label = "Unresolved deadline".into();
+    unresolved.date = None;
+    unresolved.relative = Some(linchpin_graph_eval::GoldRelative { anchor: "Missing anchor".into(), days: 1 });
+    unresolved_gold.body_facts.push(unresolved);
+    let report = score_body_events(&unresolved_gold, &graph, std::slice::from_ref(&good), Some(&dir)).unwrap();
+    assert_eq!(report.unresolved_gold_events, 1);
+    assert_eq!(report.date_correct, 1);
+    assert_eq!(report.date_accuracy, None);
+    let mut duplicate_gold = gold.clone();
+    duplicate_gold.body_facts.push(duplicate_gold.body_facts[0].clone());
+    let report = score_body_events(&duplicate_gold, &graph, &[good], Some(&dir)).unwrap();
+    assert_eq!(report.unresolved_gold_events, 2);
+    assert_eq!(report.matched_events, 0);
+    assert_eq!(report.date_accuracy, None);
+}
+
+#[test]
+fn body_diagnostics_suppress_unverified_predicted_relative_dates() {
+    use sha2::{Digest, Sha256};
+    let (dir, gold) = load_corpus(&corpus_dir()).unwrap().into_iter().find(|(_, g)| g.matter == "matter-02-cc-alias").unwrap();
+    let fact = &gold.body_facts[0];
+    let span = fact.source_span.as_ref().unwrap();
+    let bytes = std::fs::read(dir.join(&span.email)).unwrap();
+    let hash: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let mut relative_graph = Graph::new();
+    let source = relative_graph.add_source(Source::new(SourceKind::Email, &span.email, &hash)).unwrap();
+    let mention = Mention {
+        source,
+        locator: Locator::MimeText { path: span.mime_part.clone(), start: span.start, end: span.end },
+        text: fact.evidence.clone(),
+        provenance: Provenance::Model,
+        confidence: None,
+    };
+    let anchor = match relative_graph.add_event("anchor", When::Day { date: day(2025, 3, 10) }, vec![], vec![mention.clone()]).unwrap() {
+        Added::Recorded(id) => id,
+        other => panic!("unexpected {other:?}"),
+    };
+    let relative = match relative_graph.add_event(&fact.label, When::Relative { days: 2, anchor }, vec![], vec![mention]).unwrap() {
+        Added::Recorded(id) => id,
+        other => panic!("unexpected {other:?}"),
+    };
+    let report = score_body_events(&gold, &relative_graph, &[relative], Some(&dir)).unwrap();
+    assert_eq!(report.unverified_relative_predictions, 1);
+    assert_eq!(report.date_accuracy, None);
+}
+
+#[test]
+fn body_event_diagnostics_distinguish_wrong_and_fabricated_quotes() {
+    use sha2::{Digest, Sha256};
+    let (dir, gold) = load_corpus(&corpus_dir()).unwrap().into_iter().find(|(_, g)| g.matter == "matter-02-cc-alias").unwrap();
+    let fact = &gold.body_facts[0];
+    let span = fact.source_span.as_ref().unwrap();
+    let bytes = std::fs::read(dir.join(&span.email)).unwrap();
+    let hash: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    for (quote, expected_unverified, expected_unsupported) in [("by 13 March 2025", 1, 0), ("by 12 March", 0, 1)] {
+        let mut graph = Graph::new();
+        let src = graph.add_source(Source::new(SourceKind::Email, &span.email, &hash)).unwrap();
+        let mention = Mention {
+            source: src,
+            locator: Locator::MimeText { path: span.mime_part.clone(), start: span.start, end: span.start + quote.len() },
+            text: quote.into(),
+            provenance: Provenance::Model,
+            confidence: None,
+        };
+        let event = match graph.add_event(&fact.label, When::Day { date: fact.date.unwrap() }, vec![], vec![mention]).unwrap() {
+            Added::Recorded(id) => id,
+            other => panic!("unexpected {other:?}"),
+        };
+        let report = score_body_events(&gold, &graph, &[event], Some(&dir)).unwrap();
+        assert_eq!(report.unverified_events, expected_unverified, "{report:?}");
+        assert_eq!(report.unsupported_events, expected_unsupported, "{report:?}");
+        assert_eq!(report.date_correct, 0);
+    }
+}
+
+#[test]
+fn empty_body_diagnostics_have_no_date_accuracy() {
+    let report = score_body_events(&adv_gold(), &Graph::new(), &[], None).unwrap();
+    assert_eq!(report.date_accuracy, None);
+    assert_eq!(report.predicted_events, 0);
+}
+
+#[test]
+fn body_diagnostics_do_not_credit_unverified_relative_anchors() {
+    use sha2::{Digest, Sha256};
+    let (dir, gold) = load_corpus(&corpus_dir()).unwrap().into_iter().find(|(_, g)| g.matter == "matter-01-spa").unwrap();
+    let fact = gold.body_facts.iter().find(|fact| fact.label == "Completion payment due").unwrap();
+    let span = fact.source_span.as_ref().unwrap();
+    let bytes = std::fs::read(dir.join(&span.email)).unwrap();
+    let hash: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let mut graph = Graph::new();
+    let source = graph.add_source(Source::new(SourceKind::Email, &span.email, &hash)).unwrap();
+    let mention = Mention {
+        source,
+        locator: Locator::MimeText { path: span.mime_part.clone(), start: span.start, end: span.end },
+        text: fact.evidence.clone(),
+        provenance: Provenance::Model,
+        confidence: None,
+    };
+    let event = match graph.add_event(&fact.label, When::Day { date: day(2025, 3, 31) }, vec![], vec![mention]).unwrap() {
+        Added::Recorded(id) => id,
+        other => panic!("unexpected {other:?}"),
+    };
+    let report = score_body_events(&gold, &graph, &[event], Some(&dir)).unwrap();
+    assert_eq!(report.supported_events, 1, "{report:?}");
+    assert_eq!(report.unverified_relative_gold_events, 1, "{report:?}");
+    assert_eq!(report.date_correct, 0);
+    assert_eq!(report.date_accuracy, None);
+    let no_predictions = score_body_events(&gold, &graph, &[], Some(&dir)).unwrap();
+    assert_eq!(no_predictions.unverified_relative_gold_events, 1);
+    assert_eq!(no_predictions.date_accuracy, None);
 }
 
 #[test]
