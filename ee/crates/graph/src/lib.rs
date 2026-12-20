@@ -387,7 +387,7 @@ impl Graph {
     }
 
     /// Add a dated event. A relative date whose anchor is missing or has no
-    /// known day is held as `NoAnchor`, never guessed. Events with the same label and date merge.
+    /// known day is held as `NoAnchor`, never guessed. Events with the same label, time and participants merge.
     pub fn add_event(&mut self, label: &str, when: When, participants: Vec<Id>, mentions: Vec<Mention>) -> Result<Added, GraphError> {
         self.check_mentions(&mentions)?;
         if let Some(id) = participants.iter().find(|p| !self.entities.contains_key(*p)) {
@@ -396,7 +396,16 @@ impl Graph {
         let Some(day) = self.resolve(&when) else {
             return Ok(self.hold(AbstentionReason::NoAnchor, label.to_owned(), mentions));
         };
-        let id = Id::derive("evt", &[label, &day.to_string()]);
+        // Identity: label, the most precise time known, and the participants.
+        // Exact times keep distinct emails on the same day apart.
+        let time = match &when {
+            When::Exact { at } => at.to_rfc3339(),
+            _ => day.to_string(),
+        };
+        let mut who: Vec<&str> = participants.iter().map(|p| p.0.as_str()).collect();
+        who.sort_unstable();
+        let who = who.join(",");
+        let id = Id::derive("evt", &[label, &time, &who]);
         self.events
             .entry(id.clone())
             .and_modify(|e| {

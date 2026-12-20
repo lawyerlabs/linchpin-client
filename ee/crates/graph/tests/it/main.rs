@@ -118,6 +118,15 @@ fn same_event_from_two_mentions_merges() {
 }
 
 #[test]
+fn same_day_events_with_different_times_stay_apart() {
+    let (mut g, src) = graph_with_source();
+    let at = |t: &str| When::Exact { at: t.parse().unwrap() };
+    g.add_event("Email sent", at("2025-03-03T09:00:00+00:00"), vec![], mention(&src, "a")).unwrap();
+    g.add_event("Email sent", at("2025-03-03T15:00:00+00:00"), vec![], mention(&src, "b")).unwrap();
+    assert_eq!(g.events.len(), 2);
+}
+
+#[test]
 fn ids_are_stable_across_rebuilds() {
     let build = || {
         let (mut g, src) = graph_with_source();

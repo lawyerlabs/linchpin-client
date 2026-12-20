@@ -133,11 +133,11 @@ pub fn ingest_eml(graph: &mut Graph, path: &str, bytes: &[u8]) -> Result<Id, Ema
             sender = Some((id, addr.address.as_deref().unwrap_or_default().to_owned()));
         }
     }
-    let mut recipients: Vec<(Id, String)> = Vec::new();
+    let mut recipients: Vec<(Id, &str, String)> = Vec::new();
     for (header, values) in [("To", msg.header_values("To")), ("Cc", msg.header_values("Cc"))] {
         for addr in values.filter_map(|v| v.as_address()).flat_map(|a| a.iter()) {
             if let Some(id) = add_party(graph, &source_id, header, addr)? {
-                recipients.push((id, addr.address.as_deref().unwrap_or_default().to_owned()));
+                recipients.push((id, header, addr.address.as_deref().unwrap_or_default().to_owned()));
             }
         }
     }
@@ -145,8 +145,8 @@ pub fn ingest_eml(graph: &mut Graph, path: &str, bytes: &[u8]) -> Result<Id, Ema
     if let Some((sender_id, address)) = &sender {
         graph.add_relation(sender_id, "sent", &source_id, vec![mention(&source_id, "From", address)])?;
     }
-    for (recipient, address) in &recipients {
-        graph.add_relation(recipient, "received", &source_id, vec![mention(&source_id, "To", address)])?;
+    for (recipient, header, address) in &recipients {
+        graph.add_relation(recipient, "received", &source_id, vec![mention(&source_id, header, address)])?;
     }
 
     // Sent event, or an abstention when the Date is missing or unparseable.
