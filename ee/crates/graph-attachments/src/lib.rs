@@ -23,6 +23,10 @@ const MAX_EMAIL_BYTES: usize = 64 << 20;
 const MAX_MIME_PARTS: usize = 4_096;
 const MAX_MIME_DEPTH: usize = 64;
 const MAX_ATTACHMENTS: usize = 64;
+/// Per decoded attachment; tighter than `doc-convert`'s 32 MiB default.
+const MAX_ATTACHMENT_BYTES: usize = 16 << 20;
+/// Aggregate decoded attachment bytes per email.
+const MAX_TOTAL_ATTACHMENT_BYTES: usize = 32 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttachmentStatus {
@@ -167,7 +171,13 @@ fn record(graph: &mut Graph, email: &Id, name: &str, hash: &str, part: &[usize],
     Ok(source)
 }
 
-fn process_one(graph: &mut Graph, email: &Id, email_bytes: &[u8], att: &linchpin_graph::email::EmailAttachment) -> AttachmentOutcome {
+fn process_one(
+    graph: &mut Graph,
+    email: &Id,
+    email_bytes: &[u8],
+    att: &linchpin_graph::email::EmailAttachment,
+    total_decoded: &mut usize,
+) -> AttachmentOutcome {
     let mut hash = None;
     let checked = mime_attachment_bytes(email_bytes, &att.part);
     if let Ok(bytes) = &checked {
@@ -201,7 +211,23 @@ fn process_one(graph: &mut Graph, email: &Id, email_bytes: &[u8], att: &linchpin
     let Some(hash) = hash.as_deref() else {
         return base(AttachmentStatus::Unverified, None, 0, Vec::new(), false, Some("attachment bytes are unavailable".to_owned()));
     };
-    let conversion = convert(&bytes, None, &Options::default());
+    // Bound conversion input before invoking the converter; oversize
+    // attachments are metadata-only errors, like other per-attachment failures.
+    if bytes.len() > MAX_ATTACHMENT_BYTES || total_decoded.saturating_add(bytes.len()) > MAX_TOTAL_ATTACHMENT_BYTES {
+        let error = format!(
+            "attachment of {} bytes exceeds conversion size limits (per-attachment {}, aggregate {})",
+            bytes.len(),
+            MAX_ATTACHMENT_BYTES,
+            MAX_TOTAL_ATTACHMENT_BYTES
+        );
+        return match record(graph, email, name, hash, &att.part, &[]) {
+            Ok(id) => base(AttachmentStatus::Error, Some(id), 0, Vec::new(), false, Some(error)),
+            Err(CallerError::Graph(GraphError::Duplicate(_))) => base(AttachmentStatus::Duplicate, None, 0, Vec::new(), false, Some(error)),
+            Err(err) => base(AttachmentStatus::Error, None, 0, Vec::new(), false, Some(err.to_string())),
+        };
+    }
+    *total_decoded = total_decoded.saturating_add(bytes.len());
+    let conversion = convert(&bytes, None, &Options { max_input_bytes: MAX_ATTACHMENT_BYTES, ..Options::default() });
     match conversion {
         Err(e) => {
             let status =
@@ -291,7 +317,8 @@ pub fn convert_email_attachments(graph: &mut Graph, email: &Id, email_bytes: &[u
     }
     validate_mime(email_bytes)?;
     let found = attachments(email_bytes);
-    let outcomes = found.iter().map(|att| process_one(graph, email, email_bytes, att)).collect();
+    let mut total_decoded = 0usize;
+    let outcomes = found.iter().map(|att| process_one(graph, email, email_bytes, att, &mut total_decoded)).collect();
     Ok(CallerReport { email: email.clone(), outcomes })
 }
 

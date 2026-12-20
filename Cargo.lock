@@ -4478,11 +4478,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "linchpin-guard"
-version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=84cceb0d32c1b87f47d53f46b17b784312c03988#84cceb0d32c1b87f47d53f46b17b784312c03988"
-
-[[package]]
 name = "linchpin-graph-attachments"
 version = "0.21.0"
 dependencies = [
@@ -4492,6 +4487,11 @@ dependencies = [
  "mail-parser",
  "sha2 0.11.1",
 ]
+
+[[package]]
+name = "linchpin-guard"
+version = "0.1.0"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=84cceb0d32c1b87f47d53f46b17b784312c03988#84cceb0d32c1b87f47d53f46b17b784312c03988"
 
 [[package]]
 name = "linchpin-sendmail"
