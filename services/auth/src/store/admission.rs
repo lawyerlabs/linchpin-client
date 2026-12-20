@@ -93,7 +93,6 @@ impl Operation {
     pub fn mutation_user_all(name: &str, target_types: &[&str]) -> Self {
         Self::new(name, &[Phase::Admission, Phase::Effect, Phase::Disclosure], target_types, true, true)
     }
-
 }
 
 /// The audiences this service admits, each with its fixed operations.

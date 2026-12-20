@@ -250,7 +250,6 @@ fn valid_link(link: &str) -> bool {
         && token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

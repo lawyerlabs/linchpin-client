@@ -1550,13 +1550,14 @@ mod member_links {
         denied(&check(Phase::Effect, Some(&bob)), DenyReason::NotPermitted);
     }
 
-
     fn member_link(w: &mut W, caller_id: &str, owner_id: &str) {
         let admin_id = user_id(w, "ada@example.invalid");
-        raw(&w.data).execute(
-            "INSERT INTO member_links (id, caller_id, owner_id, firm_id, created_by, created_at) VALUES (?,?,?,?,?,?)",
-            rusqlite::params!["link-01", caller_id, owner_id, "firm", admin_id, w.clock.now()],
-        ).unwrap();
+        raw(&w.data)
+            .execute(
+                "INSERT INTO member_links (id, caller_id, owner_id, firm_id, created_by, created_at) VALUES (?,?,?,?,?,?)",
+                rusqlite::params!["link-01", caller_id, owner_id, "firm", admin_id, w.clock.now()],
+            )
+            .unwrap();
     }
 
     fn staff_req(token: &str, operation: &str, phase: Phase, kind: &str, id: &str, owner: Option<&str>) -> CheckRequest {
@@ -1601,7 +1602,10 @@ mod member_links {
     #[test]
     fn unlinked_member_is_refused_send_for_owner() {
         let (mut w, owner, _caller, token, svc) = linked_world();
-        denied(&decide(&mut w, &svc, &staff_req(&token, "sign.submission.send", Phase::Admission, "sign_submission", "sub-id", Some(&owner))), DenyReason::NotPermitted);
+        denied(
+            &decide(&mut w, &svc, &staff_req(&token, "sign.submission.send", Phase::Admission, "sign_submission", "sub-id", Some(&owner))),
+            DenyReason::NotPermitted,
+        );
     }
 
     #[test]
@@ -1631,7 +1635,10 @@ mod member_links {
     #[test]
     fn unlinked_member_refused_record_delete() {
         let (mut w, owner, _caller, token, svc) = linked_world();
-        denied(&decide(&mut w, &svc, &staff_req(&token, "sign.record.delete", Phase::Admission, "sign_record", "rec-id", Some(&owner))), DenyReason::NotPermitted);
+        denied(
+            &decide(&mut w, &svc, &staff_req(&token, "sign.record.delete", Phase::Admission, "sign_record", "rec-id", Some(&owner))),
+            DenyReason::NotPermitted,
+        );
     }
 
     #[test]

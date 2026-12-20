@@ -628,7 +628,10 @@ fn deliver(a: &Access, id: &str, owner: &str, sub: &Submission, package: &serde_
         if a.check(SignOperation::SubmissionSend, Phase::Effect, request, Some(owner)).is_err() {
             break;
         }
-        if a.store.reserve_ledger_entry(id, owner, request, crate::sign_drafts::LedgerKind::Invitation, crate::sign_drafts::LedgerSlot::Index(slot)).is_err() {
+        if a.store
+            .reserve_ledger_entry(id, owner, request, crate::sign_drafts::LedgerKind::Invitation, crate::sign_drafts::LedgerSlot::Index(slot))
+            .is_err()
+        {
             continue;
         }
         let outcome =
@@ -638,7 +641,14 @@ fn deliver(a: &Access, id: &str, owner: &str, sub: &Submission, package: &serde_
             DeliveryOutcome::Failed => crate::sign_drafts::LedgerOutcome::Failed,
             DeliveryOutcome::Uncertain => continue,
         };
-        let _ = a.store.finish_ledger_entry(id, owner, request, crate::sign_drafts::LedgerKind::Invitation, crate::sign_drafts::LedgerSlot::Index(slot), finished);
+        let _ = a.store.finish_ledger_entry(
+            id,
+            owner,
+            request,
+            crate::sign_drafts::LedgerKind::Invitation,
+            crate::sign_drafts::LedgerSlot::Index(slot),
+            finished,
+        );
     }
 }
 
@@ -713,7 +723,10 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
             }
             InvitationBodyKind::Invitation => {}
         }
-        if sub.ledger.iter().any(|e| e.kind == crate::sign_drafts::LedgerKind::Invitation && e.slot == crate::sign_drafts::LedgerSlot::Index(slot) && e.outcome.is_none()) && !confirm_duplicate {
+        if sub.ledger.iter().any(|e| {
+            e.kind == crate::sign_drafts::LedgerKind::Invitation && e.slot == crate::sign_drafts::LedgerSlot::Index(slot) && e.outcome.is_none()
+        }) && !confirm_duplicate
+        {
             return Err(failure(StatusCode::CONFLICT, "confirm_required"));
         }
         let op = SignOperation::SubmissionSend;
@@ -750,7 +763,8 @@ fn deliver_slot(
     else {
         return;
     };
-    let existing = sub.ledger.iter().find(|e| e.kind == crate::sign_drafts::LedgerKind::Invitation && e.slot == crate::sign_drafts::LedgerSlot::Index(slot));
+    let existing =
+        sub.ledger.iter().find(|e| e.kind == crate::sign_drafts::LedgerKind::Invitation && e.slot == crate::sign_drafts::LedgerSlot::Index(slot));
     if let Some(entry) = existing {
         if entry.outcome.is_some() || !confirm_duplicate {
             return;
@@ -775,7 +789,14 @@ fn deliver_slot(
         DeliveryOutcome::Failed => crate::sign_drafts::LedgerOutcome::Failed,
         DeliveryOutcome::Uncertain => return,
     };
-    let _ = a.store.finish_ledger_entry(id, owner, request, crate::sign_drafts::LedgerKind::Invitation, crate::sign_drafts::LedgerSlot::Index(slot), finished);
+    let _ = a.store.finish_ledger_entry(
+        id,
+        owner,
+        request,
+        crate::sign_drafts::LedgerKind::Invitation,
+        crate::sign_drafts::LedgerSlot::Index(slot),
+        finished,
+    );
 }
 
 fn record_store(a: &Access) -> Result<Arc<crate::sign_records::RecordStore>, Fault> {
@@ -911,7 +932,8 @@ pub(super) async fn record_delete(State(s): State<AppState>, Path(id): Path<Stri
         a.phase(&first, op, Phase::Disclosure, &id, Some(&meta.owner_id))?;
         Ok((StatusCode::NO_CONTENT, [(header::CACHE_CONTROL, "no-store")]).into_response())
     })
-    .await}
+    .await
+}
 
 fn outcome_response(outcome: Known) -> Response {
     match outcome {
