@@ -50,15 +50,20 @@ do not claim the §7 gates for a model extractor: `gate_applicable` is
 false wherever `body_facts` are pending, and `meets_gates()` returns
 false there. The evaluator reopens the cited source under the matter
 directory, checks path containment and its recorded SHA-256, then checks
-the gold evidence against the cited header or attachment name and the
-mention. The matter directory and its contents must be supplied
-independently of the graph being evaluated: graph-provided paths and
-hashes cannot establish a source's authenticity. This check does not
-prove semantic support or verify attachment contents.
+the gold evidence against the cited header, attachment name or exact MIME
+text span and the mention. The matter directory and its contents must be
+supplied independently of the graph being evaluated: graph-provided paths and
+hashes cannot establish a source's authenticity. Keep the corpus and its
+directory structure unchanged during evaluation; the path check and file read
+are separate operations and do not protect against concurrent replacement.
+This check does not prove semantic support or verify converted attachment pages. MIME text
+verification is limited to the email adapter's supported plain-text encodings.
+The mention must match its resolved span exactly; the gold evidence needle is
+matched case-insensitively within that span.
 
 Fabricated text, changed or missing sources, escaping paths, ambiguous
-headers, and unsupported locators (Page/Lines/Cell) make a matched fact
-unverified and unassessed. Unmatched predictions are also unassessed.
+headers, unsupported MIME content, and unsupported locators (Page/Lines/Cell)
+make a matched fact unverified and unassessed. Unmatched predictions are also unassessed.
 Either blocks `meets_gates()` and neither dilutes the unsupported rate.
 The gate remains inapplicable until body, wrong-merge and network evidence
 is established. Matching is one-to-one, so duplicate predictions cannot

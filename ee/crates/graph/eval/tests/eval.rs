@@ -673,6 +673,49 @@ fn mime_part_verification_checks_actual_attachment_name() {
 }
 
 #[test]
+fn mime_text_support_requires_exact_quote_in_hash_checked_part() {
+    let dir = adv_dir("mime-text");
+    let mut gold = adv_gold();
+    gold.entities[0].evidence = "hello".into();
+    let cite = |text: &str, path, start, end, hash: &str| adv_graph("1-root.eml", hash, text, Locator::MimeText { path, start, end });
+    let good = cite("hello", vec![0], 0, 5, &adv_hash());
+    let report = score_with_root(&gold, &good, &[], Some(&dir));
+    assert_eq!(report.counts.assessed_facts, 1, "{report:?}");
+    assert_eq!(report.counts.unsupported_facts, 0, "{report:?}");
+    assert!(!report.meets_gates());
+
+    for bad in [
+        cite("jello", vec![0], 0, 5, &adv_hash()),
+        cite("hello", vec![1], 0, 5, &adv_hash()),
+        cite("hello", vec![8], 0, 5, &adv_hash()),
+        cite("hello", vec![0], 0, 5, "wrong-hash"),
+    ] {
+        let report = score_with_root(&gold, &bad, &[], Some(&dir));
+        assert_eq!(report.counts.unverified_facts, 1, "{report:?}");
+        assert!(!report.meets_gates());
+    }
+    let short = cite("hell", vec![0], 0, 4, &adv_hash());
+    let report = score_with_root(&gold, &short, &[], Some(&dir));
+    assert_eq!(report.counts.unsupported_facts, 1, "{report:?}");
+
+    gold.entities[0].evidence = "hi".into();
+    let attachment = cite("hi", vec![1], 0, 2, &adv_hash());
+    let report = score_with_root(&gold, &attachment, &[], Some(&dir));
+    assert_eq!(report.counts.assessed_facts, 1);
+    assert_eq!(report.counts.unsupported_facts, 0);
+
+    let html = b"Content-Type: text/html; charset=utf-8\n\nhello";
+    std::fs::write(dir.join("1-root.eml"), html).unwrap();
+    use sha2::{Digest, Sha256};
+    let hash: String = Sha256::digest(html).iter().map(|b| format!("{b:02x}")).collect();
+    gold.entities[0].evidence = "hello".into();
+    let unsupported_content = cite("hello", vec![], 0, 5, &hash);
+    let report = score_with_root(&gold, &unsupported_content, &[], Some(&dir));
+    assert_eq!(report.counts.unverified_facts, 1, "{report:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn p95_uses_nearest_rank() {
     let durations: Vec<Duration> = (1..=20).map(Duration::from_millis).collect();
     assert_eq!(p95_ms(&durations), 19.0);
