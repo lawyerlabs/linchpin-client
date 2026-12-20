@@ -256,6 +256,7 @@ pub enum SubmissionStatus {
     Accepted,
     InProgress,
     Completed,
+    Filed,
     Declined,
     Expired,
     Cancelled,
@@ -580,7 +581,9 @@ impl DraftStore {
         let _guard = self.lock();
         let mut draft = self.owned_live(id, owner)?;
         let submission = draft.submission.as_mut().ok_or(DraftError::SubmissionConflict)?;
-        if submission.request_id != request_id || submission.status != SubmissionStatus::Accepted {
+        if submission.request_id != request_id
+            || matches!(submission.status, SubmissionStatus::OutcomeUnknown | SubmissionStatus::NotSent | SubmissionStatus::Rejected)
+        {
             return Err(DraftError::SubmissionConflict);
         }
         let now = (self.clock)();
@@ -605,6 +608,82 @@ impl DraftStore {
             InvitationOutcome::Failed => LedgerOutcome::Failed,
         };
         self.finish_ledger_entry(id, owner, request_id, LedgerKind::Invitation, LedgerSlot::Index(slot), outcome)
+    }
+
+    /// Directory for raw filed records (PR 5 stub; PR 6 encrypts).
+    pub fn records_dir(&self) -> PathBuf {
+        self.state_dir.join("records")
+    }
+
+    /// IDs with an active submission: OutcomeUnknown, Accepted, InProgress or Completed.
+    pub fn active_submissions(&self) -> Result<Vec<String>, DraftError> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(&self.dir).map_err(io)? {
+            let entry = entry.map_err(io)?;
+            let file_name = entry.file_name();
+            let stem = match file_name.to_str().and_then(|n| n.strip_suffix(".bin")) {
+                Some(s) => s,
+                None => continue,
+            };
+            if check_id(stem).is_err() {
+                continue;
+            }
+            let draft = match self.read(stem) {
+                Ok(d) => d,
+                Err(DraftError::NotFound) | Err(DraftError::InvalidId) | Err(DraftError::Corrupt) | Err(DraftError::RecordTooLarge) => continue,
+                Err(e) => return Err(e),
+            };
+            if matches!(
+                draft.submission.as_ref().map(|s| s.status),
+                Some(SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted | SubmissionStatus::InProgress | SubmissionStatus::Completed)
+            ) {
+                out.push(stem.to_owned());
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    fn transition(
+        &self,
+        id: &str,
+        owner: &str,
+        request_id: &str,
+        from: &[SubmissionStatus],
+        to: SubmissionStatus,
+        closed: bool,
+    ) -> Result<(), DraftError> {
+        check_id(id)?;
+        validate_principal(owner)?;
+        let _guard = self.lock();
+        let mut draft = self.owned_live(id, owner)?;
+        let submission = draft.submission.as_mut().ok_or(DraftError::SubmissionConflict)?;
+        if submission.request_id != request_id || !from.contains(&submission.status) {
+            return Err(DraftError::SubmissionConflict);
+        }
+        submission.status = to;
+        if closed {
+            submission.closed_at = Some((self.clock)());
+        }
+        draft.saved_at = (self.clock)();
+        self.write(&draft)
+    }
+
+    pub fn advance_to_in_progress(&self, id: &str, owner: &str, request_id: &str) -> Result<(), DraftError> {
+        self.transition(id, owner, request_id, &[SubmissionStatus::Accepted], SubmissionStatus::InProgress, false)
+    }
+
+    pub fn advance_to_completed(&self, id: &str, owner: &str, request_id: &str) -> Result<(), DraftError> {
+        self.transition(id, owner, request_id, &[SubmissionStatus::InProgress, SubmissionStatus::Accepted], SubmissionStatus::Completed, false)
+    }
+
+    pub fn close_submission(&self, id: &str, owner: &str, request_id: &str, status: SubmissionStatus) -> Result<(), DraftError> {
+        debug_assert!(matches!(status, SubmissionStatus::Declined | SubmissionStatus::Expired | SubmissionStatus::Cancelled));
+        self.transition(id, owner, request_id, &[SubmissionStatus::InProgress, SubmissionStatus::Accepted], status, true)
+    }
+
+    pub fn mark_filed(&self, id: &str, owner: &str, request_id: &str) -> Result<(), DraftError> {
+        self.transition(id, owner, request_id, &[SubmissionStatus::Completed], SubmissionStatus::Filed, false)
     }
 
     fn owned_live(&self, id: &str, owner: &str) -> Result<Draft, DraftError> {
@@ -880,7 +959,11 @@ fn should_sweep(draft: &Draft, now: i64) -> bool {
             SubmissionStatus::Declined | SubmissionStatus::Expired | SubmissionStatus::Cancelled => {
                 s.closed_at.is_some_and(|c| now - c.timestamp() >= RETENTION_SECS)
             }
-            SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted | SubmissionStatus::InProgress | SubmissionStatus::Completed => false,
+            SubmissionStatus::OutcomeUnknown
+            | SubmissionStatus::Accepted
+            | SubmissionStatus::InProgress
+            | SubmissionStatus::Completed
+            | SubmissionStatus::Filed => false,
         },
     }
 }

@@ -133,6 +133,78 @@ fn valid_link(link: &str) -> bool {
         && token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// Closing event for an owner notice.
+/// stub: PR4 owns this
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnerNoticeEvent {
+    Declined,
+    Expired,
+    Cancelled,
+}
+
+fn plain_mail(transport: &dyn MailTransport, owner_name: &str, owner_mailbox: &str, to: &str, subject: &str, body: &str) -> DeliveryOutcome {
+    // stub: PR4 owns this — plain text only; no attachment handling yet.
+    if owner_name.is_empty()
+        || owner_name.len() > 128
+        || owner_name.chars().any(char::is_control)
+        || subject.chars().any(char::is_control)
+        || subject.len() > SUBJECT_MAX_BYTES
+    {
+        return DeliveryOutcome::Failed;
+    }
+    let Ok(recipient) = linchpin_sendmail::recipient(to) else { return DeliveryOutcome::Failed };
+    let Ok(reply_to) = linchpin_sendmail::recipient(owner_mailbox) else { return DeliveryOutcome::Failed };
+    let mail = Zeroizing::new(format!(
+        "To: {recipient}\r\nReply-To: {reply_to}\r\nSubject: {}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{body}\r\n",
+        encode_subject(subject)
+    ));
+    if mail.len() > MAX_LARGE_MESSAGE_BYTES {
+        return DeliveryOutcome::Failed;
+    }
+    match transport.deliver(&recipient, &mail) {
+        Ok(()) => DeliveryOutcome::Accepted,
+        Err(MailError::Failed) => DeliveryOutcome::Failed,
+        Err(MailError::Timeout) => DeliveryOutcome::Uncertain,
+    }
+}
+
+/// stub: PR4 owns this — completed copy without attachment for now.
+pub fn send_completed_copy(
+    transport: &dyn MailTransport,
+    owner_name: &str,
+    owner_mailbox: &str,
+    to: &str,
+    title: &str,
+    completed_at: &str,
+) -> DeliveryOutcome {
+    plain_mail(
+        transport,
+        owner_name,
+        owner_mailbox,
+        to,
+        &format!("Signed copy: {title}"),
+        &format!("{title} was completed on {completed_at}. Ask the owner for a signed copy."),
+    )
+}
+
+/// stub: PR4 owns this
+pub fn send_owner_notice(
+    transport: &dyn MailTransport,
+    owner_name: &str,
+    owner_mailbox: &str,
+    to: &str,
+    title: &str,
+    signer_name: &str,
+    event: OwnerNoticeEvent,
+) -> DeliveryOutcome {
+    let what = match event {
+        OwnerNoticeEvent::Declined => "declined to sign",
+        OwnerNoticeEvent::Expired => "link expired before signing",
+        OwnerNoticeEvent::Cancelled => "was cancelled",
+    };
+    plain_mail(transport, owner_name, owner_mailbox, to, &format!("Signing update: {title}"), &format!("{signer_name} {what} for “{title}”."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
