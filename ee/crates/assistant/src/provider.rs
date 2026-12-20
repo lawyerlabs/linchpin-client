@@ -1,59 +1,26 @@
-//! Provider boundary: one call per model round, with streaming deltas.
+//! Provider boundary for one `answer-from-sources` run.
 //!
-//! Errors carry a kind only. Provider and host text never reaches an
-//! error, a log line, or a caller.
+//! Errors carry a kind only. No provider, host or content text appears
+//! in an error or its `Display`.
 
-use serde_json::Value;
+use std::ops::ControlFlow;
 
-/// One message sent to a provider.
+/// One message sent to a provider. Sources are untrusted data, numbered
+/// 1..n in request order; the model cites them by number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderMessage {
     System(String),
+    Source { id: String, number: usize, text: String },
     User(String),
-    Assistant { text: String, tool_calls: Vec<ToolCall> },
-    Tool { call_id: String, text: String },
 }
 
 impl ProviderMessage {
     pub fn text(&self) -> &str {
         match self {
-            ProviderMessage::System(text)
-            | ProviderMessage::User(text)
-            | ProviderMessage::Assistant { text, .. }
-            | ProviderMessage::Tool { text, .. } => text,
+            ProviderMessage::System(text) | ProviderMessage::User(text) => text,
+            ProviderMessage::Source { text, .. } => text,
         }
     }
-}
-
-/// A tool call the model requested.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToolCall {
-    pub id: String,
-    pub name: String,
-    /// JSON-encoded arguments, as received from the provider.
-    pub arguments: String,
-}
-
-impl ToolCall {
-    pub fn new(id: impl Into<String>, name: impl Into<String>, arguments: impl Into<String>) -> Self {
-        Self { id: id.into(), name: name.into(), arguments: arguments.into() }
-    }
-}
-
-/// A tool offered to the provider for one call.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ToolDefinition {
-    pub name: String,
-    pub description: String,
-    pub parameters: Value,
-}
-
-/// The provider's reply to one call. `text` is authoritative over the
-/// deltas streamed through the sink.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ProviderReply {
-    pub text: String,
-    pub tool_calls: Vec<ToolCall>,
 }
 
 /// Why a provider call failed. No provider or host text is attached.
@@ -67,6 +34,8 @@ pub enum ProviderErrorKind {
     Timeout,
     /// The response exceeded the configured size cap.
     TooLarge,
+    /// The caller stopped the stream by returning `Break` from the sink.
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +56,7 @@ impl std::fmt::Display for ProviderError {
             ProviderErrorKind::BadResponse => "bad provider response",
             ProviderErrorKind::Timeout => "provider timeout",
             ProviderErrorKind::TooLarge => "provider response too large",
+            ProviderErrorKind::Cancelled => "provider call cancelled",
         };
         write!(f, "{label}")
     }
@@ -94,8 +64,9 @@ impl std::fmt::Display for ProviderError {
 
 impl std::error::Error for ProviderError {}
 
-/// One model round. Implementations stream text fragments through `sink`
-/// as they arrive and return the assembled reply.
+/// One model call. Text fragments stream through `sink`; returning
+/// `Break` stops the call and yields a `Cancelled` error. The returned
+/// text is authoritative over the streamed fragments.
 pub trait ChatProvider {
-    fn complete(&self, messages: &[ProviderMessage], tools: &[ToolDefinition], sink: &mut dyn FnMut(&str)) -> Result<ProviderReply, ProviderError>;
+    fn complete(&self, messages: &[ProviderMessage], sink: &mut dyn FnMut(&str) -> ControlFlow<()>) -> Result<String, ProviderError>;
 }

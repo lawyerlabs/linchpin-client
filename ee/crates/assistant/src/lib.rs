@@ -1,18 +1,15 @@
-//! Linchpin assistant core: a guarded, bounded agent loop over a
-//! local-only OpenAI-compatible provider.
+//! Linchpin assistant workflow core: the `answer-from-sources` workflow.
 //!
-//! The guard pipeline is supplied by the caller; this crate defines no
-//! stages. The provider client refuses non-loopback endpoints. Product
-//! tools, history storage and entry points are later milestones.
+//! One question over selected sources, guarded by a caller-supplied
+//! `linchpin-guard` pipeline before any model call, answered with
+//! citations checked against the sources sent. No tools, no history,
+//! no provider HTTP client: the provider and the guard policy are
+//! supplied by the caller.
 
-pub mod agent;
-pub mod openai;
+pub mod answer;
 pub mod provider;
 pub mod request;
-pub mod tools;
 
-pub use agent::{Assistant, AssistantError, MAX_TOOL_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, Reply};
-pub use openai::{EndpointError, LocalOpenAiClient};
-pub use provider::{ChatProvider, ProviderError, ProviderErrorKind, ProviderMessage, ProviderReply, ToolCall, ToolDefinition};
-pub use request::{ChatRequest, MAX_HISTORY_TURNS, MAX_MESSAGE_CHARS, MAX_REQUEST_BYTES, Turn, TurnRole, ValidationError};
-pub use tools::{RegistryCallError, Tool, ToolError, ToolRegistry};
+pub use answer::{Answer, Answerer, Citation, RunError, Support};
+pub use provider::{ChatProvider, ProviderError, ProviderErrorKind, ProviderMessage};
+pub use request::{AnswerRequest, MAX_QUESTION_CHARS, MAX_SOURCES, Source};
