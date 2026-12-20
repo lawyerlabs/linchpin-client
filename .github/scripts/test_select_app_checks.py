@@ -20,7 +20,7 @@ class SelectionTests(unittest.TestCase):
             "linchpin-sign": "apps/sign", "linchpin-admin": "apps/admin",
             "linchpin-share": "apps/share", "linchpin-share-cli": "apps/share-cli",
             "linchpin-share-server": "ee/services/share", "linchpin-share-viewer": "ee/services/share/viewer",
-            "linchpin-web": "services/app", "linchpin-web-share-module": "services/app/share-module",
+            "linchpin-web": "services/linchpin-web", "linchpin-web-share-module": "services/linchpin-web/share-module",
         }
         names.add("linchpin-theme")
         locations.update({name: "crates/" + name.removeprefix("linchpin-") for name in names if name not in locations})
@@ -56,8 +56,8 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.selected(["crates/share-workflow/src/lib.rs"]), ["share", "admin", "linchpin-web"])
 
     def test_linchpin_web_and_its_share_module_select_linchpin_web(self):
-        self.assertEqual(self.selected(["services/app/src/router.rs"]), ["linchpin-web"])
-        self.assertEqual(self.selected(["services/app/share-module/src/lib.rs"]), ["linchpin-web"])
+        self.assertEqual(self.selected(["services/linchpin-web/src/router.rs"]), ["linchpin-web"])
+        self.assertEqual(self.selected(["services/linchpin-web/share-module/src/lib.rs"]), ["linchpin-web"])
         self.assertEqual(self.selected(["crates/auth-client/src/admission.rs"]), ["linchpin-web"])
 
     def test_deleted_crate_unknown_to_current_graph_checks_all(self):
