@@ -1,7 +1,9 @@
 //! Step 2 acceptance: `.eml` adapter, threading, quotes, abstentions.
 //! All fixtures are synthetic.
 
-use linchpin_graph::email::{MimeTextError, attachments, body_text, ingest_eml, mime_attachment_bytes, mime_text_part, mime_text_span, thread_of};
+use linchpin_graph::email::{
+    MimeTextError, attachments, body_text, ingest_eml, mime_attachment_bytes, mime_attachment_name, mime_text_part, mime_text_span, thread_of,
+};
 use linchpin_graph::{AbstentionReason, Graph, Id};
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -196,6 +198,30 @@ fn non_utf8_text_attachment_keeps_transfer_decoded_bytes() {
     assert_eq!(mime_attachment_bytes(email, &[]).unwrap(), b"\xe9");
     let malformed = b"Content-Type: text/plain; charset=windows-1252\r\nContent-Disposition: attachment; filename=\"note.txt\"\r\nContent-Transfer-Encoding: base64\r\n\r\n6Q";
     assert!(mime_attachment_bytes(malformed, &[]).is_err());
+}
+
+#[test]
+fn attachment_names_reject_ambiguous_and_extended_parameters() {
+    let root = |disposition: &str, content_type: &str| format!("Content-Type: {content_type}\r\nContent-Disposition: {disposition}\r\n\r\nhello");
+    assert_eq!(mime_attachment_name(root("attachment; filename=\"note.txt\"", "text/plain").as_bytes(), &[]).unwrap().as_deref(), Some("note.txt"));
+    assert_eq!(mime_attachment_name(root("attachment", "text/plain; name=\"note.txt\"").as_bytes(), &[]).unwrap().as_deref(), Some("note.txt"));
+    assert_eq!(mime_attachment_name(root("attachment", "application/octet-stream").as_bytes(), &[]).unwrap(), None);
+    assert!(mime_attachment_name(root("attachment; filename=a; filename=b", "application/octet-stream").as_bytes(), &[]).is_err());
+    assert!(mime_attachment_name(root("attachment; filename=a", "application/octet-stream; name=b").as_bytes(), &[]).is_err());
+    assert!(mime_attachment_name(root("attachment; filename*=UTF-8''note.txt", "application/octet-stream").as_bytes(), &[]).is_err());
+    assert!(mime_attachment_name(root("attachment; filename*0=a; filename*1=b", "application/octet-stream").as_bytes(), &[]).is_err());
+    assert!(mime_attachment_name(root("attachment; filename=a; filename", "application/octet-stream").as_bytes(), &[]).is_err());
+    assert!(mime_attachment_name(root("attachment; filename=\"unterminated", "application/octet-stream").as_bytes(), &[]).is_err());
+    assert!(mime_attachment_name(root("attachment; filename=\"filename.txt\"", "application/octet-stream").as_bytes(), &[]).is_err());
+    assert!(mime_attachment_name(root("attachment", "text/plain; name=a; name=b").as_bytes(), &[]).is_err());
+    assert!(mime_attachment_name(root("attachment", "text/plain; name*=UTF-8''note.txt").as_bytes(), &[]).is_err());
+    assert!(mime_attachment_name(root("attachment", "text/name").as_bytes(), &[]).is_err());
+    let duplicate_headers = b"Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=a\r\nContent-Disposition: attachment; filename=b\r\n\r\nhello";
+    assert!(mime_attachment_name(duplicate_headers, &[]).is_err());
+    let folded = b"Content-Type: application/octet-stream\r\nContent-Disposition: attachment;\r\n\tfilename=\"note.txt\"\r\n\r\nhello";
+    assert_eq!(mime_attachment_name(folded, &[]).unwrap().as_deref(), Some("note.txt"));
+    let escaped = root("attachment; filename=\"a\\\"b.txt\"", "application/octet-stream");
+    assert_eq!(mime_attachment_name(escaped.as_bytes(), &[]).unwrap().as_deref(), Some("a\"b.txt"));
 }
 
 #[test]

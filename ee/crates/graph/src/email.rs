@@ -322,9 +322,9 @@ fn transfer_encoding<'a>(part: &'a MessagePart<'_>) -> Result<&'a str, MimeTextE
     if encodings.next().is_some() { Err(MimeTextError::InvalidPart) } else { Ok(encoding) }
 }
 
-fn extended_parameter(part: &MessagePart<'_>, bytes: &[u8], name: &[u8]) -> bool {
+fn extended_parameter(part: &MessagePart<'_>, bytes: &[u8], header_name: HeaderName<'_>, name: &[u8]) -> bool {
     // shortcut: quoted values containing this spelling also abstain; parse raw parameters to lift this limit.
-    part.headers.iter().filter(|h| h.name == HeaderName::ContentType).any(|header| {
+    part.headers.iter().filter(|h| h.name == header_name).any(|header| {
         bytes.get(header.offset_field as usize..header.offset_end as usize).is_none_or(|raw| {
             raw.windows(name.len()).enumerate().any(|(i, w)| {
                 w.eq_ignore_ascii_case(name)
@@ -332,6 +332,24 @@ fn extended_parameter(part: &MessagePart<'_>, bytes: &[u8], name: &[u8]) -> bool
             })
         })
     })
+}
+
+fn parameter_mentions_match(part: &MessagePart<'_>, bytes: &[u8], header_name: HeaderName<'_>, name: &[u8], parsed: usize) -> bool {
+    let Some(header) = part.headers.iter().find(|h| h.name == header_name) else { return parsed == 0 };
+    let Some(raw) = bytes.get(header.offset_field as usize..header.offset_end as usize) else { return false };
+    let mut quoted = false;
+    let mut escaped = false;
+    for &byte in raw {
+        if quoted && escaped {
+            escaped = false;
+        } else if quoted && byte == b'\\' {
+            escaped = true;
+        } else if byte == b'"' {
+            quoted = !quoted;
+        }
+    }
+    // shortcut: name-like text inside quoted values also abstains; use a strict shared MIME parameter parser to lift this limit.
+    !quoted && !escaped && raw.windows(name.len()).filter(|value| value.eq_ignore_ascii_case(name)).count() == parsed
 }
 
 fn valid_multipart(part: &MessagePart<'_>, bytes: &[u8]) -> bool {
@@ -342,7 +360,7 @@ fn valid_multipart(part: &MessagePart<'_>, bytes: &[u8]) -> bool {
     if !content_type.ctype().eq_ignore_ascii_case("multipart")
         || content_type.attributes().into_iter().flatten().filter(|a| a.name.eq_ignore_ascii_case("boundary")).count() != 1
         || content_type.attributes().into_iter().flatten().any(|a| a.name.to_ascii_lowercase().starts_with("boundary*"))
-        || extended_parameter(part, bytes, b"boundary")
+        || extended_parameter(part, bytes, HeaderName::ContentType, b"boundary")
     {
         return false;
     }
@@ -421,6 +439,53 @@ pub fn mime_attachment_bytes(bytes: &[u8], path: &[usize]) -> Result<Vec<u8>, Mi
     Ok(decoded)
 }
 
+/// Resolve a single, non-extended filename at a parser-classified attachment
+/// path. This does not validate the full MIME parameter grammar, source
+/// identity or attachment classification. Conservative checks may abstain.
+pub fn mime_attachment_name(bytes: &[u8], path: &[usize]) -> Result<Option<String>, MimeTextError> {
+    if bytes.len() > u32::MAX as usize {
+        return Err(MimeTextError::InvalidMessage);
+    }
+    let msg = parse(bytes).map_err(|_| MimeTextError::InvalidMessage)?;
+    let (id, part) = resolved_part(&msg, bytes, path)?;
+    let dispositions = part.headers.iter().filter(|h| h.name == HeaderName::ContentDisposition).count();
+    let types = part.headers.iter().filter(|h| h.name == HeaderName::ContentType).count();
+    if !msg.attachments.contains(&id) || dispositions > 1 || types > 1 {
+        return Err(MimeTextError::InvalidPart);
+    }
+    if extended_parameter(part, bytes, HeaderName::ContentDisposition, b"filename")
+        || extended_parameter(part, bytes, HeaderName::ContentType, b"name")
+    {
+        return Err(MimeTextError::UnsupportedEncoding);
+    }
+    let disposition = part.content_disposition();
+    let content_type = part.content_type();
+    if (dispositions == 1 && disposition.is_none()) || (types == 1 && content_type.is_none()) {
+        return Err(MimeTextError::InvalidPart);
+    }
+    let mut filenames =
+        disposition.into_iter().flat_map(|value| value.attributes().into_iter().flatten()).filter(|a| a.name.eq_ignore_ascii_case("filename"));
+    let filename = filenames.next().map(|attribute| attribute.value.to_string());
+    if filenames.next().is_some() {
+        return Err(MimeTextError::InvalidPart);
+    }
+    let mut names =
+        content_type.into_iter().flat_map(|value| value.attributes().into_iter().flatten()).filter(|a| a.name.eq_ignore_ascii_case("name"));
+    let name = names.next().map(|attribute| attribute.value.to_string());
+    if names.next().is_some() {
+        return Err(MimeTextError::InvalidPart);
+    }
+    if !parameter_mentions_match(part, bytes, HeaderName::ContentDisposition, b"filename", usize::from(filename.is_some()))
+        || !parameter_mentions_match(part, bytes, HeaderName::ContentType, b"name", usize::from(name.is_some()))
+    {
+        return Err(MimeTextError::InvalidPart);
+    }
+    if filename.as_deref().zip(name.as_deref()).is_some_and(|(filename, name)| filename != name) {
+        return Err(MimeTextError::InvalidPart);
+    }
+    Ok(filename.or(name))
+}
+
 /// Return the exact decoded text of an email's text/plain MIME part.
 ///
 /// Only the exact US-ASCII and UTF-8 charset names are accepted; HTML and
@@ -449,7 +514,7 @@ pub fn mime_text_part(bytes: &[u8], path: &[usize]) -> Result<String, MimeTextEr
     if content_type.is_some_and(|ct| !ct.ctype().eq_ignore_ascii_case("text") || !ct.subtype().is_some_and(|s| s.eq_ignore_ascii_case("plain"))) {
         return Err(MimeTextError::UnsupportedEncoding);
     }
-    if extended_parameter(part, bytes, b"charset") {
+    if extended_parameter(part, bytes, HeaderName::ContentType, b"charset") {
         return Err(MimeTextError::UnsupportedEncoding);
     }
     let mut charsets =
