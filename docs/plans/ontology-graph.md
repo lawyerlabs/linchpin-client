@@ -83,7 +83,7 @@ due 30 days after signing." It has `SPA-final.pdf` attached, which is dated 2025
 1. **Ingest:** walk the folder, detect each file type, hash it, and produce `Source`s.
 2. **Adapt:** each adapter turns a source into text units and header facts with `SourceRef`s.
    Email: headers (deterministic), body (plain text preferred; HTML stripped), attachments
-   through `doc-convert`. Calendar and contacts: deterministic fields.
+   as pages the caller already converted. Calendar and contacts: deterministic fields.
 3. **Extract:** run the deterministic extractor first. Then the model extractor, when one is
    configured, through the `Extractor` trait. Output: mentions, candidate entities, relations,
    events and abstentions.
@@ -108,13 +108,13 @@ Each step is its own commit, with tests, fmt and clippy `-D warnings` passing.
 | 0 | Amend the evaluation spec for proposed types (separate docs PR) | Spec states the approval rule; operator approves |
 | 1 | Data model: replace the flat-field scaffold with §4 types and a `graph.json` serialiser | Round-trip test; every relation without a mention is rejected at construction |
 | 2 | Email adapter: `.eml` headers, body, threading | Synthetic thread of 3 emails gives 3 sent events, correct parties, 1 thread; quoted text adds no events |
-| 3 | Attachment adapter through `doc-convert` | Attachment facts cite page and bbox; DOCX facts cite no bbox |
+| 3 | Attachment adapter for pages the caller converted | Attachment facts cite page and bbox; pages with no bbox cite page only |
 | 4 | Entity resolution (deterministic) | Same address merges; "J. Smith" without evidence stays separate and is listed |
 | 5 | Dates and timeline view | Relative date with an anchor resolves; without one gives `NoAnchor`; timeline sorted, deduplicated |
 | 6 | `graph build ./folder` dev binary | Operator runs it on a synthetic matter folder and inspects output (**first demo**) |
 | 7 | Secondary adapters: `.ics`, `.vcf`, CSV, spreadsheets | One fixture each; facts cite line or cell |
 | 8 | `.msg` adapter | Same results as the `.eml` copy of the same fixture |
-| 9 | `Extractor` trait plus local-model extractor (Ollama, loopback only) | Off by default; refuses non-loopback URLs; abstains when output has no source span |
+| 9 | `Extractor` trait plus local-model extractor (`glimmer-multi`, loopback only) | Off by default; refuses non-loopback URLs; abstains when output has no source span |
 | 10 | Type proposals | Model-proposed types land as `Proposed`; they do not appear in the graph until approved in config |
 | 11 | Annotated set (about 10 synthetic threads with attachments) and scoring harness | Harness reports entity F1, relation F1, event-date accuracy, unsupported rate, abstention rate, p95 latency |
 | 12 | Spike run and decision | Gates in §7 pass or fail; result recorded in the evaluation spec |
@@ -131,11 +131,13 @@ Steps 1 to 6 need no model and no operator decision. Step 9 onward needs the mod
 
 If the model extractor fails the gates, the graph stays deterministic plus human-entered facts.
 
-## 8. Open decisions for the operator
+## 8. Operator decisions
 
-1. Local model and minimum hardware for steps 9 to 12.
-2. Whether `.msg` (step 8) is needed before the first firm trial or can follow it.
-3. PR #71 versus #73 for the `doc-convert` pin. Step 3 needs the pin on `dev`.
+1. **Model:** `glimmer-multi`, served locally. Open: minimum hardware for the p95 gate.
+2. **`.msg`:** required before the first firm trial (step 8 is in scope for v1).
+3. **`doc-convert` pin (PRs #71, #73):** out of scope for this plan. The graph crate does not
+   depend on `doc-convert`. The attachment adapter (step 3) takes already-converted pages
+   (text, page index, optional bbox, provenance); the caller runs `doc-convert`.
 
 ## 9. Risks
 
