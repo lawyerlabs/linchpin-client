@@ -398,6 +398,7 @@ fn decoded_transfer(raw: &[u8], encoding: &str) -> Result<Vec<u8>, MimeTextError
 /// MIME path. This validates neither source identity, filename nor attachment
 /// classification, and does not establish that enumeration is exhaustive.
 /// It reparses the email on each call; callers must impose input and work limits.
+/// Text parts return transfer-decoded source bytes, not charset-decoded text.
 pub fn mime_attachment_bytes(bytes: &[u8], path: &[usize]) -> Result<Vec<u8>, MimeTextError> {
     if bytes.len() > u32::MAX as usize {
         return Err(MimeTextError::InvalidMessage);
@@ -413,7 +414,8 @@ pub fn mime_attachment_bytes(bytes: &[u8], path: &[usize]) -> Result<Vec<u8>, Mi
     let encoding = transfer_encoding(part)?;
     let raw = bytes.get(part.offset_body as usize..part.offset_end as usize).ok_or(MimeTextError::InvalidPart)?;
     let decoded = decoded_transfer(raw, encoding)?;
-    if decoded != part.contents() {
+    // Text/HTML contents have already been charset-decoded by the parser.
+    if !matches!(&part.body, mail_parser::PartType::Text(_) | mail_parser::PartType::Html(_)) && decoded != part.contents() {
         return Err(MimeTextError::InvalidText);
     }
     Ok(decoded)

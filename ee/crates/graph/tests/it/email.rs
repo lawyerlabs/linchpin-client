@@ -182,6 +182,23 @@ fn attachment_bytes_accept_supported_binary_transfers_and_reject_ambiguity() {
 }
 
 #[test]
+fn attachment_byte_paths_include_single_part_and_parser_classified_inline_parts() {
+    let single = b"Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"file.bin\"\r\nContent-Transfer-Encoding: base64\r\n\r\naGVsbG8=";
+    assert_eq!(mime_attachment_bytes(single, &[]).unwrap(), b"hello");
+
+    let inline = b"Content-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: image/png\r\nContent-Disposition: inline\r\nContent-Transfer-Encoding: base64\r\n\r\naGVsbG8=\r\n--x--\r\n";
+    assert_eq!(mime_attachment_bytes(inline, &[0]).unwrap(), b"hello");
+}
+
+#[test]
+fn non_utf8_text_attachment_keeps_transfer_decoded_bytes() {
+    let email = b"Content-Type: text/plain; charset=windows-1252\r\nContent-Disposition: attachment; filename=\"note.txt\"\r\nContent-Transfer-Encoding: base64\r\n\r\n6Q==";
+    assert_eq!(mime_attachment_bytes(email, &[]).unwrap(), b"\xe9");
+    let malformed = b"Content-Type: text/plain; charset=windows-1252\r\nContent-Disposition: attachment; filename=\"note.txt\"\r\nContent-Transfer-Encoding: base64\r\n\r\n6Q";
+    assert!(mime_attachment_bytes(malformed, &[]).is_err());
+}
+
+#[test]
 fn nested_attachments_keep_positions_and_content_type_name_fallback() {
     let found = attachments(&fixture("nested-attachments.eml"));
     assert_eq!(found.len(), 2);
