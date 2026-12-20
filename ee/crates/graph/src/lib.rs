@@ -228,6 +228,12 @@ pub enum GraphError {
     UnknownSource(Id),
     UnknownEntity(Id),
     Duplicate(Id),
+    UnsupportedVersion(u32),
+    UnusableType(String),
+    CyclicAnchor(Id),
+    NonFiniteConfidence,
+    InvalidBbox,
+    InvalidJson(String),
 }
 
 impl std::fmt::Display for GraphError {
@@ -237,6 +243,12 @@ impl std::fmt::Display for GraphError {
             GraphError::UnknownSource(id) => write!(f, "mention cites unknown source {}", id.0),
             GraphError::UnknownEntity(id) => write!(f, "unknown entity {}", id.0),
             GraphError::Duplicate(id) => write!(f, "duplicate id {}", id.0),
+            GraphError::UnsupportedVersion(v) => write!(f, "unsupported graph version {v}"),
+            GraphError::UnusableType(name) => write!(f, "unusable type {name}"),
+            GraphError::CyclicAnchor(id) => write!(f, "cyclic anchor chain at {}", id.0),
+            GraphError::NonFiniteConfidence => f.write_str("confidence must be finite and within 0.0..=1.0"),
+            GraphError::InvalidBbox => f.write_str("bbox coordinates must be finite"),
+            GraphError::InvalidJson(e) => write!(f, "invalid graph json: {e}"),
         }
     }
 }
@@ -254,12 +266,38 @@ pub enum Added {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Graph {
     pub version: u32,
-    pub types: Vec<TypeDef>,
-    pub sources: BTreeMap<Id, Source>,
-    pub entities: BTreeMap<Id, Entity>,
-    pub relations: BTreeMap<Id, Relation>,
-    pub events: BTreeMap<Id, Event>,
-    pub abstentions: Vec<Abstention>,
+    types: Vec<TypeDef>,
+    sources: BTreeMap<Id, Source>,
+    entities: BTreeMap<Id, Entity>,
+    relations: BTreeMap<Id, Relation>,
+    events: BTreeMap<Id, Event>,
+    abstentions: Vec<Abstention>,
+}
+
+impl Graph {
+    pub fn types(&self) -> &[TypeDef] {
+        &self.types
+    }
+    pub fn sources(&self) -> &BTreeMap<Id, Source> {
+        &self.sources
+    }
+    pub fn entities(&self) -> &BTreeMap<Id, Entity> {
+        &self.entities
+    }
+    pub fn relations(&self) -> &BTreeMap<Id, Relation> {
+        &self.relations
+    }
+    pub fn events(&self) -> &BTreeMap<Id, Event> {
+        &self.events
+    }
+    pub fn abstentions(&self) -> &[Abstention] {
+        &self.abstentions
+    }
+}
+
+fn apply_offset(base: NaiveDate, offset: i64) -> Option<NaiveDate> {
+    let d = Days::new(offset.unsigned_abs());
+    if offset >= 0 { base.checked_add_days(d) } else { base.checked_sub_days(d) }
 }
 
 impl Default for Graph {
@@ -308,6 +346,18 @@ impl Graph {
     fn check_mentions(&self, mentions: &[Mention]) -> Result<(), GraphError> {
         if mentions.is_empty() {
             return Err(GraphError::NoMention);
+        }
+        for m in mentions {
+            if let Some(c) = m.confidence
+                && (!c.is_finite() || !(0.0..=1.0).contains(&c))
+            {
+                return Err(GraphError::NonFiniteConfidence);
+            }
+            if let Locator::Page { bbox: Some(b), .. } = &m.locator
+                && ![b.x, b.y, b.width, b.height].into_iter().all(f32::is_finite)
+            {
+                return Err(GraphError::InvalidBbox);
+            }
         }
         match mentions.iter().find(|m| !self.sources.contains_key(&m.source)) {
             Some(m) => Err(GraphError::UnknownSource(m.source.clone())),
@@ -388,22 +438,100 @@ impl Graph {
     /// The calendar day an event falls on, if known. Relative dates follow
     /// their anchor chain; a range uses its start.
     pub fn resolve(&self, when: &When) -> Option<NaiveDate> {
-        match when {
-            When::Exact { at } => Some(at.date_naive()),
-            When::Day { date } | When::Range { start: date, .. } => Some(*date),
-            When::Relative { days, anchor } => {
-                let base = self.resolve(&self.events.get(anchor)?.when)?;
-                let offset = Days::new(days.unsigned_abs());
-                if *days >= 0 { base.checked_add_days(offset) } else { base.checked_sub_days(offset) }
+        let mut visited = std::collections::HashSet::new();
+        let mut offset: i64 = 0;
+        let mut current = when;
+        loop {
+            match current {
+                When::Exact { at } => {
+                    return apply_offset(at.date_naive(), offset);
+                }
+                When::Day { date } | When::Range { start: date, .. } => {
+                    return apply_offset(*date, offset);
+                }
+                When::Relative { days, anchor } => {
+                    if !visited.insert(anchor.clone()) {
+                        return None;
+                    }
+                    offset = offset.checked_add(*days)?;
+                    current = &self.events.get(anchor)?.when;
+                }
             }
         }
     }
 
-    pub fn to_json(&self) -> String {
-        serde_json::to_string_pretty(self).expect("graph serialises")
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
     }
 
-    pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(text)
+    pub fn from_json(text: &str) -> Result<Self, GraphError> {
+        let graph: Self = serde_json::from_str(text).map_err(|e| GraphError::InvalidJson(e.to_string()))?;
+        graph.validate()?;
+        Ok(graph)
+    }
+
+    fn validate(&self) -> Result<(), GraphError> {
+        if self.version != GRAPH_VERSION {
+            return Err(GraphError::UnsupportedVersion(self.version));
+        }
+        let usable = |name: &str| -> Result<(), GraphError> {
+            match self.types.iter().find(|t| t.name == name) {
+                Some(t) if !t.status.usable() => Err(GraphError::UnusableType(name.to_owned())),
+                _ => Ok(()),
+            }
+        };
+        let check = |mentions: &[Mention]| -> Result<(), GraphError> {
+            if mentions.is_empty() {
+                return Err(GraphError::NoMention);
+            }
+            for m in mentions {
+                if let Some(c) = m.confidence
+                    && (!c.is_finite() || !(0.0..=1.0).contains(&c))
+                {
+                    return Err(GraphError::NonFiniteConfidence);
+                }
+                if let Locator::Page { bbox: Some(b), .. } = &m.locator
+                    && ![b.x, b.y, b.width, b.height].into_iter().all(f32::is_finite)
+                {
+                    return Err(GraphError::InvalidBbox);
+                }
+                if !self.sources.contains_key(&m.source) {
+                    return Err(GraphError::UnknownSource(m.source.clone()));
+                }
+            }
+            Ok(())
+        };
+        for e in self.entities.values() {
+            usable(&e.type_name)?;
+            check(&e.mentions)?;
+        }
+        for r in self.relations.values() {
+            if !CORE_PREDICATES.contains(&r.predicate.as_str()) {
+                usable(&r.predicate)?;
+            }
+            check(&r.mentions)?;
+        }
+        for e in self.events.values() {
+            check(&e.mentions)?;
+            let mut visited = std::collections::HashSet::new();
+            let mut current = &e.when;
+            while let When::Relative { anchor, .. } = current {
+                if !visited.insert(anchor.clone()) {
+                    return Err(GraphError::CyclicAnchor(anchor.clone()));
+                }
+                current = match self.events.get(anchor) {
+                    Some(ev) => &ev.when,
+                    None => break,
+                };
+            }
+        }
+        for a in &self.abstentions {
+            for m in &a.mentions {
+                if !self.sources.contains_key(&m.source) {
+                    return Err(GraphError::UnknownSource(m.source.clone()));
+                }
+            }
+        }
+        Ok(())
     }
 }
