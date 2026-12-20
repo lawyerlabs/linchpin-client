@@ -11,19 +11,27 @@ GROUPS = {
     "share": ["linchpin-share-workflow", "linchpin-share-server", "linchpin-share-client", "linchpin-share-cli", "linchpin-share", "linchpin-share-viewer"],
     "admin": ["linchpin-admin", "linchpin-workspace"],
     "linchpin-web": ["linchpin-web", "linchpin-web-share-module", "linchpin-auth-client"],
+    "graph": ["linchpin-graph"],
 }
 
 
 def select(metadata, root, paths, product="all"):
     if product not in ("all", *GROUPS):
         raise ValueError("Unknown app selection")
+    packages = {p["name"]: p for p in metadata["packages"]}
+    # linchpin-graph lands with its crate (PR #72); until then it is the
+    # only group package that may be absent. Any other missing group
+    # package is a real metadata/workspace error and must not be masked.
+    missing = {name for names in GROUPS.values() for name in names if name not in packages}
+    if missing - {"linchpin-graph"}:
+        raise ValueError(f"Group packages missing from workspace metadata: {sorted(missing - {'linchpin-graph'})}")
+    available = [group for group, names in GROUPS.items() if all(name in packages for name in names)]
     if paths is None or any(
         p in ("Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain", "rust-toolchain.toml")
         or p.startswith((".cargo/", ".github/")) for p in paths
     ):
-        return list(GROUPS) if product == "all" else [product]
+        return available if product == "all" else ([product] if product in available else [])
     root = Path(root)
-    packages = {p["name"]: p for p in metadata["packages"]}
     directories = {Path(p["manifest_path"]).parent: name for name, p in packages.items()}
     owners = {str(directory.relative_to(root)): name for directory, name in directories.items()}
     changed = set()
@@ -36,14 +44,14 @@ def select(metadata, root, paths, product="all"):
             changed.add(max(matches, key=lambda item: len(item[0]))[1])
         elif not path.endswith(".md"):
             # Deleted/moved crates may no longer appear in the current graph.
-            return list(GROUPS)
+            return available
 
     def closure(names):
         found = set()
         todo = list(names)
         while todo:
             name = todo.pop()
-            if name in found:
+            if name in found or name not in packages:
                 continue
             found.add(name)
             for dependency in packages[name]["dependencies"]:
@@ -52,7 +60,7 @@ def select(metadata, root, paths, product="all"):
                     todo.append(local)
         return found
 
-    return [group for group, names in GROUPS.items() if changed & closure(names)]
+    return [group for group in available if changed & closure(GROUPS[group])]
 
 
 def changed_paths(event, event_name):
