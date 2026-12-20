@@ -2,6 +2,7 @@
 
 import importlib.util
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -92,9 +93,21 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.selected_without("linchpin-graph", ["crates/share-workflow/src/lib.rs"]), ["share", "admin", "linchpin-web"])
         self.assertEqual(self.selected_without("linchpin-graph", ["Cargo.toml"]), available)
         self.assertEqual(self.selected_without("linchpin-graph", None), available)
-        self.assertEqual(self.selected_without("linchpin-graph", None, "graph"), [])
         self.assertEqual(self.selected_without("linchpin-graph", ["ee/crates/graph/src/lib.rs"]), available)
         self.assertEqual(self.selected_without("linchpin-graph", ["crates/removed/src/lib.rs"]), available)
+
+    def test_graph_dispatch_reports_absent_package(self):
+        with self.assertRaisesRegex(ValueError, "linchpin-graph"):
+            self.selected_without("linchpin-graph", None, "graph")
+
+    def test_graph_manifest_without_workspace_membership_is_not_masked(self):
+        with TemporaryDirectory() as directory:
+            self.root = Path(directory)
+            manifest = self.root / "ee/crates/graph/Cargo.toml"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text('[package]\nname = "linchpin-graph"\n', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "linchpin-graph"):
+                self.selected_without("linchpin-graph", None)
 
     def test_missing_unexpected_package_is_not_masked(self):
         with self.assertRaises(ValueError):
