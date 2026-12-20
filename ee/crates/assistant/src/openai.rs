@@ -159,7 +159,7 @@ fn read_capped_line<R: Read>(reader: &mut BufReader<R>, seen: &mut usize, max: u
     // Read at most one byte past the remaining budget, so a line without
     // a newline cannot buffer unboundedly before the cap is checked.
     let budget = max.saturating_sub(*seen);
-    let read = reader.by_ref().take((budget + 1) as u64).read_line(line).map_err(map_read_error)?;
+    let read = reader.by_ref().take(budget.saturating_add(1) as u64).read_line(line).map_err(map_read_error)?;
     if read == 0 {
         return Ok(false);
     }
