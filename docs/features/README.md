@@ -61,3 +61,4 @@ Status: <status value>. Last updated <YYYY-MM-DD>.
 | Feature | Status |
 |---|---|
 | [Document conversion](document-conversion.md) | Built, not released |
+| [AI surface](ai-surface.md) | Proposed |
