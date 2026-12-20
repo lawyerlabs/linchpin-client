@@ -162,10 +162,7 @@ fn malformed_transfer_is_never_converted_or_recorded_as_attachment() {
     match convert_email_attachments(&mut graph, &id, bytes) {
         Err(CallerError::InvalidMime) => {}
         Ok(report) => {
-            assert!(!report.all_enumerated_converted());
-            assert_eq!(report.outcomes[0].status, AttachmentStatus::Unverified);
-            assert!(report.outcomes[0].source_id.is_none());
-            assert!(report.outcomes[0].content_hash.is_none());
+            assert!(report.outcomes.is_empty());
         }
         other => panic!("unexpected result: {other:?}"),
     }
