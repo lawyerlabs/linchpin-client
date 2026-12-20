@@ -128,7 +128,7 @@ data. Ask me before installing system packages or using any credentials.
 | Component | Path | What it is |
 | --- | --- | --- |
 | Linchpin Web | [deploy/app/README.md](deploy/app/README.md) | PWA front door, Auth session bridge, Admin licence activation, and optional browser Sign and Share. |
-| Auth | [apps/auth/README.md](apps/auth/README.md) | Firm-operated sign-in, membership, sessions and product admission. The server is `services/auth/`. |
+| Auth | [services/auth/README.md](services/auth/README.md) | Firm-operated sign-in, membership, sessions and product admission. |
 | Admin | [apps/admin/README.md](apps/admin/README.md) | Native firm administration console (`linchpin-admin`). |
 | Firm Setup | [apps/firm-setup/](apps/firm-setup/) | Firm deployment setup (`linchpin-firm-setup`). |
 | Sign | [apps/sign/](apps/sign/) | Native PDF signing preparation (`linchpin-sign`). Local only. |
@@ -181,7 +181,7 @@ licensed.
 
 ## Repository layout
 
-- `apps/` — native apps and CLI: Sign, Share, Admin, Firm Setup, and Auth docs.
+- `apps/` — native apps and CLI: Sign, Share, Admin and Firm Setup.
 - `services/` — Auth and Linchpin Web services.
 - `crates/` — shared Rust crates (Share workflow, Auth client, theme).
 - `ee/` — source-available enterprise code and services (Share, AI workflows).

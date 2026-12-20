@@ -7,6 +7,7 @@ the only current admin console, and this native application retires after
 capability parity. The sections below document the native implementation and
 its current limits; they do not define the destination architecture.
 
+
 ## Run the first workspace slice
 
 From the workspace root, run `cargo run --locked -p linchpin-admin`. Enter
