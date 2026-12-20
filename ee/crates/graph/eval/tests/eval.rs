@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use chrono::NaiveDate;
 use linchpin_graph::{Added, Entity, Event, Graph, Id, Locator, Mention, Provenance, Source, SourceKind, When};
-use linchpin_graph_eval::{build_matter, load_corpus, p95_ms, resolve_gold_body_facts, score};
+use linchpin_graph_eval::{build_matter, load_corpus, p95_ms, resolve_gold_body_facts, score, score_with_root};
 
 fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("corpus")
@@ -53,7 +53,8 @@ fn gold_relative_dates_resolve_from_anchors_and_no_anchor_stays_unresolved() {
 fn deterministic_candidate_scores_header_gold_and_keeps_body_facts_pending() {
     for (dir, gold) in load_corpus(&corpus_dir()).unwrap() {
         let (graph, latencies) = build_matter(&dir).unwrap();
-        let report = score(&gold, &graph, &latencies);
+        let report = score_with_root(&gold, &graph, &latencies, Some(&dir));
+        assert_eq!(report.counts.unverified_facts, 0, "{} unverified: {report:?}", gold.matter);
         assert_eq!(report.entity_f1, 1.0, "{} entities: {report:?}", gold.matter);
         assert_eq!(report.relation_f1, 1.0, "{} relations: {report:?}", gold.matter);
         assert_eq!(report.event_date_accuracy, 1.0, "{} dates: {report:?}", gold.matter);
@@ -154,16 +155,17 @@ fn insert_fact(g: &mut Graph, collection: &str, id: &Id, fact: &impl serde::Seri
 
 #[test]
 fn duplicate_predicted_entity_is_not_collapsed_by_set_f1() {
-    let gold = lease_gold();
-    let mut g = Graph::new();
-    let m1 = mention_for(&mut g, "dave@vendor.example");
-    let m2 = mention_for(&mut g, "dave@vendor.example");
-    insert_entity(&mut g, "ent_a", "party", "dave@vendor.example", vec![m1]);
-    insert_entity(&mut g, "ent_b", "party", "dave@vendor.example", vec![m2]);
-    let report = score(&gold, &g, &[]);
+    let dir = adv_dir("duplicate");
+    let mut gold = adv_gold();
+    gold.entities.push(linchpin_graph_eval::GoldEntity { r#type: "party".into(), key: "missing@example".into(), evidence: "missing@example".into() });
+    let mut g = adv_graph("1-root.eml", &adv_hash(), "alice@firm.example", Locator::Header { name: "From".into() });
+    let mention = g.entities().values().next().unwrap().mentions[0].clone();
+    insert_entity(&mut g, "ent_duplicate", "party", "alice@firm.example", vec![mention]);
+    let report = score_with_root(&gold, &g, &[], Some(&dir));
     // One-to-one: one duplicate is a false positive; precision 1/2, recall 1/2.
     assert_eq!(report.entity_f1, 0.5, "{report:?}");
     assert_eq!(report.counts.unassessed_facts, 1, "duplicate must be unassessed, not matched twice: {report:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -180,7 +182,7 @@ fn duplicate_event_cannot_inflate_date_accuracy_above_one() {
         mentions: original.mentions.clone(),
     };
     insert_fact(&mut g, "events", &dup.id, &dup);
-    let report = score(&gold, &g, &latencies);
+    let report = score_with_root(&gold, &g, &latencies, Some(&dir));
     assert!(report.event_date_accuracy <= 1.0, "bounded: {report:?}");
     assert!((report.event_date_accuracy - 2.0 / 3.0).abs() < 1e-9, "extra event penalised via max(gold,predicted): {report:?}");
     assert_eq!(report.counts.unassessed_facts, 1, "{report:?}");
@@ -188,46 +190,61 @@ fn duplicate_event_cannot_inflate_date_accuracy_above_one() {
 
 #[test]
 fn unmatched_predictions_do_not_dilute_unsupported_rate() {
-    let gold = lease_gold();
-    let mut g = Graph::new();
-    // One assessed, unsupported entity (mention lacks the gold evidence).
-    let m = mention_for(&mut g, "unrelated text");
-    insert_entity(&mut g, "ent_bad", "party", "dave@vendor.example", vec![m]);
+    let dir = adv_dir("unsupported-extra");
+    let mut gold = adv_gold();
+    gold.entities[0].evidence = "absent evidence".into();
+    let mut g = adv_graph("1-root.eml", &adv_hash(), "alice@firm.example", Locator::Header { name: "From".into() });
     // Nine unassessed extras must not dilute the rate.
     for i in 0..9 {
         let m = mention_for(&mut g, &format!("extra{i}"));
         insert_entity(&mut g, &format!("ent_extra{i}"), "party", &format!("extra{i}@x.example"), vec![m]);
     }
-    let report = score(&gold, &g, &[]);
+    let report = score_with_root(&gold, &g, &[], Some(&dir));
     assert_eq!(report.counts.assessed_facts, 1, "{report:?}");
     assert_eq!(report.counts.unassessed_facts, 9, "{report:?}");
     assert_eq!(report.unsupported_rate, 1.0, "unsupported over assessed only: {report:?}");
     assert_eq!(report.counts.unsupported_facts, 1);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn unsupported_matched_fact_counts_once() {
-    let gold = lease_gold();
-    let mut g = Graph::new();
-    let m = mention_for(&mut g, "unrelated text");
-    insert_entity(&mut g, "ent_bad", "party", "dave@vendor.example", vec![m]);
-    let report = score(&gold, &g, &[]);
+    let dir = adv_dir("unsupported");
+    let mut gold = adv_gold();
+    gold.entities[0].evidence = "absent evidence".into();
+    let g = adv_graph("1-root.eml", &adv_hash(), "alice@firm.example", Locator::Header { name: "From".into() });
+    let report = score_with_root(&gold, &g, &[], Some(&dir));
     assert_eq!(report.counts.unsupported_facts, 1, "one fact, one count: {report:?}");
     assert_eq!(report.unsupported_rate, 1.0, "{report:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn wrong_date_event_is_assessed_not_unmatched_and_blocks_accuracy() {
-    let gold = lease_gold();
-    let mut g = Graph::new();
-    let m = mention_for(&mut g, "Wed, 19 Mar 2025 09:00:00 +0000");
-    let _added = g.add_entity("party", "dave@vendor.example", vec![m.clone()]).unwrap();
+    let dir = adv_dir("wrong-date");
+    let mut gold = adv_gold();
+    gold.events.push(linchpin_graph_eval::GoldEvent {
+        label: "Email sent".into(),
+        date: day(2025, 3, 3),
+        participants: vec!["alice@firm.example".into()],
+        evidence: "Mon, 3 Mar 2025".into(),
+    });
+    let mut g = adv_graph("1-root.eml", &adv_hash(), "alice@firm.example", Locator::Header { name: "From".into() });
+    let source = g.sources().keys().next().unwrap().clone();
+    let m = Mention {
+        source,
+        locator: Locator::Header { name: "Date".into() },
+        text: "Mon, 3 Mar 2025".into(),
+        provenance: Provenance::Header,
+        confidence: None,
+    };
     let ent_id = g.entities().values().next().unwrap().id.clone();
     g.add_event("Email sent", When::Day { date: day(2025, 3, 25) }, vec![ent_id], vec![m]).unwrap();
-    let report = score(&gold, &g, &[]);
+    let report = score_with_root(&gold, &g, &[], Some(&dir));
     assert_eq!(report.event_date_accuracy, 0.0, "label-matched but wrong date: {report:?}");
     assert_eq!(report.counts.unassessed_facts, 0, "date-mismatched event is still assessed: {report:?}");
     assert_eq!(report.counts.assessed_facts, 2, "{report:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -237,7 +254,7 @@ fn gate_fails_when_unassessed_predictions_exist_even_if_f1_passes() {
     let gold = lease_gold();
     let m = mention_for(&mut g, "intruder@x.example");
     insert_entity(&mut g, "ent_intruder", "party", "intruder@x.example", vec![m]);
-    let report = score(&gold, &g, &latencies);
+    let report = score_with_root(&gold, &g, &latencies, Some(&dir));
     assert!(report.entity_f1 >= 0.80, "F1 alone would pass: {report:?}");
     assert_eq!(report.counts.unassessed_facts, 1, "{report:?}");
     assert!(!report.meets_gates(), "unassessed prediction must block the gate: {report:?}");
@@ -273,35 +290,259 @@ fn ambiguous_event_does_not_steal_later_exact_match() {
         body_abstentions: Vec::new(),
         abstentions: Vec::new(),
     };
+    let dir = adv_dir("matching");
+    let contents = b"From: Alice <alice@example>\nTo: Bob <bob@example>\nSubject: alice evidence\nX-Evidence: bob evidence\n\n";
+    std::fs::write(dir.join("matching.eml"), contents).unwrap();
+    use sha2::{Digest, Sha256};
+    let hash: String = Sha256::digest(contents).iter().map(|b| format!("{b:02x}")).collect();
     let mut g = Graph::new();
-    let ma = mention_for(&mut g, "alice@example");
+    let source = g.add_source(Source::new(SourceKind::Email, "matching.eml", &hash)).unwrap();
+    let mention = |name: &str, text: &str| Mention {
+        source: source.clone(),
+        locator: Locator::Header { name: name.into() },
+        text: text.into(),
+        provenance: Provenance::Header,
+        confidence: None,
+    };
+    let ma = mention("From", "alice@example");
     insert_entity(&mut g, "ent_alice", "party", "alice@example", vec![ma]);
-    let mb = mention_for(&mut g, "bob@example");
+    let mb = mention("To", "bob@example");
     insert_entity(&mut g, "ent_bob", "party", "bob@example", vec![mb]);
     let ambiguous = Event {
         id: Id("evt_a_ambiguous".to_owned()),
         label: "Email sent".to_owned(),
         when: When::Day { date: day(2025, 3, 19) },
         participants: vec![Id("ent_alice".to_owned()), Id("ent_bob".to_owned())],
-        mentions: vec![mention_for(&mut g, "bob evidence")],
+        mentions: vec![mention("X-Evidence", "bob evidence")],
     };
     let exact = Event {
         id: Id("evt_b_exact".to_owned()),
         label: "Email sent".to_owned(),
         when: When::Day { date: day(2025, 3, 19) },
         participants: vec![Id("ent_alice".to_owned())],
-        mentions: vec![mention_for(&mut g, "alice evidence")],
+        mentions: vec![mention("Subject", "alice evidence")],
     };
     insert_fact(&mut g, "events", &ambiguous.id, &ambiguous);
     insert_fact(&mut g, "events", &exact.id, &exact);
-    let report = score(&gold, &g, &[]);
+    let report = score_with_root(&gold, &g, &[], Some(&dir));
     // Only the exact prediction can be date- and participant-correct.
     assert_eq!(report.event_date_accuracy, 0.5, "{report:?}");
     assert_eq!(report.event_participant_accuracy, 0.5, "{report:?}");
     assert_eq!(report.counts.assessed_facts, 2, "both events assessed: {report:?}");
-    // The two events are assessed; the two entities have no gold entries.
     assert_eq!(report.counts.unassessed_facts, 2, "entities only: {report:?}");
     assert_eq!(report.unsupported_rate, 0.0, "global pairing preserves evidence support: {report:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+const ADV_EML: &str = "From: Alice Example <alice@firm.example>\nTo: Bob Example <bob@client.example>\nDate: Mon, 3 Mar 2025 09:15:00 +0000\nSubject: x\nContent-Type: multipart/mixed; boundary=\"b\"\n\n--b\nContent-Type: text/plain\n\nhello\n--b\nContent-Type: text/plain; name=\"Doc.txt\"\nContent-Disposition: attachment; filename=\"Doc.txt\"\nContent-Transfer-Encoding: base64\n\naGk=\n--b--\n";
+
+fn adv_dir(tag: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let dir = std::env::temp_dir().join(format!("graph-eval-adv-{tag}-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {
+                std::fs::write(dir.join("1-root.eml"), ADV_EML).unwrap();
+                return dir;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("cannot create synthetic test directory: {error}"),
+        }
+    }
+}
+
+fn adv_hash() -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(ADV_EML.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn adv_gold() -> linchpin_graph_eval::Gold {
+    linchpin_graph_eval::Gold {
+        matter: "adv".into(),
+        entities: vec![linchpin_graph_eval::GoldEntity {
+            r#type: "party".into(),
+            key: "alice@firm.example".into(),
+            evidence: "alice@firm.example".into(),
+        }],
+        relations: Vec::new(),
+        events: Vec::new(),
+        body_facts: Vec::new(),
+        body_abstentions: Vec::new(),
+        abstentions: Vec::new(),
+    }
+}
+
+fn adv_graph(path: &str, hash: &str, text: &str, locator: Locator) -> Graph {
+    let mut g = Graph::new();
+    let src = g.add_source(Source::new(SourceKind::Email, path, hash)).unwrap();
+    insert_entity(
+        &mut g,
+        "ent",
+        "party",
+        "alice@firm.example",
+        vec![Mention { source: src, locator, text: text.into(), provenance: Provenance::Header, confidence: None }],
+    );
+    g
+}
+
+#[test]
+fn verified_header_support_requires_actual_source_bytes() {
+    let dir = adv_dir("good");
+    let g = adv_graph("1-root.eml", &adv_hash(), "alice@firm.example", Locator::Header { name: "From".into() });
+    let r = score_with_root(&adv_gold(), &g, &[], Some(&dir));
+    assert_eq!(r.counts.assessed_facts, 1, "{r:?}");
+    assert_eq!(r.counts.unverified_facts, 0, "{r:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn gold_evidence_elsewhere_in_header_does_not_support_unrelated_mention() {
+    let dir = adv_dir("unrelated-mention");
+    let graph = adv_graph("1-root.eml", &adv_hash(), "Alice Example", Locator::Header { name: "From".into() });
+    let report = score_with_root(&adv_gold(), &graph, &[], Some(&dir));
+    assert_eq!(report.counts.unsupported_facts, 1, "{report:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn address_prefix_and_display_text_do_not_verify_a_different_address() {
+    let dir = adv_dir("address-prefix");
+    for header in [
+        "From: Mallory <alice@firm.example.evil>\n\n",
+        "From: alice@firm.example fan <other@example>\n\n",
+        "From: alice@firm.example <other@example>\n\n",
+    ] {
+        std::fs::write(dir.join("1-root.eml"), header).unwrap();
+        use sha2::{Digest, Sha256};
+        let hash: String = Sha256::digest(header.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        let graph = adv_graph("1-root.eml", &hash, "alice@firm.example", Locator::Header { name: "From".into() });
+        let report = score_with_root(&adv_gold(), &graph, &[], Some(&dir));
+        assert_eq!(report.counts.unverified_facts, 1, "{report:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn missing_root_never_verifies_or_qualifies_evidence() {
+    let graph = adv_graph("1-root.eml", &adv_hash(), "alice@firm.example", Locator::Header { name: "From".into() });
+    let report = score(&adv_gold(), &graph, &[]);
+    assert_eq!(report.counts.unverified_facts, 1);
+    assert!(!report.meets_gates());
+}
+
+#[test]
+fn missing_gold_evidence_is_unverified() {
+    let dir = adv_dir("empty-gold");
+    let mut gold = adv_gold();
+    gold.entities[0].evidence.clear();
+    let graph = adv_graph("1-root.eml", &adv_hash(), "alice@firm.example", Locator::Header { name: "From".into() });
+    let report = score_with_root(&gold, &graph, &[], Some(&dir));
+    assert_eq!(report.counts.unverified_facts, 1, "{report:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn no_assessed_facts_cannot_qualify() {
+    let mut gold = adv_gold();
+    gold.entities.clear();
+    let mut report = score(&gold, &Graph::new(), &[]);
+    report.gate_applicable = true;
+    assert!(!report.meets_gates());
+}
+
+#[test]
+fn fabricated_mention_text_and_changed_source_are_unverified() {
+    let dir = adv_dir("fabricated");
+    // Mention text matches gold but is not in the actual From header.
+    let g = adv_graph("1-root.eml", &adv_hash(), "alice@firm.example <spoofed@x.example>", Locator::Header { name: "From".into() });
+    let r = score_with_root(&adv_gold(), &g, &[], Some(&dir));
+    assert_eq!(r.counts.unverified_facts, 1, "fabricated text: {r:?}");
+    // Source changed after hashing.
+    std::fs::write(dir.join("1-root.eml"), ADV_EML.replace("alice@firm.example", "mallory@x.example")).unwrap();
+    let g = adv_graph("1-root.eml", &adv_hash(), "alice@firm.example", Locator::Header { name: "From".into() });
+    let r = score_with_root(&adv_gold(), &g, &[], Some(&dir));
+    assert_eq!(r.counts.unverified_facts, 1, "hash mismatch: {r:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn duplicate_headers_are_ambiguous_without_an_occurrence_locator() {
+    let dir = adv_dir("duplicate-header");
+    let content = format!("From: Other <other@example>\n{ADV_EML}");
+    std::fs::write(dir.join("1-root.eml"), &content).unwrap();
+    use sha2::{Digest, Sha256};
+    let hash: String = Sha256::digest(content.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let graph = adv_graph("1-root.eml", &hash, "alice@firm.example", Locator::Header { name: "From".into() });
+    let report = score_with_root(&adv_gold(), &graph, &[], Some(&dir));
+    assert_eq!(report.counts.unverified_facts, 1, "{report:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn escaping_missing_and_unsupported_locators_are_unverified() {
+    let dir = adv_dir("escape");
+    let g = adv_graph("../1-root.eml", &adv_hash(), "alice@firm.example", Locator::Header { name: "From".into() });
+    assert_eq!(score_with_root(&adv_gold(), &g, &[], Some(&dir)).counts.unverified_facts, 1);
+    let g = adv_graph("missing.eml", &adv_hash(), "alice@firm.example", Locator::Header { name: "From".into() });
+    assert_eq!(score_with_root(&adv_gold(), &g, &[], Some(&dir)).counts.unverified_facts, 1);
+    let g = adv_graph("1-root.eml", &adv_hash(), "alice@firm.example", Locator::Page { page: 0, bbox: None });
+    assert_eq!(score_with_root(&adv_gold(), &g, &[], Some(&dir)).counts.unverified_facts, 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_outside_the_matter_root_is_unverified() {
+    let dir = adv_dir("symlink-root");
+    let outside = adv_dir("symlink-outside");
+    std::os::unix::fs::symlink(outside.join("1-root.eml"), dir.join("link.eml")).unwrap();
+    let graph = adv_graph("link.eml", &adv_hash(), "alice@firm.example", Locator::Header { name: "From".into() });
+    let report = score_with_root(&adv_gold(), &graph, &[], Some(&dir));
+    assert_eq!(report.counts.unverified_facts, 1, "{report:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&outside).unwrap();
+}
+
+#[test]
+fn mime_part_verification_checks_actual_attachment_name() {
+    let dir = adv_dir("mime");
+    let mut gold = adv_gold();
+    gold.entities = vec![linchpin_graph_eval::GoldEntity { r#type: "document".into(), key: "Doc.txt".into(), evidence: "Doc.txt".into() }];
+    let mut g = Graph::new();
+    let src = g.add_source(Source::new(SourceKind::Email, "1-root.eml", &adv_hash())).unwrap();
+    insert_entity(
+        &mut g,
+        "doc",
+        "document",
+        "Doc.txt",
+        vec![Mention {
+            source: src,
+            locator: Locator::MimePart { path: vec![1] },
+            text: "Doc.txt".into(),
+            provenance: Provenance::Header,
+            confidence: None,
+        }],
+    );
+    assert_eq!(score_with_root(&gold, &g, &[], Some(&dir)).counts.assessed_facts, 1);
+    // Wrong part position and forged name both unverified.
+    let mut g2 = Graph::new();
+    let src = g2.add_source(Source::new(SourceKind::Email, "1-root.eml", &adv_hash())).unwrap();
+    insert_entity(
+        &mut g2,
+        "doc",
+        "document",
+        "Doc.txt",
+        vec![Mention {
+            source: src,
+            locator: Locator::MimePart { path: vec![0] },
+            text: "Doc.txt".into(),
+            provenance: Provenance::Header,
+            confidence: None,
+        }],
+    );
+    assert_eq!(score_with_root(&gold, &g2, &[], Some(&dir)).counts.unverified_facts, 1);
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -434,6 +675,7 @@ fn gate_positive_control_passes_and_unassessed_alone_blocks_it() {
             abstentions: 0,
             unsupported_facts: 0,
             assessed_facts: 3,
+            unverified_facts: 0,
             unassessed_facts: 0,
         },
     };

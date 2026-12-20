@@ -10,7 +10,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = serde_json::json!({
         "per_matter": reports,
         "aggregate": linchpin_graph_eval::aggregate(&reports),
-        "note": "Deterministic adapters only. body_facts are pending model integration and are excluded from gate_applicable. Not a spike result.",
+        "note": "Deterministic adapters only. Evidence is verified against hash-checked source bytes under each matter dir; body_facts are pending model integration and gate_applicable remains false. Not a spike result.",
     });
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(())

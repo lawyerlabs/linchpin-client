@@ -140,6 +140,7 @@ version = "0.21.0"
 dependencies = [
  "chrono",
  "linchpin-graph",
+ "mail-parser",
  "serde",
  "serde_json",
  "sha2",
