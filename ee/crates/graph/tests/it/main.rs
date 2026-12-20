@@ -1,6 +1,8 @@
 //! Step 1 acceptance: data model rules and graph.json round trip.
 //! All data is synthetic.
 
+mod email;
+
 use chrono::NaiveDate;
 use linchpin_graph::{AbstentionReason, Added, Graph, GraphError, Id, Locator, Mention, Provenance, Source, SourceKind, TypeStatus, When};
 

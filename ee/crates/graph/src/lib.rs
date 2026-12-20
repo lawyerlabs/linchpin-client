@@ -20,6 +20,8 @@ use chrono::{DateTime, Days, FixedOffset, NaiveDate};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub mod email;
+
 /// Version of the `graph.json` layout. Bump on any breaking change.
 pub const GRAPH_VERSION: u32 = 1;
 
@@ -64,6 +66,12 @@ pub struct Source {
     /// Source this one belongs to (an attachment's email).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<Id>,
+    /// Email `In-Reply-To`, when the source is a reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_reply_to: Option<String>,
+    /// Email `References`, oldest first, when present.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<String>,
 }
 
 impl Source {
@@ -75,6 +83,8 @@ impl Source {
             content_hash: content_hash.to_owned(),
             message_id: None,
             parent: None,
+            in_reply_to: None,
+            references: Vec::new(),
         }
     }
 }
@@ -336,6 +346,22 @@ impl Graph {
             mentions,
         });
         Ok(Added::Recorded(id))
+    }
+
+    /// Add a display-name alias to an existing entity, without duplicates.
+    pub fn add_alias(&mut self, id: &Id, alias: &str) -> Result<(), GraphError> {
+        let alias = alias.trim();
+        if alias.is_empty() {
+            return Ok(());
+        }
+        match self.entities.get_mut(id) {
+            Some(entity) if !entity.aliases.iter().any(|a| a == alias) => {
+                entity.aliases.push(alias.to_owned());
+                Ok(())
+            }
+            Some(_) => Ok(()),
+            None => Err(GraphError::UnknownEntity(id.clone())),
+        }
     }
 
     /// Add a relation between two known entities or events.
