@@ -8,8 +8,8 @@ Status: scaffold; no implementation. Source: [AI assistant port spec](../specs/a
 
 | Gate | State on `dev` (2026-12-20) | Blocks |
 |---|---|---|
-| ADR 0004/0006 redacted-only amendment | 0004 Proposed; 0006 provisional, synthetic only | Any non-synthetic input; shipping |
-| M0 local model decision | Not made | T3 onward against a real model |
+| ADR 0004/0006 redacted-only amendment | 0004 Proposed; 0006 provisional, synthetic only | Any non-synthetic input; shipping beyond the synthetic-only CLI |
+| M0 local model decision | Model chosen: `glimmer-multi`; thresholds not yet measured | Real-model runs until Task 1 records results |
 | Staff chat surface spec | PR #95 open | T8 |
 | ADR 0019 per-module entitlements | Proposed, needs owner approval | T9 receipt check |
 | ADR 0010 MCP admission | Proposed, not implemented | MCP exposure (out of scope) |
@@ -20,24 +20,26 @@ Until the first gate clears, every test and run uses synthetic fixtures only.
 
 - **Guard:** `linchpin-guard` at the pinned `4c64d03`. Every model-bound turn runs the pipeline; tool output enters as `Role::Tool`. No new guard crate.
 - **Data model:** `craft-ai-core` for connections, endpoint loopback detection, consent and the history record shape. Do not add a parallel model.
-- **Provider client:** `craft-ai::OpenAiCompat` is text-in/text-out with one user message. It cannot send history, tool definitions or tool results, and it does not stream. Decision needed (Open question 1) before T3.
+- **Provider client:** `craft-ai::OpenAiCompat` is text-in/text-out with one user message. It cannot send history, tool definitions or tool results, and it does not stream. Decision (owner, 2026-12-20): build a `craft-ai`-modelled crate in `lawyerlabs/linchpin-libs` (Apache-2.0, attribute `storytold/craft-libs`) with messages, tool calls and streaming. Task 3 lands there first, then a `rev` move here.
 - **Loopback policy:** the graph-eval spike (PRs #104, #110, unmerged) already enforces literal loopback, no proxy and no redirects. Match that policy; do not depend on the eval crate.
 
 ## Phase 0: Provider decision (spec M0)
 
-### Task 1: Qualify a local model for tool use
+### Task 1: Qualify `glimmer-multi` for tool use
 
-**Description:** Measure candidate local models on a synthetic tool-calling corpus and record the decision. Measure first, then set thresholds with the owner.
+**Description:** Measure `glimmer-multi` on a synthetic tool-calling corpus on the reference hardware. Measure first, then set thresholds with the owner.
+
+**Reference hardware (owner, 2026-12-20):** the current development machine: AMD Ryzen 5 5500 (6 cores, 12 threads), 60 GB RAM, AMD Radeon RX 7900 XTX (24 GB VRAM), Linux x86_64. Windows hardware is not yet defined.
 
 **Acceptance criteria:**
 - [ ] Synthetic corpus covers plain Q&A, single tool call, multi-round tool calls, tool-limit hit and a tool result containing injected instructions.
-- [ ] Per model: tool-call format validity, task success, p50/p95 latency and peak memory on the stated minimum hardware (Linux and Windows).
-- [ ] Owner-approved model, runtime and hardware floor recorded in the spec and a progress fragment.
+- [ ] Tool-call format validity, task success, p50/p95 latency and peak memory on the reference hardware.
+- [ ] Owner-approved thresholds recorded in the spec and a progress fragment.
 
 **Verification:** progress fragment holds commands, model digests, licences and raw results.
 **Dependencies:** None. **Files:** `docs/progress/`, `docs/specs/ai-assistant-port.md`, optional harness under `investigations/`. **Scope:** M.
 
-### Checkpoint: owner approves model and thresholds before Phase 1 relies on real-model behaviour. Tasks 2–5 can proceed against a mock server.
+### Checkpoint: owner approves thresholds before Phase 1 relies on real-model behaviour. Tasks 2–5 can proceed against a mock server.
 
 ## Phase 1: Assistant core crate (spec M1)
 
@@ -57,7 +59,7 @@ New crate `ee/crates/assistant` (under `ee/LICENSE`), added to the root workspac
 
 ### Task 3: Loopback provider client with tool calls
 
-**Description:** Chat-completions client that sends history, tool definitions and tool results to a loopback endpoint only. Location depends on Open question 1.
+**Description:** Chat-completions client that sends history, tool definitions and tool results to a loopback endpoint only. Lands in `lawyerlabs/linchpin-libs` as its own PR, then a pin move here.
 
 **Acceptance criteria:**
 - [ ] Refuses non-loopback endpoints, proxies and redirects before sending.
@@ -65,7 +67,7 @@ New crate `ee/crates/assistant` (under `ee/LICENSE`), added to the root workspac
 - [ ] Provider and host error text is never echoed to the caller.
 
 **Verification:** tests against a local mock server, including a redirect and a non-loopback endpoint.
-**Dependencies:** Open question 1. **Scope:** M.
+**Dependencies:** None. **Scope:** M.
 
 ### Task 4: Agent loop with guard on every turn
 
@@ -124,6 +126,8 @@ New crate `ee/crates/assistant` (under `ee/LICENSE`), added to the root workspac
 **Verification:** CLI integration test with the mock server; manual synthetic run against the M0 model.
 **Dependencies:** Tasks 5, 6; Task 1 for the manual run. **Scope:** M.
 
+**Ship rule (owner, 2026-12-20):** the CLI may ship before the ADR 0004/0006 amendment, for synthetic input only.
+
 ### Task 8: Staff web workspace panel
 
 **Description:** Panel on the staff web workspace using the same core. Shape follows the chat surface spec.
@@ -146,13 +150,14 @@ New crate `ee/crates/assistant` (under `ee/LICENSE`), added to the root workspac
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| No candidate local model calls tools reliably | High | Task 1 first; fall back to a no-tool Q&A slice if it fails |
-| Provider client duplicated in app and craft-libs | Med | Resolve Open question 1 before Task 3 |
+| `glimmer-multi` does not call tools reliably | High | Task 1 first; fall back to a no-tool Q&A slice if it fails |
+| Provider client drifts from `craft-ai` | Low | Record the source revision in the crate's attribution; upstream to craft-libs later if useful |
 | Prompt injection through tool results | High | Guard on every follow-up turn with `Role::Tool`; injection cases in Task 1 corpus and Task 4 tests |
 | Exhaustive `Role` matches in consumers | Low | New code handles `Role::Tool` explicitly |
 
-## Open questions
+## Decisions
 
-1. Provider client home: extend `craft-ai` in `storytold/craft-libs` with messages, tools and streaming (rule 9, separate PR and `rev` move), or keep a small client in the `ee/` crate?
-2. Minimum hardware target for M0 thresholds.
-3. Should the CLI (Task 7) ship before the ADR 0004/0006 amendment for synthetic use only?
+1. Model: `glimmer-multi`.
+2. Reference hardware: the current development machine (see Task 1).
+3. The CLI ships before the ADR 0004/0006 amendment, synthetic input only.
+4. Provider client: a `craft-ai`-modelled crate in `lawyerlabs/linchpin-libs`.
