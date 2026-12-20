@@ -52,3 +52,13 @@ Either blocks `meets_gates()` and neither dilutes the unsupported rate.
 The gate remains inapplicable until body, wrong-merge and network evidence
 is established. Matching is one-to-one, so duplicate predictions cannot
 match the same gold fact twice.
+
+The pending body annotations include `source_span`: an email filename, MIME
+child-index path and half-open byte range in the parser's part contents
+(UTF-8 for text). The corpus test
+checks that each quote matches those bytes. This is an annotation audit only:
+the scorer does not yet verify body predictions against these spans. A quote
+existing in a source also does not establish the fact's meaning or its
+participants. Some participant labels appear to rely on email correspondence
+rather than an explicit participant statement and require independent semantic
+review before the annotations can be used as qualification gold.

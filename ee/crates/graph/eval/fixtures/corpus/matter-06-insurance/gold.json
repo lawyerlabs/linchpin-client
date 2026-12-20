@@ -74,7 +74,15 @@
         "karl@client.example"
       ],
       "evidence": "reply due 27 March 2025",
-      "date": "2025-03-27"
+      "date": "2025-03-27",
+      "source_span": {
+        "email": "1-root.eml",
+        "mime_part": [
+          1
+        ],
+        "start": 31,
+        "end": 54
+      }
     }
   ],
   "abstentions": []

@@ -77,6 +77,14 @@
       "relative": {
         "days": 14,
         "anchor": "Signing"
+      },
+      "source_span": {
+        "email": "1-root.eml",
+        "mime_part": [
+          1
+        ],
+        "start": 22,
+        "end": 43
       }
     }
   ],

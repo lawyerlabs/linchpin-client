@@ -74,7 +74,15 @@
         "carol@firm.example"
       ],
       "evidence": "effective 1 April 2025",
-      "date": "2025-04-01"
+      "date": "2025-04-01",
+      "source_span": {
+        "email": "1-root.eml",
+        "mime_part": [
+          1
+        ],
+        "start": 8,
+        "end": 30
+      }
     }
   ],
   "abstentions": []
