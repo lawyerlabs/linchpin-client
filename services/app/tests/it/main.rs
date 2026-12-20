@@ -606,6 +606,126 @@ async fn admin_plan_read_ok() {
 }
 
 #[tokio::test]
+async fn admin_sections_require_admin() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    let paths = ["/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/audit", "/app/admin/system"];
+    for path in paths {
+        let r = routes(make_state(true))
+            .oneshot(Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "admin on {path}");
+        let body = String::from_utf8(axum::body::to_bytes(r.into_body(), 65536).await.unwrap().to_vec()).unwrap();
+        assert!(body.contains("<nav aria-label=\"Admin sections\">"), "nav on {path}");
+        for other in paths {
+            assert!(body.contains(&format!("href=\"{other}\"")), "nav link {other} on {path}");
+        }
+        let r = routes(make_staff_state())
+            .oneshot(Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "staff on {path}");
+        let r =
+            routes(make_state(false)).oneshot(Request::builder().uri(path).header(header::HOST, HOST).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "no session on {path}");
+    }
+}
+
+#[tokio::test]
+async fn admin_sections_show_truthful_states() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    let get = |path: &'static str| {
+        let cookie = cookie.clone();
+        async move {
+            let r = routes(make_state(true))
+                .oneshot(Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::OK, "{path}");
+            String::from_utf8(axum::body::to_bytes(r.into_body(), 65536).await.unwrap().to_vec()).unwrap()
+        }
+    };
+    let email = get("/app/admin/email").await;
+    assert!(email.contains("Sign is not configured, so firm mail is not configured."));
+    assert!(!email.contains("Firm mail is configured for Sign"));
+    assert!(email.contains("Email settings are not shown or changed on this page."));
+    assert!(get("/app/admin/audit").await.contains("Audit records are not shown or available on this page yet."));
+    assert!(get("/app/admin/signing").await.contains("Sign is not configured."));
+    let sharing = get("/app/admin/sharing").await;
+    assert!(sharing.contains("Share sender management is not configured"));
+    assert!(sharing.contains("href=\"/app/admin/people\""));
+    let system = get("/app/admin/system").await;
+    assert!(system.contains("Auth TLS mode could not be checked."));
+    assert!(system.contains("does not verify them"));
+}
+
+/// Counts `tls_mode` calls so a gate bypass that reaches protected reads is visible.
+struct CountingBridge {
+    is_admin: bool,
+    tls_calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+impl Exchange for CountingBridge {
+    fn exchange(&self, _t: Secret) -> AuthResult<()> {
+        Ok(())
+    }
+    fn exchange_identity(&self, _t: Secret) -> AuthResult<(String, bool)> {
+        Ok((ADMIN_ID.to_owned(), self.is_admin))
+    }
+    fn tls_mode(&self) -> AuthResult<linchpin_auth_client::TlsMode> {
+        self.tls_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(AuthError::Unavailable)
+    }
+}
+
+fn counting_state(is_admin: bool, tls_calls: Arc<std::sync::atomic::AtomicUsize>) -> AppState {
+    AppState {
+        bridge: Arc::new(CountingBridge { is_admin, tls_calls }),
+        expected_hostname: Arc::from(HOST),
+        plan: None,
+        share: None,
+        sign: None,
+        licence: None,
+        firm_settings: None,
+        firm_reviews: Arc::default(),
+        credential_checks: Default::default(),
+        deployment_id: None,
+        auth_installation_id: "lpa_test".into(),
+        sign_installation_id: None,
+        members: None,
+        share_management: None,
+    }
+}
+
+#[tokio::test]
+async fn admin_sections_denied_requests_do_not_read_tls() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    for path in ["/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/audit", "/app/admin/system"] {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let r = routes(counting_state(false, calls.clone()))
+            .oneshot(Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "staff on {path}");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "staff read TLS on {path}");
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let r = routes(counting_state(true, calls.clone()))
+            .oneshot(Request::builder().uri(path).header(header::HOST, HOST).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "no session on {path}");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "no-session read TLS on {path}");
+    }
+    // Sanity: an admin System request does reach the TLS read.
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let r = routes(counting_state(true, calls.clone()))
+        .oneshot(Request::builder().uri("/app/admin/system").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn admin_requires_session() {
     let state = make_state_with_plan(false, Arc::new(StubPlan));
     let b = Request::builder().uri("/app/admin").header(header::HOST, HOST).body(Body::empty()).unwrap();
