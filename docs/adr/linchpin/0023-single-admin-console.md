@@ -1,9 +1,8 @@
 # ADR 0023: One Linchpin application and admin console
 
-**Status:** Proposed. Not implemented. The owner approved decisions 3, 4, 5
-and 8 on 2026-12-19. Each security change (decisions 4 and 5) and the
-image-role rename (decision 8) still needs operator approval before its
-implementation PR merges.
+**Status:** Accepted 2026-12-19. Implementation is in progress. Each security
+change (decisions 4 and 5) and the image-role rename (decision 8) still needs
+operator approval before its implementation PR merges.
 
 **Date:** 2026-12-19
 
