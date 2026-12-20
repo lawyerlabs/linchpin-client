@@ -86,3 +86,32 @@ fn contact_card_adds_alias_and_mention_to_matching_entity_only() {
     assert!(!party_by_name(&g, "bob@example.org").aliases.contains(&"Alicia Example".to_owned()));
     assert_eq!(g.entities().values().filter(|e| e.type_name == "party").count(), 3);
 }
+
+#[test]
+fn apply_contacts_rejects_bad_mentions_without_mutation() {
+    let (mut g, ids) = ingest_thread();
+    let before = g.to_json().unwrap();
+    let bad = ContactCard {
+        name: "Evil".to_owned(),
+        addresses: vec!["alice@example.com".to_owned()],
+        mention: Mention {
+            source: Id("src_missing".to_owned()),
+            locator: Locator::Header { name: "From".to_owned() },
+            text: "x".to_owned(),
+            provenance: Provenance::Header,
+            confidence: None,
+        },
+    };
+    assert!(apply_contacts(&mut g, &[bad]).is_err());
+    assert_eq!(g.to_json().unwrap(), before, "no mutation on validation failure");
+    let bad_conf = Mention {
+        source: ids[0].clone(),
+        locator: Locator::Header { name: "From".to_owned() },
+        text: "x".to_owned(),
+        provenance: Provenance::Header,
+        confidence: Some(1.5),
+    };
+    let card = ContactCard { name: "Evil".to_owned(), addresses: vec!["alice@example.com".to_owned()], mention: bad_conf };
+    assert!(apply_contacts(&mut g, &[card]).is_err());
+    assert_eq!(g.to_json().unwrap(), before);
+}

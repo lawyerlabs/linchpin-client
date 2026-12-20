@@ -397,3 +397,34 @@ fn usable_type_with_recorded_facts_cannot_be_demoted() {
     assert_eq!(g.types().iter().find(|t| t.name == "court").unwrap().status, TypeStatus::Approved);
     assert_eq!(g.entities().len(), 1);
 }
+
+#[test]
+fn unequal_event_ranges_stay_distinct_in_either_order() {
+    let build = |order: bool| {
+        let (mut g, src) = graph_with_source();
+        let r1 = When::Range { start: day(2025, 3, 12), end: day(2025, 3, 13) };
+        let r2 = When::Range { start: day(2025, 3, 12), end: day(2025, 3, 15) };
+        if order {
+            g.add_event("Visit", r1, vec![], mention(&src, "12-13")).unwrap();
+            g.add_event("Visit", r2, vec![], mention(&src, "12-15")).unwrap();
+        } else {
+            g.add_event("Visit", r2, vec![], mention(&src, "12-15")).unwrap();
+            g.add_event("Visit", r1, vec![], mention(&src, "12-13")).unwrap();
+        }
+        g
+    };
+    let forward = build(true);
+    let reverse = build(false);
+    assert_eq!(forward.events().len(), 2);
+    assert_eq!(reverse.events().len(), 2);
+    let ends: Vec<_> = forward
+        .events()
+        .values()
+        .filter_map(|e| match &e.when {
+            When::Range { end, .. } => Some(*end),
+            _ => None,
+        })
+        .collect();
+    assert!(ends.contains(&day(2025, 3, 13)) && ends.contains(&day(2025, 3, 15)), "no endpoint discarded: {ends:?}");
+    assert_eq!(forward.events().keys().collect::<Vec<_>>(), reverse.events().keys().collect::<Vec<_>>(), "order-independent ids");
+}

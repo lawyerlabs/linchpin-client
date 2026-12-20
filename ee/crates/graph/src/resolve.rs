@@ -24,6 +24,11 @@ pub struct ContactCard {
 /// addresses (lowercased) gains the card name as an alias and the card
 /// mention. Different addresses stay different entities.
 pub fn apply_contacts(graph: &mut Graph, cards: &[ContactCard]) -> Result<(), GraphError> {
+    // Validate every card before mutating anything, so a bad mention
+    // cannot leave aliases/mentions half-applied.
+    for card in cards {
+        graph.validate_mentions(std::slice::from_ref(&card.mention))?;
+    }
     for card in cards {
         let mut matched: Vec<Id> = Vec::new();
         for address in &card.addresses {

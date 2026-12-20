@@ -54,6 +54,20 @@ pub struct GoldRelation {
     pub predicate: String,
     pub object: String,
     pub evidence: String,
+    /// Occurrence discriminator for a subject shared by several predicted
+    /// entities (e.g. two `notes.txt` attachments): the full recorded
+    /// `path` of the source citing the subject's first mention (its parent
+    /// email), not just its basename, so same-named files in different
+    /// directories stay distinct. Plain file names still work when the
+    /// recorded path is just a file name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject_occurrence: Option<String>,
+    /// Symmetric counterpart of `subject_occurrence`: full-path
+    /// discriminator for an object that is ambiguous at its endpoint —
+    /// a duplicate `type:name` entity (first-mention source path) or a
+    /// source whose basename collides (its own full path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_occurrence: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -387,15 +401,65 @@ pub fn score(gold: &Gold, graph: &Graph, latencies: &[Duration]) -> Report {
     let key_of = |id: &Id| -> Option<String> {
         if let Some(entity) = graph.entities().get(id) {
             Some(entity.name.clone())
+        } else if let Some(event) = graph.events().get(id) {
+            Some(format!("event:{}", event.label))
         } else {
             graph.sources().get(id).map(|s| format!("source:{}", file_name(Path::new(&s.path))))
         }
     };
+    // Entities sharing a type:name are occurrence-ambiguous (duplicate
+    // attachment names): disambiguate by the parent source of the first
+    // mention, so swapped `attached_to` targets cannot score as correct.
+    let mut name_counts: HashMap<String, usize> = HashMap::new();
+    for e in graph.entities().values() {
+        *name_counts.entry(format!("{}:{}", e.type_name, e.name)).or_default() += 1;
+    }
+    let mut source_basename_counts: HashMap<String, usize> = HashMap::new();
+    for s in graph.sources().values() {
+        *source_basename_counts.entry(file_name(Path::new(&s.path))).or_default() += 1;
+    }
+    // Full-path occurrence identity for either endpoint: duplicate
+    // `type:name` entities disambiguate by first-mention source path;
+    // sources disambiguate by their own full path when a basename
+    // collides. Returns `None` when the endpoint is unambiguous.
+    let occurrence_of_id = |id: &Id| -> Option<String> {
+        if let Some(entity) = graph.entities().get(id) {
+            if name_counts.get(&format!("{}:{}", entity.type_name, entity.name)).copied().unwrap_or(0) < 2 {
+                return None;
+            }
+            return entity.mentions.first().and_then(|m| graph.sources().get(&m.source)).map(|s| s.path.clone());
+        }
+        let s = graph.sources().get(id)?;
+        if source_basename_counts.get(&file_name(Path::new(&s.path))).copied().unwrap_or(0) >= 2 {
+            Some(s.path.clone())
+        } else {
+            None
+        }
+    };
+    let pred_relation_key = |r: &linchpin_graph::Relation| -> Option<String> {
+        let mut key = format!("{}|{}|{}", key_of(&r.subject)?, r.predicate, key_of(&r.object)?);
+        if let Some(occ) = occurrence_of_id(&r.subject) {
+            key.push_str(&format!("|occ:{occ}"));
+        }
+        if let Some(occ) = occurrence_of_id(&r.object) {
+            key.push_str(&format!("|obj_occ:{occ}"));
+        }
+        Some(key)
+    };
+    let gold_relation_key = |r: &GoldRelation| -> String {
+        let mut key = format!("{}|{}|{}", r.subject, r.predicate, r.object);
+        if let Some(occ) = &r.subject_occurrence {
+            key.push_str(&format!("|occ:{occ}"));
+        }
+        if let Some(occ) = &r.object_occurrence {
+            key.push_str(&format!("|obj_occ:{occ}"));
+        }
+        key
+    };
     let predicted_entity_keys: Vec<String> = graph.entities().values().map(|e| format!("{}:{}", e.type_name, e.name)).collect();
     let gold_entity_keys: Vec<String> = gold.entities.iter().map(|e| format!("{}:{}", e.r#type, e.key)).collect();
-    let predicted_relation_keys: Vec<String> =
-        graph.relations().values().filter_map(|r| Some(format!("{}|{}|{}", key_of(&r.subject)?, r.predicate, key_of(&r.object)?))).collect();
-    let gold_relation_keys: Vec<String> = gold.relations.iter().map(|r| format!("{}|{}|{}", r.subject, r.predicate, r.object)).collect();
+    let predicted_relation_keys: Vec<String> = graph.relations().values().filter_map(pred_relation_key).collect();
+    let gold_relation_keys: Vec<String> = gold.relations.iter().map(gold_relation_key).collect();
 
     // One-to-one matching for evidence assessment: each predicted fact
     // consumes at most one gold fact. Matched facts are assessed exactly
@@ -422,13 +486,15 @@ pub fn score(gold: &Gold, graph: &Graph, latencies: &[Duration]) -> Report {
     }
     let mut used_relations = vec![false; gold.relations.len()];
     for relation in graph.relations().values() {
-        let key =
-            format!("{}|{}|{}", key_of(&relation.subject).unwrap_or_default(), relation.predicate, key_of(&relation.object).unwrap_or_default());
+        let Some(key) = pred_relation_key(relation) else {
+            unassessed += 1;
+            continue;
+        };
         let idx = gold
             .relations
             .iter()
             .enumerate()
-            .find(|(i, g)| !used_relations[*i] && format!("{}|{}|{}", g.subject, g.predicate, g.object) == key)
+            .find(|(i, g)| !used_relations[*i] && gold_relation_key(g) == key)
             .map(|(i, _)| i);
         match idx {
             Some(i) => {

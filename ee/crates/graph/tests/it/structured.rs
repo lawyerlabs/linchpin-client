@@ -207,3 +207,22 @@ fn sheet_with_no_cells_is_rejected() {
     let mut g = Graph::new();
     assert!(ingest_sheet(&mut g, "empty.xlsx", "h", &[]).is_err());
 }
+
+#[test]
+fn quoted_ics_parameter_colon_does_not_fabricate_party() {
+    let ics = b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nSUMMARY:Review\nATTENDEE;CN=\"Jane: Legal\":mailto:jane@example.com\nEND:VEVENT\nEND:VCALENDAR\n";
+    let mut g = Graph::new();
+    ingest_ics(&mut g, "q.ics", ics).unwrap();
+    assert!(g.entities().values().any(|e| e.name == "jane@example.com"), "{:?}", g.entities().values().map(|e| &e.name).collect::<Vec<_>>());
+    assert!(!g.entities().values().any(|e| e.name.contains("legal")), "no fabricated party from quoted parameter");
+}
+
+#[test]
+fn email_less_same_name_cards_stay_separate_and_ambiguous() {
+    let vcf = b"BEGIN:VCARD\nFN:Alex Smith\nTEL:111\nEND:VCARD\nBEGIN:VCARD\nFN:Alex Smith\nTEL:222\nEND:VCARD\n";
+    let mut g = Graph::new();
+    let (_src, cards) = ingest_vcf(&mut g, "dup.vcf", vcf).unwrap();
+    assert_eq!(cards.len(), 2);
+    assert_eq!(g.entities().values().filter(|e| e.type_name == "party" && e.name == "Alex Smith").count(), 2);
+    assert!(linchpin_graph::resolve::ambiguous_names(&g).iter().any(|(alias, ids)| alias == "alex smith" && ids.len() == 2));
+}

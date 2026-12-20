@@ -421,7 +421,7 @@ impl Graph {
         self.validate_mentions(mentions)
     }
 
-    fn validate_mentions(&self, mentions: &[Mention]) -> Result<(), GraphError> {
+    pub(crate) fn validate_mentions(&self, mentions: &[Mention]) -> Result<(), GraphError> {
         for m in mentions {
             if let Some(c) = m.confidence
                 && (!c.is_finite() || !(0.0..=1.0).contains(&c))
@@ -527,15 +527,19 @@ impl Graph {
         if let Some(id) = participants.iter().find(|p| !self.entities.contains_key(*p)) {
             return Err(GraphError::UnknownEntity(id.clone()));
         }
-        let Some(day) = self.resolve(&when) else {
+        let Some(_day) = self.resolve(&when) else {
             return Ok(self.hold(AbstentionReason::NoAnchor, label.to_owned(), mentions));
         };
-        // Identity: label, the most precise time known, and the participants.
-        // Exact times keep distinct emails on the same day apart; the citing
-        // sources keep distinct messages sent in the same second apart.
+        // Identity: label, the full `when` (both range endpoints, not just
+        // the start day), and the participants. Unequal ranges therefore
+        // stay distinct events in either ingestion order. Exact times keep
+        // distinct emails on the same day apart; the citing sources keep
+        // distinct messages sent in the same second apart.
         let time = match &when {
             When::Exact { at } => at.to_rfc3339(),
-            _ => day.to_string(),
+            When::Day { date } => date.to_string(),
+            When::Range { start, end } => format!("{start}..{end}"),
+            When::Relative { days, anchor } => format!("rel:{days}:{}", anchor.0),
         };
         let mut who: Vec<&str> = participants.iter().map(|p| p.0.as_str()).collect();
         who.sort_unstable();

@@ -94,3 +94,64 @@ fn same_second_messages_from_same_sender_stay_distinct() {
     assert_ne!(a, b);
     assert_eq!(g.events().values().filter(|e| e.label == "Email sent").count(), 2);
 }
+
+fn eml_with_date(date: &str) -> Vec<u8> {
+    format!("From: a@example.com\nTo: b@example.com\nDate: {date}\nMessage-ID: <m1@example.com>\nSubject: x\n\nbody\n").into_bytes()
+}
+
+#[test]
+fn malformed_zones_are_unparseable_not_exact() {
+    for date in ["Mon, 3 Mar 2025 09:15:00 +2561", "Mon, 3 Mar 2025 09:15:00 XYZ", "Mon, 3 Mar 2025 09:15:00 "] {
+        let mut g = Graph::new();
+        ingest_eml(&mut g, "bad-date.eml", &eml_with_date(date)).unwrap();
+        assert!(g.events().is_empty(), "date {date:?} must not become an exact fact");
+        assert!(g.abstentions().iter().any(|a| a.reason == AbstentionReason::Unparseable), "{date:?}");
+    }
+}
+
+#[test]
+fn cyclic_thread_references_resolve_to_one_canonical_root() {
+    let mk = |id: &str, parent: &str| {
+        format!("From: a@example.com\nDate: Mon, 3 Mar 2025 09:00:00 +0000\nMessage-ID: <{id}@example.com>\nIn-Reply-To: <{parent}@example.com>\nSubject: x\n\nb\n").into_bytes()
+    };
+    let mut g = Graph::new();
+    let a = ingest_eml(&mut g, "a.eml", &mk("a", "b")).unwrap();
+    let b = ingest_eml(&mut g, "b.eml", &mk("b", "a")).unwrap();
+    let c = ingest_eml(&mut g, "c.eml", &mk("c", "a")).unwrap();
+    assert_eq!(thread_of(&g, &a), thread_of(&g, &b));
+    assert_eq!(thread_of(&g, &c), thread_of(&g, &a));
+}
+
+#[test]
+fn non_utf8_base64_attachment_keeps_original_octets() {
+    let bytes = b"From: a@example.com\nDate: Mon, 3 Mar 2025 09:00:00 +0000\nMessage-ID: <att@example.com>\nContent-Type: multipart/mixed; boundary=\"b\"\n\n--b\nContent-Type: text/plain; charset=iso-8859-1; name=\"caf.txt\"\nContent-Disposition: attachment; filename=\"caf.txt\"\nContent-Transfer-Encoding: base64\n\nY2Fm6Q==\n--b--\n";
+    let found = attachments(bytes);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].bytes, b"caf\xe9", "transfer-decoded original octets, not charset-reencoded UTF-8");
+}
+
+fn attachment_eml(encoding: &str, payload: &str) -> Vec<u8> {
+    format!(
+        "From: a@example.com\nDate: Mon, 3 Mar 2025 09:00:00 +0000\nMessage-ID: <att@example.com>\nContent-Type: multipart/mixed; boundary=\"b\"\n\n--b\nContent-Type: text/plain; name=\"x.txt\"\nContent-Disposition: attachment; filename=\"x.txt\"\nContent-Transfer-Encoding: {encoding}\n\n{payload}\n--b--\n"
+    )
+    .into_bytes()
+}
+
+#[test]
+fn malformed_base64_attachments_are_omitted_not_hashed_as_empty() {
+    // Malformed padding, truncated input, data after padding, invalid char.
+    for payload in ["Y2Fm6Q=", "Y2Fm6", "Y2Fm6Q==Y2Fm", "Y2Fm6Q==!", "Y2Fm6Q==YQ=="] {
+        assert!(attachments(&attachment_eml("base64", payload)).is_empty(), "payload {payload:?} must be omitted");
+    }
+    // Well-formed still decodes.
+    let found = attachments(&attachment_eml("base64", "Y2Fm6Q=="));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].bytes, b"caf\xe9");
+}
+
+#[test]
+fn quoted_printable_trailing_equals_does_not_panic() {
+    let found = attachments(&attachment_eml("quoted-printable", "hello="));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].bytes, b"hello=");
+}

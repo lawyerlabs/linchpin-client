@@ -94,8 +94,24 @@ struct Property {
     end: usize,
 }
 
+fn split_outside_quotes(text: &str, delim: u8) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut in_quotes = false;
+    let mut start = 0;
+    for (i, b) in text.bytes().enumerate() {
+        if b == b'"' {
+            in_quotes = !in_quotes;
+        } else if b == delim && !in_quotes {
+            out.push(&text[start..i]);
+            start = i + 1;
+        }
+    }
+    out.push(&text[start..]);
+    out
+}
+
 /// Unfold continuation lines (leading space or tab) and split into
-/// properties. Lines without `:` are skipped.
+/// properties. Lines without an unquoted `:` are skipped.
 fn unfold(text: &str) -> Vec<Property> {
     let mut out: Vec<Property> = Vec::new();
     for (index, raw) in text.lines().enumerate() {
@@ -107,8 +123,20 @@ fn unfold(text: &str) -> Vec<Property> {
             last.end = line_no;
             continue;
         }
-        let Some((head, value)) = raw.split_once(':') else { continue };
-        let mut parts = head.split(';');
+        // Split at the first colon outside double quotes, so a quoted
+        // parameter such as CN="Jane: Legal" does not become the value.
+        let mut in_quotes = false;
+        let split = raw.bytes().position(|b| {
+            if b == b'"' {
+                in_quotes = !in_quotes;
+                false
+            } else {
+                b == b':' && !in_quotes
+            }
+        });
+        let Some(split) = split else { continue };
+        let (head, value) = (&raw[..split], &raw[split + 1..]);
+        let mut parts = split_outside_quotes(head, b';').into_iter();
         let Some(name) = parts.next() else { continue };
         let params = parts.filter_map(|p| p.split_once('=')).map(|(k, v)| (k.to_ascii_uppercase(), v.to_owned())).collect();
         out.push(Property { name: name.trim().to_ascii_uppercase(), params, value: value.to_owned(), start: line_no, end: line_no });
@@ -299,10 +327,15 @@ fn ingest_card(graph: &mut Graph, source: &Id, props: &[Property]) -> Result<Con
     let emails: Vec<&Property> = props.iter().filter(|p| p.name == "EMAIL").collect();
     let addresses: Vec<String> = emails.iter().filter_map(|p| address_of(&p.value)).collect();
     let anchor = props.iter().find(|p| p.name == "FN").or_else(|| emails.first().copied()).cloned();
-    let mention = anchor.map(|p| line_mention(source, p.start, p.end, &p.value)).unwrap_or_else(|| line_mention(source, 1, 1, ""));
+    let mention = anchor.as_ref().map(|p| line_mention(source, p.start, p.end, &p.value)).unwrap_or_else(|| line_mention(source, 1, 1, ""));
     if addresses.is_empty() {
         if !name.trim().is_empty() {
-            graph.add_entity("party", &name, vec![mention.clone()])?;
+            // No email merge key: keep this card occurrence distinct from
+            // other same-name cards, and flag the shared name for review.
+            let key = Id(format!("occurrence:{}:{}", source.0, anchor.as_ref().map_or(0, |p| p.start)));
+            if let Added::Recorded(id) = graph.add_entity_unique("party", &name, &key, vec![mention.clone()])? {
+                graph.add_alias(&id, &name)?;
+            }
         }
     } else {
         for prop in emails {

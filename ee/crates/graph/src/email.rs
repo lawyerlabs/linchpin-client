@@ -2,8 +2,6 @@
 //! threading. Body text and attachments are exposed for later steps; quoted
 //! reply text creates no facts.
 
-use std::collections::BTreeSet;
-
 use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone};
 use mail_parser::{HeaderName, Message, MessageParser, MimeHeaders};
 use sha2::{Digest, Sha256};
@@ -94,7 +92,23 @@ fn parse_date(msg: &Message<'_>) -> Option<DateTime<FixedOffset>> {
     if let Some(raw) = header_raw(msg, "Date").and_then(|r| DateTime::parse_from_rfc2822(r.trim()).ok()) {
         return Some(raw);
     }
+    // Fallback parser normalises malformed zones (e.g. +2561, XYZ, missing
+    // zone) into plausible offsets; only trust it when the raw header ends
+    // in a well-formed numeric zone.
+    let raw = header_raw(msg, "Date")?.trim();
+    let zone = raw.split_whitespace().last()?;
+    let zb = zone.as_bytes();
+    if zb.len() != 5 || !matches!(zb[0], b'+' | b'-') || !zb[1..].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let (zh, zm) = (zone[1..3].parse::<u32>().ok()?, zone[3..5].parse::<u32>().ok()?);
+    if zh > 23 || zm > 59 {
+        return None;
+    }
     let d = msg.date()?;
+    if d.tz_hour > 23 || d.tz_minute > 59 {
+        return None;
+    }
     let naive = NaiveDateTime::new(
         chrono::NaiveDate::from_ymd_opt(i32::from(d.year), d.month.into(), d.day.into())?,
         chrono::NaiveTime::from_hms_opt(u32::from(d.hour), u32::from(d.minute), u32::from(d.second))?,
@@ -183,9 +197,15 @@ fn by_message_id<'g>(graph: &'g Graph, id: &str) -> Option<&'g Source> {
 /// Root message of the thread containing `source`: follow `In-Reply-To`, then
 /// `References`, to sources already in the graph; otherwise the source itself.
 pub fn thread_of(graph: &Graph, source: &Id) -> Id {
-    let mut visited = BTreeSet::new();
+    let mut path: Vec<Id> = Vec::new();
     let mut current = source.clone();
-    while visited.insert(current.clone()) {
+    loop {
+        if let Some(pos) = path.iter().position(|id| *id == current) {
+            // Cycle: every member (and every descendant entering it) resolves
+            // to the same canonical representative, the smallest id in the cycle.
+            return path[pos..].iter().min().cloned().unwrap_or(current);
+        }
+        path.push(current.clone());
         let Some(src) = graph.sources.get(&current) else { break };
         let mut parent =
             src.in_reply_to.as_deref().and_then(|id| by_message_id(graph, id.trim_matches(|c| c == '<' || c == '>')).map(|s| s.id.clone()));
@@ -280,8 +300,93 @@ fn part_paths(msg: &Message<'_>) -> std::collections::HashMap<u32, Vec<usize>> {
     out
 }
 
+/// Strict base64: whitespace (line folding) is ignored, but the remaining
+/// data must be whole quartets with padding only in the final quartet
+/// (`xx==` or `xxx=`), no data after padding, and zero pad bits. Returns
+/// `None` on any malformed input rather than a partial/empty decode.
+fn decode_base64(raw: &[u8]) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u8> {
+        match c {
+            b'A'..=b'Z' => Some(c - b'A'),
+            b'a'..=b'z' => Some(c - b'a' + 26),
+            b'0'..=b'9' => Some(c - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let data: Vec<u8> = raw.iter().copied().filter(|c| !c.is_ascii_whitespace()).collect();
+    if data.is_empty() || !data.len().is_multiple_of(4) {
+        return None;
+    }
+    let pads = data.iter().rev().take_while(|c| **c == b'=').count();
+    if pads > 2 || data[..data.len() - pads].contains(&b'=') {
+        return None;
+    }
+    let mut out = Vec::with_capacity(data.len() / 4 * 3);
+    let n_quartets = data.len() / 4;
+    for (qi, quartet) in data.as_chunks::<4>().0.iter().enumerate() {
+        let mut v = [0u8; 4];
+        for (i, &c) in quartet.iter().enumerate() {
+            v[i] = if c == b'=' { 0 } else { val(c)? };
+        }
+        let triple = ((v[0] as u32) << 18) | ((v[1] as u32) << 12) | ((v[2] as u32) << 6) | v[3] as u32;
+        let is_last = qi + 1 == n_quartets;
+        match quartet.iter().filter(|c| **c == b'=').count() {
+            0 => out.extend_from_slice(&triple.to_be_bytes()[1..]),
+            1 if is_last && v[2] & 0x03 == 0 => out.extend_from_slice(&triple.to_be_bytes()[1..3]),
+            2 if is_last && v[1] & 0x0f == 0 => out.extend_from_slice(&triple.to_be_bytes()[1..2]),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn decode_quoted_printable(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'=' && i + 2 < raw.len() && raw[i + 1].is_ascii_hexdigit() && raw[i + 2].is_ascii_hexdigit() {
+            let hi = (raw[i + 1] as char).to_digit(16).unwrap_or(0) as u8;
+            let lo = (raw[i + 2] as char).to_digit(16).unwrap_or(0) as u8;
+            out.push(hi << 4 | lo);
+            i += 3;
+            continue;
+        }
+        if raw[i] == b'=' && (raw[i + 1..].starts_with(b"\r\n") || raw[i + 1..].starts_with(b"\n")) {
+            // Soft line break.
+            i += if raw[i + 1..].starts_with(b"\r\n") { 3 } else { 2 };
+            continue;
+        }
+        out.push(raw[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Transfer-decode the raw part body from the original message bytes.
+/// `part.contents()` charset-decodes text parts to UTF-8, which would
+/// change the octets used as source identity; the raw slice is decoded
+/// only for its transfer encoding, preserving the original octets.
+fn raw_part_bytes(msg: &Message<'_>, part: &mail_parser::MessagePart<'_>) -> Option<Vec<u8>> {
+    // The parser marks undecodable parts as encoding problems (and may
+    // fall back to raw bytes); never present those as decoded identity.
+    if part.is_encoding_problem {
+        return None;
+    }
+    let raw = msg.raw_message.get(part.offset_body as usize..part.offset_end as usize)?;
+    match part.encoding {
+        mail_parser::Encoding::Base64 => decode_base64(raw),
+        mail_parser::Encoding::QuotedPrintable => Some(decode_quoted_printable(raw)),
+        mail_parser::Encoding::None => Some(raw.to_vec()),
+    }
+}
+
 /// Attachments in message order, each with its file name (or explicit
 /// absence), decoded bytes and stable MIME-part position. No conversion.
+/// A part whose transfer encoding is malformed (e.g. invalid base64) is
+/// omitted rather than hashed as empty/fabricated bytes; this API has no
+/// error channel, so omission is the explicit safe fallback.
 pub fn attachments(bytes: &[u8]) -> Vec<EmailAttachment> {
     let Ok(msg) = parse(bytes) else { return Vec::new() };
     let paths = part_paths(&msg);
@@ -294,7 +399,7 @@ pub fn attachments(bytes: &[u8]) -> Vec<EmailAttachment> {
                 .and_then(|d| d.attribute("filename"))
                 .or_else(|| part.content_type().and_then(|t| t.attribute("name")))
                 .map(str::to_owned);
-            Some(EmailAttachment { name, bytes: part.contents().to_vec(), part: paths.get(&id).cloned().unwrap_or_default() })
+            Some(EmailAttachment { name, bytes: raw_part_bytes(&msg, part)?, part: paths.get(&id).cloned().unwrap_or_default() })
         })
         .collect()
 }
