@@ -1,6 +1,7 @@
 # Document conversion
 
-Status: Built, not released. Last updated 2026-12-20.
+Status: Built, not released. Last updated 2026-12-20. Linux acceptance run:
+7 of 9 checks pass, 1 passes with a defect, MCP not built.
 
 ## What a customer can do
 
@@ -25,6 +26,10 @@ Status: Built, not released. Last updated 2026-12-20.
   have not been measured.
 - **One file at a time.** No batch conversion.
 - **Tables from scans become lines of text.** Rows and columns are not rebuilt.
+- **Text from scans comes out as one paragraph.** The words and their order are
+  right, but line breaks and headings are lost.
+- **Word positions from scanned PDFs are wrong.** The text is correct, but the
+  page positions in the `--json` output are not. A fix is in progress.
 - **Command line only.** No point-and-click version in the app, and no MCP tool.
 - **The text-recognition model files must be supplied.** The tool never
   downloads them.
@@ -35,6 +40,7 @@ Status: Built, not released. Last updated 2026-12-20.
 
 - ADR: [0020 Local document conversion](../adr/linchpin/0020-local-document-conversion.md)
 - Plan: [doc-convert implementation](../plans/doc-convert-implementation.md)
+- Acceptance: [v1 acceptance run](../../investigations/doc-convert-acceptance-v1/EVIDENCE.md)
 - Spike evidence: [OCR spike](../../investigations/doc-convert-ocr-spike/EVIDENCE.md),
   [M0 spike progress](../progress/doc-convert-ocr-m0-spike.md)
 - Progress: [linchpin-libs pin](../progress/linchpin-libs-pin.md),
@@ -45,6 +51,9 @@ Status: Built, not released. Last updated 2026-12-20.
 
 ## Next
 
-1. Run the ADR 0020 v1 acceptance checks with `convert-cli`.
-2. Run text recognition on Windows and record the result.
-3. Ship `convert-cli` in a Linchpin release.
+1. Fix the scanned-PDF word positions in `linchpin-libs` (acceptance defect A),
+   then move the `rev` in its own PR.
+2. Fix the misleading `convert-cli` message for an image without `--ocr`
+   (acceptance finding B).
+3. Run text recognition on Windows and record the result.
+4. Ship `convert-cli` in a Linchpin release.
