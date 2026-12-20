@@ -22,6 +22,45 @@ fn run_build(input: &PathBuf, output: &PathBuf) -> std::process::Output {
 }
 
 #[test]
+fn skipped_inputs_make_the_build_incomplete_but_keep_partial_outputs() {
+    let root = scratch("unsupported");
+    let input = root.join("matter");
+    let output = root.join("out");
+    std::fs::create_dir_all(input.join("nested")).unwrap();
+    std::fs::write(input.join("1-root.eml"), fixture("1-root.eml")).unwrap();
+    std::fs::write(input.join("meeting.ics"), "synthetic calendar").unwrap();
+    std::fs::write(input.join("nested/ledger.CSV"), "synthetic ledger").unwrap();
+
+    let run = run_build(&input, &output);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "skipped inputs must make the build incomplete: {stderr}");
+    assert!(stderr.contains("meeting.ics") && stderr.contains("nested/ledger.CSV"), "{stderr}");
+    assert!(stderr.contains("2 input(s) skipped"), "{stderr}");
+    let graph = Graph::from_json(&std::fs::read_to_string(output.join("graph.json")).unwrap()).unwrap();
+    assert!(graph.sources().values().any(|source| source.path == "1-root.eml"));
+    assert!(output.join("timeline.md").exists() && output.join("timeline.html").exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn unnamed_attachment_makes_the_build_incomplete() {
+    let root = scratch("unnamed-attachment");
+    let input = root.join("matter");
+    let output = root.join("out");
+    std::fs::create_dir_all(&input).unwrap();
+    std::fs::write(
+        input.join("email.eml"),
+        b"From: A <a@example.com>\nDate: Fri, 7 Mar 2025 10:00:00 +0000\nContent-Type: multipart/mixed; boundary=x\n\n--x\nContent-Type: text/plain\n\nSynthetic body.\n--x\nContent-Type: application/octet-stream\nContent-Disposition: attachment\n\nsynthetic\n--x--\n",
+    )
+    .unwrap();
+    let run = run_build(&input, &output);
+    assert!(!run.status.success(), "unnamed attachment was skipped");
+    assert!(String::from_utf8_lossy(&run.stderr).contains("no file name"));
+    assert!(output.join("graph.json").exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn build_writes_graph_json_and_both_timelines() {
     let root = scratch("ok");
     let input = root.join("matter");
@@ -38,9 +77,6 @@ fn build_writes_graph_json_and_both_timelines() {
         b"From: Eve Example <eve@example.com>\nTo: Alice Example <alice@example.com>\nDate: Fri, 7 Mar 2025 10:00:00 +0000\nMessage-ID: <special-1@example.com>\nSubject: Special\n\nHi Alice,\n",
     )
     .unwrap();
-    // Non-email files are skipped, not ingested.
-    std::fs::write(input.join("notes.txt"), "not an email").unwrap();
-
     let run = run_build(&input, &output);
     assert!(run.status.success(), "stderr: {}", String::from_utf8_lossy(&run.stderr));
 
