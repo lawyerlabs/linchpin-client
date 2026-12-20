@@ -93,7 +93,9 @@ In scope:
 
 Out of scope: outside document systems; owner approval before a linked member
 sends; automatic reminders; cancelling a sent request; changing recipients after
-Send; more than one filing destination; off-site backup; moving code into
+Send; more than one filing destination; off-site backup; provider retention
+(how long the hosted service keeps envelopes after filing; Linchpin deletes
+nothing at the provider); moving code into
 `ee/` or `linchpin-libs`; the desktop Sign app.
 
 ## Lifecycle
@@ -446,8 +448,9 @@ One PR per row, in this order. Rows 3 and 4 can run in parallel.
 
 - **Backup.** Filed records are not backed up until the firm backup role is
   qualified. The release cannot claim durable filing before then.
-- **Provider retention.** How long the hosted service keeps envelopes after a
-  firm files them is not decided. Linchpin deletes nothing at the provider
-  until it is.
-- **Link expiry period.** The provider's default expiry for signing links is
-  not verified. The qualification run records it.
+- **Link expiry period.** The hosted service sends no expiry setting, so the
+  provider default applies. The pinned OpenAPI document does not state that
+  default. It does show that create and update calls accept
+  `meta.envelopeExpirationPeriod` (`{unit: day|week|month|year, amount}` or
+  `{disabled: true}`). The qualification run (Q5) records the default. Whether
+  the hosted service sets an explicit period is an operator decision.
