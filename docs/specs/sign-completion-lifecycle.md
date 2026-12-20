@@ -6,17 +6,24 @@ It extends the [Sign PWA specification](sign-pwa.md). Where the two differ,
 this document governs.
 
 State checked on 2026-12-20 against `origin/dev` at `f3b346d` (this repository),
-`origin/linchpin-apps-dev` at `c674971c0` (hosted signing service, private), and
+`lawyerlabs/linchpin-dev` branch `linchpin-apps-dev` at `c674971c0` (hosted
+signing service, private; it has since moved unchanged to
+`lawyerlabs/linchpin-ops`), and
 the pinned Documenso v2.22.0 test image (`sha256:f9976d21…`), whose published
 `/api/v2/openapi.json` was read without a credential.
 
 Companion documents:
 
-- Private hosted-service specification: `docs/specs/signing-lifecycle-contract.md`
-  in `lawyerlabs/linchpin-dev`. It says how the hosted service meets the
+- Private hosted-service specification:
+  [`docs/specs/signing-lifecycle-contract.md`](https://github.com/lawyerlabs/linchpin-ops/blob/main/docs/specs/signing-lifecycle-contract.md)
+  in `lawyerlabs/linchpin-ops`. It says how the hosted service meets the
   contract in [Hosted API contract](#hosted-api-contract) below.
-- Private delivery qualification plan: `deploy/staging/sign-delivery-qualification.md`
+- Private delivery qualification plan:
+  [`deploy/staging/sign-delivery-qualification.md`](https://github.com/lawyerlabs/linchpin-ops/blob/main/deploy/staging/sign-delivery-qualification.md)
   in `lawyerlabs/linchpin-ops`.
+
+The hosted services (signing API and licensing authority) and their deployment
+live in `lawyerlabs/linchpin-ops`, branch `main`.
 
 ## Problem
 
@@ -426,7 +433,7 @@ One PR per row, in this order. Rows 3 and 4 can run in parallel.
 |---|---|---|---|
 | 1 | linchpin-client | Sweep fix and Send snapshot (store changes 1–2) | — |
 | 2 | linchpin-client | Auth policy version 4 | Operator review |
-| 3 | linchpin-dev | Hosted contract: signer status, turn check, artifacts | Companion spec |
+| 3 | linchpin-ops | Hosted contract: signer status, turn check, artifacts | Companion spec |
 | 4 | linchpin-client | Mail ledger and new mail kinds | 1 |
 | 5 | linchpin-client | Poller, sequential invitations, owner notices | 1, 3, 4 |
 | 6 | linchpin-client | Filed records and record routes | 2, 5 |
@@ -444,6 +451,3 @@ One PR per row, in this order. Rows 3 and 4 can run in parallel.
   until it is.
 - **Link expiry period.** The provider's default expiry for signing links is
   not verified. The qualification run records it.
-- **Hosted base branch.** The firm-mode hosted code is only on
-  `linchpin-apps-dev` in `linchpin-dev`, not on its `dev`. The companion PR
-  targets `linchpin-apps-dev` until the operator says otherwise.
