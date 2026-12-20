@@ -92,7 +92,7 @@ fn poll_outcome_unknown(
     body_hash: [u8; 32],
 ) -> Result<(usize, usize), ()> {
     let reply =
-        match firm.send(crate::firm_sign::Request { method: crate::firm_sign::Method::Get, submission_id: request_id, user_id: owner, body: &[] }) {
+        match firm.send(crate::firm_sign::Request { method: crate::firm_sign::Method::Get, submission_id: request_id, user_id: owner, body: &[], owner_id: None, actor_id: None }) {
             Ok(r) => r,
             Err(_) => return Ok((0, 0)),
         };
