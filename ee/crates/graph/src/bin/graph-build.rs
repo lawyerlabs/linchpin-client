@@ -4,7 +4,7 @@
 //!
 //! Thin developer binary, not a product: no network, no model, no
 //! firm-facing behaviour. Other file kinds are skipped until their
-//! adapters land (plan steps 7-8). A file that fails to ingest is
+//! adapters land (plan steps 7-8). A skipped or failed input is
 //! reported on stderr and makes the exit code non-zero, but the
 //! outputs for the files that did ingest are still written.
 
@@ -42,7 +42,8 @@ fn run(input: &Path, output: &Path) -> Result<(), String> {
         return Err(format!("input folder not found: {}", input.display()));
     }
     let mut files: Vec<PathBuf> = Vec::new();
-    collect(input, input, &mut files).map_err(|e| format!("walking {}: {e}", input.display()))?;
+    let mut skipped = 0usize;
+    collect(input, input, &mut files, &mut skipped).map_err(|e| format!("walking {}: {e}", input.display()))?;
     files.sort_by_key(|p| relative(input, p));
 
     let mut graph = Graph::new();
@@ -52,9 +53,9 @@ fn run(input: &Path, output: &Path) -> Result<(), String> {
         match fs::read(file).map_err(|e| e.to_string()).and_then(|bytes| {
             ingest_eml(&mut graph, &rel, &bytes)
                 .map_err(|e| e.to_string())
-                .and_then(|source_id| ingest_attachment_metadata(&mut graph, &source_id, &bytes).map(|_| source_id))
+                .and_then(|source_id| ingest_attachment_metadata(&mut graph, &source_id, &bytes))
         }) {
-            Ok(_) => {}
+            Ok(attachment_skips) => skipped += attachment_skips,
             Err(e) => {
                 failures += 1;
                 eprintln!("graph-build: skipping {rel}: {e}");
@@ -68,8 +69,8 @@ fn run(input: &Path, output: &Path) -> Result<(), String> {
     write_file(&output.join("timeline.md"), &to_markdown(&graph))?;
     write_file(&output.join("timeline.html"), &to_html(&graph))?;
 
-    if failures > 0 {
-        return Err(format!("{failures} file(s) failed to ingest; outputs written for the rest"));
+    if failures > 0 || skipped > 0 {
+        return Err(format!("{failures} file(s) failed to ingest, {skipped} input(s) skipped; partial outputs written"));
     }
     Ok(())
 }
@@ -87,10 +88,12 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// be named honestly, so it is skipped. An empty page list records the
 /// attachment at its MIME part without inventing converted text. A
 /// duplicate of an already-recorded attachment is not a failure.
-fn ingest_attachment_metadata(graph: &mut Graph, email: &linchpin_graph::Id, bytes: &[u8]) -> Result<(), String> {
+fn ingest_attachment_metadata(graph: &mut Graph, email: &linchpin_graph::Id, bytes: &[u8]) -> Result<usize, String> {
+    let mut skipped = 0;
     for attachment in attachments(bytes) {
         let Some(name) = &attachment.name else {
             eprintln!("graph-build: skipping attachment at mime part {:?} with no file name", attachment.part);
+            skipped += 1;
             continue;
         };
         match ingest_attachment(graph, email, name, &sha256_hex(&attachment.bytes), Some(&attachment.part), &[]) {
@@ -98,7 +101,7 @@ fn ingest_attachment_metadata(graph: &mut Graph, email: &linchpin_graph::Id, byt
             Err(e) => return Err(format!("attachment {name}: {e}")),
         }
     }
-    Ok(())
+    Ok(skipped)
 }
 
 fn write_file(path: &Path, contents: &str) -> Result<(), String> {
@@ -106,14 +109,15 @@ fn write_file(path: &Path, contents: &str) -> Result<(), String> {
 }
 
 /// Collect files under `dir` (recursively), skipping non-`.eml` files.
-fn collect(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+fn collect(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, skipped: &mut usize) -> std::io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         if path.is_dir() {
-            collect(root, &path, out)?;
+            collect(root, &path, out, skipped)?;
         } else if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("eml")) {
             out.push(path);
         } else {
+            *skipped += 1;
             eprintln!("graph-build: skipping unsupported input {}", relative(root, &path));
         }
     }
