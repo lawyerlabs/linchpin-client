@@ -3,7 +3,11 @@
 Status: Built, not released. Last updated 2026-12-20. Linux acceptance run:
 7 of 9 checks pass, 1 passes with a defect, MCP not built.
 
-## What a customer can do
+There is no customer browser workflow for conversion yet. The existing
+`convert-cli` is an engineering and verification tool, not a supported way
+for customers to access Linchpin.
+
+## What the engine can do
 
 - **Convert PDFs and Word files to text.** Give it a PDF or Word (.docx) file.
   The text comes back with headings, lists and paragraphs kept in order.
@@ -14,8 +18,8 @@ Status: Built, not released. Last updated 2026-12-20. Linux acceptance run:
   confidence value for recognised text. The default Markdown output has no
   per-page detail; it adds one note when any text came from recognition,
   saying the output is approximate.
-- **Keep documents private.** Conversion runs on the customer's computer. It
-  needs no internet connection, account or cloud service. Nothing is uploaded.
+- **Convert offline.** The CLI uses local files and caller-supplied models in the acceptance run.
+  This does not establish where a future browser workflow will process files.
 - **Know when conversion fails.** If a file cannot be read, the tool gives a
   clear error. It never returns an empty result that looks complete.
 
@@ -38,7 +42,6 @@ Status: Built, not released. Last updated 2026-12-20. Linux acceptance run:
   is correct, but the page positions in the `--json` output are not. The fix is
   on `linchpin-libs` `main` at `51e2b0f`. It reaches `convert-cli` when
   `linchpin-client` PR #82 moves the pin.
-- **Command line only.** No point-and-click version in the app, and no MCP tool.
 - **The text-recognition model files must be supplied.** The tool never
   downloads them.
 - **Windows text recognition is unverified at run time.** The `linchpin-libs`
@@ -69,4 +72,5 @@ Status: Built, not released. Last updated 2026-12-20. Linux acceptance run:
 2. Fix the misleading `convert-cli` message for an image without `--ocr`
    (acceptance finding B).
 3. Run text recognition on Windows and record the result.
-4. Ship `convert-cli` in a Linchpin release.
+4. Define a browser workflow on the firm's Tailscale-only staff workspace
+   before offering conversion to customers.
