@@ -3,15 +3,15 @@ name: Rust apps CI
 on:
   push:
     branches: [dev, main]
-    paths: ["apps/**", "crates/**", "ee/services/share/**", "services/linchpin-web/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
+    paths: ["apps/**", "crates/**", "ee/crates/**", "ee/services/share/**", "services/linchpin-web/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
   pull_request:
-    paths: ["apps/**", "crates/**", "ee/services/share/**", "services/linchpin-web/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
+    paths: ["apps/**", "crates/**", "ee/crates/**", "ee/services/share/**", "services/linchpin-web/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
   workflow_dispatch:
     inputs:
       product:
         description: Apps to check
         type: choice
-        options: [all, sign, share, admin, linchpin-web]
+        options: [all, sign, share, admin, linchpin-web, graph]
         default: all
       rebuild:
         description: Discard this runner's app build output before compiling
