@@ -31,7 +31,8 @@ Changes since the original auth base:
   has device, upload and recipient-open bridges; `services/share` has viewer
   serving. These do not establish shared staff identity. Preserve Share's
   existing credential and recipient contracts; their migration stays deferred.
-- **Auth contract unchanged:** accepted ADR 0012 and `apps/auth/README.md` have
+- **Auth contract unchanged:** accepted ADR 0012 and the Auth README (now at
+  `services/auth/README.md`) have
   no changes across this baseline range. No auth runtime exists on the reviewed
   integration base. #182 still owns its first service registration.
 
