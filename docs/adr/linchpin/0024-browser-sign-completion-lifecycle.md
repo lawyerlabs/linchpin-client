@@ -66,8 +66,9 @@ Sign path and must run the full lifecycle.
    the owner's records delete them. The 30-day draft sweep never touches a filed
    record.
 8. **Code location.** New firm-side Sign code stays outside `ee/`, with the
-   current Sign code in `services/app/`. The hosted service stays in the private
-   repository. Reusable parts that suit `linchpin-libs` move there in their own
+   current Sign code in `services/app/`. The hosted services (the signing API and the
+   licensing authority) live with their deployment in the private repository
+   `lawyerlabs/linchpin-ops`. Reusable parts that suit `linchpin-libs` move there in their own
    PRs.
 9. **Delivery is qualified before release.** A synthetic job with at least two
    sequential signers runs on the hosted staging stack against the pinned
@@ -85,7 +86,7 @@ Sign path and must run the full lifecycle.
   it can do.
 - The hosted contract grows: per-signer signing status, a turn check on links,
   and certificate and audit-log downloads. A private companion specification in
-  the hosted service repository covers the provider side.
+  `lawyerlabs/linchpin-ops` covers the provider side.
 - `docs/features/document-signing.md` and the Sign PWA specification must change
   when each capability ships, not before.
 
