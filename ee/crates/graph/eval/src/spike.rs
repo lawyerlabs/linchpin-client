@@ -1,7 +1,6 @@
 //! Synthetic-only local extraction spike (eval only, no qualification).
 //!
-//! The only public network entry point is [`extract_synthetic`], which
-//! submits fixed bundled fixture bytes and builds the request itself.
+//! Public entry points submit only fixed bundled synthetic fixture bytes.
 //! Callers supply no paths, text, payloads, or credentials. Candidates are
 //! pending only when their quoted evidence occurs exactly once in the
 //! bundled fixture, at a recorded byte span; events need a valid date.
@@ -20,6 +19,7 @@ use serde::Deserialize;
 pub const MAX_INPUT_BYTES: usize = 16_384;
 pub const MAX_RESPONSE_BYTES: u64 = 65_536;
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const INSTRUCTION: &str = "Extract candidates from the following synthetic text only. Reply with a JSON array of objects with fields label, type, date (YYYY-MM-DD, required for events), and evidence (an exact quote from the text).";
 
 /// Fixed bundled synthetic source. No caller-supplied text is ever used.
 pub const SYNTHETIC_SOURCE: &str = include_str!("../fixtures/synthetic-source.txt");
@@ -30,7 +30,7 @@ pub struct PendingCandidate {
     pub type_name: String,
     pub date: Option<NaiveDate>,
     pub evidence: String,
-    /// Byte span `(start, end)` of `evidence` in [`SYNTHETIC_SOURCE`].
+    /// Byte span `(start, end)` in the selected synthetic text.
     pub span: (usize, usize),
 }
 
@@ -41,7 +41,7 @@ pub struct UnknownCandidate {
     pub type_name: String,
     pub date: Option<NaiveDate>,
     pub evidence: String,
-    /// Byte span `(start, end)` of `evidence` in [`SYNTHETIC_SOURCE`].
+    /// Byte span `(start, end)` in the selected synthetic text.
     pub span: (usize, usize),
 }
 
@@ -58,18 +58,12 @@ fn require_loopback(addr: &SocketAddr) -> Result<(), String> {
     if addr.ip().is_loopback() { Ok(()) } else { Err(format!("refusing non-loopback address {addr}")) }
 }
 
-fn build_prompt() -> String {
-    let source = SYNTHETIC_SOURCE;
+fn build_prompt(source: &str) -> String {
     serde_json::json!({
         "model": "glimmer-multi",
         "messages": [{
             "role": "user",
-            "content": format!(
-                "Extract candidates from the following synthetic text only. \
-                 Reply with a JSON array of objects with fields label, type, \
-                 date (YYYY-MM-DD, required for events), and evidence (an \
-                 exact quote from the text).\n\n{source}"
-            )
+            "content": format!("{INSTRUCTION}\n\n{source}")
         }]
     })
     .to_string()
@@ -79,19 +73,24 @@ fn build_prompt() -> String {
 /// and validate the response against the fixture. The lower-level HTTP
 /// function is private: external callers cannot supply payloads.
 pub fn extract_synthetic(addr: SocketAddr) -> Result<ExtractionResult, String> {
+    extract_bundled_text(addr, SYNTHETIC_SOURCE)
+}
+
+// The only other caller supplies compile-time synthetic corpus text.
+pub(crate) fn extract_bundled_text(addr: SocketAddr, source: &str) -> Result<ExtractionResult, String> {
     require_loopback(&addr)?;
-    let payload = build_prompt();
+    let payload = build_prompt(source);
     if payload.len() > MAX_INPUT_BYTES {
         return Err("request payload exceeds bound".to_owned());
     }
     let raw = fetch_chat_completions(addr, &payload)?;
-    validate_model_output(&raw)
+    validate_output_for_text(&raw, source)
 }
 
 /// POST a bounded JSON payload to the fixed chat-completions path on a
 /// loopback address. No DNS: the URL is built from the parsed SocketAddr.
 /// Proxy and redirects are disabled; non-2xx (including 3xx) is an error.
-/// Private: only [`extract_synthetic`] may call it.
+/// Private: callers cannot supply a network payload.
 fn fetch_chat_completions(addr: SocketAddr, payload: &str) -> Result<String, String> {
     require_loopback(&addr)?;
     if payload.len() > MAX_INPUT_BYTES {
@@ -165,11 +164,16 @@ fn unique_span(haystack: &[u8], needle: &[u8]) -> Option<(usize, usize)> {
 /// Malformed output returns Err (abstain); unanchored, ambiguous, or
 /// dateless/bad-date event candidates abstain individually.
 pub fn validate_model_output(model_output: &str) -> Result<ExtractionResult, String> {
-    if model_output.len() > MAX_RESPONSE_BYTES as usize || SYNTHETIC_SOURCE.len() > MAX_INPUT_BYTES {
+    validate_output_for_text(model_output, SYNTHETIC_SOURCE)
+}
+
+fn validate_output_for_text(model_output: &str, source: &str) -> Result<ExtractionResult, String> {
+    if model_output.len() > MAX_RESPONSE_BYTES as usize || source.len() > MAX_INPUT_BYTES {
         return Err("input exceeds bound".to_owned());
     }
     let parsed: ChatResponse = serde_json::from_str(model_output).map_err(|e| format!("malformed chat response: {e}"))?;
-    let content = parsed.choices.first().map(|c| c.message.content.as_str()).ok_or("no choices in chat response")?;
+    let [choice] = parsed.choices.as_slice() else { return Err("expected exactly one chat choice".into()) };
+    let content = choice.message.content.as_str();
     let raw: Vec<RawCandidate> = serde_json::from_str(content).map_err(|e| format!("malformed candidate JSON: {e}"))?;
     let mut result = ExtractionResult::default();
     for candidate in raw {
@@ -192,7 +196,7 @@ pub fn validate_model_output(model_output: &str) -> Result<ExtractionResult, Str
             result.abstained.push(candidate.label);
             continue;
         }
-        let Some(span) = unique_span(SYNTHETIC_SOURCE.as_bytes(), candidate.evidence.as_bytes()) else {
+        let Some(span) = unique_span(source.as_bytes(), candidate.evidence.as_bytes()) else {
             result.abstained.push(candidate.label);
             continue;
         };

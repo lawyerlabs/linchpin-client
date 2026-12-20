@@ -72,8 +72,8 @@ match the same gold fact twice.
 The pending body annotations include `source_span`: an email filename, MIME
 child-index path and half-open byte range in the parser's part contents
 (UTF-8 for text). The corpus test
-checks that each quote matches those bytes. This is an annotation audit only:
-the scorer does not yet verify body predictions against these spans. A quote
+checks that each quote matches those bytes. The baseline still leaves body
+facts pending; the separate diagnostic checks predicted citations. A quote
 existing in a source also does not establish the fact's meaning or its
 participants. Some participant labels appear to rely on email correspondence
 rather than an explicit participant statement and require independent semantic
@@ -101,3 +101,35 @@ must exist in the supplied graph. This keeps
 duplicate outputs visible in the denominator without inserting pending
 candidates as usable graph facts. The caller remains responsible for supplying
 every occurrence; the report is not a qualification result.
+
+## Synthetic corpus model smoke run
+
+```sh
+scripts/cargo-local.sh run --manifest-path ee/crates/graph/eval/Cargo.toml \
+  --bin corpus-spike --locked -- 127.0.0.1:8914
+```
+
+This developer command sends only compile-time bundled synthetic email text
+parts to a literal loopback `glimmer-multi` endpoint. It accepts no caller
+files, content or credentials, and does not send gold annotations. It reports
+counts, synthetic filenames and MIME paths for skipped parts, and diagnostic
+body scores; it does not print source text or model responses. It checks the
+on-disk scoring sources against the bundled bytes before extraction, before
+scoring and after scoring. This does not prevent concurrent replacement; keep
+the corpus unchanged for the run. Leaf counts cover only successfully parsed
+MIME trees; invalid messages are counted separately.
+A mismatch, invalid input, failed request, empty or unsupported part, or matter
+with no completed request makes the exit status nonzero. `processing_complete` only
+describes this processing; it does not mean facts were found or scores passed.
+Invalid or unanchored model output is counted as an abstention; only anchored
+unknown or non-event candidates appear in their separate counts. Unscored
+outputs suppress the affected date accuracy.
+
+The attempted-part p95 measures decoding and extraction attempts, including
+failures before a request is sent; it excludes skipped parts, full email/page
+processing and attachment conversion. It is not the agreed p95 gate. This run handles
+only the bundled `.eml` and supported text/plain parts; it does not qualify
+`.msg`, converted pages, calendars, contacts or spreadsheets. It retains
+quoted reply text and has not established zero outbound calls by the model
+server. Gold semantics and participants still need independent review.
+`qualification` is always false, and no candidate becomes a usable graph fact.

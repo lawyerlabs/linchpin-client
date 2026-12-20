@@ -151,6 +151,9 @@ fn malformed_output_abstains() {
     assert!(validate_model_output(&chat_body("not json")).is_err());
     assert!(validate_model_output(&serde_json::json!({"choices": []}).to_string()).is_err());
     assert!(
+        validate_model_output(&serde_json::json!({"choices": [{"message":{"content":"[]"}}, {"message":{"content":"[]"}}]}).to_string()).is_err()
+    );
+    assert!(
         validate_model_output(&chat_body(r#"[{"label":"x","type":"event","date":"2025-03-01","evidence":"Signed 1 March 2025","unexpected":true}]"#))
             .is_err()
     );
