@@ -380,6 +380,10 @@ fn cited_span(bytes: &[u8], mention: &linchpin_graph::Mention) -> Option<String>
             }
             Some(name)
         }
+        linchpin_graph::Locator::MimeText { path, start, end } => {
+            let text = linchpin_graph::email::mime_text_span(bytes, path, *start, *end).ok()?;
+            (text == mention.text).then_some(text)
+        }
         // Page/Lines/Cell spans are not verified in this stage.
         _ => None,
     }
