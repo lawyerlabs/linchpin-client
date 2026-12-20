@@ -13,10 +13,37 @@ GROUPS = {
     "linchpin-web": ["linchpin-web", "linchpin-web-share-module", "linchpin-auth-client"],
 }
 
+BROWSER_PACKAGE_DIRECTORIES = {
+    "linchpin-web": ("services/linchpin-web", "services/app"),
+    "linchpin-web-share-module": ("services/linchpin-web/share-module", "services/app/share-module"),
+}
+
+
+def package_at(metadata, root, *relative_directories):
+    packages = {
+        Path(package["manifest_path"]).parent.resolve(): package["name"]
+        for package in metadata["packages"]
+    }
+    for relative_directory in relative_directories:
+        package = packages.get((root / relative_directory).resolve())
+        if package:
+            return package
+    raise ValueError("Cargo metadata has no browser package at the expected manifest directory")
+
+
+def resolved_groups(metadata, root):
+    groups = {group: list(names) for group, names in GROUPS.items()}
+    groups["linchpin-web"][:2] = [
+        package_at(metadata, root, *BROWSER_PACKAGE_DIRECTORIES[package])
+        for package in ("linchpin-web", "linchpin-web-share-module")
+    ]
+    return groups
+
 
 def select(metadata, root, paths, product="all"):
     if product not in ("all", *GROUPS):
         raise ValueError("Unknown app selection")
+    groups = resolved_groups(metadata, Path(root))
     if paths is None or any(
         p in ("Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain", "rust-toolchain.toml")
         or p.startswith((".cargo/", ".github/")) for p in paths
@@ -52,7 +79,7 @@ def select(metadata, root, paths, product="all"):
                     todo.append(local)
         return found
 
-    return [group for group, names in GROUPS.items() if changed & closure(names)]
+    return [group for group, names in groups.items() if changed & closure(names)]
 
 
 def changed_paths(event, event_name):
@@ -80,11 +107,14 @@ if __name__ == "__main__":
     metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--locked", "--offline", "--format-version", "1"], text=True))
     product = event.get("inputs", {}).get("product", "all") if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" else "all"
     groups = select(metadata, root, changed_paths(event, os.environ["GITHUB_EVENT_NAME"]), product)
-    packages = list(dict.fromkeys(package for group in groups for package in GROUPS[group]))
+    resolved = resolved_groups(metadata, root)
+    packages = list(dict.fromkeys(package for group in groups for package in resolved[group]))
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write("packages=" + " ".join(packages) + "\n")
         for group in GROUPS:
             output.write(f"{group}={'true' if group in groups else 'false'}\n")
+        output.write(f"browser_app={resolved['linchpin-web'][0]}\n")
+        output.write(f"browser_share_module={resolved['linchpin-web'][1]}\n")
     summary = "Selected app checks: " + (", ".join(groups) if groups else "none; no affected app code")
     print(summary)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
