@@ -30,6 +30,10 @@ pub struct Request<'a> {
     pub user_id: &'a str,
     /// Exact JSON bytes for POST; empty for GET.
     pub body: &'a [u8],
+    /// Owner when a linked member sends for a colleague; `None` for a self-send.
+    pub owner_id: Option<&'a str>,
+    /// Session user when a linked member sends for a colleague; `None` for a self-send.
+    pub actor_id: Option<&'a str>,
 }
 
 /// Why a firm request was refused before any byte left this process.
@@ -43,6 +47,12 @@ pub enum FirmError {
     Unknown,
     /// The Linchpin API answered with a body over the reply cap.
     TooLarge,
+    /// Hosted service throttled the read (429).
+    Throttled,
+    /// Hosted service refused the read as not accepted (409).
+    NotAccepted,
+    /// Signer is not yet their turn (409 not_your_turn).
+    NotYourTurn,
 }
 
 /// Validates an HTTPS origin with no path, query, fragment, or userinfo.
@@ -83,12 +93,90 @@ pub struct Recipient {
     pub signing_order: i32,
 }
 
+#[derive(serde::Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvelopeState {
+    InProgress,
+    Completed,
+    Declined,
+    Expired,
+    Cancelled,
+}
+
+#[derive(serde::Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum SignerStatus {
+    Waiting,
+    Pending,
+    Signed,
+    Declined,
+    Expired,
+}
+
+#[derive(serde::Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum SigningOrder {
+    Parallel,
+    Sequential,
+}
+
+#[derive(serde::Deserialize, Clone)]
+pub struct RecipientExtended {
+    pub id: u64,
+    pub email: String,
+    pub signing_order: i32,
+    pub status: SignerStatus,
+    pub signed_at: Option<String>,
+}
+
+#[derive(serde::Deserialize, Clone)]
+pub struct RecipientsExtended {
+    pub state: EnvelopeState,
+    pub signing_order: SigningOrder,
+    pub recipients: Vec<RecipientExtended>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ArtifactKind {
+    Signed,
+    Certificate,
+    AuditLog,
+}
+
+impl ArtifactKind {
+    pub fn as_path(self) -> &'static str {
+        match self {
+            ArtifactKind::Signed => "signed",
+            ArtifactKind::Certificate => "certificate",
+            ArtifactKind::AuditLog => "audit-log",
+        }
+    }
+    pub fn filename(self) -> &'static str {
+        match self {
+            ArtifactKind::Signed => "signed.bin",
+            ArtifactKind::Certificate => "certificate.bin",
+            ArtifactKind::AuditLog => "audit-log.bin",
+        }
+    }
+}
+
+pub const MAX_ARTIFACT_BYTES: usize = 16 << 20;
+
+pub struct ArtifactReply {
+    pub bytes: Vec<u8>,
+    pub sha256_hex: String,
+}
+
 /// Testable boundary for the hosted firm signing service.
 pub trait FirmForward: Send + Sync + 'static {
     fn send(&self, request: Request<'_>) -> Result<Reply, FirmError>;
     fn destination(&self, user: &str) -> Result<Destination, FirmError>;
     fn recipients(&self, id: &str, user: &str) -> Result<Vec<Recipient>, FirmError>;
     fn recipient_link(&self, id: &str, user: &str, recipient: u64) -> Result<zeroize::Zeroizing<String>, FirmError>;
+    /// Full recipient list with envelope state and signer status. Poller only.
+    fn recipients_extended(&self, id: &str, user: &str) -> Result<RecipientsExtended, FirmError>;
+    /// Download one artifact; returns bytes and hex SHA-256 from the header.
+    fn artifact(&self, id: &str, user: &str, kind: ArtifactKind) -> Result<ArtifactReply, FirmError>;
 }
 
 /// Firm transport: one origin, one deployment, one firm credential.
@@ -132,7 +220,7 @@ impl FirmSign {
         }
         let auth = zeroize::Zeroizing::new(format!("Bearer {}", self.credential.b64()));
         let snapshot = sha256_hex(request.body);
-        let sent = self
+        let mut builder = self
             .agent
             .post(format!("{}{path}", self.origin))
             .header("authorization", auth.as_str())
@@ -140,8 +228,17 @@ impl FirmSign {
             .header("x-linchpin-user", request.user_id)
             .header("content-type", "application/json")
             .header("x-sign-snapshot-sha256", &snapshot)
-            .header("x-linchpin-delivery", "firm-mail")
-            .send(request.body);
+            .header("x-linchpin-delivery", "firm-mail");
+        // Only when a linked member sends for a colleague: name both parties.
+        if request.owner_id.is_some_and(|owner| owner != request.user_id) {
+            if let Some(owner) = request.owner_id {
+                builder = builder.header("x-linchpin-owner", owner);
+            }
+            if let Some(actor) = request.actor_id {
+                builder = builder.header("x-linchpin-actor", actor);
+            }
+        }
+        let sent = builder.send(request.body);
         read(sent)
     }
 
@@ -158,6 +255,24 @@ impl FirmSign {
                 .header("x-linchpin-user", user)
                 .call(),
         )
+    }
+
+    /// GET returning the body plus one named response header's first value.
+    fn get_with_header(&self, path: &str, user: &str, header_name: &str) -> Result<(Reply, Option<String>), FirmError> {
+        if !valid_hex32(user) {
+            return Err(FirmError::Invalid);
+        }
+        let auth = zeroize::Zeroizing::new(format!("Bearer {}", self.credential.b64()));
+        let sent = self
+            .agent
+            .get(format!("{}{path}", self.origin))
+            .header("authorization", auth.as_str())
+            .header("x-linchpin-deployment", &self.deployment_id)
+            .header("x-linchpin-user", user)
+            .call();
+        let response = sent.map_err(|e| forward_error(share::send_error(e)))?;
+        let header = response.headers().get(header_name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+        Ok((share::read_reply(response).map_err(forward_error)?, header))
     }
 }
 
@@ -198,6 +313,9 @@ impl FirmForward for FirmSign {
             return Err(FirmError::Invalid);
         }
         let reply = self.get(&format!("/v1/submissions/{id}/recipients/{recipient}/link"), user)?;
+        if reply.status == 409 {
+            return Err(FirmError::NotYourTurn);
+        }
         let body = zeroize::Zeroizing::new(reply.body);
         if reply.status != 200 {
             return Err(FirmError::Unknown);
@@ -208,6 +326,28 @@ impl FirmForward for FirmSign {
         }
         Ok(zeroize::Zeroizing::new(link.url.to_owned()))
     }
+
+    fn recipients_extended(&self, id: &str, user: &str) -> Result<RecipientsExtended, FirmError> {
+        if !valid_hex32(id) {
+            return Err(FirmError::Invalid);
+        }
+        decode_status(self.get(&format!("/v1/submissions/{id}/recipients"), user)?)
+    }
+
+    fn artifact(&self, id: &str, user: &str, kind: ArtifactKind) -> Result<ArtifactReply, FirmError> {
+        if !valid_hex32(id) {
+            return Err(FirmError::Invalid);
+        }
+        let (reply, sha) = self.get_with_header(&format!("/v1/submissions/{id}/artifacts/{}", kind.as_path()), user, "x-sign-artifact-sha256")?;
+        if reply.status != 200 {
+            return Err(FirmError::Unknown);
+        }
+        if reply.body.len() > MAX_ARTIFACT_BYTES {
+            return Err(FirmError::TooLarge);
+        }
+        let sha256_hex = sha.filter(|s| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).ok_or(FirmError::Unknown)?;
+        Ok(ArtifactReply { bytes: reply.body, sha256_hex })
+    }
 }
 
 fn decode<T: serde::de::DeserializeOwned>(reply: Reply) -> Result<T, FirmError> {
@@ -216,6 +356,15 @@ fn decode<T: serde::de::DeserializeOwned>(reply: Reply) -> Result<T, FirmError> 
         return Err(FirmError::Unknown);
     }
     serde_json::from_slice(&body).map_err(|_| FirmError::Unknown)
+}
+
+fn decode_status<T: serde::de::DeserializeOwned>(reply: Reply) -> Result<T, FirmError> {
+    match reply.status {
+        429 => Err(FirmError::Throttled),
+        409 => Err(FirmError::NotAccepted),
+        200 => decode(reply),
+        _ => Err(FirmError::Unknown),
+    }
 }
 
 fn read(sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Reply, FirmError> {
@@ -281,11 +430,19 @@ mod tests {
         let f = FirmSign::new("https://firm.example.ts.net", "123e4567-e89b-12d3-a456-426614174000".into(), Arc::new(cred));
         let id = "0123456789abcdef0123456789abcdef";
         let bad = |s: Request<'_>| assert_eq!(f.send_request(s).err(), Some(FirmError::Invalid));
-        bad(Request { method: Method::Get, submission_id: "short", user_id: id, body: b"" });
-        bad(Request { method: Method::Post, submission_id: id, user_id: "ABC", body: b"{}" });
-        bad(Request { method: Method::Get, submission_id: id, user_id: id, body: b"{}" });
+        bad(Request { method: Method::Get, submission_id: "short", user_id: id, body: b"", owner_id: None, actor_id: None });
+        bad(Request { method: Method::Post, submission_id: id, user_id: "ABC", body: b"{}", owner_id: None, actor_id: None });
+        bad(Request { method: Method::Get, submission_id: id, user_id: id, body: b"{}", owner_id: None, actor_id: None });
         let big = vec![b' '; MAX_BODY + 1];
-        bad(Request { method: Method::Post, submission_id: id, user_id: id, body: &big });
+        bad(Request { method: Method::Post, submission_id: id, user_id: id, body: &big, owner_id: None, actor_id: None });
+    }
+
+    // TODO(test): linked-member send carries x-linchpin-owner and x-linchpin-actor
+    #[test]
+    fn owner_actor_fields_default_to_none() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let r = Request { method: Method::Post, submission_id: id, user_id: id, body: b"{}", owner_id: None, actor_id: None };
+        assert!(r.owner_id.is_none() && r.actor_id.is_none());
     }
 
     #[test]

@@ -149,9 +149,89 @@ pub struct Submission {
     pub revision: String,
     pub body_hash: [u8; 32],
     pub status: SubmissionStatus,
-    /// Slot-indexed one-shot markers, with None indicating no attempt yet.
-    #[serde(default)]
+    /// Legacy slot-indexed markers; read-only for old records, rebuilt from `ledger` on read.
+    #[serde(default, skip_serializing)]
     pub invitations: [Option<InvitationStatus>; 10],
+    #[serde(default)]
+    pub ledger: Vec<LedgerEntry>,
+    #[serde(default)]
+    pub closed_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
+    pub snapshot: Option<SendSnapshot>,
+    #[serde(default)]
+    pub signer_progress: Vec<SignerProgress>,
+    #[serde(default)]
+    pub last_checked_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SendSnapshot {
+    pub owner_name: String,
+    pub owner_mailbox: String,
+    pub sender_user_id: String,
+    pub sender_name: String,
+    pub sender_mailbox: String,
+    pub invitation_subject: String,
+    pub invitation_message: String,
+    pub signing_order: String,
+    pub signers: Vec<SnapshotSigner>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SnapshotSigner {
+    pub name: String,
+    pub mailbox: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SignerProgress {
+    pub slot: u8,
+    pub state: SignerState,
+    pub signed_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignerState {
+    Waiting,
+    Pending,
+    Signed,
+    Declined,
+    Expired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LedgerEntry {
+    pub kind: LedgerKind,
+    pub slot: LedgerSlot,
+    pub reserved_at: chrono::DateTime<chrono::Utc>,
+    pub attempts: u32,
+    pub outcome: Option<LedgerOutcome>,
+    pub finished_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LedgerKind {
+    Invitation,
+    CompletedCopy,
+    OwnerNotice,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LedgerSlot {
+    Index(u8),
+    Owner,
+    Sender,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LedgerOutcome {
+    Accepted,
+    Failed,
+    Uncertain,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -174,6 +254,12 @@ pub enum SubmissionStatus {
     NotSent,
     Rejected,
     Accepted,
+    InProgress,
+    Completed,
+    Filed,
+    Declined,
+    Expired,
+    Cancelled,
 }
 
 /// Only use these outcomes after the caller has validated authoritative evidence.
@@ -358,6 +444,11 @@ impl DraftStore {
             body_hash: Sha256::digest(&*body).into(),
             status: SubmissionStatus::OutcomeUnknown,
             invitations: [None; 10],
+            ledger: Vec::new(),
+            closed_at: None,
+            snapshot: None,
+            signer_progress: Vec::new(),
+            last_checked_at: None,
         };
         draft.submission = Some(submission.clone());
         draft.saved_at = (self.clock)();
@@ -397,51 +488,228 @@ impl DraftStore {
         self.write(&draft)
     }
 
-    /// Durably mark a slot uncertain before invoking the MTA. Only a successful
-    /// return permits an attempt; after any error, recover by reading status and
-    /// never invoke the MTA for an already-marked slot. The caller must check
-    /// that this slot names a recipient in the canonical frozen package.
-    pub fn reserve_invitation(&self, id: &str, owner: &str, request_id: &str, slot: u8) -> Result<(), DraftError> {
-        self.update_invitation(id, owner, request_id, slot, None, InvitationStatus::Uncertain)
+    pub fn set_submission_snapshot(&self, id: &str, owner: &str, request_id: &str, snapshot: SendSnapshot) -> Result<(), DraftError> {
+        check_id(id)?;
+        validate_principal(owner)?;
+        let _guard = self.lock();
+        let mut draft = self.owned_live(id, owner)?;
+        let submission = draft.submission.as_mut().ok_or(DraftError::SubmissionConflict)?;
+        if submission.request_id != request_id || !matches!(submission.status, SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted) {
+            return Err(DraftError::SubmissionConflict);
+        }
+        submission.snapshot = Some(snapshot);
+        draft.saved_at = (self.clock)();
+        self.write(&draft)
     }
 
-    /// Record a definitive result for the current uncertain marker. Do not call
-    /// this for timeouts or crashes; uncertainty permanently prevents resend.
-    pub fn finish_invitation(&self, id: &str, owner: &str, request_id: &str, slot: u8, outcome: InvitationOutcome) -> Result<(), DraftError> {
-        let status = match outcome {
-            InvitationOutcome::Accepted => InvitationStatus::Accepted,
-            InvitationOutcome::Failed => InvitationStatus::Failed,
-        };
-        self.update_invitation(id, owner, request_id, slot, Some(InvitationStatus::Uncertain), status)
-    }
-
-    fn update_invitation(
+    pub fn update_signer_progress(
         &self,
         id: &str,
         owner: &str,
         request_id: &str,
-        slot: u8,
-        expected: Option<InvitationStatus>,
-        status: InvitationStatus,
+        progress: Vec<SignerProgress>,
+        checked_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), DraftError> {
         check_id(id)?;
         validate_principal(owner)?;
-        if slot >= 10 {
+        let _guard = self.lock();
+        let mut draft = self.owned_live(id, owner)?;
+        let submission = draft.submission.as_mut().ok_or(DraftError::SubmissionConflict)?;
+        if submission.request_id != request_id {
+            return Err(DraftError::SubmissionConflict);
+        }
+        submission.signer_progress = progress;
+        submission.last_checked_at = Some(checked_at);
+        draft.saved_at = (self.clock)();
+        self.write(&draft)
+    }
+
+    pub fn reserve_ledger_entry(&self, id: &str, owner: &str, request_id: &str, kind: LedgerKind, slot: LedgerSlot) -> Result<(), DraftError> {
+        self.ledger_mut(id, owner, request_id, slot, |sub, now| {
+            if sub.ledger.iter().any(|e| e.kind == kind && e.slot == slot) {
+                return Err(DraftError::SubmissionConflict);
+            }
+            sub.ledger.push(LedgerEntry { kind, slot, reserved_at: now, attempts: 1, outcome: None, finished_at: None });
+            Ok(())
+        })
+    }
+
+    pub fn finish_ledger_entry(
+        &self,
+        id: &str,
+        owner: &str,
+        request_id: &str,
+        kind: LedgerKind,
+        slot: LedgerSlot,
+        outcome: LedgerOutcome,
+    ) -> Result<(), DraftError> {
+        self.ledger_mut(id, owner, request_id, slot, |sub, now| {
+            let entry = sub.ledger.iter_mut().find(|e| e.kind == kind && e.slot == slot).ok_or(DraftError::SubmissionConflict)?;
+            if entry.outcome.is_some() {
+                return Err(DraftError::SubmissionConflict);
+            }
+            entry.outcome = Some(outcome);
+            entry.finished_at = Some(now);
+            Ok(())
+        })
+    }
+
+    pub fn increment_ledger_attempts(&self, id: &str, owner: &str, request_id: &str, kind: LedgerKind, slot: LedgerSlot) -> Result<(), DraftError> {
+        self.ledger_mut(id, owner, request_id, slot, |sub, _now| {
+            let entry = sub.ledger.iter_mut().find(|e| e.kind == kind && e.slot == slot).ok_or(DraftError::SubmissionConflict)?;
+            if entry.outcome.is_some() {
+                return Err(DraftError::SubmissionConflict);
+            }
+            entry.attempts = entry.attempts.saturating_add(1);
+            Ok(())
+        })
+    }
+
+    fn ledger_mut<F: FnOnce(&mut Submission, chrono::DateTime<chrono::Utc>) -> Result<(), DraftError>>(
+        &self,
+        id: &str,
+        owner: &str,
+        request_id: &str,
+        slot: LedgerSlot,
+        f: F,
+    ) -> Result<(), DraftError> {
+        check_id(id)?;
+        validate_principal(owner)?;
+        if matches!(slot, LedgerSlot::Index(i) if i >= 10) {
             return Err(DraftError::InvitationSlotInvalid);
         }
         let _guard = self.lock();
         let mut draft = self.owned_live(id, owner)?;
         let submission = draft.submission.as_mut().ok_or(DraftError::SubmissionConflict)?;
-        if submission.request_id != request_id || submission.status != SubmissionStatus::Accepted {
+        if submission.request_id != request_id
+            || matches!(submission.status, SubmissionStatus::OutcomeUnknown | SubmissionStatus::NotSent | SubmissionStatus::Rejected)
+        {
             return Err(DraftError::SubmissionConflict);
         }
-        let marker = &mut submission.invitations[usize::from(slot)];
-        if *marker != expected {
+        let now = (self.clock)();
+        f(submission, now)?;
+        draft.saved_at = now;
+        self.write(&draft)
+    }
+
+    pub fn reserve_invitation(&self, id: &str, owner: &str, request_id: &str, slot: u8) -> Result<(), DraftError> {
+        if slot >= 10 {
+            return Err(DraftError::InvitationSlotInvalid);
+        }
+        self.reserve_ledger_entry(id, owner, request_id, LedgerKind::Invitation, LedgerSlot::Index(slot))
+    }
+
+    pub fn finish_invitation(&self, id: &str, owner: &str, request_id: &str, slot: u8, outcome: InvitationOutcome) -> Result<(), DraftError> {
+        if slot >= 10 {
+            return Err(DraftError::InvitationSlotInvalid);
+        }
+        let outcome = match outcome {
+            InvitationOutcome::Accepted => LedgerOutcome::Accepted,
+            InvitationOutcome::Failed => LedgerOutcome::Failed,
+        };
+        self.finish_ledger_entry(id, owner, request_id, LedgerKind::Invitation, LedgerSlot::Index(slot), outcome)
+    }
+
+    /// Directory for filed records.
+    pub fn records_dir(&self) -> PathBuf {
+        self.state_dir.join("records")
+    }
+
+    /// Encrypts `plain` with `aad` using this store's key.
+    /// Format: `version(1) ‖ nonce(12) ‖ AES-256-GCM(plain)`.
+    pub fn encrypt_record(&self, plain: &[u8], aad: &[u8]) -> Result<Vec<u8>, DraftError> {
+        let mut nonce = [0u8; NONCE_LEN];
+        getrandom::fill(&mut nonce).map_err(|e| DraftError::Io(format!("getrandom: {e}")))?;
+        let sealed = self
+            .cipher
+            .encrypt(&Nonce::<Aes256Gcm>::from(nonce), Payload { msg: plain, aad })
+            .map_err(|_| DraftError::Io("encrypt failed".to_owned()))?;
+        let mut record = Vec::with_capacity(1 + NONCE_LEN + sealed.len());
+        record.push(VERSION);
+        record.extend_from_slice(&nonce);
+        record.extend_from_slice(&sealed);
+        Ok(record)
+    }
+
+    /// Decrypts a record file (`version ‖ nonce ‖ ciphertext`) with `aad`.
+    pub fn decrypt_record(&self, blob: &[u8], aad: &[u8]) -> Result<Vec<u8>, DraftError> {
+        let (&version, rest) = blob.split_first().ok_or(DraftError::Corrupt)?;
+        if version != VERSION || rest.len() < NONCE_LEN + GCM_TAG_LEN {
+            return Err(DraftError::Corrupt);
+        }
+        let (nonce, sealed) = rest.split_at(NONCE_LEN);
+        self.cipher.decrypt(&Nonce::<Aes256Gcm>::from(nonce_arr(nonce)?), Payload { msg: sealed, aad }).map_err(|_| DraftError::Corrupt)
+    }
+
+    /// IDs with an active submission: OutcomeUnknown, Accepted, InProgress or Completed.
+    pub fn active_submissions(&self) -> Result<Vec<String>, DraftError> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(&self.dir).map_err(io)? {
+            let entry = entry.map_err(io)?;
+            let file_name = entry.file_name();
+            let stem = match file_name.to_str().and_then(|n| n.strip_suffix(".bin")) {
+                Some(s) => s,
+                None => continue,
+            };
+            if check_id(stem).is_err() {
+                continue;
+            }
+            let draft = match self.read(stem) {
+                Ok(d) => d,
+                Err(DraftError::NotFound) | Err(DraftError::InvalidId) | Err(DraftError::Corrupt) | Err(DraftError::RecordTooLarge) => continue,
+                Err(e) => return Err(e),
+            };
+            if matches!(
+                draft.submission.as_ref().map(|s| s.status),
+                Some(SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted | SubmissionStatus::InProgress | SubmissionStatus::Completed)
+            ) {
+                out.push(stem.to_owned());
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    fn transition(
+        &self,
+        id: &str,
+        owner: &str,
+        request_id: &str,
+        from: &[SubmissionStatus],
+        to: SubmissionStatus,
+        closed: bool,
+    ) -> Result<(), DraftError> {
+        check_id(id)?;
+        validate_principal(owner)?;
+        let _guard = self.lock();
+        let mut draft = self.owned_live(id, owner)?;
+        let submission = draft.submission.as_mut().ok_or(DraftError::SubmissionConflict)?;
+        if submission.request_id != request_id || !from.contains(&submission.status) {
             return Err(DraftError::SubmissionConflict);
         }
-        *marker = Some(status);
+        submission.status = to;
+        if closed {
+            submission.closed_at = Some((self.clock)());
+        }
         draft.saved_at = (self.clock)();
         self.write(&draft)
+    }
+
+    pub fn advance_to_in_progress(&self, id: &str, owner: &str, request_id: &str) -> Result<(), DraftError> {
+        self.transition(id, owner, request_id, &[SubmissionStatus::Accepted], SubmissionStatus::InProgress, false)
+    }
+
+    pub fn advance_to_completed(&self, id: &str, owner: &str, request_id: &str) -> Result<(), DraftError> {
+        self.transition(id, owner, request_id, &[SubmissionStatus::InProgress, SubmissionStatus::Accepted], SubmissionStatus::Completed, false)
+    }
+
+    pub fn close_submission(&self, id: &str, owner: &str, request_id: &str, status: SubmissionStatus) -> Result<(), DraftError> {
+        debug_assert!(matches!(status, SubmissionStatus::Declined | SubmissionStatus::Expired | SubmissionStatus::Cancelled));
+        self.transition(id, owner, request_id, &[SubmissionStatus::InProgress, SubmissionStatus::Accepted], status, true)
+    }
+
+    pub fn mark_filed(&self, id: &str, owner: &str, request_id: &str) -> Result<(), DraftError> {
+        self.transition(id, owner, request_id, &[SubmissionStatus::Completed], SubmissionStatus::Filed, false)
     }
 
     fn owned_live(&self, id: &str, owner: &str) -> Result<Draft, DraftError> {
@@ -566,7 +834,7 @@ impl DraftStore {
             // Re-check expiry under the lock right before removal.
             let _guard = self.lock();
             let expired = match self.read_raw_locked(stem) {
-                Ok(d) => self.is_expired(&d),
+                Ok(d) => should_sweep(&d, (self.clock)().timestamp()),
                 Err(DraftError::NotFound) => false,
                 Err(DraftError::Corrupt) | Err(DraftError::RecordTooLarge) => false,
                 Err(e) => return Err(e),
@@ -674,7 +942,10 @@ impl DraftStore {
                 .decrypt(&Nonce::<Aes256Gcm>::from(nonce_arr(nonce)?), Payload { msg: sealed, aad: id.as_bytes() })
                 .map_err(|_| DraftError::Corrupt)?,
         );
-        let draft: Draft = serde_json::from_slice(&plain).map_err(|_| DraftError::Corrupt)?;
+        let mut draft: Draft = serde_json::from_slice(&plain).map_err(|_| DraftError::Corrupt)?;
+        if let Some(sub) = &mut draft.submission {
+            migrate_ledger(sub);
+        }
         if draft.id != id {
             return Err(DraftError::Corrupt);
         }
@@ -706,8 +977,65 @@ impl DraftStore {
 
 // --- free functions ---
 
+fn should_sweep(draft: &Draft, now: i64) -> bool {
+    match &draft.submission {
+        None => now - draft.saved_at.timestamp() >= RETENTION_SECS,
+        Some(s) => match s.status {
+            SubmissionStatus::NotSent | SubmissionStatus::Rejected => now - draft.saved_at.timestamp() >= RETENTION_SECS,
+            SubmissionStatus::Declined | SubmissionStatus::Expired | SubmissionStatus::Cancelled => {
+                s.closed_at.is_some_and(|c| now - c.timestamp() >= RETENTION_SECS)
+            }
+            SubmissionStatus::OutcomeUnknown
+            | SubmissionStatus::Accepted
+            | SubmissionStatus::InProgress
+            | SubmissionStatus::Completed
+            | SubmissionStatus::Filed => false,
+        },
+    }
+}
+
+fn migrate_ledger(sub: &mut Submission) {
+    if sub.ledger.is_empty() && sub.invitations.iter().any(|v| v.is_some()) {
+        let now = chrono::DateTime::from_timestamp(0, 0).unwrap_or_default();
+        for (i, v) in sub.invitations.iter().enumerate() {
+            if let Some(status) = v {
+                let outcome = match status {
+                    InvitationStatus::Uncertain => None,
+                    InvitationStatus::Accepted => Some(LedgerOutcome::Accepted),
+                    InvitationStatus::Failed => Some(LedgerOutcome::Failed),
+                };
+                sub.ledger.push(LedgerEntry {
+                    kind: LedgerKind::Invitation,
+                    slot: LedgerSlot::Index(u8::try_from(i).unwrap_or(0)),
+                    reserved_at: now,
+                    attempts: 1,
+                    outcome,
+                    finished_at: outcome.map(|_| now),
+                });
+            }
+        }
+    }
+    // Rebuild legacy view from ledger so existing readers keep working.
+    sub.invitations = [None; 10];
+    for e in &sub.ledger {
+        if e.kind == LedgerKind::Invitation
+            && let LedgerSlot::Index(i) = e.slot
+            && usize::from(i) < 10
+        {
+            sub.invitations[usize::from(i)] = Some(match e.outcome {
+                None => InvitationStatus::Uncertain,
+                Some(LedgerOutcome::Accepted) => InvitationStatus::Accepted,
+                Some(LedgerOutcome::Failed) => InvitationStatus::Failed,
+                Some(LedgerOutcome::Uncertain) => InvitationStatus::Uncertain,
+            });
+        }
+    }
+}
+
 fn ensure_editable(draft: &Draft) -> Result<(), DraftError> {
-    if draft.submission.as_ref().is_some_and(|s| matches!(s.status, SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted)) {
+    if draft.submission.as_ref().is_some_and(|s| {
+        matches!(s.status, SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted | SubmissionStatus::InProgress | SubmissionStatus::Completed)
+    }) {
         Err(DraftError::SubmissionLocked)
     } else {
         Ok(())
@@ -939,4 +1267,81 @@ fn sync_dir(_dir: &Path) -> Result<(), DraftError> {
 fn system_now() -> chrono::DateTime<chrono::Utc> {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     chrono::DateTime::from_timestamp(i64::try_from(secs).unwrap_or(i64::MAX), 0).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    thread_local! { static NOW: Cell<i64> = const { Cell::new(1_800_000_000) }; }
+    fn now() -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::from_timestamp(NOW.with(Cell::get), 0).unwrap()
+    }
+    fn set_now(t: i64) {
+        NOW.with(|c| c.set(t));
+    }
+    fn draft_with(status: Option<SubmissionStatus>, closed_at: Option<chrono::DateTime<chrono::Utc>>) -> Draft {
+        let t = now();
+        Draft {
+            id: "00000000000000000000000000000000".into(),
+            owner: "a".into(),
+            last_actor: "a".into(),
+            created_at: t,
+            saved_at: t,
+            revision: "r".into(),
+            submission: status.map(|status| Submission {
+                request_id: "00000000000000000000000000000000".into(),
+                revision: "r".into(),
+                body_hash: [0; 32],
+                status,
+                invitations: [None; 10],
+                ledger: Vec::new(),
+                closed_at,
+                snapshot: None,
+                signer_progress: Vec::new(),
+                last_checked_at: None,
+            }),
+            package: serde_json::json!({}),
+            pdf: Zeroizing::new(Vec::new()),
+        }
+    }
+    #[test]
+    fn sweep_keeps_live_and_removes_old_unsent() {
+        set_now(1_800_000_000);
+        for st in [SubmissionStatus::OutcomeUnknown, SubmissionStatus::InProgress, SubmissionStatus::Completed, SubmissionStatus::Accepted] {
+            assert!(!should_sweep(&draft_with(Some(st), None), 1_800_000_000 + 31 * 24 * 3600), "{st:?} must be kept");
+        }
+        assert!(should_sweep(&draft_with(None, None), 1_800_000_000 + 30 * 24 * 3600));
+        assert!(!should_sweep(&draft_with(None, None), 1_800_000_000 + 29 * 24 * 3600));
+        assert!(should_sweep(&draft_with(Some(SubmissionStatus::NotSent), None), 1_800_000_000 + 30 * 24 * 3600));
+        let closed = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        assert!(!should_sweep(&draft_with(Some(SubmissionStatus::Declined), Some(closed)), 1_800_000_000 + 29 * 24 * 3600));
+        assert!(should_sweep(&draft_with(Some(SubmissionStatus::Declined), Some(closed)), 1_800_000_000 + 30 * 24 * 3600));
+        assert!(!should_sweep(&draft_with(Some(SubmissionStatus::Expired), None), 1_800_000_000 + 99 * 24 * 3600));
+    }
+    #[test]
+    fn old_invitations_array_reads_as_ledger() {
+        let mut sub = draft_with(Some(SubmissionStatus::Accepted), None).submission.unwrap();
+        sub.invitations[1] = Some(InvitationStatus::Accepted);
+        sub.invitations[2] = Some(InvitationStatus::Uncertain);
+        migrate_ledger(&mut sub);
+        assert_eq!(sub.ledger.len(), 2);
+        assert!(sub.ledger.iter().all(|e| e.kind == LedgerKind::Invitation));
+        assert_eq!(sub.invitations[1], Some(InvitationStatus::Accepted));
+    }
+    #[test]
+    fn sweep_keeps_outcome_unknown_past_30_days_on_disk() {
+        let dir = std::env::temp_dir().join(format!("linchpin-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        set_now(1_800_000_000);
+        let store = DraftStore::open_with_clock(&dir, now).unwrap();
+        let d =
+            store.create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", b"%PDF".to_vec(), serde_json::json!({})).unwrap();
+        store.start_submission(&d.id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &d.revision, |_, _| Ok(vec![])).unwrap();
+        set_now(1_800_000_000 + 31 * 24 * 3600);
+        assert_eq!(store.sweep_expired().unwrap(), 0);
+        assert!(dir.join("drafts").join(format!("{}.bin", d.id)).exists());
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

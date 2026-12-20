@@ -14,6 +14,8 @@ use std::sync::Arc;
 use tower::ServiceExt;
 
 mod sign_drafts;
+mod sign_poller;
+mod sign_records;
 
 const HOST: &str = "firm.example.ts.net";
 const ADMIN_ID: &str = "00112233445566778899aabbccddeeff";
@@ -2223,6 +2225,12 @@ mod sign_relay {
         fn recipient_link(&self, _: &str, _: &str, _: u64) -> Result<zeroize::Zeroizing<String>, FirmError> {
             Ok(zeroize::Zeroizing::new("https://sign.example.invalid/sign/synthetic-token".into()))
         }
+        fn recipients_extended(&self, _: &str, _: &str) -> Result<linchpin_app::firm_sign::RecipientsExtended, FirmError> {
+            Err(FirmError::Unknown)
+        }
+        fn artifact(&self, _: &str, _: &str, _: linchpin_app::firm_sign::ArtifactKind) -> Result<linchpin_app::firm_sign::ArtifactReply, FirmError> {
+            Err(FirmError::Unknown)
+        }
     }
 
     /// Makes the firm destination lookup fail.
@@ -2251,6 +2259,7 @@ mod sign_relay {
             installation_id: "lps_11111111111111111111111111111111".into(),
             drafts: None,
             mail: None,
+            records: None,
         };
         let app = AppState {
             bridge: Arc::new(Stub(true)),

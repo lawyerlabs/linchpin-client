@@ -196,6 +196,7 @@ pub struct SignState {
     pub installation_id: String,
     pub drafts: Option<Arc<crate::sign_drafts::DraftStore>>,
     pub mail: Option<Arc<dyn linchpin_sendmail::MailTransport>>,
+    pub records: Option<Arc<crate::sign_records::RecordStore>>,
 }
 
 /// Browser Share wiring: session exchange, staff forwarder and the module.
@@ -259,6 +260,9 @@ pub fn routes(state: AppState) -> Router {
         .route("/app/sign/api/drafts/{id}/send", post(sign::send))
         .route("/app/sign/api/drafts/{id}/status", get(sign::status))
         .route("/app/sign/api/drafts/{id}/invitations", post(sign::invitations))
+        .route("/app/sign/api/records", get(sign::records_list))
+        .route("/app/sign/api/records/{id}", get(sign::record_meta).delete(sign::record_delete))
+        .route("/app/sign/api/records/{id}/{kind}", get(sign::record_artifact))
         .route("/app/share", get(share_frame))
         .route("/app/share/boot.js", get(share_asset))
         .route("/app/share/share.js", get(share_asset))
@@ -583,6 +587,8 @@ fn sign_firm_error(error: FirmError) -> Response {
         FirmError::NotSent => api_error(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable"),
         FirmError::Unknown => api_error(StatusCode::GATEWAY_TIMEOUT, "outcome_unknown"),
         FirmError::TooLarge => api_error(StatusCode::BAD_GATEWAY, "invalid_response"),
+        FirmError::Throttled => api_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+        FirmError::NotAccepted | FirmError::NotYourTurn => api_error(StatusCode::CONFLICT, "not_accepted"),
     }
 }
 
