@@ -41,6 +41,19 @@ twice. The image's y axis (top down) is also not flipped into PDF user space
 its boxes are in pixels and look correct. Markdown text is not affected. Fix it
 in `linchpin-libs` before anything consumes OCR geometry.
 
+*Fix:* `linchpin-libs` PR #6, released to `main` at `51e2b0f` (PR #7). It
+normalises pixels to the image's unit square, flips the row, and applies the
+image matrix once. `linchpin-client` PR #82 moves the pin. Check 3 re-run with
+the PR #82 build (OCR boxes, PDF user space):
+
+| Fixture (media box) | Top line | Bottom line | Max x+w / y+h |
+|---|---|---|---|
+| `scan.pdf` (595.2×841.92) | SAMPLE AGREEMENT y=793.6 | Signed y=456.8 | 477.0 / 808.7 |
+| `tiled.pdf` (1240×1754) | SAMPLE AGREEMENT y=1656.4 | Signed y=955.0 | 994.2 / 1685.0 |
+| `mixed.pdf` p1 (612×792) | INVOICE y=746.7 | Total 169.50 y=514.2 | 238.8 / 760.5 |
+
+Every box is inside its media box, and top lines have the larger `y`.
+
 **B. Finding: misleading message for an image without `--ocr`.** `convert-cli
 invoice.png` says "image input requires OCR, which is not available in this
 build". This build has OCR; the user did not pass `--ocr`. The CLI should say to
