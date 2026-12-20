@@ -1,7 +1,7 @@
 # Document conversion
 
-Status: Built, not released. Last updated 2026-12-20. Linux acceptance run:
-7 of 9 checks pass, 1 passes with a defect, MCP not built.
+Status: Built, not released. Linux acceptance verified the CLI, including the
+scanned-PDF position fix after the pin update. MCP was not built.
 
 There is no customer browser workflow for conversion yet. The existing
 `convert-cli` is an engineering and verification tool, not a supported way
@@ -38,10 +38,6 @@ for customers to access Linchpin.
   scope for v1 (OCR spike evidence, "Score").
 - **Text from scans comes out as one paragraph.** The words and their order are
   right, but line breaks and headings are lost.
-- **Word positions from scanned PDFs are wrong in the current pin.** The text
-  is correct, but the page positions in the `--json` output are not. The fix is
-  on `linchpin-libs` `main` at `51e2b0f`. It reaches `convert-cli` when
-  `linchpin-client` PR #82 moves the pin.
 - **The text-recognition model files must be supplied.** The tool never
   downloads them.
 - **Windows text recognition is unverified at run time.** The `linchpin-libs`
@@ -67,10 +63,8 @@ for customers to access Linchpin.
 
 ## Next
 
-1. Merge PR #82, which moves the pin to the word-position fix (acceptance
-   defect A). Then remove the word-position limit above.
-2. Fix the misleading `convert-cli` message for an image without `--ocr`
+1. Fix the misleading `convert-cli` message for an image without `--ocr`
    (acceptance finding B).
-3. Run text recognition on Windows and record the result.
-4. Define a browser workflow on the firm's Tailscale-only staff workspace
+2. Run text recognition on Windows and record the result.
+3. Define a browser workflow on the firm's Tailscale-only staff workspace
    before offering conversion to customers.
