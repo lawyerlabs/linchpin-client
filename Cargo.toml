@@ -11,7 +11,7 @@ license = "MIT OR Apache-2.0"
 rust-version = "1.95"
 
 [workspace.dependencies]
-doc-convert = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "ff74a16623151019307b189576c1cb3162036f2d", version = "=0.1.0" }
+doc-convert = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "51e2b0f64663b5a112bce8493bf78fb2cc20559c", version = "=0.1.0" }
 
 craft-platform = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0", default-features = false }
 craft-settings = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
