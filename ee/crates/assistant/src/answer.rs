@@ -3,6 +3,11 @@
 //!
 //! The guard pipeline is caller-supplied policy; this crate defines no
 //! stages. Every run passes through it before any provider call.
+//!
+//! Source (`Role::Tool`) messages must pass through the guard unrewritten:
+//! a rewrite would detach a source's text from the id and number that
+//! citations name, so any change to a source text fails closed instead.
+//! System and User rewrites remain allowed.
 
 use linchpin_guard::{BlockCode, Decision, GuardRequest, Message as GuardMessage, Pipeline, Role};
 
@@ -129,6 +134,11 @@ impl Answerer {
         };
         if rewritten.messages.len() != messages.len()
             || rewritten.messages.iter().zip(messages.iter()).any(|(guarded, original)| guarded.role != role_of(original))
+            || rewritten
+                .messages
+                .iter()
+                .zip(messages.iter())
+                .any(|(guarded, original)| matches!(original, ProviderMessage::Source { .. }) && guarded.text != original.text())
         {
             return Err(RunError::GuardRefused);
         }
@@ -159,10 +169,13 @@ fn with_text(original: &ProviderMessage, text: &str) -> ProviderMessage {
     }
 }
 
-/// Parse `[n]` markers (digits only) from the final text. Valid markers
-/// (1 ≤ n ≤ number of sources) become deduplicated citations in order of
-/// first use and stay in the text; every other marker is stripped and
-/// counted.
+/// Parse `[n]` markers from the final text. A marker is digits with
+/// optional surrounding whitespace inside the brackets (`[1]`, `[ 1]`,
+/// `[1 ]`); in-range markers (1 ≤ n ≤ number of sources) become
+/// deduplicated citations in order of first use and are normalized to
+/// `[n]` in the text, while out-of-range markers are stripped and counted.
+/// Brackets whose contents are not just digits and whitespace are not
+/// markers and pass through untouched.
 fn check_citations(text: String, sources: &[crate::request::Source]) -> Answer {
     let mut cleaned = String::with_capacity(text.len());
     let mut citations: Vec<Citation> = Vec::new();
@@ -172,15 +185,15 @@ fn check_citations(text: String, sources: &[crate::request::Source]) -> Answer {
         cleaned.push_str(&rest[..open]);
         let after_open = &rest[open + 1..];
         match after_open.find(']') {
-            Some(close) if !after_open[..close].is_empty() && after_open[..close].bytes().all(|b| b.is_ascii_digit()) => {
-                let marker = after_open[..close].parse::<usize>().ok();
+            Some(close) if !after_open[..close].trim_ascii().is_empty() && after_open[..close].trim_ascii().bytes().all(|b| b.is_ascii_digit()) => {
+                let marker = after_open[..close].trim_ascii().parse::<usize>().ok();
                 match marker.filter(|n| *n >= 1 && *n <= sources.len()) {
                     Some(n) => {
                         if !citations.iter().any(|citation| citation.marker == n) {
                             citations.push(Citation { marker: n, source_id: sources[n - 1].id.clone() });
                         }
                         cleaned.push('[');
-                        cleaned.push_str(&after_open[..close]);
+                        cleaned.push_str(&n.to_string());
                         cleaned.push(']');
                     }
                     None => {

@@ -71,6 +71,29 @@ impl ChatProvider for ScriptedProvider {
     }
 }
 
+/// Provider whose call count stays observable after the answerer drops it.
+struct CountingProvider {
+    calls: Arc<Mutex<usize>>,
+}
+
+impl CountingProvider {
+    fn new() -> (Self, Arc<Mutex<usize>>) {
+        let calls = Arc::new(Mutex::new(0usize));
+        (Self { calls: Arc::clone(&calls) }, calls)
+    }
+}
+
+impl ChatProvider for CountingProvider {
+    fn complete(&self, _messages: &[ProviderMessage], _sink: &mut dyn FnMut(&str) -> ControlFlow<()>) -> Result<String, ProviderError> {
+        *self.calls.lock().unwrap() += 1;
+        Ok(String::new())
+    }
+}
+
+fn assert_zero_calls(calls: &Arc<Mutex<usize>>) {
+    assert_eq!(*calls.lock().unwrap(), 0, "provider must not be called");
+}
+
 // ---------- guard stages ----------
 
 struct BlockingStage;
@@ -135,6 +158,21 @@ impl Stage for SwapFirstTwoStage {
     }
 }
 
+struct SwapSourceTextsStage;
+
+impl Stage for SwapSourceTextsStage {
+    fn name(&self) -> &'static str {
+        "swap-sources"
+    }
+    fn run(&self, mut request: GuardRequest) -> Result<StageOutcome, GuardError> {
+        let tool_indexes: Vec<usize> = request.messages.iter().enumerate().filter(|(_, m)| m.role == Role::Tool).map(|(i, _)| i).collect();
+        if let [first, second, ..] = tool_indexes[..] {
+            request.messages.swap(first, second);
+        }
+        Ok(StageOutcome::Continue(request))
+    }
+}
+
 struct RoleRecordingStage {
     seen: Arc<Mutex<Vec<Role>>>,
 }
@@ -170,11 +208,12 @@ fn invalid_requests_make_zero_provider_calls() {
     }
     // Oversized source set: within field limits, over the byte budget.
     let request = req("hi", vec![src("a", &"x".repeat(MAX_BYTES + 1))]);
-    let provider = ScriptedProvider::ok(vec!["never".to_owned()]);
+    let (provider, calls) = CountingProvider::new();
     let answerer = Answerer::new(Box::new(provider), pass_pipeline(), MAX_BYTES);
     let (_deltas, mut sink) = collect_sink();
     let err = answerer.answer("req-1", &request, &mut sink).unwrap_err();
     assert_eq!(err.reason(), "too_large");
+    assert_zero_calls(&calls);
 }
 
 #[test]
@@ -201,32 +240,46 @@ fn invalid_requests_never_reach_the_provider() {
 
 #[test]
 fn blocking_stage_makes_zero_calls() {
-    let provider = ScriptedProvider::ok(vec!["never".to_owned()]);
+    let (provider, calls) = CountingProvider::new();
     let pipeline = Pipeline::builder().stage(BlockingStage).build();
     let answerer = Answerer::new(Box::new(provider), pipeline, MAX_BYTES);
     let (_deltas, mut sink) = collect_sink();
     let err = answerer.answer("req-1", &req("hi", vec![src("a", "text")]), &mut sink).unwrap_err();
     assert_eq!(err.reason(), "guard_refused");
+    assert_zero_calls(&calls);
 }
 
 #[test]
 fn erroring_stage_fails_closed() {
-    let provider = ScriptedProvider::ok(vec!["never".to_owned()]);
+    let (provider, calls) = CountingProvider::new();
     let pipeline = Pipeline::builder().stage(ErrorStage).build();
     let answerer = Answerer::new(Box::new(provider), pipeline, MAX_BYTES);
     let (_deltas, mut sink) = collect_sink();
     let err = answerer.answer("req-1", &req("hi", vec![src("a", "text")]), &mut sink).unwrap_err();
     assert_eq!(err.reason(), "guard_refused");
+    assert_zero_calls(&calls);
 }
 
 #[test]
 fn pipeline_max_len_block_is_too_large() {
-    let provider = ScriptedProvider::ok(vec!["never".to_owned()]);
+    let (provider, calls) = CountingProvider::new();
     let pipeline = Pipeline::builder().max_len(1).build();
     let answerer = Answerer::new(Box::new(provider), pipeline, MAX_BYTES);
     let (_deltas, mut sink) = collect_sink();
     let err = answerer.answer("req-1", &req("hi", vec![src("a", "text")]), &mut sink).unwrap_err();
     assert_eq!(err.reason(), "too_large");
+    assert_zero_calls(&calls);
+}
+
+#[test]
+fn stage_swapping_source_texts_fails_closed() {
+    let (provider, calls) = CountingProvider::new();
+    let pipeline = Pipeline::builder().stage(SwapSourceTextsStage).build();
+    let answerer = Answerer::new(Box::new(provider), pipeline, MAX_BYTES);
+    let (_deltas, mut sink) = collect_sink();
+    let err = answerer.answer("req-1", &req("hi", vec![src("a", "first"), src("b", "second")]), &mut sink).unwrap_err();
+    assert_eq!(err.reason(), "guard_refused");
+    assert_zero_calls(&calls);
 }
 
 #[test]
@@ -309,6 +362,42 @@ fn invented_marker_is_stripped_and_partial() {
     assert_eq!(answer.removed_citations, 1);
     assert!(!answer.text.contains("[7]"));
     assert!(answer.text.contains("[1]"));
+}
+
+#[test]
+fn malformed_out_of_range_markers_are_stripped_and_counted() {
+    let answer = answer_with(
+        Box::new(ScriptedProvider::ok(vec!["It ends in March [1] and the sky is blue [7 ] or [ 9].".to_owned()])),
+        pass_pipeline(),
+        &req("when?", vec![src("lease", "ends"), src("rent", "monthly")]),
+    )
+    .unwrap();
+    assert_eq!(answer.support, Support::Partial);
+    assert_eq!(answer.removed_citations, 2);
+    assert!(!answer.text.contains("[7"));
+    assert!(!answer.text.contains("[ 9"));
+    assert!(answer.text.contains("[1]"));
+}
+
+#[test]
+fn malformed_in_range_markers_are_normalized_and_counted_valid() {
+    let answer = answer_with(
+        Box::new(ScriptedProvider::ok(vec!["It ends in March [ 1 ] and rent [2 ].".to_owned()])),
+        pass_pipeline(),
+        &req("when?", vec![src("lease", "ends"), src("rent", "monthly")]),
+    )
+    .unwrap();
+    assert_eq!(answer.support, Support::Supported);
+    assert_eq!(answer.removed_citations, 0);
+    assert_eq!(
+        answer.citations,
+        vec![
+            linchpin_assistant::Citation { marker: 1, source_id: "lease".to_owned() },
+            linchpin_assistant::Citation { marker: 2, source_id: "rent".to_owned() },
+        ]
+    );
+    assert!(answer.text.contains("[1]") && answer.text.contains("[2]"));
+    assert!(!answer.text.contains("[ 1") && !answer.text.contains("[2 ]"));
 }
 
 #[test]
