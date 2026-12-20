@@ -2,8 +2,9 @@
 //! threading. Body text and attachments are exposed for later steps; quoted
 //! reply text creates no facts.
 
+use base64::Engine;
 use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone};
-use mail_parser::{HeaderName, Message, MessageParser, MimeHeaders};
+use mail_parser::{HeaderName, HeaderValue, Message, MessageParser, MessagePart, MimeHeaders};
 use sha2::{Digest, Sha256};
 
 use crate::{Abstention, AbstentionReason, Added, Graph, GraphError, Id, Locator, Mention, Provenance, Source, SourceKind, When};
@@ -262,6 +263,181 @@ pub fn body_text(bytes: &[u8]) -> Option<String> {
     let msg = parse(bytes).ok()?;
     let raw = if let Some(text) = msg.body_text(0) { text.into_owned() } else { strip_html(&msg.body_html(0)?) };
     Some(clean_quotes(&raw))
+}
+
+/// Why an exact MIME text range could not be resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MimeTextError {
+    InvalidMessage,
+    InvalidPart,
+    UnsupportedEncoding,
+    InvalidText,
+    InvalidRange,
+}
+
+impl std::fmt::Display for MimeTextError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidMessage => "invalid email message",
+            Self::InvalidPart => "invalid or ambiguous MIME part",
+            Self::UnsupportedEncoding => "unsupported MIME content or encoding",
+            Self::InvalidText => "invalid or lossy MIME text",
+            Self::InvalidRange => "invalid MIME text range",
+        })
+    }
+}
+
+impl std::error::Error for MimeTextError {}
+
+fn strict_quoted_printable(raw: &[u8]) -> Option<Vec<u8>> {
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] != b'=' {
+            i += 1;
+        } else if raw.get(i + 1) == Some(&b'\n') {
+            i += 2;
+        } else if raw.get(i + 1..i + 3) == Some(b"\r\n")
+            || (raw.get(i + 1).is_some_and(u8::is_ascii_hexdigit) && raw.get(i + 2).is_some_and(u8::is_ascii_hexdigit))
+        {
+            i += 3;
+        } else {
+            return None;
+        }
+    }
+    mail_parser::decoders::quoted_printable::quoted_printable_decode(raw)
+}
+
+fn transfer_encoding<'a>(part: &'a MessagePart<'_>) -> Result<&'a str, MimeTextError> {
+    let mut encodings = part.headers.iter().filter(|h| h.name == HeaderName::ContentTransferEncoding);
+    let encoding = match encodings.next() {
+        Some(header) => match &header.value {
+            HeaderValue::Text(value) => value.as_ref(),
+            _ => return Err(MimeTextError::InvalidPart),
+        },
+        None => "7bit",
+    };
+    if encodings.next().is_some() { Err(MimeTextError::InvalidPart) } else { Ok(encoding) }
+}
+
+fn extended_parameter(part: &MessagePart<'_>, bytes: &[u8], name: &[u8]) -> bool {
+    // shortcut: quoted values containing this spelling also abstain; parse raw parameters to lift this limit.
+    part.headers.iter().filter(|h| h.name == HeaderName::ContentType).any(|header| {
+        bytes.get(header.offset_field as usize..header.offset_end as usize).is_none_or(|raw| {
+            raw.windows(name.len()).enumerate().any(|(i, w)| {
+                w.eq_ignore_ascii_case(name)
+                    && raw.get(i + name.len()..).is_some_and(|tail| tail.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'*'))
+            })
+        })
+    })
+}
+
+fn valid_multipart(part: &MessagePart<'_>, bytes: &[u8]) -> bool {
+    if part.is_encoding_problem || part.headers.iter().filter(|h| h.name == HeaderName::ContentType).count() != 1 {
+        return false;
+    }
+    let Some(content_type) = part.content_type() else { return false };
+    if !content_type.ctype().eq_ignore_ascii_case("multipart")
+        || content_type.attributes().into_iter().flatten().filter(|a| a.name.eq_ignore_ascii_case("boundary")).count() != 1
+        || content_type.attributes().into_iter().flatten().any(|a| a.name.to_ascii_lowercase().starts_with("boundary*"))
+        || extended_parameter(part, bytes, b"boundary")
+    {
+        return false;
+    }
+    transfer_encoding(part).is_ok_and(|encoding| ["7bit", "8bit", "binary"].iter().any(|permitted| encoding.eq_ignore_ascii_case(permitted)))
+}
+
+/// Return the exact decoded text of an email's text/plain MIME part.
+///
+/// Only the exact US-ASCII and UTF-8 charset names are accepted; HTML and
+/// other charsets abstain.
+/// The transfer-decoded original must agree byte-for-byte with the parser's
+/// part contents. This detects lossy text decoding, but does not verify the
+/// source's identity or the meaning of the returned text.
+pub fn mime_text_part(bytes: &[u8], path: &[usize]) -> Result<String, MimeTextError> {
+    if bytes.len() > u32::MAX as usize {
+        return Err(MimeTextError::InvalidMessage);
+    }
+    let msg = parse(bytes).map_err(|_| MimeTextError::InvalidMessage)?;
+    let mut part = msg.parts.first().ok_or(MimeTextError::InvalidMessage)?;
+    for index in path {
+        if !valid_multipart(part, bytes) {
+            return Err(MimeTextError::InvalidPart);
+        }
+        let id = *part.sub_parts().and_then(|children| children.get(*index)).ok_or(MimeTextError::InvalidPart)?;
+        part = msg.parts.get(id as usize).ok_or(MimeTextError::InvalidPart)?;
+    }
+    if part.is_encoding_problem || part.sub_parts().is_some() {
+        return Err(MimeTextError::InvalidPart);
+    }
+    let mut content_headers = part.headers.iter().filter(|h| h.name == HeaderName::ContentType);
+    let content_header = content_headers.next();
+    if content_headers.next().is_some() {
+        return Err(MimeTextError::InvalidPart);
+    }
+    if !matches!(part.body, mail_parser::PartType::Text(_)) {
+        return Err(MimeTextError::UnsupportedEncoding);
+    }
+    let content_type = match content_header {
+        Some(_) => Some(part.content_type().ok_or(MimeTextError::InvalidPart)?),
+        None => None,
+    };
+    if content_type.is_some_and(|ct| !ct.ctype().eq_ignore_ascii_case("text") || !ct.subtype().is_some_and(|s| s.eq_ignore_ascii_case("plain"))) {
+        return Err(MimeTextError::UnsupportedEncoding);
+    }
+    if extended_parameter(part, bytes, b"charset") {
+        return Err(MimeTextError::UnsupportedEncoding);
+    }
+    let mut charsets =
+        content_type.into_iter().flat_map(|ct| ct.attributes().into_iter().flatten()).filter(|a| a.name.eq_ignore_ascii_case("charset"));
+    let charset = charsets.next().map_or("us-ascii", |a| a.value.as_ref());
+    if charsets.next().is_some() {
+        return Err(MimeTextError::InvalidPart);
+    }
+    let ascii = charset.eq_ignore_ascii_case("us-ascii");
+    if !ascii && !charset.eq_ignore_ascii_case("utf-8") {
+        return Err(MimeTextError::UnsupportedEncoding);
+    }
+    let encoding = transfer_encoding(part)?;
+    let raw = bytes.get(part.offset_body as usize..part.offset_end as usize).ok_or(MimeTextError::InvalidPart)?;
+    let decoded = if encoding.eq_ignore_ascii_case("base64") {
+        let mut compact = Vec::with_capacity(raw.len());
+        let mut padding = false;
+        let mut trailing_space = false;
+        for &byte in raw {
+            if matches!(byte, b' ' | b'\t' | b'\r' | b'\n') {
+                trailing_space |= padding;
+            } else {
+                if trailing_space {
+                    return Err(MimeTextError::InvalidText);
+                }
+                padding |= byte == b'=';
+                compact.push(byte);
+            }
+        }
+        base64::engine::general_purpose::STANDARD.decode(compact).map_err(|_| MimeTextError::InvalidText)?
+    } else if encoding.eq_ignore_ascii_case("quoted-printable") {
+        strict_quoted_printable(raw).ok_or(MimeTextError::InvalidText)?
+    } else if encoding.eq_ignore_ascii_case("7bit") || encoding.eq_ignore_ascii_case("8bit") {
+        if encoding.eq_ignore_ascii_case("7bit") && !raw.is_ascii() {
+            return Err(MimeTextError::InvalidText);
+        }
+        raw.to_vec()
+    } else {
+        return Err(MimeTextError::UnsupportedEncoding);
+    };
+    if (ascii && !decoded.is_ascii()) || decoded != part.contents() {
+        return Err(MimeTextError::InvalidText);
+    }
+    String::from_utf8(decoded).map_err(|_| MimeTextError::InvalidText)
+}
+
+/// Resolve a half-open UTF-8 byte range in [`mime_text_part`]'s output.
+pub fn mime_text_span(bytes: &[u8], path: &[usize], start: usize, end: usize) -> Result<String, MimeTextError> {
+    let text = mime_text_part(bytes, path)?;
+    if start >= end {
+        return Err(MimeTextError::InvalidRange);
+    }
+    text.get(start..end).map(str::to_owned).ok_or(MimeTextError::InvalidRange)
 }
 
 /// One attachment occurrence in a parsed message, with its stable

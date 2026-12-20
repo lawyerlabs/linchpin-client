@@ -1,7 +1,7 @@
 //! Step 2 acceptance: `.eml` adapter, threading, quotes, abstentions.
 //! All fixtures are synthetic.
 
-use linchpin_graph::email::{attachments, body_text, ingest_eml, thread_of};
+use linchpin_graph::email::{MimeTextError, attachments, body_text, ingest_eml, mime_text_part, mime_text_span, thread_of};
 use linchpin_graph::{AbstentionReason, Graph, Id};
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -54,6 +54,65 @@ fn quoted_text_adds_no_events_and_is_absent_from_body() {
     assert!(!body.contains("signing date is confirmed"));
     assert!(!body.contains('>'));
     assert_eq!(g.events().len(), before);
+}
+
+#[test]
+fn exact_mime_spans_resolve_transfer_decoded_plain_text() {
+    let plain = b"Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\nHello caf\xc3\xa9";
+    assert_eq!(mime_text_part(plain, &[]).unwrap(), "Hello caf\u{e9}");
+    assert_eq!(mime_text_span(plain, &[], 6, 11).unwrap(), "caf\u{e9}");
+    assert_eq!(mime_text_span(plain, &[], 10, 11), Err(MimeTextError::InvalidRange));
+    let base64 = b"Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nSGVsbG8gY2Fmw6k=";
+    assert_eq!(mime_text_span(base64, &[], 6, 11).unwrap(), "caf\u{e9}");
+    let padded = b"Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\nQQ==\r\n";
+    assert_eq!(mime_text_span(padded, &[], 0, 1).unwrap(), "A");
+    let qp = b"Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nHello caf=C3=A9";
+    assert_eq!(mime_text_span(qp, &[], 6, 11).unwrap(), "caf\u{e9}");
+
+    let nested = fixture("nested-attachments.eml");
+    assert_eq!(mime_text_span(&nested, &[0, 1], 0, 5).unwrap(), "first");
+    assert_eq!(mime_text_span(&nested, &[0, 2], 0, 6), Err(MimeTextError::UnsupportedEncoding));
+    assert_eq!(mime_text_span(&nested, &[3], 0, 1), Err(MimeTextError::InvalidPart));
+    assert_eq!(mime_text_span(&nested, &[], 0, 1), Err(MimeTextError::InvalidPart));
+    let ambiguous_parent = String::from_utf8(nested).unwrap().replace(
+        "Content-Type: multipart/related; boundary=\"related-boundary\"",
+        "Content-Type: multipart/related; boundary=\"related-boundary\"\nContent-Type: multipart/mixed; boundary=\"other\"",
+    );
+    assert_eq!(mime_text_span(ambiguous_parent.as_bytes(), &[0, 1], 0, 5), Err(MimeTextError::InvalidPart));
+}
+
+#[test]
+fn mime_spans_reject_lossy_ambiguous_or_unsupported_content() {
+    let invalid_utf8 = b"Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\nabc\xff";
+    assert_eq!(mime_text_span(invalid_utf8, &[], 0, 3), Err(MimeTextError::InvalidText));
+    let wrong_ascii = b"Content-Type: text/plain; charset=us-ascii\r\nContent-Transfer-Encoding: 8bit\r\n\r\ncaf\xc3\xa9";
+    assert_eq!(mime_text_span(wrong_ascii, &[], 0, 3), Err(MimeTextError::InvalidText));
+    let html = b"Content-Type: text/html; charset=utf-8\r\n\r\n<b>hello</b>";
+    assert_eq!(mime_text_span(html, &[], 0, 1), Err(MimeTextError::UnsupportedEncoding));
+    let unknown_charset = b"Content-Type: text/plain; charset=iso-8859-1\r\n\r\nhello";
+    assert_eq!(mime_text_span(unknown_charset, &[], 0, 1), Err(MimeTextError::UnsupportedEncoding));
+    let duplicate = b"Content-Type: text/plain; charset=utf-8\r\nContent-Type: text/html\r\n\r\nhello";
+    assert_eq!(mime_text_span(duplicate, &[], 0, 1), Err(MimeTextError::InvalidPart));
+    let duplicate_charset = b"Content-Type: text/plain; charset=utf-8; charset=us-ascii\r\n\r\nhello";
+    assert_eq!(mime_text_span(duplicate_charset, &[], 0, 1), Err(MimeTextError::InvalidPart));
+    let duplicate_transfer = b"Content-Type: text/plain\r\nContent-Transfer-Encoding: 7bit\r\nContent-Transfer-Encoding: base64\r\n\r\nhello";
+    assert_eq!(mime_text_span(duplicate_transfer, &[], 0, 1), Err(MimeTextError::InvalidPart));
+    let unknown_transfer = b"Content-Type: text/plain\r\nContent-Transfer-Encoding: x-unknown\r\n\r\nhello";
+    assert_eq!(mime_text_span(unknown_transfer, &[], 0, 1), Err(MimeTextError::UnsupportedEncoding));
+    let list_transfer = b"Content-Type: text/plain\r\nContent-Transfer-Encoding: 7bit, base64\r\n\r\nSGVsbG8=";
+    assert!(mime_text_span(list_transfer, &[], 0, 1).is_err());
+    let split_padding = b"Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\nQQ = =\r\n";
+    assert!(mime_text_span(split_padding, &[], 0, 1).is_err());
+    let split_charset = b"Content-Type: text/plain; charset*0=utf-; charset*1=8\r\n\r\nhello";
+    assert!(mime_text_span(split_charset, &[], 0, 1).is_err());
+    let folded_charset = b"Content-Type: text/plain; charset\r\n *0=utf-; charset *1=8\r\n\r\nhello";
+    assert!(mime_text_span(folded_charset, &[], 0, 1).is_err());
+    let utf8_alias = b"Content-Type: text/plain; charset=utf8\r\n\r\nhello";
+    assert_eq!(mime_text_span(utf8_alias, &[], 0, 1), Err(MimeTextError::UnsupportedEncoding));
+    let bad_base64 = b"Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nSGVsbG8!";
+    assert!(mime_text_span(bad_base64, &[], 0, 1).is_err());
+    let bad_qp = b"Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nhello=";
+    assert!(mime_text_span(bad_qp, &[], 0, 1).is_err());
 }
 
 #[test]
