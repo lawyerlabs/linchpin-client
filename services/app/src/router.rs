@@ -997,7 +997,6 @@ async fn page_state(s: &AppState, headers: &HeaderMap) -> PageState {
     PageState { firm, tls, destination, destination_checked_at, invite }
 }
 
-/// Administrator-only destination after initial sign-in.
 const ONBOARDING_SECTIONS: [(&str, &str); 7] = [
     ("/app/admin/people", "People & access"),
     ("/app/admin/signing", "Signing setup"),
@@ -1013,13 +1012,14 @@ fn onboarding_checklist_html() -> String {
     // service supplies explicit verification evidence, every item is unverified.
     let items = ONBOARDING_SECTIONS
         .iter()
-        .map(|(href, label)| format!("<li><a href=\"{href}\">{label}</a> <span class=\"status\">Not verified</span></li>"))
+        .map(|(href, label)| format!("<li><a href=\"{href}\">{}</a> <span class=\"status\">Not verified</span></li>", html_escape(label)))
         .collect::<String>();
     format!(
         "<h1>Get started with Linchpin</h1><p>This is the firm setup checklist. Each section is verified only by its owning service.</p><ol aria-label=\"Firm setup checklist\">{items}</ol>"
     )
 }
 
+/// Administrator-only destination after initial sign-in.
 async fn admin_onboarding(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let (token, _) = match admin_gate(&s, &headers).await {
         Ok(token) => token,
