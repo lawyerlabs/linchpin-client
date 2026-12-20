@@ -18,20 +18,21 @@ GROUPS = {
 def select(metadata, root, paths, product="all"):
     if product not in ("all", *GROUPS):
         raise ValueError("Unknown app selection")
+    root = Path(root)
     packages = {p["name"]: p for p in metadata["packages"]}
-    # linchpin-graph lands with its crate (PR #72); until then it is the
-    # only group package that may be absent. Any other missing group
-    # package is a real metadata/workspace error and must not be masked.
     missing = {name for names in GROUPS.values() for name in names if name not in packages}
-    if missing - {"linchpin-graph"}:
-        raise ValueError(f"Group packages missing from workspace metadata: {sorted(missing - {'linchpin-graph'})}")
+    # Allow CI to land before PR #72, but do not silently skip graph checks
+    # when the crate is present or graph checks were requested explicitly.
+    if product != "graph" and not (root / "ee/crates/graph/Cargo.toml").is_file():
+        missing.discard("linchpin-graph")
+    if missing:
+        raise ValueError(f"Group packages missing from workspace metadata: {sorted(missing)}")
     available = [group for group, names in GROUPS.items() if all(name in packages for name in names)]
     if paths is None or any(
         p in ("Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain", "rust-toolchain.toml")
         or p.startswith((".cargo/", ".github/")) for p in paths
     ):
-        return available if product == "all" else ([product] if product in available else [])
-    root = Path(root)
+        return available if product == "all" else [product]
     directories = {Path(p["manifest_path"]).parent: name for name, p in packages.items()}
     owners = {str(directory.relative_to(root)): name for directory, name in directories.items()}
     changed = set()
