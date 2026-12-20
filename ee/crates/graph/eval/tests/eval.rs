@@ -246,6 +246,36 @@ fn body_event_diagnostics_require_verified_gold_and_exact_cited_text() {
 }
 
 #[test]
+fn body_diagnostics_suppress_unverified_predicted_events() {
+    use sha2::{Digest, Sha256};
+    let (dir, gold) = load_corpus(&corpus_dir()).unwrap().into_iter().find(|(_, g)| g.matter == "matter-02-cc-alias").unwrap();
+    let fact = &gold.body_facts[0];
+    let span = fact.source_span.as_ref().unwrap();
+    let bytes = std::fs::read(dir.join(&span.email)).unwrap();
+    let hash: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let mut graph = Graph::new();
+    // Wrong source hash: prediction bytes cannot be verified, while the
+    // gold quote (checked against its own annotated hash) still verifies.
+    let src = graph.add_source(Source::new(SourceKind::Email, &span.email, "00")).unwrap();
+    let _ = hash;
+    let bad = Mention {
+        source: src,
+        locator: Locator::MimeText { path: span.mime_part.clone(), start: span.start, end: span.end },
+        text: fact.evidence.clone(),
+        provenance: Provenance::Model,
+        confidence: None,
+    };
+    let id = match graph.add_event(&fact.label, When::Day { date: fact.date.unwrap() }, vec![], vec![bad]).unwrap() {
+        Added::Recorded(id) => id,
+        other => panic!("unexpected {other:?}"),
+    };
+    let report = score_body_events(&gold, &graph, &[id], Some(&dir)).unwrap();
+    assert_eq!(report.unverified_gold_events, 0);
+    assert_eq!(report.unverified_events, 1);
+    assert_eq!(report.date_accuracy, None);
+}
+
+#[test]
 fn body_diagnostics_suppress_unverified_predicted_relative_dates() {
     use sha2::{Digest, Sha256};
     let (dir, gold) = load_corpus(&corpus_dir()).unwrap().into_iter().find(|(_, g)| g.matter == "matter-02-cc-alias").unwrap();

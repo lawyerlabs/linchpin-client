@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+pub mod corpus_spike;
 pub mod spike;
 
 use chrono::NaiveDate;
@@ -534,6 +535,7 @@ pub fn score_body_events(gold: &Gold, graph: &Graph, event_ids: &[Id], root: Opt
         && report.unresolved_gold_events == 0
         && report.unverified_relative_gold_events == 0
         && report.unverified_relative_predictions == 0
+        && report.unverified_events == 0
     {
         report.date_accuracy = Some(report.date_correct as f64 / denominator as f64);
     }

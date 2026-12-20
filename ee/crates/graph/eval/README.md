@@ -93,3 +93,24 @@ prediction; omitting one would make the diagnostic incomplete. This function
 does not assess participant correctness or abstentions, prove semantic truth,
 or report a qualification pass. The regular baseline still leaves all body
 facts pending.
+
+## Synthetic corpus model smoke run
+
+```sh
+scripts/cargo-local.sh run --manifest-path ee/crates/graph/eval/Cargo.toml \
+  --bin corpus-spike --locked -- 127.0.0.1:8914
+```
+
+Developer-only: sends only compile-time bundled synthetic email text parts
+to a literal loopback `glimmer-multi` endpoint. No caller files, content,
+credentials or gold annotations are sent, and no candidate becomes a usable
+graph fact. On-disk scoring sources are checked against the bundled bytes
+before extraction, before scoring and after scoring; this does not prevent
+concurrent replacement, so keep the corpus unchanged during a run. Exit 0
+means processing completed only — it does not imply any metric passed, and
+a matter may still be unscored (`date_accuracy: null`). Unscored outputs
+(invalid/unanchored abstentions, unknown or non-event candidates, duplicate
+event occurrences merged by graph identity, unmatched or unverified
+predicted events) suppress the affected date accuracy. The attempted-part p95 is diagnostic
+only and excludes skipped parts and attachment conversion. `qualification`
+is always false; this does not qualify other formats or network isolation.
