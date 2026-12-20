@@ -103,7 +103,7 @@ fn production_verifier_rejects_the_pilot_envelope() {
 
 #[cfg(feature = "windows-pilot")]
 #[test]
-fn configured_pilot_key_verifies_only_the_synthetic_release() {
+fn legacy_pilot_image_role_is_refused() {
     let envelope = include_bytes!("../../tests/fixtures/synthetic-windows-pilot-release.json");
     // The legacy pilot envelope remains a fixture for explicit rejection: its
     // schema-2 image role is no longer the signed `app` role.
