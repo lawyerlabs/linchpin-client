@@ -656,6 +656,21 @@ impl Graph {
                 return Err(GraphError::InvalidJson(format!("invalid source reference {}", id.0)));
             }
         }
+        let mut checked = std::collections::HashSet::new();
+        for id in self.sources.keys() {
+            let mut path = std::collections::HashSet::new();
+            let mut current = id;
+            while !checked.contains(current) {
+                if !path.insert(current) {
+                    return Err(GraphError::InvalidJson(format!("cyclic source parent chain at {}", current.0)));
+                }
+                match self.sources.get(current).and_then(|source| source.parent.as_ref()) {
+                    Some(parent) => current = parent,
+                    None => break,
+                }
+            }
+            checked.extend(path);
+        }
         for (id, e) in &self.entities {
             if id != &e.id {
                 return Err(GraphError::UnknownEntity(e.id.clone()));
