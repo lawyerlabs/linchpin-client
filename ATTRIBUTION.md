@@ -179,6 +179,7 @@ Archived first-party study snapshots (HTML bytes unchanged; checksums and origin
 | --- | --- | --- |
 | `zbus` 5.19.0 | Unmodified crates.io release, pinned in `Cargo.lock`; https://crates.io/crates/zbus | MIT; native identity protocol, protected storage or vetted cryptography |
 | `ureq` 3.5.0 | Unmodified crates.io release, pinned in `Cargo.lock`; https://crates.io/crates/ureq | MIT OR Apache-2.0; native identity protocol, protected storage or vetted cryptography |
+| `ureq` 3.5.0 in the graph evaluator | Unmodified crates.io release, pinned in `ee/crates/graph/eval/Cargo.lock`; https://crates.io/crates/ureq | MIT OR Apache-2.0; synthetic loopback model transport |
 | `subtle` 2.6.1 | Unmodified crates.io release, pinned in `Cargo.lock`; https://crates.io/crates/subtle | BSD-3-Clause; native identity protocol, protected storage or vetted cryptography |
 | `aes-gcm` 0.11.1 | Unmodified crates.io release, pinned in `Cargo.lock`; https://crates.io/crates/aes-gcm | Apache-2.0 OR MIT; native identity protocol, protected storage or vetted cryptography |
 | `hkdf` 0.13.0 | Unmodified crates.io release, pinned in `Cargo.lock`; https://crates.io/crates/hkdf | MIT OR Apache-2.0; native identity protocol, protected storage or vetted cryptography |

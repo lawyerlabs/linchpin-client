@@ -31,6 +31,17 @@ cargo run --manifest-path ee/crates/graph/eval/Cargo.toml
 Detached from the workspace on purpose (own `[workspace]` and lockfile);
 integrate into the workspace only when the operator decides.
 
+An additional `spike` binary sends only a bundled synthetic fixture to a
+literal loopback model endpoint, with proxies and redirects disabled. It
+returns pending candidates and source byte offsets, not reviewed facts.
+Its transport timeout is not the performance gate. Neither a successful
+call nor an anchored quote establishes semantic support or qualification.
+
+```sh
+# Replace 1234 with the local model endpoint's port.
+cargo run --manifest-path ee/crates/graph/eval/Cargo.toml --bin spike -- 127.0.0.1:1234
+```
+
 ## What this does and does not prove
 
 Scores 1.0 on header gold prove the harness and corpus agree with the
