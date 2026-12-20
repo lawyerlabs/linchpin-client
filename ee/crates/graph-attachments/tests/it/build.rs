@@ -7,7 +7,7 @@ use std::process::Command;
 use linchpin_graph::Graph;
 
 fn fixture(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{}/tests/it/fixtures/thread/{name}", env!("CARGO_MANIFEST_DIR"))).expect(name)
+    std::fs::read(format!("{}/../graph/tests/it/fixtures/thread/{name}", env!("CARGO_MANIFEST_DIR"))).expect(name)
 }
 
 fn scratch(name: &str) -> PathBuf {

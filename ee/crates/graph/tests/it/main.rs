@@ -2,7 +2,6 @@
 //! All data is synthetic.
 
 mod attachment;
-mod build;
 mod email;
 mod resolve;
 mod structured;
