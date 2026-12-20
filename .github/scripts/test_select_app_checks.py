@@ -1,5 +1,6 @@
 """Guard affected-app selection, including transitive test dependencies."""
 
+import copy
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +25,7 @@ class SelectionTests(unittest.TestCase):
         }
         names.add("linchpin-theme")
         locations.update({name: "crates/" + name.removeprefix("linchpin-") for name in names if name not in locations})
+        self.locations = locations
         graph = {name: [] for name in names}
         graph["linchpin-sign"] = ["linchpin-workspace"]
         graph["linchpin-admin"] = ["linchpin-workspace", "linchpin-share-client", "linchpin-share-server"]
@@ -40,6 +42,31 @@ class SelectionTests(unittest.TestCase):
 
     def selected(self, paths, product="all"):
         return selection.select(self.metadata, self.root, paths, product)
+
+    def test_browser_package_names_follow_current_manifest_directories(self):
+        resolved = selection.resolved_groups(self.metadata, self.root)
+        self.assertEqual(resolved["linchpin-web"][:2], ["linchpin-web", "linchpin-web-share-module"])
+
+    def test_browser_package_names_follow_t0b_manifest_directories(self):
+        metadata = copy.deepcopy(self.metadata)
+        replacements = {
+            "linchpin-web": ("linchpin-app", "services/app"),
+            "linchpin-web-share-module": ("linchpin-app-share-module", "services/app/share-module"),
+        }
+        for package in metadata["packages"]:
+            replacement = replacements.get(package["name"])
+            if replacement:
+                package["name"], relative_directory = replacement
+                package["manifest_path"] = str(self.root / relative_directory / "Cargo.toml")
+        for package in metadata["packages"]:
+            for dependency in package["dependencies"]:
+                for old_name, (new_name, _) in replacements.items():
+                    if dependency.get("path", "").endswith(self.locations[old_name]):
+                        dependency["path"] = str(self.root / replacements[old_name][1])
+        resolved = selection.resolved_groups(metadata, self.root)
+        self.assertEqual(resolved["linchpin-web"][:2], ["linchpin-app", "linchpin-app-share-module"])
+        self.assertEqual(selection.select(metadata, self.root, ["services/app/src/router.rs"]), ["linchpin-web"])
+        self.assertEqual(selection.select(metadata, self.root, ["services/app/share-module/src/lib.rs"]), ["linchpin-web"])
 
     def test_local_edit_selects_only_its_app(self):
         self.assertEqual(self.selected(["apps/sign/src/ui.rs"]), ["sign"])
@@ -62,6 +89,10 @@ class SelectionTests(unittest.TestCase):
 
     def test_deleted_crate_unknown_to_current_graph_checks_all(self):
         self.assertEqual(self.selected(["crates/removed/src/lib.rs"]), list(selection.GROUPS))
+
+    def test_service_move_pair_keeps_full_coverage(self):
+        paths = ["services/linchpin-web/src/router.rs", "services/app/src/router.rs"]
+        self.assertEqual(self.selected(paths), list(selection.GROUPS))
 
     def test_cross_app_move_checks_both_owners(self):
         self.assertEqual(self.selected(["apps/sign/src/old.rs", "apps/admin/src/new.rs"]), ["sign", "admin"])

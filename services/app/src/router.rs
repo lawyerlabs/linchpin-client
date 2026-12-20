@@ -997,19 +997,35 @@ async fn page_state(s: &AppState, headers: &HeaderMap) -> PageState {
     PageState { firm, tls, destination, destination_checked_at, invite }
 }
 
+const ONBOARDING_SECTIONS: [(&str, &str); 7] = [
+    ("/app/admin/people", "People & access"),
+    ("/app/admin/signing", "Signing setup"),
+    ("/app/admin/sharing", "Secure sharing"),
+    ("/app/admin/email", "Email delivery"),
+    ("/app/admin/audit", "Activity & audit"),
+    ("/app/admin/system", "System & backups"),
+    ("/app/admin", "Plan & usage"),
+];
+
+fn onboarding_checklist_html() -> String {
+    // Configuration and links are not service confirmation. Until an owning
+    // service supplies explicit verification evidence, every item is unverified.
+    let items = ONBOARDING_SECTIONS
+        .iter()
+        .map(|(href, label)| format!("<li><a href=\"{href}\">{}</a> <span class=\"status\">Not verified</span></li>", html_escape(label)))
+        .collect::<String>();
+    format!(
+        "<h1>Get started with Linchpin</h1><p>This is the firm setup checklist. Each section is verified only by its owning service.</p><ol aria-label=\"Firm setup checklist\">{items}</ol>"
+    )
+}
+
 /// Administrator-only destination after initial sign-in.
 async fn admin_onboarding(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let (token, _) = match admin_gate(&s, &headers).await {
         Ok(token) => token,
         Err(response) => return *response,
     };
-    let response = page(
-        StatusCode::OK,
-        "Get started",
-        "",
-        &Shell { firm: read_firm_name(&s).await },
-        "<h1>Get started with Linchpin</h1>         <p>Use these pages to set up your firm.</p>         <ol><li><a href=\"/app/admin/people\">Add staff and manage access</a></li>         <li><a href=\"/app/admin\">Review your plan and services</a></li></ol>",
-    );
+    let response = page(StatusCode::OK, "Get started", "", &Shell { firm: read_firm_name(&s).await }, &onboarding_checklist_html());
     navigation(response, &headers, &session_tag(&token))
 }
 
