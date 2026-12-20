@@ -9,15 +9,17 @@ Status: In development. Last updated 2026-12-20.
   reopening and cancelling upload nothing.
 - **Save and reopen a local draft.** A draft stays on the device.
   Resume or discard it explicitly.
-- **Check the document before doing anything else.** The preview shows
-  document details only. Preview metadata only — PDF rendering is not available in this build
+- **Check the document before doing anything else.** The desktop app
+  shows the PDF pages, read-only, with the file name, size and digest.
 
 ## Limits
 
 - **Send is unavailable.** The current build cannot send a signing
   request. No hosted signing service is available in this build.
-- **The preview does not show the pages.** See the preview note above.
-  The firm must check the document another way.
+- **Pages show only in the desktop app.** The web build, and the desktop
+  app before a page loads or after a page fails, show this notice
+  instead: "Preview metadata only — PDF rendering is not available in
+  this build".
 - **Placement is not proven page-accurate.** The current controls do
   not establish page-accurate placement, recipient email validation or
   a configured firm filing destination.
@@ -36,11 +38,12 @@ Status: In development. Last updated 2026-12-20.
 - Spec: [Sign PWA](../specs/sign-pwa.md),
   [Sign draft ownership](../specs/sign-draft-ownership.md)
 - Progress: [278 browser rehearsal](../progress/2026-12-15-278-sign-browser-synthetic.md),
-  [phase 1 verification](../progress/2026-12-13-sign-phase1-verification.md)
+  [phase 1 verification](../progress/2026-12-13-sign-phase1-verification.md),
+  [preview render tests](../progress/sign-163-step4-tests.md)
 - Code: [`apps/sign`](../../apps/sign/src/lib.rs)
 
 ## Next
 
-1. Verify real page rendering and page-accurate placement.
+1. Verify page-accurate field placement.
 2. Make Send available only after an explicit, reviewed action.
 3. Qualify invitation delivery, signing and filing with synthetic data.

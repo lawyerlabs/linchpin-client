@@ -18,7 +18,7 @@ Status: Built, not released. Last updated 2026-12-20.
   enters the password if one was set. The browser decrypts the file
   locally and checks the digests before showing it.
 - **See whether a share was opened.** The sender can list shares and
-  see read receipts with the time and the recipient's address.
+  see read receipts with the time and the recipient's IP address.
 - **Enrol a device with a firm-issued code.** There is no built-in
   server or token. The firm administrator issues a short-lived
   enrolment code.
@@ -31,7 +31,7 @@ Status: Built, not released. Last updated 2026-12-20.
 - **Check the link and password separately.** The link and password are
   shown separately. Share the password through a different channel.
 - **The server keeps operational records.** It holds expiry times,
-  token hashes and recipient addresses in its audit log. It does not
+  token hashes and recipient IP addresses in its audit log. It does not
   hold readable contents, link keys or passwords.
 - **Physical-phone timing and human screen-reader use are not proven.**
   Browser tests used synthetic files on a test workstation.
