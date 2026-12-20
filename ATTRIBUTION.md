@@ -182,7 +182,7 @@ Archived first-party study snapshots (HTML bytes unchanged; checksums and origin
 | `subtle` 2.6.1 | Unmodified crates.io release, pinned in `Cargo.lock`; https://crates.io/crates/subtle | BSD-3-Clause; native identity protocol, protected storage or vetted cryptography |
 | `aes-gcm` 0.11.1 | Unmodified crates.io release, pinned in `Cargo.lock`; https://crates.io/crates/aes-gcm | Apache-2.0 OR MIT; native identity protocol, protected storage or vetted cryptography |
 | `hkdf` 0.13.0 | Unmodified crates.io release, pinned in `Cargo.lock`; https://crates.io/crates/hkdf | MIT OR Apache-2.0; native identity protocol, protected storage or vetted cryptography |
-| `base64` 0.23.1 | Unmodified crates.io release, pinned in `Cargo.lock`; https://crates.io/crates/base64 | MIT OR Apache-2.0; native identity protocol, protected storage or vetted cryptography |
+| `base64` 0.23.1 | Unmodified crates.io release, pinned in `Cargo.lock`; https://crates.io/crates/base64 | MIT OR Apache-2.0; native identity protocol, protected storage, vetted cryptography and graph MIME transfer decoding |
 | `url` 2.5.8 | Unmodified crates.io release, pinned in `Cargo.lock`; https://crates.io/crates/url | MIT OR Apache-2.0; native identity protocol, protected storage or vetted cryptography |
 | `apps/sign/examples/auth_probe.rs` | Original project-owned synthetic proof host using the actual Sign app and native account API; authored through operator-authorized Combo Opus and reviewed/fixed by the parent | MIT OR Apache-2.0; no provider/client data |
 | `docs/dependencies/auth-native.json` | Original locked Linux dependency inventory generated from Cargo metadata for this change | MIT OR Apache-2.0; versions, sources and licence expressions only |
