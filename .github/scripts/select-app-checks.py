@@ -11,8 +11,9 @@ GROUPS = {
     "share": ["linchpin-share-workflow", "linchpin-share-server", "linchpin-share-client", "linchpin-share-cli", "linchpin-share", "linchpin-share-viewer"],
     "admin": ["linchpin-admin", "linchpin-workspace"],
     "linchpin-web": ["linchpin-web", "linchpin-web-share-module", "linchpin-auth-client"],
-    "graph": ["linchpin-graph"],
 }
+
+EE_CRATES_GROUP = "ee-crates"
 
 BROWSER_PACKAGE_DIRECTORIES = {
     "linchpin-web": ("services/linchpin-web", "services/app"),
@@ -32,34 +33,52 @@ def package_at(metadata, root, *relative_directories):
     raise ValueError("Cargo metadata has no browser package at the expected manifest directory")
 
 
+def ee_crates(metadata, root):
+    root = Path(root)
+    names = []
+    for package in metadata["packages"]:
+        directory = Path(package["manifest_path"]).parent
+        try:
+            relative = directory.relative_to(root)
+        except ValueError:
+            try:
+                relative = directory.resolve().relative_to(root.resolve())
+            except ValueError:
+                continue
+        if len(relative.parts) >= 3 and relative.parts[:2] == ("ee", "crates"):
+            names.append(package["name"])
+    return sorted(names)
+
+
 def resolved_groups(metadata, root):
     groups = {group: list(names) for group, names in GROUPS.items()}
     groups["linchpin-web"][:2] = [
         package_at(metadata, root, *BROWSER_PACKAGE_DIRECTORIES[package])
         for package in ("linchpin-web", "linchpin-web-share-module")
     ]
+    groups[EE_CRATES_GROUP] = ee_crates(metadata, root)
     return groups
 
 
 def select(metadata, root, paths, product="all"):
-    if product not in ("all", *GROUPS):
+    if product not in ("all", *GROUPS, EE_CRATES_GROUP):
         raise ValueError("Unknown app selection")
-    root = Path(root)
-    groups = resolved_groups(metadata, root)
-    packages = {p["name"]: p for p in metadata["packages"]}
-    missing = {name for names in groups.values() for name in names if name not in packages}
-    # Allow CI to land before the graph crate, but do not silently skip graph
-    # checks when the crate is present or graph checks were requested.
-    if product != "graph" and not (root / "ee/crates/graph/Cargo.toml").is_file():
-        missing.discard("linchpin-graph")
-    if missing:
-        raise ValueError(f"Group packages missing from workspace metadata: {sorted(missing)}")
-    available = [group for group, names in groups.items() if all(name in packages for name in names)]
+    groups = resolved_groups(metadata, Path(root))
+
+    def all_groups():
+        return [group for group, names in groups.items() if group != EE_CRATES_GROUP or names]
+
     if paths is None or any(
         p in ("Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain", "rust-toolchain.toml")
         or p.startswith((".cargo/", ".github/")) for p in paths
     ):
-        return available if product == "all" else [product]
+        if product == "all":
+            return all_groups()
+        if product == EE_CRATES_GROUP:
+            return [EE_CRATES_GROUP] if groups[EE_CRATES_GROUP] else []
+        return [product]
+    root = Path(root)
+    packages = {p["name"]: p for p in metadata["packages"]}
     directories = {Path(p["manifest_path"]).parent: name for name, p in packages.items()}
     owners = {str(directory.relative_to(root)): name for directory, name in directories.items()}
     changed = set()
@@ -72,14 +91,14 @@ def select(metadata, root, paths, product="all"):
             changed.add(max(matches, key=lambda item: len(item[0]))[1])
         elif not path.endswith(".md"):
             # Deleted/moved crates may no longer appear in the current graph.
-            return available
+            return all_groups()
 
     def closure(names):
         found = set()
         todo = list(names)
         while todo:
             name = todo.pop()
-            if name in found or name not in packages:
+            if name in found:
                 continue
             found.add(name)
             for dependency in packages[name]["dependencies"]:
@@ -88,7 +107,7 @@ def select(metadata, root, paths, product="all"):
                     todo.append(local)
         return found
 
-    return [group for group in available if changed & closure(groups[group])]
+    return [group for group, names in groups.items() if changed & closure(names)]
 
 
 def changed_paths(event, event_name):
@@ -122,9 +141,13 @@ if __name__ == "__main__":
         output.write("packages=" + " ".join(packages) + "\n")
         for group in GROUPS:
             output.write(f"{group}={'true' if group in groups else 'false'}\n")
+        output.write(f"{EE_CRATES_GROUP}={'true' if EE_CRATES_GROUP in groups else 'false'}\n")
         output.write(f"browser_app={resolved['linchpin-web'][0]}\n")
         output.write(f"browser_share_module={resolved['linchpin-web'][1]}\n")
-    summary = "Selected app checks: " + (", ".join(groups) if groups else "none; no affected app code")
+    if not groups and product == EE_CRATES_GROUP and not resolved[EE_CRATES_GROUP]:
+        summary = "Selected app checks: none; no ee crate exists"
+    else:
+        summary = "Selected app checks: " + (", ".join(groups) if groups else "none; no affected app code")
     print(summary)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
         output.write(summary + "\n")
