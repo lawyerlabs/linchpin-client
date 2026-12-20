@@ -207,6 +207,10 @@ fn main() -> ExitCode {
         }
     };
     let sign_drafts = sign.as_ref().and_then(|sign| sign.drafts.clone());
+    let (sign_firm, sign_mail) = sign
+        .as_ref()
+        .map(|s| (Some(s.firm.clone() as std::sync::Arc<dyn linchpin_app::firm_sign::FirmForward>), s.mail.clone()))
+        .unwrap_or((None, None));
     let firm_settings = match config.sign.as_ref() {
         Some(sc) => match linchpin_app::firm_settings::FirmSettingsStore::open(&sc.state_dir) {
             Ok(store) => Some(Arc::new(store)),
@@ -235,7 +239,7 @@ fn main() -> ExitCode {
     };
 
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime").block_on(async move {
-        if let Some(store) = sign_drafts {
+        if let Some(store) = sign_drafts.clone() {
             // Hourly sweep of drafts unsaved for 30 days (ADR 0017). Routes that use the store arrive in ticket 05.
             tokio::spawn(async move {
                 let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
@@ -246,6 +250,25 @@ fn main() -> ExitCode {
                         Ok(Ok(n)) if n > 0 => log::info!("swept {n} expired sign drafts"),
                         Ok(Ok(_)) => {}
                         _ => log::warn!("sign draft sweep failed"),
+                    }
+                }
+            });
+        }
+        if let (Some(store), Some(firm), Some(mail)) = (sign_drafts.clone(), sign_firm, sign_mail) {
+            tokio::spawn(async move {
+                loop {
+                    let secs =
+                        90 + (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos() % 60) as u64;
+                    tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+                    let s = Arc::clone(&store);
+                    let f = Arc::clone(&firm);
+                    let m = Arc::clone(&mail);
+                    match tokio::task::spawn_blocking(move || linchpin_app::sign_poller::poll_once(&s, &f, &m)).await {
+                        Ok((checked, inv, fi, errors)) if errors > 0 => {
+                            log::warn!("sign poller: checked={checked} inv={inv} filed={fi} errors={errors}")
+                        }
+                        Ok((checked, inv, fi, _)) => log::info!("sign poller: checked={checked} inv={inv} filed={fi}"),
+                        Err(e) => log::warn!("sign poller panicked: {e:?}"),
                     }
                 }
             });

@@ -583,6 +583,8 @@ fn sign_firm_error(error: FirmError) -> Response {
         FirmError::NotSent => api_error(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable"),
         FirmError::Unknown => api_error(StatusCode::GATEWAY_TIMEOUT, "outcome_unknown"),
         FirmError::TooLarge => api_error(StatusCode::BAD_GATEWAY, "invalid_response"),
+        FirmError::Throttled => api_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+        FirmError::NotAccepted | FirmError::NotYourTurn => api_error(StatusCode::CONFLICT, "not_accepted"),
     }
 }
 

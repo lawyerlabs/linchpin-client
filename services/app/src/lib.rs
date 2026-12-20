@@ -10,3 +10,4 @@ pub mod router;
 pub mod share;
 pub mod sign_drafts;
 pub mod sign_mail;
+pub mod sign_poller;
