@@ -1,0 +1,81 @@
+{
+  "matter": "matter-10-renewal",
+  "entities": [
+    {
+      "type": "party",
+      "key": "carol@firm.example",
+      "evidence": "carol@firm.example"
+    },
+    {
+      "type": "party",
+      "key": "bob@client.example",
+      "evidence": "bob@client.example"
+    },
+    {
+      "type": "document",
+      "key": "renewal.txt",
+      "evidence": "renewal.txt"
+    }
+  ],
+  "relations": [
+    {
+      "subject": "carol@firm.example",
+      "predicate": "sent",
+      "object": "source:1-root.eml",
+      "evidence": "carol@firm.example"
+    },
+    {
+      "subject": "bob@client.example",
+      "predicate": "received",
+      "object": "source:1-root.eml",
+      "evidence": "bob@client.example"
+    },
+    {
+      "subject": "bob@client.example",
+      "predicate": "sent",
+      "object": "source:2-reply.eml",
+      "evidence": "bob@client.example"
+    },
+    {
+      "subject": "carol@firm.example",
+      "predicate": "received",
+      "object": "source:2-reply.eml",
+      "evidence": "carol@firm.example"
+    },
+    {
+      "subject": "renewal.txt",
+      "predicate": "attached_to",
+      "object": "source:1-root.eml",
+      "evidence": "renewal.txt"
+    }
+  ],
+  "events": [
+    {
+      "label": "Email sent",
+      "date": "2025-03-27",
+      "participants": [
+        "carol@firm.example"
+      ],
+      "evidence": "Thu, 27 Mar 2025 09:00:00 +0000"
+    },
+    {
+      "label": "Email sent",
+      "date": "2025-03-28",
+      "participants": [
+        "bob@client.example"
+      ],
+      "evidence": "Fri, 28 Mar 2025 09:00:00 +0000"
+    }
+  ],
+  "body_facts": [
+    {
+      "label": "Renewal effective",
+      "participants": [
+        "carol@firm.example"
+      ],
+      "evidence": "effective 1 April 2025",
+      "date": "2025-04-01"
+    }
+  ],
+  "abstentions": []
+}

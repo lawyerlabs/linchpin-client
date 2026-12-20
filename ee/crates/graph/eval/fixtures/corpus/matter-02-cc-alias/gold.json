@@ -1,0 +1,81 @@
+{
+  "matter": "matter-02-cc-alias",
+  "entities": [
+    {
+      "type": "party",
+      "key": "j.smith@firm.example",
+      "evidence": "j.smith@firm.example"
+    },
+    {
+      "type": "party",
+      "key": "bob@client.example",
+      "evidence": "bob@client.example"
+    },
+    {
+      "type": "party",
+      "key": "carol@firm.example",
+      "evidence": "carol@firm.example"
+    }
+  ],
+  "relations": [
+    {
+      "subject": "j.smith@firm.example",
+      "predicate": "sent",
+      "object": "source:1-root.eml",
+      "evidence": "j.smith@firm.example"
+    },
+    {
+      "subject": "bob@client.example",
+      "predicate": "received",
+      "object": "source:1-root.eml",
+      "evidence": "bob@client.example"
+    },
+    {
+      "subject": "carol@firm.example",
+      "predicate": "received",
+      "object": "source:1-root.eml",
+      "evidence": "carol@firm.example"
+    },
+    {
+      "subject": "j.smith@firm.example",
+      "predicate": "sent",
+      "object": "source:2-reply.eml",
+      "evidence": "j.smith@firm.example"
+    },
+    {
+      "subject": "bob@client.example",
+      "predicate": "received",
+      "object": "source:2-reply.eml",
+      "evidence": "bob@client.example"
+    }
+  ],
+  "events": [
+    {
+      "label": "Email sent",
+      "date": "2025-03-05",
+      "participants": [
+        "j.smith@firm.example"
+      ],
+      "evidence": "Wed, 5 Mar 2025"
+    },
+    {
+      "label": "Email sent",
+      "date": "2025-03-06",
+      "participants": [
+        "j.smith@firm.example"
+      ],
+      "evidence": "Thu, 6 Mar 2025"
+    }
+  ],
+  "body_facts": [
+    {
+      "label": "Draft review due",
+      "participants": [
+        "bob@client.example"
+      ],
+      "evidence": "by 12 March 2025",
+      "date": "2025-03-12"
+    }
+  ],
+  "abstentions": []
+}

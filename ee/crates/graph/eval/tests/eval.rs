@@ -1,0 +1,578 @@
+//! Step 11 acceptance: corpus shape, gold internal consistency, and the
+//! harness scoring deterministic graph outputs. All fixtures synthetic.
+//! These tests verify the harness and corpus; they are not a model spike.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use chrono::NaiveDate;
+use linchpin_graph::{Added, Entity, Event, Graph, Id, Locator, Mention, Provenance, Source, SourceKind, When};
+use linchpin_graph_eval::{build_matter, load_corpus, p95_ms, resolve_gold_body_facts, score};
+
+fn corpus_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("corpus")
+}
+
+fn day(y: i32, m: u32, d: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(y, m, d).unwrap()
+}
+
+#[test]
+fn corpus_has_ten_matters_with_attachments_and_gold() {
+    let corpus = load_corpus(&corpus_dir()).unwrap();
+    assert_eq!(corpus.len(), 10);
+    assert!(
+        corpus
+            .iter()
+            .any(|(dir, _)| { std::fs::read_dir(dir).unwrap().filter_map(Result::ok).any(|e| e.path().extension().is_some_and(|x| x == "eml")) })
+    );
+    // At least half the matters carry an attachment in their gold.
+    let with_docs = corpus.iter().filter(|(_, g)| g.entities.iter().any(|e| e.r#type == "document")).count();
+    assert!(with_docs >= 5, "matters with documents: {with_docs}");
+    // Every matter has header gold to score.
+    assert!(corpus.iter().all(|(_, g)| !g.entities.is_empty() && !g.relations.is_empty() && !g.events.is_empty()));
+}
+
+#[test]
+fn gold_relative_dates_resolve_from_anchors_and_no_anchor_stays_unresolved() {
+    let corpus = load_corpus(&corpus_dir()).unwrap();
+    let by_name = |name: &str| corpus.iter().find(|(_, g)| g.matter == name).map(|(_, g)| g).unwrap();
+    let (resolved, unresolved) = resolve_gold_body_facts(by_name("matter-01-spa"));
+    assert_eq!(resolved.get("SPA signed"), Some(&day(2025, 3, 1)));
+    assert_eq!(resolved.get("Completion payment due"), Some(&day(2025, 3, 31)));
+    assert!(unresolved.is_empty());
+    // matter-04: anchor has no known date, so the relative fact is an
+    // expected NoAnchor abstention, not a guessed date.
+    let (resolved, unresolved) = resolve_gold_body_facts(by_name("matter-04-no-anchor"));
+    assert!(resolved.is_empty());
+    assert_eq!(unresolved, vec!["Payment due".to_owned()]);
+    assert!(by_name("matter-04-no-anchor").body_abstentions.iter().any(|a| a.reason == "no_anchor"));
+}
+
+#[test]
+fn deterministic_candidate_scores_header_gold_and_keeps_body_facts_pending() {
+    for (dir, gold) in load_corpus(&corpus_dir()).unwrap() {
+        let (graph, latencies) = build_matter(&dir).unwrap();
+        let report = score(&gold, &graph, &latencies);
+        assert_eq!(report.entity_f1, 1.0, "{} entities: {report:?}", gold.matter);
+        assert_eq!(report.relation_f1, 1.0, "{} relations: {report:?}", gold.matter);
+        assert_eq!(report.event_date_accuracy, 1.0, "{} dates: {report:?}", gold.matter);
+        assert_eq!(report.event_participant_accuracy, 1.0, "{} participants: {report:?}", gold.matter);
+        assert_eq!(report.unsupported_rate, 0.0, "{} unsupported: {report:?}", gold.matter);
+        assert_eq!(report.abstention_recall, 1.0, "{} abstentions: {report:?}", gold.matter);
+        assert_eq!(report.pending_body_facts, gold.body_facts.len());
+        // Body facts are pending model integration, so no gate claim.
+        assert!(!report.gate_applicable, "baseline mention text is not independently verified evidence");
+        assert!(!report.meets_gates());
+        assert!(!report.meets_gates() || gold.body_facts.is_empty(), "{}: gate claimed with pending facts", gold.matter);
+    }
+}
+
+#[test]
+fn build_matter_preserves_exact_mime_part_provenance() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("corpus").join("matter-01-spa");
+    let (graph, _latencies) = build_matter(&dir).unwrap();
+    let document = graph.entities().values().find(|e| e.type_name == "document" && e.name == "SPA-final.txt").expect("document entity");
+    assert!(
+        document.mentions.iter().any(|m| m.locator == Locator::MimePart { path: vec![1] }
+            && m.text == "SPA-final.txt"
+            && m.provenance == Provenance::Header
+            && graph.sources().get(&m.source).is_some_and(|s| s.kind == SourceKind::Email)),
+        "document header evidence cites the parent email at its MIME part: {:?}",
+        document.mentions
+    );
+    assert!(
+        !document.mentions.iter().any(|m| matches!(&m.locator, Locator::Header { .. })),
+        "attachment file name must not be presented as a top-level header: {:?}",
+        document.mentions
+    );
+    assert!(
+        graph
+            .relations()
+            .values()
+            .any(|r| r.predicate == "attached_to" && r.mentions.iter().any(|m| matches!(&m.locator, Locator::MimePart { path } if path == &[1])))
+    );
+}
+
+#[test]
+fn score_detects_missing_extra_and_unsupported_facts() {
+    let corpus = load_corpus(&corpus_dir()).unwrap();
+    let gold = corpus.iter().find(|(_, g)| g.matter == "matter-07-lease").map(|(_, g)| g).unwrap();
+    // A graph with one party only: entity/relation/date recall must drop.
+    let mut g = Graph::new();
+    let src = g.add_source(Source::new(SourceKind::Email, "1-root.eml", "hash-1")).unwrap();
+    let mention = Mention {
+        source: src.clone(),
+        locator: Locator::Header { name: "From".to_owned() },
+        text: "dave@vendor.example".to_owned(),
+        provenance: Provenance::Header,
+        confidence: None,
+    };
+    let added = g.add_entity("party", "dave@vendor.example", vec![mention]).unwrap();
+    assert!(matches!(added, Added::Recorded(_)));
+    let report = score(gold, &g, &[]);
+    assert!(report.entity_f1 < 1.0, "{report:?}");
+    assert_eq!(report.relation_f1, 0.0);
+    assert_eq!(report.event_date_accuracy, 0.0);
+    assert_eq!(report.counts.predicted_entities, 1);
+    assert_eq!(report.counts.predicted_events, 0);
+}
+
+fn lease_gold() -> linchpin_graph_eval::Gold {
+    load_corpus(&corpus_dir()).unwrap().into_iter().find(|(_, g)| g.matter == "matter-07-lease").map(|(_, g)| g).unwrap()
+}
+
+fn mention_for(g: &mut Graph, text: &str) -> Mention {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let hash = format!("adv-{}-{}", text, COUNTER.fetch_add(1, Ordering::Relaxed));
+    let src = g.add_source(Source::new(SourceKind::Email, "adv.eml", &hash)).unwrap();
+    Mention {
+        source: src,
+        locator: Locator::Header { name: "From".to_owned() },
+        text: text.to_owned(),
+        provenance: Provenance::Header,
+        confidence: None,
+    }
+}
+
+fn insert_entity(g: &mut Graph, id: &str, type_name: &str, name: &str, mentions: Vec<Mention>) {
+    let id = Id(id.to_owned());
+    insert_fact(
+        g,
+        "entities",
+        &id,
+        &Entity { id: id.clone(), type_name: type_name.to_owned(), name: name.to_owned(), aliases: Vec::new(), mentions },
+    );
+}
+
+fn insert_fact(g: &mut Graph, collection: &str, id: &Id, fact: &impl serde::Serialize) {
+    let mut json: serde_json::Value = serde_json::from_str(&g.to_json().unwrap()).unwrap();
+    json[collection][&id.0] = serde_json::to_value(fact).unwrap();
+    *g = Graph::from_json(&json.to_string()).unwrap();
+}
+
+#[test]
+fn duplicate_predicted_entity_is_not_collapsed_by_set_f1() {
+    let gold = lease_gold();
+    let mut g = Graph::new();
+    let m1 = mention_for(&mut g, "dave@vendor.example");
+    let m2 = mention_for(&mut g, "dave@vendor.example");
+    insert_entity(&mut g, "ent_a", "party", "dave@vendor.example", vec![m1]);
+    insert_entity(&mut g, "ent_b", "party", "dave@vendor.example", vec![m2]);
+    let report = score(&gold, &g, &[]);
+    // One-to-one: one duplicate is a false positive; precision 1/2, recall 1/2.
+    assert_eq!(report.entity_f1, 0.5, "{report:?}");
+    assert_eq!(report.counts.unassessed_facts, 1, "duplicate must be unassessed, not matched twice: {report:?}");
+}
+
+#[test]
+fn duplicate_event_cannot_inflate_date_accuracy_above_one() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("corpus").join("matter-07-lease");
+    let (mut g, latencies) = build_matter(&dir).unwrap();
+    let gold = lease_gold();
+    let original = g.events().values().next().unwrap().clone();
+    let dup = Event {
+        id: Id("evt_dup".to_owned()),
+        label: original.label.clone(),
+        when: original.when.clone(),
+        participants: original.participants.clone(),
+        mentions: original.mentions.clone(),
+    };
+    insert_fact(&mut g, "events", &dup.id, &dup);
+    let report = score(&gold, &g, &latencies);
+    assert!(report.event_date_accuracy <= 1.0, "bounded: {report:?}");
+    assert!((report.event_date_accuracy - 2.0 / 3.0).abs() < 1e-9, "extra event penalised via max(gold,predicted): {report:?}");
+    assert_eq!(report.counts.unassessed_facts, 1, "{report:?}");
+}
+
+#[test]
+fn unmatched_predictions_do_not_dilute_unsupported_rate() {
+    let gold = lease_gold();
+    let mut g = Graph::new();
+    // One assessed, unsupported entity (mention lacks the gold evidence).
+    let m = mention_for(&mut g, "unrelated text");
+    insert_entity(&mut g, "ent_bad", "party", "dave@vendor.example", vec![m]);
+    // Nine unassessed extras must not dilute the rate.
+    for i in 0..9 {
+        let m = mention_for(&mut g, &format!("extra{i}"));
+        insert_entity(&mut g, &format!("ent_extra{i}"), "party", &format!("extra{i}@x.example"), vec![m]);
+    }
+    let report = score(&gold, &g, &[]);
+    assert_eq!(report.counts.assessed_facts, 1, "{report:?}");
+    assert_eq!(report.counts.unassessed_facts, 9, "{report:?}");
+    assert_eq!(report.unsupported_rate, 1.0, "unsupported over assessed only: {report:?}");
+    assert_eq!(report.counts.unsupported_facts, 1);
+}
+
+#[test]
+fn unsupported_matched_fact_counts_once() {
+    let gold = lease_gold();
+    let mut g = Graph::new();
+    let m = mention_for(&mut g, "unrelated text");
+    insert_entity(&mut g, "ent_bad", "party", "dave@vendor.example", vec![m]);
+    let report = score(&gold, &g, &[]);
+    assert_eq!(report.counts.unsupported_facts, 1, "one fact, one count: {report:?}");
+    assert_eq!(report.unsupported_rate, 1.0, "{report:?}");
+}
+
+#[test]
+fn wrong_date_event_is_assessed_not_unmatched_and_blocks_accuracy() {
+    let gold = lease_gold();
+    let mut g = Graph::new();
+    let m = mention_for(&mut g, "Wed, 19 Mar 2025 09:00:00 +0000");
+    let _added = g.add_entity("party", "dave@vendor.example", vec![m.clone()]).unwrap();
+    let ent_id = g.entities().values().next().unwrap().id.clone();
+    g.add_event("Email sent", When::Day { date: day(2025, 3, 25) }, vec![ent_id], vec![m]).unwrap();
+    let report = score(&gold, &g, &[]);
+    assert_eq!(report.event_date_accuracy, 0.0, "label-matched but wrong date: {report:?}");
+    assert_eq!(report.counts.unassessed_facts, 0, "date-mismatched event is still assessed: {report:?}");
+    assert_eq!(report.counts.assessed_facts, 2, "{report:?}");
+}
+
+#[test]
+fn gate_fails_when_unassessed_predictions_exist_even_if_f1_passes() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("corpus").join("matter-07-lease");
+    let (mut g, latencies) = build_matter(&dir).unwrap();
+    let gold = lease_gold();
+    let m = mention_for(&mut g, "intruder@x.example");
+    insert_entity(&mut g, "ent_intruder", "party", "intruder@x.example", vec![m]);
+    let report = score(&gold, &g, &latencies);
+    assert!(report.entity_f1 >= 0.80, "F1 alone would pass: {report:?}");
+    assert_eq!(report.counts.unassessed_facts, 1, "{report:?}");
+    assert!(!report.meets_gates(), "unassessed prediction must block the gate: {report:?}");
+}
+
+#[test]
+fn ambiguous_event_does_not_steal_later_exact_match() {
+    // Synthetic, adversarial: an ambiguous prediction (date matches gold 1,
+    // participants match neither) sorts before an exact prediction for gold 1.
+    // Greedy per-event matching pairs the ambiguous prediction with gold 1
+    // and leaves the exact prediction with gold 2. Global one-to-one
+    // matching within the label must give gold 1 to the exact prediction
+    // and gold 2 to the ambiguous one, preserving evidence assessment.
+    let gold = linchpin_graph_eval::Gold {
+        matter: "synthetic-steal".to_owned(),
+        entities: Vec::new(),
+        relations: Vec::new(),
+        events: vec![
+            linchpin_graph_eval::GoldEvent {
+                label: "Email sent".to_owned(),
+                date: day(2025, 3, 19),
+                participants: vec!["alice@example".to_owned()],
+                evidence: "alice evidence".to_owned(),
+            },
+            linchpin_graph_eval::GoldEvent {
+                label: "Email sent".to_owned(),
+                date: day(2025, 3, 20),
+                participants: vec!["bob@example".to_owned()],
+                evidence: "bob evidence".to_owned(),
+            },
+        ],
+        body_facts: Vec::new(),
+        body_abstentions: Vec::new(),
+        abstentions: Vec::new(),
+    };
+    let mut g = Graph::new();
+    let ma = mention_for(&mut g, "alice@example");
+    insert_entity(&mut g, "ent_alice", "party", "alice@example", vec![ma]);
+    let mb = mention_for(&mut g, "bob@example");
+    insert_entity(&mut g, "ent_bob", "party", "bob@example", vec![mb]);
+    let ambiguous = Event {
+        id: Id("evt_a_ambiguous".to_owned()),
+        label: "Email sent".to_owned(),
+        when: When::Day { date: day(2025, 3, 19) },
+        participants: vec![Id("ent_alice".to_owned()), Id("ent_bob".to_owned())],
+        mentions: vec![mention_for(&mut g, "bob evidence")],
+    };
+    let exact = Event {
+        id: Id("evt_b_exact".to_owned()),
+        label: "Email sent".to_owned(),
+        when: When::Day { date: day(2025, 3, 19) },
+        participants: vec![Id("ent_alice".to_owned())],
+        mentions: vec![mention_for(&mut g, "alice evidence")],
+    };
+    insert_fact(&mut g, "events", &ambiguous.id, &ambiguous);
+    insert_fact(&mut g, "events", &exact.id, &exact);
+    let report = score(&gold, &g, &[]);
+    // Only the exact prediction can be date- and participant-correct.
+    assert_eq!(report.event_date_accuracy, 0.5, "{report:?}");
+    assert_eq!(report.event_participant_accuracy, 0.5, "{report:?}");
+    assert_eq!(report.counts.assessed_facts, 2, "both events assessed: {report:?}");
+    // The two events are assessed; the two entities have no gold entries.
+    assert_eq!(report.counts.unassessed_facts, 2, "entities only: {report:?}");
+    assert_eq!(report.unsupported_rate, 0.0, "global pairing preserves evidence support: {report:?}");
+}
+
+#[test]
+fn p95_uses_nearest_rank() {
+    let durations: Vec<Duration> = (1..=20).map(Duration::from_millis).collect();
+    assert_eq!(p95_ms(&durations), 19.0);
+    assert_eq!(p95_ms(&[]), 0.0);
+}
+
+fn gold_relation(subject: &str, predicate: &str, object: &str, evidence: &str, occ: Option<&str>) -> linchpin_graph_eval::GoldRelation {
+    gold_relation_obj(subject, predicate, object, evidence, occ, None)
+}
+
+fn gold_relation_obj(
+    subject: &str,
+    predicate: &str,
+    object: &str,
+    evidence: &str,
+    occ: Option<&str>,
+    obj_occ: Option<&str>,
+) -> linchpin_graph_eval::GoldRelation {
+    linchpin_graph_eval::GoldRelation {
+        subject: subject.into(),
+        predicate: predicate.into(),
+        object: object.into(),
+        evidence: evidence.into(),
+        subject_occurrence: occ.map(Into::into),
+        object_occurrence: obj_occ.map(Into::into),
+    }
+}
+
+#[test]
+fn swapped_duplicate_attachment_parents_are_penalised() {
+    let gold = linchpin_graph_eval::Gold {
+        matter: "synthetic-dup".into(),
+        entities: Vec::new(),
+        relations: vec![
+            gold_relation("notes.txt", "attached_to", "source:a.eml", "notes.txt", Some("a.eml")),
+            gold_relation("notes.txt", "attached_to", "source:b.eml", "notes.txt", Some("b.eml")),
+        ],
+        events: Vec::new(),
+        body_facts: Vec::new(),
+        body_abstentions: Vec::new(),
+        abstentions: Vec::new(),
+    };
+    let mut g = Graph::new();
+    let a = g.add_source(Source::new(SourceKind::Email, "a.eml", "hash-a")).unwrap();
+    let b = g.add_source(Source::new(SourceKind::Email, "b.eml", "hash-b")).unwrap();
+    let ment = |src: &Id| Mention {
+        source: src.clone(),
+        locator: Locator::MimePart { path: vec![1] },
+        text: "notes.txt".into(),
+        provenance: Provenance::Header,
+        confidence: None,
+    };
+    // Two occurrences, each citing its own parent email.
+    insert_entity(&mut g, "ent_doc_a", "document", "notes.txt", vec![ment(&a)]);
+    insert_entity(&mut g, "ent_doc_b", "document", "notes.txt", vec![ment(&b)]);
+    // Swapped parents: doc_a -> b, doc_b -> a.
+    for (doc, parent) in [("ent_doc_a", &b), ("ent_doc_b", &a)] {
+        let rel = linchpin_graph::Relation {
+            id: Id(format!("rel_{doc}")),
+            subject: Id(doc.into()),
+            predicate: "attached_to".into(),
+            object: parent.clone(),
+            mentions: vec![ment(parent)],
+        };
+        insert_fact(&mut g, "relations", &rel.id, &rel);
+    }
+    let report = score(&gold, &g, &[]);
+    assert!(report.relation_f1 < 1.0, "swapped parents must not score perfect: {report:?}");
+    assert_eq!(report.counts.unassessed_facts, 4, "2 entities + 2 swapped relations: {report:?}");
+}
+
+#[test]
+fn event_ended_relation_counts_in_scoring() {
+    let gold = linchpin_graph_eval::Gold {
+        matter: "synthetic-event-rel".into(),
+        entities: Vec::new(),
+        relations: Vec::new(),
+        events: Vec::new(),
+        body_facts: Vec::new(),
+        body_abstentions: Vec::new(),
+        abstentions: Vec::new(),
+    };
+    let mut g = Graph::new();
+    let src = g.add_source(Source::new(SourceKind::Email, "1.eml", "hash-e")).unwrap();
+    let m = Mention {
+        source: src.clone(),
+        locator: Locator::Header { name: "Date".into() },
+        text: "2025-03-03".into(),
+        provenance: Provenance::Header,
+        confidence: None,
+    };
+    let ev = g.add_event("Email sent", When::Day { date: day(2025, 3, 3) }, vec![], vec![m.clone()]).unwrap();
+    let ev_id = match ev {
+        Added::Recorded(id) => id,
+        Added::Held(_) => panic!("held"),
+    };
+    g.add_relation(&ev_id, "concerns", &src, vec![m]).unwrap();
+    let report = score(&gold, &g, &[]);
+    assert_eq!(report.counts.predicted_relations, 1);
+    assert_eq!(report.counts.unassessed_facts, 2, "event + event-ended relation, neither dropped: {report:?}");
+    assert_eq!(report.relation_f1, 0.0, "{report:?}");
+}
+
+#[test]
+fn gate_positive_control_passes_and_unassessed_alone_blocks_it() {
+    let passing = linchpin_graph_eval::Report {
+        matter: "synthetic-gate".into(),
+        entity_f1: 1.0,
+        relation_f1: 1.0,
+        event_date_accuracy: 1.0,
+        event_participant_accuracy: 1.0,
+        unsupported_rate: 0.0,
+        abstention_rate: 0.0,
+        abstention_recall: 1.0,
+        p95_ms: 1.0,
+        pending_body_facts: 0,
+        pending_body_abstentions: 0,
+        unassessed_facts: 0,
+        gate_applicable: true,
+        counts: linchpin_graph_eval::Counts {
+            gold_entities: 1,
+            predicted_entities: 1,
+            gold_relations: 1,
+            predicted_relations: 1,
+            gold_events: 1,
+            predicted_events: 1,
+            abstentions: 0,
+            unsupported_facts: 0,
+            assessed_facts: 3,
+            unassessed_facts: 0,
+        },
+    };
+    assert!(passing.meets_gates(), "positive control must pass");
+    let mut blocked = passing.clone();
+    blocked.unassessed_facts = 1;
+    blocked.counts.unassessed_facts = 1;
+    assert!(!blocked.meets_gates(), "only unassessed_facts changed, gate must fail");
+}
+
+#[test]
+fn same_basename_in_different_directories_swapped_parents_are_penalised() {
+    let gold = linchpin_graph_eval::Gold {
+        matter: "synthetic-dup-dirs".into(),
+        entities: Vec::new(),
+        relations: vec![
+            gold_relation_obj("notes.txt", "attached_to", "source:1.eml", "notes.txt", Some("dir-a/1.eml"), Some("dir-a/1.eml")),
+            gold_relation_obj("notes.txt", "attached_to", "source:1.eml", "notes.txt", Some("dir-b/1.eml"), Some("dir-b/1.eml")),
+        ],
+        events: Vec::new(),
+        body_facts: Vec::new(),
+        body_abstentions: Vec::new(),
+        abstentions: Vec::new(),
+    };
+    let mut g = Graph::new();
+    let a = g.add_source(Source::new(SourceKind::Email, "dir-a/1.eml", "hash-da")).unwrap();
+    let b = g.add_source(Source::new(SourceKind::Email, "dir-b/1.eml", "hash-db")).unwrap();
+    let ment = |src: &Id| Mention {
+        source: src.clone(),
+        locator: Locator::MimePart { path: vec![1] },
+        text: "notes.txt".into(),
+        provenance: Provenance::Header,
+        confidence: None,
+    };
+    insert_entity(&mut g, "ent_doc_a", "document", "notes.txt", vec![ment(&a)]);
+    insert_entity(&mut g, "ent_doc_b", "document", "notes.txt", vec![ment(&b)]);
+    // Swapped parents: doc_a -> b, doc_b -> a. Basename-only identity
+    // would see both objects as `source:1.eml` and score this perfect.
+    for (doc, parent) in [("ent_doc_a", &b), ("ent_doc_b", &a)] {
+        let rel = linchpin_graph::Relation {
+            id: Id(format!("rel_{doc}")),
+            subject: Id(doc.into()),
+            predicate: "attached_to".into(),
+            object: parent.clone(),
+            mentions: vec![ment(parent)],
+        };
+        insert_fact(&mut g, "relations", &rel.id, &rel);
+    }
+    let report = score(&gold, &g, &[]);
+    assert!(report.relation_f1 < 1.0, "swapped parents must not score perfect: {report:?}");
+    assert_eq!(report.counts.unassessed_facts, 4, "2 entities + 2 swapped relations: {report:?}");
+}
+
+#[test]
+fn duplicate_document_entities_as_relation_objects_swapped_are_penalised() {
+    // Duplicate `notes.txt` entities in the object position, each claimed
+    // by a distinct fixed subject: occurrence must disambiguate there too.
+    let gold = linchpin_graph_eval::Gold {
+        matter: "synthetic-dup-object".into(),
+        entities: Vec::new(),
+        relations: vec![
+            gold_relation_obj("Alice", "sent", "notes.txt", "notes.txt", None, Some("dir-a/1.eml")),
+            gold_relation_obj("Bob", "sent", "notes.txt", "notes.txt", None, Some("dir-b/1.eml")),
+        ],
+        events: Vec::new(),
+        body_facts: Vec::new(),
+        body_abstentions: Vec::new(),
+        abstentions: Vec::new(),
+    };
+    let mut g = Graph::new();
+    let a = g.add_source(Source::new(SourceKind::Email, "dir-a/1.eml", "hash-da")).unwrap();
+    let b = g.add_source(Source::new(SourceKind::Email, "dir-b/1.eml", "hash-db")).unwrap();
+    let ment = |src: &Id| Mention {
+        source: src.clone(),
+        locator: Locator::MimePart { path: vec![1] },
+        text: "notes.txt".into(),
+        provenance: Provenance::Header,
+        confidence: None,
+    };
+    insert_entity(&mut g, "ent_alice", "party", "Alice", vec![ment(&a)]);
+    insert_entity(&mut g, "ent_bob", "party", "Bob", vec![ment(&b)]);
+    insert_entity(&mut g, "ent_doc_a", "document", "notes.txt", vec![ment(&a)]);
+    insert_entity(&mut g, "ent_doc_b", "document", "notes.txt", vec![ment(&b)]);
+    // Swapped objects: Alice's relation points at doc_b, Bob's at doc_a.
+    for (subj, doc) in [("ent_alice", "ent_doc_b"), ("ent_bob", "ent_doc_a")] {
+        let rel = linchpin_graph::Relation {
+            id: Id(format!("rel_{subj}")),
+            subject: Id(subj.into()),
+            predicate: "sent".into(),
+            object: Id(doc.into()),
+            mentions: vec![ment(&a)],
+        };
+        insert_fact(&mut g, "relations", &rel.id, &rel);
+    }
+    let report = score(&gold, &g, &[]);
+    assert!(report.relation_f1 < 1.0, "swapped duplicate objects must not score perfect: {report:?}");
+    assert_eq!(report.counts.unassessed_facts, 6, "4 entities + 2 swapped relations: {report:?}");
+}
+
+#[test]
+fn same_basename_sources_as_relation_subjects_swapped_are_penalised() {
+    // Same-basename sources in the subject position: subject occurrence
+    // must disambiguate there too, not only for objects.
+    let gold = linchpin_graph_eval::Gold {
+        matter: "synthetic-dup-subject-src".into(),
+        entities: Vec::new(),
+        relations: vec![
+            gold_relation_obj("source:1.eml", "concerns", "Alice", "Alice", Some("dir-a/1.eml"), None),
+            gold_relation_obj("source:1.eml", "concerns", "Bob", "Bob", Some("dir-b/1.eml"), None),
+        ],
+        events: Vec::new(),
+        body_facts: Vec::new(),
+        body_abstentions: Vec::new(),
+        abstentions: Vec::new(),
+    };
+    let mut g = Graph::new();
+    let a = g.add_source(Source::new(SourceKind::Email, "dir-a/1.eml", "hash-da")).unwrap();
+    let b = g.add_source(Source::new(SourceKind::Email, "dir-b/1.eml", "hash-db")).unwrap();
+    let ment = |src: &Id| Mention {
+        source: src.clone(),
+        locator: Locator::Header { name: "From".into() },
+        text: "x".into(),
+        provenance: Provenance::Header,
+        confidence: None,
+    };
+    insert_entity(&mut g, "ent_alice", "party", "Alice", vec![ment(&a)]);
+    insert_entity(&mut g, "ent_bob", "party", "Bob", vec![ment(&b)]);
+    // Swapped: dir-a source points at Bob, dir-b source at Alice.
+    for (src, obj) in [(&a, "ent_bob"), (&b, "ent_alice")] {
+        let rel = linchpin_graph::Relation {
+            id: Id(format!("rel_{obj}")),
+            subject: src.clone(),
+            predicate: "concerns".into(),
+            object: Id(obj.into()),
+            mentions: vec![ment(src)],
+        };
+        insert_fact(&mut g, "relations", &rel.id, &rel);
+    }
+    let report = score(&gold, &g, &[]);
+    assert!(report.relation_f1 < 1.0, "swapped same-basename subjects must not score perfect: {report:?}");
+    assert_eq!(report.counts.unassessed_facts, 4, "2 entities + 2 swapped relations: {report:?}");
+}

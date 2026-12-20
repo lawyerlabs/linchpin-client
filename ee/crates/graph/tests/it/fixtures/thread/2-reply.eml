@@ -1,0 +1,15 @@
+From: Bob Example <bob@example.org>
+To: Alice Example <alice@example.com>
+Date: Tue, 4 Mar 2025 10:30:00 +0100
+Message-ID: <reply-2@example.org>
+In-Reply-To: <root-1@example.com>
+References: <root-1@example.com>
+Subject: Re: Matter update
+
+Thanks Alice, I will prepare the papers.
+
+On Mon, 3 Mar 2025 at 09:15, Alice Example <alice@example.com> wrote:
+> Hello Bob,
+> The signing date is confirmed for next week.
+> Thanks,
+> Alice

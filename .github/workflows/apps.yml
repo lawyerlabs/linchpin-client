@@ -76,6 +76,15 @@ jobs:
           args=()
           for package in "${packages[@]}"; do args+=(-p "$package"); done
           cargo test "${args[@]}" --locked
+      - name: Graph evaluator formatting
+        if: steps.select.outputs.ee-crates == 'true'
+        run: cargo fmt --manifest-path ee/crates/graph/eval/Cargo.toml --all --check
+      - name: Graph evaluator lint
+        if: steps.select.outputs.ee-crates == 'true'
+        run: cargo clippy --manifest-path ee/crates/graph/eval/Cargo.toml --all-targets --locked -- -D warnings
+      - name: Graph evaluator tests
+        if: steps.select.outputs.ee-crates == 'true'
+        run: cargo test --manifest-path ee/crates/graph/eval/Cargo.toml --locked
       - name: Sign library WASM compatibility
         if: steps.select.outputs.sign == 'true'
         run: cargo check -p linchpin-sign --lib --target wasm32-unknown-unknown --locked

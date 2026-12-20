@@ -35,6 +35,14 @@ listed in `crates/share-workflow/src/lib.rs` and the product specification.
 | `webauthn-attestation-ca` 0.6.3 | Unmodified crate from https://crates.io/crates/webauthn-attestation-ca/0.6.3; locked in `Cargo.lock`. | MPL-2.0; transitive WebAuthn types; attestation trust-chain features are disabled. |
 | `crypto-glue` 0.2.3 | Unmodified crate from https://crates.io/crates/crypto-glue/0.2.3; locked in `Cargo.lock`. | MPL-2.0; transitive cryptographic primitives used by WebAuthn. |
 
+## `linchpin-graph` dependencies
+
+| Dependency | Provenance | Licence / use |
+| --- | --- | --- |
+| `mail-parser` 0.11.9 | Unmodified crate from https://crates.io/crates/mail-parser (Stalwart Labs); version pinned `=0.11.9` in `ee/crates/graph/Cargo.toml` and locked in `Cargo.lock`. | Apache-2.0 OR MIT; `.eml` header/body/attachment parsing in `ee/crates/graph/src/email.rs`. |
+| `hashify` 0.2.9 | Unmodified crate from https://crates.io/crates/hashify (Stalwart Labs); transitive dependency of `mail-parser` 0.11.9, locked in `Cargo.lock`. | Apache-2.0 OR MIT; perfect hashing used internally by `mail-parser`. |
+| `sha2` 0.11.1 | Unmodified crate from https://crates.io/crates/sha2; workspace version locked in `Cargo.lock`. | MIT OR Apache-2.0; content-derived IDs and email content hashes in `linchpin-graph`. |
+
 ## Windows Setup logo
 
 The Windows Setup logo is the Linchpin brand artwork supplied by the operator

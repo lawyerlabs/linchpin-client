@@ -1,0 +1,61 @@
+{
+  "matter": "matter-09-audit",
+  "entities": [
+    {
+      "type": "party",
+      "key": "frank@firm.example",
+      "evidence": "frank@firm.example"
+    },
+    {
+      "type": "party",
+      "key": "ivan@vendor.example",
+      "evidence": "ivan@vendor.example"
+    }
+  ],
+  "relations": [
+    {
+      "subject": "frank@firm.example",
+      "predicate": "sent",
+      "object": "source:1-root.eml",
+      "evidence": "frank@firm.example"
+    },
+    {
+      "subject": "ivan@vendor.example",
+      "predicate": "received",
+      "object": "source:1-root.eml",
+      "evidence": "ivan@vendor.example"
+    },
+    {
+      "subject": "ivan@vendor.example",
+      "predicate": "sent",
+      "object": "source:2-reply.eml",
+      "evidence": "ivan@vendor.example"
+    },
+    {
+      "subject": "frank@firm.example",
+      "predicate": "received",
+      "object": "source:2-reply.eml",
+      "evidence": "frank@firm.example"
+    }
+  ],
+  "events": [
+    {
+      "label": "Email sent",
+      "date": "2025-03-25",
+      "participants": [
+        "frank@firm.example"
+      ],
+      "evidence": "Tue, 25 Mar 2025 09:00:00 +0000"
+    },
+    {
+      "label": "Email sent",
+      "date": "2025-03-26",
+      "participants": [
+        "ivan@vendor.example"
+      ],
+      "evidence": "Wed, 26 Mar 2025 09:00:00 +0000"
+    }
+  ],
+  "body_facts": [],
+  "abstentions": []
+}

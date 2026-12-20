@@ -1,0 +1,18 @@
+From: Dave Example <dave@example.com>
+To: Alice Example <alice@example.com>
+Date: Thu, 6 Mar 2025 09:00:00 +0000
+Message-ID: <attach-1@example.com>
+Subject: Notes attached
+Content-Type: multipart/mixed; boundary="attach-boundary"
+
+--attach-boundary
+Content-Type: text/plain; charset="us-ascii"
+
+Please see the attached notes.
+--attach-boundary
+Content-Type: text/plain; name="notes.txt"
+Content-Disposition: attachment; filename="notes.txt"
+Content-Transfer-Encoding: base64
+
+aGVsbG8gYXR0YWNobWVudAo=
+--attach-boundary--

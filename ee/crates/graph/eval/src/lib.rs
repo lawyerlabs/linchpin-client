@@ -1,0 +1,627 @@
+//! Step 11 evaluation harness for `linchpin-graph` (plan §6 step 11, §7).
+//!
+//! The harness is deliberately decoupled from any extractor: it scores a
+//! [`Graph`] produced by *any* pipeline (deterministic adapters today, a
+//! local-model extractor later) against annotated gold in
+//! `fixtures/corpus/*/gold.json`. Gold facts that only a body-text extractor
+//! can produce are kept in `body_facts` and reported as pending, never
+//! silently scored as failures or passes. Matching is one-to-one: a
+//! predicted fact consumes at most one gold fact. Only matched facts are
+//! assessed for evidence support; unmatched predictions are reported as
+//! `unassessed_facts`, excluded from the unsupported rate, and block
+//! `meets_gates()`. No result here is a spike result:
+//! the corpus exercises only what the deterministic adapters already do,
+//! plus gold body facts reserved for model integration.
+//!
+//! Gold key conventions:
+//! - party entities are keyed by lowercase email address (the adapter's
+//!   merge key); document entities by attachment file name.
+//! - relations use entity keys, or `source:<file name>` for a source end.
+//! - `evidence` is a case-insensitive substring that must appear in at
+//!   least one mention of a matched fact, else the fact is unsupported
+//!   (plan §7: a cited span that does not contain the fact).
+
+#![forbid(unsafe_code)]
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use chrono::NaiveDate;
+use linchpin_graph::attachment::{ConvertedPage, ingest_attachment};
+use linchpin_graph::email::{attachments, ingest_eml};
+use linchpin_graph::{Graph, Id, Provenance};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// Gates from plan §7, set before any results. They apply only when no
+/// gold `body_facts` are pending (see [`Report::gate_applicable`]).
+pub const ENTITY_F1_GATE: f64 = 0.80;
+pub const EVENT_DATE_ACCURACY_GATE: f64 = 0.90;
+pub const UNSUPPORTED_RATE_GATE: f64 = 0.01;
+pub const P95_GATE_MS: f64 = 5000.0;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GoldEntity {
+    pub r#type: String,
+    pub key: String,
+    pub evidence: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GoldRelation {
+    pub subject: String,
+    pub predicate: String,
+    pub object: String,
+    pub evidence: String,
+    /// Occurrence discriminator for a subject shared by several predicted
+    /// entities (e.g. two `notes.txt` attachments): the full recorded
+    /// `path` of the source citing the subject's first mention (its parent
+    /// email), not just its basename, so same-named files in different
+    /// directories stay distinct. Plain file names still work when the
+    /// recorded path is just a file name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject_occurrence: Option<String>,
+    /// Symmetric counterpart of `subject_occurrence`: full-path
+    /// discriminator for an object that is ambiguous at its endpoint —
+    /// a duplicate `type:name` entity (first-mention source path) or a
+    /// source whose basename collides (its own full path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_occurrence: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GoldEvent {
+    pub label: String,
+    pub date: NaiveDate,
+    pub participants: Vec<String>,
+    pub evidence: String,
+}
+
+/// A fact stated in a body or attachment page, not in headers. Only a
+/// body-text extractor (step 9) can produce these; scored only when the
+/// candidate pipeline claims to extract body text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GoldBodyFact {
+    pub label: String,
+    pub participants: Vec<String>,
+    pub evidence: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<NaiveDate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative: Option<GoldRelative>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GoldRelative {
+    pub days: i64,
+    pub anchor: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GoldAbstention {
+    pub reason: String,
+    pub what: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Gold {
+    pub matter: String,
+    pub entities: Vec<GoldEntity>,
+    pub relations: Vec<GoldRelation>,
+    pub events: Vec<GoldEvent>,
+    #[serde(default)]
+    pub body_facts: Vec<GoldBodyFact>,
+    #[serde(default)]
+    pub body_abstentions: Vec<GoldAbstention>,
+    #[serde(default)]
+    pub abstentions: Vec<GoldAbstention>,
+}
+
+pub fn load_gold(path: &Path) -> Result<Gold, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// All `(matter dir, gold)` pairs under `corpus_dir`, sorted by matter name.
+pub fn load_corpus(corpus_dir: &Path) -> Result<Vec<(PathBuf, Gold)>, String> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(corpus_dir)
+        .map_err(|e| format!("{}: {e}", corpus_dir.display()))?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    dirs.into_iter()
+        .map(|dir| {
+            let gold = load_gold(&dir.join("gold.json"))?;
+            Ok((dir, gold))
+        })
+        .collect()
+}
+
+/// Resolve gold `body_facts` internally: dated facts are anchors; relative
+/// facts resolve from a dated fact with the anchor label. Returns the
+/// resolved dates by label and the labels that stay unresolved (an
+/// expected `NoAnchor` case when the anchor has no known date).
+pub fn resolve_gold_body_facts(gold: &Gold) -> (BTreeMap<String, NaiveDate>, Vec<String>) {
+    let mut resolved: BTreeMap<String, NaiveDate> = gold.body_facts.iter().filter_map(|f| f.date.map(|d| (f.label.clone(), d))).collect();
+    let mut unresolved = Vec::new();
+    for fact in &gold.body_facts {
+        if let Some(rel) = &fact.relative {
+            match resolved.get(&rel.anchor) {
+                Some(base) => {
+                    let days = chrono::Days::new(rel.days.unsigned_abs());
+                    let date = if rel.days >= 0 { base.checked_add_days(days) } else { base.checked_sub_days(days) };
+                    match date {
+                        Some(d) => {
+                            resolved.insert(fact.label.clone(), d);
+                        }
+                        None => unresolved.push(fact.label.clone()),
+                    }
+                }
+                None => unresolved.push(fact.label.clone()),
+            }
+        }
+    }
+    (resolved, unresolved)
+}
+
+/// Build a candidate graph from one matter folder with the deterministic
+/// adapters only: every `.eml` (sorted), then each decoded attachment as
+/// caller-converted pages split on form feeds (`\f`). Returns the graph
+/// and the per-email ingest durations for latency reporting.
+pub fn build_matter(dir: &Path) -> Result<(Graph, Vec<Duration>), String> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "eml"))
+        .collect();
+    files.sort();
+    let mut graph = Graph::new();
+    let mut latencies = Vec::new();
+    for file in files {
+        let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let start = Instant::now();
+        let source_id = ingest_eml(&mut graph, &file_name(&file), &bytes).map_err(|e| e.to_string())?;
+        for attachment in attachments(&bytes) {
+            // No file-name metadata: no honest name to cite, so the part
+            // is skipped rather than given an invented label.
+            let Some(name) = &attachment.name else { continue };
+            let hash: String = Sha256::digest(&attachment.bytes).iter().map(|b| format!("{b:02x}")).collect();
+            let pages: Vec<ConvertedPage> = attachment
+                .bytes
+                .split(|b| *b == b'\x0c')
+                .map(|chunk| String::from_utf8_lossy(chunk).trim().to_owned())
+                .enumerate()
+                .filter(|(_, text)| !text.is_empty())
+                .map(|(index, text)| ConvertedPage { index, text, bbox: None, provenance: Provenance::NativeText, confidence: None })
+                .collect();
+            // Preserve the exact MIME-part position: the document's
+            // header evidence cites the parent email at that part.
+            ingest_attachment(&mut graph, &source_id, name, &hash, Some(&attachment.part), &pages).map_err(|e| e.to_string())?;
+        }
+        latencies.push(start.elapsed());
+    }
+    Ok((graph, latencies))
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// One-to-one multiset match: each predicted key consumes at most one
+/// unused gold key. Duplicates on either side count as extra facts,
+/// never as extra matches. Returns the number of matched pairs.
+fn match_count(predicted: &[String], gold: &[String]) -> usize {
+    let mut used = vec![false; gold.len()];
+    let mut tp = 0;
+    for p in predicted {
+        if let Some(i) = gold.iter().enumerate().find(|(i, g)| *g == p && !used[*i]).map(|(i, _)| i) {
+            used[i] = true;
+            tp += 1;
+        }
+    }
+    tp
+}
+
+fn f1(predicted_len: usize, gold_len: usize, tp: usize) -> f64 {
+    if predicted_len == 0 && gold_len == 0 {
+        return 1.0;
+    }
+    let precision = if predicted_len == 0 { 0.0 } else { tp as f64 / predicted_len as f64 };
+    let recall = if gold_len == 0 { 0.0 } else { tp as f64 / gold_len as f64 };
+    if precision + recall == 0.0 { 0.0 } else { 2.0 * precision * recall / (precision + recall) }
+}
+
+fn mentions_support(mentions: &[linchpin_graph::Mention], needle: &str) -> bool {
+    let needle = needle.to_lowercase();
+    mentions.iter().any(|m| !m.text.trim().is_empty() && m.text.to_lowercase().contains(&needle))
+}
+
+/// Nearest-rank p95 in milliseconds. Empty input gives 0.
+pub fn p95_ms(durations: &[Duration]) -> f64 {
+    if durations.is_empty() {
+        return 0.0;
+    }
+    let mut sorted: Vec<f64> = durations.iter().map(|d| d.as_secs_f64() * 1000.0).collect();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let rank = ((95.0 / 100.0 * sorted.len() as f64).ceil() as usize).max(1).min(sorted.len());
+    sorted[rank - 1]
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Report {
+    pub matter: String,
+    pub entity_f1: f64,
+    pub relation_f1: f64,
+    pub event_date_accuracy: f64,
+    pub event_participant_accuracy: f64,
+    pub unsupported_rate: f64,
+    pub abstention_rate: f64,
+    pub abstention_recall: f64,
+    pub p95_ms: f64,
+    pub pending_body_facts: usize,
+    pub pending_body_abstentions: usize,
+    /// Predicted facts with no one-to-one gold match. Their evidence is
+    /// unassessed (no gold needle to check); see `Counts::unassessed_facts`.
+    pub unassessed_facts: usize,
+    /// Whether this run independently verified source spans and can qualify the feature.
+    /// The deterministic baseline does not reopen source spans or verify network isolation.
+    pub gate_applicable: bool,
+    pub counts: Counts,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Counts {
+    pub gold_entities: usize,
+    pub predicted_entities: usize,
+    pub gold_relations: usize,
+    pub predicted_relations: usize,
+    pub gold_events: usize,
+    pub predicted_events: usize,
+    pub abstentions: usize,
+    pub unsupported_facts: usize,
+    /// Predicted facts matched one-to-one to gold; only these are
+    /// assessed for evidence support.
+    pub assessed_facts: usize,
+    /// Predicted facts with no gold match. Reported separately and
+    /// excluded from `unsupported_rate`, so they cannot dilute it.
+    pub unassessed_facts: usize,
+}
+
+impl Report {
+    /// Plan §7 gates. Only meaningful when [`Report::gate_applicable`]
+    /// (no pending body facts); callers must not claim a pass otherwise.
+    pub fn meets_gates(&self) -> bool {
+        self.gate_applicable
+            && self.unassessed_facts == 0
+            && self.entity_f1 >= ENTITY_F1_GATE
+            && self.event_date_accuracy >= EVENT_DATE_ACCURACY_GATE
+            && self.unsupported_rate < UNSUPPORTED_RATE_GATE
+            && self.p95_ms <= P95_GATE_MS
+    }
+}
+
+/// `(date_correct, participants_correct, matched, assignment)`.
+type Completion = (usize, usize, usize, Vec<Option<usize>>);
+
+/// Best completion from prediction `pi` onward, given `used` gold mask.
+/// Returns `(date_correct, participants_correct, matched, assignment)` for
+/// the remaining predictions. Ties keep the lexicographically smallest
+/// assignment (earliest gold index first), so results are deterministic.
+fn best_completion(date_ok: &[Vec<bool>], part_ok: &[Vec<bool>], pi: usize, used: u32, memo: &mut HashMap<(usize, u32), Completion>) -> Completion {
+    if pi == date_ok.len() {
+        return (0, 0, 0, Vec::new());
+    }
+    if let Some(hit) = memo.get(&(pi, used)) {
+        return hit.clone();
+    }
+    let mut best = {
+        let (d, p, m, rest) = best_completion(date_ok, part_ok, pi + 1, used, memo);
+        (d, p, m, std::iter::once(None).chain(rest).collect::<Vec<_>>())
+    };
+    for gj in 0..date_ok[pi].len() {
+        if used & (1 << gj) != 0 {
+            continue;
+        }
+        let (d, p, m, rest) = best_completion(date_ok, part_ok, pi + 1, used | (1 << gj), memo);
+        let cand =
+            (d + usize::from(date_ok[pi][gj]), p + usize::from(part_ok[pi][gj]), m + 1, std::iter::once(Some(gj)).chain(rest).collect::<Vec<_>>());
+        if is_better(&cand, &best) {
+            best = cand;
+        }
+    }
+    memo.insert((pi, used), best.clone());
+    best
+}
+
+fn is_better(a: &Completion, b: &Completion) -> bool {
+    if (a.0, a.1, a.2) != (b.0, b.1, b.2) {
+        return (a.0, a.1, a.2) > (b.0, b.1, b.2);
+    }
+    let key = |v: &Vec<Option<usize>>| v.iter().map(|x| x.unwrap_or(usize::MAX)).collect::<Vec<_>>();
+    key(&a.3) < key(&b.3)
+}
+
+/// Globally optimal one-to-one assignment within each label: maximise
+/// date-correct first, then participant-correct, then matched count.
+/// `preds`/`golds` are `(label, day, participant_names)` triples. Returns,
+/// per prediction in input order, the gold index or `None` if unmatched.
+/// Labels never mix, so a prediction cannot consume another label's gold.
+fn optimal_event_assignment(preds: &[(String, Option<NaiveDate>, Vec<String>)], golds: &[(String, NaiveDate, Vec<String>)]) -> Vec<Option<usize>> {
+    let mut result: Vec<Option<usize>> = vec![None; preds.len()];
+    let mut by_label: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, p) in preds.iter().enumerate() {
+        by_label.entry(p.0.as_str()).or_default().push(i);
+    }
+    for (label, pred_idx) in by_label {
+        let gold_idx: Vec<usize> = golds.iter().enumerate().filter(|(_, g)| g.0 == label).map(|(i, _)| i).collect();
+        if gold_idx.is_empty() {
+            continue;
+        }
+        if gold_idx.len() > 22 {
+            // Degenerate size: deterministic greedy fallback (exact DP is
+            // exponential in gold count); corpus labels are far smaller.
+            let mut used = vec![false; gold_idx.len()];
+            for &pi in &pred_idx {
+                let mut best: Option<(usize, bool, bool)> = None;
+                for (pos, &gi) in gold_idx.iter().enumerate() {
+                    if used[pos] {
+                        continue;
+                    }
+                    let cand = (pos, Some(golds[gi].1) == preds[pi].1, golds[gi].2 == preds[pi].2);
+                    if best.is_none_or(|b| (cand.1, cand.2) > (b.1, b.2)) {
+                        best = Some(cand);
+                    }
+                }
+                if let Some((pos, _, _)) = best {
+                    used[pos] = true;
+                    result[pi] = Some(gold_idx[pos]);
+                }
+            }
+            continue;
+        }
+        let date_ok: Vec<Vec<bool>> = pred_idx.iter().map(|&pi| gold_idx.iter().map(|&gi| Some(golds[gi].1) == preds[pi].1).collect()).collect();
+        let part_ok: Vec<Vec<bool>> = pred_idx.iter().map(|&pi| gold_idx.iter().map(|&gi| golds[gi].2 == preds[pi].2).collect()).collect();
+        let mut memo = HashMap::new();
+        let (_, _, _, assignment) = best_completion(&date_ok, &part_ok, 0, 0, &mut memo);
+        for (pos, &pi) in pred_idx.iter().enumerate() {
+            result[pi] = assignment[pos].map(|local| gold_idx[local]);
+        }
+    }
+    result
+}
+
+/// Score a candidate graph against gold. `latencies` are the per-email
+/// ingest durations measured by [`build_matter`] (or by a future model
+/// pipeline, which should measure the same unit).
+pub fn score(gold: &Gold, graph: &Graph, latencies: &[Duration]) -> Report {
+    let key_of = |id: &Id| -> Option<String> {
+        if let Some(entity) = graph.entities().get(id) {
+            Some(entity.name.clone())
+        } else if let Some(event) = graph.events().get(id) {
+            Some(format!("event:{}", event.label))
+        } else {
+            graph.sources().get(id).map(|s| format!("source:{}", file_name(Path::new(&s.path))))
+        }
+    };
+    // Entities sharing a type:name are occurrence-ambiguous (duplicate
+    // attachment names): disambiguate by the parent source of the first
+    // mention, so swapped `attached_to` targets cannot score as correct.
+    let mut name_counts: HashMap<String, usize> = HashMap::new();
+    for e in graph.entities().values() {
+        *name_counts.entry(format!("{}:{}", e.type_name, e.name)).or_default() += 1;
+    }
+    let mut source_basename_counts: HashMap<String, usize> = HashMap::new();
+    for s in graph.sources().values() {
+        *source_basename_counts.entry(file_name(Path::new(&s.path))).or_default() += 1;
+    }
+    // Full-path occurrence identity for either endpoint: duplicate
+    // `type:name` entities disambiguate by first-mention source path;
+    // sources disambiguate by their own full path when a basename
+    // collides. Returns `None` when the endpoint is unambiguous.
+    let occurrence_of_id = |id: &Id| -> Option<String> {
+        if let Some(entity) = graph.entities().get(id) {
+            if name_counts.get(&format!("{}:{}", entity.type_name, entity.name)).copied().unwrap_or(0) < 2 {
+                return None;
+            }
+            return entity.mentions.first().and_then(|m| graph.sources().get(&m.source)).map(|s| s.path.clone());
+        }
+        let s = graph.sources().get(id)?;
+        if source_basename_counts.get(&file_name(Path::new(&s.path))).copied().unwrap_or(0) >= 2 { Some(s.path.clone()) } else { None }
+    };
+    let pred_relation_key = |r: &linchpin_graph::Relation| -> Option<String> {
+        let mut key = format!("{}|{}|{}", key_of(&r.subject)?, r.predicate, key_of(&r.object)?);
+        if let Some(occ) = occurrence_of_id(&r.subject) {
+            key.push_str(&format!("|occ:{occ}"));
+        }
+        if let Some(occ) = occurrence_of_id(&r.object) {
+            key.push_str(&format!("|obj_occ:{occ}"));
+        }
+        Some(key)
+    };
+    let gold_relation_key = |r: &GoldRelation| -> String {
+        let mut key = format!("{}|{}|{}", r.subject, r.predicate, r.object);
+        if let Some(occ) = &r.subject_occurrence {
+            key.push_str(&format!("|occ:{occ}"));
+        }
+        if let Some(occ) = &r.object_occurrence {
+            key.push_str(&format!("|obj_occ:{occ}"));
+        }
+        key
+    };
+    let predicted_entity_keys: Vec<String> = graph.entities().values().map(|e| format!("{}:{}", e.type_name, e.name)).collect();
+    let gold_entity_keys: Vec<String> = gold.entities.iter().map(|e| format!("{}:{}", e.r#type, e.key)).collect();
+    let predicted_relation_keys: Vec<String> = graph.relations().values().filter_map(pred_relation_key).collect();
+    let gold_relation_keys: Vec<String> = gold.relations.iter().map(gold_relation_key).collect();
+
+    // One-to-one matching for evidence assessment: each predicted fact
+    // consumes at most one gold fact. Matched facts are assessed exactly
+    // once for support; unmatched predictions are unassessed and are
+    // reported separately, never counted as supported or unsupported.
+    let mut unsupported = 0usize;
+    let mut assessed = 0usize;
+    let mut unassessed = 0usize;
+    let mut used_entities = vec![false; gold.entities.len()];
+    for entity in graph.entities().values() {
+        let key = format!("{}:{}", entity.type_name, entity.name);
+        // Find first unused gold entry with this key.
+        let idx = gold.entities.iter().enumerate().find(|(i, g)| !used_entities[*i] && format!("{}:{}", g.r#type, g.key) == key).map(|(i, _)| i);
+        match idx {
+            Some(i) => {
+                used_entities[i] = true;
+                assessed += 1;
+                if !mentions_support(&entity.mentions, &gold.entities[i].evidence) {
+                    unsupported += 1;
+                }
+            }
+            None => unassessed += 1,
+        }
+    }
+    let mut used_relations = vec![false; gold.relations.len()];
+    for relation in graph.relations().values() {
+        let Some(key) = pred_relation_key(relation) else {
+            unassessed += 1;
+            continue;
+        };
+        let idx = gold.relations.iter().enumerate().find(|(i, g)| !used_relations[*i] && gold_relation_key(g) == key).map(|(i, _)| i);
+        match idx {
+            Some(i) => {
+                used_relations[i] = true;
+                assessed += 1;
+                if !mentions_support(&relation.mentions, &gold.relations[i].evidence) {
+                    unsupported += 1;
+                }
+            }
+            None => unassessed += 1,
+        }
+    }
+    // Events match one-to-one, globally optimal within each label:
+    // date-correct first, then participant-correct. A greedy pass would
+    // let an early ambiguous prediction steal the gold an exact later
+    // prediction needs. Predictions are sorted deterministically (date,
+    // participant names, id) so the optimum and its tie-breaks do not
+    // depend on map iteration. Matched events are then assessed for
+    // evidence exactly as before; a label-matched event with a wrong
+    // date is assessed and simply incorrect on date.
+    let mut pred_events: Vec<(&linchpin_graph::Event, Option<NaiveDate>, Vec<String>)> = graph
+        .events()
+        .values()
+        .map(|event| {
+            let mut names: Vec<String> = event.participants.iter().filter_map(|id| graph.entities().get(id).map(|e| e.name.clone())).collect();
+            names.sort();
+            names.dedup();
+            (event, graph.resolve(&event.when), names)
+        })
+        .collect();
+    pred_events.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)).then_with(|| a.0.id.0.cmp(&b.0.id.0)));
+    let gold_triples: Vec<(String, NaiveDate, Vec<String>)> = gold
+        .events
+        .iter()
+        .map(|g| {
+            let mut names = g.participants.clone();
+            names.sort();
+            names.dedup();
+            (g.label.clone(), g.date, names)
+        })
+        .collect();
+    let pred_triples: Vec<(String, Option<NaiveDate>, Vec<String>)> =
+        pred_events.iter().map(|(e, day, names)| (e.label.clone(), *day, names.clone())).collect();
+    let assignment = optimal_event_assignment(&pred_triples, &gold_triples);
+    let mut date_correct = 0usize;
+    let mut participants_correct = 0usize;
+    for ((event, day, names), matched) in pred_events.iter().zip(assignment) {
+        match matched {
+            Some(i) => {
+                assessed += 1;
+                if !mentions_support(&event.mentions, &gold.events[i].evidence) {
+                    unsupported += 1;
+                }
+                if Some(gold.events[i].date) == *day {
+                    date_correct += 1;
+                }
+                if names == &gold_triples[i].2 {
+                    participants_correct += 1;
+                }
+            }
+            None => unassessed += 1,
+        }
+    }
+    let predicted_total = graph.entities().len() + graph.relations().len() + graph.events().len();
+    let event_denominator = gold.events.len().max(graph.events().len());
+    let abstention_recall = if gold.abstentions.is_empty() {
+        1.0
+    } else {
+        let hit = gold.abstentions.iter().filter(|g| graph.abstentions().iter().any(|a| a.reason.label() == g.reason && a.what == g.what)).count();
+        hit as f64 / gold.abstentions.len() as f64
+    };
+
+    Report {
+        matter: gold.matter.clone(),
+        entity_f1: f1(predicted_entity_keys.len(), gold_entity_keys.len(), match_count(&predicted_entity_keys, &gold_entity_keys)),
+        relation_f1: f1(predicted_relation_keys.len(), gold_relation_keys.len(), match_count(&predicted_relation_keys, &gold_relation_keys)),
+        event_date_accuracy: if event_denominator == 0 { 1.0 } else { date_correct as f64 / event_denominator as f64 },
+        event_participant_accuracy: if event_denominator == 0 { 1.0 } else { participants_correct as f64 / event_denominator as f64 },
+        // Unsupported over assessed (matched) facts only: unassessed
+        // predictions cannot dilute the rate.
+        unsupported_rate: if assessed == 0 { 0.0 } else { unsupported as f64 / assessed as f64 },
+        abstention_rate: if predicted_total + graph.abstentions().len() == 0 {
+            0.0
+        } else {
+            graph.abstentions().len() as f64 / (predicted_total + graph.abstentions().len()) as f64
+        },
+        abstention_recall,
+        p95_ms: p95_ms(latencies),
+        pending_body_facts: gold.body_facts.len(),
+        pending_body_abstentions: gold.body_abstentions.len(),
+        unassessed_facts: unassessed,
+        gate_applicable: false,
+        counts: Counts {
+            gold_entities: gold.entities.len(),
+            predicted_entities: graph.entities().len(),
+            gold_relations: gold.relations.len(),
+            predicted_relations: graph.relations().len(),
+            gold_events: gold.events.len(),
+            predicted_events: graph.events().len(),
+            abstentions: graph.abstentions().len(),
+            unsupported_facts: unsupported,
+            assessed_facts: assessed,
+            unassessed_facts: unassessed,
+        },
+    }
+}
+
+/// Score every matter in a corpus with the deterministic builder.
+pub fn score_corpus(corpus_dir: &Path) -> Result<Vec<Report>, String> {
+    let mut reports = Vec::new();
+    for (dir, gold) in load_corpus(corpus_dir)? {
+        let (graph, latencies) = build_matter(&dir)?;
+        reports.push(score(&gold, &graph, &latencies));
+    }
+    Ok(reports)
+}
+
+/// Macro-average of the per-matter reports (small corpus: no weighting by
+/// size, so a small matter counts as much as a large one).
+pub fn aggregate(reports: &[Report]) -> HashMap<String, f64> {
+    let mut sums: HashMap<String, f64> = HashMap::new();
+    let mut add = |key: &str, value: f64| {
+        *sums.entry(key.to_owned()).or_insert(0.0) += value;
+    };
+    for r in reports {
+        add("entity_f1", r.entity_f1);
+        add("relation_f1", r.relation_f1);
+        add("event_date_accuracy", r.event_date_accuracy);
+        add("event_participant_accuracy", r.event_participant_accuracy);
+        add("unsupported_rate", r.unsupported_rate);
+        add("abstention_rate", r.abstention_rate);
+        add("abstention_recall", r.abstention_recall);
+        add("unassessed_facts", r.unassessed_facts as f64);
+        add("p95_ms", r.p95_ms);
+    }
+    let n = reports.len().max(1) as f64;
+    sums.iter_mut().for_each(|(_, v)| *v /= n);
+    sums
+}

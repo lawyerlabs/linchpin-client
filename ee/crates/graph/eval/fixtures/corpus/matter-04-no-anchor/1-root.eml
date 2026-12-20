@@ -1,0 +1,22 @@
+From: Frank Example <frank@firm.example>
+To: Grace Example <grace@client.example>
+Date: Mon, 10 Mar 2025 09:00:00 +0000
+Message-ID: <m04-1@firm.example>
+Subject: Payment schedule
+Content-Type: multipart/mixed; boundary="corpus-boundary"
+
+--corpus-boundary
+Content-Type: text/plain; charset="us-ascii"
+
+Grace,
+
+Payment is due 14 days after signing. The signing date is not yet known.
+
+Frank
+--corpus-boundary
+Content-Type: text/plain; name="schedule.txt"
+Content-Disposition: attachment; filename="schedule.txt"
+Content-Transfer-Encoding: base64
+
+UGF5bWVudCBzY2hlZHVsZTogZHVlIDE0IGRheXMgYWZ0ZXIgc2lnbmluZy4MU2lnbmluZyBkYXRlOiB0byBiZSBjb25maXJtZWQu
+--corpus-boundary--

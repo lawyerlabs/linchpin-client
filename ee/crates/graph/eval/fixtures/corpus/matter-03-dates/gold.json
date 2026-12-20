@@ -1,0 +1,74 @@
+{
+  "matter": "matter-03-dates",
+  "entities": [
+    {
+      "type": "party",
+      "key": "carol@firm.example",
+      "evidence": "carol@firm.example"
+    },
+    {
+      "type": "party",
+      "key": "alice@firm.example",
+      "evidence": "alice@firm.example"
+    }
+  ],
+  "relations": [
+    {
+      "subject": "carol@firm.example",
+      "predicate": "sent",
+      "object": "source:1-nodate.eml",
+      "evidence": "carol@firm.example"
+    },
+    {
+      "subject": "alice@firm.example",
+      "predicate": "received",
+      "object": "source:1-nodate.eml",
+      "evidence": "alice@firm.example"
+    },
+    {
+      "subject": "alice@firm.example",
+      "predicate": "sent",
+      "object": "source:2-bad-date.eml",
+      "evidence": "alice@firm.example"
+    },
+    {
+      "subject": "carol@firm.example",
+      "predicate": "received",
+      "object": "source:2-bad-date.eml",
+      "evidence": "carol@firm.example"
+    },
+    {
+      "subject": "carol@firm.example",
+      "predicate": "sent",
+      "object": "source:3-good.eml",
+      "evidence": "carol@firm.example"
+    },
+    {
+      "subject": "alice@firm.example",
+      "predicate": "received",
+      "object": "source:3-good.eml",
+      "evidence": "alice@firm.example"
+    }
+  ],
+  "events": [
+    {
+      "label": "Email sent",
+      "date": "2025-03-07",
+      "participants": [
+        "carol@firm.example"
+      ],
+      "evidence": "Fri, 7 Mar 2025"
+    }
+  ],
+  "body_facts": [],
+  "abstentions": [
+    {
+      "reason": "not_found",
+      "what": "Email sent"
+    },
+    {
+      "reason": "unparseable",
+      "what": "Email sent"
+    }
+  ]
+}
