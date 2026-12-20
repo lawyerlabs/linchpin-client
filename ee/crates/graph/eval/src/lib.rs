@@ -446,6 +446,101 @@ fn body_gold_quote_verified(fact: &GoldBodyFact, root: Option<&Path>) -> bool {
         && linchpin_graph::email::mime_text_span(&bytes, &span.mime_part, span.start, span.end).is_ok_and(|text| text == fact.evidence)
 }
 
+/// One candidate prediction for a gold body fact: prediction index, quality
+/// rank (higher is better), evidence outcome, and date correctness.
+type BodyCandidate = (usize, u8, Evidence, bool);
+
+struct FlowEdge {
+    to: usize,
+    rev: usize,
+    cap: usize,
+    cost: i64,
+}
+
+/// Maximum-cardinality, then maximum-quality, one-to-one assignment of gold
+/// body facts to predictions, via successive shortest augmenting paths
+/// (min-cost max-flow). Each match costs `-(BIG + rank)` where `BIG` exceeds
+/// any possible total quality difference, so augmenting until no path
+/// remains first maximises matches, then quality. Polynomial: at most
+/// `min(facts, predictions)` augmentations, each a Bellman-Ford scan of up
+/// to `facts + predictions + 2` rounds over all `O(facts + predictions +
+/// candidate_edges)` edges, i.e. `O(min(facts, predictions) *
+/// (facts + predictions) * (facts + predictions + candidate_edges))`
+/// worst-case. No size fallback. Edges are scanned in fixed order and only
+/// strictly-improving relaxations replace a predecessor, so ties resolve
+/// deterministically.
+fn optimal_body_assignment(candidates: &[Vec<BodyCandidate>], prediction_count: usize) -> Vec<Option<BodyCandidate>> {
+    let (f, p) = (candidates.len(), prediction_count);
+    if f == 0 || p == 0 {
+        return vec![None; f];
+    }
+    let (source, sink) = (0, 1 + f + p);
+    let mut graph: Vec<Vec<FlowEdge>> = (0..=sink).map(|_| Vec::new()).collect();
+    let add = |graph: &mut Vec<Vec<FlowEdge>>, from: usize, to: usize, cost: i64| {
+        let (f_idx, t_idx) = (graph[from].len(), graph[to].len());
+        graph[from].push(FlowEdge { to, rev: t_idx, cap: 1, cost });
+        graph[to].push(FlowEdge { to: from, rev: f_idx, cap: 0, cost: -cost });
+    };
+    for fi in 0..f {
+        add(&mut graph, source, 1 + fi, 0);
+    }
+    for pi in 0..p {
+        add(&mut graph, 1 + f + pi, sink, 0);
+    }
+    // Record fact->prediction edge positions to recover the assignment.
+    let mut fact_edges: Vec<Vec<(usize, usize)>> = vec![Vec::new(); f]; // (edge idx, prediction idx)
+    let big = 4 * f as i64 + 1; // > max total rank difference (each rank <= 4)
+    for (fi, opts) in candidates.iter().enumerate() {
+        for &(pi, rank, _, _) in opts {
+            fact_edges[fi].push((graph[1 + fi].len(), pi));
+            add(&mut graph, 1 + fi, 1 + f + pi, -(big + i64::from(rank)));
+        }
+    }
+    let mut dist = vec![i64::MAX; sink + 1];
+    let mut prev: Vec<Option<(usize, usize)>> = vec![None; sink + 1];
+    loop {
+        dist.fill(i64::MAX);
+        prev.fill(None);
+        dist[source] = 0;
+        for _ in 0..=sink {
+            let mut changed = false;
+            for u in 0..=sink {
+                if dist[u] == i64::MAX {
+                    continue;
+                }
+                for (ei, e) in graph[u].iter().enumerate() {
+                    if e.cap > 0 && dist[u] + e.cost < dist[e.to] {
+                        dist[e.to] = dist[u] + e.cost;
+                        prev[e.to] = Some((u, ei));
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        if dist[sink] == i64::MAX {
+            break;
+        }
+        let mut v = sink;
+        while v != source {
+            let (u, ei) = prev[v].unwrap();
+            let rev = graph[u][ei].rev;
+            graph[u][ei].cap -= 1;
+            graph[v][rev].cap += 1;
+            v = u;
+        }
+    }
+    candidates
+        .iter()
+        .enumerate()
+        .map(|(fi, opts)| {
+            fact_edges[fi].iter().find(|&&(ei, _)| graph[1 + fi][ei].cap == 0).and_then(|&(_, pi)| opts.iter().copied().find(|&(p, ..)| p == pi))
+        })
+        .collect()
+}
+
 /// Score selected events against body gold by exact label and one-to-one match.
 /// The independent matter root must remain unchanged throughout the run.
 /// Quote and date agreement do not verify participants or semantic truth.
@@ -476,7 +571,9 @@ pub fn score_body_events(gold: &Gold, graph: &Graph, event_ids: &[Id], root: Opt
         date_correct: 0,
         date_accuracy: None,
     };
-    let mut used = vec![false; predictions.len()];
+    // Collect candidates per fact first, then assign globally: an early fact
+    // must not greedily take a prediction a later fact needs exclusively.
+    let mut candidates: Vec<Vec<BodyCandidate>> = Vec::with_capacity(gold.body_facts.len());
     for fact in &gold.body_facts {
         let verified_gold = body_gold_quote_verified(fact, root);
         if !verified_gold {
@@ -484,6 +581,7 @@ pub fn score_body_events(gold: &Gold, graph: &Graph, event_ids: &[Id], root: Opt
         }
         let Some(date) = dates.get(&fact.label) else {
             report.unresolved_gold_events += 1;
+            candidates.push(Vec::new());
             continue;
         };
         report.dated_gold_events += 1;
@@ -491,28 +589,34 @@ pub fn score_body_events(gold: &Gold, graph: &Graph, event_ids: &[Id], root: Opt
             report.unverified_relative_gold_events += 1;
         }
         if !verified_gold {
+            candidates.push(Vec::new());
             continue;
         }
-        let mut best = None;
-        for (i, event) in predictions.iter().enumerate() {
-            if used[i] || event.label != fact.label {
-                continue;
-            }
-            let evidence = assess_evidence(graph, &event.mentions, &fact.evidence, root);
-            let correct_date = graph.resolve(&event.when) == Some(*date);
-            let relative_date = fact.relative.is_some() || matches!(event.when, linchpin_graph::When::Relative { .. });
-            let rank = match evidence {
-                Evidence::Supported if correct_date && !relative_date => 4,
-                Evidence::Supported if !relative_date => 3,
-                Evidence::Supported => 2,
-                Evidence::Unsupported => 1,
-                Evidence::Unverified => 0,
-            };
-            if best.as_ref().is_none_or(|(_, best_rank, _, _)| rank > *best_rank) {
-                best = Some((i, rank, evidence, correct_date));
-            }
-        }
-        if let Some((i, _, evidence, correct_date)) = best {
+        candidates.push(
+            predictions
+                .iter()
+                .enumerate()
+                .filter(|(_, event)| event.label == fact.label)
+                .map(|(i, event)| {
+                    let evidence = assess_evidence(graph, &event.mentions, &fact.evidence, root);
+                    let correct_date = graph.resolve(&event.when) == Some(*date);
+                    let relative_date = fact.relative.is_some() || matches!(event.when, linchpin_graph::When::Relative { .. });
+                    let rank = match evidence {
+                        Evidence::Supported if correct_date && !relative_date => 4,
+                        Evidence::Supported if !relative_date => 3,
+                        Evidence::Supported => 2,
+                        Evidence::Unsupported => 1,
+                        Evidence::Unverified => 0,
+                    };
+                    (i, rank, evidence, correct_date)
+                })
+                .collect(),
+        );
+    }
+    let assignment = optimal_body_assignment(&candidates, predictions.len());
+    let mut used = vec![false; predictions.len()];
+    for (fact, chosen) in gold.body_facts.iter().zip(assignment) {
+        if let Some((i, _, evidence, correct_date)) = chosen {
             used[i] = true;
             report.matched_events += 1;
             match evidence {
@@ -958,4 +1062,69 @@ pub fn aggregate(reports: &[Report]) -> HashMap<String, f64> {
     let n = reports.len().max(1) as f64;
     sums.iter_mut().for_each(|(_, v)| *v /= n);
     sums
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn body_assignment_keeps_shared_prediction_for_exclusive_fact() {
+        // Fact 1 can use either prediction (shared evidence); fact 2 can use
+        // only prediction 0. A fact-order greedy pass takes prediction 0 for
+        // fact 1 and loses fact 2; the optimum matches both.
+        let candidates = vec![vec![(0, 4, Evidence::Supported, true), (1, 3, Evidence::Supported, false)], vec![(0, 4, Evidence::Supported, true)]];
+        let assignment = optimal_body_assignment(&candidates, 2);
+        assert_eq!(assignment.iter().filter(|a| a.is_some()).count(), 2);
+        assert_eq!(assignment[0].map(|(pi, ..)| pi), Some(1));
+        assert_eq!(assignment[1].map(|(pi, ..)| pi), Some(0));
+        // Quality is secondary: a single high-rank match beats two low ones
+        // only when cardinality ties; here cardinality wins first.
+        let candidates = vec![vec![(0, 4, Evidence::Supported, true)], vec![(0, 0, Evidence::Unverified, false)]];
+        let assignment = optimal_body_assignment(&candidates, 1);
+        assert_eq!(assignment[0].map(|(pi, ..)| pi), Some(0));
+        assert_eq!(assignment[1], None);
+    }
+
+    #[test]
+    fn body_assignment_cardinality_outranks_quality() {
+        // Two low-quality matches (total rank 0) beat one rank-4 match.
+        let candidates =
+            vec![vec![(0, 4, Evidence::Supported, true), (1, 0, Evidence::Unverified, false)], vec![(0, 0, Evidence::Unverified, false)]];
+        let assignment = optimal_body_assignment(&candidates, 2);
+        assert_eq!(assignment[0].map(|(pi, ..)| pi), Some(1));
+        assert_eq!(assignment[1].map(|(pi, ..)| pi), Some(0));
+    }
+
+    #[test]
+    fn body_assignment_ties_are_deterministic() {
+        let candidates = vec![vec![(0, 2, Evidence::Supported, false), (1, 2, Evidence::Supported, false)]];
+        let first = optimal_body_assignment(&candidates, 2);
+        assert_eq!(first[0].map(|(pi, ..)| pi), Some(0));
+        assert_eq!(optimal_body_assignment(&candidates, 2), first);
+    }
+
+    #[test]
+    fn body_assignment_reroutes_to_maximize_total_quality_at_equal_cardinality() {
+        // Both assignments match 2 facts. Greedy/first-augmentation picks
+        // fact 0 -> prediction 0 (rank 4) and forces fact 1 -> prediction 1
+        // (rank 0), total 4. The optimum reroutes fact 0 -> prediction 1
+        // (rank 3) and fact 1 -> prediction 0 (rank 4), total 7.
+        let candidates = vec![
+            vec![(0, 4, Evidence::Supported, true), (1, 3, Evidence::Supported, false)],
+            vec![(0, 4, Evidence::Supported, true), (1, 0, Evidence::Unverified, false)],
+        ];
+        let assignment = optimal_body_assignment(&candidates, 2);
+        assert_eq!(assignment[0].map(|(_, rank, ..)| rank), Some(3));
+        assert_eq!(assignment[1].map(|(_, rank, ..)| rank), Some(4));
+        assert_eq!(assignment[0].map(|(pi, ..)| pi), Some(1));
+        assert_eq!(assignment[1].map(|(pi, ..)| pi), Some(0));
+    }
+
+    #[test]
+    fn body_assignment_has_no_prediction_count_limit() {
+        let candidates: Vec<Vec<BodyCandidate>> = (0..70).map(|i| vec![(i, 1, Evidence::Unsupported, false)]).collect();
+        let assignment = optimal_body_assignment(&candidates, 70);
+        assert!(assignment.iter().enumerate().all(|(i, a)| a.map(|(pi, ..)| pi) == Some(i)));
+    }
 }
