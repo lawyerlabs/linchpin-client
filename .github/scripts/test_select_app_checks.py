@@ -24,11 +24,17 @@ class SelectionTests(unittest.TestCase):
             "linchpin-web": "services/linchpin-web", "linchpin-web-share-module": "services/linchpin-web/share-module",
         }
         names.add("linchpin-theme")
+        names.update({"linchpin-assistant", "linchpin-graph"})
+        locations.update({
+            "linchpin-assistant": "ee/crates/assistant",
+            "linchpin-graph": "ee/crates/graph",
+        })
         locations.update({name: "crates/" + name.removeprefix("linchpin-") for name in names if name not in locations})
         self.locations = locations
         graph = {name: [] for name in names}
         graph["linchpin-sign"] = ["linchpin-workspace"]
-        graph["linchpin-admin"] = ["linchpin-workspace", "linchpin-share-client", "linchpin-share-server"]
+        graph["linchpin-admin"] = ["linchpin-workspace", "linchpin-share-client", "linchpin-share-server", "linchpin-assistant"]
+        graph["linchpin-assistant"] = ["linchpin-graph"]
         graph["linchpin-workspace"] = ["linchpin-theme"]
         graph["linchpin-share"] = ["linchpin-theme", "linchpin-share-client"]
         graph["linchpin-share-client"] = ["linchpin-share-workflow"]
@@ -40,8 +46,11 @@ class SelectionTests(unittest.TestCase):
             for name in names
         ]}
 
-    def selected(self, paths, product="all"):
-        return selection.select(self.metadata, self.root, paths, product)
+    def selected(self, paths, product="all", metadata=None):
+        return selection.select(metadata if metadata is not None else self.metadata, self.root, paths, product)
+
+    def all_groups(self):
+        return list(selection.GROUPS) + [selection.EE_CRATES_GROUP]
 
     def test_browser_package_names_follow_current_manifest_directories(self):
         resolved = selection.resolved_groups(self.metadata, self.root)
@@ -76,7 +85,7 @@ class SelectionTests(unittest.TestCase):
     def test_shared_theme_and_upstream_pin_changes_select_all(self):
         for path in ["crates/linchpin-theme/src/lib.rs", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"]:
             with self.subTest(path=path):
-                self.assertEqual(self.selected([path]), list(selection.GROUPS))
+                self.assertEqual(self.selected([path]), self.all_groups())
 
     def test_transitive_dev_dependency_selects_admin_and_share(self):
         self.assertEqual(self.selected(["crates/share-client/src/lib.rs"]), ["share", "admin"])
@@ -88,23 +97,56 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.selected(["crates/auth-client/src/admission.rs"]), ["linchpin-web"])
 
     def test_deleted_crate_unknown_to_current_graph_checks_all(self):
-        self.assertEqual(self.selected(["crates/removed/src/lib.rs"]), list(selection.GROUPS))
+        self.assertEqual(self.selected(["crates/removed/src/lib.rs"]), self.all_groups())
 
     def test_service_move_pair_keeps_full_coverage(self):
         paths = ["services/linchpin-web/src/router.rs", "services/app/src/router.rs"]
-        self.assertEqual(self.selected(paths), list(selection.GROUPS))
+        self.assertEqual(self.selected(paths), self.all_groups())
 
     def test_cross_app_move_checks_both_owners(self):
         self.assertEqual(self.selected(["apps/sign/src/old.rs", "apps/admin/src/new.rs"]), ["sign", "admin"])
 
     def test_manual_scope_and_no_comparison_base(self):
-        self.assertEqual(self.selected(None), list(selection.GROUPS))
+        self.assertEqual(self.selected(None), self.all_groups())
         self.assertEqual(self.selected(None, "share"), ["share"])
+        self.assertEqual(self.selected(None, "ee-crates"), ["ee-crates"])
         with self.assertRaises(ValueError):
             self.selected(None, "unknown")
         with patch.object(selection.subprocess, "run", return_value=SimpleNamespace(returncode=1)):
             self.assertIsNone(selection.changed_paths({"before": "a" * 40}, "push"))
         self.assertIsNone(selection.changed_paths({"before": "0" * 40}, "push"))
+
+    def test_ee_crates_are_discovered_sorted(self):
+        resolved = selection.resolved_groups(self.metadata, self.root)
+        self.assertEqual(resolved[selection.EE_CRATES_GROUP], ["linchpin-assistant", "linchpin-graph"])
+        self.assertEqual(selection.ee_crates(self.metadata, self.root), ["linchpin-assistant", "linchpin-graph"])
+
+    def test_ee_crate_change_selects_ee_crates_and_dependents(self):
+        self.assertEqual(self.selected(["ee/crates/assistant/src/lib.rs"]), ["admin", "ee-crates"])
+        self.assertEqual(self.selected(["ee/crates/graph/src/lib.rs"]), ["admin", "ee-crates"])
+
+    def test_root_and_github_changes_select_ee_crates(self):
+        for path in ["Cargo.toml", "Cargo.lock", ".github/workflows/apps.yml"]:
+            with self.subTest(path=path):
+                self.assertEqual(self.selected([path]), self.all_groups())
+
+    def test_no_ee_crates_never_selects_ee_crates(self):
+        metadata = copy.deepcopy(self.metadata)
+        metadata["packages"] = [
+            package for package in metadata["packages"]
+            if not package["manifest_path"].startswith(str(self.root / "ee/crates/"))
+        ]
+        for package in metadata["packages"]:
+            package["dependencies"] = [
+                dependency for dependency in package["dependencies"]
+                if "/ee/crates/" not in dependency.get("path", "")
+            ]
+        self.assertEqual(selection.resolved_groups(metadata, self.root)[selection.EE_CRATES_GROUP], [])
+        self.assertEqual(self.selected(["Cargo.toml"], metadata=metadata), list(selection.GROUPS))
+        self.assertEqual(self.selected(None, metadata=metadata), list(selection.GROUPS))
+        self.assertEqual(self.selected(None, "ee-crates", metadata), [])
+        self.assertEqual(self.selected(["apps/sign/src/ui.rs"], metadata=metadata), ["sign"])
+        self.assertEqual(self.selected(["ee/crates/assistant/src/lib.rs"], metadata=metadata), list(selection.GROUPS))
 
     def test_docs_only_does_not_claim_app_execution(self):
         self.assertEqual(self.selected(["apps/admin/README.md"]), [])
