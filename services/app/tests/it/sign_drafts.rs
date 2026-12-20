@@ -231,8 +231,9 @@ fn submission_expiry_uses_last_transition() {
     set_now(1_800_000_000 + 40 * 24 * 3600);
     assert!(s.submission(&draft.id, OWNER).unwrap().is_some());
     set_now(1_800_000_000 + 50 * 24 * 3600);
-    assert_eq!(s.submission(&draft.id, OWNER), Err(DraftError::NotFound));
-    assert_eq!(s.sweep_expired().unwrap(), 1);
+    // OutcomeUnknown is never swept, even past 30 days.
+    assert_eq!(s.sweep_expired().unwrap(), 0);
+    assert!(d.0.join("drafts").join(format!("{}.bin", draft.id)).exists());
 }
 
 // --- pre-existing tests (must not be weakened) ---
