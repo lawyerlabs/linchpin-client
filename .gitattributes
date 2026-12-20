@@ -3,3 +3,4 @@
 # would invalidate them. Keep these paths out of EOL conversion.
 linchpin/contracts/**/fixtures/** -text
 apps/firm-setup/tests/fixtures/** -text
+apps/convert-cli/tests/fixtures/** -text

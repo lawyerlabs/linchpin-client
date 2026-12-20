@@ -1,0 +1,31 @@
+[package]
+name = "linchpin-convert-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Linchpin convert CLI: offline PDF/DOCX/image to Markdown and structured layout JSON, no network"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "convert-cli"
+path = "src/main.rs"
+
+[dependencies]
+# `ocr` enables scanned-PDF and PNG/JPEG input with operator-supplied model
+# files. The library never downloads models and makes no network calls.
+doc-convert = { workspace = true, features = ["ocr"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true
