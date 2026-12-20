@@ -15,3 +15,6 @@ them outside this repository without a written licence from LawyerLabs.
 The adversarial regression tests in `../tests/eval.rs` build their graphs
 in code from the same synthetic `matter-07-lease` gold; they add no
 fixture files.
+
+`synthetic-source.txt` was written for the local extraction spike using
+invented content and names. It is first-party work under `ee/LICENSE`.

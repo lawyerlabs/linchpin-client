@@ -31,6 +31,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+pub mod spike;
+
 use chrono::NaiveDate;
 use linchpin_graph::attachment::{ConvertedPage, ingest_attachment};
 use linchpin_graph::email::{attachments, ingest_eml};
