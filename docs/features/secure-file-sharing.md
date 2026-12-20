@@ -37,7 +37,7 @@ Status: Built, not released. Last updated 2026-12-20.
   [MCP deferred](../progress/2026-12-14-share-mcp-deferred.md),
   [published vectors](../progress/2026-12-14-share-published-vectors.md)
 - Operations: [Share runbook](../operations/share.md)
-- Code: [staff web routes](../../services/linchpin-web/src/router.rs),
+- Code: [staff web routes](../../services/app/src/router.rs),
   [`crates/share-workflow`](../../crates/share-workflow/Cargo.toml),
   [`ee/services/share`](../../ee/services/share/Cargo.toml),
   [recipient viewer](../../ee/services/share/viewer/README.md)

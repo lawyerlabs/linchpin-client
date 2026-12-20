@@ -79,7 +79,7 @@ linchpin-web --config /etc/linchpin/linchpin-web.json
    register the `tailscale serve` mounts (idempotent):
 
 ```sh
-LINCHPIN_WEB_PORT=7000 AUTH_PORT=8080 sh deploy/linchpin-web/tailscale-serve.sh
+LINCHPIN_WEB_PORT=7000 AUTH_PORT=8080 sh deploy/app/tailscale-serve.sh
 ```
 
 4. Verify:

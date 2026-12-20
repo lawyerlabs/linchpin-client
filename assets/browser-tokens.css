@@ -31,7 +31,7 @@
   --size-rail-button: 2.125rem; /* linchpin-sizes.json size.rail.button (34px) */
   --size-panel-header: 4rem; /* linchpin-sizes.json size.panel_header (64px) */
   --size-dock-column: 18.5rem; /* linchpin-sizes.json size.dock.column (296px) */
-  --type-family: Geist, system-ui, sans-serif; /* services/linchpin-web serves Geist; other origins fall back */
+  --type-family: Geist, system-ui, sans-serif; /* services/app serves Geist; other origins fall back */
   --type-body-size: 1rem; /* linchpin-sizes.json typography.body.size (16px) */
   --type-label-size: 0.875rem; /* linchpin-sizes.json typography.label.size (14px) */
   --type-caption-size: 0.75rem; /* linchpin-sizes.json typography.caption.size (12px) */

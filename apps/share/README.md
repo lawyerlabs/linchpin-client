@@ -1,6 +1,6 @@
 # LinchpinShare native sender
 
-This guide covers native Share. For browser sending, see the [linchpin-web runbook](../../deploy/linchpin-web/README.md#browser-share-optional). Public recipients use the separate [viewer](../../ee/services/share/viewer/README.md).
+This guide covers native Share. For browser sending, see the [linchpin-web runbook](../../deploy/app/README.md#browser-share-optional). Public recipients use the separate [viewer](../../ee/services/share/viewer/README.md).
 
 Run `cargo run --locked -p linchpin-share --bin linchpin-share`. The app uses the shared native Linchpin theme and Unified workspace. Message Options are at Start, note/files/review in the centre, and My shares at End. Device enrolment and status live in Settings → Device settings, a dedicated centre view with Back to message. Narrow windows show one supporting view at a time; explicit return controls preserve the draft, review and keyboard focus. Settings remains reachable from the collapsed Start rail or the narrow Message actions menu.
 

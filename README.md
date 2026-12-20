@@ -127,7 +127,7 @@ data. Ask me before installing system packages or using any credentials.
 
 | Component | Path | What it is |
 | --- | --- | --- |
-| Linchpin Web | [deploy/linchpin-web/README.md](deploy/linchpin-web/README.md) | PWA front door, Auth session bridge, Admin licence activation, and optional browser Sign and Share. |
+| Linchpin Web | [deploy/app/README.md](deploy/app/README.md) | PWA front door, Auth session bridge, Admin licence activation, and optional browser Sign and Share. |
 | Auth | [apps/auth/README.md](apps/auth/README.md) | Firm-operated sign-in, membership, sessions and product admission. The server is `services/auth/`. |
 | Admin | [apps/admin/README.md](apps/admin/README.md) | Native firm administration console (`linchpin-admin`). |
 | Firm Setup | [apps/firm-setup/](apps/firm-setup/) | Firm deployment setup (`linchpin-firm-setup`). |

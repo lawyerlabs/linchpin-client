@@ -22,7 +22,7 @@ Needs the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` 0.2.129. The ou
 - `src/flow.rs`: publish steps (create, parts, commit, retry), the transport trait and the stop
   texts. Pure Rust, unit-tested natively.
 - `src/dom.rs`: the page wiring (wasm32 only). Element ids follow the page that
-  `services/linchpin-web/src/router.rs` renders.
+  `services/app/src/router.rs` renders.
 
 ## Verified
 
