@@ -59,8 +59,9 @@ chunk-and-merge prompting with the **same Gemini 3 Flash** (entity F1
 - A dependency, vendored copy, or service in the Linchpin deployment.
   Two weeks old, single author, no audit, unknown telemetry; the
   benchmark uses a cloud model. Importing it imports all of that.
-- Schema induction. Firm schemas are dictated and reviewed; induced
-  schemas must never be the source of truth for a matter.
+- Schema induction as a source of truth. Firm schemas are dictated and
+  reviewed; induced schemas must never be the source of truth for a
+  matter. Proposed types are allowed under the rule in §7.
 - Any path where extraction output is used without human review.
 
 ## 5. Spike plan (decision gate)
@@ -90,3 +91,24 @@ firm policy in `ee/`. If it fails, keep the design reference only.
   provenance per fact, abstention, zero-model-call structured parsing)
   as the reference for Linchpin's structured-extraction design.
 - **Run the §5 spike** before any further decision.
+
+## 7. Amendment: proposed types (operator decision, 2026-12-19)
+
+The extraction engine is `ee/crates/graph` (`linchpin-graph`). Plan:
+`docs/plans/ontology-graph.md`. It uses a mix of dictated and proposed
+types:
+
+- The firm defines the core types: party, matter, document, event,
+  amount, date, obligation.
+- The engine may propose a new type. A proposed type has status
+  `Proposed` and is never used in the graph, the timeline, or any
+  answer. It is listed for review only.
+- A proposed type becomes usable only after a firm admin approves it.
+  Rejected types stay rejected.
+- Facts of a proposed type stay held until the type is approved. Each
+  fact still needs human review before use.
+
+The §5 spike changes accordingly. The corpus is about 10 synthetic
+matter email threads with attachments, not receipts and invoices. The
+model is `glimmer-multi`, served locally. The gates add event-date
+accuracy ≥ 0.90. A wrong entity merge counts as a failure.
