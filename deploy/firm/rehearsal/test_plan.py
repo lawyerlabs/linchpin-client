@@ -49,7 +49,7 @@ class RehearsalPlanTests(unittest.TestCase):
             elif change == 'port':
                 result['services']['auth']['ports'] = ['8080:8080']
             elif change == 'binding':
-                result['bindings']['auth-private'] = result['bindings']['linchpin-web']
+                result['bindings']['auth-private'] = result['bindings']['app']
             elif change == 'mount':
                 result['services']['share']['mounts'].append('/:/host')
             elif change == 'health':

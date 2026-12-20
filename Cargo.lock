@@ -4556,7 +4556,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "linchpin-web"
+name = "linchpin-app"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
@@ -4580,7 +4580,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "linchpin-web-share-module"
+name = "linchpin-app-share-module"
 version = "0.21.0"
 dependencies = [
  "js-sys",
@@ -4596,7 +4596,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "linchpin-web-sign-module"
+name = "linchpin-app-sign-module"
 version = "0.21.0"
 dependencies = [
  "base64 0.23.1",

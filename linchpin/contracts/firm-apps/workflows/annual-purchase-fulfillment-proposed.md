@@ -337,7 +337,7 @@ Launch is operated by hand. These decisions need no new code.
   key, as built.
 - **Fetch credential with several administrators.** Closed by
   [ADR 0016](../../../../docs/adr/linchpin/0016-annual-licensing.md)
-  Decision 6. linchpin-web holds one credential per deployment on the firm
+  Decision 6. linchpin-app holds one credential per deployment on the firm
   server. Every administrator uses it through `/app/admin`; no administrator
   device holds a copy.
 - **Duplicate purchase.** Out of scope; no default is set. The owner will

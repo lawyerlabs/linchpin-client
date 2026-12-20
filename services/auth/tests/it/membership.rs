@@ -507,7 +507,7 @@ async fn admin_http_mutations_require_live_admin_session_origin_and_csrf() {
     let staff_cookie = format!("__Host-auth-session={staff_token}");
     let wrong_csrf = "0".repeat(64);
 
-    // The HTML admin page moved to linchpin-web (#405): Auth redirects it for every caller.
+    // The HTML admin page moved to linchpin-app (#405): Auth redirects it for every caller.
     for cookie in [None, Some(staff_cookie.as_str()), Some(admin_cookie.as_str())] {
         let response = send(&browser, with_peer(request("GET", "/admin", cookie, None, None, ""), addr)).await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);

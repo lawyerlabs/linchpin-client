@@ -18,7 +18,7 @@ and [base64 0.23.1](https://crates.io/crates/base64/0.23.1)
 
 Service tests construct synthetic inputs in Rust and temporary storage. No client
 documents, third-party product assets or UI toolkit source are copied into
-the runtime. The Linchpin Web documentation prototype embeds its own licensed
+the runtime. The Linchpin browser application documentation prototype embeds its own licensed
 font. Cryptographic specifications used by the implementation are
 listed in `crates/share-workflow/src/lib.rs` and the product specification.
 
@@ -94,9 +94,9 @@ Archived first-party study snapshots (HTML bytes unchanged; checksums and origin
 | --- | --- | --- | --- | --- |
 | `crates/linchpin-theme/fonts/Geist-Regular.ttf` | The Geist Project Authors | vercel/geist-font commit d07fbc10040381664adb11ca590ba9402ee1914c, fonts/Geist/ttf/Geist-Regular.ttf; exact source/hash in crates/linchpin-theme/geist-fonts.json | OFL-1.1; unmodified; notices in crates/linchpin-theme/licences/ | Committed and embedded in native apps via include_bytes!; inserted at front of Craft proportional stack |
 | `crates/linchpin-theme/fonts/Geist-SemiBold.ttf` | The Geist Project Authors | Same pinned commit, fonts/Geist/ttf/Geist-SemiBold.ttf; exact source/hash in crates/linchpin-theme/geist-fonts.json | OFL-1.1; unmodified; notices in crates/linchpin-theme/licences/ | Committed and embedded; inserted at front of Craft semibold stack |
-| `services/app/assets/fonts/Geist-Regular.woff2` | The Geist Project Authors | Same pinned commit, fonts/Geist/webfonts/Geist-Regular.woff2; exact source/hash in linchpin/plans/prototypes/current/font-provenance.json | OFL-1.1; unmodified; notices in crates/linchpin-theme/licences/ | Committed and served by Linchpin Web at /app/fonts/Geist-Regular.woff2 |
-| `services/app/assets/fonts/Geist-Medium.woff2` | The Geist Project Authors | Same pinned commit, fonts/Geist/webfonts/Geist-Medium.woff2; exact source/hash in linchpin/plans/prototypes/current/font-provenance.json | OFL-1.1; unmodified; notices in crates/linchpin-theme/licences/ | Committed and served by Linchpin Web at /app/fonts/Geist-Medium.woff2 |
-| `services/app/assets/fonts/Geist-SemiBold.woff2` | The Geist Project Authors | Same pinned commit, fonts/Geist/webfonts/Geist-SemiBold.woff2; exact source/hash in linchpin/plans/prototypes/current/font-provenance.json | OFL-1.1; unmodified; notices in crates/linchpin-theme/licences/ | Committed and served by Linchpin Web at /app/fonts/Geist-SemiBold.woff2 |
+| `services/app/assets/fonts/Geist-Regular.woff2` | The Geist Project Authors | Same pinned commit, fonts/Geist/webfonts/Geist-Regular.woff2; exact source/hash in linchpin/plans/prototypes/current/font-provenance.json | OFL-1.1; unmodified; notices in crates/linchpin-theme/licences/ | Committed and served by Linchpin browser application at /app/fonts/Geist-Regular.woff2 |
+| `services/app/assets/fonts/Geist-Medium.woff2` | The Geist Project Authors | Same pinned commit, fonts/Geist/webfonts/Geist-Medium.woff2; exact source/hash in linchpin/plans/prototypes/current/font-provenance.json | OFL-1.1; unmodified; notices in crates/linchpin-theme/licences/ | Committed and served by Linchpin browser application at /app/fonts/Geist-Medium.woff2 |
+| `services/app/assets/fonts/Geist-SemiBold.woff2` | The Geist Project Authors | Same pinned commit, fonts/Geist/webfonts/Geist-SemiBold.woff2; exact source/hash in linchpin/plans/prototypes/current/font-provenance.json | OFL-1.1; unmodified; notices in crates/linchpin-theme/licences/ | Committed and served by Linchpin browser application at /app/fonts/Geist-SemiBold.woff2 |
 
 ## Geist native verification captures
 

@@ -15,21 +15,21 @@ ENV CARGO_TARGET_DIR=/target
 RUN rustup target add wasm32-unknown-unknown \
     && cargo install --locked wasm-bindgen-cli --version 0.2.129
 FROM build-tools AS rust-build
-RUN cargo build --locked --release -p linchpin-auth-server -p linchpin-web \
+RUN cargo build --locked --release -p linchpin-auth-server -p linchpin-app \
     && sh scripts/build-web-share-module.sh /out/staff-share-module \
     && sh scripts/build-web-sign-module.sh /out/staff-sign-module \
     && mkdir -p /out/bin \
-    && cp /target/release/auth-server /target/release/linchpin-web /out/bin/
+    && cp /target/release/auth-server /target/release/linchpin-app /out/bin/
 
-FROM ${RUNTIME_IMAGE} AS linchpin-web
+FROM ${RUNTIME_IMAGE} AS app
 COPY LICENSE-MIT LICENSE-APACHE NOTICE /opt/linchpin/notices/
 # CA roots for SMTP certificate checks (#375); the runtime base ships none.
 COPY --from=rust-build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=rust-build /out/bin/linchpin-web /opt/linchpin/bin/linchpin-web
+COPY --from=rust-build /out/bin/linchpin-app /opt/linchpin/bin/linchpin-app
 COPY --from=rust-build /out/staff-share-module/ /opt/linchpin/staff-share-module/
 COPY --from=rust-build /out/staff-sign-module/ /opt/linchpin/staff-sign-module/
 USER 10001:10001
-ENTRYPOINT ["/opt/linchpin/bin/linchpin-web"]
+ENTRYPOINT ["/opt/linchpin/bin/linchpin-app"]
 
 FROM ${RUNTIME_IMAGE} AS auth
 COPY LICENSE-MIT LICENSE-APACHE NOTICE /opt/linchpin/notices/

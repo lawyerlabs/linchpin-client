@@ -1,5 +1,5 @@
 [package]
-name = "linchpin-web-sign-module"
+name = "linchpin-app-sign-module"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

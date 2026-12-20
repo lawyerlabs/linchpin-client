@@ -8,7 +8,7 @@ import subprocess
 import unittest
 
 HERE = Path(__file__).resolve().parent
-ROLES = ("linchpin-web", "auth", "share", "init", "backup", "tailscale")
+ROLES = ("app", "auth", "share", "init", "backup", "tailscale")
 
 
 def fixture():
@@ -52,7 +52,7 @@ class PreviewTests(unittest.TestCase):
     def test_only_recipient_transit_is_shared_and_no_host_ports_are_published(self):
         stack = render(fixture())
         services = stack["services"]
-        for product in ("auth", "linchpin-web", "share"):
+        for product in ("auth", "app", "share"):
             self.assertEqual(services[product]["network_mode"], "service:staff-edge")
             self.assertFalse(services[product].get("networks"))
         for task in ("init", "backup"):

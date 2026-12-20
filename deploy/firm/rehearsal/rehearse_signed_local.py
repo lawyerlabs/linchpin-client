@@ -102,7 +102,7 @@ def offline_services(sandbox, ids, manifests):
     share_state = scratch / 'share-state'
     share_state.mkdir(mode=0o700)
     helper_id = capture('docker', 'image', 'inspect', '--format', '{{.Id}}', offline.BASE).stdout.decode().strip()
-    expected = {role: (ids[role], manifests[role]) for role in ('auth', 'linchpin-web', 'share')}
+    expected = {role: (ids[role], manifests[role]) for role in ('auth', 'app', 'share')}
     expected['staff-namespace'] = (helper_id, selected_manifest(helper_id))
 
     def audit_service(compose, env, role, *, include_stopped=False):
@@ -128,9 +128,9 @@ def offline_services(sandbox, ids, manifests):
                 audit_service(compose, env, role)
 
     offline.smoke(scratch, 'firm-signed-local-' + uuid.uuid4().hex,
-                  [ids[role] for role in ('auth', 'linchpin-web', 'share')], share_state,
+                  [ids[role] for role in ('auth', 'app', 'share')], share_state,
                   audit=audit, audit_auth=lambda container: check_container(container, *expected['auth']),
-                  audit_replacement=lambda compose, env: audit_service(compose, env, 'linchpin-web', include_stopped=True))
+                  audit_replacement=lambda compose, env: audit_service(compose, env, 'app', include_stopped=True))
     return offline.BASE
 
 

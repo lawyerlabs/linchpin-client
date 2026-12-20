@@ -21,7 +21,7 @@
 /// One durable artifact a non-idempotent preparation step writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Artifact {
-    /// `/fixture/web.credential`, audience `linchpin:web:session`.
+    /// `/fixture/web.credential`, audience `linchpin:app:session`.
     WebCredential,
     /// `/fixture/sign.credential`, audience `linchpin:sign:management`.
     SignCredential,

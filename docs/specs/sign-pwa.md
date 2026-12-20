@@ -2,7 +2,7 @@
 
 Specification for #278 (internal)
 under epic #273. Intent: [docs/intent/278-sign-pwa.md](../intent/278-sign-pwa.md).
-Decisions: [ADR 0017](../adr/linchpin/0017-sign-pwa-drafts-and-recovery-ids.md) (drafts in `linchpin-web`, recovery IDs in `sessionStorage`), on top of [ADR 0014](../adr/linchpin/0014-staff-browser-access.md) and [ADR 0015](../adr/linchpin/0015-firm-container-stack.md).
+Decisions: [ADR 0017](../adr/linchpin/0017-sign-pwa-drafts-and-recovery-ids.md) (drafts in `linchpin-app`, recovery IDs in `sessionStorage`), on top of [ADR 0014](../adr/linchpin/0014-staff-browser-access.md) and [ADR 0015](../adr/linchpin/0015-firm-container-stack.md).
 State checked against `origin/linchpin-apps-dev` at `454aacc96`.
 Builds on [ADR 0015](../adr/linchpin/0015-firm-container-stack.md) and depends on #323 and #325.
 
@@ -95,10 +95,10 @@ colleagues' drafts. Every record shows the owner and the person who acted.
 ### Where each part runs (ADR 0015)
 
 - **Browser:** rendering, placement, review. Holds the PDF in page memory.
-- **`linchpin-web` (firm stack):** Sign API for the page, Auth admission
+- **`linchpin-app` (firm stack):** Sign API for the page, Auth admission
   checks, the draft store, the relay to the Linchpin API, and all Sign
   email through the firm's mail server (ADR 0017 §3). Under ADR 0015
-  §4 `linchpin-web` makes the `linchpin:sign:staff` admission check in place of
+  §4 `linchpin-app` makes the `linchpin:sign:staff` admission check in place of
   the product.
 - **Linchpin API:** the multi-tenant signing service from #325.
   It checks the firm credential (#323), applies the per-firm allowance,
@@ -107,7 +107,7 @@ colleagues' drafts. Every record shows the owner and the person who acted.
 
 ### Staff Sign operations
 
-All are checked by `linchpin-web` against the firm's Auth, per phase, with the
+All are checked by `linchpin-app` against the firm's Auth, per phase, with the
 draft or submission owner as the target's `auth_user_id`.
 
 | Operation | Kind | Target | Purpose |
@@ -122,11 +122,11 @@ draft or submission owner as the target's `auth_user_id`.
 
 ### Draft store (firm-side)
 
-- `linchpin-web` stores drafts in its state directory in the firm stack. No
+- `linchpin-app` stores drafts in its state directory in the firm stack. No
   draft or PDF is sent to Linchpin before Send. This is a deliberate
-  exception to `linchpin-web` holding no product data; ADR 0017
+  exception to `linchpin-app` holding no product data; ADR 0017
   records it.
-- Drafts are encrypted at rest with a key file that `linchpin-web` creates
+- Drafts are encrypted at rest with a key file that `linchpin-app` creates
   once with mode 0600, as it does for the firm credential. Saves are atomic.
 - Unsent drafts expire 30 days after their last save. Delete, expiry and an
   accepted Send remove the PDF; nothing recovers it.
@@ -135,19 +135,19 @@ draft or submission owner as the target's `auth_user_id`.
 
 ### Send and recovery
 
-- On Send, `linchpin-web` checks `sign.submission.send` for the owner, then
+- On Send, `linchpin-app` checks `sign.submission.send` for the owner, then
   relays the snapshot-bound native request to the Linchpin API with the firm
   credential, the owner's and the actor's Auth user IDs, and the request ID.
 - The Linchpin API records owner and actor in its journal and distributes
   with `distributionMethod: "NONE"` and every Documenso email flag off. The
-  accepted reply to `linchpin-web` carries each recipient's signing link. The
+  accepted reply to `linchpin-app` carries each recipient's signing link. The
   allowance,
   allowance-before-dispatch, uncertain-send block and replay by request ID
   work as today, per firm (#325).
-- Recovery reads the outcome by request ID through `linchpin-web`, after a
+- Recovery reads the outcome by request ID through `linchpin-app`, after a
   `sign.submission.read` check for the owner. The Linchpin API trusts the
   firm stack for the user decision (ADR 0015 §4), so read access for owner,
-  sender and linked members is decided by Auth through `linchpin-web`.
+  sender and linked members is decided by Auth through `linchpin-app`.
 - An accepted send deletes the draft PDF. An uncertain send keeps the draft
   blocked, and the page shows it as blocked.
 
@@ -165,10 +165,10 @@ draft or submission owner as the target's `auth_user_id`.
 - The outbox in the state directory keeps one record per message: request
   ID, recipient ID, kind, time, attempts, result and the mail server's
   message ID. It keeps no link and no message body.
-- After an accepted dispatch, `linchpin-web` queues the invitations from the
+- After an accepted dispatch, `linchpin-app` queues the invitations from the
   reply, sends them and records each result. It retries a failed message
   with backoff and shows "Email not sent" with a "Send again" action.
-- `linchpin-web` polls the Linchpin API for open requests. When a sequential
+- `linchpin-app` polls the Linchpin API for open requests. When a sequential
   signer finishes, it asks for the next signer's link and sends it. When the
   request completes, it downloads the signed PDF through the Linchpin API
   and sends the completed copy. It deduplicates by outbox record, so a
@@ -181,7 +181,7 @@ draft or submission owner as the target's `auth_user_id`.
 
 ### Destination
 
-- The Linchpin API holds each firm's one filing destination. `linchpin-web`
+- The Linchpin API holds each firm's one filing destination. `linchpin-app`
   reads its ID and display name from the Linchpin API and includes them in
   the draft read reply. The page shows them read-only and returns them
   unchanged; the Linchpin API refuses a mismatch.
@@ -199,7 +199,7 @@ draft or submission owner as the target's `auth_user_id`.
 - This changes policy for `linchpin:sign:staff`, so the policy version
   increases and the staff operations contract is updated.
 
-### linchpin-web Sign API
+### linchpin-app Sign API
 
 - `/app/sign/api/…` serves the draft and submission operations above.
   Same-origin and CSRF checks, `no-store`, no logging of bodies or tokens,
@@ -221,9 +221,9 @@ draft or submission owner as the target's `auth_user_id`.
 ## Testing decisions
 
 - Tests check behaviour through the highest seam available: Signing's HTTP
-  handler with a stub provider and a stub Auth, linchpin-web's router with fake
+  handler with a stub provider and a stub Auth, linchpin-app's router with fake
   forwarders, and the sign module's flow logic as plain Rust.
-- **linchpin-web drafts:** create, save, read, list, delete and expiry; owner
+- **linchpin-app drafts:** create, save, read, list, delete and expiry; owner
   and actor recorded; encrypted at rest; persists across restart; no call to
   the Linchpin API before Send. Prior art: `services/app/tests/it`.
 - **Send relay:** with a stub Linchpin API — full send; PDF removed after an
@@ -237,7 +237,7 @@ draft or submission owner as the target's `auth_user_id`.
   and linked member; deny for an unlinked member, a revoked link and an
   inactive owner; audit events written. Prior art: the admission tests in
   `services/auth`.
-- **linchpin-web API:** route mapping, wrong origin refused, oversize body
+- **linchpin-app API:** route mapping, wrong origin refused, oversize body
   refused, browser-supplied tokens never used, `no-store` on every reply,
   Auth denial makes no store or relay call. Prior art: the Share proxy tests.
 - **Sign module:** placement maths stays inside the page and round-trips to

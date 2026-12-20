@@ -1,5 +1,5 @@
 //! Server-side member administration for the staff browser PWA (#381).
-//! `linchpin-web` holds the `linchpin:web:session` service credential and passes the
+//! `linchpin-app` holds the `linchpin:app:session` service credential and passes the
 //! administrator's live browser session token on every call; Auth re-checks that session
 //! as an active administrator inside each operation, so the credential alone grants nothing.
 
@@ -104,7 +104,7 @@ pub struct MembersClient {
 
 impl MembersClient {
     /// Construct from a validated Auth server URL, TLS trust and the service credential
-    /// bound to `linchpin:web:session`. Replies carry no installation id, so none is compared.
+    /// bound to `linchpin:app:session`. Replies carry no installation id, so none is compared.
     pub fn new(server: Server, trust: &Trust, credential: Secret) -> Result<Self> {
         Ok(Self { transport: Transport::new(server, trust)?, credential })
     }

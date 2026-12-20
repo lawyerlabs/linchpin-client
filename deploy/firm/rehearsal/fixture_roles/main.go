@@ -19,7 +19,7 @@ func validateInit(root string) error {
 	if err != nil || len(entries) != 0 {
 		return errors.New("scratch is not empty")
 	}
-	for _, name := range []string{"auth", "share", "linchpin-web", "tailscale-staff", "tailscale-recipient", "share/blobs"} {
+	for _, name := range []string{"auth", "share", "app", "tailscale-staff", "tailscale-recipient", "share/blobs"} {
 		path := filepath.Join(root, name)
 		if err := os.Mkdir(path, 0700); err != nil {
 			return err

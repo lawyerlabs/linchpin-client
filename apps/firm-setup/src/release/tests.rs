@@ -12,7 +12,7 @@ fn test_signer() -> SigningKey {
 }
 
 fn manifest(revision: u64) -> String {
-    let images: Vec<_> = ["staff-web", "auth", "share", "signing"]
+    let images: Vec<_> = ["app", "auth", "share", "init", "backup", "tailscale"]
         .into_iter()
         .map(|role| {
             serde_json::json!({
@@ -22,13 +22,13 @@ fn manifest(revision: u64) -> String {
         })
         .collect();
     format!(
-        "{{\n  \"schema\": 1, \"product\": \"linchpin\", \"release_id\": \"test-release\",\n  \"revision\": {revision}, \"release_type\": \"feature\", \"state\": \"published\",\n  \"images\": {}\n}}",
+        "{{\n  \"schema\": 2, \"product\": \"linchpin\", \"release_id\": \"test-release\",\n  \"revision\": {revision}, \"release_type\": \"feature\", \"state\": \"published\",\n  \"images\": {}\n}}",
         serde_json::to_string(&images).unwrap(),
     )
 }
 
 fn signed(raw: &str, signer: &SigningKey) -> String {
-    signed_with_context(raw, signer, b"linchpin-release-v1\0")
+    signed_with_context(raw, signer, b"linchpin-release-v2\0")
 }
 
 fn signed_with_context(raw: &str, signer: &SigningKey, context: &[u8]) -> String {
@@ -103,9 +103,11 @@ fn production_verifier_rejects_the_pilot_envelope() {
 
 #[cfg(feature = "windows-pilot")]
 #[test]
-fn configured_pilot_key_verifies_only_the_synthetic_release() {
+fn legacy_pilot_image_role_is_refused() {
     let envelope = include_bytes!("../../tests/fixtures/synthetic-windows-pilot-release.json");
-    assert!(super::verify_windows_pilot(envelope).is_ok());
+    // The legacy pilot envelope remains a fixture for explicit rejection: its
+    // schema-2 image role is no longer the signed `app` role.
+    assert!(matches!(super::verify_windows_pilot(envelope), Err(VerifyError::Manifest)));
     assert!(verify_envelope(envelope).is_err());
     assert!(super::KEYS.iter().all(|(_, key)| super::PILOT_KEYS.iter().all(|(_, pilot)| key != pilot)));
     let mut tampered = envelope.to_vec();
@@ -136,7 +138,7 @@ pub(crate) fn synthetic_v2_release(revision: u64, release_id: &str, state: &str)
 }
 
 fn manifest_v2() -> String {
-    let images: Vec<_> = ["linchpin-web", "auth", "share", "init", "backup", "tailscale"]
+    let images: Vec<_> = ["app", "auth", "share", "init", "backup", "tailscale"]
         .into_iter()
         .map(|role| {
             serde_json::json!({
@@ -168,7 +170,7 @@ fn manifest_v3() -> String {
 }
 
 fn v3_value() -> serde_json::Value {
-    let images: Vec<_> = ["linchpin-web", "auth", "share", "init", "backup", "tailscale"]
+    let images: Vec<_> = ["app", "auth", "share", "init", "backup", "tailscale"]
         .into_iter()
         .map(|role| {
             serde_json::json!({
@@ -322,12 +324,11 @@ fn v3_verifies_exact_bytes_and_exposes_only_published_eligibility() {
     let withdrawn = raw.replace("published", "withdrawn");
     assert!(!verify(&v3_envelope(&withdrawn)).unwrap().is_published());
     assert!(matches!(verify(&envelope.replacen("\"schema\": 3", "\"schema\":  3", 1)), Err(VerifyError::Signature)));
-    // Domain separation: the v3 manifest must not verify under the v1 or v2 domain,
+    // Domain separation: the v3 manifest must not verify under the v2 domain,
     // and a v2 manifest must not verify under the v3 domain.
     assert!(verify(&signed(&raw, &test_signer())).is_err());
     assert!(verify(&signed_with_context(&raw, &test_signer(), b"linchpin-release-v2\0")).is_err());
     assert!(verify(&signed_with_context(&manifest_v2(), &test_signer(), b"linchpin-release-v3\0")).is_err());
-    assert!(verify(&signed_with_context(&manifest(5), &test_signer(), b"linchpin-release-v2\0")).is_err());
 }
 
 #[test]
@@ -338,7 +339,11 @@ fn v3_configured_path_accepts_the_expected_channel_and_refuses_others() {
     assert!(matches!(verify_configured_test(v3_envelope(&beta.to_string()).as_bytes()), Err(VerifyError::Channel)));
     // A schema-2 release is refused on the configured path even when published.
     assert!(matches!(verify_configured_test(&synthetic_v2("published")), Err(VerifyError::Manifest)));
-    assert!(matches!(verify_configured_test(signed(&manifest(5), &test_signer()).as_bytes()), Err(VerifyError::Manifest)));
+    let schema_one = manifest(5).replacen("\"schema\": 2", "\"schema\": 1", 1);
+    assert!(matches!(
+        verify_configured_test(signed_with_context(&schema_one, &test_signer(), b"linchpin-release-v2\0").as_bytes()),
+        Err(VerifyError::Manifest)
+    ));
 }
 
 #[test]
@@ -409,12 +414,9 @@ fn exact_signed_bytes_are_required_even_when_json_means_the_same_thing() {
 }
 
 #[test]
-fn accepts_the_authoritys_shared_v1_vector() {
+fn rejects_the_retired_schema_one_vector() {
     let raw = include_str!("../../../../linchpin/contracts/firm-apps/fixtures/release-v1-envelope.json");
-    let release = verify(raw).unwrap();
-    assert_eq!(release.manifest().release_id, "synthetic-interop");
-    let changed = raw.replacen("\"schema\": 1", "\"schema\":  1", 1);
-    assert!(matches!(verify(&changed), Err(VerifyError::Signature)));
+    assert!(matches!(verify(raw), Err(VerifyError::Manifest)));
 }
 
 #[test]
@@ -422,9 +424,9 @@ fn a_correct_signature_does_not_excuse_an_ambiguous_or_unsafe_manifest() {
     let original = manifest(5);
     for invalid in [
         original.replace("\"revision\": 5", "\"revision\": 4, \"revision\": 5"),
-        original.replace("\"schema\": 1", "\"Schema\": 1"),
+        original.replace("\"schema\": 2", "\"Schema\": 2"),
         original.replace("\"state\": \"published\"", "\"state\": \"draft\""),
-        original.replace("linchpin/staff-web@", "linchpin/auth@"),
+        original.replace("linchpin/app@", "linchpin/auth@"),
         manifest(1 << 53),
     ] {
         assert!(verify(&signed(&invalid, &test_signer())).is_err(), "{invalid}");

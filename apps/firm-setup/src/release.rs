@@ -11,13 +11,12 @@ use std::{fs::File, io::Read as _, path::Path};
 #[cfg(test)]
 pub(crate) mod tests;
 
-const DOMAIN_V1: &[u8] = b"linchpin-release-v1\0";
 const DOMAIN_V2: &[u8] = b"linchpin-release-v2\0";
 const DOMAIN_V3: &[u8] = b"linchpin-release-v3\0";
 pub(crate) const MAX_ENVELOPE_BYTES: usize = 16 * 1024;
 const MAX_REVISION: u64 = (1 << 53) - 1;
-// The normal firm-stack build accepts only the payload-manifest schema; older
-// schemas stay verifiable through the test/interop seam only.
+// The normal firm-stack build accepts only the payload-manifest schema; retired
+// schemas are rejected before release validation.
 const MIN_SCHEMA: u64 = 3;
 const CHANNEL: &str = "stable";
 const REPOSITORY: &str = "ghcr.io/lawyerlabs/linchpin/";
@@ -29,8 +28,7 @@ const ACCEPTED_SCHEMA: u64 = 2;
 const ACCEPTED_SCHEMA: u64 = MIN_SCHEMA;
 #[cfg(feature = "windows-pilot")]
 const PILOT_REPOSITORY: &str = "ghcr.io/lawyerlabs/linchpin-pilot/";
-const ROLES_V1: [&str; 4] = ["staff-web", "auth", "share", "signing"];
-pub(crate) const IMAGE_ROLES: [&str; 6] = ["linchpin-web", "auth", "share", "init", "backup", "tailscale"];
+pub(crate) const IMAGE_ROLES: [&str; 6] = ["app", "auth", "share", "init", "backup", "tailscale"];
 const PAYLOAD_ROLES_V3: [&str; 3] = ["setup", "docs-msi", "credential-store-provisioner"];
 type Key = (&'static str, [u8; 32]);
 // Public only. Changing trust roots requires an application update.
@@ -90,11 +88,11 @@ pub struct Manifest {
     pub revision: u64,
     pub release_type: ReleaseType,
     pub state: ReleaseState,
-    /// Signed channel; schema 3 only, absent from schemas 1 and 2.
+    /// Signed channel; schema 3 only, absent from schema 2.
     #[serde(default)]
     pub channel: Option<String>,
     pub images: Vec<Image>,
-    /// Signed update payloads; schema 3 only, absent from schemas 1 and 2.
+    /// Signed update payloads; schema 3 only, absent from schema 2.
     #[serde(default)]
     pub payloads: Vec<Payload>,
 }
@@ -240,7 +238,6 @@ fn verify_with_keys_at(raw: &[u8], keys: &[Key], repository: &str) -> Result<Ver
     // Decode only to select the context; no fields are trusted until verification succeeds.
     let decoded: Manifest = serde_json::from_slice(manifest).map_err(|_| VerifyError::Manifest)?;
     let domain = match decoded.schema {
-        1 => DOMAIN_V1,
         2 => DOMAIN_V2,
         3 => DOMAIN_V3,
         _ => return Err(VerifyError::Manifest),
@@ -260,7 +257,6 @@ fn verify_with_keys_at(raw: &[u8], keys: &[Key], repository: &str) -> Result<Ver
 impl Manifest {
     fn valid(&self, repository: &str) -> bool {
         let roles: &[&str] = match self.schema {
-            1 => &ROLES_V1,
             2 | 3 => &IMAGE_ROLES,
             _ => return false,
         };
@@ -273,7 +269,7 @@ impl Manifest {
     }
 
     /// Schema 3 carries a signed channel and an exact, ordered payload allowlist;
-    /// schemas 1 and 2 must not carry either field.
+    /// schema 2 must not carry either field.
     fn attachments_valid(&self) -> bool {
         match self.schema {
             3 => {

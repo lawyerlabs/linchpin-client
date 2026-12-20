@@ -1,6 +1,6 @@
-# linchpin-web front door — setup and qualification
+# linchpin-app front door — setup and qualification
 
-This is the host-binary qualification setup. The target [firm container stack](../../docs/adr/linchpin/0015-firm-container-stack.md) has its own setup and recovery requirements. Auth must register the session-only linchpin-web audience before this setup can start against it.
+This is the host-binary qualification setup. The target [firm container stack](../../docs/adr/linchpin/0015-firm-container-stack.md) has its own setup and recovery requirements. Auth must register the session-only linchpin-app audience before this setup can start against it.
 
 This directory contains the deployment artefacts for the Linchpin staff PWA
 front door (issue #274, ADR 0014).
@@ -19,23 +19,23 @@ Tailscale peer (staff browser)
   │  HTTPS (tailnet TLS)
   ▼
 tailscale serve (on the firm server)
-  ├── /app/  → http://127.0.0.1:7000/app/  (linchpin-web)
+  ├── /app/  → http://127.0.0.1:7000/app/  (linchpin-app)
   └── /      → http://127.0.0.1:8080  (auth)
 
-127.0.0.1:7000  linchpin-web
+127.0.0.1:7000  linchpin-app
   └── HTTPS → 127.0.0.1:8443 → Auth on 127.0.0.1:8080
               (private loopback TLS proxy)
 ```
 
 - `tailscale serve` terminates TLS and forwards plain HTTP on loopback.
-- Auth and linchpin-web both bind loopback only; no port is reachable from the
+- Auth and linchpin-app both bind loopback only; no port is reachable from the
   network except through the Tailscale tunnel.
 - The root mount forwards to Auth and can include `/internal/v1/*`; a root
   mount alone does **not** exclude internal routes. Before exposing Auth to
   tailnet peers, enforce and verify an explicit deny for `/internal/` on the
   browser-facing path. The supplied Tailscale script does not provide this
   restriction; do not treat this setup as qualified until it is enforced.
-- Separately provision a TLS proxy bound only to loopback for linchpin-web's Auth
+- Separately provision a TLS proxy bound only to loopback for linchpin-app's Auth
   calls. Its certificate must match `auth_origin` (including an IP SAN when
   using `127.0.0.1`); protect its private key and do not expose this endpoint
   publicly. Configure `auth_ca_file` with its PEM CA bundle. This replaces,
@@ -50,36 +50,36 @@ tailscale serve (on the firm server)
 
 - Tailscale installed and authenticated (`tailscale up`).
 - `auth` binary running on `AUTH_PORT` (default 8080) with `--admission`.
-- `linchpin-web` binary built from this repository.
-- A service credential minted for `linchpin-web`:
+- `linchpin-app` binary built from this repository.
+- A service credential minted for `linchpin-app`:
 
 ```sh
 auth-server admission credential \
   --data-dir /var/lib/linchpin/auth \
-  --audience linchpin:web:session \
+  --audience linchpin:app:session \
   --product-installation-id lpa_REPLACE \
-  --out /etc/linchpin/linchpin-web-credential.hex
+  --out /etc/linchpin/linchpin-app-credential.hex
 ```
 
 ---
 
 ## Setup
 
-1. Copy `example-config.json` to `/etc/linchpin/linchpin-web.json` and fill in
+1. Copy `example-config.json` to `/etc/linchpin/linchpin-app.json` and fill in
    the real values.  `expected_hostname` must be the exact tailnet hostname
    the firm will use (e.g. `firm-server.tailXXXX.ts.net`).
 
-2. Start `linchpin-web`:
+2. Start `linchpin-app`:
 
 ```sh
-linchpin-web --config /etc/linchpin/linchpin-web.json
+linchpin-app --config /etc/linchpin/linchpin-app.json
 ```
 
 3. After independently enforcing the browser-facing `/internal/` deny above,
    register the `tailscale serve` mounts (idempotent):
 
 ```sh
-LINCHPIN_WEB_PORT=7000 AUTH_PORT=8080 sh deploy/app/tailscale-serve.sh
+LINCHPIN_APP_PORT=7000 AUTH_PORT=8080 sh deploy/app/tailscale-serve.sh
 ```
 
 4. Verify:
@@ -99,7 +99,7 @@ full source checkout with its hosted-service helpers. Set `TMPDIR` to a private
 directory under your home if the system temporary directory is group- or
 world-writable. The rehearsal uses generated TLS certificates and stub mail,
 checks that the staff edge refuses the private Auth route, and proves a signed-in
-request succeeds only when Linchpin Web is configured with the correct local CA.
+request succeeds only when Linchpin browser application is configured with the correct local CA.
 It does not use Tailscale or publish a listener.
 
 The full source checkout also provides separate opt-in private Serve and Share
@@ -174,7 +174,7 @@ bind on separate ports with no `/app/` overlap.
 
 ## Recovery
 
-- **linchpin-web crash:** restart the binary; no session state is held.
+- **linchpin-app crash:** restart the binary; no session state is held.
 - **tailscale serve lost:** re-run `tailscale-serve.sh`; mounts survive daemon
   restart but should be re-verified after a Tailscale upgrade.
 - **Wrong firm:** `expected_hostname` mismatch returns 421 to every protected
@@ -208,14 +208,14 @@ block, `/app/admin` says plan and usage are not configured. Origins must be
 
 The `licence` block (#311) also needs `plan.admission`, with the Sign and
 Share product installation IDs (`lps_…`). Mint each plan credential with
-`--product-installation-id` set to that installation. Before linchpin-web calls
+`--product-installation-id` set to that installation. Before linchpin-app calls
 the licensing authority, it asks Auth for `sign.plan.activate` and
 `share.plan.activate`. Auth allows only a firm administrator, so other staff
 cannot spend a licence code or bind the deployment credential.
 
 The setup app must enrol the credential in `licence.credential_file` with
 the licensing authority (`POST /v1/firm/enrol`) before the first purchase and
-provision that exact file before linchpin-web starts. An absent, unreadable or
+provision that exact file before linchpin-app starts. An absent, unreadable or
 invalid file refuses startup; the service never generates a replacement. After
 enrolment, the authority refuses a licence code sent with any other credential,
 and the code stays unused. Firm mail uses the same file
@@ -240,7 +240,7 @@ page says Share in the browser is not available yet.
   16 MiB, and `share_bg.wasm` must be WebAssembly.
 
 Startup fails with a message that names the field. It never prints a
-credential. The browser calls `/app/share/api/...`. linchpin-web checks the
+credential. The browser calls `/app/share/api/...`. linchpin-app checks the
 Host and Origin, exchanges the session cookie, and forwards to Share. The
 delegated token never reaches the browser.
 
@@ -248,7 +248,7 @@ delegated token never reaches the browser.
 
 The `sign` block uses the hosted Linchpin API mode, not Signing's separate
 loopback staff listener. Configure `licence` and an enrolled deployment
-before enabling Sign. Deploy compatible Auth and linchpin-web builds together:
+before enabling Sign. Deploy compatible Auth and linchpin-app builds together:
 older strict clients cannot read the updated internal delegation response.
 An older `sign` block with only `module_dir` and `state_dir` leaves Sign
 disabled without interrupting Admin or Share; add all three hosted binding

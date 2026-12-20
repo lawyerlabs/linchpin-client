@@ -184,8 +184,8 @@ impl Registry {
                     Operation::mutation("ai.model.test", &["ai_installation"], false),
                 ],
             )
-            // linchpin-web's session gate: a token proves only a live session and admits no operation.
-            .with_audience(LINCHPIN_WEB_SESSION_AUDIENCE, vec![])
+            // linchpin-app's session gate: a token proves only a live session and admits no operation.
+            .with_audience(LINCHPIN_APP_SESSION_AUDIENCE, vec![])
     }
 
     pub fn has_audience(&self, audience: &str) -> bool {
@@ -207,8 +207,8 @@ pub const SHARE_STAFF_AUDIENCE: &str = "linchpin:share:staff";
 pub const SIGN_STAFF_AUDIENCE: &str = "linchpin:sign:staff";
 /// The audience of AI management (administrator operations, ADR 0023 T3).
 pub const AI_AUDIENCE: &str = "linchpin:ai:management";
-/// The audience linchpin-web exchanges a browser session for, to check it is live (ADR 0014).
-pub const LINCHPIN_WEB_SESSION_AUDIENCE: &str = "linchpin:web:session";
+/// The audience linchpin-app exchanges a browser session for, to check it is live (ADR 0014).
+pub const LINCHPIN_APP_SESSION_AUDIENCE: &str = "linchpin:app:session";
 
 /// A delegated credential as issued. Debug never shows the token.
 pub struct Delegated {

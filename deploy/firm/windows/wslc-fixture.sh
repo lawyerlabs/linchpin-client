@@ -58,7 +58,7 @@ JSON
             printf '%s' "$product" | grep -Eq '^lps_[0-9a-f]{32}$'
         done
         licence=$(licence_json "$origin" "$deployment")
-        printf '{"listen":"127.0.0.1:7000","auth_origin":"https://127.0.0.1:8080","auth_ca_file":"/fixture/ca.pem","auth_installation_id":"%s","audience":"linchpin:web:session","service_credential_file":"/fixture/web.credential","expected_hostname":"%s","plan":{"sign_origin":"https://sign.example.invalid","sign_credential_file":"/fixture/sign.credential","share_origin":"https://share.example.invalid","share_credential_file":"/fixture/share.credential","admission":{"sign_installation_id":"%s","share_installation_id":"%s"}},"licence":%s}\n' "$2" "$host" "$6" "$7" "$licence" >/fixture/web.json
+        printf '{"listen":"127.0.0.1:7000","auth_origin":"https://127.0.0.1:8080","auth_ca_file":"/fixture/ca.pem","auth_installation_id":"%s","audience":"linchpin:app:session","service_credential_file":"/fixture/web.credential","expected_hostname":"%s","plan":{"sign_origin":"https://sign.example.invalid","sign_credential_file":"/fixture/sign.credential","share_origin":"https://share.example.invalid","share_credential_file":"/fixture/share.credential","admission":{"sign_installation_id":"%s","share_installation_id":"%s"}},"licence":%s}\n' "$2" "$host" "$6" "$7" "$licence" >/fixture/web.json
         chown 10001:10001 /fixture/web.json
         ;;
     licence)

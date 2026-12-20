@@ -55,7 +55,7 @@ administration.
 | Share: storing encrypted shares | Your firm's Share server. It holds encrypted files and notes plus operational records (expiry, token hashes, recipient IPs in audit events), never readable contents, link keys or passwords |
 | Share: opening a share | The recipient's browser, which decrypts locally. The key travels in the link fragment, which browsers do not send to the server |
 | Native Sign: opening, previewing, placing fields | Your machine. Nothing is uploaded |
-| Browser Sign (optional): drafts | Your firm's Linchpin Web server, stored encrypted |
+| Browser Sign (optional): drafts | Your firm's Linchpin browser application server, stored encrypted |
 | Sign: sending for signature | Native Sign has a development submission path only. Browser Sign (optional) sends through a hosted signing service once the firm configures it and mail |
 | Sign-in and administration | Your firm's Auth service and the native Admin console |
 
@@ -127,7 +127,7 @@ data. Ask me before installing system packages or using any credentials.
 
 | Component | Path | What it is |
 | --- | --- | --- |
-| Linchpin Web | [deploy/app/README.md](deploy/app/README.md) | PWA front door, Auth session bridge, Admin licence activation, and optional browser Sign and Share. |
+| Linchpin browser application | [deploy/app/README.md](deploy/app/README.md) | PWA front door, Auth session bridge, Admin licence activation, and optional browser Sign and Share. |
 | Auth | [services/auth/README.md](services/auth/README.md) | Firm-operated sign-in, membership, sessions and product admission. |
 | Admin | [apps/admin/README.md](apps/admin/README.md) | Native firm administration console (`linchpin-admin`). |
 | Firm Setup | [apps/firm-setup/](apps/firm-setup/) | Firm deployment setup (`linchpin-firm-setup`). |
@@ -182,10 +182,10 @@ licensed.
 ## Repository layout
 
 - `apps/` — native apps and CLI: Sign, Share, Admin and Firm Setup.
-- `services/` — Auth and Linchpin Web services.
+- `services/` — Auth and Linchpin browser application services.
 - `crates/` — shared Rust crates (Share workflow, Auth client, theme).
 - `ee/` — source-available enterprise code and services (Share, AI workflows).
-- `deploy/` — deployment references (Linchpin Web, firm image targets).
+- `deploy/` — deployment references (Linchpin browser application, firm image targets).
 - `docs/` — [architecture decisions](docs/adr/linchpin/INDEX.md), specs,
   operations and engineering records ([docs/README.md](docs/README.md)).
 - `linchpin/` — contracts, design records and plans/prototypes.

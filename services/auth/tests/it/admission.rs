@@ -13,7 +13,7 @@ use linchpin_auth_server::{
     mail::{FakeSink, MailTransport},
     router,
     store::admission::{
-        AI_AUDIENCE, CheckOutcome, CheckRequest, Decision, DenyReason, LINCHPIN_WEB_SESSION_AUDIENCE, Phase, Registry, SHARE_AUDIENCE,
+        AI_AUDIENCE, CheckOutcome, CheckRequest, Decision, DenyReason, LINCHPIN_APP_SESSION_AUDIENCE, Phase, Registry, SHARE_AUDIENCE,
         SHARE_STAFF_AUDIENCE, SIGN_AUDIENCE, SIGN_STAFF_AUDIENCE, Target,
     },
 };
@@ -782,15 +782,16 @@ mod session_bridge {
         assert_eq!(decide(&mut w, &svc, &request).decision, "allow");
     }
 
-    // linchpin-web's gate audience proves a live session but admits no operation.
+    // linchpin-app's gate audience proves a live session but admits no operation.
     #[test]
-    fn linchpin_web_session_audience_delegates_but_admits_nothing() {
+    fn linchpin_app_session_audience_delegates_but_admits_nothing() {
         let mut w = world();
         let session = browser_session(&mut w.store, "ada@example.invalid");
-        let svc = service(&mut w, LINCHPIN_WEB_SESSION_AUDIENCE);
-        let d = w.store.session_delegate(&session, LINCHPIN_WEB_SESSION_AUDIENCE).unwrap().delegated;
+        let svc = service(&mut w, LINCHPIN_APP_SESSION_AUDIENCE);
+        assert!(w.store.session_delegate(&session, "linchpin:web:session").is_err());
+        let d = w.store.session_delegate(&session, LINCHPIN_APP_SESSION_AUDIENCE).unwrap().delegated;
         let mut request = req(&d.token, "share.readiness.read", Phase::Admission, "share_installation", PRODUCT, None);
-        request.audience = LINCHPIN_WEB_SESSION_AUDIENCE.into();
+        request.audience = LINCHPIN_APP_SESSION_AUDIENCE.into();
         denied(&decide(&mut w, &svc, &request), DenyReason::UnknownOperation);
     }
 
@@ -922,9 +923,9 @@ mod session_bridge {
     async fn sign_session_profile_is_audience_bound_and_rejects_invalid_mailbox() {
         let (app, mut w, _, share_svc) = http(true);
         let sign_svc = service(&mut w, SIGN_STAFF_AUDIENCE);
-        let gate_svc = service(&mut w, LINCHPIN_WEB_SESSION_AUDIENCE);
+        let gate_svc = service(&mut w, LINCHPIN_APP_SESSION_AUDIENCE);
         let session = browser_session(&mut w.store, "ada@example.invalid");
-        for (audience, svc) in [(SIGN_STAFF_AUDIENCE, &sign_svc), (SHARE_AUDIENCE, &share_svc), (LINCHPIN_WEB_SESSION_AUDIENCE, &gate_svc)] {
+        for (audience, svc) in [(SIGN_STAFF_AUDIENCE, &sign_svc), (SHARE_AUDIENCE, &share_svc), (LINCHPIN_APP_SESSION_AUDIENCE, &gate_svc)] {
             let body = format!(r#"{{"session_token":"{session}","audience":"{audience}"}}"#);
             let (status, _, text) = call(&app, post("/internal/v1/session/delegate", Some(svc), "application/json", body)).await;
             assert_eq!(status, StatusCode::OK);
@@ -967,14 +968,14 @@ mod session_bridge {
     #[tokio::test]
     async fn other_staff_audiences_do_not_starve_sign_status_recovery() {
         let (app, mut w, _, management) = http(true);
-        let gate = service(&mut w, LINCHPIN_WEB_SESSION_AUDIENCE);
+        let gate = service(&mut w, LINCHPIN_APP_SESSION_AUDIENCE);
         let share = service(&mut w, SHARE_STAFF_AUDIENCE);
         let sign = service(&mut w, SIGN_STAFF_AUDIENCE);
         let session = browser_session(&mut w.store, "ada@example.invalid");
         let target_user = user_id(&w, "ada@example.invalid");
         // One browser session checks the shell and uses several workspaces before recovering Sign.
         for (audience, credential, count) in
-            [(LINCHPIN_WEB_SESSION_AUDIENCE, &gate, 16), (SHARE_STAFF_AUDIENCE, &share, 8), (SHARE_AUDIENCE, &management, 8)]
+            [(LINCHPIN_APP_SESSION_AUDIENCE, &gate, 16), (SHARE_STAFF_AUDIENCE, &share, 8), (SHARE_AUDIENCE, &management, 8)]
         {
             let body = serde_json::json!({"session_token": session, "audience": audience}).to_string();
             for _ in 0..count {
@@ -1085,11 +1086,11 @@ mod session_bridge {
         add_member(&mut w.store, "bo@example.invalid", false);
         // Admin session.
         let admin_session = browser_session(&mut w.store, "ada@example.invalid");
-        let d = w.store.session_delegate(&admin_session, LINCHPIN_WEB_SESSION_AUDIENCE).unwrap();
+        let d = w.store.session_delegate(&admin_session, LINCHPIN_APP_SESSION_AUDIENCE).unwrap();
         assert!(d.is_admin, "admin must report is_admin=true");
         // Staff session.
         let staff_session = browser_session(&mut w.store, "bo@example.invalid");
-        let d = w.store.session_delegate(&staff_session, LINCHPIN_WEB_SESSION_AUDIENCE).unwrap();
+        let d = w.store.session_delegate(&staff_session, LINCHPIN_APP_SESSION_AUDIENCE).unwrap();
         assert!(!d.is_admin, "non-admin must report is_admin=false");
     }
 
@@ -1588,7 +1589,7 @@ mod members_http {
         let admin_id = user_id(&w, "ada@example.invalid");
         let admin = browser_session(&mut w.store, "ada@example.invalid");
         let staff = browser_session(&mut w.store, "bob@example.invalid");
-        let svc = service(&mut w, LINCHPIN_WEB_SESSION_AUDIENCE);
+        let svc = service(&mut w, LINCHPIN_APP_SESSION_AUDIENCE);
         let share_svc = service(&mut w, SHARE_AUDIENCE);
         let store = Store::open(&w.data, w.clock.clone()).unwrap();
         let transport: Arc<dyn MailTransport> = Arc::new(FakeSink::new());

@@ -1,5 +1,5 @@
 //! The staff share page's browser module: a `cdylib` that `/app/share` loads to encrypt files and
-//! publish a share through linchpin-web's same-origin proxy. [`flow`] is the pure half (the publish
+//! publish a share through linchpin-app's same-origin proxy. [`flow`] is the pure half (the publish
 //! steps, the status texts and the transport trait) and is unit-tested natively; `dom` is the
 //! browser half. Encryption, validation and the state machine come from
 //! [`linchpin_share_workflow`]; none of them are reimplemented here.

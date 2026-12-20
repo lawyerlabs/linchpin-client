@@ -382,7 +382,7 @@ impl Transport {
     }
 
     /// Exchanges a live browser session token for a short-lived delegated
-    /// credential.  Called server-side by `linchpin-web`; the session token never
+    /// credential.  Called server-side by `linchpin-app`; the session token never
     /// leaves the private network.  Requires `--admission` on the Auth server.
     pub(crate) fn session_delegate(&self, service_credential: &Secret, session_token: &Secret, audience: &str) -> Result<SessionDelegated> {
         let bearer = zeroize::Zeroizing::new(format!("Bearer {}", service_credential.expose()));

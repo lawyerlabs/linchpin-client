@@ -167,7 +167,7 @@ The service loads and validates at startup:
   operator-controlled local sendmail-compatible executable that receives the
   message on standard input (the service runs it directly, without a shell), or
   `{ "smtp": { ... } }`, SMTP submission with the same fields and rules as
-  linchpin-web `sign.mail` (#375; see `deploy/app/README.md`). The SMTP
+  linchpin-app `sign.mail` (#375; see `deploy/app/README.md`). The SMTP
   password is read from an absolute `password_file` at start-up and never
   appears in the configuration. The SMTP form is an operator option; the
   recommended Auth setting stays the Linchpin relay (`firm-sendmail`, #377).

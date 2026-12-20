@@ -16,8 +16,8 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = 'ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd'
-PACKAGES = ('linchpin-auth-server', 'linchpin-web', 'linchpin-share-server')
-BINARIES = ('auth-server', 'linchpin-web', 'share-server')
+PACKAGES = ('linchpin-auth-server', 'linchpin-app', 'linchpin-share-server')
+BINARIES = ('auth-server', 'linchpin-app', 'share-server')
 
 
 def run(*args, check=True, timeout=180, **kwargs):
@@ -50,7 +50,7 @@ def smoke(root, project, tags, share_state, *, namespace_image=BASE, override=No
     issuer = auth_command('installation', 'init', '--data-dir', '/state',
                  capture_output=True, text=True).stdout.split()[-1]
     auth_command('admission', 'credential', '--data-dir', '/state', '--audience',
-        'linchpin:web:session', '--product-installation-id', issuer, '--out', '/fixture/linchpin-web.credential',
+        'linchpin:app:session', '--product-installation-id', issuer, '--out', '/fixture/app.credential',
         capture_output=True)
     # Disposable synthetic trust material stays in the private temporary fixture.
     # Suppress OpenSSL output (including command diagnostics and key progress).
@@ -71,8 +71,8 @@ def smoke(root, project, tags, share_state, *, namespace_image=BASE, override=No
             'bind_address': '127.0.0.1:8080', 'staff_bind_address': '127.0.0.1:8083',
             'data_directory': '/state', 'email_delivery': {'executable': '/bin/true'}}
     staff = {'listen': '127.0.0.1:7000', 'auth_origin': 'https://127.0.0.1:8080',
-             'auth_ca_file': '/fixture/ca.pem', 'auth_installation_id': issuer, 'audience': 'linchpin:web:session',
-             'service_credential_file': '/fixture/linchpin-web.credential', 'expected_hostname': 'staff.example.invalid'}
+             'auth_ca_file': '/fixture/ca.pem', 'auth_installation_id': issuer, 'audience': 'linchpin:app:session',
+             'service_credential_file': '/fixture/app.credential', 'expected_hostname': 'staff.example.invalid'}
     viewer = root / 'viewer'
     viewer.mkdir()
     # Serve-only stand-ins: the rehearsal does not run the browser viewer.
@@ -82,7 +82,7 @@ def smoke(root, project, tags, share_state, *, namespace_image=BASE, override=No
         (config / f'{name}.json').write_text(json.dumps(settings), encoding='utf-8')
 
     write_config('auth', auth)
-    write_config('linchpin-web', staff)
+    write_config('app', staff)
     auth_command('check-config', '--config', '/fixture/auth.json', stdout=subprocess.DEVNULL)
     write_config('auth', dict(auth, private_tls=dict(auth['private_tls'], ca='/fixture/wrong-ca.pem')))
     bad_preflight = auth_command('check-config', '--config', '/fixture/auth.json', check=False, capture_output=True)
@@ -131,43 +131,43 @@ def smoke(root, project, tags, share_state, *, namespace_image=BASE, override=No
         status(8082, '/api/v1/devices/enrol', {'404'}, method='POST')
         status(8082, '/assets/viewer.js', {'200'})
         status(8082, '/', {'404'})
-        # A syntactically valid but unknown session forces linchpin-web to call Auth.
+        # A syntactically valid but unknown session forces app to call Auth.
         # A 401 means Auth rejected it over the trusted TLS connection; a 503
         # below proves that the unrelated CA cannot validate that connection.
         cookie = '__Host-auth-session=' + 'a' * 64
         status(7000, '/app/', {'401'}, cookie=cookie)
         print('PASS: isolated staff, private Auth TLS and recipient-only Share routes checked', flush=True)
 
-        # Rehearse a stopped/failed linchpin-web replacement without touching Auth
+        # Rehearse a stopped/failed app replacement without touching Auth
         # or Share state, then restore the previously working configuration.
         def replace_staff():
-            run(*compose, 'up', '-d', '--pull', 'never', '--no-build', '--no-deps', '--force-recreate', 'linchpin-web', env=env, timeout=25)
+            run(*compose, 'up', '-d', '--pull', 'never', '--no-build', '--no-deps', '--force-recreate', 'app', env=env, timeout=25)
             if audit_replacement is not None:
                 audit_replacement(compose, env)
 
-        write_config('linchpin-web', dict(staff, auth_ca_file='/fixture/wrong-ca.pem'))
+        write_config('app', dict(staff, auth_ca_file='/fixture/wrong-ca.pem'))
         replace_staff()
         status(7000, '/health', {'200'})
         status(7000, '/app/', {'503'}, cookie=cookie)
-        write_config('linchpin-web', staff)
+        write_config('app', staff)
         replace_staff()
         status(7000, '/health', {'200'})
         status(7000, '/app/', {'401'}, cookie=cookie)
-        print('PASS: linchpin-web rejects wrong Auth trust and recovers with the synthetic CA', flush=True)
+        print('PASS: app rejects wrong Auth trust and recovers with the synthetic CA', flush=True)
 
-        write_config('linchpin-web', dict(staff, auth_origin='http://127.0.0.1:8080'))
+        write_config('app', dict(staff, auth_origin='http://127.0.0.1:8080'))
         replace_staff()
-        failed = run(*compose, 'wait', 'linchpin-web', env=env, check=False, timeout=10)
+        failed = run(*compose, 'wait', 'app', env=env, check=False, timeout=10)
         if failed.returncode != 1:
             raise RuntimeError(f'bad candidate did not report the expected startup failure: {failed.returncode}')
-        write_config('linchpin-web', staff)
+        write_config('app', staff)
         replace_staff()
         status(7000, '/health', {'200'})
         status(8083, '/login', {'200'})
         status(8082, '/assets/viewer.js', {'200'})
         if audit is not None:
             audit(compose, env, running=True)
-        print('PASS: rejected linchpin-web replacement; previous configuration restored and rechecked', flush=True)
+        print('PASS: rejected app replacement; previous configuration restored and rechecked', flush=True)
     finally:
         run(*compose, 'down', '--timeout', '2', env=env, timeout=30)
 
@@ -199,7 +199,7 @@ def main():
                 tag = f'{prefix}-{binary}:local'
                 tags.append(tag)
                 run('docker', 'build', '--network', 'none', '--pull=false', '-t', tag, context, timeout=120)
-            print('PASS: local Auth, linchpin-web and Share images built from this checkout', flush=True)
+            print('PASS: local Auth, app and Share images built from this checkout', flush=True)
             state = root / 'state'
             state.mkdir()
             image = tags[2]

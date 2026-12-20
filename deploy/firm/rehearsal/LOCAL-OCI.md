@@ -6,7 +6,7 @@ For Docker v29 platform-specific image inspection, call `measure_catalogue(archi
 
 The separate `measure(archives, expected_config_ids)` mode is for independently recorded image **config IDs**. It returns the same ordered manifest-reference rows, but its catalogue maps roles to expected config IDs, not manifests. Config IDs and manifest IDs are distinct and must not be interchanged.
 
-Both mapping modes require exactly `linchpin-web`, `auth`, `share`, `init`, `backup`, and `tailscale`. Archive values are open, seekable binary streams, one explicit archive per role; callers own file opening and closing. The archive may have `manifest.json`, but this code relies on the OCI index and content-addressed blobs instead.
+Both mapping modes require exactly `app`, `auth`, `share`, `init`, `backup`, and `tailscale`. Archive values are open, seekable binary streams, one explicit archive per role; callers own file opening and closing. The archive may have `manifest.json`, but this code relies on the OCI index and content-addressed blobs instead.
 
 The reader bounds metadata and member count, verifies descriptor sizes and hashes, validates the selected config platform and expected identity, and rejects ambiguous Linux/amd64 selections. Manifest-ID mode also streams and hashes each selected layer blob against the pinned manifest. Config-ID mode does not authenticate the manifest or layers. It does not validate a complete runnable image, bind an archive to a WSLC execution, establish provenance, or authorize deployment. It accepts direct OCI/Docker v2 image manifest descriptors in the root index, not nested indexes or image indexes with other artifact types. Signing and release verification are separate steps.
 

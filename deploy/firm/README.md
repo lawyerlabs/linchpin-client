@@ -35,9 +35,9 @@ image. Example syntax, with placeholders replaced locally by approved digest
 references and a clean source context:
 
 ```sh
-docker build -f deploy/firm/Dockerfile --target linchpin-web \
+docker build -f deploy/firm/Dockerfile --target app \
   --build-arg RUST_IMAGE="$RUST_IMAGE" --build-arg RUNTIME_IMAGE="$RUNTIME_IMAGE" \
-  -t local/linchpin-web:review .
+  -t local/app:review .
 docker build -f deploy/firm/Dockerfile --target auth \
   --build-arg RUST_IMAGE="$RUST_IMAGE" \
   --build-arg RUNTIME_IMAGE="$RUNTIME_IMAGE" -t local/linchpin-auth:review .
@@ -60,7 +60,7 @@ credentials at runtime, read-only where possible; mount persistent state
 separately with appropriate permissions. Do not assume that the images alone
 provide network isolation, initialization or recovery.
 
-- `linchpin-web`: pass `--config FILE`; configure `share.module_dir` as
+- `app`: pass `--config FILE`; configure `share.module_dir` as
   `/opt/linchpin/staff-share-module` and `sign.module_dir` as
   `/opt/linchpin/staff-sign-module` when those features are enabled. The
   generated JS and WASM are built using the repository scripts. Its Sign mail

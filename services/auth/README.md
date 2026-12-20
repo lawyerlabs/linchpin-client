@@ -33,7 +33,7 @@ service enforces authorization. Auth and Admin remain distinct responsibilities.
 
 Staff use an emailed code or passkey and must be active members of the firm.
 The staff PWA reuses Auth's browser session over the firm's private HTTPS
-origin. Linchpin Web exchanges it for request-scoped delegated credentials on
+origin. Linchpin browser application exchanges it for request-scoped delegated credentials on
 the server. Existing desktop clients use the separate browser-to-loopback
 device flow. External recipients use separate product-specific public routes.
 

@@ -47,7 +47,7 @@ def main():
         auth_config = valid and invalid_code is not None and invalid_code != 0
     checks = {
         'auth_local_config_only': auth_config,
-        'staff_health_test': run([CARGO, 'test', '--offline', '--locked', '-q', '-p', 'linchpin-web', 'health_needs_no_host_or_session']) == 0,
+        'staff_health_test': run([CARGO, 'test', '--offline', '--locked', '-q', '-p', 'linchpin-app', 'health_needs_no_host_or_session']) == 0,
         'share_recipient_test': run([CARGO, 'test', '--offline', '--locked', '-q', '-p', 'linchpin-share-server', 'separate_listener_exposes_only_recipient_routes_over_tcp']) == 0,
         'init_fake_fixture_tests': run(['python3', 'deploy/firm/init/test_role.py'], timeout=60) == 0,
         'age_fixed_fixture_tests': run(['go', 'test', '-count=1', './...'], cwd=ROOT / 'deploy/firm/backup') == 0,
