@@ -113,6 +113,7 @@ fn draft_state(submission: Option<&Submission>) -> &'static str {
         Some(SubmissionStatus::OutcomeUnknown) => "outcome_unknown",
         Some(SubmissionStatus::Rejected) => "rejected",
         Some(SubmissionStatus::NotSent) => "not_sent",
+        Some(_) => "draft",
         None => "draft",
     }
 }
@@ -462,6 +463,7 @@ pub(super) async fn status(State(s): State<AppState>, Path(id): Path<String>, he
                 Ok(reply) => classify(reply, &sub, false),
                 Err(_) => Known::Unknown,
             },
+            _ => Known::Unknown,
         };
         let outcome = if sub.status == SubmissionStatus::OutcomeUnknown { settle(&a, &id, &sub, outcome) } else { outcome };
         a.phase(&first, op, Phase::Disclosure, &sub.request_id, Some(user))?;
