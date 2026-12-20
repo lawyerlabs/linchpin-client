@@ -32,14 +32,16 @@ struct Access {
     store: Arc<DraftStore>,
     identity: SignIdentity,
     firm_settings: Option<Arc<crate::firm_settings::FirmSettingsStore>>,
+    plan: Option<Arc<dyn crate::plan::PlanExchange>>,
+    session: String,
 }
 
 impl Access {
     async fn open(s: &AppState, headers: &HeaderMap, write: bool) -> Result<Self, Fault> {
         let (sign, session) = sign_front(s, headers, write)?;
         let store = sign.drafts.clone().ok_or_else(|| failure(StatusCode::NOT_FOUND, "not_found"))?;
-        let identity = sign_identity(&sign, session).await?;
-        Ok(Self { sign, store, identity, firm_settings: s.firm_settings.clone() })
+        let identity = sign_identity(&sign, session.clone()).await?;
+        Ok(Self { sign, store, identity, firm_settings: s.firm_settings.clone(), plan: s.plan.clone(), session })
     }
 
     fn check(&self, operation: SignOperation, phase: Phase, id: &str, owner: Option<&str>) -> Result<SignGrant, Fault> {
@@ -386,6 +388,9 @@ pub(super) async fn send(State(s): State<AppState>, Path(id): Path<String>, head
         if a.sign.mail.is_none() {
             return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "firm_mail_unavailable"));
         }
+        if is_sequential_multi(&existing.package) && !sequential_entitled(&a) {
+            return Err(failure(StatusCode::UNPROCESSABLE_ENTITY, "sequential_unavailable"));
+        }
         mailboxes(&existing.package)?;
         // Read before reservation: unreadable firm settings must not start an irreversible send.
         let text = invitation_text(&a, &existing.package)?;
@@ -539,11 +544,32 @@ fn settle(a: &Access, draft_id: &str, owner: &str, sub: &Submission, outcome: Kn
     }
 }
 
+/// True when the package asks for sequential signing with more than one recipient.
+fn is_sequential_multi(package: &serde_json::Value) -> bool {
+    package.get("signing_order").and_then(serde_json::Value::as_str) == Some("sequential")
+        && package.get("recipients").and_then(serde_json::Value::as_array).is_some_and(|r| r.len() > 1)
+}
+
+/// Sequential multi-signer sending is an entitlement: only a Sign plan in
+/// `Active` state may send it. Fail closed: no plan configured or a failed
+/// read refuses sequential sending. Single-recipient and parallel sends
+/// never reach here.
+fn sequential_entitled(a: &Access) -> bool {
+    sequential_entitled_for(a.plan.as_ref(), &a.session)
+}
+
+fn sequential_entitled_for(plan: Option<&Arc<dyn crate::plan::PlanExchange>>, session: &str) -> bool {
+    let Some(plan) = plan else { return false };
+    let session = linchpin_auth_client::Secret::from_string(session.to_owned());
+    matches!(plan.read(linchpin_auth_client::admission::PlanProduct::Sign, session), Ok(snap) if snap.plan == linchpin_auth_client::plan::PlanKind::Active)
+}
+
 fn mailboxes(package: &serde_json::Value) -> Result<Vec<String>, Fault> {
     let recipients = package.get("recipients").and_then(serde_json::Value::as_array).ok_or_else(invalid)?;
     if recipients.is_empty() || recipients.len() > 10 {
         return Err(invalid());
     }
+    // Backstop: send() gates this on entitlement first.
     match package.get("signing_order").and_then(serde_json::Value::as_str) {
         Some("parallel" | "sequential") => {}
         _ => return Err(invalid()),
@@ -946,9 +972,68 @@ fn outcome_response(outcome: Known) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::message_template;
+    use super::{is_sequential_multi, message_template, sequential_entitled_for};
     use crate::invite_template::DEFAULT_MESSAGE;
+    use crate::plan::{PlanBridgeError, PlanExchange};
+    use linchpin_auth_client::{
+        Secret,
+        admission::PlanProduct,
+        plan::{PlanKind, PlanSnapshot},
+    };
     use serde_json::json;
+    use std::sync::Arc;
+
+    fn package(order: Option<&str>, recipients: usize) -> serde_json::Value {
+        let mut v = json!({ "recipients": vec![json!({}); recipients] });
+        if let Some(o) = order {
+            v["signing_order"] = json!(o);
+        }
+        v
+    }
+
+    #[test]
+    fn is_sequential_multi_only_for_sequential_with_multiple() {
+        assert!(is_sequential_multi(&package(Some("sequential"), 2)));
+        assert!(!is_sequential_multi(&package(Some("sequential"), 1)));
+        assert!(!is_sequential_multi(&package(Some("parallel"), 2)));
+        assert!(!is_sequential_multi(&package(None, 2)));
+        assert!(!is_sequential_multi(&json!({})));
+    }
+
+    struct StubPlan(Result<PlanKind, PlanBridgeError>);
+    impl PlanExchange for StubPlan {
+        fn read(&self, _product: PlanProduct, _session: Secret) -> Result<PlanSnapshot, PlanBridgeError> {
+            self.0.map(|plan| PlanSnapshot {
+                plan,
+                used: 0,
+                limit: None,
+                remaining: None,
+                resets_at: 0,
+                observed_at: 0,
+                entitlement_expires_at: None,
+            })
+        }
+        fn activate(&self, _product: PlanProduct, _session: Secret, _receipt: &str) -> Result<PlanSnapshot, PlanBridgeError> {
+            Err(PlanBridgeError::Unavailable)
+        }
+        fn admit_activation(&self, _product: PlanProduct, _session: Secret) -> Result<(), PlanBridgeError> {
+            Err(PlanBridgeError::Unavailable)
+        }
+    }
+
+    fn entitled(result: Result<PlanKind, PlanBridgeError>) -> bool {
+        let plan: Arc<dyn PlanExchange> = Arc::new(StubPlan(result));
+        sequential_entitled_for(Some(&plan), "session")
+    }
+
+    #[test]
+    fn sequential_entitled_only_for_active_plan() {
+        assert!(entitled(Ok(PlanKind::Active)));
+        assert!(!entitled(Ok(PlanKind::Free)));
+        assert!(!entitled(Ok(PlanKind::Expired)));
+        assert!(!entitled(Err(PlanBridgeError::Unavailable)));
+        assert!(!sequential_entitled_for(None, "session"));
+    }
 
     #[test]
     fn absent_draft_message_takes_firm_default() {
