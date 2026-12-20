@@ -14,7 +14,8 @@ commit, `ee/LICENSE`).
   `body_facts` (body/attachment facts only a step-9 body extractor can
   produce) kept pending, never scored as pass or fail.
 - `src/lib.rs` — gold loading, deterministic candidate builder
-  (`build_matter`), `score(gold, graph, latencies)`, `p95_ms`, gates.
+  (`build_matter`), `score_with_root`, `p95_ms`, gates. `score` without
+  a source root leaves evidence unverified.
   The scorer takes any `Graph`, so a model pipeline plugs in by
   producing a graph and per-email latencies.
 - `src/main.rs` — prints the per-matter + aggregate report as JSON.
@@ -36,9 +37,18 @@ Scores 1.0 on header gold prove the harness and corpus agree with the
 deterministic adapters (steps 1–5). They are **not** spike results and
 do not claim the §7 gates for a model extractor: `gate_applicable` is
 false wherever `body_facts` are pending, and `meets_gates()` returns
-false there. Evidence support checks that a matched fact's mention text
-contains the gold `evidence` substring. Matching is one-to-one, so a
-duplicate prediction cannot match the same gold fact twice. The
-unsupported rate is over matched (assessed) facts only; unmatched
-predictions are reported separately as `unassessed_facts` and block
-`meets_gates()`, so they cannot dilute the rate or pass a gate.
+false there. The evaluator reopens the cited source under the matter
+directory, checks path containment and its recorded SHA-256, then checks
+the gold evidence against the cited header or attachment name and the
+mention. The matter directory and its contents must be supplied
+independently of the graph being evaluated: graph-provided paths and
+hashes cannot establish a source's authenticity. This check does not
+prove semantic support or verify attachment contents.
+
+Fabricated text, changed or missing sources, escaping paths, ambiguous
+headers, and unsupported locators (Page/Lines/Cell) make a matched fact
+unverified and unassessed. Unmatched predictions are also unassessed.
+Either blocks `meets_gates()` and neither dilutes the unsupported rate.
+The gate remains inapplicable until body, wrong-merge and network evidence
+is established. Matching is one-to-one, so duplicate predictions cannot
+match the same gold fact twice.

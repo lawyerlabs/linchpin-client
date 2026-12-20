@@ -17,9 +17,13 @@
 //! - party entities are keyed by lowercase email address (the adapter's
 //!   merge key); document entities by attachment file name.
 //! - relations use entity keys, or `source:<file name>` for a source end.
-//! - `evidence` is a case-insensitive substring that must appear in at
-//!   least one mention of a matched fact, else the fact is unsupported
-//!   (plan §7: a cited span that does not contain the fact).
+//! - `evidence` is a case-insensitive substring that must appear in the
+//!   actual cited source span (a verified header value or MIME-part file
+//!   name), never merely in `Mention.text`. Matched facts whose mentions
+//!   cannot be verified against hash-checked, path-contained source bytes
+//!   are counted as `unverified_facts`/`unassessed_facts` and block
+//!   `meets_gates()`. `gate_applicable` stays false until body, wrong-merge
+//!   and network gates are also established.
 
 #![forbid(unsafe_code)]
 
@@ -235,9 +239,113 @@ fn f1(predicted_len: usize, gold_len: usize, tp: usize) -> f64 {
     if precision + recall == 0.0 { 0.0 } else { 2.0 * precision * recall / (precision + recall) }
 }
 
-fn mentions_support(mentions: &[linchpin_graph::Mention], needle: &str) -> bool {
-    let needle = needle.to_lowercase();
-    mentions.iter().any(|m| !m.text.trim().is_empty() && m.text.to_lowercase().contains(&needle))
+/// Outcome of checking a matched fact's mentions against actual source bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Evidence {
+    /// A mention resolved to verified bytes and the gold needle is in the cited span.
+    Supported,
+    /// Bytes resolved and the mention is genuine, but the needle is absent from the span.
+    Unsupported,
+    /// No mention could be verified: missing/changed/escaping source, bad hash,
+    /// fabricated mention text, or an unsupported/malformed locator.
+    Unverified,
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Resolve a source's bytes only when its recorded path stays inside `root`
+/// (canonicalised) and the file's SHA-256 matches `source.content_hash`.
+/// Attachment sources have no file of their own; only Email sources resolve.
+fn verified_bytes(root: &Path, source: &linchpin_graph::Source) -> Option<Vec<u8>> {
+    if source.kind != linchpin_graph::SourceKind::Email || source.path.is_empty() {
+        return None;
+    }
+    let rel = Path::new(&source.path);
+    if rel.is_absolute() || rel.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return None;
+    }
+    let root_canon = std::fs::canonicalize(root).ok()?;
+    let candidate = std::fs::canonicalize(root_canon.join(rel)).ok()?;
+    if !candidate.starts_with(&root_canon) {
+        return None;
+    }
+    let bytes = std::fs::read(&candidate).ok()?;
+    if sha256_hex(&bytes) != source.content_hash {
+        return None;
+    }
+    Some(bytes)
+}
+
+fn contains_ci(haystack: &str, needle: &str) -> bool {
+    !needle.trim().is_empty() && haystack.to_lowercase().contains(&needle.to_lowercase())
+}
+
+/// Check one mention against verified bytes. Returns `Some(span)` when the
+/// mention's own text is genuinely present at the cited locator, else `None`.
+fn cited_span(bytes: &[u8], mention: &linchpin_graph::Mention) -> Option<String> {
+    match &mention.locator {
+        linchpin_graph::Locator::Header { name } => {
+            let message = mail_parser::MessageParser::default().parse(bytes)?;
+            let mut matches = message.headers_raw().filter(|(n, _)| n.eq_ignore_ascii_case(name));
+            let value = matches.next()?.1.split_whitespace().collect::<Vec<_>>().join(" ");
+            if matches.next().is_some() {
+                return None;
+            }
+            if ["From", "To", "Cc", "Bcc"].iter().any(|header| name.eq_ignore_ascii_case(header)) {
+                let matches_address =
+                    message.header_values(name.as_str()).filter_map(|value| value.as_address()).flat_map(|addresses| addresses.iter()).any(
+                        |address| {
+                            let text = mention.text.trim();
+                            if text.contains('@') {
+                                address.address.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(text))
+                            } else {
+                                address.name.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(text))
+                            }
+                        },
+                    );
+                if !matches_address {
+                    return None;
+                }
+            }
+            if mention.text.trim().is_empty() || !contains_ci(&value, mention.text.trim()) {
+                return None;
+            }
+            Some(value)
+        }
+        linchpin_graph::Locator::MimePart { path } => {
+            if path.is_empty() {
+                return None;
+            }
+            let att = linchpin_graph::email::attachments(bytes).into_iter().find(|a| &a.part == path)?;
+            let name = att.name?;
+            if mention.text != name {
+                return None;
+            }
+            Some(name)
+        }
+        // Page/Lines/Cell spans are not verified in this stage.
+        _ => None,
+    }
+}
+
+fn assess_evidence(graph: &Graph, mentions: &[linchpin_graph::Mention], needle: &str, root: Option<&Path>) -> Evidence {
+    if needle.trim().is_empty() {
+        return Evidence::Unverified;
+    }
+    let Some(root) = root else { return Evidence::Unverified };
+    let mut saw_genuine = false;
+    for mention in mentions {
+        let Some(source) = graph.sources().get(&mention.source) else { continue };
+        let Some(bytes) = verified_bytes(root, source) else { continue };
+        let Some(span) = cited_span(&bytes, mention) else { continue };
+        saw_genuine = true;
+        if contains_ci(&span, needle) && contains_ci(&mention.text, needle) {
+            return Evidence::Supported;
+        }
+    }
+    if saw_genuine { Evidence::Unsupported } else { Evidence::Unverified }
 }
 
 /// Nearest-rank p95 in milliseconds. Empty input gives 0.
@@ -264,11 +372,10 @@ pub struct Report {
     pub p95_ms: f64,
     pub pending_body_facts: usize,
     pub pending_body_abstentions: usize,
-    /// Predicted facts with no one-to-one gold match. Their evidence is
-    /// unassessed (no gold needle to check); see `Counts::unassessed_facts`.
+    /// Unmatched predictions and matched facts whose evidence cannot be verified.
     pub unassessed_facts: usize,
     /// Whether this run independently verified source spans and can qualify the feature.
-    /// The deterministic baseline does not reopen source spans or verify network isolation.
+    /// The deterministic baseline does not verify body spans or network isolation.
     pub gate_applicable: bool,
     pub counts: Counts,
 }
@@ -283,12 +390,13 @@ pub struct Counts {
     pub predicted_events: usize,
     pub abstentions: usize,
     pub unsupported_facts: usize,
-    /// Predicted facts matched one-to-one to gold; only these are
-    /// assessed for evidence support.
+    /// Matched facts whose source evidence could be checked.
     pub assessed_facts: usize,
-    /// Predicted facts with no gold match. Reported separately and
-    /// excluded from `unsupported_rate`, so they cannot dilute it.
+    /// Unmatched predictions and matched facts with unverified evidence.
+    /// Excluded from `unsupported_rate` and blocks qualification.
     pub unassessed_facts: usize,
+    /// Matched facts whose mentions could not be verified against source bytes.
+    pub unverified_facts: usize,
 }
 
 impl Report {
@@ -297,6 +405,8 @@ impl Report {
     pub fn meets_gates(&self) -> bool {
         self.gate_applicable
             && self.unassessed_facts == 0
+            && self.counts.unverified_facts == 0
+            && self.counts.assessed_facts > 0
             && self.entity_f1 >= ENTITY_F1_GATE
             && self.event_date_accuracy >= EVENT_DATE_ACCURACY_GATE
             && self.unsupported_rate < UNSUPPORTED_RATE_GATE
@@ -397,7 +507,16 @@ fn optimal_event_assignment(preds: &[(String, Option<NaiveDate>, Vec<String>)], 
 /// Score a candidate graph against gold. `latencies` are the per-email
 /// ingest durations measured by [`build_matter`] (or by a future model
 /// pipeline, which should measure the same unit).
+/// Score without source bytes: matched facts cannot be evidence-verified,
+/// so they count as unassessed (never supported). Prefer [`score_with_root`].
 pub fn score(gold: &Gold, graph: &Graph, latencies: &[Duration]) -> Report {
+    score_with_root(gold, graph, latencies, None)
+}
+
+/// Score against gold, verifying every matched fact's mentions against the
+/// actual source bytes under `root` (path-contained, SHA-256 checked).
+/// `root` is the matter directory whose `.eml` files the graph cites.
+pub fn score_with_root(gold: &Gold, graph: &Graph, latencies: &[Duration], root: Option<&Path>) -> Report {
     let key_of = |id: &Id| -> Option<String> {
         if let Some(entity) = graph.entities().get(id) {
             Some(entity.name.clone())
@@ -462,6 +581,7 @@ pub fn score(gold: &Gold, graph: &Graph, latencies: &[Duration]) -> Report {
     // once for support; unmatched predictions are unassessed and are
     // reported separately, never counted as supported or unsupported.
     let mut unsupported = 0usize;
+    let mut unverified = 0usize;
     let mut assessed = 0usize;
     let mut unassessed = 0usize;
     let mut used_entities = vec![false; gold.entities.len()];
@@ -472,9 +592,16 @@ pub fn score(gold: &Gold, graph: &Graph, latencies: &[Duration]) -> Report {
         match idx {
             Some(i) => {
                 used_entities[i] = true;
-                assessed += 1;
-                if !mentions_support(&entity.mentions, &gold.entities[i].evidence) {
-                    unsupported += 1;
+                match assess_evidence(graph, &entity.mentions, &gold.entities[i].evidence, root) {
+                    Evidence::Supported => assessed += 1,
+                    Evidence::Unsupported => {
+                        assessed += 1;
+                        unsupported += 1;
+                    }
+                    Evidence::Unverified => {
+                        unassessed += 1;
+                        unverified += 1;
+                    }
                 }
             }
             None => unassessed += 1,
@@ -490,9 +617,16 @@ pub fn score(gold: &Gold, graph: &Graph, latencies: &[Duration]) -> Report {
         match idx {
             Some(i) => {
                 used_relations[i] = true;
-                assessed += 1;
-                if !mentions_support(&relation.mentions, &gold.relations[i].evidence) {
-                    unsupported += 1;
+                match assess_evidence(graph, &relation.mentions, &gold.relations[i].evidence, root) {
+                    Evidence::Supported => assessed += 1,
+                    Evidence::Unsupported => {
+                        assessed += 1;
+                        unsupported += 1;
+                    }
+                    Evidence::Unverified => {
+                        unassessed += 1;
+                        unverified += 1;
+                    }
                 }
             }
             None => unassessed += 1,
@@ -535,9 +669,16 @@ pub fn score(gold: &Gold, graph: &Graph, latencies: &[Duration]) -> Report {
     for ((event, day, names), matched) in pred_events.iter().zip(assignment) {
         match matched {
             Some(i) => {
-                assessed += 1;
-                if !mentions_support(&event.mentions, &gold.events[i].evidence) {
-                    unsupported += 1;
+                match assess_evidence(graph, &event.mentions, &gold.events[i].evidence, root) {
+                    Evidence::Supported => assessed += 1,
+                    Evidence::Unsupported => {
+                        assessed += 1;
+                        unsupported += 1;
+                    }
+                    Evidence::Unverified => {
+                        unassessed += 1;
+                        unverified += 1;
+                    }
                 }
                 if Some(gold.events[i].date) == *day {
                     date_correct += 1;
@@ -589,6 +730,7 @@ pub fn score(gold: &Gold, graph: &Graph, latencies: &[Duration]) -> Report {
             unsupported_facts: unsupported,
             assessed_facts: assessed,
             unassessed_facts: unassessed,
+            unverified_facts: unverified,
         },
     }
 }
@@ -598,7 +740,7 @@ pub fn score_corpus(corpus_dir: &Path) -> Result<Vec<Report>, String> {
     let mut reports = Vec::new();
     for (dir, gold) in load_corpus(corpus_dir)? {
         let (graph, latencies) = build_matter(&dir)?;
-        reports.push(score(&gold, &graph, &latencies));
+        reports.push(score_with_root(&gold, &graph, &latencies, Some(&dir)));
     }
     Ok(reports)
 }
