@@ -12,11 +12,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use linchpin_graph::attachment::ingest_attachment;
-use linchpin_graph::email::{attachments, ingest_eml};
+use linchpin_graph::email::ingest_eml;
 use linchpin_graph::resolve::ambiguous_names;
 use linchpin_graph::timeline::{timeline, to_markdown};
-use linchpin_graph::{Graph, GraphError, Locator, Mention};
+use linchpin_graph::{Graph, Locator, Mention};
+use linchpin_graph_attachments::{AttachmentStatus, convert_email_attachments};
 
 fn usage() -> String {
     "usage: graph-build <input-folder> <output-folder>\n".to_owned()
@@ -48,17 +48,38 @@ fn run(input: &Path, output: &Path) -> Result<(), String> {
 
     let mut graph = Graph::new();
     let mut failures = 0usize;
+    let mut incomplete = 0usize;
     for file in &files {
         let rel = relative(input, file);
+        let display_rel = diagnostic(&rel);
         match fs::read(file).map_err(|e| e.to_string()).and_then(|bytes| {
             ingest_eml(&mut graph, &rel, &bytes)
                 .map_err(|e| e.to_string())
-                .and_then(|source_id| ingest_attachment_metadata(&mut graph, &source_id, &bytes))
+                .and_then(|source_id| convert_email_attachments(&mut graph, &source_id, &bytes).map_err(|e| e.to_string()))
         }) {
-            Ok(attachment_skips) => skipped += attachment_skips,
+            Ok(report) => {
+                for outcome in &report.outcomes {
+                    if outcome.status != AttachmentStatus::Converted {
+                        incomplete += 1;
+                        eprintln!(
+                            "graph-build: {display_rel}: attachment {} at mime part {:?}: {:?}{}",
+                            diagnostic(outcome.name.as_deref().unwrap_or("with no file name")),
+                            outcome.part,
+                            outcome.status,
+                            outcome.error.as_deref().map(|e| format!(": {}", diagnostic(e))).unwrap_or_default()
+                        );
+                        if outcome.markdown_without_regions {
+                            eprintln!("graph-build: {display_rel}: attachment at mime part {:?} has text without citable regions", outcome.part);
+                        }
+                        for note in &outcome.dropped {
+                            eprintln!("graph-build: {display_rel}: attachment at mime part {:?}: {}", outcome.part, diagnostic(note));
+                        }
+                    }
+                }
+            }
             Err(e) => {
                 failures += 1;
-                eprintln!("graph-build: skipping {rel}: {e}");
+                eprintln!("graph-build: failed to fully ingest {display_rel}; partial data may be retained: {}", diagnostic(&e));
             }
         }
     }
@@ -69,39 +90,16 @@ fn run(input: &Path, output: &Path) -> Result<(), String> {
     write_file(&output.join("timeline.md"), &to_markdown(&graph))?;
     write_file(&output.join("timeline.html"), &to_html(&graph))?;
 
-    if failures > 0 || skipped > 0 {
-        return Err(format!("{failures} file(s) failed to ingest, {skipped} input(s) skipped; partial outputs written"));
+    if failures > 0 || skipped > 0 || incomplete > 0 {
+        return Err(format!(
+            "{failures} file(s) failed to ingest, {skipped} input(s) skipped, {incomplete} attachment outcome(s) incomplete; partial outputs written"
+        ));
     }
     Ok(())
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// Record attachment metadata only: the cited file name verbatim, its
-/// content hash, its exact MIME-part position in the parent email, and
-/// no `doc-convert` dependency or conversion. The name is only a graph
-/// label (no file is ever written from it), so it is kept exactly as
-/// cited rather than reduced. A part with no file-name metadata cannot
-/// be named honestly, so it is skipped. An empty page list records the
-/// attachment at its MIME part without inventing converted text. A
-/// duplicate of an already-recorded attachment is not a failure.
-fn ingest_attachment_metadata(graph: &mut Graph, email: &linchpin_graph::Id, bytes: &[u8]) -> Result<usize, String> {
-    let mut skipped = 0;
-    for attachment in attachments(bytes) {
-        let Some(name) = &attachment.name else {
-            eprintln!("graph-build: skipping attachment at mime part {:?} with no file name", attachment.part);
-            skipped += 1;
-            continue;
-        };
-        match ingest_attachment(graph, email, name, &sha256_hex(&attachment.bytes), Some(&attachment.part), &[]) {
-            Ok(_) | Err(GraphError::Duplicate(_)) => {}
-            Err(e) => return Err(format!("attachment {name}: {e}")),
-        }
-    }
-    Ok(skipped)
+fn diagnostic(text: &str) -> String {
+    text.chars().flat_map(char::escape_debug).collect()
 }
 
 fn write_file(path: &Path, contents: &str) -> Result<(), String> {
@@ -332,7 +330,15 @@ fn to_html(graph: &Graph) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_html, evidence_anchor, locator_label};
+    use super::{diagnostic, escape_html, evidence_anchor, locator_label};
+
+    #[test]
+    fn diagnostics_escape_terminal_controls() {
+        let value = diagnostic("synthetic\x1b[31m\nname");
+        assert!(!value.contains('\x1b'));
+        assert!(!value.contains('\n'));
+        assert!(value.contains("synthetic"));
+    }
     use linchpin_graph::{Bbox, Id, Locator};
 
     #[test]

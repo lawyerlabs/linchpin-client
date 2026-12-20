@@ -127,7 +127,13 @@ fn build_ingests_attachment_metadata_with_exact_mime_provenance() {
     std::fs::write(input.join("nested-attachments.eml"), fixture("nested-attachments.eml")).unwrap();
 
     let run = run_build(&input, &output);
-    assert!(run.status.success(), "stderr: {}", String::from_utf8_lossy(&run.stderr));
+    // Text attachments are Unsupported, not Converted: every non-Converted
+    // outcome is reported and makes the build incomplete, while partial
+    // outputs (metadata at exact MIME parts) are still written.
+    assert!(!run.status.success(), "unsupported attachments must make the build incomplete");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("Unsupported"), "{stderr}");
+    assert!(stderr.contains("4 attachment outcome(s) incomplete"), "{stderr}");
 
     let graph = Graph::from_json(&std::fs::read_to_string(output.join("graph.json")).unwrap()).unwrap();
     let attachments: Vec<_> = graph.sources().values().filter(|s| s.kind == linchpin_graph::SourceKind::Attachment).collect();
@@ -226,6 +232,97 @@ fn build_rejects_wrong_argument_count() {
     let run = Command::new(env!("CARGO_BIN_EXE_graph-build")).output().expect("run graph-build");
     assert!(!run.status.success());
     assert!(String::from_utf8_lossy(&run.stderr).contains("usage: graph-build"));
+}
+
+fn write_eml(input: &std::path::Path, name: &str, bytes: &[u8]) {
+    std::fs::write(input.join(name), bytes).unwrap();
+}
+
+#[test]
+fn build_converts_pdf_attachment_with_page_regions() {
+    let root = scratch("pdf");
+    let input = root.join("matter");
+    let output = root.join("out");
+    std::fs::create_dir_all(&input).unwrap();
+    write_eml(&input, "m1.eml", &super::eml_with_pdf_attachment(&super::synthetic_pdf("Synthetic Agreement Note")));
+    let run = run_build(&input, &output);
+    assert!(run.status.success(), "stderr: {}", String::from_utf8_lossy(&run.stderr));
+    let graph = Graph::from_json(&std::fs::read_to_string(output.join("graph.json")).unwrap()).unwrap();
+    assert!(
+        graph
+            .entities()
+            .values()
+            .flat_map(|e| e.mentions.iter())
+            .any(|m| matches!(m.locator, linchpin_graph::Locator::Page { .. }) && m.text.contains("Synthetic Agreement Note"))
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn build_reports_docx_without_regions_as_incomplete() {
+    let root = scratch("docx");
+    let input = root.join("matter");
+    let output = root.join("out");
+    std::fs::create_dir_all(&input).unwrap();
+    let docx = std::fs::read(format!("{}/tests/fixtures/doc.docx", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let email = String::from_utf8(super::eml_with_pdf_attachment(&docx))
+        .unwrap()
+        .replace("application/pdf; name=\"note.pdf\"", "application/vnd.openxmlformats-officedocument.wordprocessingml.document; name=\"note.docx\"")
+        .replace("filename=\"note.pdf\"", "filename=\"note.docx\"");
+    write_eml(&input, "m1.eml", email.as_bytes());
+    let run = run_build(&input, &output);
+    assert!(!run.status.success(), "DOCX without regions is Incomplete");
+    assert!(String::from_utf8_lossy(&run.stderr).contains("Incomplete"));
+    assert!(String::from_utf8_lossy(&run.stderr).contains("text without citable regions"));
+    let graph = Graph::from_json(&std::fs::read_to_string(output.join("graph.json")).unwrap()).unwrap();
+    assert!(
+        graph.entities().values().flat_map(|e| e.mentions.iter()).all(|m| !matches!(m.locator, linchpin_graph::Locator::Page { .. })),
+        "no fabricated page evidence"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn build_reports_corrupt_attachment_error_and_keeps_partial_outputs() {
+    let root = scratch("corrupt");
+    let input = root.join("matter");
+    let output = root.join("out");
+    std::fs::create_dir_all(&input).unwrap();
+    write_eml(&input, "bad.eml", &super::eml_with_pdf_attachment(b"not a pdf"));
+    let run = run_build(&input, &output);
+    assert!(!run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("note.pdf") && (stderr.contains("Error") || stderr.contains("Unsupported")), "{stderr}");
+    assert!(output.join("graph.json").exists(), "partial outputs preserved");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn invalid_mime_reports_that_partial_email_data_can_remain() {
+    let root = scratch("invalid-mime");
+    let input = root.join("matter");
+    let output = root.join("out");
+    std::fs::create_dir_all(&input).unwrap();
+    let email = b"From: A <a@example.com>\r\nDate: Fri, 7 Mar 2025 10:00:00 +0000\r\nSubject: Synthetic\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nbody\r\n--x\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"file.bin\"\r\nContent-Transfer-Encoding: base64\r\n\r\nnot!base64\r\n--x--\r\n";
+    write_eml(&input, "invalid.eml", email);
+    let run = run_build(&input, &output);
+    assert!(!run.status.success());
+    assert!(String::from_utf8_lossy(&run.stderr).contains("partial data may be retained"));
+    let graph = Graph::from_json(&std::fs::read_to_string(output.join("graph.json")).unwrap()).unwrap();
+    assert!(graph.sources().values().any(|source| source.kind == linchpin_graph::SourceKind::Email));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn build_succeeds_with_no_attachments() {
+    let root = scratch("no-attachments");
+    let input = root.join("matter");
+    let output = root.join("out");
+    std::fs::create_dir_all(&input).unwrap();
+    write_eml(&input, "plain.eml", b"From: A <a@example.com>\nDate: Fri, 7 Mar 2025 10:00:00 +0000\nSubject: Plain\n\nSynthetic body.\n");
+    let run = run_build(&input, &output);
+    assert!(run.status.success(), "zero attachments are not failures: {}", String::from_utf8_lossy(&run.stderr));
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
