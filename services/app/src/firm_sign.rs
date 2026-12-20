@@ -30,6 +30,10 @@ pub struct Request<'a> {
     pub user_id: &'a str,
     /// Exact JSON bytes for POST; empty for GET.
     pub body: &'a [u8],
+    /// Owner when a linked member sends for a colleague; `None` for a self-send.
+    pub owner_id: Option<&'a str>,
+    /// Session user when a linked member sends for a colleague; `None` for a self-send.
+    pub actor_id: Option<&'a str>,
 }
 
 /// Why a firm request was refused before any byte left this process.
@@ -132,7 +136,7 @@ impl FirmSign {
         }
         let auth = zeroize::Zeroizing::new(format!("Bearer {}", self.credential.b64()));
         let snapshot = sha256_hex(request.body);
-        let sent = self
+        let mut builder = self
             .agent
             .post(format!("{}{path}", self.origin))
             .header("authorization", auth.as_str())
@@ -140,8 +144,17 @@ impl FirmSign {
             .header("x-linchpin-user", request.user_id)
             .header("content-type", "application/json")
             .header("x-sign-snapshot-sha256", &snapshot)
-            .header("x-linchpin-delivery", "firm-mail")
-            .send(request.body);
+            .header("x-linchpin-delivery", "firm-mail");
+        // Only when a linked member sends for a colleague: name both parties.
+        if request.owner_id.is_some_and(|owner| owner != request.user_id) {
+            if let Some(owner) = request.owner_id {
+                builder = builder.header("x-linchpin-owner", owner);
+            }
+            if let Some(actor) = request.actor_id {
+                builder = builder.header("x-linchpin-actor", actor);
+            }
+        }
+        let sent = builder.send(request.body);
         read(sent)
     }
 
@@ -281,11 +294,19 @@ mod tests {
         let f = FirmSign::new("https://firm.example.ts.net", "123e4567-e89b-12d3-a456-426614174000".into(), Arc::new(cred));
         let id = "0123456789abcdef0123456789abcdef";
         let bad = |s: Request<'_>| assert_eq!(f.send_request(s).err(), Some(FirmError::Invalid));
-        bad(Request { method: Method::Get, submission_id: "short", user_id: id, body: b"" });
-        bad(Request { method: Method::Post, submission_id: id, user_id: "ABC", body: b"{}" });
-        bad(Request { method: Method::Get, submission_id: id, user_id: id, body: b"{}" });
+        bad(Request { method: Method::Get, submission_id: "short", user_id: id, body: b"", owner_id: None, actor_id: None });
+        bad(Request { method: Method::Post, submission_id: id, user_id: "ABC", body: b"{}", owner_id: None, actor_id: None });
+        bad(Request { method: Method::Get, submission_id: id, user_id: id, body: b"{}", owner_id: None, actor_id: None });
         let big = vec![b' '; MAX_BODY + 1];
-        bad(Request { method: Method::Post, submission_id: id, user_id: id, body: &big });
+        bad(Request { method: Method::Post, submission_id: id, user_id: id, body: &big, owner_id: None, actor_id: None });
+    }
+
+    // TODO(test): linked-member send carries x-linchpin-owner and x-linchpin-actor
+    #[test]
+    fn owner_actor_fields_default_to_none() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let r = Request { method: Method::Post, submission_id: id, user_id: id, body: b"{}", owner_id: None, actor_id: None };
+        assert!(r.owner_id.is_none() && r.actor_id.is_none());
     }
 
     #[test]

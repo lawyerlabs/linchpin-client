@@ -375,12 +375,10 @@ pub(super) async fn send(State(s): State<AppState>, Path(id): Path<String>, head
     };
     run(access, move |a| {
         check_id(&id)?;
-        let user = &a.identity.user_id;
         let existing = a.store.read(&id).map_err(store_error)?;
-        if existing.owner != *user {
-            return Err(failure(StatusCode::NOT_FOUND, "not_found"));
-        }
-        a.check(SignOperation::DraftRead, Phase::Admission, &id, Some(user))?;
+        let owner = &existing.owner;
+        let actor = &a.identity.user_id;
+        a.check(SignOperation::DraftRead, Phase::Admission, &id, Some(owner))?;
         if matches!(existing.submission.as_ref().map(|s| &s.status), Some(SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted)) {
             return Err(failure(StatusCode::CONFLICT, "outcome_unknown"));
         }
@@ -392,39 +390,45 @@ pub(super) async fn send(State(s): State<AppState>, Path(id): Path<String>, head
         let text = invitation_text(&a, &existing.package)?;
         let request_id = DraftStore::new_submission_id().map_err(store_error)?;
         let op = SignOperation::SubmissionSend;
-        let first = a.check(op, Phase::Admission, &request_id, Some(user))?;
-        let destination = a.sign.firm.destination(user).map_err(|e| Box::new(sign_firm_error(e)))?;
+        let first = a.check(op, Phase::Admission, &request_id, Some(owner))?;
+        let destination = a.sign.firm.destination(owner).map_err(|e| Box::new(sign_firm_error(e)))?;
         if !destination.firm_mail_ready || destination.destination_id.is_empty() {
             return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "firm_mail_unavailable"));
         }
         if confirm.destination_id != destination.destination_id {
             return Err(failure(StatusCode::CONFLICT, "destination_mismatch"));
         }
-        let effect = a.check(op, Phase::Effect, &request_id, Some(user))?;
+        let effect = a.check(op, Phase::Effect, &request_id, Some(owner))?;
         if !effect.same_actor(&first) {
             return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "disconnected"));
         }
         let start = a
             .store
-            .start_submission_for(&id, user, &confirm.revision, request_id, |_, draft| native_input(draft, &destination.destination_id))
+            .start_submission_for(&id, owner, &confirm.revision, request_id, |_, draft| native_input(draft, &destination.destination_id))
             .map_err(store_error)?;
         let request_id = &start.submission.request_id;
         if effect.deadline <= std::time::Instant::now() {
-            a.store.resolve_submission(&id, user, request_id, SubmissionOutcome::NotSent).map_err(store_error)?;
+            a.store.resolve_submission(&id, owner, request_id, SubmissionOutcome::NotSent).map_err(store_error)?;
             return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "disconnected"));
         }
-        let response =
-            a.sign.firm.send(firm_sign::Request { method: firm_sign::Method::Post, submission_id: request_id, user_id: user, body: &start.body });
+        let response = a.sign.firm.send(firm_sign::Request {
+            method: firm_sign::Method::Post,
+            submission_id: request_id,
+            user_id: owner,
+            body: &start.body,
+            owner_id: Some(owner),
+            actor_id: Some(actor),
+        });
         let outcome = match response {
             Ok(reply) => classify(reply, &start.submission, true),
             Err(FirmError::NotSent | FirmError::Invalid) => Known::NotSent("service_unavailable"),
             Err(_) => Known::Unknown,
         };
-        let outcome = settle(&a, &id, &start.submission, outcome);
-        a.phase(&first, op, Phase::Disclosure, request_id, Some(user)).map_err(|_| Box::new(outcome_response(Known::Unknown)))?;
+        let outcome = settle(&a, &id, owner, &start.submission, outcome);
+        a.phase(&first, op, Phase::Disclosure, request_id, Some(owner)).map_err(|_| Box::new(outcome_response(Known::Unknown)))?;
         if matches!(outcome, Known::Accepted) {
-            deliver(&a, &id, &start.submission, &existing.package, (text.0.as_str(), text.1.as_str()));
-            a.phase(&first, op, Phase::Disclosure, request_id, Some(user)).map_err(|_| Box::new(outcome_response(Known::Unknown)))?;
+            deliver(&a, &id, owner, &start.submission, &existing.package, (text.0.as_str(), text.1.as_str()));
+            a.phase(&first, op, Phase::Disclosure, request_id, Some(owner)).map_err(|_| Box::new(outcome_response(Known::Unknown)))?;
             return Ok(accepted(&a, &id));
         }
         Ok(outcome_response(outcome))
@@ -439,32 +443,35 @@ pub(super) async fn status(State(s): State<AppState>, Path(id): Path<String>, he
     };
     run(access, move |a| {
         check_id(&id)?;
-        let user = &a.identity.user_id;
-        let Some(sub) = a.store.submission(&id, user).map_err(store_error)? else {
-            a.check(SignOperation::DraftRead, Phase::Disclosure, &id, Some(user))?;
+        let draft = a.store.read(&id).map_err(store_error)?;
+        let owner = draft.owner.clone();
+        let Some(sub) = a.store.submission(&id, &owner).map_err(store_error)? else {
+            a.check(SignOperation::DraftRead, Phase::Disclosure, &id, Some(&owner))?;
             return Ok(fixed(StatusCode::OK, serde_json::json!({"status": "draft"})));
         };
         let op = SignOperation::SubmissionRead;
-        let first = a.check(op, Phase::Admission, &sub.request_id, Some(user))?;
+        let first = a.check(op, Phase::Admission, &sub.request_id, Some(&owner))?;
         let outcome = match sub.status {
             SubmissionStatus::Accepted => Known::Accepted,
             SubmissionStatus::Rejected => Known::Rejected("rejected"),
             SubmissionStatus::NotSent => {
-                a.phase(&first, op, Phase::Disclosure, &sub.request_id, Some(user))?;
+                a.phase(&first, op, Phase::Disclosure, &sub.request_id, Some(&owner))?;
                 return Ok(fixed(StatusCode::OK, serde_json::json!({"status": "not_sent"})));
             }
             SubmissionStatus::OutcomeUnknown => match a.sign.firm.send(firm_sign::Request {
                 method: firm_sign::Method::Get,
                 submission_id: &sub.request_id,
-                user_id: user,
+                user_id: &owner,
                 body: &[],
+                owner_id: None,
+                actor_id: None,
             }) {
                 Ok(reply) => classify(reply, &sub, false),
                 Err(_) => Known::Unknown,
             },
         };
-        let outcome = if sub.status == SubmissionStatus::OutcomeUnknown { settle(&a, &id, &sub, outcome) } else { outcome };
-        a.phase(&first, op, Phase::Disclosure, &sub.request_id, Some(user))?;
+        let outcome = if sub.status == SubmissionStatus::OutcomeUnknown { settle(&a, &id, &owner, &sub, outcome) } else { outcome };
+        a.phase(&first, op, Phase::Disclosure, &sub.request_id, Some(&owner))?;
         Ok(if matches!(outcome, Known::Accepted) { accepted(&a, &id) } else { outcome_response(outcome) })
     })
     .await
@@ -517,14 +524,14 @@ fn classify(reply: share::Reply, sub: &Submission, post: bool) -> Known {
     }
 }
 
-fn settle(a: &Access, draft_id: &str, sub: &Submission, outcome: Known) -> Known {
+fn settle(a: &Access, draft_id: &str, owner: &str, sub: &Submission, outcome: Known) -> Known {
     let resolved = match outcome {
         Known::Accepted => SubmissionOutcome::Accepted { request_id: sub.request_id.clone(), body_hash: sub.body_hash },
         Known::Rejected(_) => SubmissionOutcome::Rejected,
         Known::NotSent(_) => SubmissionOutcome::NotSent,
         Known::Unknown => return outcome,
     };
-    match a.store.resolve_submission(draft_id, &a.identity.user_id, &sub.request_id, resolved) {
+    match a.store.resolve_submission(draft_id, owner, &sub.request_id, resolved) {
         Ok(()) => outcome,
         Err(_) => Known::Unknown,
     }
@@ -592,12 +599,11 @@ fn message_template<'a>(draft: Option<&'a serde_json::Value>, firm: Option<&'a s
 }
 
 /// Only mail slots that have never been attempted. Read/status never calls this.
-fn deliver(a: &Access, id: &str, sub: &Submission, package: &serde_json::Value, (subject, message): (&str, &str)) {
+fn deliver(a: &Access, id: &str, owner: &str, sub: &Submission, package: &serde_json::Value, (subject, message): (&str, &str)) {
     let Some(mail) = &a.sign.mail else { return };
     let Ok(expected) = mailboxes(package) else { return };
     let request = &sub.request_id;
-    let user = &a.identity.user_id;
-    let Ok(recipients) = a.sign.firm.recipients(request, user) else { return };
+    let Ok(recipients) = a.sign.firm.recipients(request, owner) else { return };
     if recipients.len() != expected.len() {
         return;
     }
@@ -617,11 +623,11 @@ fn deliver(a: &Access, id: &str, sub: &Submission, package: &serde_json::Value, 
         if sub.invitations[index].is_some() {
             continue;
         }
-        let Ok(link) = a.sign.firm.recipient_link(request, user, recipient) else { continue };
-        if a.check(SignOperation::SubmissionSend, Phase::Effect, request, Some(user)).is_err() {
+        let Ok(link) = a.sign.firm.recipient_link(request, owner, recipient) else { continue };
+        if a.check(SignOperation::SubmissionSend, Phase::Effect, request, Some(owner)).is_err() {
             break;
         }
-        if a.store.reserve_invitation(id, user, request, slot).is_err() {
+        if a.store.reserve_invitation(id, owner, request, slot).is_err() {
             continue;
         }
         let outcome =
@@ -631,7 +637,7 @@ fn deliver(a: &Access, id: &str, sub: &Submission, package: &serde_json::Value, 
             DeliveryOutcome::Failed => InvitationOutcome::Failed,
             DeliveryOutcome::Uncertain => continue,
         };
-        let _ = a.store.finish_invitation(id, user, request, slot, finished);
+        let _ = a.store.finish_invitation(id, owner, request, slot, finished);
     }
 }
 
@@ -671,20 +677,20 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
     }
     run(access, move |a| {
         check_id(&id)?;
-        let user = &a.identity.user_id;
-        let sub = a.store.submission(&id, user).map_err(store_error)?;
+        let draft = a.store.read(&id).map_err(store_error)?;
+        let owner = draft.owner.clone();
+        let sub = a.store.submission(&id, &owner).map_err(store_error)?;
         let Some(sub) = sub.filter(|s| s.status == SubmissionStatus::Accepted) else {
             return Err(failure(StatusCode::CONFLICT, "not_accepted"));
         };
         let op = SignOperation::SubmissionSend;
-        let first = a.check(op, Phase::Admission, &sub.request_id, Some(user))?;
+        let first = a.check(op, Phase::Admission, &sub.request_id, Some(&owner))?;
         if a.sign.mail.is_none() {
             return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "firm_mail_unavailable"));
         }
-        let draft = a.store.read(&id).map_err(store_error)?;
         let text = invitation_text(&a, &draft.package)?;
-        deliver(&a, &id, &sub, &draft.package, (text.0.as_str(), text.1.as_str()));
-        a.phase(&first, op, Phase::Disclosure, &sub.request_id, Some(user))?;
+        deliver(&a, &id, &owner, &sub, &draft.package, (text.0.as_str(), text.1.as_str()));
+        a.phase(&first, op, Phase::Disclosure, &sub.request_id, Some(&owner))?;
         Ok(accepted(&a, &id))
     })
     .await
