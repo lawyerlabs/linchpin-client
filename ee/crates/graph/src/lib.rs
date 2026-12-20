@@ -27,7 +27,7 @@ pub mod structured;
 pub mod timeline;
 
 /// Version of the `graph.json` layout. Bump on any breaking change.
-pub const GRAPH_VERSION: u32 = 1;
+pub const GRAPH_VERSION: u32 = 2;
 
 /// Stable content-derived ID: the same inputs give the same ID on rebuild.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -143,6 +143,16 @@ pub enum Locator {
     /// presenting them as top-level message headers.
     MimePart {
         path: Vec<usize>,
+    },
+    /// Half-open UTF-8 byte span in a decoded MIME text part. The path uses
+    /// the same root-relative child indices as `MimePart`. It locates source
+    /// text only; it does not establish that a claim is semantically supported.
+    /// Graph validation checks the range length and source kind, not the
+    /// original bytes, character boundaries, or existence of the MIME path.
+    MimeText {
+        path: Vec<usize>,
+        start: usize,
+        end: usize,
     },
 }
 
@@ -269,6 +279,7 @@ pub enum GraphError {
     CyclicAnchor(Id),
     NonFiniteConfidence,
     InvalidBbox,
+    InvalidLocator,
     InvalidJson(String),
 }
 
@@ -284,6 +295,7 @@ impl std::fmt::Display for GraphError {
             GraphError::CyclicAnchor(id) => write!(f, "cyclic anchor chain at {}", id.0),
             GraphError::NonFiniteConfidence => f.write_str("confidence must be finite and within 0.0..=1.0"),
             GraphError::InvalidBbox => f.write_str("bbox coordinates must be finite"),
+            GraphError::InvalidLocator => f.write_str("invalid source locator"),
             GraphError::InvalidJson(e) => write!(f, "invalid graph json: {e}"),
         }
     }
@@ -433,8 +445,11 @@ impl Graph {
             {
                 return Err(GraphError::InvalidBbox);
             }
-            if !self.sources.contains_key(&m.source) {
-                return Err(GraphError::UnknownSource(m.source.clone()));
+            let Some(source) = self.sources.get(&m.source) else { return Err(GraphError::UnknownSource(m.source.clone())) };
+            if let Locator::MimeText { start, end, .. } = &m.locator
+                && (self.version < 2 || start >= end || end - start != m.text.len() || source.kind != SourceKind::Email)
+            {
+                return Err(GraphError::InvalidLocator);
             }
         }
         Ok(())
@@ -610,14 +625,18 @@ impl Graph {
             abstentions: Vec<Abstention>,
         }
         let mut input = serde_json::Deserializer::from_str(text);
-        let graph = Wire::deserialize(&mut input).map_err(|e| GraphError::InvalidJson(e.to_string()))?;
+        let mut graph = Wire::deserialize(&mut input).map_err(|e| GraphError::InvalidJson(e.to_string()))?;
         input.end().map_err(|e| GraphError::InvalidJson(e.to_string()))?;
         graph.validate()?;
+        // Validate the version-1 schema before upgrading it for future writes.
+        if graph.version == 1 {
+            graph.version = GRAPH_VERSION;
+        }
         Ok(graph)
     }
 
     fn validate(&self) -> Result<(), GraphError> {
-        if self.version != GRAPH_VERSION {
+        if self.version != 1 && self.version != GRAPH_VERSION {
             return Err(GraphError::UnsupportedVersion(self.version));
         }
         let mut seen = std::collections::HashSet::new();
