@@ -13,7 +13,7 @@ use linchpin_auth_server::{
     mail::{FakeSink, MailTransport},
     router,
     store::admission::{
-        CheckOutcome, CheckRequest, Decision, DenyReason, LINCHPIN_WEB_SESSION_AUDIENCE, Operation, Phase, Registry, SHARE_AUDIENCE,
+        AI_AUDIENCE, CheckOutcome, CheckRequest, Decision, DenyReason, LINCHPIN_WEB_SESSION_AUDIENCE, Phase, Registry, SHARE_AUDIENCE,
         SHARE_STAFF_AUDIENCE, SIGN_AUDIENCE, SIGN_STAFF_AUDIENCE, Target,
     },
 };
@@ -25,14 +25,12 @@ const URI: &str = "http://127.0.0.1:49152/callback";
 const STATE: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const VERIFIER: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const PRODUCT: &str = "lps_00000000000000000000000000000001";
-const AI: &str = "linchpin:ai:management";
-
 fn challenge() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER.as_bytes()))
 }
 
 fn registry() -> Registry {
-    Registry::builtin().with_audience(AI, vec![Operation::read("ai.activity.read", &["ai_installation"])])
+    Registry::builtin()
 }
 
 struct W {
@@ -112,6 +110,47 @@ fn denied(d: &Decision, reason: DenyReason) {
 
 fn install_check(w: &mut W, token: &str, svc: &str, phase: Phase) -> Decision {
     decide(w, svc, &req(token, "share.readiness.read", phase, "share_installation", PRODUCT, None))
+}
+
+const AI_OPERATIONS: &[&str] =
+    &["ai.activity.read", "ai.provider.read", "ai.provider.connect", "ai.provider.disconnect", "ai.model.read", "ai.model.update", "ai.model.test"];
+
+fn ai_check(w: &mut W, token: &str, svc: &str, operation: &str) -> Decision {
+    let mut r = req(token, operation, Phase::Admission, "ai_installation", PRODUCT, None);
+    r.audience = AI_AUDIENCE.into();
+    decide(w, svc, &r)
+}
+
+#[test]
+fn ai_management_admits_administrators_for_all_registered_operations() {
+    let mut w = world();
+    let pair = signed_in(&mut w.store, "ada@example.invalid");
+    let token = delegated(&mut w, &pair, AI_AUDIENCE);
+    let svc = service(&mut w, AI_AUDIENCE);
+    for operation in AI_OPERATIONS {
+        assert_eq!(ai_check(&mut w, &token, &svc, operation).decision, "allow", "{operation}");
+    }
+}
+
+#[test]
+fn ai_management_denies_staff_for_all_registered_operations() {
+    let mut w = world();
+    add_member(&mut w.store, "bo@example.invalid", false);
+    let pair = signed_in(&mut w.store, "bo@example.invalid");
+    let token = delegated(&mut w, &pair, AI_AUDIENCE);
+    let svc = service(&mut w, AI_AUDIENCE);
+    for operation in AI_OPERATIONS {
+        denied(&ai_check(&mut w, &token, &svc, operation), DenyReason::NotPermitted);
+    }
+}
+
+#[test]
+fn ai_management_denies_unknown_operations() {
+    let mut w = world();
+    let pair = signed_in(&mut w.store, "ada@example.invalid");
+    let token = delegated(&mut w, &pair, AI_AUDIENCE);
+    let svc = service(&mut w, AI_AUDIENCE);
+    denied(&ai_check(&mut w, &token, &svc, "ai.provider.delete"), DenyReason::UnknownOperation);
 }
 
 #[test]
@@ -242,25 +281,25 @@ fn a_member_who_is_not_an_administrator_is_denied_in_every_phase_including_error
 fn audience_isolation_in_both_directions() {
     let mut w = world();
     let pair = signed_in(&mut w.store, "ada@example.invalid");
-    let ai_token = delegated(&mut w, &pair, AI);
+    let ai_token = delegated(&mut w, &pair, AI_AUDIENCE);
     let share_token = delegated(&mut w, &pair, SHARE_AUDIENCE);
     let share_svc = service(&mut w, SHARE_AUDIENCE);
-    let ai_svc = w.store.mint_service_credential(AI, PRODUCT).unwrap().1.to_string();
+    let ai_svc = w.store.mint_service_credential(AI_AUDIENCE, PRODUCT).unwrap().1.to_string();
     // An AI token presented to Share is denied; a Share token presented as AI too.
     denied(&install_check(&mut w, &ai_token, &share_svc, Phase::Admission), DenyReason::WrongAudience);
     let mut ai_req = req(&share_token, "ai.activity.read", Phase::Admission, "ai_installation", PRODUCT, None);
-    ai_req.audience = AI.into();
+    ai_req.audience = AI_AUDIENCE.into();
     denied(&decide(&mut w, &ai_svc, &ai_req), DenyReason::WrongAudience);
     // The same model admits the AI audience with its own operation.
     ai_req.subject_token = ai_token.clone();
     assert_eq!(decide(&mut w, &ai_svc, &ai_req).decision, "allow");
     // A Share service credential that names the AI audience gets no decision.
     let mut forged = req(&ai_token, "ai.activity.read", Phase::Admission, "ai_installation", PRODUCT, None);
-    forged.audience = AI.into();
+    forged.audience = AI_AUDIENCE.into();
     assert!(matches!(w.store.admission_check(&share_svc, &forged).unwrap(), CheckOutcome::Forbidden));
     // Nor may a Share operation run under the AI audience.
     let mut cross = req(&ai_token, "share.readiness.read", Phase::Admission, "share_installation", PRODUCT, None);
-    cross.audience = AI.into();
+    cross.audience = AI_AUDIENCE.into();
     denied(&decide(&mut w, &ai_svc, &cross), DenyReason::UnknownOperation);
 }
 
@@ -660,7 +699,7 @@ async fn the_check_endpoint_rejects_bad_callers_and_bad_bodies_without_a_decisio
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
     let mut other = ok.clone();
-    other["audience"] = AI.into();
+    other["audience"] = AI_AUDIENCE.into();
     assert_eq!(call(&app, post(url, Some(&svc), "application/json", other.to_string())).await.0, StatusCode::FORBIDDEN);
     let mut wrong_product = ok.clone();
     wrong_product["product_installation_id"] = "lps_00000000000000000000000000000009".into();
@@ -1018,8 +1057,8 @@ mod session_bridge {
         let mut w = world();
         add_member(&mut w.store, "bo@example.invalid", false);
         let session = browser_session(&mut w.store, "bo@example.invalid");
-        // Both management audiences must refuse for a non-admin.
-        for audience in [SHARE_AUDIENCE, SIGN_AUDIENCE] {
+        // All management audiences must refuse for a non-admin.
+        for audience in [SHARE_AUDIENCE, SIGN_AUDIENCE, AI_AUDIENCE] {
             assert!(
                 matches!(w.store.session_delegate(&session, audience), Err(linchpin_auth_server::error::AuthError::AdminRequired)),
                 "non-admin must not get a management token for {audience}"
@@ -1034,7 +1073,7 @@ mod session_bridge {
         let mut w = world();
         // ada@example.invalid is bootstrapped as admin.
         let session = browser_session(&mut w.store, "ada@example.invalid");
-        for audience in [SHARE_AUDIENCE, SIGN_AUDIENCE] {
+        for audience in [SHARE_AUDIENCE, SIGN_AUDIENCE, AI_AUDIENCE] {
             let d = w.store.session_delegate(&session, audience).unwrap();
             assert!(d.is_admin, "admin delegation must report is_admin=true for {audience}");
         }
