@@ -62,8 +62,10 @@ Behavioural facts that must be preserved in any port:
   craft-libs rev) — connections, models, capabilities, roles, consent.
   No new data model.
 - **Guard:** every request passes the fail-closed pipeline in
-  `lawyerlabs/linchpin-libs` (`crates/linchpin-guard`, on its `dev`
-  branch) before any model call. Stage error → refuse. This replaces
+  `lawyerlabs/linchpin-libs` (`crates/linchpin-guard`, on `main`,
+  pinned in the Client at `4c64d03`) before any model call, including
+  tool follow-up turns. Tool output enters as `Role::Tool` messages.
+  Stage error → refuse. This replaces
   the Go prompt-level "tool results are data" rule with an enforced
   boundary, plus the existing request validation (limits, history
   shape) ported as a first stage.
