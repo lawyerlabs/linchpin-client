@@ -79,7 +79,8 @@
         "email": "1-root.eml",
         "mime_part": [],
         "start": 30,
-        "end": 46
+        "end": 46,
+        "sha256": "a8b8531500ad0cdcf91c0b29e40e28400c54c2985d89a91a30b3178601dc2bee"
       }
     },
     {
@@ -93,7 +94,8 @@
         "email": "2-reply.eml",
         "mime_part": [],
         "start": 26,
-        "end": 57
+        "end": 57,
+        "sha256": "67e2f8562d79c911d3419ed02975a616f3c95de4afbd8bf63f836251b58a90a8"
       }
     }
   ],

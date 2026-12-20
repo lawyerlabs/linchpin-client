@@ -104,6 +104,9 @@ pub struct GoldBodyFact {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GoldSourceSpan {
     pub email: String,
+    /// SHA-256 of the independently annotated email file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     /// Zero-based child indices from the root MIME part.
     pub mime_part: Vec<usize>,
     /// Half-open byte range in mail-parser's part contents (UTF-8 for text).
@@ -310,14 +313,13 @@ fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Resolve a source's bytes only when its recorded path stays inside `root`
-/// (canonicalised) and the file's SHA-256 matches `source.content_hash`.
-/// Attachment sources have no file of their own; only Email sources resolve.
-fn verified_bytes(root: &Path, source: &linchpin_graph::Source) -> Option<Vec<u8>> {
-    if source.kind != linchpin_graph::SourceKind::Email || source.path.is_empty() {
+/// Read a relative file whose canonical path stays inside the supplied root.
+/// The caller must prevent concurrent replacement while evaluating.
+fn contained_bytes(root: &Path, path: &str) -> Option<Vec<u8>> {
+    if path.is_empty() {
         return None;
     }
-    let rel = Path::new(&source.path);
+    let rel = Path::new(path);
     if rel.is_absolute() || rel.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
         return None;
     }
@@ -326,7 +328,14 @@ fn verified_bytes(root: &Path, source: &linchpin_graph::Source) -> Option<Vec<u8
     if !candidate.starts_with(&root_canon) {
         return None;
     }
-    let bytes = std::fs::read(&candidate).ok()?;
+    std::fs::read(&candidate).ok()
+}
+
+fn verified_bytes(root: &Path, source: &linchpin_graph::Source) -> Option<Vec<u8>> {
+    if source.kind != linchpin_graph::SourceKind::Email {
+        return None;
+    }
+    let bytes = contained_bytes(root, &source.path)?;
     if sha256_hex(&bytes) != source.content_hash {
         return None;
     }
@@ -405,6 +414,130 @@ fn assess_evidence(graph: &Graph, mentions: &[linchpin_graph::Mention], needle: 
         }
     }
     if saw_genuine { Evidence::Unsupported } else { Evidence::Unverified }
+}
+
+/// Diagnostic counts for explicitly selected body-event predictions.
+/// This report cannot qualify a model or establish semantic support.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BodyReport {
+    pub gold_events: usize,
+    pub dated_gold_events: usize,
+    pub unresolved_gold_events: usize,
+    pub unverified_gold_events: usize,
+    pub predicted_events: usize,
+    pub matched_events: usize,
+    pub supported_events: usize,
+    pub unsupported_events: usize,
+    pub unverified_events: usize,
+    pub unmatched_events: usize,
+    /// Relative gold dates whose anchor chains are not independently verified.
+    pub unverified_relative_gold_events: usize,
+    /// Selected relative predictions whose anchor chains are not verified.
+    pub unverified_relative_predictions: usize,
+    pub date_correct: usize,
+    pub date_accuracy: Option<f64>,
+}
+
+fn body_gold_quote_verified(fact: &GoldBodyFact, root: Option<&Path>) -> bool {
+    let Some(span) = &fact.source_span else { return false };
+    let Some(bytes) = root.and_then(|root| contained_bytes(root, &span.email)) else { return false };
+    span.sha256.as_deref().is_some_and(|hash| hash == sha256_hex(&bytes))
+        && !fact.evidence.trim().is_empty()
+        && linchpin_graph::email::mime_text_span(&bytes, &span.mime_part, span.start, span.end).is_ok_and(|text| text == fact.evidence)
+}
+
+/// Score selected events against body gold by exact label and one-to-one match.
+/// The independent matter root must remain unchanged throughout the run.
+/// Quote and date agreement do not verify participants or semantic truth.
+pub fn score_body_events(gold: &Gold, graph: &Graph, event_ids: &[Id], root: Option<&Path>) -> Result<BodyReport, String> {
+    let mut unique = std::collections::HashSet::new();
+    let mut predictions = Vec::with_capacity(event_ids.len());
+    for id in event_ids {
+        if !unique.insert(id) {
+            return Err("duplicate body event id".into());
+        }
+        predictions.push(graph.events().get(id).ok_or_else(|| "unknown body event id".to_owned())?);
+    }
+    predictions.sort_by(|a, b| a.id.cmp(&b.id));
+    let (dates, _) = resolve_gold_body_facts(gold);
+    let mut report = BodyReport {
+        gold_events: gold.body_facts.len(),
+        dated_gold_events: 0,
+        unresolved_gold_events: 0,
+        unverified_gold_events: 0,
+        predicted_events: predictions.len(),
+        matched_events: 0,
+        supported_events: 0,
+        unsupported_events: 0,
+        unverified_events: 0,
+        unmatched_events: 0,
+        unverified_relative_gold_events: 0,
+        unverified_relative_predictions: predictions.iter().filter(|event| matches!(event.when, linchpin_graph::When::Relative { .. })).count(),
+        date_correct: 0,
+        date_accuracy: None,
+    };
+    let mut used = vec![false; predictions.len()];
+    for fact in &gold.body_facts {
+        let verified_gold = body_gold_quote_verified(fact, root);
+        if !verified_gold {
+            report.unverified_gold_events += 1;
+        }
+        let Some(date) = dates.get(&fact.label) else {
+            report.unresolved_gold_events += 1;
+            continue;
+        };
+        report.dated_gold_events += 1;
+        if fact.relative.is_some() {
+            report.unverified_relative_gold_events += 1;
+        }
+        if !verified_gold {
+            continue;
+        }
+        let mut best = None;
+        for (i, event) in predictions.iter().enumerate() {
+            if used[i] || event.label != fact.label {
+                continue;
+            }
+            let evidence = assess_evidence(graph, &event.mentions, &fact.evidence, root);
+            let correct_date = graph.resolve(&event.when) == Some(*date);
+            let relative_date = fact.relative.is_some() || matches!(event.when, linchpin_graph::When::Relative { .. });
+            let rank = match evidence {
+                Evidence::Supported if correct_date && !relative_date => 4,
+                Evidence::Supported if !relative_date => 3,
+                Evidence::Supported => 2,
+                Evidence::Unsupported => 1,
+                Evidence::Unverified => 0,
+            };
+            if best.as_ref().is_none_or(|(_, best_rank, _, _)| rank > *best_rank) {
+                best = Some((i, rank, evidence, correct_date));
+            }
+        }
+        if let Some((i, _, evidence, correct_date)) = best {
+            used[i] = true;
+            report.matched_events += 1;
+            match evidence {
+                Evidence::Supported => {
+                    report.supported_events += 1;
+                    if fact.relative.is_none() && !matches!(predictions[i].when, linchpin_graph::When::Relative { .. }) {
+                        report.date_correct += usize::from(correct_date);
+                    }
+                }
+                Evidence::Unsupported => report.unsupported_events += 1,
+                Evidence::Unverified => report.unverified_events += 1,
+            }
+        }
+    }
+    report.unmatched_events = used.iter().filter(|used| !**used).count();
+    let denominator = report.dated_gold_events.max(report.predicted_events);
+    if denominator > 0
+        && report.unverified_gold_events == 0
+        && report.unresolved_gold_events == 0
+        && report.unverified_relative_gold_events == 0
+        && report.unverified_relative_predictions == 0
+    {
+        report.date_accuracy = Some(report.date_correct as f64 / denominator as f64);
+    }
+    Ok(report)
 }
 
 /// Nearest-rank p95 in milliseconds. Empty input gives 0.

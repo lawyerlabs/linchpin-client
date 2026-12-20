@@ -82,7 +82,8 @@
           1
         ],
         "start": 43,
-        "end": 62
+        "end": 62,
+        "sha256": "f0ca7a8c6c8e97e412c53eea21604048d2afaba8163d7b0b9b2cfa480fd09053"
       }
     },
     {
@@ -101,7 +102,8 @@
           1
         ],
         "start": 87,
-        "end": 108
+        "end": 108,
+        "sha256": "f0ca7a8c6c8e97e412c53eea21604048d2afaba8163d7b0b9b2cfa480fd09053"
       }
     }
   ],
