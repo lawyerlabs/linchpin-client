@@ -1,70 +1,12 @@
 # Firm administration
 
-This guide describes the native Admin console. Staff browser administration uses Auth pages for identity and linchpin-web for plan activation. See the [ADR index](../../docs/adr/linchpin/INDEX.md) for the PWA scope and firm setup direction.
+This guide describes the native Admin console while it remains in the
+repository. [ADR 0023](../../docs/adr/linchpin/0023-single-admin-console.md)
+now owns firm-administration navigation and responsibility: `/app/admin` is
+the only current admin console, and this native application retires after
+capability parity. The sections below document the native implementation and
+its current limits; they do not define the destination architecture.
 
-Home for the shared firm administration console in the Sign/Share development
-workspace. This records the owner-agreed navigation and responsibilities; the
-first native workspace slice is registered as `linchpin-admin`.
-
-## Navigation
-
-Use task-based labels for the firm's administrators. Roles control access to
-actions; they do not split the interface into separate role-labelled consoles.
-
-| Navigation label | Tasks |
-| --- | --- |
-| People & access | Invite people, assign roles, remove access, and manage devices and sign-ins. |
-| Signing setup | Connect the signing provider and choose the firm's authorized signing workspace. |
-| Secure sharing | Manage who can share, file limits, and how long shared files remain available. |
-| Email delivery | Configure outgoing email and explicitly send a test message. |
-| Activity & audit | Review administrative changes and security events. |
-| System & backups | Check service health, backup status, and recovery readiness. |
-| Plan & usage | Inspect independently reported Sign and Share monthly usage, and activate a plan with a receipt. Needs firm sign-in and configured product routes; see [Plan & usage](#plan--usage). |
-
-Use action labels such as **Invite a person**, **Disconnect a device**,
-**Connect signing**, **Test email**, and **Check backups**. These are navigation
-and wording decisions, not claims that those operations already exist.
-
-Provide an initial **Set up your firm** checklist linking to these same tasks.
-It must not introduce a second settings interface or duplicate configuration.
-Plan & usage is available from the main navigation. The existing setup checklist
-continues to point to the six setup destinations. Checklist completion must reflect verified configured state; an untested email
-setting or unknown backup state must not appear successfully verified.
-
-## Roles and authorization
-
-Firm administrator, IT administrator and Staff are candidate role labels. Their
-exact permissions and assignment rules remain to be specified. A person holding
-multiple roles receives one coherent navigation menu for their allowed tasks.
-
-Navigation visibility is not an authorization boundary. Every management request
-must be authenticated and authorized by the responsible service, including
-requests made through CLI or automation. Personal account settings and external
-recipient journeys remain separate from firm administration.
-
-## Ownership
-
-- [Auth](../auth/README.md) establishes identity and manages its session/device
-  responsibilities. It does not own every product's administration policy.
-- Admin presents management tasks and calls authorized service APIs/commands.
-  It does not directly edit other services' databases or bypass their checks.
-- Sign, Share and operational components retain ownership of their configuration,
-  secrets, validation and state-changing operations.
-- Administrative presentation must not expose provider keys, session tokens,
-  email codes, recipient decryption keys or document content in logs/audit views.
-- A separate admin backend is not selected by this navigation decision. Reuse
-  existing operations and add missing capabilities where their invariants belong.
-
-## Implementation work
-
-Before implementing a section, identify its actual service operations, permission
-checks, accessible interaction and verification. Preserve repository-native UI,
-theme, translation and automation requirements. Test destructive or externally
-visible actions with synthetic fixtures and stubs until separately authorized.
-
-Develop on scoped branches from `dev`; coordinate shared manifests,
-contracts and CI with other agents. See the
-[combined development guide](../../linchpin/docs/apps-development.md).
 
 ## Run the first workspace slice
 

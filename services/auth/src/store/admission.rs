@@ -172,6 +172,18 @@ impl Registry {
                     Operation::mutation_user_all("sign.draft.delete", &["sign_draft"]),
                 ],
             )
+            .with_audience(
+                AI_AUDIENCE,
+                vec![
+                    Operation::read("ai.activity.read", &["ai_installation"]),
+                    Operation::read("ai.provider.read", &["ai_installation"]),
+                    Operation::mutation("ai.provider.connect", &["ai_installation"], false),
+                    Operation::mutation("ai.provider.disconnect", &["ai_installation"], false),
+                    Operation::read("ai.model.read", &["ai_installation"]),
+                    Operation::mutation("ai.model.update", &["ai_installation"], false),
+                    Operation::mutation("ai.model.test", &["ai_installation"], false),
+                ],
+            )
             // linchpin-web's session gate: a token proves only a live session and admits no operation.
             .with_audience(LINCHPIN_WEB_SESSION_AUDIENCE, vec![])
     }
@@ -193,6 +205,8 @@ pub const SIGN_AUDIENCE: &str = "linchpin:sign:management";
 pub const SHARE_STAFF_AUDIENCE: &str = "linchpin:share:staff";
 /// The audience of Sign staff PWA submission operations.
 pub const SIGN_STAFF_AUDIENCE: &str = "linchpin:sign:staff";
+/// The audience of AI management (administrator operations, ADR 0023 T3).
+pub const AI_AUDIENCE: &str = "linchpin:ai:management";
 /// The audience linchpin-web exchanges a browser session for, to check it is live (ADR 0014).
 pub const LINCHPIN_WEB_SESSION_AUDIENCE: &str = "linchpin:web:session";
 
@@ -401,7 +415,7 @@ impl Store {
             .optional()?;
         let Some((session_id, user_id, abs_exp, is_admin)) = row else { return Err(AuthError::ChallengeRejected) };
         // Management audiences require an administrator.
-        let management_audience = matches!(audience, SHARE_AUDIENCE | SIGN_AUDIENCE);
+        let management_audience = matches!(audience, SHARE_AUDIENCE | SIGN_AUDIENCE | AI_AUDIENCE);
         if management_audience && !is_admin {
             return Err(AuthError::AdminRequired);
         }

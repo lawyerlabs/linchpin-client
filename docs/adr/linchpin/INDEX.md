@@ -15,7 +15,7 @@ decision. Implementation and release qualification are tracked separately.
 | Licensing and plan checks | [0016 — Annual licensing](0016-annual-licensing.md), [0015 decisions 4–5](0015-firm-container-stack.md#4-sign-goes-through-a-linchpin-operated-api-relay) | 0016 governs enrolment binding, LP2, renewal and authorization. Firm-mode Sign takes plan state from the authority on each firm check. Share retains its local receipt. Earlier plan/usage instructions describe the local integration path. |
 
 The [workspace README](../../../README.md) summarizes what is on the branch.
-The [host-binary linchpin-web runbook](../../../deploy/linchpin-web/README.md) describes
+The [host-binary linchpin-web runbook](../../../deploy/app/README.md) describes
 the qualification setup. The complete firm-stack installer, recovery path
 and browser Sign release still need qualification.
 
@@ -37,3 +37,4 @@ and browser Sign release still need qualification.
 | [0020 — Free local document conversion to Markdown](0020-local-document-conversion.md) | Proposed. Single-file PDF/DOCX to Markdown, local and free; batch is enterprise. |
 | [0021 — Firm-hosted redaction](0021-firm-hosted-redaction.md) | Proposed. Redaction runs only on firm-controlled infrastructure; free tier 5 documents/month. |
 | [0022 — Linchpin Capture, bot-free local meeting notes](0022-local-meeting-capture.md) | Proposed. Local recording and transcription; deferred until firm demand. |
+| [0023 — One Linchpin application and admin console](0023-single-admin-console.md) | Accepted. `/app` is the only Linchpin interface; native Admin retires; AI admin moves under Auth; Web-specific names retire. |

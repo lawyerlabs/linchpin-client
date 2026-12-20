@@ -5,7 +5,7 @@ The deployment baseline is a law firm operating the apps on its own server, with
 control over its users, credentials and email delivery.
 
 This folder records scope and decisions. The server is the `linchpin-auth-server`
-package in [`services/auth/`](../../services/auth/). It is not a general OAuth
+package in [`services/auth/`](./). It is not a general OAuth
 server.
 
 ## Responsibilities
@@ -25,7 +25,7 @@ operations. Email verification alone does not grant firm membership or product
 access. External signing recipients and Share-link recipients retain their own
 product-specific access flows.
 
-The [firm administration console](../admin/README.md) presents management tasks
+The [firm administration console](../../apps/admin/README.md) presents management tasks
 using task-based navigation. Roles determine allowed actions; each responsible
 service enforces authorization. Auth and Admin remain distinct responsibilities.
 

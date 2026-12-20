@@ -231,6 +231,11 @@ pub fn routes(state: AppState) -> Router {
         .route("/app/settings", get(settings))
         .route("/app/admin", get(admin))
         .route("/app/admin/onboarding", get(admin_onboarding))
+        .route("/app/admin/signing", get(admin_signing))
+        .route("/app/admin/sharing", get(admin_sharing))
+        .route("/app/admin/email", get(admin_email))
+        .route("/app/admin/audit", get(admin_audit))
+        .route("/app/admin/system", get(admin_system))
         // Specific licence routes BEFORE the {product} wildcard.
         .route("/app/admin/licence/code", post(licence_code).layer(DefaultBodyLimit::max(8192)))
         .route("/app/admin/licence/check", post(licence_check).layer(DefaultBodyLimit::max(8192)))
@@ -962,16 +967,18 @@ fn checked_secs() -> Option<u64> {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs())
 }
 
-async fn page_state(s: &AppState, headers: &HeaderMap) -> PageState {
+async fn read_tls(s: &AppState) -> TlsStatus {
     let bridge = s.bridge.clone();
-    let firm = read_firm_name(s).await;
-    let tls = tokio::task::spawn_blocking(move || match bridge.tls_mode() {
+    tokio::task::spawn_blocking(move || match bridge.tls_mode() {
         Ok(mode) => TlsStatus::Known(mode.tls),
         Err(_) => TlsStatus::Unavailable,
     })
     .await
-    .unwrap_or(TlsStatus::Unavailable);
-    let (destination, destination_checked_at) = if s.sign.is_none() {
+    .unwrap_or(TlsStatus::Unavailable)
+}
+
+async fn read_destination(s: &AppState, headers: &HeaderMap) -> (DestinationStatus, Option<u64>) {
+    if s.sign.is_none() {
         (DestinationStatus::NotConfigured, None)
     } else {
         match sign::destination_view(s, headers).await {
@@ -979,7 +986,13 @@ async fn page_state(s: &AppState, headers: &HeaderMap) -> PageState {
             Err(r) if r.status() == StatusCode::FORBIDDEN => (DestinationStatus::NotPermitted, None),
             Err(_) => (DestinationStatus::Unavailable, None),
         }
-    };
+    }
+}
+
+async fn page_state(s: &AppState, headers: &HeaderMap) -> PageState {
+    let firm = read_firm_name(s).await;
+    let tls = read_tls(s).await;
+    let (destination, destination_checked_at) = read_destination(s, headers).await;
     let invite = read_invite_settings(s).await;
     PageState { firm, tls, destination, destination_checked_at, invite }
 }
@@ -998,6 +1011,97 @@ async fn admin_onboarding(State(s): State<AppState>, headers: HeaderMap) -> Resp
         "<h1>Get started with Linchpin</h1>         <p>Use these pages to set up your firm.</p>         <ol><li><a href=\"/app/admin/people\">Add staff and manage access</a></li>         <li><a href=\"/app/admin\">Review your plan and services</a></li></ol>",
     );
     navigation(response, &headers, &session_tag(&token))
+}
+
+fn admin_nav(current: &str) -> String {
+    let link = |href: &str, label: &str| {
+        let here = if href == current { " aria-current=\"page\"" } else { "" };
+        format!("<li><a href=\"{href}\"{here}>{label}</a></li>")
+    };
+    format!(
+        "<nav aria-label=\"Admin sections\"><ul>{}{}{}{}{}{}{}{}</ul></nav>",
+        link("/app/admin", "Plan and usage"),
+        link("/app/admin/onboarding", "Get started"),
+        link("/app/admin/people", "People"),
+        link("/app/admin/signing", "Signing"),
+        link("/app/admin/sharing", "Sharing"),
+        link("/app/admin/email", "Email"),
+        link("/app/admin/audit", "Audit"),
+        link("/app/admin/system", "System"),
+    )
+}
+
+async fn admin_section(s: AppState, headers: HeaderMap, current: &str, title: &str, body: String) -> Response {
+    let (token, _) = match admin_gate(&s, &headers).await {
+        Ok(t) => t,
+        Err(r) => return *r,
+    };
+    let shell = Shell { firm: read_firm_name(&s).await };
+    let main = format!("<h1>{title}</h1>{}{body}", admin_nav(current));
+    navigation(page(StatusCode::OK, title, "admin", &shell, &main), &headers, &session_tag(&token))
+}
+
+async fn admin_signing(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    // Gate first so denied sessions do not trigger page_state reads.
+    let (token, _) = match admin_gate(&s, &headers).await {
+        Ok(t) => t,
+        Err(r) => return *r,
+    };
+    let shell = Shell { firm: read_firm_name(&s).await };
+    let (destination, destination_checked_at) = read_destination(&s, &headers).await;
+    let invite = read_invite_settings(&s).await;
+    let body = sign_section_html(&s, &destination, destination_checked_at, &invite);
+    let main = format!("<h1>Signing</h1>{}{body}", admin_nav("/app/admin/signing"));
+    navigation(page(StatusCode::OK, "Signing", "admin", &shell, &main), &headers, &session_tag(&token))
+}
+
+async fn admin_sharing(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    let status = if s.share_management.is_some() {
+        "Share sender management is configured. Manage senders and devices from People."
+    } else {
+        "Share sender management is not configured for this deployment."
+    };
+    admin_section(s, headers, "/app/admin/sharing", "Sharing", format!(
+        "<section class=\"card\" aria-labelledby=\"h-sharing\"><h2 id=\"h-sharing\">Share management</h2><p>{status}</p><p><a href=\"/app/admin/people\">Manage people and Share senders</a></p></section>"
+    )).await
+}
+
+async fn admin_email(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    let mail_state = match &s.sign {
+        None => "Sign is not configured, so firm mail is not configured.",
+        Some(sign) if sign.mail.is_some() => "Firm mail is configured for Sign. Delivery is not confirmed on this page.",
+        Some(_) => "Firm mail is not configured for Sign.",
+    };
+    admin_section(s, headers, "/app/admin/email", "Email", format!(
+        "<section class=\"card\" aria-labelledby=\"h-email\"><h2 id=\"h-email\">Email</h2><p>{mail_state}</p><p>Email settings are not shown or changed on this page.</p></section>"
+    )).await
+}
+
+async fn admin_audit(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    admin_section(s, headers, "/app/admin/audit", "Audit", String::from(
+        "<section class=\"card\" aria-labelledby=\"h-audit\"><h2 id=\"h-audit\">Audit</h2><p>Audit records are not shown or available on this page yet.</p></section>"
+    )).await
+}
+
+async fn admin_system(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    let (token, _) = match admin_gate(&s, &headers).await {
+        Ok(t) => t,
+        Err(r) => return *r,
+    };
+    let shell = Shell { firm: read_firm_name(&s).await };
+    let tls = read_tls(&s).await;
+    let tls_state = match &tls {
+        TlsStatus::Known(_) => "Auth TLS mode is shown from the current service check.",
+        TlsStatus::Unavailable => "Auth TLS mode could not be checked.",
+    };
+    let body = format!(
+        "<section class=\"card\" aria-labelledby=\"h-system-connection\"><h2 id=\"h-system-connection\">Connection</h2><p>{tls_state}</p><p>Tailscale coordination and certificate renewal are managed by the deployment services; this page does not verify them.</p></section>{}{}{}",
+        tls_section_html(&tls),
+        security_section_html(&s),
+        firm_info_section_html(&s)
+    );
+    let main = format!("<h1>System</h1>{}{body}", admin_nav("/app/admin/system"));
+    navigation(page(StatusCode::OK, "System", "admin", &shell, &main), &headers, &session_tag(&token))
 }
 
 /// Licence section for a plain page view: form and fingerprint, no operation result.
@@ -1684,13 +1788,7 @@ struct LicenceOutcome {
 }
 
 fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Option<LicenceOutcome>, s: &AppState, view: &PageState) -> Response {
-    let mut body = String::from(
-        "<h1>Admin</h1><nav aria-label=\"Admin sections\"><ul>\
-         <li><a href=\"/app/admin/onboarding\">Get started</a></li>\
-         <li><a href=\"/app/admin/people\">People</a></li>\
-         <li>Mail: not yet available</li>\
-         <li><a href=\"#h-firm\">Firm</a></li></ul></nav>",
-    );
+    let mut body = format!("<h1>Admin</h1>{}", admin_nav("/app/admin"));
 
     // Firm, identifier, Sign, Security and TLS sections never read Plan results; they render even when Plan is not configured (#383).
     body.push_str(&firm_settings_section_html(&view.firm, None, ""));

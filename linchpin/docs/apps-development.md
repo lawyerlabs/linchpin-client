@@ -24,7 +24,7 @@ The [prototype index](../plans/prototypes/README.md) records scope and precedenc
 
 The [ADR index](../../docs/adr/linchpin/INDEX.md) links the current staff PWA,
 Auth admission, firm stack and licensing decisions. The [workspace README](../../README.md)
-lists the current components. Use the [linchpin-web runbook](../../deploy/linchpin-web/README.md)
+lists the current components. Use the [linchpin-web runbook](../../deploy/app/README.md)
 for host-based qualification and the [Share operations runbook](../../docs/operations/share.md)
 for standalone Share qualification.
 

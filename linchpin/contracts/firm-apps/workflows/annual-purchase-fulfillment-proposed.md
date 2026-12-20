@@ -85,7 +85,7 @@ digest. A lost credential falls back to codes, or an operator rebinds a new
 digest after verification.
 
 #311 implements binding, fetch and `bundle bind`. The fetch client is the
-staff PWA (`services/linchpin-web`), which holds the credential on the server
+staff PWA (`services/app`), which holds the credential on the server
 for the deployment, so it never reaches a browser. Checkout from Admin
 (part 1) is not built.
 

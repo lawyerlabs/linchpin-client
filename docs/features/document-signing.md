@@ -46,9 +46,9 @@ Status: In development. Last updated 2026-12-20.
 - Progress: [278 browser rehearsal](../progress/2026-12-15-278-sign-browser-synthetic.md),
   [278 browser Send through Linchpin Web](../progress/2026-12-15-278-sign-real-staff-browser.md),
   [phase 1 verification](../progress/2026-12-13-sign-phase1-verification.md)
-- Code: [browser Sign routes](../../services/linchpin-web/src/router/sign.rs),
-  [firm relay](../../services/linchpin-web/src/firm_sign.rs),
-  [draft store](../../services/linchpin-web/src/sign_drafts.rs)
+- Code: [browser Sign routes](../../services/app/src/router/sign.rs),
+  [firm relay](../../services/app/src/firm_sign.rs),
+  [draft store](../../services/app/src/sign_drafts.rs)
 
 ## Next
 

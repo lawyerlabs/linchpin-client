@@ -225,7 +225,7 @@ draft or submission owner as the target's `auth_user_id`.
   forwarders, and the sign module's flow logic as plain Rust.
 - **linchpin-web drafts:** create, save, read, list, delete and expiry; owner
   and actor recorded; encrypted at rest; persists across restart; no call to
-  the Linchpin API before Send. Prior art: `services/linchpin-web/tests/it`.
+  the Linchpin API before Send. Prior art: `services/app/tests/it`.
 - **Send relay:** with a stub Linchpin API — full send; PDF removed after an
   accepted send; the sixth free send refused before dispatch; lost-response
   recovery makes no second dispatch; an uncertain send stays blocked after a
