@@ -42,6 +42,7 @@ listed in `crates/share-workflow/src/lib.rs` and the product specification.
 | `mail-parser` 0.11.9 | Unmodified crate from https://crates.io/crates/mail-parser (Stalwart Labs); version pinned `=0.11.9` in `ee/crates/graph/Cargo.toml` and locked in `Cargo.lock`. | Apache-2.0 OR MIT; `.eml` header/body/attachment parsing in `ee/crates/graph/src/email.rs`. |
 | `hashify` 0.2.9 | Unmodified crate from https://crates.io/crates/hashify (Stalwart Labs); transitive dependency of `mail-parser` 0.11.9, locked in `Cargo.lock`. | Apache-2.0 OR MIT; perfect hashing used internally by `mail-parser`. |
 | `sha2` 0.11.1 | Unmodified crate from https://crates.io/crates/sha2; workspace version locked in `Cargo.lock`. | MIT OR Apache-2.0; content-derived IDs and email content hashes in `linchpin-graph`. |
+| `ee/crates/graph-attachments/tests/fixtures/doc.docx` | First-party synthetic fixture from `lawyerlabs/linchpin-libs` at the existing `doc-convert` pin; details and generator in `ee/crates/graph-attachments/ATTRIBUTION.md`. | MIT OR Apache-2.0; conversion test only. |
 
 ## Windows Setup logo
 
