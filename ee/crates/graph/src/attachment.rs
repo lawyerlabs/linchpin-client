@@ -42,8 +42,7 @@ pub fn ingest_attachment(graph: &mut Graph, email: &Id, name: &str, content_hash
     if !graph.sources.contains_key(email) {
         return Err(GraphError::UnknownSource(email.clone()));
     }
-    let mut source = Source::new(SourceKind::Attachment, name, content_hash);
-    source.parent = Some(email.clone());
+    let source = Source::child(SourceKind::Attachment, name, content_hash, email);
     let source_id = graph.add_source(source)?;
 
     let header_mention = Mention {

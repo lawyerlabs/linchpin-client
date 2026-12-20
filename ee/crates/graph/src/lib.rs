@@ -88,6 +88,12 @@ impl Source {
             references: Vec::new(),
         }
     }
+
+    /// A source inside another (an attachment in an email). The ID includes
+    /// the parent, so the same file attached to two emails gives two sources.
+    pub fn child(kind: SourceKind, path: &str, content_hash: &str, parent: &Id) -> Self {
+        Source { id: Id::derive("src", &[content_hash, &parent.0]), parent: Some(parent.clone()), ..Source::new(kind, path, content_hash) }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

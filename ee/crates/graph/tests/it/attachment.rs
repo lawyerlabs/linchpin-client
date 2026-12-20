@@ -68,3 +68,13 @@ fn page_mentions_keep_index_bbox_provenance_and_confidence_and_skip_blank() {
     assert_eq!(mentions[1].provenance, Provenance::NativeText);
     assert_eq!(mentions[1].confidence, None);
 }
+
+#[test]
+fn same_file_attached_to_two_emails_gives_two_sources() {
+    let mut g = linchpin_graph::Graph::new();
+    let a = g.add_source(linchpin_graph::Source::new(linchpin_graph::SourceKind::Email, "a.eml", "ha")).unwrap();
+    let b = g.add_source(linchpin_graph::Source::new(linchpin_graph::SourceKind::Email, "b.eml", "hb")).unwrap();
+    let x = linchpin_graph::attachment::ingest_attachment(&mut g, &a, "SPA.pdf", "same", &[]).unwrap();
+    let y = linchpin_graph::attachment::ingest_attachment(&mut g, &b, "SPA.pdf", "same", &[]).unwrap();
+    assert_ne!(x, y);
+}
