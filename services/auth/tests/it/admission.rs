@@ -252,7 +252,7 @@ fn an_administrator_is_allowed_every_registered_share_operation_in_its_phases() 
             assert_eq!(d.decision, "allow", "{op} {phase:?}: {:?}", d.deny_reason);
             assert_eq!((d.user_id.as_deref(), d.firm_id.as_deref()), (Some(ada.as_str()), Some("firm")));
             assert_eq!(d.device_id.as_deref(), Some(pair.device_id.as_str()));
-            assert_eq!((d.operation.as_str(), d.phase, d.policy_version), (op, phase, 3));
+            assert_eq!((d.operation.as_str(), d.phase, d.policy_version), (op, phase, 4));
         }
         // A phase the operation does not have is refused, not widened.
         if !mutation {
@@ -411,7 +411,7 @@ fn sign_submissions_are_admitted_only_for_the_owner_who_is_a_live_member() {
             let d = check(&mut w, &bob_token, op, phase, Some(&bob));
             assert_eq!(d.decision, "allow", "{op} {phase:?} linked member: {:?}", d.deny_reason);
             assert_eq!(d.user_id.as_deref(), Some(bob.as_str()));
-            denied(&check(&mut w, &bob_token, op, phase, Some(&ada)), DenyReason::InvalidTarget);
+            denied(&check(&mut w, &bob_token, op, phase, Some(&ada)), DenyReason::NotPermitted);
             denied(&check(&mut w, &bob_token, op, phase, None), DenyReason::InvalidTarget);
         }
     }
@@ -1491,7 +1491,7 @@ mod member_links {
     }
 
     #[test]
-    fn submission_operations_stay_self_owned_even_with_a_member_link() {
+    fn submission_operations_allow_linked_member_for_owner() {
         let mut w = world();
         let (tok, csrf) = admin_session(&mut w);
         let bob = w.store.create_user(ActorProof::Browser { token: &tok, csrf: &csrf }, "bob@example.invalid", "Bob", false).unwrap().id;
@@ -1519,13 +1519,14 @@ mod member_links {
         ] {
             for phase in phases {
                 let at = format!("{op} {phase:?}");
-                denied(&decide(&mut w, &svc, &submission(op, phase, Some(&bob))), DenyReason::InvalidTarget);
+                let d = decide(&mut w, &svc, &submission(op, phase, Some(&bob)));
+                assert_eq!((d.decision, d.owner_user_id.as_deref()), ("allow", Some(bob.as_str())), "linked {at}");
                 denied(&decide(&mut w, &svc, &submission(op, phase, None)), DenyReason::InvalidTarget);
                 let d = decide(&mut w, &svc, &submission(op, phase, Some(&carol)));
                 assert_eq!((d.decision, d.owner_user_id), ("allow", None), "self {at}");
             }
         }
-        // Control: v3 still delegates a non-submission Sign operation to the linked caller.
+        // Control: a non-submission Sign operation still delegates to the linked caller.
         let d = decide(&mut w, &svc, &sign_req(&carol_token, "sign.draft.read", Phase::Disclosure, Some(&bob)));
         assert_eq!((d.decision, d.owner_user_id.as_deref()), ("allow", Some(bob.as_str())));
     }
@@ -1548,8 +1549,92 @@ mod member_links {
         denied(&check(Phase::Effect, Some(&bob)), DenyReason::NotPermitted);
     }
 
+
+    fn member_link(w: &mut W, caller_id: &str, owner_id: &str) {
+        let admin_id = user_id(w, "ada@example.invalid");
+        raw(&w.data).execute(
+            "INSERT INTO member_links (id, caller_id, owner_id, firm_id, created_by, created_at) VALUES (?,?,?,?,?,?)",
+            rusqlite::params!["link-01", caller_id, owner_id, "firm", admin_id, w.clock.now()],
+        ).unwrap();
+    }
+
+    fn staff_req(token: &str, operation: &str, phase: Phase, kind: &str, id: &str, owner: Option<&str>) -> CheckRequest {
+        CheckRequest {
+            version: 1,
+            request_id: "a".repeat(32),
+            audience: SIGN_STAFF_AUDIENCE.into(),
+            product_installation_id: PRODUCT.into(),
+            operation: operation.into(),
+            phase,
+            target: Target { kind: kind.into(), id: id.into(), auth_user_id: owner.map(str::to_owned) },
+            subject_token: token.into(),
+        }
+    }
+
+    fn linked_world() -> (W, String, String, String, String) {
+        let mut w = world();
+        let owner = add_member(&mut w.store, "bob@example.invalid", false);
+        let caller = add_member(&mut w.store, "carol@example.invalid", false);
+        let pair = signed_in(&mut w.store, "carol@example.invalid");
+        let token = delegated(&mut w, &pair, SIGN_STAFF_AUDIENCE);
+        let svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        (w, owner, caller, token, svc)
+    }
+
     #[test]
-    fn policy_version_is_3() {
+    fn linked_member_can_send_for_owner() {
+        let (mut w, owner, caller, token, svc) = linked_world();
+        member_link(&mut w, &caller, &owner);
+        let d = decide(&mut w, &svc, &staff_req(&token, "sign.submission.send", Phase::Admission, "sign_submission", "sub-id", Some(&owner)));
+        assert_eq!(d.decision, "allow");
+    }
+
+    #[test]
+    fn linked_member_can_read_for_owner() {
+        let (mut w, owner, caller, token, svc) = linked_world();
+        member_link(&mut w, &caller, &owner);
+        let d = decide(&mut w, &svc, &staff_req(&token, "sign.submission.read", Phase::Admission, "sign_submission", "sub-id", Some(&owner)));
+        assert_eq!(d.decision, "allow");
+    }
+
+    #[test]
+    fn unlinked_member_is_refused_send_for_owner() {
+        let (mut w, owner, _caller, token, svc) = linked_world();
+        denied(&decide(&mut w, &svc, &staff_req(&token, "sign.submission.send", Phase::Admission, "sign_submission", "sub-id", Some(&owner))), DenyReason::NotPermitted);
+    }
+
+    #[test]
+    fn linked_member_can_list_records() {
+        let (mut w, owner, caller, token, svc) = linked_world();
+        member_link(&mut w, &caller, &owner);
+        let d = decide(&mut w, &svc, &staff_req(&token, "sign.record.list", Phase::Admission, "sign_installation", PRODUCT, Some(&owner)));
+        assert_eq!(d.decision, "allow");
+    }
+
+    #[test]
+    fn linked_member_can_read_record() {
+        let (mut w, owner, caller, token, svc) = linked_world();
+        member_link(&mut w, &caller, &owner);
+        let d = decide(&mut w, &svc, &staff_req(&token, "sign.record.read", Phase::Admission, "sign_record", "rec-id", Some(&owner)));
+        assert_eq!(d.decision, "allow");
+    }
+
+    #[test]
+    fn linked_member_can_delete_record() {
+        let (mut w, owner, caller, token, svc) = linked_world();
+        member_link(&mut w, &caller, &owner);
+        let d = decide(&mut w, &svc, &staff_req(&token, "sign.record.delete", Phase::Admission, "sign_record", "rec-id", Some(&owner)));
+        assert_eq!(d.decision, "allow");
+    }
+
+    #[test]
+    fn unlinked_member_refused_record_delete() {
+        let (mut w, owner, _caller, token, svc) = linked_world();
+        denied(&decide(&mut w, &svc, &staff_req(&token, "sign.record.delete", Phase::Admission, "sign_record", "rec-id", Some(&owner))), DenyReason::NotPermitted);
+    }
+
+    #[test]
+    fn policy_version_is_4() {
         let mut w = world();
         let pair = signed_in(&mut w.store, "ada@example.invalid");
         let token = delegated(&mut w, &pair, SIGN_STAFF_AUDIENCE);
@@ -1565,7 +1650,7 @@ mod member_links {
             target: Target { kind: "sign_submission".into(), id: sub_id.into(), auth_user_id: None },
             subject_token: token,
         };
-        assert_eq!(decide(&mut w, &svc, &r).policy_version, 3);
+        assert_eq!(decide(&mut w, &svc, &r).policy_version, 4);
     }
 }
 
