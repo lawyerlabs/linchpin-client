@@ -12,7 +12,7 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 doc-convert = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "4c64d032a3dc6d284cdca4a1fc29f4730abd1916", version = "=0.1.0" }
-linchpin-guard = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "4c64d032a3dc6d284cdca4a1fc29f4730abd1916", version = "=0.1.0" }
+linchpin-guard = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "84cceb0d32c1b87f47d53f46b17b784312c03988", version = "=0.1.0" }
 
 craft-platform = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0", default-features = false }
 craft-settings = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }

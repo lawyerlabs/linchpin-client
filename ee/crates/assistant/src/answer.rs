@@ -9,7 +9,7 @@
 //! citations name, so any change to a source text fails closed instead.
 //! System and User rewrites remain allowed.
 
-use linchpin_guard::{BlockCode, Decision, GuardRequest, Message as GuardMessage, Pipeline, Role};
+use linchpin_guard::{BlockCode, Decision, FailMode, GuardRequest, Message as GuardMessage, Pipeline, Role};
 
 use crate::provider::{ChatProvider, ProviderErrorKind, ProviderMessage};
 use crate::request::AnswerRequest;
@@ -103,6 +103,11 @@ impl Answerer {
         request: &AnswerRequest,
         sink: &mut dyn FnMut(&str) -> std::ops::ControlFlow<()>,
     ) -> Result<Answer, RunError> {
+        // A fail-open pipeline would let stage errors pass unchecked, so
+        // refuse before any validation, guard, or provider work.
+        if self.pipeline.fail_mode() == FailMode::FailOpen {
+            return Err(RunError::GuardRefused);
+        }
         request.validate(self.max_source_bytes)?;
 
         let mut messages = vec![ProviderMessage::System(SYSTEM_PROMPT.to_owned())];

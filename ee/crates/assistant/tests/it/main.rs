@@ -7,7 +7,7 @@ use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
 
 use linchpin_assistant::{AnswerRequest, Answerer, ChatProvider, ProviderError, ProviderErrorKind, ProviderMessage, RunError, Source, Support};
-use linchpin_guard::{BlockCode, GuardError, GuardRequest, Pipeline, Role, Stage, StageOutcome};
+use linchpin_guard::{BlockCode, FailMode, GuardError, GuardRequest, Pipeline, Role, Stage, StageOutcome};
 
 const MAX_BYTES: usize = 1024;
 
@@ -242,6 +242,17 @@ fn invalid_requests_never_reach_the_provider() {
 fn blocking_stage_makes_zero_calls() {
     let (provider, calls) = CountingProvider::new();
     let pipeline = Pipeline::builder().stage(BlockingStage).build();
+    let answerer = Answerer::new(Box::new(provider), pipeline, MAX_BYTES);
+    let (_deltas, mut sink) = collect_sink();
+    let err = answerer.answer("req-1", &req("hi", vec![src("a", "text")]), &mut sink).unwrap_err();
+    assert_eq!(err.reason(), "guard_refused");
+    assert_zero_calls(&calls);
+}
+
+#[test]
+fn fail_open_pipeline_refuses_before_provider() {
+    let (provider, calls) = CountingProvider::new();
+    let pipeline = Pipeline::builder().fail_mode(FailMode::FailOpen).stage(ErrorStage).build();
     let answerer = Answerer::new(Box::new(provider), pipeline, MAX_BYTES);
     let (_deltas, mut sink) = collect_sink();
     let err = answerer.answer("req-1", &req("hi", vec![src("a", "text")]), &mut sink).unwrap_err();
