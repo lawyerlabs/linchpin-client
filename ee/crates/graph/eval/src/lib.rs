@@ -430,11 +430,7 @@ pub fn score(gold: &Gold, graph: &Graph, latencies: &[Duration]) -> Report {
             return entity.mentions.first().and_then(|m| graph.sources().get(&m.source)).map(|s| s.path.clone());
         }
         let s = graph.sources().get(id)?;
-        if source_basename_counts.get(&file_name(Path::new(&s.path))).copied().unwrap_or(0) >= 2 {
-            Some(s.path.clone())
-        } else {
-            None
-        }
+        if source_basename_counts.get(&file_name(Path::new(&s.path))).copied().unwrap_or(0) >= 2 { Some(s.path.clone()) } else { None }
     };
     let pred_relation_key = |r: &linchpin_graph::Relation| -> Option<String> {
         let mut key = format!("{}|{}|{}", key_of(&r.subject)?, r.predicate, key_of(&r.object)?);
@@ -490,12 +486,7 @@ pub fn score(gold: &Gold, graph: &Graph, latencies: &[Duration]) -> Report {
             unassessed += 1;
             continue;
         };
-        let idx = gold
-            .relations
-            .iter()
-            .enumerate()
-            .find(|(i, g)| !used_relations[*i] && gold_relation_key(g) == key)
-            .map(|(i, _)| i);
+        let idx = gold.relations.iter().enumerate().find(|(i, g)| !used_relations[*i] && gold_relation_key(g) == key).map(|(i, _)| i);
         match idx {
             Some(i) => {
                 used_relations[i] = true;

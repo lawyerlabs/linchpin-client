@@ -315,8 +315,22 @@ fn gold_relation(subject: &str, predicate: &str, object: &str, evidence: &str, o
     gold_relation_obj(subject, predicate, object, evidence, occ, None)
 }
 
-fn gold_relation_obj(subject: &str, predicate: &str, object: &str, evidence: &str, occ: Option<&str>, obj_occ: Option<&str>) -> linchpin_graph_eval::GoldRelation {
-    linchpin_graph_eval::GoldRelation { subject: subject.into(), predicate: predicate.into(), object: object.into(), evidence: evidence.into(), subject_occurrence: occ.map(Into::into), object_occurrence: obj_occ.map(Into::into) }
+fn gold_relation_obj(
+    subject: &str,
+    predicate: &str,
+    object: &str,
+    evidence: &str,
+    occ: Option<&str>,
+    obj_occ: Option<&str>,
+) -> linchpin_graph_eval::GoldRelation {
+    linchpin_graph_eval::GoldRelation {
+        subject: subject.into(),
+        predicate: predicate.into(),
+        object: object.into(),
+        evidence: evidence.into(),
+        subject_occurrence: occ.map(Into::into),
+        object_occurrence: obj_occ.map(Into::into),
+    }
 }
 
 #[test]
@@ -336,13 +350,25 @@ fn swapped_duplicate_attachment_parents_are_penalised() {
     let mut g = Graph::new();
     let a = g.add_source(Source::new(SourceKind::Email, "a.eml", "hash-a")).unwrap();
     let b = g.add_source(Source::new(SourceKind::Email, "b.eml", "hash-b")).unwrap();
-    let ment = |src: &Id| Mention { source: src.clone(), locator: Locator::MimePart { path: vec![1] }, text: "notes.txt".into(), provenance: Provenance::Header, confidence: None };
+    let ment = |src: &Id| Mention {
+        source: src.clone(),
+        locator: Locator::MimePart { path: vec![1] },
+        text: "notes.txt".into(),
+        provenance: Provenance::Header,
+        confidence: None,
+    };
     // Two occurrences, each citing its own parent email.
     insert_entity(&mut g, "ent_doc_a", "document", "notes.txt", vec![ment(&a)]);
     insert_entity(&mut g, "ent_doc_b", "document", "notes.txt", vec![ment(&b)]);
     // Swapped parents: doc_a -> b, doc_b -> a.
     for (doc, parent) in [("ent_doc_a", &b), ("ent_doc_b", &a)] {
-        let rel = linchpin_graph::Relation { id: Id(format!("rel_{doc}")), subject: Id(doc.into()), predicate: "attached_to".into(), object: parent.clone(), mentions: vec![ment(parent)] };
+        let rel = linchpin_graph::Relation {
+            id: Id(format!("rel_{doc}")),
+            subject: Id(doc.into()),
+            predicate: "attached_to".into(),
+            object: parent.clone(),
+            mentions: vec![ment(parent)],
+        };
         insert_fact(&mut g, "relations", &rel.id, &rel);
     }
     let report = score(&gold, &g, &[]);
@@ -363,9 +389,18 @@ fn event_ended_relation_counts_in_scoring() {
     };
     let mut g = Graph::new();
     let src = g.add_source(Source::new(SourceKind::Email, "1.eml", "hash-e")).unwrap();
-    let m = Mention { source: src.clone(), locator: Locator::Header { name: "Date".into() }, text: "2025-03-03".into(), provenance: Provenance::Header, confidence: None };
+    let m = Mention {
+        source: src.clone(),
+        locator: Locator::Header { name: "Date".into() },
+        text: "2025-03-03".into(),
+        provenance: Provenance::Header,
+        confidence: None,
+    };
     let ev = g.add_event("Email sent", When::Day { date: day(2025, 3, 3) }, vec![], vec![m.clone()]).unwrap();
-    let ev_id = match ev { Added::Recorded(id) => id, Added::Held(_) => panic!("held") };
+    let ev_id = match ev {
+        Added::Recorded(id) => id,
+        Added::Held(_) => panic!("held"),
+    };
     g.add_relation(&ev_id, "concerns", &src, vec![m]).unwrap();
     let report = score(&gold, &g, &[]);
     assert_eq!(report.counts.predicted_relations, 1);
@@ -389,7 +424,18 @@ fn gate_positive_control_passes_and_unassessed_alone_blocks_it() {
         pending_body_abstentions: 0,
         unassessed_facts: 0,
         gate_applicable: true,
-        counts: linchpin_graph_eval::Counts { gold_entities: 1, predicted_entities: 1, gold_relations: 1, predicted_relations: 1, gold_events: 1, predicted_events: 1, abstentions: 0, unsupported_facts: 0, assessed_facts: 3, unassessed_facts: 0 },
+        counts: linchpin_graph_eval::Counts {
+            gold_entities: 1,
+            predicted_entities: 1,
+            gold_relations: 1,
+            predicted_relations: 1,
+            gold_events: 1,
+            predicted_events: 1,
+            abstentions: 0,
+            unsupported_facts: 0,
+            assessed_facts: 3,
+            unassessed_facts: 0,
+        },
     };
     assert!(passing.meets_gates(), "positive control must pass");
     let mut blocked = passing.clone();
@@ -415,13 +461,25 @@ fn same_basename_in_different_directories_swapped_parents_are_penalised() {
     let mut g = Graph::new();
     let a = g.add_source(Source::new(SourceKind::Email, "dir-a/1.eml", "hash-da")).unwrap();
     let b = g.add_source(Source::new(SourceKind::Email, "dir-b/1.eml", "hash-db")).unwrap();
-    let ment = |src: &Id| Mention { source: src.clone(), locator: Locator::MimePart { path: vec![1] }, text: "notes.txt".into(), provenance: Provenance::Header, confidence: None };
+    let ment = |src: &Id| Mention {
+        source: src.clone(),
+        locator: Locator::MimePart { path: vec![1] },
+        text: "notes.txt".into(),
+        provenance: Provenance::Header,
+        confidence: None,
+    };
     insert_entity(&mut g, "ent_doc_a", "document", "notes.txt", vec![ment(&a)]);
     insert_entity(&mut g, "ent_doc_b", "document", "notes.txt", vec![ment(&b)]);
     // Swapped parents: doc_a -> b, doc_b -> a. Basename-only identity
     // would see both objects as `source:1.eml` and score this perfect.
     for (doc, parent) in [("ent_doc_a", &b), ("ent_doc_b", &a)] {
-        let rel = linchpin_graph::Relation { id: Id(format!("rel_{doc}")), subject: Id(doc.into()), predicate: "attached_to".into(), object: parent.clone(), mentions: vec![ment(parent)] };
+        let rel = linchpin_graph::Relation {
+            id: Id(format!("rel_{doc}")),
+            subject: Id(doc.into()),
+            predicate: "attached_to".into(),
+            object: parent.clone(),
+            mentions: vec![ment(parent)],
+        };
         insert_fact(&mut g, "relations", &rel.id, &rel);
     }
     let report = score(&gold, &g, &[]);
@@ -448,14 +506,26 @@ fn duplicate_document_entities_as_relation_objects_swapped_are_penalised() {
     let mut g = Graph::new();
     let a = g.add_source(Source::new(SourceKind::Email, "dir-a/1.eml", "hash-da")).unwrap();
     let b = g.add_source(Source::new(SourceKind::Email, "dir-b/1.eml", "hash-db")).unwrap();
-    let ment = |src: &Id| Mention { source: src.clone(), locator: Locator::MimePart { path: vec![1] }, text: "notes.txt".into(), provenance: Provenance::Header, confidence: None };
+    let ment = |src: &Id| Mention {
+        source: src.clone(),
+        locator: Locator::MimePart { path: vec![1] },
+        text: "notes.txt".into(),
+        provenance: Provenance::Header,
+        confidence: None,
+    };
     insert_entity(&mut g, "ent_alice", "party", "Alice", vec![ment(&a)]);
     insert_entity(&mut g, "ent_bob", "party", "Bob", vec![ment(&b)]);
     insert_entity(&mut g, "ent_doc_a", "document", "notes.txt", vec![ment(&a)]);
     insert_entity(&mut g, "ent_doc_b", "document", "notes.txt", vec![ment(&b)]);
     // Swapped objects: Alice's relation points at doc_b, Bob's at doc_a.
     for (subj, doc) in [("ent_alice", "ent_doc_b"), ("ent_bob", "ent_doc_a")] {
-        let rel = linchpin_graph::Relation { id: Id(format!("rel_{subj}")), subject: Id(subj.into()), predicate: "sent".into(), object: Id(doc.into()), mentions: vec![ment(&a)] };
+        let rel = linchpin_graph::Relation {
+            id: Id(format!("rel_{subj}")),
+            subject: Id(subj.into()),
+            predicate: "sent".into(),
+            object: Id(doc.into()),
+            mentions: vec![ment(&a)],
+        };
         insert_fact(&mut g, "relations", &rel.id, &rel);
     }
     let report = score(&gold, &g, &[]);
@@ -482,12 +552,24 @@ fn same_basename_sources_as_relation_subjects_swapped_are_penalised() {
     let mut g = Graph::new();
     let a = g.add_source(Source::new(SourceKind::Email, "dir-a/1.eml", "hash-da")).unwrap();
     let b = g.add_source(Source::new(SourceKind::Email, "dir-b/1.eml", "hash-db")).unwrap();
-    let ment = |src: &Id| Mention { source: src.clone(), locator: Locator::Header { name: "From".into() }, text: "x".into(), provenance: Provenance::Header, confidence: None };
+    let ment = |src: &Id| Mention {
+        source: src.clone(),
+        locator: Locator::Header { name: "From".into() },
+        text: "x".into(),
+        provenance: Provenance::Header,
+        confidence: None,
+    };
     insert_entity(&mut g, "ent_alice", "party", "Alice", vec![ment(&a)]);
     insert_entity(&mut g, "ent_bob", "party", "Bob", vec![ment(&b)]);
     // Swapped: dir-a source points at Bob, dir-b source at Alice.
     for (src, obj) in [(&a, "ent_bob"), (&b, "ent_alice")] {
-        let rel = linchpin_graph::Relation { id: Id(format!("rel_{obj}")), subject: src.clone(), predicate: "concerns".into(), object: Id(obj.into()), mentions: vec![ment(src)] };
+        let rel = linchpin_graph::Relation {
+            id: Id(format!("rel_{obj}")),
+            subject: src.clone(),
+            predicate: "concerns".into(),
+            object: Id(obj.into()),
+            mentions: vec![ment(src)],
+        };
         insert_fact(&mut g, "relations", &rel.id, &rel);
     }
     let report = score(&gold, &g, &[]);
