@@ -75,7 +75,15 @@
         "grace@client.example"
       ],
       "evidence": "signed 21 March 2025",
-      "date": "2025-03-21"
+      "date": "2025-03-21",
+      "source_span": {
+        "email": "1-root.eml",
+        "mime_part": [
+          1
+        ],
+        "start": 11,
+        "end": 31
+      }
     },
     {
       "label": "Second instalment due",
@@ -86,6 +94,14 @@
       "relative": {
         "days": 14,
         "anchor": "Settlement signed"
+      },
+      "source_span": {
+        "email": "1-root.eml",
+        "mime_part": [
+          1
+        ],
+        "start": 55,
+        "end": 76
       }
     }
   ],

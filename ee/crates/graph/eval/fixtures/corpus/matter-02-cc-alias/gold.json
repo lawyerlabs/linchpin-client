@@ -74,7 +74,27 @@
         "bob@client.example"
       ],
       "evidence": "by 12 March 2025",
-      "date": "2025-03-12"
+      "date": "2025-03-12",
+      "source_span": {
+        "email": "1-root.eml",
+        "mime_part": [],
+        "start": 30,
+        "end": 46
+      }
+    },
+    {
+      "label": "Draft confirmation due",
+      "participants": [
+        "bob@client.example"
+      ],
+      "evidence": "Please confirm by 12 March 2025",
+      "date": "2025-03-12",
+      "source_span": {
+        "email": "2-reply.eml",
+        "mime_part": [],
+        "start": 26,
+        "end": 57
+      }
     }
   ],
   "abstentions": []

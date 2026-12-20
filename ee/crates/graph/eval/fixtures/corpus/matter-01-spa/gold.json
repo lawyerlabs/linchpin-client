@@ -75,7 +75,15 @@
         "bob@client.example"
       ],
       "evidence": "Signed 1 March 2025",
-      "date": "2025-03-01"
+      "date": "2025-03-01",
+      "source_span": {
+        "email": "1-root.eml",
+        "mime_part": [
+          1
+        ],
+        "start": 43,
+        "end": 62
+      }
     },
     {
       "label": "Completion payment due",
@@ -86,6 +94,14 @@
       "relative": {
         "days": 30,
         "anchor": "SPA signed"
+      },
+      "source_span": {
+        "email": "1-root.eml",
+        "mime_part": [
+          1
+        ],
+        "start": 87,
+        "end": 108
       }
     }
   ],

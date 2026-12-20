@@ -90,10 +90,23 @@ pub struct GoldBodyFact {
     pub label: String,
     pub participants: Vec<String>,
     pub evidence: String,
+    /// Location of the quoted evidence in the decoded MIME part, when annotated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_span: Option<GoldSourceSpan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date: Option<NaiveDate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relative: Option<GoldRelative>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GoldSourceSpan {
+    pub email: String,
+    /// Zero-based child indices from the root MIME part.
+    pub mime_part: Vec<usize>,
+    /// Half-open byte range in mail-parser's part contents (UTF-8 for text).
+    pub start: usize,
+    pub end: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

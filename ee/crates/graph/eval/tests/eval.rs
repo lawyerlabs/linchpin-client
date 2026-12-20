@@ -34,6 +34,28 @@ fn corpus_has_ten_matters_with_attachments_and_gold() {
 }
 
 #[test]
+fn body_gold_quotes_identify_actual_decoded_mime_spans() {
+    let mut annotated = 0;
+    for (dir, gold) in load_corpus(&corpus_dir()).unwrap() {
+        for fact in gold.body_facts {
+            let span = fact.source_span.expect("every corpus body fact needs a source span");
+            assert!(!fact.evidence.trim().is_empty(), "{}: empty evidence", fact.label);
+            assert!(matches!(std::path::Path::new(&span.email).components().collect::<Vec<_>>().as_slice(), [std::path::Component::Normal(_)]));
+            let bytes = std::fs::read(dir.join(&span.email)).unwrap();
+            let message = mail_parser::MessageParser::default().parse(&bytes).expect("source email parses");
+            let mut id = 0;
+            for child in &span.mime_part {
+                id = *message.parts[id].sub_parts().expect("path enters a multipart").get(*child).expect("part exists") as usize;
+            }
+            let text = message.parts[id].contents();
+            assert_eq!(text.get(span.start..span.end), Some(fact.evidence.as_bytes()), "{}: {}", gold.matter, fact.label);
+            annotated += 1;
+        }
+    }
+    assert!(annotated > 0);
+}
+
+#[test]
 fn gold_relative_dates_resolve_from_anchors_and_no_anchor_stays_unresolved() {
     let corpus = load_corpus(&corpus_dir()).unwrap();
     let by_name = |name: &str| corpus.iter().find(|(_, g)| g.matter == name).map(|(_, g)| g).unwrap();

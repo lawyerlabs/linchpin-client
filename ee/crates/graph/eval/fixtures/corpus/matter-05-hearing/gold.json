@@ -74,7 +74,15 @@
         "ivan@vendor.example"
       ],
       "evidence": "Hearing on 20 March 2025",
-      "date": "2025-03-20"
+      "date": "2025-03-20",
+      "source_span": {
+        "email": "1-root.eml",
+        "mime_part": [
+          1
+        ],
+        "start": 16,
+        "end": 40
+      }
     }
   ],
   "abstentions": []
