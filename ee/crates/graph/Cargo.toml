@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license-file = "../../LICENSE"
 publish = false
-description = "ee structured extraction: dictated-schema facts with provenance and abstention. No model calls, no schema induction."
+description = "ee matter graph: entities, relations and dated events backed by cited source text. Dictated types, no guessed facts."
 
 [lib]
 name = "linchpin_graph"
@@ -13,6 +13,9 @@ path = "src/lib.rs"
 
 [dependencies]
 serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+chrono = { workspace = true, features = ["serde"] }
 
 [[test]]
 name = "it"

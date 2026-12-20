@@ -4087,7 +4087,10 @@ dependencies = [
 name = "linchpin-graph"
 version = "0.21.0"
 dependencies = [
+ "chrono",
  "serde",
+ "serde_json",
+ "sha2 0.11.1",
 ]
 
 [[package]]

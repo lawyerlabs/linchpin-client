@@ -1,117 +1,142 @@
-//! Spike tests for linchpin-graph: dictated schema, provenance per
-//! fact, abstention instead of invention. Fixtures are synthetic.
+//! Step 1 acceptance: data model rules and graph.json round trip.
+//! All data is synthetic.
 
-use linchpin_graph::{AbstentionReason, ExtractError, Extraction, FieldKind, FieldSpec, ProvenanceKind, Schema, SourceRef, TextUnit, extract};
+use chrono::NaiveDate;
+use linchpin_graph::{AbstentionReason, Added, Graph, GraphError, Id, Locator, Mention, Provenance, Source, SourceKind, TypeStatus, When};
 
-fn unit(file: &str, page: usize, text: &str) -> TextUnit {
-    TextUnit {
+fn day(y: i32, m: u32, d: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(y, m, d).unwrap()
+}
+
+fn graph_with_source() -> (Graph, Id) {
+    let mut g = Graph::new();
+    let id = g.add_source(Source::new(SourceKind::Email, "thread/1.eml", "hash-1")).unwrap();
+    (g, id)
+}
+
+fn mention(source: &Id, text: &str) -> Vec<Mention> {
+    vec![Mention {
+        source: source.clone(),
+        locator: Locator::Header { name: "From".to_owned() },
         text: text.to_owned(),
-        source: SourceRef { file: file.to_owned(), page, bbox: None },
-        provenance: ProvenanceKind::NativeText,
+        provenance: Provenance::Header,
         confidence: None,
-    }
+    }]
 }
 
-fn receipt_schema() -> Schema {
-    Schema {
-        name: "receipt".to_owned(),
-        fields: vec![
-            FieldSpec { name: "Vendor".into(), kind: FieldKind::Text, required: true },
-            FieldSpec { name: "Date".into(), kind: FieldKind::Date, required: true },
-            FieldSpec { name: "Amount".into(), kind: FieldKind::Amount, required: true },
-            FieldSpec { name: "Invoice".into(), kind: FieldKind::Identifier, required: false },
-        ],
+fn recorded(added: Added) -> Id {
+    match added {
+        Added::Recorded(id) => id,
+        Added::Held(reason) => panic!("held: {reason:?}"),
     }
 }
 
 #[test]
-fn labelled_lines_yield_facts_with_provenance() {
-    let units = vec![
-        unit("receipt-1.txt", 0, "Vendor: Sample Store"),
-        unit("receipt-1.txt", 0, "Date: 2026-12-19"),
-        unit("receipt-1.txt", 0, "Amount: $42.50"),
-        unit("receipt-1.txt", 0, "Invoice: INV-1042"),
-    ];
-    let out = extract(&receipt_schema(), &units).expect("extract");
-    assert_eq!(out.facts.len(), 4);
-    assert!(out.abstentions.is_empty());
-    let amount = out.facts.iter().find(|f| f.field == "Amount").expect("Amount");
-    assert_eq!(amount.source.file, "receipt-1.txt");
-    assert_eq!(amount.provenance, ProvenanceKind::NativeText);
+fn fact_without_mention_is_rejected() {
+    let (mut g, _) = graph_with_source();
+    assert_eq!(g.add_entity("party", "Alice", vec![]), Err(GraphError::NoMention));
 }
 
 #[test]
-fn missing_optional_field_is_abstention_not_invention() {
-    let units = vec![
-        unit("receipt-2.txt", 0, "Vendor: Sample Store"),
-        unit("receipt-2.txt", 0, "Date: 2026-12-19"),
-        unit("receipt-2.txt", 0, "Amount: $9.99"),
-    ];
-    let out = extract(&receipt_schema(), &units).expect("extract");
-    assert_eq!(out.facts.len(), 3);
-    assert_eq!(out.abstentions.len(), 1);
-    assert_eq!(out.abstentions[0].field, "Invoice");
-    assert_eq!(out.abstentions[0].reason, AbstentionReason::NotFound);
+fn mention_of_unknown_source_is_rejected() {
+    let (mut g, _) = graph_with_source();
+    let bad = Id("src_missing".to_owned());
+    assert_eq!(g.add_entity("party", "Alice", mention(&bad, "Alice")), Err(GraphError::UnknownSource(bad)));
 }
 
 #[test]
-fn missing_required_field_is_an_error() {
-    let units = vec![unit("receipt-3.txt", 0, "Vendor: Sample Store")];
-    let err = extract(&receipt_schema(), &units).expect_err("missing required");
-    assert!(matches!(err, ExtractError::MissingRequired(_)), "got {err:?}");
+fn same_entity_merges_mentions() {
+    let (mut g, src) = graph_with_source();
+    let a = recorded(g.add_entity("party", "Alice", mention(&src, "Alice")).unwrap());
+    let b = recorded(g.add_entity("party", "Alice", mention(&src, "alice@firm.example")).unwrap());
+    assert_eq!(a, b);
+    assert_eq!(g.entities[&a].mentions.len(), 2);
 }
 
 #[test]
-fn unparseable_amount_abstains_instead_of_guessing() {
-    let schema = Schema { name: "amount-only".into(), fields: vec![FieldSpec { name: "Amount".into(), kind: FieldKind::Amount, required: false }] };
-    let out = extract(&schema, &[unit("r.txt", 0, "Amount: free")]).expect("extract");
-    assert!(out.facts.is_empty());
-    assert_eq!(out.abstentions[0].reason, AbstentionReason::Unparseable);
+fn proposed_type_is_held_until_approved() {
+    let (mut g, src) = graph_with_source();
+    g.set_type("court", TypeStatus::Proposed);
+    let held = g.add_entity("court", "High Court", mention(&src, "High Court")).unwrap();
+    assert_eq!(held, Added::Held(AbstentionReason::UnknownType));
+    assert!(g.entities.is_empty());
+    assert_eq!(g.abstentions.len(), 1);
+
+    g.set_type("court", TypeStatus::Approved);
+    recorded(g.add_entity("court", "High Court", mention(&src, "High Court")).unwrap());
 }
 
 #[test]
-fn duplicate_schema_field_is_rejected() {
-    let schema = Schema {
-        name: "bad".into(),
-        fields: vec![
-            FieldSpec { name: "Amount".into(), kind: FieldKind::Amount, required: false },
-            FieldSpec { name: "Amount".into(), kind: FieldKind::Amount, required: false },
-        ],
+fn core_type_cannot_be_demoted() {
+    let (mut g, src) = graph_with_source();
+    g.set_type("party", TypeStatus::Rejected);
+    recorded(g.add_entity("party", "Alice", mention(&src, "Alice")).unwrap());
+}
+
+#[test]
+fn relation_needs_known_ends() {
+    let (mut g, src) = graph_with_source();
+    let alice = recorded(g.add_entity("party", "Alice", mention(&src, "Alice")).unwrap());
+    let ghost = Id("ent_ghost".to_owned());
+    assert_eq!(g.add_relation(&alice, "sent", &ghost, mention(&src, "x")), Err(GraphError::UnknownEntity(ghost)));
+    recorded(g.add_relation(&alice, "sent", &src, mention(&src, "From: Alice")).unwrap());
+}
+
+#[test]
+fn relative_date_resolves_from_anchor() {
+    let (mut g, src) = graph_with_source();
+    let signed = recorded(g.add_event("SPA signed", When::Day { date: day(2025, 3, 1) }, vec![], mention(&src, "signed 1 March 2025")).unwrap());
+    let due = recorded(
+        g.add_event("Completion payment due", When::Relative { days: 30, anchor: signed }, vec![], mention(&src, "30 days after signing")).unwrap(),
+    );
+    assert_eq!(g.resolve(&g.events[&due].when), Some(day(2025, 3, 31)));
+}
+
+#[test]
+fn missing_anchor_is_held_not_guessed() {
+    let (mut g, src) = graph_with_source();
+    let missing = Id("evt_missing".to_owned());
+    assert_eq!(
+        g.add_event("Payment due", When::Relative { days: 30, anchor: missing }, vec![], mention(&src, "30 days after signing")),
+        Ok(Added::Held(AbstentionReason::NoAnchor))
+    );
+    assert!(g.events.is_empty());
+    assert_eq!(g.abstentions[0].reason, AbstentionReason::NoAnchor);
+}
+
+#[test]
+fn same_event_from_two_mentions_merges() {
+    let (mut g, src) = graph_with_source();
+    let when = When::Day { date: day(2025, 3, 31) };
+    let a = recorded(g.add_event("Payment due", when.clone(), vec![], mention(&src, "due 31 March")).unwrap());
+    let b = recorded(g.add_event("Payment due", when, vec![], mention(&src, "deadline 31/03/2025")).unwrap());
+    assert_eq!(a, b);
+    assert_eq!(g.events.len(), 1);
+    assert_eq!(g.events[&a].mentions.len(), 2);
+}
+
+#[test]
+fn ids_are_stable_across_rebuilds() {
+    let build = || {
+        let (mut g, src) = graph_with_source();
+        recorded(g.add_entity("party", "Alice", mention(&src, "Alice")).unwrap())
     };
-    assert!(matches!(extract(&schema, &[]), Err(ExtractError::DuplicateField(_))));
+    assert_eq!(build(), build());
 }
 
 #[test]
-fn spike_baseline_on_synthetic_corpus() {
-    // 20 synthetic receipts, 2 shapes: labelled (extractable) and
-    // unlabelled prose (must abstain, never invent). Measures the
-    // deterministic baseline the local-model spike must beat.
-    let mut units = Vec::new();
-    for i in 0..20 {
-        let file = format!("receipt-{i}.txt");
-        if i % 2 == 0 {
-            units.push(unit(&file, 0, &format!("Vendor: Store {i}")));
-            units.push(unit(&file, 0, "Date: 2026-12-19"));
-            units.push(unit(&file, 0, "$10.00"));
-        } else {
-            units.push(unit(&file, 0, &format!("Bought things at Store {i} for ten dollars")));
-        }
-    }
-    let mut labelled_ok = 0;
-    let mut prose_abstained = 0;
-    for i in 0..20 {
-        let file = format!("receipt-{i}.txt");
-        let doc_units: Vec<TextUnit> = units.iter().filter(|u| u.source.file == file).cloned().collect();
-        let schema = Schema { name: "vendor".into(), fields: vec![FieldSpec { name: "Vendor".into(), kind: FieldKind::Text, required: false }] };
-        let out: Extraction = extract(&schema, &doc_units).expect("extract");
-        if i % 2 == 0 {
-            if out.facts.iter().any(|f| f.field == "Vendor") {
-                labelled_ok += 1;
-            }
-        } else if out.facts.is_empty() && !out.abstentions.is_empty() {
-            prose_abstained += 1;
-        }
-    }
-    assert_eq!(labelled_ok, 10, "labelled receipts should all extract Vendor");
-    assert_eq!(prose_abstained, 10, "prose receipts must abstain, not invent");
+fn graph_json_round_trips() {
+    let (mut g, src) = graph_with_source();
+    let alice = recorded(g.add_entity("party", "Alice", mention(&src, "Alice")).unwrap());
+    recorded(g.add_relation(&alice, "sent", &src, mention(&src, "From: Alice")).unwrap());
+    g.add_event(
+        "Email sent",
+        When::Exact { at: "2025-03-03T09:15:00+00:00".parse().unwrap() },
+        vec![alice],
+        mention(&src, "Date: Mon, 3 Mar 2025 09:15:00 +0000"),
+    )
+    .unwrap();
+    let json = g.to_json();
+    assert!(json.contains("\"version\": 1"));
+    assert_eq!(Graph::from_json(&json).unwrap(), g);
 }
