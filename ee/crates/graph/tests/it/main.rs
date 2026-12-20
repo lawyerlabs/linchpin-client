@@ -1,6 +1,7 @@
 //! Step 1 acceptance: data model rules and graph.json round trip.
 //! All data is synthetic.
 
+mod attachment;
 mod email;
 
 use chrono::NaiveDate;

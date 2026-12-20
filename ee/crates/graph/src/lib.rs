@@ -20,6 +20,7 @@ use chrono::{DateTime, Days, FixedOffset, NaiveDate};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub mod attachment;
 pub mod email;
 
 /// Version of the `graph.json` layout. Bump on any breaking change.
