@@ -16,11 +16,10 @@
 //! - `Mock`: B2 contract mock over synthetic sources only, selected
 //!   by `mock:*` prefixes in the question.
 //! - `Loopback`: real runs through the `linchpin-assistant` workflow
-//!   core to a loopback-only Go completion endpoint, which resolves
-//!   the authorized model/route binding under the AI control plane.
-//!   The interim loopback client lives here because `linchpin-local-ai`
-//!   is not yet merged on `linchpin-libs` main; replace it with the
-//!   pinned crate when it lands.
+//!   core to a firm-hosted local model runtime via the pinned
+//!   `linchpin-local-ai` crate (loopback-only, no credentials). The
+//!   Go completion endpoint remains the binding-verified seam for the
+//!   OpenRouter route, where credentials must stay server-side.
 
 use axum::{
     body::Bytes,
@@ -30,6 +29,7 @@ use axum::{
 };
 use linchpin_assistant::{AnswerRequest, Answerer, ChatProvider, ProviderError, ProviderErrorKind, ProviderMessage, Source};
 use linchpin_guard::Pipeline;
+use linchpin_local_ai::{ChatMessage, ClientConfig, LocalAiClient};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -50,7 +50,7 @@ const MODEL_TIMEOUT: Duration = Duration::from_secs(60);
 pub enum AssistantMode {
     Disabled,
     Mock,
-    Loopback { base_url: String, bearer: String },
+    Loopback { client: Arc<LocalAiClient> },
 }
 
 pub struct AssistantState {
@@ -83,23 +83,13 @@ impl AssistantState {
         Arc::new(Self { mode: AssistantMode::Mock, tokens: Mutex::new(HashMap::new()) })
     }
 
-    /// Loopback mode only for a literal loopback IP base URL; anything
-    /// else is refused at construction, never at request time.
-    pub fn loopback(base_url: &str, bearer: &str) -> Option<Arc<Self>> {
-        let url = url::Url::parse(base_url).ok()?;
-        let host = url.host()?;
-        let is_loopback = match host {
-            url::Host::Ipv4(ip) => ip.is_loopback(),
-            url::Host::Ipv6(ip) => ip.is_loopback(),
-            url::Host::Domain(_) => false,
-        };
-        if !is_loopback || !matches!(url.scheme(), "http" | "https") {
-            return None;
-        }
-        Some(Arc::new(Self {
-            mode: AssistantMode::Loopback { base_url: base_url.trim_end_matches('/').to_owned(), bearer: bearer.to_owned() },
-            tokens: Mutex::new(HashMap::new()),
-        }))
+    /// Loopback mode only for a literal loopback IP base URL with a
+    /// non-empty model; anything else is refused at construction,
+    /// never at request time. The `LocalAiClient` re-validates the
+    /// endpoint as a literal loopback IP over plain HTTP.
+    pub fn loopback(base_url: &str, model: &str) -> Option<Arc<Self>> {
+        let client = LocalAiClient::new(base_url, model, ClientConfig { read_timeout: MODEL_TIMEOUT, ..ClientConfig::default() }).ok()?;
+        Some(Arc::new(Self { mode: AssistantMode::Loopback { client: Arc::new(client) }, tokens: Mutex::new(HashMap::new()) }))
     }
 }
 
@@ -401,7 +391,7 @@ pub async fn runs(State(state): State<AppState>, headers: HeaderMap, body: Bytes
     match &assistant.mode {
         AssistantMode::Disabled => reason_response("not_entitled"),
         AssistantMode::Mock => mock_run(question, &resolved, &binding),
-        AssistantMode::Loopback { base_url, bearer } => loopback_run(base_url, bearer, question, &resolved, &binding),
+        AssistantMode::Loopback { client } => loopback_run(client, question, &resolved, &binding),
     }
 }
 
@@ -459,45 +449,33 @@ fn mock_run(question: &str, sources: &[Source], binding: &Binding) -> Response {
 // ── loopback dispatch ──────────────────────────────────────────────────────
 
 struct LoopbackProvider {
-    base_url: String,
-    bearer: String,
+    client: Arc<LocalAiClient>,
 }
 
 impl ChatProvider for LoopbackProvider {
     fn complete(&self, messages: &[ProviderMessage], sink: &mut dyn FnMut(&str) -> std::ops::ControlFlow<()>) -> Result<String, ProviderError> {
-        let payload = json!({
-            "policy_revision": POLICY_REVISION,
-            "messages": messages.iter().map(|m| json!({
-                "role": match m {
-                    ProviderMessage::System(_) => "system",
-                    ProviderMessage::Source { .. } => "tool",
-                    ProviderMessage::User(_) => "user",
-                },
-                "content": m.text(),
-            })).collect::<Vec<_>>(),
-        });
-        let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(MODEL_TIMEOUT)).max_redirects(0).build());
-        let response = agent
-            .post(&format!("{}/v1/workflows/answer-from-sources/completions", self.base_url))
-            .header("Authorization", &format!("Bearer {}", self.bearer))
-            .header("Content-Type", "application/json")
-            .send(serde_json::to_vec(&payload).unwrap_or_default())
-            .map_err(|e| match e {
-                ureq::Error::Timeout(_) => ProviderError::new(ProviderErrorKind::Timeout),
-                _ => ProviderError::new(ProviderErrorKind::Unavailable),
-            })?;
-        let raw = response.into_body().read_to_string().map_err(|_| ProviderError::new(ProviderErrorKind::BadResponse))?;
-        let body: Value = serde_json::from_str(&raw).map_err(|_| ProviderError::new(ProviderErrorKind::BadResponse))?;
-        let text = body.get("completion").and_then(Value::as_str).ok_or_else(|| ProviderError::new(ProviderErrorKind::BadResponse))?;
-        if sink(text).is_break() {
-            return Err(ProviderError::new(ProviderErrorKind::Cancelled));
-        }
-        Ok(text.to_owned())
+        let mapped: Vec<ChatMessage> = messages
+            .iter()
+            .map(|m| match m {
+                ProviderMessage::System(text) => ChatMessage::System(text.clone()),
+                ProviderMessage::User(text) => ChatMessage::User(text.clone()),
+                ProviderMessage::Source { id, text, .. } => ChatMessage::Tool { id: id.clone(), text: text.clone() },
+            })
+            .collect();
+        self.client.complete(&mapped, sink).map_err(|e| {
+            ProviderError::new(match e.kind {
+                linchpin_local_ai::ProviderErrorKind::Unavailable => ProviderErrorKind::Unavailable,
+                linchpin_local_ai::ProviderErrorKind::BadResponse => ProviderErrorKind::BadResponse,
+                linchpin_local_ai::ProviderErrorKind::Timeout => ProviderErrorKind::Timeout,
+                linchpin_local_ai::ProviderErrorKind::TooLarge => ProviderErrorKind::TooLarge,
+                linchpin_local_ai::ProviderErrorKind::Cancelled => ProviderErrorKind::Cancelled,
+            })
+        })
     }
 }
 
-fn loopback_run(base_url: &str, bearer: &str, question: &str, sources: &[Source], binding: &Binding) -> Response {
-    let provider = Box::new(LoopbackProvider { base_url: base_url.to_owned(), bearer: bearer.to_owned() });
+fn loopback_run(client: &Arc<LocalAiClient>, question: &str, sources: &[Source], binding: &Binding) -> Response {
+    let provider = Box::new(LoopbackProvider { client: client.clone() });
     let pipeline = Pipeline::builder().max_len(MAX_SOURCE_BYTES + linchpin_assistant::MAX_QUESTION_CHARS * 4).build();
     let answerer = Answerer::new(provider, pipeline, MAX_SOURCE_BYTES);
     let request = AnswerRequest::new(question, sources.to_vec());

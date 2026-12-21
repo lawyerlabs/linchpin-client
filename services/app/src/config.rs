@@ -65,10 +65,11 @@ pub struct AssistantConfig {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AssistantLoopbackConfig {
-    /// Loopback base URL of the AI workflow service, e.g. `http://127.0.0.1:8096`.
+    /// Loopback base URL of the firm-hosted local model runtime,
+    /// e.g. `http://127.0.0.1:8096`.
     pub base_url: String,
-    /// Path to a file holding the server-side app bearer token.
-    pub credential_file: PathBuf,
+    /// Model id served by that runtime, as approved for this firm.
+    pub model: String,
 }
 
 /// Browser Share: the private staff listener, its credential and the module.
