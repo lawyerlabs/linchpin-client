@@ -66,6 +66,13 @@
     <p id="sign-mail-state" role="status" aria-live="polite"></p>
     <button type="button" id="sign-check" hidden>Check status</button>
     <button type="button" id="sign-invitations" hidden>Send pending invitations</button>
+    <p id="sign-lifecycle" role="status" aria-live="polite"></p>
+    <button type="button" id="sign-copy-resend" hidden>Send completed copy again</button>
+    <section aria-label="Filed records">
+      <h2>Filed records</h2>
+      <button type="button" id="sign-records-refresh">Refresh filed records</button>
+      <ul id="sign-records" aria-label="Filed records"></ul>
+    </section>
     <p id="sign-empty-instruction">Select a PDF to view its pages and place fields.</p>
     <section id="sign-viewer" hidden aria-labelledby="sign-page-label" tabindex="-1">
       <p><button type="button" id="sign-prev">Previous page</button> <span id="sign-page-numbers" role="group" aria-label="Pages"></span> <span id="sign-page-label"></span> <button type="button" id="sign-next">Next page</button></p>

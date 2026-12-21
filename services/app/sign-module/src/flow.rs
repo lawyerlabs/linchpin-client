@@ -125,11 +125,35 @@ pub fn send_code(http: u16, value: &serde_json::Value) -> Option<&str> {
 pub fn status_code(http: u16, value: &serde_json::Value) -> Option<&str> {
     let code = if http == 200 { value.get("status")? } else { value.get("error")? }.as_str()?;
     let valid = if http == 200 {
-        matches!(code, "draft" | "not_sent" | "send_accepted")
+        matches!(code, "draft" | "not_sent" | "send_accepted" | "in_progress" | "completed" | "filed" | "declined" | "expired" | "cancelled")
     } else {
         matches!(code, "rejected" | "allowance_exhausted" | "outcome_unknown")
     };
     valid.then_some(code)
+}
+
+/// Plain-text rendering of the `lifecycle` object from a status reply.
+/// Returns `None` when the reply carries no lifecycle object.
+pub fn lifecycle_text(value: &serde_json::Value) -> Option<String> {
+    let lifecycle = value.get("lifecycle")?;
+    let state = lifecycle.get("state")?.as_str()?;
+    let mut lines = vec![format!("Signing: {state}")];
+    if let Some(order) = lifecycle.get("signing_order").and_then(serde_json::Value::as_str) {
+        lines.push(format!("Order: {order}"));
+    }
+    if let Some(signers) = lifecycle.get("signers")?.as_array() {
+        for (i, signer) in signers.iter().enumerate() {
+            let name = signer.get("name").and_then(serde_json::Value::as_str).unwrap_or("");
+            let email = signer.get("email").and_then(serde_json::Value::as_str).unwrap_or("");
+            let state = signer.get("state").and_then(serde_json::Value::as_str).unwrap_or("unknown");
+            let invitation = signer.get("invitation").and_then(serde_json::Value::as_str).unwrap_or("not_sent");
+            lines.push(format!("{}. {name} <{email}>: {state} (invitation: {invitation})", i + 1));
+        }
+    }
+    if let Some(attention) = lifecycle.get("attention").and_then(serde_json::Value::as_str) {
+        lines.push(format!("Needs attention: {attention}"));
+    }
+    Some(lines.join("\n"))
 }
 
 /// Mail state is meaningful only on an authoritative accepted-signing response.
@@ -219,6 +243,29 @@ mod tests {
         assert!(state.saved.is_none());
         state.saved("id".into(), "new".into(), "draft".into());
         assert!(!state.reviewable());
+    }
+
+    #[test]
+    fn lifecycle_text_renders_signers_and_attention() {
+        use serde_json::json;
+        let value = json!({
+            "status": "in_progress",
+            "lifecycle": {
+                "state": "in_progress",
+                "signing_order": "sequential",
+                "signers": [
+                    {"slot": 0, "name": "One", "email": "one@example.test", "state": "signed", "invitation": "accepted"},
+                    {"slot": 1, "name": "Two", "email": "two@example.test", "state": "waiting", "invitation": "not_sent"}
+                ],
+                "attention": null
+            }
+        });
+        let text = lifecycle_text(&value).unwrap();
+        assert!(text.contains("Signing: in_progress"));
+        assert!(text.contains("1. One <one@example.test>: signed (invitation: accepted)"));
+        assert!(text.contains("2. Two <two@example.test>: waiting (invitation: not_sent)"));
+        assert!(!text.contains("Needs attention"));
+        assert_eq!(lifecycle_text(&json!({"status": "draft"})), None);
     }
 
     #[test]
