@@ -35,3 +35,11 @@ assistant integration tests pass).
   only and no client data.
 - **B3 pin:** `linchpin-local-ai` still not on `linchpin-libs` main;
   the interim loopback client in `services/app` remains.
+
+## Follow-up: B3 pin
+
+`linchpin-libs` PR #31 promoted `dev` to `main` (`42fdfd5`), putting
+`linchpin-local-ai` on `main`. The client pin PR (`feat/assistant-local-ai-pin`)
+unifies all `linchpin-libs` pins at that rev and rewires
+`LoopbackProvider` onto `LocalAiClient`. The Go completion endpoint
+remains the binding-verified seam for the OpenRouter route.
