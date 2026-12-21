@@ -214,21 +214,23 @@ mod tests {
     }
 
     #[test]
-    fn renders_page_at_requested_width_with_page_aspect() {
+    fn renders_page_at_requested_width_with_page_aspect() -> Result<(), Box<dyn std::error::Error>> {
         let pdf = letter_pdf();
         assert_eq!(page_count(&pdf), Ok(1));
-        let page = render_page(&pdf, 0, 612).expect("render");
+        let page = render_page(&pdf, 0, 612)?;
         assert_eq!(page.width, 612);
         assert!(page.height > page.width, "portrait page renders taller than wide");
         assert_eq!(page.rgba.len(), (page.width * page.height * 4) as usize);
         assert!(page.rgba.chunks(4).any(|p| p[0] < 50), "the black square is drawn");
         assert!(page.rgba.chunks(4).any(|p| p[0] > 200), "the background is white");
+        Ok(())
     }
 
     #[test]
-    fn width_is_capped() {
-        let page = render_page(&letter_pdf(), 0, 100_000).expect("render");
+    fn width_is_capped() -> Result<(), Box<dyn std::error::Error>> {
+        let page = render_page(&letter_pdf(), 0, 100_000)?;
         assert!(page.width <= MAX_WIDTH_PX);
+        Ok(())
     }
 
     #[test]
@@ -240,36 +242,39 @@ mod tests {
     }
 
     #[test]
-    fn page_cache_hits_on_second_render() {
+    fn page_cache_hits_on_second_render() -> Result<(), Box<dyn std::error::Error>> {
         let pdf = letter_pdf();
-        let mut cache = PageCache::open(pdf).expect("open");
+        let mut cache = PageCache::open(pdf)?;
         assert_eq!(cache.page_count, 1);
-        let p1 = cache.render(0, 300).expect("first render");
+        let p1 = cache.render(0, 300)?;
         // Second render of same page+width must come from the LRU — same dimensions.
-        let p2 = cache.render(0, 300).expect("second render (cached)");
+        let p2 = cache.render(0, 300)?;
         assert_eq!(p1.width, p2.width);
         assert_eq!(p1.height, p2.height);
+        Ok(())
     }
 
     #[test]
-    fn page_cache_evicts_when_full() {
+    fn page_cache_evicts_when_full() -> Result<(), Box<dyn std::error::Error>> {
         let pdf = letter_pdf();
-        let mut cache = PageCache::open(pdf).expect("open");
+        let mut cache = PageCache::open(pdf)?;
         // Fill cache beyond capacity using different widths.
         for w in 100..=(100 + CACHE_CAPACITY as u32) {
-            cache.render(0, w).expect("render");
+            cache.render(0, w)?;
         }
         // Cache must not exceed the bound.
         assert!(cache.lru.len() <= CACHE_CAPACITY);
+        Ok(())
     }
 
     #[test]
-    fn page_dims_are_recorded() {
+    fn page_dims_are_recorded() -> Result<(), Box<dyn std::error::Error>> {
         let pdf = letter_pdf();
-        let cache = PageCache::open(pdf).expect("open");
+        let cache = PageCache::open(pdf)?;
         let d = &cache.page_dims[0];
         // US Letter is 612 × 792 pt.
         assert!((d.width_pt - 612.0).abs() < 1.0);
         assert!((d.height_pt - 792.0).abs() < 1.0);
+        Ok(())
     }
 }

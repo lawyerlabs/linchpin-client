@@ -138,18 +138,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dragging_right_and_down_moves_field_right_and_down_but_stays_on_page() {
+    fn dragging_right_and_down_moves_field_right_and_down_but_stays_on_page() -> Result<(), Box<dyn std::error::Error>> {
         let mut f = PlacedField::new(0, FieldKind::Signature, 0, 50.0, 50.0);
         let (x0, y0) = (f.x, f.y);
-        let (dx, dy) = pointer_delta_percent(40.0, 30.0, 800.0, 1000.0).unwrap();
+        let Some((dx, dy)) = pointer_delta_percent(40.0, 30.0, 800.0, 1000.0) else {
+            return Err("expected a delta for a valid drag".into());
+        };
         f.move_by(dx, dy);
         assert!(f.x > x0 && f.y > y0, "field should follow the pointer");
 
         // A drag far past the page edge stops at the edge instead of leaving the page.
-        let (dx, dy) = pointer_delta_percent(1.0e6, 1.0e6, 800.0, 1000.0).unwrap();
+        let Some((dx, dy)) = pointer_delta_percent(1.0e6, 1.0e6, 800.0, 1000.0) else {
+            return Err("expected a delta for a valid drag".into());
+        };
         f.move_by(dx, dy);
         assert!(f.x + f.w <= 100.0 && f.y + f.h <= 100.0, "field left the page");
         assert!(pointer_delta_percent(5.0, 5.0, 0.0, 1000.0).is_none(), "no area, no move");
+        Ok(())
     }
 
     #[test]
