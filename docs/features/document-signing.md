@@ -1,6 +1,6 @@
 # Document signing
 
-Status: In development. Last updated 2026-12-20.
+Status: In development. Last updated 2026-12-21.
 
 ## What a customer can do
 
@@ -18,20 +18,41 @@ Status: In development. Last updated 2026-12-20.
   automatically, and staff can check its status later.
 - **Sign without joining the firm's network.** External signers use their
   signing link in a browser. It does not grant access to the staff workspace.
+- **Send signers one at a time.** With a paid Sign plan, up to 10 signers can
+  sign in order: each signer is invited only after the previous signer has
+  signed. Signers may also sign in any order, which is available on every
+  plan. A request already sent keeps moving even if the plan later lapses.
+- **Follow a request after sending.** Staff can check the signing progress
+  in the browser: who has signed, who is waiting for their turn, and whether
+  a request is complete, declined, expired or cancelled.
+- **Keep the signed record on the firm's server.** When signing completes,
+  the signed PDF, signing certificate and audit log are stored encrypted on
+  the firm's server. Staff download them from the Sign page and can delete a
+  filed record. Each signer and the owner also receive a completed copy by
+  email, and the owner is notified if a request is declined or expires.
+- **Send for a colleague.** A member an administrator has linked to a
+  colleague can prepare and send requests owned by that colleague. The
+  colleague stays the named sender.
 
 ## Limits
 
 - **Browser sending needs setup.** Without the hosted signing service and firm
   mail, browser Send is refused with a clear error.
-- **One signing order for several signers.** Sequential signing with more than
-  one signer is refused. Up to 10 recipients can sign in any order.
+- **Sequential signing needs a paid Sign plan.** A sequential request with
+  more than one signer is refused on other plans, and refused when the plan
+  cannot be confirmed. Signers in any order are not limited this way.
 - **The browser preview is metadata only.** It shows "Preview metadata only —
   PDF rendering is not available in this build".
 - **Placement is not yet verified as page-accurate.** Check field positions
   before sending.
 - **Browser sending is tested, not qualified.** Browser tests used synthetic
   documents, a test mail server and a stand-in for the signing service. They
-  do not prove live delivery, signing or filing.
+  do not prove live delivery, signing or filing. The hosted signing service
+  still has to meet the lifecycle contract, and a staging run has not yet
+  qualified the full path.
+- **Filed records are not backed up yet.** The firm backup is not qualified,
+  so a filed record lives only on the firm's server until then. The provider
+  copy must not be deleted.
 - **Provider credentials stay on the server.** The firm's server relays the
   request. The browser never holds the signing provider's credentials.
 
@@ -40,17 +61,27 @@ Status: In development. Last updated 2026-12-20.
 - Intent: [278 Sign PWA](../intent/278-sign-pwa.md)
 - ADR: [0003 Shared signing service](../adr/linchpin/0003-shared-signing-service.md),
   [0008 API-only signing boundary](../adr/linchpin/0008-api-only-signing-licence-boundary.md),
-  [0017 Sign PWA drafts](../adr/linchpin/0017-sign-pwa-drafts-and-recovery-ids.md)
+  [0017 Sign PWA drafts](../adr/linchpin/0017-sign-pwa-drafts-and-recovery-ids.md),
+  [0024 Browser Sign completion lifecycle](../adr/linchpin/0024-browser-sign-completion-lifecycle.md),
+  [0025 Sequential signing paid-tier gate](../adr/linchpin/0025-sequential-signing-paid-tier-gate.md)
 - Spec: [Sign PWA](../specs/sign-pwa.md),
-  [Sign draft ownership](../specs/sign-draft-ownership.md)
+  [Sign draft ownership](../specs/sign-draft-ownership.md),
+  [Sign completion lifecycle](../specs/sign-completion-lifecycle.md)
 - Progress: [278 browser rehearsal](../progress/2026-12-15-278-sign-browser-synthetic.md),
   [278 browser Send through Linchpin browser application](../progress/2026-12-15-278-sign-real-staff-browser.md),
-  [phase 1 verification](../progress/2026-12-13-sign-phase1-verification.md)
+  [phase 1 verification](../progress/2026-12-13-sign-phase1-verification.md),
+  [completion lifecycle browser and tests](../progress/2026-07-14-sign-completion-lifecycle-browser-and-tests.md)
 - Code: [browser Sign routes](../../services/app/src/router/sign.rs),
   [firm relay](../../services/app/src/firm_sign.rs),
-  [draft store](../../services/app/src/sign_drafts.rs)
+  [draft store](../../services/app/src/sign_drafts.rs),
+  [background poller](../../services/app/src/sign_poller.rs),
+  [filed-record store](../../services/app/src/sign_records.rs)
 
 ## Next
 
 1. Verify page-accurate field placement.
-2. Qualify browser sending against a live signing service with synthetic data.
+2. Land the hosted signing-service lifecycle contract in `linchpin-ops`
+   (signer status, turn checks, artifacts).
+3. Qualify the full path on the hosted staging stack with synthetic data
+   (at least two sequential signers), then claim release on what that run
+   proves.
