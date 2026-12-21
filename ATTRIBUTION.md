@@ -203,6 +203,13 @@ Archived first-party study snapshots (HTML bytes unchanged; checksums and origin
 |---|---|---|
 | `linchpin/contracts/firm-apps/fixtures/entitlement-receipt-vectors-v1.json` | Original synthetic LP1 receipts and a synthetic Ed25519 public key, generated for Go/Rust interoperability tests. | MIT OR Apache-2.0 |
 
+## Per-module entitlements (ADR 0019)
+
+| Fixture | Provenance | Licence |
+|---|---|---|
+| `linchpin/contracts/firm-apps/fixtures/entitlement-receipt-vectors-lm1.json` | Original synthetic LM1 per-module receipts and synthetic Ed25519 public keys, generated for Go/Rust interoperability tests. | MIT OR Apache-2.0 |
+| `linchpin/contracts/firm-apps/fixtures/plan-modules-vectors-v1.json` | Original synthetic capability-gated plan `modules` response vectors; no keys, tokens or secrets. | MIT OR Apache-2.0 |
+
 ## Sign workspace adoption evidence (#260)
 
 | File | Title / author | Source and creation | Licence / use |
