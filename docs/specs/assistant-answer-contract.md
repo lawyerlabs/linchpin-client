@@ -210,7 +210,10 @@ selects a scenario from the question text:
 - `mock:slow` streams slowly, for cancellation.
 - Any other question returns a supported answer with citations.
 
-The mock's location and start command are added here when B2 lands.
+The mock lives in `services/app` (`src/assistant.rs`, `AssistantState::mock`)
+behind the same `/app/assistant/api/` routes as the real service. Start it
+with `assistant: { "mock": true }` in the `linchpin-app` config. Without an
+`assistant` config section the routes fail closed with `not_entitled`.
 
 ## Limits and values
 
