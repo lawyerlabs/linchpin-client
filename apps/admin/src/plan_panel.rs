@@ -325,6 +325,9 @@ impl PlanPanel {
                             if elapsed < fresh_for {
                                 ui.ctx().request_repaint_after(fresh_for - elapsed);
                                 ui.label(plan::describe(snapshot.clone()));
+                                if let Some(modules) = plan::describe_modules(snapshot) {
+                                    ui.label(modules);
+                                }
                             } else {
                                 live_read_status(ui, "This observation is stale. Check plan and usage again.");
                             }

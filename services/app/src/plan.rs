@@ -173,6 +173,11 @@ pub fn render_plan_result(product: PlanProduct, result: Result<PlanSnapshot, Pla
             if let Some(exp) = snap.entitlement_expires_at {
                 h.push_str(&format!("<p><strong>Receipt expiry:</strong> {}</p>", fmt_ts(exp)));
             }
+            if let Some(modules) = &snap.modules {
+                for row in modules {
+                    h.push_str(&format!("<p><strong>{}:</strong> {}</p>", module_name(row.module), module_row_text(row)));
+                }
+            }
             h
         }
         Err(PlanBridgeError::SessionExpired) => "<p class=\"error\">Session expired. <a href=\"/login\">Sign in again.</a></p>".to_owned(),
@@ -186,6 +191,38 @@ pub fn render_plan_result(product: PlanProduct, result: Result<PlanSnapshot, Pla
     }
 }
 
+fn module_name(module: linchpin_auth_client::entitlement::ModuleId) -> &'static str {
+    use linchpin_auth_client::entitlement::ModuleId;
+    match module {
+        ModuleId::Sign => "Sign",
+        ModuleId::Share => "Share",
+        ModuleId::Redaction => "Redaction",
+        ModuleId::BatchConversion => "Batch conversion",
+        ModuleId::McpGateway => "MCP gateway",
+        ModuleId::Chat => "Chat",
+    }
+}
+
+/// One module row in the ADR 0019 wording. Display only: no authorization
+/// decision is made from a row here.
+fn module_row_text(row: &linchpin_auth_client::entitlement::ModuleRow) -> String {
+    use linchpin_auth_client::entitlement::ModuleState;
+    match row.state {
+        ModuleState::Included => match row.expires_at.and_then(|expiry| chrono::DateTime::from_timestamp(expiry, 0)) {
+            Some(expiry) => format!("Included \u{2014} expires {}", expiry.format("%Y-%m-%d")),
+            None => "Included".to_owned(),
+        },
+        ModuleState::Free => match (row.used, row.limit) {
+            (Some(used), Some(limit)) => format!("Free \u{2014} {used} of {limit} used this month"),
+            _ => "Free".to_owned(),
+        },
+        ModuleState::AllowanceUsed => "Allowance used".to_owned(),
+        ModuleState::Expired => "Expired".to_owned(),
+        ModuleState::NotIncluded => "Not included in your plan".to_owned(),
+        ModuleState::Unavailable => "Unavailable".to_owned(),
+    }
+}
+
 pub fn product_name(product: PlanProduct) -> &'static str {
     match product {
         PlanProduct::Sign => "Sign",
@@ -195,4 +232,56 @@ pub fn product_name(product: PlanProduct) -> &'static str {
 
 fn fmt_ts(ts: i64) -> String {
     chrono::DateTime::from_timestamp(ts, 0).map_or_else(|| "unavailable".to_owned(), |t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use linchpin_auth_client::{
+        admission::PlanProduct,
+        entitlement::{ModuleId, ModuleRow, ModuleState},
+        plan::PlanKind,
+    };
+
+    #[test]
+    fn render_plan_result_includes_module_rows_when_present() {
+        let included = ModuleRow {
+            module: ModuleId::Sign,
+            state: ModuleState::Included,
+            expires_at: Some(1_800_000_000),
+            used: None,
+            limit: None,
+            remaining: None,
+            resets_at: None,
+        };
+        let snapshot = PlanSnapshot {
+            plan: PlanKind::Active,
+            used: 0,
+            limit: None,
+            remaining: None,
+            resets_at: 2_000_000_000,
+            observed_at: 1_000_000_000,
+            entitlement_expires_at: Some(1_800_000_000),
+            modules: Some(vec![included]),
+        };
+        let html = render_plan_result(PlanProduct::Sign, Ok(snapshot));
+        assert!(html.contains("<strong>Sign:</strong> Included \u{2014} expires 2027-01-15"), "{html}");
+    }
+
+    #[test]
+    fn render_plan_result_keeps_legacy_text_without_modules() {
+        let snapshot = PlanSnapshot {
+            plan: PlanKind::Free,
+            used: 1,
+            limit: Some(5),
+            remaining: Some(4),
+            resets_at: 2_000_000_000,
+            observed_at: 1_000_000_000,
+            entitlement_expires_at: None,
+            modules: None,
+        };
+        let html = render_plan_result(PlanProduct::Share, Ok(snapshot));
+        assert!(!html.contains("Included"), "{html}");
+        assert!(html.contains("4 remaining of 5"), "{html}");
+    }
 }
