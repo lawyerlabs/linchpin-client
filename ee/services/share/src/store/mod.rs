@@ -23,7 +23,7 @@ pub(crate) use shares::prepare_create;
 pub use shares::{CreateOutcome, PartPlan};
 pub(crate) use staff::Staff;
 pub use sweep::{DEFAULT_RETENTION_DAYS, MAX_RETENTION_DAYS, UNCOMMITTED_TTL};
-pub use usage::ShareUsage;
+pub use usage::{ShareUsage, ShareUsageModules};
 
 use crate::ApiError;
 use crate::blob::Blobs;

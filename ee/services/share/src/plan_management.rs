@@ -1,6 +1,6 @@
 //! Staff-only Share plan routes. Mount on the private management listener;
 //! the public recipient and sender router deliberately contains no plan routes.
-use crate::store::{ShareUsage, Store};
+use crate::store::Store;
 use crate::{ApiError, http::json};
 use axum::Router;
 use axum::body::to_bytes;
@@ -112,16 +112,40 @@ async fn check(management: &Management, subject: &Zeroizing<String>, activation:
     })
 }
 
-async fn read(State(management): State<Management>, headers: HeaderMap) -> Response {
+async fn read(State(management): State<Management>, headers: HeaderMap, uri: axum::http::Uri) -> Response {
     let result = async {
         let subject = subject(&headers)?;
+        let modules = capabilities(&uri)?;
         let first = check(&management, &subject, false, Phase::Admission, false).await?;
         let store = management.store.clone();
-        let status = tokio::task::spawn_blocking(move || store.plan_usage()).await.map_err(|_| UNAVAILABLE)?.map_err(store_failure);
+        let status = tokio::task::spawn_blocking(move || {
+            let snapshot = if modules { body(store.plan_usage_modules()) } else { body(store.plan_usage()) };
+            snapshot.map_err(store_failure)
+        })
+        .await
+        .map_err(|_| UNAVAILABLE)?;
         disclose(&management, &subject, &first, false, status).await
     }
     .await;
     response(result)
+}
+
+/// Whether the caller asked for module-aware rows: `?capabilities=modules.v1`
+/// (ADR 0019). Absent means the legacy response; any other value is refused
+/// rather than silently downgraded.
+fn capabilities(uri: &axum::http::Uri) -> Result<bool, Failure> {
+    let Some(query) = uri.query() else { return Ok(false) };
+    let mut requested = None;
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else { continue };
+        if key == "capabilities" {
+            if requested.is_some() || value != "modules.v1" {
+                return Err(INVALID);
+            }
+            requested = Some(());
+        }
+    }
+    Ok(requested.is_some())
 }
 
 #[derive(serde::Deserialize)]
@@ -137,6 +161,7 @@ async fn activate(State(management): State<Management>, request: Request) -> Res
         if request.headers().get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()) != Some("application/json") {
             return Err(INVALID);
         }
+        let modules = capabilities(request.uri())?;
         let bytes = to_bytes(request.into_body(), 8192).await.map_err(|_| INVALID)?;
         let activation: Activation = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
         let receipt = Zeroizing::new(activation.receipt);
@@ -147,7 +172,11 @@ async fn activate(State(management): State<Management>, request: Request) -> Res
         let store = management.store.clone();
         let result = tokio::task::spawn_blocking(move || {
             store.activate_bound_plan_before(&receipt, effect.deadline).map_err(store_failure)?;
-            store.plan_usage().map_err(|_| Failure(StatusCode::SERVICE_UNAVAILABLE, "outcome_unknown"))
+            if modules {
+                body(store.plan_usage_modules()).map_err(|_| Failure(StatusCode::SERVICE_UNAVAILABLE, "outcome_unknown"))
+            } else {
+                body(store.plan_usage()).map_err(|_| Failure(StatusCode::SERVICE_UNAVAILABLE, "outcome_unknown"))
+            }
         })
         .await
         .unwrap_or(Err(Failure(StatusCode::SERVICE_UNAVAILABLE, "outcome_unknown")));
@@ -162,7 +191,7 @@ async fn disclose(
     subject: &Zeroizing<String>,
     first: &PlanGrant,
     activation: bool,
-    result: Result<ShareUsage, Failure>,
+    result: Result<serde_json::Value, Failure>,
 ) -> Result<Response, Failure> {
     // Prepare the sanitized body before the last check, then start disclosure
     // immediately after validating the actor and its monotonic deadline.
@@ -173,6 +202,12 @@ async fn disclose(
         return Err(UNAVAILABLE);
     }
     Ok(prepared)
+}
+
+/// Serialize a snapshot for disclosure, refusing a serialization failure
+/// rather than emitting a partial body.
+fn body<T: serde::Serialize>(snapshot: Result<T, ApiError>) -> Result<serde_json::Value, ApiError> {
+    snapshot.and_then(|value| serde_json::to_value(value).map_err(|_| ApiError(ErrorCode::ServiceUnavailable)))
 }
 
 fn store_failure(error: ApiError) -> Failure {

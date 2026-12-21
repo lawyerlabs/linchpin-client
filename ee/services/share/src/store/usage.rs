@@ -16,6 +16,13 @@ pub(super) struct PlanAuthority {
     trusted_keys: BTreeMap<String, [u8; 32]>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct ShareUsageModules {
+    #[serde(flatten)]
+    pub usage: ShareUsage,
+    pub modules: Vec<linchpin_auth_client::entitlement::ModuleRow>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct ShareUsage {
     pub plan: PlanStatus,
@@ -53,6 +60,18 @@ impl Store {
     pub fn plan_usage(&self) -> Result<ShareUsage> {
         let plan = self.plan.as_deref().ok_or(ApiError(ErrorCode::ServiceUnavailable))?;
         self.tx(|tx, now| plan.snapshot(tx, now).map(|(status, _, _)| status))
+    }
+
+    /// Module-aware snapshot for `?capabilities=modules.v1`: the legacy
+    /// fields unchanged, plus one `share` row describing the effective
+    /// grant. An uncapped grant reports `included`; a capped LM1 grant
+    /// reports its monthly usage; Free and Expired keep their states.
+    pub fn plan_usage_modules(&self) -> Result<ShareUsageModules> {
+        let plan = self.plan.as_deref().ok_or(ApiError(ErrorCode::ServiceUnavailable))?;
+        self.tx(|tx, now| {
+            let (usage, _, observation) = plan.snapshot(tx, now)?;
+            Ok(ShareUsageModules { modules: vec![module_row(&usage, &observation)], usage })
+        })
     }
 }
 
@@ -112,4 +131,40 @@ impl PlanAuthority {
         tx.execute("INSERT INTO publication_usage (share_id, month_start) VALUES (?1, ?2)", params![share_id, month_start])?;
         Ok(true)
     }
+}
+
+/// Build the single `share` row for a module-aware response. The row
+/// validates against `observed_at` by construction: usage fields are
+/// present exactly for Free, AllowanceUsed and capped LM1 grants.
+fn module_row(usage: &ShareUsage, observation: &Observation) -> linchpin_auth_client::entitlement::ModuleRow {
+    use linchpin_auth_client::entitlement::{ModuleId, ModuleRow, ModuleState};
+    let usage_fields = |limit: u64| {
+        let remaining = limit.saturating_sub(usage.used);
+        (
+            Some(usage.used),
+            Some(limit),
+            Some(remaining),
+            Some(usage.resets_at),
+            if remaining == 0 { ModuleState::AllowanceUsed } else { ModuleState::Free },
+        )
+    };
+    let (state, expires_at, used, limit, remaining, resets_at) = match observation.status {
+        PlanStatus::Active => match observation.source {
+            GrantSource::Module => match observation.monthly_limit {
+                Some(limit) if limit > 0 => {
+                    let (used, limit, remaining, resets_at, state) = usage_fields(limit);
+                    (state, None, used, limit, remaining, resets_at)
+                }
+                _ => (ModuleState::Included, observation.expires_at, None, None, None, None),
+            },
+            _ => (ModuleState::Included, observation.expires_at, None, None, None, None),
+        },
+        PlanStatus::Expired => (ModuleState::Expired, observation.expires_at, None, None, None, None),
+        PlanStatus::Free => {
+            let (used, limit, remaining, resets_at, state) = usage_fields(FREE_LIMIT);
+            (state, None, used, limit, remaining, resets_at)
+        }
+        PlanStatus::Unavailable => (ModuleState::Unavailable, None, None, None, None, None),
+    };
+    ModuleRow { module: ModuleId::Share, state, expires_at, used, limit, remaining, resets_at }
 }

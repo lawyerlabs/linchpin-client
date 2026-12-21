@@ -11,7 +11,7 @@ const MAX_LIFETIME_SECONDS: i64 = 7 * 24 * 60 * 60;
 // A loose ceiling bounds a mistaken or leaked-key issuance; early renewals stack so one year is too tight.
 pub const MAX_GRANT_LIFETIME_SECONDS: i64 = 5 * 366 * 86400;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModuleId {
     Sign,
@@ -22,7 +22,7 @@ pub enum ModuleId {
     Chat,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModuleState {
     Included,
@@ -68,7 +68,7 @@ where
     deserializer.deserialize_option(Visitor(std::marker::PhantomData))
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModuleRow {
     pub module: ModuleId,
