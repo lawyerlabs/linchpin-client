@@ -392,9 +392,13 @@ pub(super) fn observe_entitlement(
     }
 
     let observation = match legacy {
-        Some((Validity::Current, expires_at)) => {
-            Observation { status: PlanStatus::Active, expires_at: Some(expires_at), monthly_limit: None, source: GrantSource::Legacy, modules: other_grants }
-        }
+        Some((Validity::Current, expires_at)) => Observation {
+            status: PlanStatus::Active,
+            expires_at: Some(expires_at),
+            monthly_limit: None,
+            source: GrantSource::Legacy,
+            modules: other_grants,
+        },
         _ => match share_grant {
             Some(grant) if grant.validity == Validity::Current => Observation {
                 status: PlanStatus::Active,
@@ -403,14 +407,24 @@ pub(super) fn observe_entitlement(
                 source: GrantSource::Module,
                 modules: other_grants,
             },
-            Some(grant) => {
-                Observation { status: PlanStatus::Expired, expires_at: Some(grant.expires_at), monthly_limit: None, source: GrantSource::Module, modules: other_grants }
-            }
+            Some(grant) => Observation {
+                status: PlanStatus::Expired,
+                expires_at: Some(grant.expires_at),
+                monthly_limit: None,
+                source: GrantSource::Module,
+                modules: other_grants,
+            },
             None => match legacy {
-                Some((Validity::Expired, expires_at)) => {
-                    Observation { status: PlanStatus::Expired, expires_at: Some(expires_at), monthly_limit: None, source: GrantSource::Legacy, modules: other_grants }
+                Some((Validity::Expired, expires_at)) => Observation {
+                    status: PlanStatus::Expired,
+                    expires_at: Some(expires_at),
+                    monthly_limit: None,
+                    source: GrantSource::Legacy,
+                    modules: other_grants,
+                },
+                _ => {
+                    Observation { status: PlanStatus::Free, expires_at: None, monthly_limit: None, source: GrantSource::None, modules: other_grants }
                 }
-                _ => Observation { status: PlanStatus::Free, expires_at: None, monthly_limit: None, source: GrantSource::None, modules: other_grants },
             },
         },
     };
