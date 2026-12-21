@@ -39,3 +39,4 @@ and browser Sign release still need qualification.
 | [0022 — Linchpin Capture, bot-free local meeting notes](0022-local-meeting-capture.md) | Proposed. Local recording and transcription; deferred until firm demand. |
 | [0023 — One Linchpin application and admin console](0023-single-admin-console.md) | Accepted. `/app` is the only Linchpin interface; native Admin retires; AI admin moves under Auth; Web-specific names retire. |
 | [0024 — Browser Sign completion lifecycle](0024-browser-sign-completion-lifecycle.md) | Accepted. Browser Sign is the Sign path: sequential signers, completion email, filing in the firm stack, linked members send for colleagues. Not implemented. |
+| [0025 — Sequential signing paid-tier gate](0025-sequential-signing-paid-tier-gate.md) | Accepted. Sequential multi-recipient signing is paid-tier only (`PlanKind::Active`), gated at Send, fail-closed; the poller is unchanged. Amends 0024 decision 2. |
