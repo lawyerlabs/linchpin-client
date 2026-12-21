@@ -448,9 +448,8 @@ One PR per row, in this order. Rows 3 and 4 can run in parallel.
 
 - **Backup.** Filed records are not backed up until the firm backup role is
   qualified. The release cannot claim durable filing before then.
-- **Link expiry period.** The hosted service sends no expiry setting, so the
-  provider default applies. The pinned OpenAPI document does not state that
-  default. It does show that create and update calls accept
-  `meta.envelopeExpirationPeriod` (`{unit: day|week|month|year, amount}` or
-  `{disabled: true}`). The qualification run (Q5) records the default. Whether
-  the hosted service sets an explicit period is an operator decision.
+- **Link expiry period.** Decided: the hosted service sets an explicit
+  `meta.envelopeExpirationPeriod` `{unit: day, amount: 30}` on envelope create
+  and update (linchpin-ops PR #10). The provider default is not relied on.
+  The qualification run (Q5) records the resulting `expiresAt` and `expired`
+  values.
