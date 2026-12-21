@@ -174,3 +174,65 @@ impl RecordStore {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    fn store() -> (Arc<DraftStore>, RecordStore) {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("linchpin-records-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let drafts = Arc::new(DraftStore::open(&dir).unwrap());
+        (Arc::clone(&drafts), RecordStore::new(drafts.records_dir(), drafts))
+    }
+
+    fn meta(id: &str) -> RecordMeta {
+        RecordMeta {
+            id: id.into(),
+            owner_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            sender_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            title: "Agreement".into(),
+            signing_order: "sequential".into(),
+            completed_at: Some("2026-12-20T15:04:05Z".into()),
+            filed_at: "2026-12-20T15:05:05Z".into(),
+            signers: vec![SignerMeta { name: "Signer One".into(), email: "one@example.test".into(), signed_at: Some("2026-12-20T15:04:05Z".into()) }],
+            artifact_sha256: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn record_without_meta_does_not_exist() {
+        let (_d, records) = store();
+        let id = "00000000000000000000000000000001";
+        records.write_artifact(id, ArtifactKind::Signed, b"signed-pdf").unwrap();
+        assert!(!records.exists(id));
+        assert_eq!(records.read_artifact(id, ArtifactKind::Signed), Err(RecordError::NotFound));
+        records.write_meta(id, &meta(id)).unwrap();
+        assert!(records.exists(id));
+        assert_eq!(records.read_artifact(id, ArtifactKind::Signed).unwrap(), b"signed-pdf");
+    }
+
+    #[test]
+    fn list_skips_incomplete_records_and_delete_writes_audit() {
+        let (_d, records) = store();
+        let complete = "00000000000000000000000000000002";
+        let partial = "00000000000000000000000000000003";
+        records.write_meta(complete, &meta(complete)).unwrap();
+        records.write_artifact(partial, ArtifactKind::Signed, b"signed-pdf").unwrap();
+        let listed: Vec<String> = records.list().unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(listed, vec![complete.to_string()]);
+        records.delete(complete, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
+        assert!(!records.exists(complete));
+        let audit = std::fs::read_to_string(records_dir_of(&records)).unwrap();
+        assert!(audit.contains(complete));
+        assert!(audit.contains("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
+    }
+
+    fn records_dir_of(records: &RecordStore) -> PathBuf {
+        records.records_dir.join("audit.log")
+    }
+}

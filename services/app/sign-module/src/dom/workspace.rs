@@ -57,6 +57,10 @@ struct Workspace {
     edit: HtmlButtonElement,
     check: HtmlButtonElement,
     invitations: HtmlButtonElement,
+    lifecycle: HtmlElement,
+    records: HtmlElement,
+    records_refresh: HtmlButtonElement,
+    copy_resend: HtmlButtonElement,
     mail_label: HtmlElement,
     mail: RefCell<Option<String>>,
     flow: RefCell<Flow>,
@@ -96,6 +100,10 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
         edit: by(doc, "sign-edit").ok_or_else(missing)?,
         check: by(doc, "sign-check").ok_or_else(missing)?,
         invitations: by(doc, "sign-invitations").ok_or_else(missing)?,
+        lifecycle: by(doc, "sign-lifecycle").ok_or_else(missing)?,
+        records: by(doc, "sign-records").ok_or_else(missing)?,
+        records_refresh: by(doc, "sign-records-refresh").ok_or_else(missing)?,
+        copy_resend: by(doc, "sign-copy-resend").ok_or_else(missing)?,
         mail_label: by(doc, "sign-mail-state").ok_or_else(missing)?,
         mail: RefCell::new(None),
         flow: RefCell::new(Flow::default()),
@@ -152,6 +160,16 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
     listen(w.check.as_ref(), "click", move |_| spawn_local(p.clone().check_status()))?;
     let p = w.clone();
     listen(w.invitations.as_ref(), "click", move |_| spawn_local(p.clone().invitations()))?;
+    let p = w.clone();
+    listen(w.records_refresh.as_ref(), "click", move |_| spawn_local(p.clone().refresh_records()))?;
+    let p = w.clone();
+    listen(w.copy_resend.as_ref(), "click", move |_| spawn_local(p.clone().resend_copy()))?;
+    let p = w.clone();
+    listen(w.records.as_ref(), "click", move |e| {
+        let Some(el) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
+        let Some(id) = el.get_attribute("data-delete") else { return };
+        spawn_local(p.clone().delete_record(id));
+    })?;
     let p = w.clone();
     listen(w.edit.as_ref(), "click", move |_| {
         p.close_review();
@@ -266,6 +284,8 @@ impl Workspace {
         self.check.set_hidden(f.saved.is_none());
         let accepted = f.saved.as_ref().is_some_and(|s| s.status == "send_accepted");
         self.invitations.set_hidden(!accepted || self.mail.borrow().as_deref() != Some("pending"));
+        self.copy_resend.set_hidden(true); // shown by check_status when a record is filed
+        self.records_refresh.set_disabled(f.signed_out || f.busy);
         self.invitations.set_disabled(f.signed_out || f.busy);
         if let Some(body) = self.page.doc.body() {
             if f.busy || f.dirty || reviewing {
@@ -686,6 +706,13 @@ impl Workspace {
         let result = self.request("GET", &format!("{ROOT}/drafts/{}/status", saved.id), None).await;
         let code = result.as_ref().ok().and_then(|(http, value)| crate::flow::status_code(*http, value)).map(str::to_owned);
         let mail = result.as_ref().ok().and_then(|(http, value)| crate::flow::mail_state(*http, value));
+        if let Some((_, value)) = result.as_ref().ok() {
+            if let Some(text) = crate::flow::lifecycle_text(value) {
+                self.lifecycle.set_text_content(Some(&text));
+            }
+            let filed = value.get("lifecycle").and_then(|l| l.get("state")).and_then(Value::as_str) == Some("filed");
+            self.copy_resend.set_hidden(!filed);
+        }
         // An unavailable or unrecognized status is not proof that no send occurred.
         let accepted = self.flow.borrow().saved.as_ref().is_some_and(|s| s.status == "send_accepted");
         if code.is_some() || !accepted {
@@ -733,6 +760,83 @@ impl Workspace {
             self.page.say("The invitation outcome was not confirmed. Check status before another invitation action.");
         }
         let _ = self.check.focus();
+    }
+    async fn refresh_records(self: Rc<Self>) {
+        if self.flow.borrow().busy || self.flow.borrow().signed_out {
+            return;
+        }
+        self.busy(true);
+        let result = self.request("GET", &format!("{ROOT}/records"), None).await;
+        match result {
+            Ok((200, value)) => match value.as_array() {
+                Some(items) => {
+                    self.records.set_text_content(None);
+                    for item in items {
+                        let (Some(id), Some(title)) = (item.get("id").and_then(Value::as_str), item.get("title").and_then(Value::as_str)) else {
+                            continue;
+                        };
+                        if !valid_id(id) || title.is_empty() {
+                            continue;
+                        }
+                        let Ok(li) = self.page.doc.create_element("li") else { continue };
+                        let Ok(link) = self.page.doc.create_element("a") else { continue };
+                        let _ = link.set_attribute("href", &format!("{ROOT}/records/{id}/signed"));
+                        let _ = link.set_attribute("download", "");
+                        link.set_text_content(Some(&format!("Download signed document: {title}")));
+                        let Ok(button) = self.page.doc.create_element("button") else { continue };
+                        let _ = button.set_attribute("type", "button");
+                        let _ = button.set_attribute("data-delete", id);
+                        button.set_text_content(Some("Delete record"));
+                        let _ = li.append_child(&link);
+                        let _ = li.append_child(&button);
+                        let _ = self.records.append_child(&li);
+                    }
+                    self.page.say("Filed records refreshed.");
+                }
+                None => self.page.say("Filed records could not be read."),
+            },
+            _ => self.page.say("Filed records are unavailable. Reconnect and refresh."),
+        }
+        self.busy(false);
+    }
+    async fn resend_copy(self: Rc<Self>) {
+        let Some(saved) = self.flow.borrow().saved.clone() else { return };
+        if self.flow.borrow().busy
+            || !web_sys::window().and_then(|w| w.confirm_with_message("Send another completed copy to the owner?").ok()).unwrap_or(false)
+        {
+            return;
+        }
+        self.busy(true);
+        let result = self
+            .request(
+                "POST",
+                &format!("{ROOT}/drafts/{}/invitations", saved.id),
+                Some(json!({"kind": "completed_copy", "slot": "owner", "confirm_duplicate": true})),
+            )
+            .await;
+        self.busy(false);
+        if result.is_ok_and(|(status, _)| (200..300).contains(&status)) {
+            self.page.say("Completed copy sent again to the owner.");
+        } else {
+            self.page.say("The completed copy was not confirmed. Check status before retrying.");
+        }
+    }
+    async fn delete_record(self: Rc<Self>, id: String) {
+        if self.flow.borrow().busy
+            || !valid_id(&id)
+            || !web_sys::window().and_then(|w| w.confirm_with_message("Delete this filed record? This cannot be undone.").ok()).unwrap_or(false)
+        {
+            return;
+        }
+        self.busy(true);
+        let result = self.request("DELETE", &format!("{ROOT}/records/{id}"), Some(json!({"confirm": true}))).await;
+        self.busy(false);
+        if result.is_ok_and(|(status, _)| (200..300).contains(&status)) {
+            self.page.say("Filed record deleted.");
+            self.refresh_records().await;
+        } else {
+            self.page.say("The record was not deleted. Refresh the list before retrying.");
+        }
     }
     async fn delete(self: Rc<Self>) {
         let Some(saved) = self.flow.borrow().saved.clone() else { return };
