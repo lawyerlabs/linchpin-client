@@ -457,8 +457,22 @@ pub(super) async fn status(State(s): State<AppState>, Path(id): Path<String>, he
         };
         let op = SignOperation::SubmissionRead;
         let first = a.check(op, Phase::Admission, &sub.request_id, Some(&owner))?;
+        // Lifecycle states are read from local state only; the poller owns
+        // hosted reads for these. Accepted keeps its legacy mail summary.
+        if matches!(
+            sub.status,
+            SubmissionStatus::Accepted
+                | SubmissionStatus::InProgress
+                | SubmissionStatus::Completed
+                | SubmissionStatus::Declined
+                | SubmissionStatus::Expired
+                | SubmissionStatus::Cancelled
+                | SubmissionStatus::Filed
+        ) {
+            a.phase(&first, op, Phase::Disclosure, &sub.request_id, Some(&owner))?;
+            return Ok(lifecycle_response(&a, &id, &sub));
+        }
         let outcome = match sub.status {
-            SubmissionStatus::Accepted => Known::Accepted,
             SubmissionStatus::Rejected => Known::Rejected("rejected"),
             SubmissionStatus::NotSent => {
                 a.phase(&first, op, Phase::Disclosure, &sub.request_id, Some(&owner))?;
@@ -678,7 +692,32 @@ fn deliver(a: &Access, id: &str, owner: &str, sub: &Submission, package: &serde_
     }
 }
 
-fn accepted(a: &Access, id: &str) -> Response {
+fn now_utc() -> chrono::DateTime<chrono::Utc> {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    chrono::DateTime::from_timestamp(secs, 0).unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).unwrap())
+}
+
+/// Status reply for lifecycle states: legacy `status` plus the `lifecycle`
+/// object from the specification. Local state only; never calls hosted.
+fn lifecycle_response(a: &Access, id: &str, sub: &Submission) -> Response {
+    let status = match sub.status {
+        SubmissionStatus::Accepted => "send_accepted",
+        SubmissionStatus::InProgress => "in_progress",
+        SubmissionStatus::Completed => "completed",
+        SubmissionStatus::Filed => "filed",
+        SubmissionStatus::Declined => "declined",
+        SubmissionStatus::Expired => "expired",
+        SubmissionStatus::Cancelled => "cancelled",
+        _ => "outcome_unknown",
+    };
+    let mut value = serde_json::json!({"status": status, "lifecycle": lifecycle(id, sub)});
+    if sub.status == SubmissionStatus::Accepted {
+        value["mail"] = mail_summary(a, id);
+    }
+    fixed(StatusCode::OK, value)
+}
+
+fn mail_summary(a: &Access, id: &str) -> serde_json::Value {
     let mail = a
         .store
         .read(id)
@@ -698,7 +737,97 @@ fn accepted(a: &Access, id: &str) -> Response {
             })
         })
         .unwrap_or("uncertain");
-    fixed(StatusCode::OK, serde_json::json!({"status": "send_accepted", "mail": mail}))
+    serde_json::Value::String(mail.into())
+}
+
+/// Lifecycle object from stored state: snapshot signers joined with the last
+/// hosted progress and the mail ledger. No hosted call.
+fn lifecycle(id: &str, sub: &Submission) -> serde_json::Value {
+    let snapshot = sub.snapshot.as_ref();
+    let order = snapshot.map(|s| s.signing_order.as_str()).unwrap_or("parallel");
+    let sequential = order == "sequential";
+    let signers: Vec<_> = snapshot
+        .map(|s| s.signers.as_slice())
+        .unwrap_or(&[])
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let progress = sub.signer_progress.iter().find(|p| p.slot == i as u8);
+            let state = match progress.map(|p| p.state) {
+                Some(state) => match state {
+                    crate::sign_drafts::SignerState::Waiting => "waiting",
+                    crate::sign_drafts::SignerState::Pending => "pending",
+                    crate::sign_drafts::SignerState::Signed => "signed",
+                    crate::sign_drafts::SignerState::Declined => "declined",
+                    crate::sign_drafts::SignerState::Expired => "expired",
+                },
+                None if sequential && i > 0 => "waiting",
+                None => "pending",
+            };
+            let invitation = sub
+                .ledger
+                .iter()
+                .find(|e| e.kind == crate::sign_drafts::LedgerKind::Invitation && e.slot == crate::sign_drafts::LedgerSlot::Index(i as u8))
+                .map(|e| match e.outcome {
+                    Some(crate::sign_drafts::LedgerOutcome::Accepted) => "accepted",
+                    Some(crate::sign_drafts::LedgerOutcome::Failed) => "failed",
+                    _ => "uncertain",
+                })
+                .unwrap_or("not_sent");
+            serde_json::json!({
+                "slot": i,
+                "name": s.name,
+                "email": s.mailbox,
+                "state": state,
+                "signed_at": progress.and_then(|p| p.signed_at).map(|t| t.to_rfc3339()),
+                "invitation": invitation,
+            })
+        })
+        .collect();
+    let copies_done = snapshot.is_some_and(|s| {
+        let mut targets: Vec<crate::sign_drafts::LedgerSlot> = (0..s.signers.len()).map(|i| crate::sign_drafts::LedgerSlot::Index(i as u8)).collect();
+        targets.push(crate::sign_drafts::LedgerSlot::Owner);
+        if s.sender_mailbox != s.owner_mailbox {
+            targets.push(crate::sign_drafts::LedgerSlot::Sender);
+        }
+        !targets.is_empty()
+            && targets.iter().all(|slot| {
+                sub.ledger.iter().any(|e| {
+                    e.kind == crate::sign_drafts::LedgerKind::CompletedCopy
+                        && e.slot == *slot
+                        && e.outcome == Some(crate::sign_drafts::LedgerOutcome::Accepted)
+                })
+            })
+    });
+    let attention = if matches!(sub.status, SubmissionStatus::InProgress | SubmissionStatus::Completed)
+        && sub.last_checked_at.is_some_and(|t| t + chrono::Duration::minutes(30) < now_utc())
+    {
+        Some("hosted_unavailable")
+    } else {
+        None
+    };
+    serde_json::json!({
+        "state": match sub.status {
+            SubmissionStatus::Accepted => "accepted",
+            SubmissionStatus::InProgress => "in_progress",
+            SubmissionStatus::Completed => "completed",
+            SubmissionStatus::Filed => "filed",
+            SubmissionStatus::Declined => "declined",
+            SubmissionStatus::Expired => "expired",
+            SubmissionStatus::Cancelled => "cancelled",
+            _ => "outcome_unknown",
+        },
+        "signing_order": order,
+        "checked_at": sub.last_checked_at.map(|t| t.to_rfc3339()),
+        "signers": signers,
+        "completed_copies": if copies_done { "done" } else { "pending" },
+        "record_id": (sub.status == SubmissionStatus::Filed).then(|| id.to_string()),
+        "attention": attention,
+    })
+}
+
+fn accepted(a: &Access, id: &str) -> Response {
+    fixed(StatusCode::OK, serde_json::json!({"status": "send_accepted", "mail": mail_summary(a, id)}))
 }
 
 pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String>, headers: HeaderMap, body: Body) -> Response {
@@ -706,7 +835,7 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
     #[serde(deny_unknown_fields, default)]
     struct InvitationBody {
         kind: Option<InvitationBodyKind>,
-        slot: Option<u8>,
+        slot: Option<serde_json::Value>,
         confirm_duplicate: Option<bool>,
     }
     #[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -729,30 +858,36 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
         Err(r) => return *r,
     };
     let kind = parsed.kind.unwrap_or(InvitationBodyKind::Invitation);
-    let slot = parsed.slot.unwrap_or(0);
+    let Some(slot) = parse_slot(parsed.slot.as_ref()) else { return *invalid() };
     let confirm_duplicate = parsed.confirm_duplicate.unwrap_or(false);
     run(access, move |a| {
         check_id(&id)?;
         let draft = a.store.read(&id).map_err(store_error)?;
         let owner = draft.owner.clone();
-        let sub = a.store.submission(&id, &owner).map_err(store_error)?;
-        let Some(sub) = sub.filter(|s| s.status == SubmissionStatus::Accepted) else {
+        let Some(sub) = a.store.submission(&id, &owner).map_err(store_error)? else {
             return Err(failure(StatusCode::CONFLICT, "not_accepted"));
         };
-        if slot >= 10 {
-            return Err(invalid());
-        }
-        match kind {
-            InvitationBodyKind::CompletedCopy | InvitationBodyKind::OwnerNotice => {
-                // TODO(PR6): load filed record and attach PDF.
-                return Err(failure(StatusCode::NOT_IMPLEMENTED, "not_implemented"));
+        let ledger_kind = match kind {
+            InvitationBodyKind::Invitation => {
+                if sub.status != SubmissionStatus::Accepted {
+                    return Err(failure(StatusCode::CONFLICT, "not_accepted"));
+                }
+                crate::sign_drafts::LedgerKind::Invitation
             }
-            InvitationBodyKind::Invitation => {}
-        }
-        if sub.ledger.iter().any(|e| {
-            e.kind == crate::sign_drafts::LedgerKind::Invitation && e.slot == crate::sign_drafts::LedgerSlot::Index(slot) && e.outcome.is_none()
-        }) && !confirm_duplicate
-        {
+            InvitationBodyKind::CompletedCopy => {
+                if sub.status != SubmissionStatus::Filed {
+                    return Err(failure(StatusCode::CONFLICT, "not_filed"));
+                }
+                crate::sign_drafts::LedgerKind::CompletedCopy
+            }
+            InvitationBodyKind::OwnerNotice => {
+                if !matches!(sub.status, SubmissionStatus::Declined | SubmissionStatus::Expired | SubmissionStatus::Cancelled) {
+                    return Err(failure(StatusCode::CONFLICT, "not_closed"));
+                }
+                crate::sign_drafts::LedgerKind::OwnerNotice
+            }
+        };
+        if sub.ledger.iter().any(|e| e.kind == ledger_kind && e.slot == slot) && !confirm_duplicate {
             return Err(failure(StatusCode::CONFLICT, "confirm_required"));
         }
         let op = SignOperation::SubmissionSend;
@@ -760,12 +895,144 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
         if a.sign.mail.is_none() {
             return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "firm_mail_unavailable"));
         }
-        let text = invitation_text(&a, &draft.package)?;
-        deliver_slot(&a, &id, &owner, &sub, &draft.package, (text.0.as_str(), text.1.as_str()), (slot, confirm_duplicate));
+        match kind {
+            InvitationBodyKind::Invitation => {
+                let slot = match slot {
+                    crate::sign_drafts::LedgerSlot::Index(s) => s,
+                    _ => return Err(invalid()),
+                };
+                let text = invitation_text(&a, &draft.package)?;
+                deliver_slot(&a, &id, &owner, &sub, &draft.package, (text.0.as_str(), text.1.as_str()), (slot, confirm_duplicate));
+            }
+            InvitationBodyKind::CompletedCopy => {
+                deliver_completed_copy(&a, &id, &owner, &sub, slot);
+            }
+            InvitationBodyKind::OwnerNotice => {
+                deliver_owner_notice(&a, &id, &owner, &sub);
+            }
+        }
         a.phase(&first, op, Phase::Disclosure, &sub.request_id, Some(&owner))?;
-        Ok(accepted(&a, &id))
+        Ok(match kind {
+            InvitationBodyKind::Invitation => accepted(&a, &id),
+            _ => lifecycle_response(&a, &id, &sub),
+        })
     })
     .await
+}
+
+/// Parse the resend `slot`: a number 0-9 for a signer, or `"owner"` / `"sender"`
+/// for a completed copy. Owner notices always use slot 0.
+fn parse_slot(slot: Option<&serde_json::Value>) -> Option<crate::sign_drafts::LedgerSlot> {
+    match slot {
+        None => Some(crate::sign_drafts::LedgerSlot::Index(0)),
+        Some(serde_json::Value::Number(n)) => {
+            n.as_u64().and_then(|i| u8::try_from(i).ok()).filter(|i| *i < 10).map(crate::sign_drafts::LedgerSlot::Index)
+        }
+        Some(serde_json::Value::String(s)) if s == "owner" => Some(crate::sign_drafts::LedgerSlot::Owner),
+        Some(serde_json::Value::String(s)) if s == "sender" => Some(crate::sign_drafts::LedgerSlot::Sender),
+        _ => None,
+    }
+}
+
+fn reserve_or_retry(
+    a: &Access,
+    id: &str,
+    owner: &str,
+    request_id: &str,
+    kind: crate::sign_drafts::LedgerKind,
+    slot: crate::sign_drafts::LedgerSlot,
+) -> bool {
+    let existing = a.store.read(id).ok().and_then(|d| d.submission).is_some_and(|s| s.ledger.iter().any(|e| e.kind == kind && e.slot == slot));
+    if existing {
+        a.store.increment_ledger_attempts(id, owner, request_id, kind, slot).is_ok()
+    } else {
+        a.store.reserve_ledger_entry(id, owner, request_id, kind, slot).is_ok()
+    }
+}
+
+fn finish_resend(
+    a: &Access,
+    id: &str,
+    owner: &str,
+    request_id: &str,
+    kind: crate::sign_drafts::LedgerKind,
+    slot: crate::sign_drafts::LedgerSlot,
+    outcome: DeliveryOutcome,
+) {
+    let _ = a.store.finish_ledger_entry(
+        id,
+        owner,
+        request_id,
+        kind,
+        slot,
+        match outcome {
+            DeliveryOutcome::Accepted => crate::sign_drafts::LedgerOutcome::Accepted,
+            DeliveryOutcome::Failed => crate::sign_drafts::LedgerOutcome::Failed,
+            DeliveryOutcome::Uncertain => crate::sign_drafts::LedgerOutcome::Uncertain,
+        },
+    );
+}
+
+/// Resend one completed copy from the filed record, attaching the signed PDF.
+fn deliver_completed_copy(a: &Access, id: &str, owner: &str, sub: &Submission, slot: crate::sign_drafts::LedgerSlot) {
+    let Some(mail) = &a.sign.mail else { return };
+    let Some(snapshot) = &sub.snapshot else { return };
+    let (to_name, to_mailbox) = match slot {
+        crate::sign_drafts::LedgerSlot::Index(i) => match snapshot.signers.get(usize::from(i)) {
+            Some(s) => (s.name.as_str(), s.mailbox.as_str()),
+            None => return,
+        },
+        crate::sign_drafts::LedgerSlot::Owner => (snapshot.owner_name.as_str(), snapshot.owner_mailbox.as_str()),
+        crate::sign_drafts::LedgerSlot::Sender => (snapshot.sender_name.as_str(), snapshot.sender_mailbox.as_str()),
+    };
+    let store = match record_store(a) {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let Ok(signed) = store.read_artifact(id, firm_sign::ArtifactKind::Signed) else { return };
+    if !reserve_or_retry(a, id, owner, &sub.request_id, crate::sign_drafts::LedgerKind::CompletedCopy, slot) {
+        return;
+    }
+    let outcome = sign_mail::send_completed_copy(
+        mail.as_ref(),
+        &sign_mail::CompletedCopy {
+            to_name,
+            to_mailbox,
+            reply_to_mailbox: &snapshot.owner_mailbox,
+            title: &snapshot.invitation_subject,
+            firm_name: &snapshot.owner_name,
+            owner_name: &snapshot.owner_name,
+            completed_at: now_utc(),
+            signed_pdf_bytes: Some(&signed),
+        },
+    );
+    finish_resend(a, id, owner, &sub.request_id, crate::sign_drafts::LedgerKind::CompletedCopy, slot, outcome);
+}
+
+/// Resend the owner notice for a closed request.
+fn deliver_owner_notice(a: &Access, id: &str, owner: &str, sub: &Submission) {
+    let Some(mail) = &a.sign.mail else { return };
+    let Some(snapshot) = &sub.snapshot else { return };
+    let event = match sub.status {
+        SubmissionStatus::Declined => sign_mail::OwnerNoticeEvent::Declined,
+        SubmissionStatus::Expired => sign_mail::OwnerNoticeEvent::Expired,
+        _ => sign_mail::OwnerNoticeEvent::Cancelled,
+    };
+    let signer = snapshot.signers.first().map(|s| s.name.as_str()).unwrap_or("");
+    let slot = crate::sign_drafts::LedgerSlot::Index(0);
+    if !reserve_or_retry(a, id, owner, &sub.request_id, crate::sign_drafts::LedgerKind::OwnerNotice, slot) {
+        return;
+    }
+    let outcome = sign_mail::send_owner_notice(
+        mail.as_ref(),
+        &snapshot.owner_name,
+        &snapshot.owner_mailbox,
+        &snapshot.owner_mailbox,
+        &snapshot.invitation_subject,
+        signer,
+        event,
+    );
+    finish_resend(a, id, owner, &sub.request_id, crate::sign_drafts::LedgerKind::OwnerNotice, slot, outcome);
 }
 
 /// Deliver one slot through the ledger: reserve before the mail call, finish after.
@@ -972,9 +1239,12 @@ fn outcome_response(outcome: Known) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_sequential_multi, message_template, sequential_entitled_for};
+    use super::{is_sequential_multi, lifecycle, message_template, parse_slot, sequential_entitled_for};
     use crate::invite_template::DEFAULT_MESSAGE;
     use crate::plan::{PlanBridgeError, PlanExchange};
+    use crate::sign_drafts::{
+        LedgerEntry, LedgerKind, LedgerOutcome, LedgerSlot, SendSnapshot, SignerProgress, SignerState, SnapshotSigner, Submission, SubmissionStatus,
+    };
     use linchpin_auth_client::{
         Secret,
         admission::PlanProduct,
@@ -1053,5 +1323,76 @@ mod tests {
     #[test]
     fn non_string_draft_message_is_refused() {
         assert_eq!(message_template(Some(&json!(3)), Some("Firm text")), None);
+    }
+
+    fn test_submission(status: SubmissionStatus) -> Submission {
+        Submission {
+            request_id: "00000000000000000000000000000000".into(),
+            revision: "r".into(),
+            body_hash: [0; 32],
+            status,
+            invitations: [None; 10],
+            ledger: vec![LedgerEntry {
+                kind: LedgerKind::Invitation,
+                slot: LedgerSlot::Index(0),
+                reserved_at: chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
+                attempts: 1,
+                outcome: Some(LedgerOutcome::Accepted),
+                finished_at: None,
+            }],
+            closed_at: None,
+            snapshot: Some(SendSnapshot {
+                owner_name: "Owner".into(),
+                owner_mailbox: "owner@example.test".into(),
+                sender_user_id: "a".into(),
+                sender_name: "Owner".into(),
+                sender_mailbox: "owner@example.test".into(),
+                invitation_subject: "Title".into(),
+                invitation_message: "Message".into(),
+                signing_order: "sequential".into(),
+                signers: vec![
+                    SnapshotSigner { name: "One".into(), mailbox: "one@example.test".into() },
+                    SnapshotSigner { name: "Two".into(), mailbox: "two@example.test".into() },
+                ],
+            }),
+            signer_progress: vec![
+                SignerProgress { slot: 0, state: SignerState::Signed, signed_at: Some(chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap()) },
+                SignerProgress { slot: 1, state: SignerState::Pending, signed_at: None },
+            ],
+            last_checked_at: Some(chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap()),
+        }
+    }
+
+    #[test]
+    fn lifecycle_shows_progress_and_ledger_state() {
+        let v = lifecycle("00000000000000000000000000000000", &test_submission(SubmissionStatus::InProgress));
+        assert_eq!(v["state"], "in_progress");
+        assert_eq!(v["signing_order"], "sequential");
+        assert_eq!(v["signers"][0]["state"], "signed");
+        assert_eq!(v["signers"][0]["invitation"], "accepted");
+        assert_eq!(v["signers"][1]["state"], "pending");
+        assert_eq!(v["signers"][1]["invitation"], "not_sent");
+        assert_eq!(v["record_id"], serde_json::Value::Null);
+        assert_eq!(v["attention"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn lifecycle_marks_filed_record_and_defaults_waiting() {
+        let mut sub = test_submission(SubmissionStatus::Filed);
+        sub.signer_progress.clear();
+        let v = lifecycle("00000000000000000000000000000000", &sub);
+        assert_eq!(v["state"], "filed");
+        assert_eq!(v["record_id"], "00000000000000000000000000000000");
+        assert_eq!(v["signers"][1]["state"], "waiting");
+    }
+
+    #[test]
+    fn slot_parses_numbers_and_named_slots_only() {
+        assert_eq!(parse_slot(None), Some(LedgerSlot::Index(0)));
+        assert_eq!(parse_slot(Some(&json!(9))), Some(LedgerSlot::Index(9)));
+        assert_eq!(parse_slot(Some(&json!(10))), None);
+        assert_eq!(parse_slot(Some(&json!("owner"))), Some(LedgerSlot::Owner));
+        assert_eq!(parse_slot(Some(&json!("sender"))), Some(LedgerSlot::Sender));
+        assert_eq!(parse_slot(Some(&json!("other"))), None);
     }
 }
