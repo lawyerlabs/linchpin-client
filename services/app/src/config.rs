@@ -43,6 +43,32 @@ pub struct Config {
     /// when absent. Requires `plan` to also be configured.
     #[serde(default)]
     pub licence: Option<LicenceConfig>,
+
+    /// Staff assistant (`answer-from-sources`). Optional; absent fails
+    /// closed with `not_entitled` (ADR 0019).
+    #[serde(default)]
+    pub assistant: Option<AssistantConfig>,
+}
+
+/// Staff assistant configuration. `mock` serves the B2 contract mock
+/// over synthetic sources only; `loopback` dispatches to the Go AI
+/// workflow completion endpoint on a literal loopback address.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssistantConfig {
+    #[serde(default)]
+    pub mock: bool,
+    #[serde(default)]
+    pub loopback: Option<AssistantLoopbackConfig>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssistantLoopbackConfig {
+    /// Loopback base URL of the AI workflow service, e.g. `http://127.0.0.1:8096`.
+    pub base_url: String,
+    /// Path to a file holding the server-side app bearer token.
+    pub credential_file: PathBuf,
 }
 
 /// Browser Share: the private staff listener, its credential and the module.

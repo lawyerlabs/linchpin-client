@@ -35,6 +35,22 @@ impl log::Log for StderrLogger {
 }
 static LOGGER: StderrLogger = StderrLogger;
 
+fn build_assistant(config: &Config) -> Result<Option<std::sync::Arc<linchpin_app::assistant::AssistantState>>, String> {
+    let Some(a) = config.assistant.as_ref() else { return Ok(None) };
+    if a.mock {
+        return Ok(Some(linchpin_app::assistant::AssistantState::mock()));
+    }
+    let Some(lb) = a.loopback.as_ref() else {
+        return Ok(Some(linchpin_app::assistant::AssistantState::disabled()));
+    };
+    let cred = read_bounded(&lb.credential_file, 4096)
+        .map(|b| String::from_utf8_lossy(&b).trim().to_owned())
+        .map_err(|e| format!("assistant loopback credential: {e}"))?;
+    linchpin_app::assistant::AssistantState::loopback(&lb.base_url, &cred)
+        .map(Some)
+        .ok_or_else(|| "assistant loopback base_url must be a literal loopback address".to_owned())
+}
+
 fn main() -> ExitCode {
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(log::LevelFilter::Info);
@@ -218,6 +234,10 @@ fn main() -> ExitCode {
         },
         None => None,
     };
+    let assistant = match build_assistant(&config) {
+        Ok(a) => a,
+        Err(e) => return fail(&e),
+    };
     let deployment_id = config.licence.as_ref().map(|l| l.deployment_id.clone());
     let sign_installation_id = config.sign.as_ref().and_then(|sc| sc.installation_id.clone());
     let auth_installation_id = config.auth_installation_id.clone();
@@ -236,6 +256,7 @@ fn main() -> ExitCode {
         sign_installation_id,
         members: Some(members),
         share_management,
+        assistant,
     };
 
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime").block_on(async move {

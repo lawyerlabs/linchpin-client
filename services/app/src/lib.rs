@@ -1,4 +1,5 @@
 //! Library surface for the `linchpin-app` binary and its integration tests.
+pub mod assistant;
 pub mod config;
 pub mod firm_settings;
 pub mod firm_sign;

@@ -31,8 +31,25 @@ type (
 	Workflow      string
 )
 
-// RewriteSelection is the only workflow that can be assigned in this slice.
-const RewriteSelection Workflow = "rewrite-selection"
+// Workflows that can be assigned in this slice. Each is a fixed
+// identifier with its own approve, grant and assignment; there is no
+// generic provider-selection abstraction.
+const (
+	RewriteSelection  Workflow = "rewrite-selection"
+	AnswerFromSources Workflow = "answer-from-sources"
+)
+
+// StaffAssistant is the product surface for the staff assistant.
+const StaffAssistant Surface = "staff-assistant"
+
+// assignable reports whether a workflow may be assigned at all.
+func assignable(w Workflow) bool {
+	switch w {
+	case RewriteSelection, AnswerFromSources:
+		return true
+	}
+	return false
+}
 
 var (
 	ErrInvalid      = errors.New("modelpolicy: invalid policy change")
@@ -220,7 +237,7 @@ func (p *Policy) ungrant(s Surface, id ModelID) {
 // Assign sets the model a surface uses for a workflow. The model must be
 // approved and granted to that surface.
 func (p *Policy) Assign(s Surface, w Workflow, id ModelID) error {
-	if s == "" || w != RewriteSelection {
+	if s == "" || !assignable(w) {
 		return ErrInvalid
 	}
 	p.mu.Lock()
