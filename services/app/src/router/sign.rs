@@ -887,7 +887,14 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
                 crate::sign_drafts::LedgerKind::OwnerNotice
             }
         };
-        if sub.ledger.iter().any(|e| e.kind == ledger_kind && e.slot == slot) && !confirm_duplicate {
+        // Invitations are idempotent once finished; an unfinished (reserved)
+        // entry needs explicit confirmation. Completed copies and owner
+        // notices always need confirmation before a duplicate.
+        let duplicate = match kind {
+            InvitationBodyKind::Invitation => sub.ledger.iter().any(|e| e.kind == ledger_kind && e.slot == slot && e.outcome.is_none()),
+            _ => sub.ledger.iter().any(|e| e.kind == ledger_kind && e.slot == slot),
+        };
+        if duplicate && !confirm_duplicate {
             return Err(failure(StatusCode::CONFLICT, "confirm_required"));
         }
         let op = SignOperation::SubmissionSend;

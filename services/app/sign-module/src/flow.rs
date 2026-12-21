@@ -260,11 +260,13 @@ mod tests {
                 "attention": null
             }
         });
-        let text = lifecycle_text(&value).unwrap();
-        assert!(text.contains("Signing: in_progress"));
-        assert!(text.contains("1. One <one@example.test>: signed (invitation: accepted)"));
-        assert!(text.contains("2. Two <two@example.test>: waiting (invitation: not_sent)"));
-        assert!(!text.contains("Needs attention"));
+        assert_eq!(
+            lifecycle_text(&value),
+            Some(
+                "Signing: in_progress\nOrder: sequential\n1. One <one@example.test>: signed (invitation: accepted)\n2. Two <two@example.test>: waiting (invitation: not_sent)"
+                    .to_string()
+            )
+        );
         assert_eq!(lifecycle_text(&json!({"status": "draft"})), None);
     }
 
