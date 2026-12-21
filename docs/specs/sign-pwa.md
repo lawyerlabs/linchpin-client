@@ -4,6 +4,12 @@ Specification for #278 (internal)
 under epic #273. Intent: [docs/intent/278-sign-pwa.md](../intent/278-sign-pwa.md).
 Decisions: [ADR 0017](../adr/linchpin/0017-sign-pwa-drafts-and-recovery-ids.md) (drafts in `linchpin-app`, recovery IDs in `sessionStorage`), on top of [ADR 0014](../adr/linchpin/0014-staff-browser-access.md) and [ADR 0015](../adr/linchpin/0015-firm-container-stack.md).
 State checked against `origin/linchpin-apps-dev` at `454aacc96`.
+
+Completion, sequential progression, filing and lifecycle display after Send
+are specified in [Sign completion lifecycle](sign-completion-lifecycle.md)
+under [ADR 0024](../adr/linchpin/0024-browser-sign-completion-lifecycle.md)
+and [ADR 0025](../adr/linchpin/0025-sequential-signing-paid-tier-gate.md).
+Where the two differ, the lifecycle specification governs.
 Builds on [ADR 0015](../adr/linchpin/0015-firm-container-stack.md) and depends on #323 and #325.
 
 ## Problem statement
@@ -65,6 +71,13 @@ colleagues' drafts. Every record shows the owner and the person who acted.
 38. As a firm, we want delegated tokens never to reach the browser, so that a page compromise cannot reuse them.
 39. As a firm, we want no PDF, draft or reply in browser storage or the service-worker cache, so that a shared device keeps no client data.
 40. As an operator, we want every draft action and send recorded with owner and actor, so that we can audit what happened.
+41. As a staff member, I want to see each signer's progress after Send — signed, waiting for their turn, pending, declined or expired — so that I know where a request stands.
+42. As a staff member, I want a sequential request to invite each signer only after the previous signer has signed, so that signatures happen in the required order.
+43. As a firm on the free tier, I want a sequential request with more than one signer to be refused at Send with a clear reason, so that the paid-plan boundary is visible before anything goes out.
+44. As a staff member, I want each signer and the owner to receive a completed copy when signing finishes, so that everyone has the signed document.
+45. As a staff member, I want the signed PDF, signing certificate and audit log kept on the firm's server, so that the firm holds the record.
+46. As a staff member, I want to download a filed record and delete one I no longer need, so that records stay under the firm's control.
+47. As an owner, I want to be told when a request is declined or expires, so that I can follow up.
 
 ## Implementation decisions
 
@@ -168,16 +181,21 @@ draft or submission owner as the target's `auth_user_id`.
 - After an accepted dispatch, `linchpin-app` queues the invitations from the
   reply, sends them and records each result. It retries a failed message
   with backoff and shows "Email not sent" with a "Send again" action.
-- `linchpin-app` polls the Linchpin API for open requests. When a sequential
-  signer finishes, it asks for the next signer's link and sends it. When the
-  request completes, it downloads the signed PDF through the Linchpin API
-  and sends the completed copy. It deduplicates by outbox record, so a
-  restart does not resend a delivered message.
+- `linchpin-app` polls the Linchpin API for open requests (default every
+  2 minutes, with backoff on failure). When a sequential signer finishes,
+  it asks for the next signer's link and sends it. When the request
+  completes, it downloads the signed PDF, signing certificate and audit log
+  through the Linchpin API, verifies their hashes and stores them encrypted
+  in the firm state directory as a filed record, then sends the completed
+  copies. It deduplicates by mail ledger record, so a restart does not
+  resend a delivered message.
 - A link is fetched from the Linchpin API when a message is built and is
   dropped after. No link reaches the browser, a log or the outbox.
-- The Linchpin API adds: read a recipient's link for a request, read status
-  per recipient, and download the completed PDF. Each checks the firm
-  credential and the firm's own request.
+- The Linchpin API adds: read a recipient's link for a request (refusing
+  out-of-turn, closed and no-longer-in-progress signers), read signing
+  status per recipient, and download the completed artifacts. Each checks
+  the firm credential and the firm's own request. See
+  [Sign completion lifecycle](sign-completion-lifecycle.md).
 
 ### Destination
 
@@ -185,6 +203,11 @@ draft or submission owner as the target's `auth_user_id`.
   reads its ID and display name from the Linchpin API and includes them in
   the draft read reply. The page shows them read-only and returns them
   unchanged; the Linchpin API refuses a mismatch.
+- The destination is the label of the firm-stack filed-record store
+  (ADR 0024 decision 5). On completion the firm stack keeps the signed PDF,
+  certificate and audit log itself; outside document systems are a later
+  plugin. Filed records have no automatic expiry and are never touched by
+  the 30-day draft sweep.
 
 ### Auth grants
 
@@ -194,6 +217,9 @@ draft or submission owner as the target's `auth_user_id`.
 - For staff Sign operations whose target carries an owner, Auth allows the
   call when the caller is the owner, or holds a live link to the owner and
   both members are active. Otherwise it denies with `not_permitted`.
+  This includes `sign.submission.send` and `sign.submission.read` (ADR 0024
+  decision 4, policy version 4): a linked member can send and read outcomes
+  for a colleague, with the owner remaining the named sender.
 - Creating, revoking and using a link writes Auth audit events. A decision
   made through a link reports both the caller and the owner.
 - This changes policy for `linchpin:sign:staff`, so the policy version
@@ -253,6 +279,14 @@ draft or submission owner as the target's `auth_user_id`.
   when mail is not configured. Linchpin API: `NONE` distribution with every
   email flag off, against a stub provider. Manual check on the test
   Documenso: zero Documenso emails through to `COMPLETED`.
+- **Lifecycle:** with a stub hosted service — sequential invitations follow
+  earlier signatures exactly once; an out-of-turn answer is not a failure;
+  completion files the artifacts and sends each completed copy once; an
+  artifact hash mismatch files nothing; a decline closes the request and
+  sends one owner notice; the status reply carries the lifecycle object;
+  completed-copy and owner-notice resends require confirmation for a
+  duplicate. Prior art: `sign_poller` and `router::sign` tests in
+  `services/app`.
 - **Accessibility:** a keyboard-only pass and a screen-reader pass of the
   full journey, recorded in the PR.
 - Assertions check relations and counts (dispatch count, inside the page,
@@ -261,12 +295,14 @@ draft or submission owner as the target's `auth_user_id`.
 ## Out of scope
 
 PDFCraft. Server-side rendering. pdf.js or PDFium unless `craft-pdf` fails a
-real document. More than one filing destination. Firm-wide grants.
-Reconciliation accounting (#79). Changes to the desktop Sign app.
-Multi-tenancy and the firm credential check themselves (#325, #323).
-Drafts and the outbox in the firm backup (operator decision, 2026-12-15).
-Automatic reminders (staff send reminders by hand in the first release).
-Mail through the Linchpin relay.
+real document. More than one filing destination, or filing into an outside
+document system. Firm-wide grants. Reconciliation accounting (#79).
+Changes to the desktop Sign app. Multi-tenancy and the firm credential check
+themselves (#325, #323). Drafts and the outbox in the firm backup (operator
+decision, 2026-12-15). Automatic reminders (staff send reminders by hand in
+the first release). Mail through the Linchpin relay. Staging qualification
+and release claims — see the lifecycle specification; nothing here claims
+live delivery until that run proves it.
 
 ## Further notes
 

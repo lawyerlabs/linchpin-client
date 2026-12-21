@@ -276,6 +276,9 @@ fn run_corpus_from_root(addr: SocketAddr, corpus_root: &Path) -> Result<CorpusRe
             || abstentions > 0
             || anchored_unknown_candidates > 0
             || anchored_non_event_candidates > 0
+            || body.unmatched_events > 0
+            || body.unverified_events > 0
+            || body.unverified_relative_predictions > 0
         {
             body.date_accuracy = None;
         }
@@ -440,7 +443,8 @@ mod tests {
         assert_eq!(matter.body.predicted_events, 3);
         assert_eq!(matter.body.matched_events, 2);
         assert_eq!(matter.body.unmatched_events, 1);
-        assert_eq!(matter.body.date_accuracy, Some(2.0 / 3.0));
+        // One predicted occurrence is unmatched, so no date accuracy.
+        assert_eq!(matter.body.date_accuracy, None);
         let json = serde_json::to_string(&report).unwrap();
         assert!(!json.contains("Draft review due"));
         assert!(!json.contains("Please review the draft"));
@@ -501,6 +505,14 @@ mod tests {
             assert_eq!(matter.anchored_non_event_candidates + matter.anchored_unknown_candidates + matter.abstentions, 1);
             assert_eq!(matter.body.date_accuracy, None);
         }
+    }
+
+    #[test]
+    fn unmatched_prediction_suppresses_date_accuracy() {
+        let (report, _) = mock_run(false, None, Extra::None);
+        let matter = report.matters.iter().find(|matter| matter.matter == "matter-02-cc-alias").unwrap();
+        assert_eq!(matter.body.unmatched_events, 1);
+        assert_eq!(matter.body.date_accuracy, None);
     }
 
     #[test]

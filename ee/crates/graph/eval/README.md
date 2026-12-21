@@ -80,7 +80,10 @@ rather than an explicit participant statement and require independent semantic
 review before the annotations can be used as qualification gold.
 
 `score_body_events` is a separate diagnostic for explicitly selected event
-IDs. It matches exact labels one-to-one, checks the gold quote against the
+IDs. It matches exact labels one-to-one with a globally optimal assignment
+(maximum matches, then maximum evidence/date quality), computed by
+min-cost max-flow in polynomial time with no size-based fallback, not a
+fact-order greedy pass, checks the gold quote against the
 independently recorded email SHA-256 and checks the
 prediction's cited source, and reports unresolved or unverified gold and
 unmatched, unsupported or unverified predictions. A correct date counts only
@@ -123,7 +126,8 @@ with no completed request makes the exit status nonzero. `processing_complete` o
 describes this processing; it does not mean facts were found or scores passed.
 Invalid or unanchored model output is counted as an abstention; only anchored
 unknown or non-event candidates appear in their separate counts. Unscored
-outputs suppress the affected date accuracy.
+outputs suppress the affected date accuracy, as do body reports with any
+unmatched events, unverified events, or unverified relative predictions.
 
 The attempted-part p95 measures decoding and extraction attempts, including
 failures before a request is sent; it excludes skipped parts, full email/page
