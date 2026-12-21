@@ -1234,10 +1234,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "cookie"
+version = "0.18.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d1051564d50bd034562c2205b1757823903e6bdf5f9cc4b0bb1d3d757889010"
+dependencies = [
+ "percent-encoding",
+ "time",
+ "version_check",
+]
+
+[[package]]
 name = "cookie-factory"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9885fa71e26b8ab7855e2ec7cae6e9b380edff76cd052e07c683a0319d51b3a2"
+
+[[package]]
+name = "cookie_store"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15b2c103cf610ec6cae3da84a766285b42fd16aad564758459e6ecf128c75206"
+dependencies = [
+ "cookie",
+ "document-features",
+ "idna",
+ "indexmap 2.14.2",
+ "log",
+ "serde",
+ "serde_derive",
+ "serde_json",
+ "time",
+ "url",
+]
 
 [[package]]
 name = "core-foundation"
@@ -2149,7 +2178,7 @@ dependencies = [
 [[package]]
 name = "doc-convert"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=4c64d032a3dc6d284cdca4a1fc29f4730abd1916#4c64d032a3dc6d284cdca4a1fc29f4730abd1916"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82#42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82"
 dependencies = [
  "image",
  "office_oxide",
@@ -4333,6 +4362,7 @@ dependencies = [
  "linchpin-assistant",
  "linchpin-auth-client",
  "linchpin-guard",
+ "linchpin-local-ai",
  "linchpin-sendmail",
  "linchpin-share-workflow",
  "log",
@@ -4494,7 +4524,16 @@ dependencies = [
 [[package]]
 name = "linchpin-guard"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=84cceb0d32c1b87f47d53f46b17b784312c03988#84cceb0d32c1b87f47d53f46b17b784312c03988"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82#42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82"
+
+[[package]]
+name = "linchpin-local-ai"
+version = "0.1.0"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82#42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82"
+dependencies = [
+ "serde_json",
+ "ureq",
+]
 
 [[package]]
 name = "linchpin-sendmail"
@@ -8479,11 +8518,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cde93ff05758a36a851a398a772b0b79a82fbe3c186a46f2696baaeaf84c966b"
 dependencies = [
  "base64 0.23.1",
+ "cookie_store",
  "log",
  "percent-encoding",
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
+ "serde",
+ "serde_json",
  "ureq-proto",
  "utf8-zero",
  "webpki-roots",

@@ -43,12 +43,9 @@ fn build_assistant(config: &Config) -> Result<Option<std::sync::Arc<linchpin_app
     let Some(lb) = a.loopback.as_ref() else {
         return Ok(Some(linchpin_app::assistant::AssistantState::disabled()));
     };
-    let cred = read_bounded(&lb.credential_file, 4096)
-        .map(|b| String::from_utf8_lossy(&b).trim().to_owned())
-        .map_err(|e| format!("assistant loopback credential: {e}"))?;
-    linchpin_app::assistant::AssistantState::loopback(&lb.base_url, &cred)
+    linchpin_app::assistant::AssistantState::loopback(&lb.base_url, &lb.model)
         .map(Some)
-        .ok_or_else(|| "assistant loopback base_url must be a literal loopback address".to_owned())
+        .ok_or_else(|| "assistant loopback base_url must be a literal loopback address and model must be non-empty".to_owned())
 }
 
 fn main() -> ExitCode {
