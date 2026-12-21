@@ -7,7 +7,7 @@
    "name": "legacy_response_no_modules",
    "capabilities": null,
    "response": {
-    "plan": "Active",
+    "plan": "active",
     "used": 0,
     "limit": null,
     "remaining": null,
@@ -30,7 +30,7 @@
    "name": "all_six_states",
    "capabilities": "modules.v1",
    "response": {
-    "plan": "Active",
+    "plan": "active",
     "used": 0,
     "limit": null,
     "remaining": null,
@@ -89,7 +89,7 @@
    "name": "duplicate_row",
    "capabilities": "modules.v1",
    "response": {
-    "plan": "Active",
+    "plan": "active",
     "used": 0,
     "limit": null,
     "remaining": null,
@@ -119,7 +119,7 @@
    "name": "unknown_module",
    "capabilities": "modules.v1",
    "response": {
-    "plan": "Active",
+    "plan": "active",
     "used": 0,
     "limit": null,
     "remaining": null,
@@ -141,7 +141,7 @@
    "name": "unknown_field",
    "capabilities": "modules.v1",
    "response": {
-    "plan": "Active",
+    "plan": "active",
     "used": 0,
     "limit": null,
     "remaining": null,
@@ -164,7 +164,7 @@
    "name": "null_modules",
    "capabilities": "modules.v1",
    "response": {
-    "plan": "Active",
+    "plan": "active",
     "used": 0,
     "limit": null,
     "remaining": null,
@@ -181,7 +181,7 @@
    "name": "inconsistent_remaining",
    "capabilities": "modules.v1",
    "response": {
-    "plan": "Active",
+    "plan": "active",
     "used": 0,
     "limit": null,
     "remaining": null,
@@ -207,7 +207,7 @@
    "name": "free_with_zero_remaining",
    "capabilities": "modules.v1",
    "response": {
-    "plan": "Active",
+    "plan": "active",
     "used": 0,
     "limit": null,
     "remaining": null,
@@ -233,7 +233,7 @@
    "name": "included_but_expired",
    "capabilities": "modules.v1",
    "response": {
-    "plan": "Active",
+    "plan": "active",
     "used": 0,
     "limit": null,
     "remaining": null,
