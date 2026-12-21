@@ -35,7 +35,7 @@ type (
 // identifier with its own approve, grant and assignment; there is no
 // generic provider-selection abstraction.
 const (
-	RewriteSelection Workflow = "rewrite-selection"
+	RewriteSelection  Workflow = "rewrite-selection"
 	AnswerFromSources Workflow = "answer-from-sources"
 )
 
