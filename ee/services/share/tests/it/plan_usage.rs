@@ -255,3 +255,85 @@ async fn plan_routes_are_private_and_reject_missing_identity_before_reading_acti
     assert_eq!(rejected.headers["cache-control"], "no-store");
     assert_eq!(h.store.plan_usage().unwrap().plan, linchpin_share_server::store::PlanStatus::Free);
 }
+
+fn mint_lm1_share(key_pair: &ring::signature::Ed25519KeyPair, revision: i64, issued_at: i64, expires_at: i64, monthly_limit: Option<u64>) -> String {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let mut payload = json!({
+        "installation_id": DEPLOYMENT,
+        "module": "share",
+        "revision": revision,
+        "issued_at": issued_at,
+        "expires_at": expires_at,
+    });
+    if let Some(limit) = monthly_limit {
+        payload["monthly_limit"] = json!(limit);
+    }
+    let body = format!("LM1.lm1-test-1.{}", URL_SAFE_NO_PAD.encode(payload.to_string()));
+    format!("{body}.{}", URL_SAFE_NO_PAD.encode(key_pair.sign(body.as_bytes())))
+}
+
+#[tokio::test]
+async fn capped_lm1_grant_enforces_monthly_limit_and_recovers_next_month() {
+    use linchpin_auth_client::entitlement::ModuleState;
+    use linchpin_share_server::store::PlanStatus;
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    let material = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+    let key_pair = Ed25519KeyPair::from_pkcs8(material.as_ref()).unwrap();
+    let public_key: [u8; 32] = key_pair.public_key().as_ref().try_into().unwrap();
+    let h = open_harness(T0, BTreeMap::from([("lm1-test-1".to_owned(), public_key)]));
+    h.store.provision_free_plan(DEPLOYMENT).unwrap();
+    let receipt = mint_lm1_share(&key_pair, 1, T0, T0 + 31_536_000, Some(2));
+    assert_eq!(
+        h.store.activate_bound_plan_before(&receipt, std::time::Instant::now() + std::time::Duration::from_secs(2)).unwrap(),
+        PlanStatus::Active
+    );
+
+    // Legacy snapshot keeps legacy semantics: Active with no limit.
+    let legacy = h.store.plan_usage().unwrap();
+    assert_eq!((legacy.plan, legacy.limit, legacy.remaining), (PlanStatus::Active, None, None));
+    assert!(!serde_json::to_string(&legacy).unwrap().contains("modules"));
+
+    let modules = h.store.plan_usage_modules().unwrap();
+    assert_eq!(modules.modules.len(), 1);
+    let row = &modules.modules[0];
+    assert_eq!((row.state, row.used, row.limit, row.remaining), (ModuleState::Free, Some(0), Some(2), Some(2)));
+
+    let device = new_device(&h).await;
+    for _ in 0..2 {
+        let sample = upload(&h, &device).await;
+        assert_eq!(commit(&h, &device, &sample).await.status, StatusCode::OK);
+    }
+    let exhausted = upload(&h, &device).await;
+    assert_eq!(commit(&h, &device, &exhausted).await.error(), "allowance_exceeded");
+    let row = &h.store.plan_usage_modules().unwrap().modules[0];
+    assert_eq!((row.state, row.used, row.remaining), (ModuleState::AllowanceUsed, Some(2), Some(0)));
+
+    // Activation or renewal does not reset the ledger; the next UTC month does.
+    let boundary = chrono::DateTime::parse_from_rfc3339("2027-02-01T00:00:00Z").unwrap().timestamp();
+    assert_eq!(h.store.plan_usage_modules().unwrap().modules[0].resets_at, Some(boundary));
+    h.clock.advance(boundary - h.store.now());
+    let next_device = enrol_for(&h, &device.sender).await;
+    let next = upload(&h, &next_device).await;
+    assert_eq!(commit(&h, &next_device, &next).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn unlimited_lm1_grant_reports_included_not_free() {
+    use linchpin_auth_client::entitlement::ModuleState;
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    let material = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+    let key_pair = Ed25519KeyPair::from_pkcs8(material.as_ref()).unwrap();
+    let public_key: [u8; 32] = key_pair.public_key().as_ref().try_into().unwrap();
+    let h = open_harness(T0, BTreeMap::from([("lm1-test-1".to_owned(), public_key)]));
+    h.store.provision_free_plan(DEPLOYMENT).unwrap();
+    let receipt = mint_lm1_share(&key_pair, 1, T0, T0 + 31_536_000, None);
+    h.store.activate_bound_plan_before(&receipt, std::time::Instant::now() + std::time::Duration::from_secs(2)).unwrap();
+    let row = &h.store.plan_usage_modules().unwrap().modules[0];
+    assert_eq!(row.state, ModuleState::Included);
+    assert_eq!((row.used, row.limit, row.remaining, row.resets_at), (None, None, None, None));
+    assert_eq!(row.expires_at, Some(T0 + 31_536_000));
+}

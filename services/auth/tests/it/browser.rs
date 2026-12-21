@@ -94,7 +94,7 @@ async fn staff_app_sign_in_returns_only_to_an_app_path() {
 }
 
 #[tokio::test]
-async fn admin_links_page_redirects_to_linchpin_web_people() {
+async fn admin_links_page_redirects_to_linchpin_app_people() {
     let (router, sink, _, _dir, _data) = browser();
     let addr = peer([10, 4, 0, 2]);
     let session = sign_in(&router, &sink, addr).await;

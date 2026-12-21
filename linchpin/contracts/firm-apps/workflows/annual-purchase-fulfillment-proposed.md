@@ -85,7 +85,7 @@ digest. A lost credential falls back to codes, or an operator rebinds a new
 digest after verification.
 
 #311 implements binding, fetch and `bundle bind`. The fetch client is the
-staff PWA (`services/linchpin-web`), which holds the credential on the server
+staff PWA (`services/app`), which holds the credential on the server
 for the deployment, so it never reaches a browser. Checkout from Admin
 (part 1) is not built.
 
@@ -337,7 +337,7 @@ Launch is operated by hand. These decisions need no new code.
   key, as built.
 - **Fetch credential with several administrators.** Closed by
   [ADR 0016](../../../../docs/adr/linchpin/0016-annual-licensing.md)
-  Decision 6. linchpin-web holds one credential per deployment on the firm
+  Decision 6. linchpin-app holds one credential per deployment on the firm
   server. Every administrator uses it through `/app/admin`; no administrator
   device holds a copy.
 - **Duplicate purchase.** Out of scope; no default is set. The owner will

@@ -10,7 +10,7 @@
 
 ## Context
 
-A law firm runs Linchpin Sign and Share on its own server. The firm controls its users, credentials, keys and email delivery. [`apps/auth/`](../../../apps/auth/README.md) is the home for the shared authentication work. Before this ADR, that folder listed the sign-in method, the desktop flow and the network exposure as open decisions.
+A law firm runs Linchpin Sign and Share on its own server. The firm controls its users, credentials, keys and email delivery. [`services/auth/`](../../../services/auth/README.md) is the home for the shared authentication work. Before this ADR, that documentation listed the sign-in method, the desktop flow and the network exposure as open decisions.
 
 These facts constrain the choice:
 

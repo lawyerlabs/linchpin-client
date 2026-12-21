@@ -506,17 +506,18 @@ mod windows {
 
         fn show_onboarding(&mut self, ui: &mut egui::Ui) {
             #[cfg(feature = "production")]
-            let description = "Open administrator onboarding in your browser and sign in with the firm owner account you confirmed by email.";
+            let description = "Open the Linchpin firm setup checklist in your browser. Each section is verified only by its owning service.";
             #[cfg(not(feature = "production"))]
-            let description = "Open administrator onboarding in your browser and sign in with the synthetic administrator account. Reading a code here never completes onboarding.";
-            self.header(ui, "Administrator onboarding", description);
+            let description =
+                "Open the Linchpin firm setup checklist in your browser. Each section stays unverified unless its owning service confirms it.";
+            self.header(ui, "Open the Linchpin firm setup checklist", description);
             if let Some(pilot) = &self.pilot {
                 #[cfg(feature = "production")]
-                let sign_in = "Sign in with the firm owner account to open administrator onboarding.".to_owned();
+                let sign_in = "Sign in with the firm owner account to open the firm setup checklist.".to_owned();
                 #[cfg(not(feature = "production"))]
-                let sign_in = format!("Sign in with {} to open administrator onboarding.", staff_pilot::ADMIN_EMAIL);
+                let sign_in = format!("Sign in with {} to open the firm setup checklist.", staff_pilot::ADMIN_EMAIL);
                 ui.label(sign_in);
-                self.browser_failed |= browser_button(ui, "Open administrator onboarding", &pilot.onboarding_url);
+                self.browser_failed |= browser_button(ui, "Open the Linchpin firm setup checklist", &pilot.onboarding_url);
             }
             if let Some(code) = &self.synthetic_code {
                 ui.label(format!("Synthetic sign-in code: {}", code.as_str()));

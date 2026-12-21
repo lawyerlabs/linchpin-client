@@ -12,17 +12,23 @@ Use [DESIGN.md](DESIGN.md) for the existing visual direction and acceptance gate
 
 adaptive
 
-Docs and PDF retain their desktop editor direction. Staff access to Admin,
-Sign and Share targets one installable PWA on the firm's private HTTPS origin.
-Existing native staff clients cover workflows outside the first browser release.
-CLI, MCP and automation retain their separately governed scopes. See the
-[ADR index](docs/adr/linchpin/INDEX.md) for the staff platform decisions.
+Firm staff use Linchpin **only in a browser over the firm's Tailscale
+network**, at one private HTTPS origin per firm. They still sign in; tailnet
+membership does not authorize a request. Native apps, CLI and MCP are not
+customer access paths. Existing code, development tools and provisioning
+utilities do not establish additional supported paths.
+
+External Share recipients and Sign signers use scoped browser links without
+Tailscale. These expose only their recipient workflow, not the staff workspace
+or staff APIs. This direction supersedes older desktop or alternate staff
+access directions in the product records. See [ADR 0014](docs/adr/linchpin/0014-staff-browser-access.md)
+and [ADR 0015](docs/adr/linchpin/0015-firm-container-stack.md) for the browser
+session and deployment boundaries. This policy is not evidence of rollout.
 
 ## Users
 
 - Lawyers and legal staff draft, edit, review and prepare documents for consequential actions such as export and signing.
 - Firm administrators and service operators configure approved integrations, identities, permissions and data handling. Firm extension authors are a separate audience for the proposed package authoring tools.
-- Automation users operate supported document commands through CLI/MCP within explicit access boundaries. Automation does not confer broader permission than the corresponding product operation.
 - Signing recipients are participants in the intended signing journey; their browser experience is separate from the staff sender workspace and remains provider-qualified.
 - Share recipients open controlled links through a separate public viewer; they are not firm staff and do not join the private staff network.
 
@@ -32,10 +38,10 @@ Provide a coherent legal-work family in which people can draft editable document
 
 | Product | Job and approved direction | Implementation boundary |
 | --- | --- | --- |
-| Docs / Word | Draft from templates, edit DOCX, review changes and export a PDF for the next task. The standalone desktop drafting direction succeeds DraftXSpace; it does not set a retirement date. | Existing WordCraft editor, CLI and web entry points are the implementation base. Legal document fidelity, template/field workflows and Linchpin-specific integration need their own evidence. DOCX remains the editable source of truth. |
+| Docs / Word | Draft from templates, edit DOCX, review changes and export a PDF for the next task. Any customer-facing Linchpin drafting workflow follows the staff browser access policy. | Existing WordCraft editor, CLI and web entry points are the implementation base. Legal document fidelity, template/field workflows and Linchpin-specific integration need their own evidence. DOCX remains the editable source of truth. |
 | PDF | Review and edit PDFs using the independent PDFCraft foundation, preserving its document/session and save ownership. | PDFCraft is a separately buildable workspace outside this branch. Import smoke checks and a separate native-boundary experiment do not qualify all editing, accessibility or recovery behavior. |
-| Share | Review and send an encrypted share. Recipients open it at a separate public site. | Browser Share encrypts in-page before upload. Native and CLI paths still exist. |
-| Sign | Prepare a request for one PDF, review the exact document and request details, and ultimately send only through an explicit action. | Native Sign provides local preparation, preview and placement plus a development submission path. Configurable browser Sign provides firm-side encrypted drafts and explicit hosted-service sending; mail is required for Send. Multiple sequential signers and completion emails remain unavailable. End-to-end provider delivery and filing have separate qualification gates. |
+| Share | Review and send an encrypted share. Recipients open it at a separate public site. | Browser Share encrypts in-page before upload. |
+| Sign | Prepare a request for one PDF, review the exact document and request details, and ultimately send only through an explicit action. | Configurable browser Sign provides firm-side encrypted drafts and explicit hosted-service sending; mail is required for Send. Multiple sequential signers and completion emails remain unavailable. End-to-end provider delivery and filing have separate qualification gates. |
 
 Success means supported workflows remain understandable, accessible and recoverable; edits and handoffs affect the intended document; exports and status claims match verified results; and consequential operations retain their required review and authorization boundaries.
 
@@ -47,11 +53,11 @@ Use the [workspace README](README.md) for branch orientation and the current cod
 
 ## Operating Context
 
-- Documents are real files. Docs retains its native editor chrome and document-window model; adopting a family design does not replace those conventions with Sign's workspace.
+- Documents are real files. Adopting a family design does not replace document identity or save ownership with Sign's workspace model.
 - Templates are source files. The approved drafting direction creates a new unsaved DOCX from an approved firm or user template rather than editing that template implicitly. Field representation and round-trip qualification are separately governed.
 - Cross-app operations use explicit, reviewed snapshots and typed capabilities. A later document edit must not silently change an already reviewed or submitted PDF.
-- Docs, PDF and an explicit Print handoff are intended entry points to a shared signing workflow. Ordinary printing must not create a signing draft. The shared workflow's offline design/proof scope is distinct from native integration and live provider qualification.
-- Services and firm policy are separate from the desktop apps. No desktop build or package manifest acquires provider credentials or arbitrary service privileges by sharing the UI.
+- An explicit document handoff can start a signing draft in the staff workspace. Ordinary printing must not create a draft. The shared workflow's offline proof does not qualify browser integration or live provider delivery.
+- Services and firm policy are separate from browser presentation. Neither a browser UI nor a package manifest acquires provider credentials or arbitrary service privileges.
 - Synthetic documents and mocks support development evidence. Client material, private corpora and credentials stay outside Git and require their own authorization for use.
 
 ## Capabilities and Constraints
@@ -60,20 +66,20 @@ Use the [workspace README](README.md) for branch orientation and the current cod
 
 Docs owns editing, layout, undo and document persistence. PDF owns PDF document/edit/save state; its separate frontend experiment leaves those operations with its persistent PDFCraft backend. Sign owns recipients, fields, review and local-draft policy. UI reuse must not move these responsibilities into a common presentation crate or make one application's crates dependencies of another.
 
-Use registered commands and the responsible engine/model for supported operations. Preserve CLI/MCP and automation access limits, including required read/write roots and validation at actual file access. Do not claim that a newly introduced GUI action is available headlessly until its automation path is implemented and verified.
+Use registered commands and the responsible engine/model for supported operations. Preserve read/write roots and validation at actual file access in engineering tools. Their existence does not make an operation available to customers outside the browser.
 
-Preserve independently buildable workspaces, upstream notices, attribution and licence boundaries. Generic reusable improvements belong in the appropriate Craft library. A shared Linchpin crate is justified only by demonstrated common behavior. Existing WASM targets remain supported development surfaces subject to their checks; native-first does not authorize deleting them.
+Preserve independently buildable workspaces, upstream notices, attribution and licence boundaries. Generic reusable improvements belong in the appropriate Craft library. A shared Linchpin crate is justified only by demonstrated common behavior. Existing WASM targets remain development surfaces subject to their checks.
 
 ### Sign: current safety and intended journey
 
-- Loading, preparing, previewing, saving locally, reopening and cancelling must produce zero uploads and zero provider invitations. Only a future explicit Send may authorize the reviewed submission. Send remains unavailable in the current local-preparation build.
+- Preparing or saving a draft must not submit it to the hosted signing service or invite signers. Only an explicit Send may authorize the reviewed submission. Browser Sign sends through the firm's Linchpin browser application relay only when the firm has configured the hosted signing service and firm mail.
 - Distinguish device-local drafts from sent requests and cross-device state. Preserve durable save handling, explicit Resume/Discard, failed-save close protection, retry and review invalidation. Concurrent ownership work remains a separate safety track; styling does not prove locking.
-- Preserve exactly, until rendering is real and verified: `Preview metadata only — PDF rendering is not available in this build`.
-- The approved workspace places request setup on the left, the document in the centre, and field tools/properties on the right. It requires non-drag alternatives, visible unassigned fields and recipient identity beyond colour. The current model's supported controls do not establish page-accurate placement, recipient email validation or a configured firm destination.
+- Where browser preview does not render pages, preserve exactly: `Preview metadata only — PDF rendering is not available in this build`.
+- The approved workspace places request setup on the left, the document in the centre, and field tools/properties on the right. It requires non-drag alternatives, visible unassigned fields and recipient identity beyond colour. Page-accurate placement is not yet verified. Browser Send validates recipient email addresses and requires the sender to confirm the firm's configured destination; sequential signing with more than one signer is refused.
 - Intended review is read-only and binds the exact document, recipients, fields, message and authorized destination. Edits require fresh affected review. Provider acceptance, invitation delivery, signing and verified filing are distinct outcomes. Filed requires both the signed PDF and audit record.
 - Provider credentials and workspace mapping belong server-side. Preserve sender/firm authorization, durable uncertain-outcome recovery and protection against blind retry. The accepted independent API-only integration decision is not deployment, feature-entitlement or licence-conformance clearance.
 
-The [approved Sign journey](linchpin/plans/workspace/linchpin-sign-user-journey-design.md) and [ADR 0008](docs/adr/linchpin/0008-api-only-signing-licence-boundary.md) govern this boundary. Older remote-draft handoff text must not reinstate uploads before the current explicit-Send boundary.
+The [approved Sign journey](linchpin/plans/workspace/linchpin-sign-user-journey-design.md) and [ADR 0008](docs/adr/linchpin/0008-api-only-signing-licence-boundary.md) govern this boundary. Saving a draft to the firm stack does not authorize sending it to the hosted signing service.
 
 ### Shared services, AI, packages and firm extensions
 
@@ -90,7 +96,7 @@ The [workflow scaffold](linchpin/contracts/firm-apps/workflows/README.md) record
 
 The owner has selected a coherent Linchpin product family using Craft rather than a forked design system. Existing WordCraft/PDFCraft implementation names and upstream credits are not permission to use restricted upstream marks as Linchpin branding. Canonical Linchpin brand assets retain the owner's brand rights; their provenance and authorized uses are recorded in [ATTRIBUTION.md](ATTRIBUTION.md). Public names and release assets require their own review.
 
-The owner-approved [Geist workspace](linchpin/plans/prototypes/current/linchpin-workspace-geist.html) governs the next shared native Sign/Admin workspace appearance and composition. The staff PWA uses the approved [Linchpin Web prototype](linchpin/plans/prototypes/current/staff-web-workspace.html) and [workspace spec](linchpin/docs/staff-web-workspace.md). Earlier prototype approvals below are historical lineage; they do not override the current visual references. This does not alter product capability or safety boundaries.
+The [Geist workspace](linchpin/plans/prototypes/current/linchpin-workspace-geist.html) is a historical native design reference. The staff PWA uses the approved [Linchpin browser application prototype](linchpin/plans/prototypes/current/staff-web-workspace.html) and [workspace spec](linchpin/docs/staff-web-workspace.md). Earlier prototype approvals below are historical lineage; they do not override the current visual references. This does not alter product capability or safety boundaries.
 
 Use clear, factual language about documents, local drafts, review, save failures and consequential actions. Distinguish unavailable, failed, pending and unknown from success. The owner confirmed the [Unified drafting workspace](linchpin/plans/prototypes/archive/draftxspace-unified-workspace.html) as the layout reference, including matching icon-only strips on both supporting panels. App journeys retain their own destinations and capabilities. The [prototype index](linchpin/plans/prototypes/README.md) establishes design-reference provenance; detailed visual decisions remain in DESIGN.md and the workspace standard.
 
@@ -119,4 +125,4 @@ Respect system appearance, contrast, reduced motion and scaling. Require at leas
 
 ## Open Decisions and Qualification
 
-Keep desktop authentication, legal document fidelity, field round trips, actual renderer/placement behavior, durable concurrent safety, native shared-workflow integration, provider deployment conformance, hosted tenancy and retention, AI live-use policy, and firm-package contract/installation qualification visible in their responsible records. Resolve conflicting historical plans against newer scoped owner decisions rather than silently combining them. This file authorizes no implementation expansion, credential use, release, publication or deployment.
+Keep staff browser authentication, legal document fidelity, field round trips, actual renderer/placement behavior, durable concurrent safety, native shared-workflow integration, provider deployment conformance, hosted tenancy and retention, AI live-use policy, and firm-package contract/installation qualification visible in their responsible records. Resolve conflicting historical plans against newer scoped owner decisions rather than silently combining them. This file authorizes no implementation expansion, credential use, release, publication or deployment.

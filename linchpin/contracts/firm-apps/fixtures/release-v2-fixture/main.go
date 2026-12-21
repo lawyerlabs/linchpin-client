@@ -14,7 +14,7 @@ func main() {
     "release_id": "synthetic-stack-interop", "revision": 9007199254740991,
     "release_type": "security", "state": "published",
     "images": [
-      {"role": "linchpin-web", "reference": "ghcr.io/lawyerlabs/linchpin/linchpin-web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      {"role": "app", "reference": "ghcr.io/lawyerlabs/linchpin/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
       {"role": "auth", "reference": "ghcr.io/lawyerlabs/linchpin/auth@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
       {"role": "share", "reference": "ghcr.io/lawyerlabs/linchpin/share@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
       {"role": "init", "reference": "ghcr.io/lawyerlabs/linchpin/init@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"},

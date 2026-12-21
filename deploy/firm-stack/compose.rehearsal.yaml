@@ -21,11 +21,11 @@ services:
     volumes:
       - ${REHEARSAL_CONFIG:?}:/fixture:ro
       - ${REHEARSAL_AUTH_STATE:?}:/state
-  linchpin-web:
+  app:
     <<: *locked
     image: ${REHEARSAL_STAFF:?}
     network_mode: service:staff-namespace
-    command: [--config, /fixture/linchpin-web.json]
+    command: [--config, /fixture/app.json]
     volumes:
       - ${REHEARSAL_CONFIG:?}:/fixture:ro
   share:

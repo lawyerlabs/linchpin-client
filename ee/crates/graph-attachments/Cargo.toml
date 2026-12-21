@@ -1,0 +1,28 @@
+[package]
+name = "linchpin-graph-attachments"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file = "../../LICENSE"
+publish = false
+description = "Caller that converts ingested email attachments with doc-convert and records only citable pages in linchpin-graph."
+
+[lib]
+name = "linchpin_graph_attachments"
+path = "src/lib.rs"
+
+[dev-dependencies]
+base64 = { workspace = true }
+
+[dependencies]
+doc-convert = { workspace = true }
+linchpin-graph = { path = "../graph" }
+mail-parser = "=0.11.9"
+sha2 = { workspace = true }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true

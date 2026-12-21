@@ -11,11 +11,11 @@ decision. Implementation and release qualification are tracked separately.
 | Staff sign-in and private access | [0012 — Staff sign-in and private network](0012-staff-sign-in-and-private-network.md), [0014 — Staff browser access](0014-staff-browser-access.md) | 0012 governs sign-in and the native device flow. 0014 adds the PWA, shared browser session and private staff origin. [0015](0015-firm-container-stack.md) selects Tailscale for the firm stack. |
 | Product authorization | [0013 — Auth admission](0013-auth-service-admission.md), [staff operation contract](../../../linchpin/contracts/firm-apps/staff-operations.md) | 0014 adds server-side browser delegation. 0015 decision 4 moves the Sign staff check to linchpin-web in firm mode. Share and management retain their product admission paths. |
 | Staff PWA and public recipients | [0014 — Staff browser access](0014-staff-browser-access.md), [0015 — Firm container stack](0015-firm-container-stack.md) | 0014 governs browser sessions and in-page Share encryption. 0015 gives public Share recipients a separate hostname and defines the firm stack, backup, update and setup design. |
-| Signing service | [0015 decision 4 — Linchpin API relay](0015-firm-container-stack.md#4-sign-goes-through-a-linchpin-operated-api-relay), [0008 — API-only provider boundary](0008-api-only-signing-licence-boundary.md) | Firm mode replaces the per-firm signing process topology in [0003](0003-shared-signing-service.md). Its shared, provider-neutral service boundary still applies. 0008 remains in force. |
+| Signing service | [0015 decision 4 — Linchpin API relay](0015-firm-container-stack.md#4-sign-goes-through-a-linchpin-operated-api-relay), [0008 — API-only provider boundary](0008-api-only-signing-licence-boundary.md), [0024 — Browser Sign lifecycle](0024-browser-sign-completion-lifecycle.md) | Firm mode replaces the per-firm signing process topology in [0003](0003-shared-signing-service.md). Its shared, provider-neutral service boundary still applies. 0008 remains in force. |
 | Licensing and plan checks | [0016 — Annual licensing](0016-annual-licensing.md), [0015 decisions 4–5](0015-firm-container-stack.md#4-sign-goes-through-a-linchpin-operated-api-relay) | 0016 governs enrolment binding, LP2, renewal and authorization. Firm-mode Sign takes plan state from the authority on each firm check. Share retains its local receipt. Earlier plan/usage instructions describe the local integration path. |
 
 The [workspace README](../../../README.md) summarizes what is on the branch.
-The [host-binary linchpin-web runbook](../../../deploy/linchpin-web/README.md) describes
+The [host-binary linchpin-web runbook](../../../deploy/app/README.md) describes
 the qualification setup. The complete firm-stack installer, recovery path
 and browser Sign release still need qualification.
 
@@ -33,4 +33,10 @@ and browser Sign release still need qualification.
 | [0011 — Unsupported platforms](0011-unsupported-platforms.md) | Accepted. NixOS, Nix packaging and BSDs are outside Linchpin's supported platform scope. |
 | [0017 — Sign PWA drafts and recovery IDs](0017-sign-pwa-drafts-and-recovery-ids.md) | Proposed. Sign drafts and mail stay in the firm stack, with non-authorizing recovery IDs in the browser; narrows 0014 and 0015 for Sign only. |
 | [0018 — Staff workspace browser enhancements](0018-staff-workspace-browser-enhancement.md) | Accepted. Narrow presentation, local preview and same-tab navigation exception to ADR 0014; no product or release-policy change. |
+| [0019 — Per-module entitlements](0019-per-module-entitlements.md) | Accepted by the owner 2026-12-20. One `LM1` receipt per module including `chat`; LP2 stays valid; capability-negotiated rollout. Not implemented. |
 | [0020 — Free local document conversion to Markdown](0020-local-document-conversion.md) | Proposed. Single-file PDF/DOCX to Markdown, local and free; batch is enterprise. |
+| [0021 — Firm-hosted redaction](0021-firm-hosted-redaction.md) | Proposed. Redaction runs only on firm-controlled infrastructure; free tier 5 documents/month. |
+| [0022 — Linchpin Capture, bot-free local meeting notes](0022-local-meeting-capture.md) | Proposed. Local recording and transcription; deferred until firm demand. |
+| [0023 — One Linchpin application and admin console](0023-single-admin-console.md) | Accepted. `/app` is the only Linchpin interface; native Admin retires; AI admin moves under Auth; Web-specific names retire. |
+| [0024 — Browser Sign completion lifecycle](0024-browser-sign-completion-lifecycle.md) | Accepted. Browser Sign is the Sign path: sequential signers, completion email, filing in the firm stack, linked members send for colleagues. Not implemented. |
+| [0025 — Sequential signing paid-tier gate](0025-sequential-signing-paid-tier-gate.md) | Accepted. Sequential multi-recipient signing is paid-tier only (`PlanKind::Active`), gated at Send, fail-closed; the poller is unchanged. Amends 0024 decision 2. |

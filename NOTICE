@@ -11,7 +11,7 @@ The Linchpin name, wordmark, logos and the Linchpin wheel mark are trademarks of
 LawyerLabs Inc. They are not open source and are not covered by the licence above.
 Brand assets shipped in this repository (for example the Setup logo under
 apps/firm-setup/assets/, the shared window icon under assets/, and the staff
-browser icons under services/linchpin-web/assets/) are operator-authorized use
+browser icons under services/app/assets/) are operator-authorized use
 only; per-asset provenance and rights are recorded in ATTRIBUTION.md.
 
 Inherited WordCraft and Craft material
@@ -309,7 +309,7 @@ Geist interface fonts (committed):
 Copyright 2026 The Geist Project Authors (https://github.com/vercel/geist-font).
 SIL Open Font License 1.1; unmodified fonts from commit d07fbc10040381664adb11ca590ba9402ee1914c.
 See crates/linchpin-theme/licences/OFL-Geist.txt and LICENSE-Geist.txt.
-The TTF files are embedded in native apps and the WOFF2 files are served by Linchpin Web.
+The TTF files are embedded in native apps and the WOFF2 files are served by Linchpin browser application.
 Release packaging must include the notices in crates/linchpin-theme/licences/.
 
 Linchpin Sign development submission dependencies

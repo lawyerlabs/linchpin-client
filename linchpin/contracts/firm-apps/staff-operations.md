@@ -96,6 +96,22 @@ user with no linked sender creates one, named by the Auth user ID, inside
 the gated write. Reads and other writes never create one. A disabled
 sender stays refused and is never replaced.
 
+### `linchpin:ai:management`
+
+Administrator-only audience (ADR 0023 T3). Non-administrators are denied
+`not_permitted` by the admission check and refused `AdminRequired` at
+session delegation; unknown operations are denied `unknown_operation`.
+
+| Operation | Kind | Target type | Phases |
+|---|---|---|---|
+| `ai.activity.read` | read | `ai_installation` | Admission, Disclosure |
+| `ai.provider.read` | read | `ai_installation` | Admission, Disclosure |
+| `ai.provider.connect` | mutation | `ai_installation` | Admission, Effect, Disclosure |
+| `ai.provider.disconnect` | mutation | `ai_installation` | Admission, Effect, Disclosure |
+| `ai.model.read` | read | `ai_installation` | Admission, Disclosure |
+| `ai.model.update` | mutation | `ai_installation` | Admission, Effect, Disclosure |
+| `ai.model.test` | mutation | `ai_installation` | Admission, Effect, Disclosure |
+
 ## Policy
 
 Policy version 2 (implemented in #285) admits any active firm member

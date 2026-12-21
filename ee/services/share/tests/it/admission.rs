@@ -56,5 +56,5 @@ fn a_version_two_database_migrates_to_version_three() {
     assert!(store.enrol(&second.code, "Kept").is_ok());
 
     let version: i64 = rusqlite::Connection::open(&db).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
 }

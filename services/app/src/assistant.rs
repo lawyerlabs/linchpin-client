@@ -1,0 +1,505 @@
+//! Staff assistant (`answer-from-sources`) HTTP surface.
+//!
+//! Implements `docs/specs/assistant-answer-contract.md`: preflight and
+//! runs under `/app/assistant/api/`, every failure normalized to
+//! `{"reason": ...}`. The browser never sends a provider endpoint,
+//! model, route or credential; dispatch is server-side only.
+//!
+//! Modes:
+//! - `Disabled` (default): preflight and runs return `not_entitled`
+//!   with zero model calls. This is the fail-closed state until an
+//!   entitlement authority exists (ADR 0019).
+//! - `Mock`: B2 contract mock over synthetic sources only, selected
+//!   by `mock:*` prefixes in the question.
+//! - `Loopback`: real runs through the `linchpin-assistant` workflow
+//!   core to a loopback-only Go completion endpoint, which resolves
+//!   the authorized model/route binding under the AI control plane.
+//!   The interim loopback client lives here because `linchpin-local-ai`
+//!   is not yet merged on `linchpin-libs` main; replace it with the
+//!   pinned crate when it lands.
+
+use axum::{
+    body::Bytes,
+    extract::State,
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use linchpin_assistant::{AnswerRequest, Answerer, ChatProvider, ProviderError, ProviderErrorKind, ProviderMessage, Source};
+use linchpin_guard::Pipeline;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crate::router::{AppState, now_secs, session_cookie};
+use linchpin_auth_client::Secret;
+
+pub const POLICY_REVISION: &str = "assistant-p1";
+const TOKEN_TTL_SECS: u64 = 15 * 60;
+const MAX_BODY_BYTES: usize = 64 * 1024;
+const MAX_SOURCE_BYTES: usize = 64 * 1024;
+const MODEL_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[derive(Clone)]
+pub enum AssistantMode {
+    Disabled,
+    Mock,
+    Loopback { base_url: String, bearer: String },
+}
+
+pub struct AssistantState {
+    pub mode: AssistantMode,
+    tokens: Mutex<HashMap<String, Binding>>,
+}
+
+#[derive(Clone)]
+struct Binding {
+    user_id: String,
+    source_ids: Vec<String>,
+    versions: Vec<String>,
+    notices: Vec<SourceNotice>,
+    issued_at: u64,
+}
+
+#[derive(Clone)]
+struct SourceNotice {
+    id: String,
+    codes: Vec<String>,
+    skipped_pages: Vec<u64>,
+}
+
+impl AssistantState {
+    pub fn disabled() -> Arc<Self> {
+        Arc::new(Self { mode: AssistantMode::Disabled, tokens: Mutex::new(HashMap::new()) })
+    }
+
+    pub fn mock() -> Arc<Self> {
+        Arc::new(Self { mode: AssistantMode::Mock, tokens: Mutex::new(HashMap::new()) })
+    }
+
+    /// Loopback mode only for a literal loopback IP base URL; anything
+    /// else is refused at construction, never at request time.
+    pub fn loopback(base_url: &str, bearer: &str) -> Option<Arc<Self>> {
+        let url = url::Url::parse(base_url).ok()?;
+        let host = url.host()?;
+        let is_loopback = match host {
+            url::Host::Ipv4(ip) => ip.is_loopback(),
+            url::Host::Ipv6(ip) => ip.is_loopback(),
+            url::Host::Domain(_) => false,
+        };
+        if !is_loopback || !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
+        Some(Arc::new(Self {
+            mode: AssistantMode::Loopback { base_url: base_url.trim_end_matches('/').to_owned(), bearer: bearer.to_owned() },
+            tokens: Mutex::new(HashMap::new()),
+        }))
+    }
+}
+
+// ── synthetic sources (mock / preflight registry) ─────────────────────────
+
+struct RegistrySource {
+    id: &'static str,
+    title: &'static str,
+    version: &'static str,
+    text: &'static str,
+    notices: &'static [&'static str],
+    skipped_pages: &'static [u64],
+}
+
+const REGISTRY: &[RegistrySource] = &[
+    RegistrySource {
+        id: "doc_7f3a",
+        title: "Lease draft v3.pdf",
+        version: "v3",
+        text: "The lease ends on 31 March 2027. Rent is reviewed annually on the anniversary date.",
+        notices: &["unredacted", "ocr_approximate"],
+        skipped_pages: &[4],
+    },
+    RegistrySource {
+        id: "doc_91c2",
+        title: "Insurance schedule.pdf",
+        version: "v1",
+        text: "The property is insured for fire and theft. The policy renews on 1 January each year.",
+        notices: &[],
+        skipped_pages: &[],
+    },
+];
+
+fn registry_source(id: &str) -> Option<&'static RegistrySource> {
+    REGISTRY.iter().find(|s| s.id == id)
+}
+
+/// Unusable-source reason for ids outside the registry.
+fn unusable_reason(id: &str) -> &'static str {
+    match id {
+        "doc_revoked" => "source_revoked",
+        "doc_unredacted" => "redaction_unavailable",
+        "doc_ocr" => "ocr_unavailable",
+        "doc_binary" => "unsupported_format",
+        _ => "source_denied",
+    }
+}
+
+// ── reason mapping ─────────────────────────────────────────────────────────
+
+pub fn reason_status(reason: &str) -> StatusCode {
+    match reason {
+        "session_expired" => StatusCode::UNAUTHORIZED,
+        "forbidden_origin" => StatusCode::FORBIDDEN,
+        "ai_off" | "denied" | "source_denied" | "source_revoked" => StatusCode::FORBIDDEN,
+        "not_entitled" => StatusCode::NOT_FOUND,
+        "source_changed" | "preflight_expired" | "policy_stale" => StatusCode::CONFLICT,
+        "redaction_unavailable" | "ocr_unavailable" | "unsupported_format" | "guard_refused" => StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid_request" => StatusCode::BAD_REQUEST,
+        "too_large" => StatusCode::PAYLOAD_TOO_LARGE,
+        "model_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+        "timeout" => StatusCode::GATEWAY_TIMEOUT,
+        "busy" => StatusCode::TOO_MANY_REQUESTS,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+fn json_response(status: StatusCode, value: Value) -> Response {
+    let body = serde_json::to_vec(&value).unwrap_or_default();
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(body))
+        .unwrap_or_else(|_| Response::new(axum::body::Body::empty()))
+}
+
+fn reason_response(reason: &str) -> Response {
+    json_response(reason_status(reason), json!({"reason": reason}))
+}
+
+fn sse(events: &str) -> Response {
+    ([(header::CONTENT_TYPE, "text/event-stream")], events.to_owned()).into_response()
+}
+
+fn sse_event(kind: &str, data: Value) -> String {
+    format!("event: {kind}\ndata: {}\n\n", serde_json::to_string(&data).unwrap_or_default())
+}
+
+fn done_event(answer: String, support: &str, citations: Value, notices: Value, removed: u64) -> String {
+    sse_event("done", json!({"answer": answer, "support": support, "citations": citations, "notices": notices, "removed_citations": removed}))
+}
+
+fn notices_value(notices: &[SourceNotice]) -> Value {
+    notices.iter().map(|n| json!({"source_id": n.id, "codes": n.codes, "skipped_pages": n.skipped_pages})).collect()
+}
+
+// ── auth helpers ───────────────────────────────────────────────────────────
+
+async fn assistant_identity(state: &AppState, headers: &HeaderMap) -> Result<String, Box<Response>> {
+    let Some(token) = session_cookie(headers) else {
+        return Err(Box::new(reason_response("session_expired")));
+    };
+    let bridge = state.bridge.clone();
+    match tokio::task::spawn_blocking(move || bridge.exchange_identity(Secret::from_string(token))).await {
+        Ok(Ok((user_id, _is_admin))) => Ok(user_id),
+        Ok(Err(linchpin_auth_client::Error::Denied)) => Err(Box::new(reason_response("denied"))),
+        Ok(Err(
+            linchpin_auth_client::Error::Rejected
+            | linchpin_auth_client::Error::Expired
+            | linchpin_auth_client::Error::AccountDisabled
+            | linchpin_auth_client::Error::DeviceRevoked,
+        )) => Err(Box::new(reason_response("session_expired"))),
+        _ => Err(Box::new(reason_response("internal"))),
+    }
+}
+
+fn exact_origin(headers: &HeaderMap, host: &str) -> bool {
+    let mut values = headers.get_all(header::ORIGIN).iter();
+    let Some(value) = values.next() else { return false };
+    values.next().is_none() && value.to_str().is_ok_and(|o| o == format!("https://{host}"))
+}
+
+fn parse_strict(body: &Bytes, allowed: &[&str]) -> Option<Value> {
+    if body.len() > MAX_BODY_BYTES {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let obj = value.as_object()?;
+    if obj.keys().any(|k| !allowed.contains(&k.as_str())) {
+        return None;
+    }
+    Some(value)
+}
+
+fn string_array(value: Option<&Value>) -> Option<Vec<String>> {
+    let arr = value?.as_array()?;
+    if arr.is_empty() || arr.iter().any(|v| !v.is_string()) {
+        return None;
+    }
+    Some(arr.iter().map(|v| v.as_str().unwrap().to_owned()).collect())
+}
+
+fn new_token() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("os rng");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// ── preflight ──────────────────────────────────────────────────────────────
+
+pub async fn preflight(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    let Some(assistant) = state.assistant.clone() else {
+        return reason_response("not_entitled");
+    };
+    if !exact_origin(&headers, &state.expected_hostname) {
+        return reason_response("forbidden_origin");
+    }
+    let user_id = match assistant_identity(&state, &headers).await {
+        Ok(u) => u,
+        Err(r) => return *r,
+    };
+    if matches!(assistant.mode, AssistantMode::Disabled) {
+        return reason_response("not_entitled");
+    }
+    let Some(value) = parse_strict(&body, &["source_ids"]) else {
+        return reason_response("invalid_request");
+    };
+    let Some(source_ids) = string_array(value.get("source_ids")) else {
+        return reason_response("invalid_request");
+    };
+    if source_ids.len() > linchpin_assistant::MAX_SOURCES {
+        return reason_response("invalid_request");
+    }
+    let mut sources = Vec::new();
+    let mut binding_notices = Vec::new();
+    let mut versions = Vec::new();
+    for id in &source_ids {
+        match registry_source(id) {
+            Some(src) => {
+                versions.push(src.version.to_owned());
+                binding_notices.push(SourceNotice {
+                    id: src.id.to_owned(),
+                    codes: src.notices.iter().map(|c| c.to_string()).collect(),
+                    skipped_pages: src.skipped_pages.to_vec(),
+                });
+                sources.push(json!({
+                    "id": src.id, "title": src.title, "usable": true,
+                    "notices": src.notices, "skipped_pages": src.skipped_pages,
+                }));
+            }
+            None => {
+                versions.push(String::new());
+                sources.push(json!({"id": id, "usable": false, "reason": unusable_reason(id)}));
+            }
+        }
+    }
+    let token = new_token();
+    assistant
+        .tokens
+        .lock()
+        .unwrap()
+        .insert(token.clone(), Binding { user_id, source_ids, versions, notices: binding_notices, issued_at: now_secs() });
+    json_response(
+        StatusCode::OK,
+        json!({
+            "workflow": "answer-from-sources",
+            "workflow_version": 1,
+            "preflight_token": token,
+            "policy_revision": POLICY_REVISION,
+            "model_label": "glimmer-multi (firm server)",
+            "processing_host_label": "Firm processing host",
+            "limits": {"max_sources": linchpin_assistant::MAX_SOURCES, "max_question_chars": linchpin_assistant::MAX_QUESTION_CHARS},
+            "sources": sources,
+        }),
+    )
+}
+
+// ── runs ───────────────────────────────────────────────────────────────────
+
+pub async fn runs(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    let Some(assistant) = state.assistant.clone() else {
+        return reason_response("not_entitled");
+    };
+    if !exact_origin(&headers, &state.expected_hostname) {
+        return reason_response("forbidden_origin");
+    }
+    let user_id = match assistant_identity(&state, &headers).await {
+        Ok(u) => u,
+        Err(r) => return *r,
+    };
+    if matches!(assistant.mode, AssistantMode::Disabled) {
+        return reason_response("not_entitled");
+    }
+    let Some(value) = parse_strict(&body, &["preflight_token", "policy_revision", "source_ids", "question"]) else {
+        return reason_response("invalid_request");
+    };
+    let (Some(token), Some(revision), Some(source_ids), Some(question)) = (
+        value.get("preflight_token").and_then(Value::as_str),
+        value.get("policy_revision").and_then(Value::as_str),
+        string_array(value.get("source_ids")),
+        value.get("question").and_then(Value::as_str),
+    ) else {
+        return reason_response("invalid_request");
+    };
+    if question.trim().is_empty()
+        || question.chars().count() > linchpin_assistant::MAX_QUESTION_CHARS
+        || source_ids.len() > linchpin_assistant::MAX_SOURCES
+    {
+        return reason_response("invalid_request");
+    }
+    let binding = {
+        let tokens = assistant.tokens.lock().unwrap();
+        tokens.get(token).cloned()
+    };
+    let Some(binding) = binding else {
+        return reason_response("preflight_expired");
+    };
+    if binding.user_id != user_id || binding.source_ids != source_ids {
+        return reason_response("preflight_expired");
+    }
+    if now_secs().saturating_sub(binding.issued_at) > TOKEN_TTL_SECS {
+        return reason_response("preflight_expired");
+    }
+    if revision != POLICY_REVISION {
+        return reason_response("policy_stale");
+    }
+    // Resolve sources; unusable or changed sources fail before any model call.
+    let mut resolved: Vec<Source> = Vec::new();
+    for (id, version) in source_ids.iter().zip(binding.versions.iter()) {
+        match registry_source(id) {
+            Some(src) if src.version == version => resolved.push(Source::new(src.id, src.text)),
+            Some(_) => return reason_response("source_changed"),
+            None => return reason_response(unusable_reason(id)),
+        }
+    }
+    if resolved.iter().map(|s| s.text.len()).sum::<usize>() > MAX_SOURCE_BYTES {
+        return reason_response("too_large");
+    }
+    match &assistant.mode {
+        AssistantMode::Disabled => reason_response("not_entitled"),
+        AssistantMode::Mock => mock_run(question, &resolved, &binding),
+        AssistantMode::Loopback { base_url, bearer } => loopback_run(base_url, bearer, question, &resolved, &binding),
+    }
+}
+
+fn mock_run(question: &str, sources: &[Source], binding: &Binding) -> Response {
+    let notices = notices_value(&binding.notices);
+    let first = sources.first().map(|s| s.id.clone()).unwrap_or_default();
+    if let Some(reason) = question.strip_prefix("mock:error-pre:") {
+        return reason_response(if reason.is_empty() { "internal" } else { reason });
+    }
+    if let Some(reason) = question.strip_prefix("mock:error-post:") {
+        let mut out = sse_event("delta", json!({"text": "Partial "}));
+        out.push_str(&sse_event("error", json!({"reason": if reason.is_empty() { "internal" } else { reason }})));
+        return sse(&out);
+    }
+    let (answer, support, citations, removed) = if question.starts_with("mock:unsupported") {
+        ("The sources do not answer this question.".to_owned(), "unsupported", json!([]), 0)
+    } else if question.starts_with("mock:partial") {
+        (
+            "The lease ends on 31 March 2027 [1]. The rent figure is not stated in the sources.".to_owned(),
+            "partial",
+            json!([{"marker": 1, "source_id": first, "pages": [2]}]),
+            1,
+        )
+    } else if let Some(code) = question.strip_prefix("mock:notice:") {
+        let mut n = binding.notices.clone();
+        if let Some(first_notice) = n.first_mut()
+            && !first_notice.codes.iter().any(|c| c == code)
+        {
+            first_notice.codes.push(code.to_owned());
+        }
+        return sse(&done_event(
+            "The lease ends on 31 March 2027 [1].".to_owned(),
+            "supported",
+            json!([{"marker": 1, "source_id": first, "pages": [2]}]),
+            notices_value(&n),
+            0,
+        ));
+    } else {
+        ("The lease ends on 31 March 2027 [1].".to_owned(), "supported", json!([{"marker": 1, "source_id": first, "pages": [2]}]), 0)
+    };
+    if question.starts_with("mock:slow") {
+        let mut out = String::new();
+        for word in ["The ", "lease ", "ends ", "on ", "31 March 2027 [1]."] {
+            std::thread::sleep(Duration::from_millis(20));
+            out.push_str(&sse_event("delta", json!({"text": word})));
+        }
+        out.push_str(&done_event(answer, support, citations, notices, removed));
+        return sse(&out);
+    }
+    let mut out = sse_event("delta", json!({"text": answer}));
+    out.push_str(&done_event(answer, support, citations, notices, removed));
+    sse(&out)
+}
+
+// ── loopback dispatch ──────────────────────────────────────────────────────
+
+struct LoopbackProvider {
+    base_url: String,
+    bearer: String,
+}
+
+impl ChatProvider for LoopbackProvider {
+    fn complete(&self, messages: &[ProviderMessage], sink: &mut dyn FnMut(&str) -> std::ops::ControlFlow<()>) -> Result<String, ProviderError> {
+        let payload = json!({
+            "policy_revision": POLICY_REVISION,
+            "messages": messages.iter().map(|m| json!({
+                "role": match m {
+                    ProviderMessage::System(_) => "system",
+                    ProviderMessage::Source { .. } => "tool",
+                    ProviderMessage::User(_) => "user",
+                },
+                "content": m.text(),
+            })).collect::<Vec<_>>(),
+        });
+        let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(MODEL_TIMEOUT)).max_redirects(0).build());
+        let response = agent
+            .post(&format!("{}/v1/workflows/answer-from-sources/completions", self.base_url))
+            .header("Authorization", &format!("Bearer {}", self.bearer))
+            .header("Content-Type", "application/json")
+            .send(serde_json::to_vec(&payload).unwrap_or_default())
+            .map_err(|e| match e {
+                ureq::Error::Timeout(_) => ProviderError::new(ProviderErrorKind::Timeout),
+                _ => ProviderError::new(ProviderErrorKind::Unavailable),
+            })?;
+        let raw = response.into_body().read_to_string().map_err(|_| ProviderError::new(ProviderErrorKind::BadResponse))?;
+        let body: Value = serde_json::from_str(&raw).map_err(|_| ProviderError::new(ProviderErrorKind::BadResponse))?;
+        let text = body.get("completion").and_then(Value::as_str).ok_or_else(|| ProviderError::new(ProviderErrorKind::BadResponse))?;
+        if sink(text).is_break() {
+            return Err(ProviderError::new(ProviderErrorKind::Cancelled));
+        }
+        Ok(text.to_owned())
+    }
+}
+
+fn loopback_run(base_url: &str, bearer: &str, question: &str, sources: &[Source], binding: &Binding) -> Response {
+    let provider = Box::new(LoopbackProvider { base_url: base_url.to_owned(), bearer: bearer.to_owned() });
+    let pipeline = Pipeline::builder().max_len(MAX_SOURCE_BYTES + linchpin_assistant::MAX_QUESTION_CHARS * 4).build();
+    let answerer = Answerer::new(provider, pipeline, MAX_SOURCE_BYTES);
+    let request = AnswerRequest::new(question, sources.to_vec());
+    let mut deltas: Vec<String> = Vec::new();
+    let result = answerer.answer("assistant-run", &request, &mut |d: &str| {
+        deltas.push(d.to_owned());
+        std::ops::ControlFlow::Continue(())
+    });
+    let mut out = String::new();
+    for d in &deltas {
+        out.push_str(&sse_event("delta", json!({"text": d})));
+    }
+    match result {
+        Ok(answer) => {
+            let citations: Value = answer.citations.iter().map(|c| json!({"marker": c.marker, "source_id": c.source_id})).collect();
+            out.push_str(&done_event(
+                answer.text,
+                answer.support.as_str(),
+                citations,
+                notices_value(&binding.notices),
+                answer.removed_citations as u64,
+            ));
+            sse(&out)
+        }
+        Err(err) if deltas.is_empty() => reason_response(err.reason()),
+        Err(err) => {
+            out.push_str(&sse_event("error", json!({"reason": err.reason()})));
+            sse(&out)
+        }
+    }
+}

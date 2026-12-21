@@ -580,6 +580,7 @@ fn active_snapshot(expires_at: i64) -> PlanSnapshot {
         resets_at: expires_at + 1,
         observed_at: 1_700_000_000,
         entitlement_expires_at: Some(expires_at),
+        modules: None,
     }
 }
 
@@ -592,6 +593,7 @@ fn expired_snapshot() -> PlanSnapshot {
         resets_at: 1_800_000_000,
         observed_at: 1_700_000_000,
         entitlement_expires_at: Some(1_600_000_000), // in the past
+        modules: None,
     }
 }
 

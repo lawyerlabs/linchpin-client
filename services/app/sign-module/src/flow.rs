@@ -1,0 +1,314 @@
+//! In-memory gates for review, mutations and uncertain send recovery.
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saved {
+    pub id: String,
+    pub revision: String,
+    pub status: String,
+}
+
+#[derive(Default, Debug)]
+pub struct Flow {
+    pub saved: Option<Saved>,
+    pub dirty: bool,
+    pub busy: bool,
+    pub signed_out: bool,
+    reviewed: Option<(String, String, String)>,
+}
+
+impl Flow {
+    pub fn saved(&mut self, id: String, revision: String, status: String) {
+        if self.signed_out {
+            return;
+        }
+        self.saved = Some(Saved { id, revision, status });
+        self.dirty = false;
+        self.reviewed = None;
+    }
+
+    pub fn edited(&mut self) {
+        self.dirty = true;
+        self.reviewed = None;
+    }
+
+    /// A new draft that no edit or saved revision has changed yet, on a signed-in page.
+    pub fn untouched_new_draft(&self) -> bool {
+        !self.signed_out && self.saved.is_none() && !self.dirty
+    }
+
+    pub fn invalidate_review(&mut self) {
+        self.reviewed = None;
+    }
+
+    /// Lock only on an explicit signed-out response, not a disconnected service or network loss.
+    pub fn observe_http(&mut self, status: u16, value: &serde_json::Value) -> bool {
+        if status != 401 || value.get("error").and_then(serde_json::Value::as_str) != Some("signed_out") {
+            return false;
+        }
+        self.signed_out = true;
+        self.saved = None;
+        self.dirty = false;
+        self.reviewed = None;
+        true
+    }
+
+    /// A reply that arrives after the page locked is refused, even if it is a success.
+    pub fn accepts_reply(&mut self, status: u16, value: &serde_json::Value) -> bool {
+        !self.signed_out && !self.observe_http(status, value)
+    }
+
+    pub fn reviewable(&self) -> bool {
+        !self.signed_out && !self.busy && !self.dirty && self.saved.as_ref().is_some_and(|s| matches!(s.status.as_str(), "draft" | "not_sent"))
+    }
+
+    pub fn review(&mut self, destination: String, complete: bool) -> bool {
+        self.reviewed = None;
+        let Some(saved) = &self.saved else { return false };
+        if !self.reviewable() || !complete || destination.is_empty() {
+            return false;
+        }
+        self.reviewed = Some((saved.id.clone(), saved.revision.clone(), destination));
+        true
+    }
+
+    pub fn can_send(&self, destination: &str) -> bool {
+        let Some(saved) = &self.saved else { return false };
+        self.reviewable() && self.reviewed.as_ref().is_some_and(|(id, rev, dest)| id == &saved.id && rev == &saved.revision && dest == destination)
+    }
+
+    /// Called before the POST starts; every absent or unrecognized reply remains unknown.
+    pub fn send_started(&mut self) {
+        self.reviewed = None;
+        if let Some(saved) = &mut self.saved {
+            saved.status = "outcome_unknown".into();
+        }
+    }
+
+    pub fn observed(&mut self, status: &str) {
+        self.reviewed = None;
+        if let Some(saved) = &mut self.saved {
+            if saved.status == "send_accepted" {
+                return;
+            }
+            saved.status = match status {
+                "draft" | "not_sent" | "rejected" | "allowance_exhausted" | "send_accepted" => status,
+                "sequential_unavailable" => "draft",
+                _ => "outcome_unknown",
+            }
+            .to_owned();
+        }
+    }
+
+    pub fn editable(&self) -> bool {
+        !self.signed_out
+            && !self.busy
+            && self.saved.as_ref().is_none_or(|s| matches!(s.status.as_str(), "draft" | "not_sent" | "rejected" | "allowance_exhausted"))
+    }
+}
+
+/// Accepted records may intentionally no longer contain the PDF; all others require it.
+pub fn requires_document(status: &str) -> bool {
+    status != "send_accepted"
+}
+
+/// Only the documented status for each operation is evidence that it succeeded.
+pub fn send_code(http: u16, value: &serde_json::Value) -> Option<&str> {
+    let code = if (200..300).contains(&http) { value.get("status")? } else { value.get("error")? }.as_str()?;
+    let valid = if (200..300).contains(&http) {
+        code == "send_accepted"
+    } else {
+        matches!(code, "rejected" | "allowance_exhausted" | "outcome_unknown" | "sequential_unavailable")
+    };
+    valid.then_some(code)
+}
+
+pub fn status_code(http: u16, value: &serde_json::Value) -> Option<&str> {
+    let code = if http == 200 { value.get("status")? } else { value.get("error")? }.as_str()?;
+    let valid = if http == 200 {
+        matches!(code, "draft" | "not_sent" | "send_accepted" | "in_progress" | "completed" | "filed" | "declined" | "expired" | "cancelled")
+    } else {
+        matches!(code, "rejected" | "allowance_exhausted" | "outcome_unknown")
+    };
+    valid.then_some(code)
+}
+
+/// Plain-text rendering of the `lifecycle` object from a status reply.
+/// Returns `None` when the reply carries no lifecycle object.
+pub fn lifecycle_text(value: &serde_json::Value) -> Option<String> {
+    let lifecycle = value.get("lifecycle")?;
+    let state = lifecycle.get("state")?.as_str()?;
+    let mut lines = vec![format!("Signing: {state}")];
+    if let Some(order) = lifecycle.get("signing_order").and_then(serde_json::Value::as_str) {
+        lines.push(format!("Order: {order}"));
+    }
+    if let Some(signers) = lifecycle.get("signers")?.as_array() {
+        for (i, signer) in signers.iter().enumerate() {
+            let name = signer.get("name").and_then(serde_json::Value::as_str).unwrap_or("");
+            let email = signer.get("email").and_then(serde_json::Value::as_str).unwrap_or("");
+            let state = signer.get("state").and_then(serde_json::Value::as_str).unwrap_or("unknown");
+            let invitation = signer.get("invitation").and_then(serde_json::Value::as_str).unwrap_or("not_sent");
+            lines.push(format!("{}. {name} <{email}>: {state} (invitation: {invitation})", i + 1));
+        }
+    }
+    if let Some(attention) = lifecycle.get("attention").and_then(serde_json::Value::as_str) {
+        lines.push(format!("Needs attention: {attention}"));
+    }
+    Some(lines.join("\n"))
+}
+
+/// Mail state is meaningful only on an authoritative accepted-signing response.
+pub fn mail_state(http: u16, value: &serde_json::Value) -> Option<&str> {
+    if http != 200 || value.get("status")?.as_str()? != "send_accepted" {
+        return None;
+    }
+    let state = value.get("mail")?.as_str()?;
+    matches!(state, "pending" | "accepted" | "failed" | "uncertain").then_some(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn review_is_bound_to_saved_revision_and_destination_and_edits_invalidate() {
+        let mut state = Flow::default();
+        state.saved("id".into(), "rev1".into(), "draft".into());
+        assert!(state.review("firm".into(), true));
+        assert!(state.can_send("firm"));
+        assert!(!state.can_send("other"));
+        state.edited();
+        assert!(!state.can_send("firm"));
+        assert!(!state.review("firm".into(), true));
+        state.saved("id".into(), "rev2".into(), "draft".into());
+        assert!(state.review("firm".into(), true));
+    }
+
+    #[test]
+    fn untouched_new_draft_ends_at_first_edit_or_save() {
+        let mut state = Flow::default();
+        assert!(state.untouched_new_draft());
+        state.edited();
+        assert!(!state.untouched_new_draft());
+        state.saved("id".into(), "rev".into(), "draft".into());
+        assert!(!state.untouched_new_draft());
+    }
+
+    #[test]
+    fn defaults_401_then_draft_200_is_refused_after_lock() {
+        let mut state = Flow::default();
+        // Defaults returns 401 signed_out first; the draft GET started earlier resolves 200 after.
+        assert!(!state.accepts_reply(401, &serde_json::json!({"error":"signed_out"})));
+        assert!(state.signed_out);
+        assert!(!state.accepts_reply(200, &serde_json::json!({"id":"x","revision":"r","status":"draft"})));
+    }
+
+    #[test]
+    fn other_401_then_defaults_200_is_refused_after_lock() {
+        let mut state = Flow::default();
+        // A draft list 401 signed_out locks first; a defaults 200 that resolves afterwards is refused.
+        assert!(!state.accepts_reply(401, &serde_json::json!({"error":"signed_out"})));
+        assert!(!state.accepts_reply(200, &serde_json::json!({"message":"firm text"})));
+        assert!(!state.untouched_new_draft());
+    }
+
+    #[test]
+    fn review_control_tracks_only_reviewable_saved_states() {
+        let mut state = Flow::default();
+        assert!(!state.reviewable());
+        for status in ["outcome_unknown", "rejected", "allowance_exhausted", "send_accepted"] {
+            state.saved("id".into(), "rev".into(), status.into());
+            assert!(!state.reviewable(), "{status}");
+        }
+        for status in ["draft", "not_sent"] {
+            state.saved("id".into(), "rev".into(), status.into());
+            assert!(state.reviewable(), "{status}");
+            state.edited();
+            assert!(!state.reviewable());
+        }
+    }
+
+    #[test]
+    fn only_explicit_signed_out_response_locks_session_permanently() {
+        let mut state = Flow::default();
+        state.saved("id".into(), "rev".into(), "draft".into());
+        assert!(state.review("firm".into(), true));
+        assert!(!state.observe_http(503, &serde_json::json!({"error":"disconnected"})));
+        assert!(!state.observe_http(401, &serde_json::json!({"error":"disconnected"})));
+        assert!(state.can_send("firm"));
+        assert!(state.observe_http(401, &serde_json::json!({"error":"signed_out"})));
+        assert!(state.signed_out);
+        assert!(!state.editable());
+        assert!(!state.reviewable());
+        assert!(!state.can_send("firm"));
+        assert!(state.saved.is_none());
+        state.saved("id".into(), "new".into(), "draft".into());
+        assert!(!state.reviewable());
+    }
+
+    #[test]
+    fn lifecycle_text_renders_signers_and_attention() {
+        use serde_json::json;
+        let value = json!({
+            "status": "in_progress",
+            "lifecycle": {
+                "state": "in_progress",
+                "signing_order": "sequential",
+                "signers": [
+                    {"slot": 0, "name": "One", "email": "one@example.test", "state": "signed", "invitation": "accepted"},
+                    {"slot": 1, "name": "Two", "email": "two@example.test", "state": "waiting", "invitation": "not_sent"}
+                ],
+                "attention": null
+            }
+        });
+        assert_eq!(
+            lifecycle_text(&value),
+            Some(
+                "Signing: in_progress\nOrder: sequential\n1. One <one@example.test>: signed (invitation: accepted)\n2. Two <two@example.test>: waiting (invitation: not_sent)"
+                    .to_string()
+            )
+        );
+        assert_eq!(lifecycle_text(&json!({"status": "draft"})), None);
+    }
+
+    #[test]
+    fn only_accepted_records_can_open_without_a_pdf() {
+        assert!(!requires_document("send_accepted"));
+        for status in ["draft", "not_sent", "rejected", "allowance_exhausted", "outcome_unknown", "unknown"] {
+            assert!(requires_document(status), "{status}");
+        }
+    }
+
+    #[test]
+    fn only_authoritative_responses_unlock_send_or_pending_mail() {
+        use serde_json::json;
+        assert_eq!(send_code(200, &json!({"status":"draft"})), None);
+        assert_eq!(status_code(503, &json!({"error":"not_sent"})), None);
+        assert_eq!(status_code(200, &json!({"status":"not_sent"})), Some("not_sent"));
+        assert_eq!(mail_state(200, &json!({"status":"send_accepted","mail":"pending"})), Some("pending"));
+        assert_eq!(mail_state(200, &json!({"status":"draft","mail":"pending"})), None);
+        assert_eq!(mail_state(503, &json!({"status":"send_accepted","mail":"pending"})), None);
+    }
+
+    #[test]
+    fn lost_send_response_cannot_be_retried_until_durable_not_sent() {
+        let mut state = Flow::default();
+        state.saved("id".into(), "rev1".into(), "draft".into());
+        assert!(state.review("firm".into(), true));
+        state.send_started();
+        assert!(!state.can_send("firm"));
+        state.observed("unrecognized");
+        assert!(!state.review("firm".into(), true));
+        state.observed("not_sent");
+        assert!(state.review("firm".into(), true));
+        state.send_started();
+        state.observed("rejected");
+        assert!(!state.review("firm".into(), true));
+        state.saved("id".into(), "rev2".into(), "draft".into());
+        assert!(state.review("firm".into(), true));
+        state.send_started();
+        state.observed("send_accepted");
+        assert!(!state.review("firm".into(), true));
+        state.observed("draft");
+        assert!(!state.review("firm".into(), true));
+    }
+}

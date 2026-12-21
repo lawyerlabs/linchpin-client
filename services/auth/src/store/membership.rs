@@ -47,7 +47,7 @@ fn links_for_owner(conn: &rusqlite::Connection, owner_id: &str) -> Result<Vec<Me
 
 /// How the acting administrator proves their identity for a mutation.
 /// `Browser` requires a CSRF token from the form/header; `Service` is called
-/// server-side by linchpin-web with a plain session token (no CSRF).
+/// server-side by linchpin-app with a plain session token (no CSRF).
 pub enum ActorProof<'a> {
     Browser { token: &'a str, csrf: &'a str },
     Service { session_token: &'a str },

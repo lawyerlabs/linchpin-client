@@ -1,0 +1,28 @@
+[package]
+name = "linchpin-app-sign-module"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Linchpin Sign browser module: renders PDF pages in the page (#278)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+craft-pdf = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+base64 = { workspace = true }
+js-sys = "0.3.106"
+wasm-bindgen = "0.2.129"
+wasm-bindgen-futures = "0.4.79"
+web-sys = { version = "0.3.106", features = ["CanvasRenderingContext2d", "CssStyleDeclaration", "DomRect", "Document", "Element", "Event", "EventInit", "EventTarget", "File", "FileList", "HtmlButtonElement", "HtmlCanvasElement", "HtmlElement", "HtmlFieldSetElement", "HtmlInputElement", "HtmlSelectElement", "HtmlTextAreaElement", "ImageData", "KeyboardEvent", "MouseEvent", "PointerEvent", "Window", "Headers", "Request", "RequestInit", "RequestCache", "RequestCredentials", "RequestRedirect", "Response", "ReadableStream", "ReadableStreamDefaultReader", "BeforeUnloadEvent", "DomStringMap", "NodeList"] }
+
+[lints]
+workspace = true

@@ -40,7 +40,8 @@ permissions:
 
 concurrency:
   group: windows-installer-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Push runs on branches other than main are superseded by the next push; main keeps every run.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   RUST_TOOLCHAIN: "1.98.1"

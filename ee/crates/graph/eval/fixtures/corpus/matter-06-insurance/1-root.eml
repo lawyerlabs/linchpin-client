@@ -1,0 +1,22 @@
+From: Judy Example <judy@firm.example>
+To: Karl Example <karl@client.example>
+Date: Mon, 17 Mar 2025 09:00:00 +0000
+Message-ID: <matter-1@x.example>
+Subject: Matter update
+Content-Type: multipart/mixed; boundary="corpus-boundary"
+
+--corpus-boundary
+Content-Type: text/plain; charset="us-ascii"
+
+Karl,
+
+See attached / details below.
+
+Judy
+--corpus-boundary
+Content-Type: text/plain; name="claim.txt"
+Content-Disposition: attachment; filename="claim.txt"
+Content-Transfer-Encoding: base64
+
+Q2xhaW0gcmVmZXJlbmNlIENMTS0xLiBJbnN1cmVyIHJlcGx5IGR1ZSAyNyBNYXJjaCAyMDI1Lg==
+--corpus-boundary--

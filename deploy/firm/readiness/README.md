@@ -14,7 +14,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 deploy/firm/readiness/evidence.py
 The evidence runner uses the local Auth `check-config` command on a generated
 fixed valid configuration and a rejected wildcard-bind variant; this is local
 syntax/policy validation only, not an Auth connection. It runs the existing
-linchpin-web `/health` and Share recipient routing tests (the latter includes
+app `/health` and Share recipient routing tests (the latter includes
 viewer boot and sender-enrol refusal). It also runs the existing synthetic init
 role tests, which use a fake Auth command, and the fixed age backup library
 tests. These checks are independent fixtures, not an integrated stack. They do

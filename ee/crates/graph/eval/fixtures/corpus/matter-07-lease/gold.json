@@ -1,0 +1,61 @@
+{
+  "matter": "matter-07-lease",
+  "entities": [
+    {
+      "type": "party",
+      "key": "dave@vendor.example",
+      "evidence": "dave@vendor.example"
+    },
+    {
+      "type": "party",
+      "key": "eve@client.example",
+      "evidence": "eve@client.example"
+    }
+  ],
+  "relations": [
+    {
+      "subject": "dave@vendor.example",
+      "predicate": "sent",
+      "object": "source:1-root.eml",
+      "evidence": "dave@vendor.example"
+    },
+    {
+      "subject": "eve@client.example",
+      "predicate": "received",
+      "object": "source:1-root.eml",
+      "evidence": "eve@client.example"
+    },
+    {
+      "subject": "eve@client.example",
+      "predicate": "sent",
+      "object": "source:2-reply.eml",
+      "evidence": "eve@client.example"
+    },
+    {
+      "subject": "dave@vendor.example",
+      "predicate": "received",
+      "object": "source:2-reply.eml",
+      "evidence": "dave@vendor.example"
+    }
+  ],
+  "events": [
+    {
+      "label": "Email sent",
+      "date": "2025-03-19",
+      "participants": [
+        "dave@vendor.example"
+      ],
+      "evidence": "Wed, 19 Mar 2025 09:00:00 +0000"
+    },
+    {
+      "label": "Email sent",
+      "date": "2025-03-20",
+      "participants": [
+        "eve@client.example"
+      ],
+      "evidence": "Thu, 20 Mar 2025 09:00:00 +0000"
+    }
+  ],
+  "body_facts": [],
+  "abstentions": []
+}

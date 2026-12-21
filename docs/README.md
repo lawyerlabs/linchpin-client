@@ -5,6 +5,8 @@ Linchpin is and how to build it, start with the [root README](../README.md).
 
 ## `docs/`
 
+- `features/` — one page per user-facing feature: what a customer can do,
+  its status, and links to the records below.
 - `adr/` — architecture decision records.
 - `intent/` — confirmed product intent.
 - `specs/` — specifications.

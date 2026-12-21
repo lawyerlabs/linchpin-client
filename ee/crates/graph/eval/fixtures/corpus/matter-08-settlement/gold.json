@@ -1,0 +1,111 @@
+{
+  "matter": "matter-08-settlement",
+  "entities": [
+    {
+      "type": "party",
+      "key": "alice@firm.example",
+      "evidence": "alice@firm.example"
+    },
+    {
+      "type": "party",
+      "key": "grace@client.example",
+      "evidence": "grace@client.example"
+    },
+    {
+      "type": "document",
+      "key": "settlement.txt",
+      "evidence": "settlement.txt"
+    }
+  ],
+  "relations": [
+    {
+      "subject": "alice@firm.example",
+      "predicate": "sent",
+      "object": "source:1-root.eml",
+      "evidence": "alice@firm.example"
+    },
+    {
+      "subject": "grace@client.example",
+      "predicate": "received",
+      "object": "source:1-root.eml",
+      "evidence": "grace@client.example"
+    },
+    {
+      "subject": "grace@client.example",
+      "predicate": "sent",
+      "object": "source:2-reply.eml",
+      "evidence": "grace@client.example"
+    },
+    {
+      "subject": "alice@firm.example",
+      "predicate": "received",
+      "object": "source:2-reply.eml",
+      "evidence": "alice@firm.example"
+    },
+    {
+      "subject": "settlement.txt",
+      "predicate": "attached_to",
+      "object": "source:1-root.eml",
+      "evidence": "settlement.txt"
+    }
+  ],
+  "events": [
+    {
+      "label": "Email sent",
+      "date": "2025-03-21",
+      "participants": [
+        "alice@firm.example"
+      ],
+      "evidence": "Fri, 21 Mar 2025 09:00:00 +0000"
+    },
+    {
+      "label": "Email sent",
+      "date": "2025-03-24",
+      "participants": [
+        "grace@client.example"
+      ],
+      "evidence": "Mon, 24 Mar 2025 09:00:00 +0000"
+    }
+  ],
+  "body_facts": [
+    {
+      "label": "Settlement signed",
+      "participants": [
+        "alice@firm.example",
+        "grace@client.example"
+      ],
+      "evidence": "signed 21 March 2025",
+      "date": "2025-03-21",
+      "source_span": {
+        "email": "1-root.eml",
+        "mime_part": [
+          1
+        ],
+        "start": 11,
+        "end": 31,
+        "sha256": "6ef9e1ac33bb1280130c40b3c6b1b180bd878018b62c916eac2d4ce5480a38fd"
+      }
+    },
+    {
+      "label": "Second instalment due",
+      "participants": [
+        "grace@client.example"
+      ],
+      "evidence": "14 days after signing",
+      "relative": {
+        "days": 14,
+        "anchor": "Settlement signed"
+      },
+      "source_span": {
+        "email": "1-root.eml",
+        "mime_part": [
+          1
+        ],
+        "start": 55,
+        "end": 76,
+        "sha256": "6ef9e1ac33bb1280130c40b3c6b1b180bd878018b62c916eac2d4ce5480a38fd"
+      }
+    }
+  ],
+  "abstentions": []
+}

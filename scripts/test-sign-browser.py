@@ -64,8 +64,8 @@ class State:
 
 
 def serve(module_dir, state, port=0):
-    markup = (ROOT / "services/linchpin-web/assets/sign-workspace.html").read_text()
-    style = (ROOT / "services/linchpin-web/assets/shell.css").read_bytes()
+    markup = (ROOT / "services/app/assets/sign-workspace.html").read_text()
+    style = (ROOT / "services/app/assets/shell.css").read_bytes()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -101,9 +101,9 @@ def serve(module_dir, state, port=0):
                         b'await init({ module_or_path: "/app/sign/sign_bg.wasm" });\n')
                 return self.reply(200, boot, "text/javascript")
             if path == "/app/sign/worker-client.js":
-                return self.reply(200, (ROOT / "services/linchpin-web/sign-module/app/sign/worker-client.js").read_bytes(), "text/javascript")
+                return self.reply(200, (ROOT / "services/app/sign-module/app/sign/worker-client.js").read_bytes(), "text/javascript")
             if path == "/app/sign/sign-worker.js":
-                return self.reply(200, (ROOT / "services/linchpin-web/sign-module/sign-worker.js").read_bytes(), "text/javascript")
+                return self.reply(200, (ROOT / "services/app/sign-module/sign-worker.js").read_bytes(), "text/javascript")
             if path in ("/app/sign/sign.js", "/app/sign/sign_bg.wasm"):
                 name = path.rsplit("/", 1)[1]
                 return self.reply(200, (module_dir / name).read_bytes(),

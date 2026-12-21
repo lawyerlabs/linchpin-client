@@ -1,6 +1,6 @@
 //! Deployment-wide quota, recorded in the same transaction as publication.
 
-use super::entitlement::{PlanStatus, observe_plan};
+use super::entitlement::{GrantSource, Observation, PlanStatus, observe_entitlement};
 use super::{Result, Store};
 use crate::{ApiError, entitlement::valid_installation_id};
 use chrono::{DateTime, Datelike, Months};
@@ -14,6 +14,13 @@ const FREE_LIMIT: u64 = 5;
 pub(super) struct PlanAuthority {
     deployment_id: String,
     trusted_keys: BTreeMap<String, [u8; 32]>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct ShareUsageModules {
+    #[serde(flatten)]
+    pub usage: ShareUsage,
+    pub modules: Vec<linchpin_auth_client::entitlement::ModuleRow>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
@@ -52,13 +59,29 @@ impl Store {
     /// authorization. Missing or unverifiable plans return unavailable.
     pub fn plan_usage(&self) -> Result<ShareUsage> {
         let plan = self.plan.as_deref().ok_or(ApiError(ErrorCode::ServiceUnavailable))?;
-        self.tx(|tx, now| plan.snapshot(tx, now).map(|(status, _)| status))
+        self.tx(|tx, now| plan.snapshot(tx, now).map(|(status, _, _)| status))
+    }
+
+    /// Module-aware snapshot for `?capabilities=modules.v1`: the legacy
+    /// fields unchanged, plus one `share` row describing the effective
+    /// grant. An uncapped grant reports `included`; a capped LM1 grant
+    /// reports its monthly usage; Free and Expired keep their states.
+    pub fn plan_usage_modules(&self) -> Result<ShareUsageModules> {
+        let plan = self.plan.as_deref().ok_or(ApiError(ErrorCode::ServiceUnavailable))?;
+        self.tx(|tx, now| {
+            let (usage, _, observation) = plan.snapshot(tx, now)?;
+            Ok(ShareUsageModules { modules: vec![module_row(&usage, &observation)], usage })
+        })
     }
 }
 
 impl PlanAuthority {
-    pub(super) fn snapshot(&self, tx: &Transaction<'_>, now: i64) -> Result<(ShareUsage, i64)> {
-        let (plan, entitlement_expires_at) = observe_plan(tx, now, &self.deployment_id, |id| self.trusted_keys.get(id).copied())?;
+    pub(super) fn snapshot(&self, tx: &Transaction<'_>, now: i64) -> Result<(ShareUsage, i64, Observation)> {
+        let observation = observe_entitlement(tx, now, &self.deployment_id, |id| self.trusted_keys.get(id).copied())?;
+        let plan = observation.status;
+        // Legacy responses keep legacy semantics: `limit` is only the Free
+        // allowance. A capped LM1 grant enforces through `observation`, not
+        // through this legacy field.
         let limit = match plan {
             PlanStatus::Free | PlanStatus::Expired => Some(FREE_LIMIT),
             PlanStatus::Active => None,
@@ -77,20 +100,71 @@ impl PlanAuthority {
                 remaining: limit.map(|limit| limit.saturating_sub(used)),
                 resets_at,
                 observed_at: now,
-                entitlement_expires_at,
+                entitlement_expires_at: observation.expires_at,
             },
             month_start,
+            observation,
         ))
+    }
+
+    /// The monthly publication cap in force for the effective grant: the Free
+    /// allowance, an LM1 `monthly_limit`, or `None` when unlimited (LP2 or
+    /// an uncapped LM1 grant).
+    fn enforcement_limit(observation: &Observation) -> Option<u64> {
+        match observation.status {
+            PlanStatus::Free | PlanStatus::Expired => Some(FREE_LIMIT),
+            PlanStatus::Active => match observation.source {
+                GrantSource::Module => observation.monthly_limit,
+                _ => None,
+            },
+            PlanStatus::Unavailable => None,
+        }
     }
 
     /// The caller commits this transaction even on quota refusal so a verified
     /// time observation cannot be rolled back along with a denied publication.
     pub(super) fn record_publication(&self, tx: &Transaction<'_>, now: i64, share_id: &str) -> Result<bool> {
-        let (status, month_start) = self.snapshot(tx, now)?;
-        if status.remaining == Some(0) {
+        let (status, month_start, observation) = self.snapshot(tx, now)?;
+        if Self::enforcement_limit(&observation).is_some_and(|limit| status.used >= limit) {
             return Ok(false);
         }
         tx.execute("INSERT INTO publication_usage (share_id, month_start) VALUES (?1, ?2)", params![share_id, month_start])?;
         Ok(true)
     }
+}
+
+/// Build the single `share` row for a module-aware response. The row
+/// validates against `observed_at` by construction: usage fields are
+/// present exactly for Free, AllowanceUsed and capped LM1 grants.
+fn module_row(usage: &ShareUsage, observation: &Observation) -> linchpin_auth_client::entitlement::ModuleRow {
+    use linchpin_auth_client::entitlement::{ModuleId, ModuleRow, ModuleState};
+    let usage_fields = |limit: u64| {
+        let remaining = limit.saturating_sub(usage.used);
+        (
+            Some(usage.used),
+            Some(limit),
+            Some(remaining),
+            Some(usage.resets_at),
+            if remaining == 0 { ModuleState::AllowanceUsed } else { ModuleState::Free },
+        )
+    };
+    let (state, expires_at, used, limit, remaining, resets_at) = match observation.status {
+        PlanStatus::Active => match observation.source {
+            GrantSource::Module => match observation.monthly_limit {
+                Some(limit) if limit > 0 => {
+                    let (used, limit, remaining, resets_at, state) = usage_fields(limit);
+                    (state, None, used, limit, remaining, resets_at)
+                }
+                _ => (ModuleState::Included, observation.expires_at, None, None, None, None),
+            },
+            _ => (ModuleState::Included, observation.expires_at, None, None, None, None),
+        },
+        PlanStatus::Expired => (ModuleState::Expired, observation.expires_at, None, None, None, None),
+        PlanStatus::Free => {
+            let (used, limit, remaining, resets_at, state) = usage_fields(FREE_LIMIT);
+            (state, None, used, limit, remaining, resets_at)
+        }
+        PlanStatus::Unavailable => (ModuleState::Unavailable, None, None, None, None, None),
+    };
+    ModuleRow { module: ModuleId::Share, state, expires_at, used, limit, remaining, resets_at }
 }

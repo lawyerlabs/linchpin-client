@@ -18,7 +18,7 @@ and [base64 0.23.1](https://crates.io/crates/base64/0.23.1)
 
 Service tests construct synthetic inputs in Rust and temporary storage. No client
 documents, third-party product assets or UI toolkit source are copied into
-the runtime. The Linchpin Web documentation prototype embeds its own licensed
+the runtime. The Linchpin browser application documentation prototype embeds its own licensed
 font. Cryptographic specifications used by the implementation are
 listed in `crates/share-workflow/src/lib.rs` and the product specification.
 
@@ -34,6 +34,15 @@ listed in `crates/share-workflow/src/lib.rs` and the product specification.
 | `webauthn-rs-proto` 0.6.3 | Unmodified crate from https://crates.io/crates/webauthn-rs-proto/0.6.3; locked in `Cargo.lock`. | MPL-2.0; WebAuthn protocol types. |
 | `webauthn-attestation-ca` 0.6.3 | Unmodified crate from https://crates.io/crates/webauthn-attestation-ca/0.6.3; locked in `Cargo.lock`. | MPL-2.0; transitive WebAuthn types; attestation trust-chain features are disabled. |
 | `crypto-glue` 0.2.3 | Unmodified crate from https://crates.io/crates/crypto-glue/0.2.3; locked in `Cargo.lock`. | MPL-2.0; transitive cryptographic primitives used by WebAuthn. |
+
+## `linchpin-graph` dependencies
+
+| Dependency | Provenance | Licence / use |
+| --- | --- | --- |
+| `mail-parser` 0.11.9 | Unmodified crate from https://crates.io/crates/mail-parser (Stalwart Labs); version pinned `=0.11.9` in `ee/crates/graph/Cargo.toml` and locked in `Cargo.lock`. | Apache-2.0 OR MIT; `.eml` header/body/attachment parsing in `ee/crates/graph/src/email.rs`. |
+| `hashify` 0.2.9 | Unmodified crate from https://crates.io/crates/hashify (Stalwart Labs); transitive dependency of `mail-parser` 0.11.9, locked in `Cargo.lock`. | Apache-2.0 OR MIT; perfect hashing used internally by `mail-parser`. |
+| `sha2` 0.11.1 | Unmodified crate from https://crates.io/crates/sha2; workspace version locked in `Cargo.lock`. | MIT OR Apache-2.0; content-derived IDs and email content hashes in `linchpin-graph`. |
+| `ee/crates/graph-attachments/tests/fixtures/doc.docx` | First-party synthetic fixture from `lawyerlabs/linchpin-libs` at the existing `doc-convert` pin; details and generator in `ee/crates/graph-attachments/ATTRIBUTION.md`. | MIT OR Apache-2.0; conversion test only. |
 
 ## Windows Setup logo
 
@@ -52,9 +61,9 @@ with the Linchpin owner; the operator authorized its use in Linchpin Setup.
 
 | File | Author | Source | Permission / licence | Use |
 | --- | --- | --- | --- | --- |
-| `services/linchpin-web/assets/linchpin-favicon.svg` | Linchpin | Canonical standalone wheel copied byte-for-byte from first-party LawyerLabs internal website source (not public) `public/favicon.svg` at `b998709fe7d3707381188db1cfd1f6c4d34832a8` (2026-12-17) | Brand rights retained; operator-authorized use | Staff rail mark and browser favicon |
-| `services/linchpin-web/assets/icon-192.png` | Linchpin | Canonical wheel rendered from `linchpin-favicon.svg` by `services/linchpin-web/assets/make-icons.py`; white background and 10% edge padding, 192 × 192 px | Brand rights retained; operator-authorized use | PWA home-screen icon |
-| `services/linchpin-web/assets/icon-512.png` | Linchpin | Same source and generation script, 512 × 512 px | Brand rights retained; operator-authorized use | PWA home-screen icon |
+| `services/app/assets/linchpin-favicon.svg` | Linchpin | Canonical standalone wheel copied byte-for-byte from first-party LawyerLabs internal website source (not public) `public/favicon.svg` at `b998709fe7d3707381188db1cfd1f6c4d34832a8` (2026-12-17) | Brand rights retained; operator-authorized use | Staff rail mark and browser favicon |
+| `services/app/assets/icon-192.png` | Linchpin | Canonical wheel rendered from `linchpin-favicon.svg` by `services/app/assets/make-icons.py`; white background and 10% edge padding, 192 × 192 px | Brand rights retained; operator-authorized use | PWA home-screen icon |
+| `services/app/assets/icon-512.png` | Linchpin | Same source and generation script, 512 × 512 px | Brand rights retained; operator-authorized use | PWA home-screen icon |
 
 ## Sign theme and design reference provenance
 
@@ -63,7 +72,7 @@ with the Linchpin owner; the operator authorized its use in Linchpin Setup.
 | `crates/linchpin-workspace/icons/profile.svg` | Linchpin contributors | Original geometric profile icon drawn for the native workspace | MIT OR Apache-2.0, like the code | Signed-in profile control |
 | `crates/linchpin-theme/assets/linchpin-theme.json` | Linchpin contributors | Original native theme configuration aligned to owner-selected `linchpin/plans/prototypes/archive/draftxspace-unified-workspace.html` semantic colour roles; initial Sign v2 inputs recorded in the inventory; dark/contrast adaptations authored here | MIT OR Apache-2.0, like the code | Linchpin Sign theme; no third-party asset copied |
 | `crates/linchpin-theme/assets/linchpin-sizes.json` | Linchpin contributors | Original Craft size/type configuration aligned to the owner-selected Unified workspace; native control targets, scaling and geometry adaptations authored here | MIT OR Apache-2.0, like the code | Linchpin Sign typography, spacing and geometry |
-| `assets/browser-tokens.css` | Linchpin contributors | Original browser token stylesheet extracted from `services/linchpin-web/assets/shell.css`; colour, size and type values mirror the existing Linchpin theme and sizes JSON roles | MIT OR Apache-2.0, like the code | Shared in-process stylesheet source for staff web, Auth and the recipient viewer |
+| `assets/browser-tokens.css` | Linchpin contributors | Original browser token stylesheet extracted from `services/app/assets/shell.css`; colour, size and type values mirror the existing Linchpin theme and sizes JSON roles | MIT OR Apache-2.0, like the code | Shared in-process stylesheet source for staff web, Auth and the recipient viewer |
 | Dependency-embedded `craft-ui-contract/fonts/inter/Inter-Regular.ttf` and `Inter-SemiBold.ttf` (no font files copied into Sign) | The Inter Project Authors | Existing Craft default font stack at `storytold/craft-libs` revision `21804e1e7e523b7d17d6ad6b80d401eee3e14320`, `crates/ui-contract/fonts/inter/`; upstream provenance: craft-fonts Inter 4.001, git-9221beed3 | OFL-1.1; see upstream OFL.txt and existing `assets/fonts/OFL-Inter.txt` | Native regular/semibold interface roles through Craft's supplied definitions |
 | `linchpin/plans/prototypes/archive/draftxspace-unified-workspace.html` | DraftXSpace project | Owner-selected first-party `docs/prototypes/unified-drafting-workspace.html` at `d2f2bb1d62b2d9965abdeb50d933160dcc1a2663`; exact SHA-256 and source recorded in the prototype index | Owner-authorized first-party design archive for private documentation | Layout reference only; no production code, icon set or AI/package policy adoption |
 | `linchpin/plans/prototypes/archive/linchpin-sign-full-task.html` | Linchpin contributors | Original full-task composition study, authored here from the existing first-party Linchpin/Unified design values; original embedded geometric SVGs and synthetic Example data | MIT OR Apache-2.0, like the code | Offline design artifact only; no production JavaScript, third-party asset or network integration |
@@ -94,9 +103,9 @@ Archived first-party study snapshots (HTML bytes unchanged; checksums and origin
 | --- | --- | --- | --- | --- |
 | `crates/linchpin-theme/fonts/Geist-Regular.ttf` | The Geist Project Authors | vercel/geist-font commit d07fbc10040381664adb11ca590ba9402ee1914c, fonts/Geist/ttf/Geist-Regular.ttf; exact source/hash in crates/linchpin-theme/geist-fonts.json | OFL-1.1; unmodified; notices in crates/linchpin-theme/licences/ | Committed and embedded in native apps via include_bytes!; inserted at front of Craft proportional stack |
 | `crates/linchpin-theme/fonts/Geist-SemiBold.ttf` | The Geist Project Authors | Same pinned commit, fonts/Geist/ttf/Geist-SemiBold.ttf; exact source/hash in crates/linchpin-theme/geist-fonts.json | OFL-1.1; unmodified; notices in crates/linchpin-theme/licences/ | Committed and embedded; inserted at front of Craft semibold stack |
-| `services/linchpin-web/assets/fonts/Geist-Regular.woff2` | The Geist Project Authors | Same pinned commit, fonts/Geist/webfonts/Geist-Regular.woff2; exact source/hash in linchpin/plans/prototypes/current/font-provenance.json | OFL-1.1; unmodified; notices in crates/linchpin-theme/licences/ | Committed and served by Linchpin Web at /app/fonts/Geist-Regular.woff2 |
-| `services/linchpin-web/assets/fonts/Geist-Medium.woff2` | The Geist Project Authors | Same pinned commit, fonts/Geist/webfonts/Geist-Medium.woff2; exact source/hash in linchpin/plans/prototypes/current/font-provenance.json | OFL-1.1; unmodified; notices in crates/linchpin-theme/licences/ | Committed and served by Linchpin Web at /app/fonts/Geist-Medium.woff2 |
-| `services/linchpin-web/assets/fonts/Geist-SemiBold.woff2` | The Geist Project Authors | Same pinned commit, fonts/Geist/webfonts/Geist-SemiBold.woff2; exact source/hash in linchpin/plans/prototypes/current/font-provenance.json | OFL-1.1; unmodified; notices in crates/linchpin-theme/licences/ | Committed and served by Linchpin Web at /app/fonts/Geist-SemiBold.woff2 |
+| `services/app/assets/fonts/Geist-Regular.woff2` | The Geist Project Authors | Same pinned commit, fonts/Geist/webfonts/Geist-Regular.woff2; exact source/hash in linchpin/plans/prototypes/current/font-provenance.json | OFL-1.1; unmodified; notices in crates/linchpin-theme/licences/ | Committed and served by Linchpin browser application at /app/fonts/Geist-Regular.woff2 |
+| `services/app/assets/fonts/Geist-Medium.woff2` | The Geist Project Authors | Same pinned commit, fonts/Geist/webfonts/Geist-Medium.woff2; exact source/hash in linchpin/plans/prototypes/current/font-provenance.json | OFL-1.1; unmodified; notices in crates/linchpin-theme/licences/ | Committed and served by Linchpin browser application at /app/fonts/Geist-Medium.woff2 |
+| `services/app/assets/fonts/Geist-SemiBold.woff2` | The Geist Project Authors | Same pinned commit, fonts/Geist/webfonts/Geist-SemiBold.woff2; exact source/hash in linchpin/plans/prototypes/current/font-provenance.json | OFL-1.1; unmodified; notices in crates/linchpin-theme/licences/ | Committed and served by Linchpin browser application at /app/fonts/Geist-SemiBold.woff2 |
 
 ## Geist native verification captures
 
@@ -171,10 +180,11 @@ Archived first-party study snapshots (HTML bytes unchanged; checksums and origin
 | --- | --- | --- |
 | `zbus` 5.19.0 | Unmodified crates.io release, pinned in `Cargo.lock`; https://crates.io/crates/zbus | MIT; native identity protocol, protected storage or vetted cryptography |
 | `ureq` 3.5.0 | Unmodified crates.io release, pinned in `Cargo.lock`; https://crates.io/crates/ureq | MIT OR Apache-2.0; native identity protocol, protected storage or vetted cryptography |
+| `ureq` 3.5.0 in the graph evaluator | Unmodified crates.io release, pinned in `ee/crates/graph/eval/Cargo.lock`; https://crates.io/crates/ureq | MIT OR Apache-2.0; synthetic loopback model transport |
 | `subtle` 2.6.1 | Unmodified crates.io release, pinned in `Cargo.lock`; https://crates.io/crates/subtle | BSD-3-Clause; native identity protocol, protected storage or vetted cryptography |
 | `aes-gcm` 0.11.1 | Unmodified crates.io release, pinned in `Cargo.lock`; https://crates.io/crates/aes-gcm | Apache-2.0 OR MIT; native identity protocol, protected storage or vetted cryptography |
 | `hkdf` 0.13.0 | Unmodified crates.io release, pinned in `Cargo.lock`; https://crates.io/crates/hkdf | MIT OR Apache-2.0; native identity protocol, protected storage or vetted cryptography |
-| `base64` 0.23.1 | Unmodified crates.io release, pinned in `Cargo.lock`; https://crates.io/crates/base64 | MIT OR Apache-2.0; native identity protocol, protected storage or vetted cryptography |
+| `base64` 0.23.1 | Unmodified crates.io release, pinned in `Cargo.lock`; https://crates.io/crates/base64 | MIT OR Apache-2.0; native identity protocol, protected storage, vetted cryptography and graph MIME transfer decoding |
 | `url` 2.5.8 | Unmodified crates.io release, pinned in `Cargo.lock`; https://crates.io/crates/url | MIT OR Apache-2.0; native identity protocol, protected storage or vetted cryptography |
 | `apps/sign/examples/auth_probe.rs` | Original project-owned synthetic proof host using the actual Sign app and native account API; authored through operator-authorized Combo Opus and reviewed/fixed by the parent | MIT OR Apache-2.0; no provider/client data |
 | `docs/dependencies/auth-native.json` | Original locked Linux dependency inventory generated from Cargo metadata for this change | MIT OR Apache-2.0; versions, sources and licence expressions only |
@@ -192,6 +202,13 @@ Archived first-party study snapshots (HTML bytes unchanged; checksums and origin
 | Fixture | Provenance | Licence |
 |---|---|---|
 | `linchpin/contracts/firm-apps/fixtures/entitlement-receipt-vectors-v1.json` | Original synthetic LP1 receipts and a synthetic Ed25519 public key, generated for Go/Rust interoperability tests. | MIT OR Apache-2.0 |
+
+## Per-module entitlements (ADR 0019)
+
+| Fixture | Provenance | Licence |
+|---|---|---|
+| `linchpin/contracts/firm-apps/fixtures/entitlement-receipt-vectors-lm1.json` | Original synthetic LM1 per-module receipts and synthetic Ed25519 public keys, generated for Go/Rust interoperability tests. | MIT OR Apache-2.0 |
+| `linchpin/contracts/firm-apps/fixtures/plan-modules-vectors-v1.json` | Original synthetic capability-gated plan `modules` response vectors; no keys, tokens or secrets. | MIT OR Apache-2.0 |
 
 ## Sign workspace adoption evidence (#260)
 

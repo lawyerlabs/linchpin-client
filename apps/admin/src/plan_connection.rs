@@ -3,6 +3,7 @@
 use linchpin_auth_client::{
     Client, Config, Error, Server, Trust,
     admission::PlanProduct,
+    entitlement::{ModuleId, ModuleRow, ModuleState},
     plan::{PlanClient, PlanError, PlanKind, PlanSnapshot},
 };
 use std::{io::Read, path::Path, sync::atomic::AtomicBool, time::Duration};
@@ -86,7 +87,7 @@ impl Connection {
     /// One actor per operation. A revoked or changed session discards both
     /// observations, including a successful response received before revocation.
     pub fn run(&self, action: &Action) -> [Observation; 2] {
-        self.run_checked(action).unwrap_or_else(|error| [Err(auth_error(error)); 2])
+        self.run_checked(action).unwrap_or_else(|error| std::array::from_fn(|_| Err(auth_error(error))))
     }
 
     fn run_checked(&self, action: &Action) -> Result<[Observation; 2], Error> {
@@ -206,6 +207,44 @@ pub fn bundle_summary([sign, share]: [Observation; 2]) -> String {
     }
 }
 
+pub fn module_name(module: ModuleId) -> &'static str {
+    match module {
+        ModuleId::Sign => "Sign",
+        ModuleId::Share => "Share",
+        ModuleId::Redaction => "Redaction",
+        ModuleId::BatchConversion => "Batch conversion",
+        ModuleId::McpGateway => "MCP gateway",
+        ModuleId::Chat => "Chat",
+    }
+}
+
+/// One module row in the ADR 0019 wording. Pure formatting: no
+/// authorization decision is made from a row here.
+pub fn module_row_text(row: &ModuleRow) -> String {
+    let name = module_name(row.module);
+    let detail = match row.state {
+        ModuleState::Included => match row.expires_at.and_then(|expiry| chrono::DateTime::from_timestamp(expiry, 0)) {
+            Some(expiry) => format!("Included \u{2014} expires {}", expiry.format("%Y-%m-%d")),
+            None => "Included".to_owned(),
+        },
+        ModuleState::Free => match (row.used, row.limit) {
+            (Some(used), Some(limit)) => format!("Free \u{2014} {used} of {limit} used this month"),
+            _ => "Free".to_owned(),
+        },
+        ModuleState::AllowanceUsed => "Allowance used".to_owned(),
+        ModuleState::Expired => "Expired".to_owned(),
+        ModuleState::NotIncluded => "Not included in your plan".to_owned(),
+        ModuleState::Unavailable => "Unavailable".to_owned(),
+    };
+    format!("{name}: {detail}")
+}
+
+/// Module rows for a module-aware snapshot, or `None` for a legacy response
+/// without `modules`, which keeps today's `describe()` text unchanged.
+pub fn describe_modules(snapshot: &PlanSnapshot) -> Option<String> {
+    snapshot.modules.as_ref().map(|rows| rows.iter().map(module_row_text).collect::<Vec<_>>().join("\n"))
+}
+
 fn describe_plan(kind: PlanKind) -> &'static str {
     match kind {
         PlanKind::Free => "Free",
@@ -224,4 +263,58 @@ pub fn bundle_is_partial([sign, share]: &[Observation; 2]) -> bool {
 /// True when both products are active after a bundle activation.
 pub fn bundle_both_active([sign, share]: &[Observation; 2]) -> bool {
     sign.as_ref().is_ok_and(|s| s.plan == PlanKind::Active) && share.as_ref().is_ok_and(|s| s.plan == PlanKind::Active)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use linchpin_auth_client::plan::PlanKind;
+
+    fn snapshot(modules: Option<Vec<ModuleRow>>) -> PlanSnapshot {
+        PlanSnapshot {
+            plan: PlanKind::Free,
+            used: 0,
+            limit: Some(5),
+            remaining: Some(5),
+            resets_at: 2_000_000_000,
+            observed_at: 1_000_000_000,
+            entitlement_expires_at: None,
+            modules,
+        }
+    }
+
+    fn row(module: ModuleId, state: ModuleState) -> ModuleRow {
+        ModuleRow { module, state, expires_at: None, used: None, limit: None, remaining: None, resets_at: None }
+    }
+
+    #[test]
+    fn legacy_snapshot_has_no_module_lines() {
+        assert_eq!(describe_modules(&snapshot(None)), None);
+    }
+
+    #[test]
+    fn module_rows_use_adr_0019_wording() {
+        let mut included = row(ModuleId::Sign, ModuleState::Included);
+        included.expires_at = Some(1_800_000_000);
+        let mut free = row(ModuleId::Share, ModuleState::Free);
+        free.used = Some(2);
+        free.limit = Some(5);
+        free.remaining = Some(3);
+        free.resets_at = Some(2_000_000_000);
+        let text = describe_modules(&snapshot(Some(vec![
+            included,
+            free,
+            row(ModuleId::Chat, ModuleState::AllowanceUsed),
+            row(ModuleId::Redaction, ModuleState::Expired),
+            row(ModuleId::BatchConversion, ModuleState::NotIncluded),
+            row(ModuleId::McpGateway, ModuleState::Unavailable),
+        ])))
+        .unwrap();
+        assert!(text.contains("Sign: Included \u{2014} expires 2027-01-15"), "{text}");
+        assert!(text.contains("Share: Free \u{2014} 2 of 5 used this month"), "{text}");
+        assert!(text.contains("Chat: Allowance used"), "{text}");
+        assert!(text.contains("Redaction: Expired"), "{text}");
+        assert!(text.contains("Batch conversion: Not included in your plan"), "{text}");
+        assert!(text.contains("MCP gateway: Unavailable"), "{text}");
+    }
 }

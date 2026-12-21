@@ -1,0 +1,100 @@
+{
+  "matter": "matter-04-no-anchor",
+  "entities": [
+    {
+      "type": "party",
+      "key": "frank@firm.example",
+      "evidence": "frank@firm.example"
+    },
+    {
+      "type": "party",
+      "key": "grace@client.example",
+      "evidence": "grace@client.example"
+    },
+    {
+      "type": "document",
+      "key": "schedule.txt",
+      "evidence": "schedule.txt"
+    }
+  ],
+  "relations": [
+    {
+      "subject": "frank@firm.example",
+      "predicate": "sent",
+      "object": "source:1-root.eml",
+      "evidence": "frank@firm.example"
+    },
+    {
+      "subject": "grace@client.example",
+      "predicate": "received",
+      "object": "source:1-root.eml",
+      "evidence": "grace@client.example"
+    },
+    {
+      "subject": "schedule.txt",
+      "predicate": "attached_to",
+      "object": "source:1-root.eml",
+      "evidence": "schedule.txt"
+    },
+    {
+      "subject": "grace@client.example",
+      "predicate": "sent",
+      "object": "source:2-reply.eml",
+      "evidence": "grace@client.example"
+    },
+    {
+      "subject": "frank@firm.example",
+      "predicate": "received",
+      "object": "source:2-reply.eml",
+      "evidence": "frank@firm.example"
+    }
+  ],
+  "events": [
+    {
+      "label": "Email sent",
+      "date": "2025-03-10",
+      "participants": [
+        "frank@firm.example"
+      ],
+      "evidence": "Mon, 10 Mar 2025"
+    },
+    {
+      "label": "Email sent",
+      "date": "2025-03-11",
+      "participants": [
+        "grace@client.example"
+      ],
+      "evidence": "Tue, 11 Mar 2025"
+    }
+  ],
+  "body_facts": [
+    {
+      "label": "Payment due",
+      "participants": [
+        "grace@client.example"
+      ],
+      "evidence": "14 days after signing",
+      "relative": {
+        "days": 14,
+        "anchor": "Signing"
+      },
+      "source_span": {
+        "email": "1-root.eml",
+        "mime_part": [
+          1
+        ],
+        "start": 22,
+        "end": 43,
+        "sha256": "345d7f8790f274645977c4f1b8680abc982efe932b5d12a467bab5e3b2c30208"
+      }
+    }
+  ],
+  "body_abstentions": [
+    {
+      "reason": "no_anchor",
+      "what": "Payment due",
+      "note": "anchor Signing has no known date in this corpus"
+    }
+  ],
+  "abstentions": []
+}

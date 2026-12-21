@@ -40,6 +40,14 @@ impl Server {
     }
 }
 
+/// Asks a plan endpoint for the module-aware response shape (ADR 0019
+/// decision 4). Services that do not recognise the capability answer the
+/// legacy response, which clients already accept.
+fn module_aware(mut url: Url) -> Url {
+    url.query_pairs_mut().append_pair("capabilities", "modules.v1");
+    url
+}
+
 /// Certificate roots. `Roots` is a caller-supplied PEM bundle for rehearsal under an owned test
 /// CA: certificates are still fully verified, only the anchor differs. There is no bypass.
 #[derive(Clone, Default)]
@@ -332,12 +340,12 @@ impl Transport {
             }
             let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&Activate { receipt }).map_err(|_| PlanError::InvalidResponse)?);
             self.agent
-                .post(self.server.endpoint("manage/v1/plan/activation").as_str())
+                .post(module_aware(self.server.endpoint("manage/v1/plan/activation")).as_str())
                 .header("Authorization", bearer.as_str())
                 .header("Content-Type", "application/json")
                 .send(&bytes[..])
         } else {
-            self.agent.get(self.server.endpoint("manage/v1/plan").as_str()).header("Authorization", bearer.as_str()).call()
+            self.agent.get(module_aware(self.server.endpoint("manage/v1/plan")).as_str()).header("Authorization", bearer.as_str()).call()
         };
         let mut response = response.map_err(|_| PlanError::Unavailable)?;
         match response.status().as_u16() {
@@ -382,7 +390,7 @@ impl Transport {
     }
 
     /// Exchanges a live browser session token for a short-lived delegated
-    /// credential.  Called server-side by `linchpin-web`; the session token never
+    /// credential.  Called server-side by `linchpin-app`; the session token never
     /// leaves the private network.  Requires `--admission` on the Auth server.
     pub(crate) fn session_delegate(&self, service_credential: &Secret, session_token: &Secret, audience: &str) -> Result<SessionDelegated> {
         let bearer = zeroize::Zeroizing::new(format!("Bearer {}", service_credential.expose()));
@@ -542,5 +550,16 @@ fn map_transport(e: &ureq::Error) -> Error {
         ureq::Error::Tls(_) | ureq::Error::Rustls(_) => Error::Untrusted,
         ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => Error::Unreachable,
         _ => Error::Protocol,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_aware_appends_capability_query() {
+        let url = module_aware(Url::parse("https://example.invalid/manage/v1/plan").unwrap());
+        assert_eq!(url.query(), Some("capabilities=modules.v1"));
     }
 }

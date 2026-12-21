@@ -26,7 +26,7 @@ const RETENTION: i64 = 86_400;
 /// Live service credentials per binding: one in use, one for rotation.
 const CREDENTIALS_PER_BINDING: i64 = 2;
 pub const PROTOCOL_VERSION: u32 = 1;
-pub const POLICY_VERSION: u32 = 3;
+pub const POLICY_VERSION: u32 = 4;
 /// The local firm key. It never identifies a firm alone.
 const FIRM_KEY: &str = "firm";
 /// The only target allowed to disclose a fixed error code.
@@ -93,18 +93,6 @@ impl Operation {
     pub fn mutation_user_all(name: &str, target_types: &[&str]) -> Self {
         Self::new(name, &[Phase::Admission, Phase::Effect, Phase::Disclosure], target_types, true, true)
     }
-
-    /// A read of a record the subject owns: `admission` and `disclosure`, with
-    /// the subject's Auth user as target in each phase.
-    pub fn owned_read(name: &str, target_types: &[&str]) -> Self {
-        Self { owner: true, ..Self::read(name, target_types) }
-    }
-
-    /// A mutation of a record the subject owns: all three phases, with the
-    /// subject's Auth user as target in each phase.
-    pub fn owned_mutation(name: &str, target_types: &[&str]) -> Self {
-        Self { owner: true, ..Self::mutation(name, target_types, false) }
-    }
 }
 
 /// The audiences this service admits, each with its fixed operations.
@@ -157,8 +145,8 @@ impl Registry {
             .with_audience(
                 SIGN_STAFF_AUDIENCE,
                 vec![
-                    Operation::owned_mutation("sign.submission.send", &["sign_submission"]),
-                    Operation::owned_read("sign.submission.read", &["sign_submission"]),
+                    Operation::mutation_user_all("sign.submission.send", &["sign_submission"]),
+                    Operation::read_user_all("sign.submission.read", &["sign_submission"]),
                     // create: the draft is new; the product assigns its owner.
                     // Owner is not known at Admission; required at Effect/Disclosure.
                     Operation::mutation("sign.draft.create", &["sign_draft"], true),
@@ -170,10 +158,25 @@ impl Registry {
                     // drafts are listed and must be supplied in every phase.
                     Operation::read_user_all("sign.draft.list", &["sign_installation"]),
                     Operation::mutation_user_all("sign.draft.delete", &["sign_draft"]),
+                    Operation::read_user_all("sign.record.list", &["sign_installation"]),
+                    Operation::read_user_all("sign.record.read", &["sign_record"]),
+                    Operation::mutation_user_all("sign.record.delete", &["sign_record"]),
                 ],
             )
-            // linchpin-web's session gate: a token proves only a live session and admits no operation.
-            .with_audience(LINCHPIN_WEB_SESSION_AUDIENCE, vec![])
+            .with_audience(
+                AI_AUDIENCE,
+                vec![
+                    Operation::read("ai.activity.read", &["ai_installation"]),
+                    Operation::read("ai.provider.read", &["ai_installation"]),
+                    Operation::mutation("ai.provider.connect", &["ai_installation"], false),
+                    Operation::mutation("ai.provider.disconnect", &["ai_installation"], false),
+                    Operation::read("ai.model.read", &["ai_installation"]),
+                    Operation::mutation("ai.model.update", &["ai_installation"], false),
+                    Operation::mutation("ai.model.test", &["ai_installation"], false),
+                ],
+            )
+            // linchpin-app's session gate: a token proves only a live session and admits no operation.
+            .with_audience(LINCHPIN_APP_SESSION_AUDIENCE, vec![])
     }
 
     pub fn has_audience(&self, audience: &str) -> bool {
@@ -193,8 +196,10 @@ pub const SIGN_AUDIENCE: &str = "linchpin:sign:management";
 pub const SHARE_STAFF_AUDIENCE: &str = "linchpin:share:staff";
 /// The audience of Sign staff PWA submission operations.
 pub const SIGN_STAFF_AUDIENCE: &str = "linchpin:sign:staff";
-/// The audience linchpin-web exchanges a browser session for, to check it is live (ADR 0014).
-pub const LINCHPIN_WEB_SESSION_AUDIENCE: &str = "linchpin:web:session";
+/// The audience of AI management (administrator operations, ADR 0023 T3).
+pub const AI_AUDIENCE: &str = "linchpin:ai:management";
+/// The audience linchpin-app exchanges a browser session for, to check it is live (ADR 0014).
+pub const LINCHPIN_APP_SESSION_AUDIENCE: &str = "linchpin:app:session";
 
 /// A delegated credential as issued. Debug never shows the token.
 pub struct Delegated {
@@ -401,7 +406,7 @@ impl Store {
             .optional()?;
         let Some((session_id, user_id, abs_exp, is_admin)) = row else { return Err(AuthError::ChallengeRejected) };
         // Management audiences require an administrator.
-        let management_audience = matches!(audience, SHARE_AUDIENCE | SIGN_AUDIENCE);
+        let management_audience = matches!(audience, SHARE_AUDIENCE | SIGN_AUDIENCE | AI_AUDIENCE);
         if management_audience && !is_admin {
             return Err(AuthError::AdminRequired);
         }
@@ -611,7 +616,7 @@ impl Store {
                 if !found.is_some_and(|(active, firm)| active && firm == FIRM_KEY) {
                     return deny(DenyReason::TargetUserInactive);
                 }
-                // Policy version 3: on Sign staff, a member acts on another
+                // Policy version 4: on Sign staff, a member acts on another
                 // member's target only through a live administrator-granted
                 // link. An administrator has no implicit link. The link check
                 // runs whenever auth_user_id is validated (all phases for

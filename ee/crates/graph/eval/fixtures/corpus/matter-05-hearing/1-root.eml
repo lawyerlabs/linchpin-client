@@ -1,0 +1,22 @@
+From: Heidi Example <heidi@firm.example>
+To: Ivan Example <ivan@vendor.example>
+Date: Thu, 13 Mar 2025 10:00:00 +0000
+Message-ID: <matter-1@x.example>
+Subject: Matter update
+Content-Type: multipart/mixed; boundary="corpus-boundary"
+
+--corpus-boundary
+Content-Type: text/plain; charset="us-ascii"
+
+Ivan,
+
+See attached / details below.
+
+Heidi
+--corpus-boundary
+Content-Type: text/plain; name="bundle.txt"
+Content-Disposition: attachment; filename="bundle.txt"
+Content-Transfer-Encoding: base64
+
+SGVhcmluZyBidW5kbGUuIEhlYXJpbmcgb24gMjAgTWFyY2ggMjAyNS4MV2l0bmVzcyBsaXN0IGF0dGFjaGVkLg==
+--corpus-boundary--

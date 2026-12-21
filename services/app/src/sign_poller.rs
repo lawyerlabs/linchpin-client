@@ -1,0 +1,606 @@
+//! Background poller: reads active submissions, advances lifecycle state,
+//! sends invitations and owner notices, files completed records.
+//!
+//! Authority: no session, no Auth check. Acts only on the Send snapshot.
+//! Never sends to any address not in the snapshot.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::{
+    firm_sign::{ArtifactKind, EnvelopeState, FirmError, FirmForward, SignerStatus},
+    sign_drafts::{
+        DraftStore, LedgerKind, LedgerOutcome, LedgerSlot, SendSnapshot, SignerProgress, SignerState, SubmissionOutcome, SubmissionStatus,
+    },
+    sign_mail::{self, DeliveryOutcome, OwnerNoticeEvent},
+};
+use linchpin_sendmail::MailTransport;
+
+fn now_utc() -> chrono::DateTime<chrono::Utc> {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    chrono::DateTime::from_timestamp(secs, 0).unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).unwrap())
+}
+
+pub fn poll_once(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, mail: &Arc<dyn MailTransport>) -> (usize, usize, usize, usize) {
+    let active = match drafts.active_submissions() {
+        Ok(v) => v,
+        Err(e) => {
+            log::warn!("sign poller: failed to list active submissions: {e:?}");
+            return (0, 0, 0, 1);
+        }
+    };
+    let mut checked = 0;
+    let mut invitations = 0;
+    let mut files = 0;
+    let mut errors = 0;
+    for id in active {
+        match poll_submission(drafts, firm, mail, &id) {
+            Ok((inv, fi)) => {
+                checked += 1;
+                invitations += inv;
+                files += fi;
+            }
+            Err(()) => errors += 1,
+        }
+    }
+    (checked, invitations, files, errors)
+}
+
+fn poll_submission(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, mail: &Arc<dyn MailTransport>, id: &str) -> Result<(usize, usize), ()> {
+    let draft = drafts.read(id).map_err(|e| {
+        log::warn!("sign poller {id}: read failed: {e:?}");
+    })?;
+    let Some(sub) = &draft.submission else { return Ok((0, 0)) };
+    let Some(snapshot) = &sub.snapshot else { return Ok((0, 0)) };
+    let snapshot = snapshot.clone();
+    let request_id = sub.request_id.clone();
+    match sub.status {
+        SubmissionStatus::OutcomeUnknown => poll_outcome_unknown(drafts, firm, id, &draft.owner, &request_id, sub.body_hash),
+        SubmissionStatus::Accepted | SubmissionStatus::InProgress => poll_in_progress(drafts, firm, mail, id, &draft.owner, &request_id, &snapshot),
+        SubmissionStatus::Completed => poll_completed(drafts, firm, mail, id, &draft.owner, &request_id, &snapshot),
+        _ => Ok((0, 0)),
+    }
+}
+
+fn poll_outcome_unknown(
+    drafts: &Arc<DraftStore>,
+    firm: &Arc<dyn FirmForward>,
+    id: &str,
+    owner: &str,
+    request_id: &str,
+    body_hash: [u8; 32],
+) -> Result<(usize, usize), ()> {
+    let reply = match firm.send(crate::firm_sign::Request {
+        method: crate::firm_sign::Method::Get,
+        submission_id: request_id,
+        user_id: owner,
+        body: &[],
+        owner_id: None,
+        actor_id: None,
+    }) {
+        Ok(r) => r,
+        Err(_) => return Ok((0, 0)),
+    };
+    #[derive(serde::Deserialize)]
+    struct Wire {
+        request_id: Option<String>,
+        snapshot_sha256: Option<String>,
+        status: Option<String>,
+        reason: Option<String>,
+    }
+    let Ok(wire) = serde_json::from_slice::<Wire>(&reply.body) else { return Ok((0, 0)) };
+    let hash: String = body_hash.iter().map(|n| format!("{n:02x}")).collect();
+    if wire.request_id.as_deref() != Some(request_id) || wire.snapshot_sha256.as_deref() != Some(hash.as_str()) {
+        return Ok((0, 0));
+    }
+    let outcome = match (reply.status, wire.status.as_deref(), wire.reason.as_deref()) {
+        (200, Some("send_accepted"), Some("")) => Some(SubmissionOutcome::Accepted { request_id: request_id.to_owned(), body_hash }),
+        (429, Some("rejected"), Some("allowance_exhausted")) => Some(SubmissionOutcome::Rejected),
+        (
+            400 | 409 | 413 | 415,
+            Some("rejected"),
+            Some(
+                "invalid_request"
+                | "invalid_package"
+                | "not_canonical"
+                | "invalid_pdf"
+                | "pdf_hash_mismatch"
+                | "pdf_too_large"
+                | "destination_mismatch"
+                | "unsupported_media_type",
+            ),
+        ) => Some(SubmissionOutcome::Rejected),
+        _ => None,
+    };
+    if let Some(outcome) = outcome {
+        let _ = drafts.resolve_submission(id, owner, request_id, outcome);
+    }
+    Ok((0, 0))
+}
+
+fn ledger_has(drafts: &DraftStore, id: &str, kind: LedgerKind, slot: LedgerSlot) -> bool {
+    drafts.read(id).ok().and_then(|d| d.submission).is_some_and(|s| s.ledger.iter().any(|e| e.kind == kind && e.slot == slot))
+}
+
+fn poll_in_progress(
+    drafts: &Arc<DraftStore>,
+    firm: &Arc<dyn FirmForward>,
+    mail: &Arc<dyn MailTransport>,
+    id: &str,
+    owner: &str,
+    request_id: &str,
+    snapshot: &SendSnapshot,
+) -> Result<(usize, usize), ()> {
+    let ext = match firm.recipients_extended(request_id, owner) {
+        Ok(v) => v,
+        Err(FirmError::NotAccepted) => return Ok((0, 0)),
+        Err(FirmError::Throttled) => {
+            log::warn!("sign poller {id}: throttled");
+            return Err(());
+        }
+        Err(e) => {
+            log::warn!("sign poller {id}: recipients_extended failed: {e:?}");
+            return Err(());
+        }
+    };
+    // Snapshot match by order and mailbox before sending anything.
+    if ext.recipients.len() != snapshot.signers.len() || ext.recipients.iter().zip(&snapshot.signers).any(|(r, s)| r.email != s.mailbox) {
+        log::warn!("sign poller {id}: recipient mismatch, sending nothing");
+        return Ok((0, 0));
+    }
+    let progress: Vec<SignerProgress> = ext
+        .recipients
+        .iter()
+        .enumerate()
+        .map(|(i, r)| SignerProgress {
+            slot: i as u8,
+            state: match r.status {
+                SignerStatus::Waiting => SignerState::Waiting,
+                SignerStatus::Pending => SignerState::Pending,
+                SignerStatus::Signed => SignerState::Signed,
+                SignerStatus::Declined => SignerState::Declined,
+                SignerStatus::Expired => SignerState::Expired,
+            },
+            signed_at: r.signed_at.as_deref().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok().map(|t| t.with_timezone(&chrono::Utc))),
+        })
+        .collect();
+    let _ = drafts.update_signer_progress(id, owner, request_id, progress, now_utc());
+    let _ = drafts.advance_to_in_progress(id, owner, request_id);
+    match ext.state {
+        EnvelopeState::Completed => {
+            let _ = drafts.advance_to_completed(id, owner, request_id);
+            return Ok((0, 0));
+        }
+        EnvelopeState::Declined | EnvelopeState::Expired | EnvelopeState::Cancelled => {
+            let status = match ext.state {
+                EnvelopeState::Declined => SubmissionStatus::Declined,
+                EnvelopeState::Expired => SubmissionStatus::Expired,
+                _ => SubmissionStatus::Cancelled,
+            };
+            let _ = drafts.close_submission(id, owner, request_id, status);
+            send_owner_notice_once(drafts, mail, id, owner, request_id, snapshot, ext.state);
+            return Ok((0, 0));
+        }
+        EnvelopeState::InProgress => {}
+    }
+    let mut sent = 0;
+    for (slot, r) in ext.recipients.iter().enumerate() {
+        if r.status != SignerStatus::Pending {
+            continue;
+        }
+        let slot = LedgerSlot::Index(slot as u8);
+        if ledger_has(drafts, id, LedgerKind::Invitation, slot) {
+            continue;
+        }
+        let link = match firm.recipient_link(request_id, owner, r.id) {
+            Ok(l) => l,
+            Err(FirmError::NotYourTurn) => continue,
+            Err(_) => continue,
+        };
+        if drafts.reserve_ledger_entry(id, owner, request_id, LedgerKind::Invitation, slot).is_err() {
+            continue;
+        }
+        let outcome = sign_mail::send_invitation(
+            mail.as_ref(),
+            &snapshot.owner_name,
+            &snapshot.owner_mailbox,
+            &r.email,
+            &link,
+            &snapshot.invitation_subject,
+            &snapshot.invitation_message,
+        );
+        let _ = drafts.finish_ledger_entry(id, owner, request_id, LedgerKind::Invitation, slot, map_outcome(outcome));
+        sent += 1;
+    }
+    Ok((sent, 0))
+}
+
+fn map_outcome(o: DeliveryOutcome) -> LedgerOutcome {
+    match o {
+        DeliveryOutcome::Accepted => LedgerOutcome::Accepted,
+        DeliveryOutcome::Failed => LedgerOutcome::Failed,
+        DeliveryOutcome::Uncertain => LedgerOutcome::Uncertain,
+    }
+}
+
+fn send_owner_notice_once(
+    drafts: &Arc<DraftStore>,
+    mail: &Arc<dyn MailTransport>,
+    id: &str,
+    owner: &str,
+    request_id: &str,
+    snapshot: &SendSnapshot,
+    state: EnvelopeState,
+) {
+    let slot = LedgerSlot::Index(0);
+    if ledger_has(drafts, id, LedgerKind::OwnerNotice, slot) {
+        return;
+    }
+    if drafts.reserve_ledger_entry(id, owner, request_id, LedgerKind::OwnerNotice, slot).is_err() {
+        return;
+    }
+    let event = match state {
+        EnvelopeState::Declined => OwnerNoticeEvent::Declined,
+        EnvelopeState::Expired => OwnerNoticeEvent::Expired,
+        _ => OwnerNoticeEvent::Cancelled,
+    };
+    let signer = snapshot.signers.first().map(|s| s.name.as_str()).unwrap_or("");
+    let outcome = sign_mail::send_owner_notice(
+        mail.as_ref(),
+        &snapshot.owner_name,
+        &snapshot.owner_mailbox,
+        &snapshot.owner_mailbox,
+        &snapshot.invitation_subject,
+        signer,
+        event,
+    );
+    let _ = drafts.finish_ledger_entry(id, owner, request_id, LedgerKind::OwnerNotice, slot, map_outcome(outcome));
+}
+
+fn poll_completed(
+    drafts: &Arc<DraftStore>,
+    firm: &Arc<dyn FirmForward>,
+    mail: &Arc<dyn MailTransport>,
+    id: &str,
+    owner: &str,
+    request_id: &str,
+    snapshot: &SendSnapshot,
+) -> Result<(usize, usize), ()> {
+    let mut hashes = HashMap::new();
+    let mut signed_bytes: Option<Vec<u8>> = None;
+    let record_store = crate::sign_records::RecordStore::new(drafts.records_dir(), Arc::clone(drafts));
+    for kind in [ArtifactKind::Signed, ArtifactKind::Certificate, ArtifactKind::AuditLog] {
+        let reply = firm.artifact(request_id, owner, kind).map_err(|e| {
+            log::warn!("sign poller {id}: artifact {kind:?} failed: {e:?}");
+        })?;
+        if crate::firm_sign::sha256_hex(&reply.bytes) != reply.sha256_hex {
+            log::warn!("sign poller {id}: hash mismatch for {kind:?}, filing nothing");
+            return Err(());
+        }
+        if kind == ArtifactKind::Signed {
+            signed_bytes = Some(reply.bytes.clone());
+        }
+        hashes.insert(kind.as_path().to_owned(), reply.sha256_hex.clone());
+        record_store.write_artifact(id, kind, &reply.bytes).map_err(|_| ())?;
+    }
+    let now = now_utc();
+    let meta = crate::sign_records::RecordMeta {
+        id: id.to_owned(),
+        owner_id: owner.to_owned(),
+        sender_id: snapshot.sender_user_id.clone(),
+        title: snapshot.invitation_subject.clone(),
+        signing_order: snapshot.signing_order.clone(),
+        completed_at: Some(now.to_rfc3339()),
+        filed_at: now.to_rfc3339(),
+        signers: snapshot
+            .signers
+            .iter()
+            .map(|s| crate::sign_records::SignerMeta { name: s.name.clone(), email: s.mailbox.clone(), signed_at: None })
+            .collect(),
+        artifact_sha256: hashes,
+    };
+    record_store.write_meta(id, &meta).map_err(|_| ())?;
+    drafts.mark_filed(id, owner, request_id).map_err(|_| ())?;
+    // Completed copies: signers, owner, sender if different.
+    let mut targets: Vec<(LedgerSlot, &str, String)> =
+        snapshot.signers.iter().enumerate().map(|(i, s)| (LedgerSlot::Index(i as u8), s.name.as_str(), s.mailbox.clone())).collect();
+    targets.push((LedgerSlot::Owner, snapshot.owner_name.as_str(), snapshot.owner_mailbox.clone()));
+    if snapshot.sender_mailbox != snapshot.owner_mailbox {
+        targets.push((LedgerSlot::Sender, snapshot.sender_name.as_str(), snapshot.sender_mailbox.clone()));
+    }
+    for (slot, to_name, to) in targets {
+        if ledger_has(drafts, id, LedgerKind::CompletedCopy, slot) {
+            continue;
+        }
+        if drafts.reserve_ledger_entry(id, owner, request_id, LedgerKind::CompletedCopy, slot).is_err() {
+            continue;
+        }
+        let outcome = sign_mail::send_completed_copy(
+            mail.as_ref(),
+            &sign_mail::CompletedCopy {
+                to_name,
+                to_mailbox: &to,
+                reply_to_mailbox: &snapshot.owner_mailbox,
+                title: &snapshot.invitation_subject,
+                firm_name: &snapshot.owner_name,
+                owner_name: &snapshot.owner_name,
+                completed_at: now,
+                signed_pdf_bytes: signed_bytes.as_deref(),
+            },
+        );
+        let _ = drafts.finish_ledger_entry(id, owner, request_id, LedgerKind::CompletedCopy, slot, map_outcome(outcome));
+    }
+    Ok((0, 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::firm_sign::{ArtifactReply, Destination, Recipient, RecipientExtended, RecipientsExtended, Request, SigningOrder};
+    use crate::share::Reply;
+    use crate::sign_drafts::SnapshotSigner;
+    use linchpin_sendmail::MailError;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    const OWNER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn test_store() -> Arc<DraftStore> {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("linchpin-poller-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Arc::new(DraftStore::open(&dir).unwrap())
+    }
+
+    fn snapshot(signers: &[(&str, &str)]) -> SendSnapshot {
+        SendSnapshot {
+            owner_name: "Owner One".into(),
+            owner_mailbox: "owner@example.test".into(),
+            sender_user_id: OWNER.into(),
+            sender_name: "Owner One".into(),
+            sender_mailbox: "owner@example.test".into(),
+            invitation_subject: "Please sign".into(),
+            invitation_message: "Please sign the document.".into(),
+            signing_order: "sequential".into(),
+            signers: signers.iter().map(|(name, mailbox)| SnapshotSigner { name: name.to_string(), mailbox: mailbox.to_string() }).collect(),
+        }
+    }
+
+    /// Creates an accepted submission with a Send snapshot, as Send leaves it.
+    fn accepted(store: &DraftStore, signers: &[(&str, &str)]) -> (String, String) {
+        let d = store.create(OWNER, OWNER, b"%PDF".to_vec(), serde_json::json!({})).unwrap();
+        let start = store.start_submission(&d.id, OWNER, &d.revision, |_, _| Ok(b"{}".to_vec())).unwrap();
+        store
+            .resolve_submission(
+                &d.id,
+                OWNER,
+                &start.submission.request_id,
+                SubmissionOutcome::Accepted { request_id: start.submission.request_id.clone(), body_hash: start.submission.body_hash },
+            )
+            .unwrap();
+        store.set_submission_snapshot(&d.id, OWNER, &start.submission.request_id, snapshot(signers)).unwrap();
+        (d.id, start.submission.request_id)
+    }
+
+    fn ext(state: EnvelopeState, order: SigningOrder, recipients: Vec<(u64, &str, i32, SignerStatus)>) -> RecipientsExtended {
+        RecipientsExtended {
+            state,
+            signing_order: order,
+            recipients: recipients
+                .into_iter()
+                .map(|(id, email, signing_order, status)| RecipientExtended {
+                    id,
+                    email: email.into(),
+                    signing_order,
+                    status,
+                    signed_at: (status == SignerStatus::Signed).then(|| "2026-12-20T15:04:05Z".to_string()),
+                })
+                .collect(),
+        }
+    }
+
+    struct FakeFirm {
+        extended: std::sync::Mutex<RecipientsExtended>,
+        link_error: std::sync::Mutex<bool>,
+        artifacts: std::sync::Mutex<std::collections::HashMap<ArtifactKind, (Vec<u8>, String)>>,
+    }
+
+    impl FakeFirm {
+        fn new(extended: RecipientsExtended) -> Self {
+            Self {
+                extended: std::sync::Mutex::new(extended),
+                link_error: std::sync::Mutex::new(false),
+                artifacts: std::sync::Mutex::new(Default::default()),
+            }
+        }
+        fn set(&self, extended: RecipientsExtended) {
+            *self.extended.lock().unwrap() = extended;
+        }
+        fn with_artifact(&self, kind: ArtifactKind, bytes: &[u8], good_sha: bool) {
+            let sha = if good_sha { crate::firm_sign::sha256_hex(bytes) } else { "0".repeat(64) };
+            self.artifacts.lock().unwrap().insert(kind, (bytes.to_vec(), sha));
+        }
+    }
+
+    impl FirmForward for FakeFirm {
+        fn send(&self, _request: Request<'_>) -> Result<Reply, FirmError> {
+            Err(FirmError::Unknown)
+        }
+        fn destination(&self, _user: &str) -> Result<Destination, FirmError> {
+            Err(FirmError::Unknown)
+        }
+        fn recipients(&self, _id: &str, _user: &str) -> Result<Vec<Recipient>, FirmError> {
+            Err(FirmError::Unknown)
+        }
+        fn recipient_link(&self, _id: &str, _user: &str, recipient: u64) -> Result<zeroize::Zeroizing<String>, FirmError> {
+            if *self.link_error.lock().unwrap() {
+                return Err(FirmError::NotYourTurn);
+            }
+            Ok(zeroize::Zeroizing::new(format!("https://sign.example.test/sign/{recipient}")))
+        }
+        fn recipients_extended(&self, _id: &str, _user: &str) -> Result<RecipientsExtended, FirmError> {
+            Ok(self.extended.lock().unwrap().clone())
+        }
+        fn artifact(&self, _id: &str, _user: &str, kind: ArtifactKind) -> Result<ArtifactReply, FirmError> {
+            self.artifacts
+                .lock()
+                .unwrap()
+                .get(&kind)
+                .map(|(bytes, sha)| ArtifactReply { bytes: bytes.clone(), sha256_hex: sha.clone() })
+                .ok_or(FirmError::Unknown)
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeMail {
+        sent: std::sync::Mutex<Vec<(String, String)>>,
+    }
+    impl MailTransport for FakeMail {
+        fn deliver(&self, recipient: &str, message: &str) -> Result<(), MailError> {
+            self.sent.lock().unwrap().push((recipient.to_owned(), message.to_owned()));
+            Ok(())
+        }
+    }
+
+    fn poll(store: &Arc<DraftStore>, firm: &Arc<FakeFirm>, mail: &Arc<FakeMail>) -> (usize, usize, usize, usize) {
+        let firm: Arc<dyn FirmForward> = Arc::<FakeFirm>::clone(firm);
+        let mail: Arc<dyn MailTransport> = Arc::<FakeMail>::clone(mail);
+        poll_once(store, &firm, &mail)
+    }
+
+    fn ledger(store: &DraftStore, id: &str) -> Vec<(LedgerKind, LedgerSlot, Option<LedgerOutcome>)> {
+        store.read(id).unwrap().submission.unwrap().ledger.into_iter().map(|e| (e.kind, e.slot, e.outcome)).collect()
+    }
+
+    #[test]
+    fn sequential_invitations_follow_earlier_signatures_once() {
+        let store = test_store();
+        let (id, _rid) =
+            accepted(&store, &[("Signer One", "one@example.test"), ("Signer Two", "two@example.test"), ("Signer Three", "three@example.test")]);
+        let firm = Arc::new(FakeFirm::new(ext(
+            EnvelopeState::InProgress,
+            SigningOrder::Sequential,
+            vec![
+                (11, "one@example.test", 1, SignerStatus::Pending),
+                (12, "two@example.test", 2, SignerStatus::Waiting),
+                (13, "three@example.test", 3, SignerStatus::Waiting),
+            ],
+        )));
+        let mail = Arc::new(FakeMail::default());
+        let (_, sent, _, _) = poll(&store, &firm, &mail);
+        assert_eq!(sent, 1);
+        assert_eq!(mail.sent.lock().unwrap().len(), 1);
+        assert_eq!(mail.sent.lock().unwrap()[0].0, "one@example.test");
+        // Restart-like second poll: no duplicate invitation.
+        let (_, sent, _, _) = poll(&store, &firm, &mail);
+        assert_eq!(sent, 0);
+        // First signer signed: only the second is invited.
+        firm.set(ext(
+            EnvelopeState::InProgress,
+            SigningOrder::Sequential,
+            vec![
+                (11, "one@example.test", 1, SignerStatus::Signed),
+                (12, "two@example.test", 2, SignerStatus::Pending),
+                (13, "three@example.test", 3, SignerStatus::Waiting),
+            ],
+        ));
+        let (_, sent, _, _) = poll(&store, &firm, &mail);
+        assert_eq!(sent, 1);
+        assert_eq!(mail.sent.lock().unwrap().len(), 2);
+        assert_eq!(mail.sent.lock().unwrap()[1].0, "two@example.test");
+        let entries = ledger(&store, &id);
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|(_, _, o)| *o == Some(LedgerOutcome::Accepted)));
+    }
+
+    #[test]
+    fn not_your_turn_is_not_a_failure_and_sends_nothing() {
+        let store = test_store();
+        let (id, _rid) = accepted(&store, &[("Signer One", "one@example.test")]);
+        let firm = Arc::new(FakeFirm::new(ext(
+            EnvelopeState::InProgress,
+            SigningOrder::Sequential,
+            vec![(11, "one@example.test", 1, SignerStatus::Pending)],
+        )));
+        *firm.link_error.lock().unwrap() = true;
+        let mail = Arc::new(FakeMail::default());
+        let (checked, _, _, errors) = poll(&store, &firm, &mail);
+        assert_eq!(checked, 1);
+        assert_eq!(errors, 0);
+        assert!(mail.sent.lock().unwrap().is_empty());
+        assert!(ledger(&store, &id).is_empty(), "no ledger entry for a refused turn");
+    }
+
+    #[test]
+    fn recipient_mismatch_sends_nothing() {
+        let store = test_store();
+        let (_id, _rid) = accepted(&store, &[("Signer One", "one@example.test")]);
+        let firm = Arc::new(FakeFirm::new(ext(
+            EnvelopeState::InProgress,
+            SigningOrder::Parallel,
+            vec![(11, "other@example.test", 1, SignerStatus::Pending)],
+        )));
+        let mail = Arc::new(FakeMail::default());
+        poll(&store, &firm, &mail);
+        assert!(mail.sent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn completion_files_artifacts_and_sends_each_completed_copy_once() {
+        let store = test_store();
+        let (id, rid) = accepted(&store, &[("Signer One", "one@example.test"), ("Signer Two", "two@example.test")]);
+        store.advance_to_completed(&id, OWNER, &rid).unwrap();
+        let firm = Arc::new(FakeFirm::new(ext(EnvelopeState::Completed, SigningOrder::Parallel, vec![])));
+        firm.with_artifact(ArtifactKind::Signed, b"signed-pdf", true);
+        firm.with_artifact(ArtifactKind::Certificate, b"certificate", true);
+        firm.with_artifact(ArtifactKind::AuditLog, b"audit-log", true);
+        let mail = Arc::new(FakeMail::default());
+        let (_, _, filed, _) = poll(&store, &firm, &mail);
+        assert_eq!(filed, 1);
+        let records = crate::sign_records::RecordStore::new(store.records_dir(), Arc::clone(&store));
+        let meta = records.read_meta(&id).unwrap().expect("filed record");
+        assert_eq!(meta.signers.len(), 2);
+        assert_eq!(records.read_artifact(&id, ArtifactKind::Signed).unwrap(), b"signed-pdf");
+        assert_eq!(records.read_artifact(&id, ArtifactKind::AuditLog).unwrap(), b"audit-log");
+        // Two signers plus the owner (sender is the owner).
+        assert_eq!(mail.sent.lock().unwrap().len(), 3);
+        // Filed requests leave the active set: a second poll sends nothing more.
+        let (_, _, filed, _) = poll(&store, &firm, &mail);
+        assert_eq!(filed, 0);
+        assert_eq!(mail.sent.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn hash_mismatch_files_nothing_and_keeps_completed_state() {
+        let store = test_store();
+        let (id, rid) = accepted(&store, &[("Signer One", "one@example.test")]);
+        store.advance_to_completed(&id, OWNER, &rid).unwrap();
+        let firm = Arc::new(FakeFirm::new(ext(EnvelopeState::Completed, SigningOrder::Parallel, vec![])));
+        firm.with_artifact(ArtifactKind::Signed, b"signed-pdf", false);
+        firm.with_artifact(ArtifactKind::Certificate, b"certificate", true);
+        firm.with_artifact(ArtifactKind::AuditLog, b"audit-log", true);
+        let mail = Arc::new(FakeMail::default());
+        let (_, _, filed, errors) = poll(&store, &firm, &mail);
+        assert_eq!(filed, 0);
+        assert_eq!(errors, 1);
+        let records = crate::sign_records::RecordStore::new(store.records_dir(), Arc::clone(&store));
+        assert!(!records.exists(&id));
+        assert_eq!(store.read(&id).unwrap().submission.unwrap().status, SubmissionStatus::Completed);
+    }
+
+    #[test]
+    fn decline_closes_and_sends_one_owner_notice() {
+        let store = test_store();
+        let (id, _rid) = accepted(&store, &[("Signer One", "one@example.test")]);
+        let firm =
+            Arc::new(FakeFirm::new(ext(EnvelopeState::Declined, SigningOrder::Parallel, vec![(11, "one@example.test", 1, SignerStatus::Declined)])));
+        let mail = Arc::new(FakeMail::default());
+        poll(&store, &firm, &mail);
+        assert_eq!(store.read(&id).unwrap().submission.unwrap().status, SubmissionStatus::Declined);
+        assert_eq!(mail.sent.lock().unwrap().len(), 1);
+        assert_eq!(mail.sent.lock().unwrap()[0].0, "owner@example.test");
+        poll(&store, &firm, &mail);
+        assert_eq!(mail.sent.lock().unwrap().len(), 1, "closed requests are not polled again");
+    }
+}

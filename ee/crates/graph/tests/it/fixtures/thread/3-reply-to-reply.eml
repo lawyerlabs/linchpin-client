@@ -1,0 +1,13 @@
+From: Carol Example <carol@example.org>
+To: Bob Example <bob@example.org>
+Cc: Alice Example <alice@example.com>
+Date: Wed, 5 Mar 2025 14:00:00 -0500
+Message-ID: <reply-3@example.org>
+In-Reply-To: <reply-2@example.org>
+References: <root-1@example.com> <reply-2@example.org>
+Subject: Re: Matter update
+
+I can attend the signing on Friday.
+
+Thanks,
+Carol

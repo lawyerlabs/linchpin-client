@@ -124,7 +124,7 @@ pub struct PrivateTls {
 }
 
 /// Email transport: the local sendmail-compatible executable or SMTP
-/// submission. One shape shared with linchpin-web `sign.mail`.
+/// submission. One shape shared with linchpin-app `sign.mail`.
 pub use linchpin_sendmail::MailDelivery as EmailDelivery;
 
 /// The deployment-owned startup configuration. Field names and validation

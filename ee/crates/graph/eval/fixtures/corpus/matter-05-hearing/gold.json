@@ -1,0 +1,90 @@
+{
+  "matter": "matter-05-hearing",
+  "entities": [
+    {
+      "type": "party",
+      "key": "heidi@firm.example",
+      "evidence": "heidi@firm.example"
+    },
+    {
+      "type": "party",
+      "key": "ivan@vendor.example",
+      "evidence": "ivan@vendor.example"
+    },
+    {
+      "type": "document",
+      "key": "bundle.txt",
+      "evidence": "bundle.txt"
+    }
+  ],
+  "relations": [
+    {
+      "subject": "heidi@firm.example",
+      "predicate": "sent",
+      "object": "source:1-root.eml",
+      "evidence": "heidi@firm.example"
+    },
+    {
+      "subject": "ivan@vendor.example",
+      "predicate": "received",
+      "object": "source:1-root.eml",
+      "evidence": "ivan@vendor.example"
+    },
+    {
+      "subject": "ivan@vendor.example",
+      "predicate": "sent",
+      "object": "source:2-reply.eml",
+      "evidence": "ivan@vendor.example"
+    },
+    {
+      "subject": "heidi@firm.example",
+      "predicate": "received",
+      "object": "source:2-reply.eml",
+      "evidence": "heidi@firm.example"
+    },
+    {
+      "subject": "bundle.txt",
+      "predicate": "attached_to",
+      "object": "source:1-root.eml",
+      "evidence": "bundle.txt"
+    }
+  ],
+  "events": [
+    {
+      "label": "Email sent",
+      "date": "2025-03-13",
+      "participants": [
+        "heidi@firm.example"
+      ],
+      "evidence": "Thu, 13 Mar 2025 10:00:00 +0000"
+    },
+    {
+      "label": "Email sent",
+      "date": "2025-03-14",
+      "participants": [
+        "ivan@vendor.example"
+      ],
+      "evidence": "Fri, 14 Mar 2025 10:00:00 +0000"
+    }
+  ],
+  "body_facts": [
+    {
+      "label": "Hearing",
+      "participants": [
+        "ivan@vendor.example"
+      ],
+      "evidence": "Hearing on 20 March 2025",
+      "date": "2025-03-20",
+      "source_span": {
+        "email": "1-root.eml",
+        "mime_part": [
+          1
+        ],
+        "start": 16,
+        "end": 40,
+        "sha256": "95d91d82d2564c9d5441b2391b5fd83bba3aa73ff68d7588980324b1aaa4fda1"
+      }
+    }
+  ],
+  "abstentions": []
+}

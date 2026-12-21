@@ -18,7 +18,7 @@ concurrent renames or mount changes. Host junctions, ownership, filesystem
 identity, permissions across service UIDs, capacity and Windows/Docker mount
 semantics are not qualified. Do not use this as a security boundary.
 
-The fixed draft mount suffixes `auth`, `share`, `linchpin-web`, `tailscale-staff`,
+The fixed draft mount suffixes `auth`, `share`, `app`, `tailscale-staff`,
 `tailscale-recipient` follow the inert deployment proposal. `share/blobs` is a
 synthetic choice for Share's required `--blobs` directory, not a published
 contract. Each is created if absent and checked by exclusive creation and
@@ -58,7 +58,7 @@ moment, not that a service can access it, or that writes are durable.
 `role.py` separately exercises exactly the Auth bootstrap and installation-init
 commands for a disposable synthetic fixture. It is **not** a complete firm
 installation or production installer. It generates only the fixed synthetic admin
-inputs; it does not create or validate Auth, Share or linchpin-web service
+inputs; it does not create or validate Auth, Share or app service
 configuration. In particular, its SQLite fixture assertions are not Auth's
 configuration validator, nor a stable Auth identity inspection API. Configuration,
 TLS, Share initialization, enrolment and readiness remain unimplemented.

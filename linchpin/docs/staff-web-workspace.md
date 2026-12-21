@@ -1,6 +1,6 @@
 # Linchpin web workspace
 
-The operator approved the [Linchpin Web workspace prototype](../plans/prototypes/current/staff-web-workspace.html)
+The operator approved the [Linchpin browser application workspace prototype](../plans/prototypes/current/staff-web-workspace.html)
 as the visual reference for the PWA. Open it directly in a browser. This
 document governs workspace behavior. The HTML shows the approved composition,
 typography, spacing and interaction examples. [ADR 0014](../../docs/adr/linchpin/0014-staff-browser-access.md)
@@ -70,7 +70,7 @@ governs the staff origin, Auth session and Share encryption.
 
 | Surface | What the prototype demonstrates | Runtime boundary |
 | --- | --- | --- |
-| Sign | Sample document navigation, illustrative field placement and draft review | The prototype itself sends nothing. The separately configurable browser Sign implementation has its own behavior and qualification boundaries; see the [Sign PWA spec](../../docs/specs/sign-pwa.md) and [deployment runbook](../../deploy/linchpin-web/README.md#browser-sign-optional-hosted-firm-service) for current limits. |
+| Sign | Sample document navigation, illustrative field placement and draft review | The prototype itself sends nothing. The separately configurable browser Sign implementation has its own behavior and qualification boundaries; see the [Sign PWA spec](../../docs/specs/sign-pwa.md) and [deployment runbook](../../deploy/app/README.md#browser-sign-optional-hosted-firm-service) for current limits. |
 | Share | Local image previews, file selection, link settings and simulated review/publish | The existing browser Share module owns encryption and real product operations. The prototype sends no files and creates no usable link. |
 | Profile and Settings | Sample identity, plan and usage, and shell controls | Real membership, plan activation and protected operations are governed by Auth and the product services. |
 | Assistant | Persistent placement and unavailable state | There is no enabled chat, model call or conversation storage in the prototype. |

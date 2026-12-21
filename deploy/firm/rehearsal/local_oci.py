@@ -5,7 +5,7 @@ import json
 import re
 import tarfile
 
-ROLES = ('linchpin-web', 'auth', 'share', 'init', 'backup', 'tailscale')
+ROLES = ('app', 'auth', 'share', 'init', 'backup', 'tailscale')
 MANIFEST = 'application/vnd.oci.image.manifest.v1+json'
 CONFIG = 'application/vnd.oci.image.config.v1+json'
 _DOCKER_MANIFEST = 'application/vnd.docker.distribution.manifest.v2+json'

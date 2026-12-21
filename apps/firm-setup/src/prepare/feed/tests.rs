@@ -117,3 +117,56 @@ fn missing_protected_credential_fails_before_network() {
     let feed = HttpsReleaseFeed::new("https://example.invalid", DEPLOYMENT, Missing).unwrap();
     assert_eq!(feed.fetch_current(), Err(FeedError::CredentialUnavailable));
 }
+
+struct FixedFeed(Vec<u8>);
+impl ReleaseFeed for FixedFeed {
+    fn fetch_current(&self) -> Result<Vec<u8>, FeedError> {
+        Ok(self.0.clone())
+    }
+}
+struct DeadFeed;
+impl ReleaseFeed for DeadFeed {
+    fn fetch_current(&self) -> Result<Vec<u8>, FeedError> {
+        Err(FeedError::Denied)
+    }
+}
+
+/// Every file in `path` and its bytes, so a check that must not mutate state can be compared.
+fn state_files(path: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
+    let mut files: Vec<_> = std::fs::read_dir(path)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (entry.file_name(), std::fs::read(entry.path()).unwrap())
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn update_check_admits_newer_and_refuses_without_mutating_state() {
+    use crate::release::tests::{synthetic_envelope, verify_synthetic};
+    use crate::release_state::PreparationGuard;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let current = synthetic_envelope(7, "seven", "published");
+    {
+        let guard = PreparationGuard::acquire(path).unwrap();
+        guard.record_with(&current, verify_synthetic).unwrap();
+    }
+    let before = state_files(path);
+
+    let newer = FixedFeed(synthetic_envelope(8, "eight", "published"));
+    assert_eq!(check_for_update_with(&newer, path, verify_synthetic).unwrap().manifest().release_id, "eight");
+    assert_eq!(state_files(path), before, "admitting a newer release must not mutate accepted-release state");
+    assert!(matches!(check_for_update_with(&FixedFeed(current), path, verify_synthetic), Err(CheckError::Select(SelectError::Replay))));
+    assert!(matches!(
+        check_for_update_with(&FixedFeed(synthetic_envelope(8, "eight", "withdrawn")), path, verify_synthetic),
+        Err(CheckError::Select(SelectError::Withdrawn))
+    ));
+    assert!(matches!(check_for_update_with(&DeadFeed, path, verify_synthetic), Err(CheckError::Feed(FeedError::Denied))));
+
+    assert_eq!(state_files(path), before, "a read-only update check must not mutate accepted-release state");
+}

@@ -265,7 +265,7 @@ async fn page_for(browser: &Browser, path: &str, uri: &axum::http::Uri, headers:
         "/native/authorize" => native_authorize_page(browser, headers, uri.query().unwrap_or_default()).await,
         "/native/session" => native_session(browser, headers).await,
         "/native/admin/users" => native_staff_directory(browser, headers, uri.query()).await,
-        // Admin lives in linchpin-web now (#405). Anonymous and staff requests get the same redirect; the target enforces admin_gate.
+        // Admin lives in linchpin-app now (#405). Anonymous and staff requests get the same redirect; the target enforces admin_gate.
         "/admin" | "/admin/links" => (StatusCode::SEE_OTHER, [(header::LOCATION, "/app/admin/people")]).into_response(),
         "/passkeys" => passkeys_page(browser, headers).await,
         _ => StatusCode::NOT_FOUND.into_response(),
@@ -360,7 +360,7 @@ fn set_cookie(response: &mut Response, name: &str, value: &str, age: u32) {
     }
 }
 
-/// The wheel mark, served same-origin by the staff app (linchpin-web `BRAND_MARK`),
+/// The wheel mark, served same-origin by the staff app (linchpin-app `BRAND_MARK`),
 /// so Auth and the PWA show the same mark without duplicating the asset.
 const MARK: &str = r#"<img class="mark" src="/app/linchpin-favicon.svg" alt="" aria-hidden="true">"#;
 
@@ -1200,7 +1200,7 @@ struct SessionDelegateRequest {
 /// `POST /internal/v1/session/delegate` (ADR 0014, #275).
 /// Issues a short-lived delegated credential from a live browser session.
 /// Requires the same service-credential Bearer as `/internal/v1/admission/check`.
-/// The session token never reaches the browser; `linchpin-web` calls this
+/// The session token never reaches the browser; `linchpin-app` calls this
 /// server-side and forwards only the resulting delegated token (or a 401).
 async fn session_delegate_handler(browser: &Browser, headers: &HeaderMap, body: Body) -> Response {
     if !browser.admission {
@@ -1403,8 +1403,8 @@ fn members_error(error: &AuthError) -> Response {
     json_reply(status, serde_json::json!({ "error": code }).to_string())
 }
 
-/// `POST /internal/v1/members/*` (#381). `linchpin-web` calls these server-side
-/// with its `linchpin:web:session` service credential and the browser's session
+/// `POST /internal/v1/members/*` (#381). `linchpin-app` calls these server-side
+/// with its `linchpin:app:session` service credential and the browser's session
 /// token; the store re-checks that session as an active administrator inside
 /// each transaction, so the service credential alone grants nothing.
 async fn members_handler(browser: &Browser, operation: &str, headers: &HeaderMap, body: Body) -> Response {
@@ -1429,7 +1429,7 @@ struct Members<'a> {
 }
 
 impl Members<'_> {
-    /// `Err(None)`: the service credential is not bound to `linchpin:web:session`.
+    /// `Err(None)`: the service credential is not bound to `linchpin:app:session`.
     async fn store<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&mut Store) -> Result<T, AuthError> + Send + 'static,
@@ -1438,7 +1438,7 @@ impl Members<'_> {
         match self
             .browser
             .store(move |s| {
-                if !s.service_credential_bound(&service, crate::store::admission::LINCHPIN_WEB_SESSION_AUDIENCE)? {
+                if !s.service_credential_bound(&service, crate::store::admission::LINCHPIN_APP_SESSION_AUDIENCE)? {
                     return Ok(None);
                 }
                 operation(s).map(Some)

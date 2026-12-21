@@ -45,6 +45,9 @@ pub enum SignOperation {
     DraftRead,
     DraftList,
     DraftDelete,
+    RecordList,
+    RecordRead,
+    RecordDelete,
 }
 
 impl SignOperation {
@@ -57,13 +60,17 @@ impl SignOperation {
             Self::DraftRead => "sign.draft.read",
             Self::DraftList => "sign.draft.list",
             Self::DraftDelete => "sign.draft.delete",
+            Self::RecordList => "sign.record.list",
+            Self::RecordRead => "sign.record.read",
+            Self::RecordDelete => "sign.record.delete",
         }
     }
 
     fn target_kind(self) -> &'static str {
         match self {
             Self::SubmissionSend | Self::SubmissionRead => "sign_submission",
-            Self::DraftList => "sign_installation",
+            Self::DraftList | Self::RecordList => "sign_installation",
+            Self::RecordRead | Self::RecordDelete => "sign_record",
             Self::DraftCreate | Self::DraftSave | Self::DraftRead | Self::DraftDelete => "sign_draft",
         }
     }
@@ -233,7 +240,7 @@ impl PlanAdmission {
         // Accept policy versions 1 to 3; v3 adds member links (#278).
         // shortcut: extend this set when a v4 is published, audit grants first.
         if response.version != 1
-            || !matches!(response.policy_version, 1..=3)
+            || !matches!(response.policy_version, 1..=4)
             || response.decided_at <= 0
             || response.auth_installation_id != self.issuer
             || response.request_id != request.request_id
@@ -286,7 +293,7 @@ impl SignAdmission {
         if !crate::secret::is_hex64(subject.expose()) || !plain_id(target_id) || owner.is_some_and(|id| !user_id(id)) {
             return Err(AdmissionError::Denied);
         }
-        if operation == SignOperation::DraftList && target_id != self.installation {
+        if matches!(operation, SignOperation::DraftList | SignOperation::RecordList) && target_id != self.installation {
             return Err(AdmissionError::Denied);
         }
         if operation.submission() && owner.is_none() {
@@ -321,7 +328,7 @@ impl SignAdmission {
         deadline: Instant,
     ) -> Result<SignGrant, AdmissionError> {
         if response.version != 1
-            || !matches!(response.policy_version, 1..=3)
+            || !matches!(response.policy_version, 1..=4)
             || response.decided_at <= 0
             || response.auth_installation_id != self.issuer
             || response.request_id != request.request_id
@@ -419,13 +426,15 @@ mod tests {
             "policy_version": 1, "decided_at": 1
         });
         assert!(client.validate(serde_json::from_value(wire.clone()).unwrap(), &request).is_ok());
-        // Policies v2 (#285) and v3 (#278) are accepted; an unknown version is refused.
+        // Policies v2 (#285), v3 (#278) and v4 (Sign record operations) are accepted; an unknown version is refused.
         wire["policy_version"] = json!(2);
         assert!(client.validate(serde_json::from_value(wire.clone()).unwrap(), &request).is_ok());
         // v3 (#278) is accepted. Plan decisions never carry owner_user_id (link decisions only).
         wire["policy_version"] = json!(3);
         assert!(client.validate(serde_json::from_value(wire.clone()).unwrap(), &request).is_ok());
         wire["policy_version"] = json!(4);
+        assert!(client.validate(serde_json::from_value(wire.clone()).unwrap(), &request).is_ok());
+        wire["policy_version"] = json!(5);
         assert_eq!(client.validate(serde_json::from_value(wire.clone()).unwrap(), &request), Err(AdmissionError::Unavailable));
         wire["policy_version"] = json!(1);
         for (field, bad) in [

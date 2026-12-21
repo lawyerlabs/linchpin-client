@@ -12,6 +12,6 @@ case "$(wasm-bindgen --version)" in
 esac
 output=${1:-target/staff-sign-module}
 build_target=$CARGO_TARGET_DIR
-cargo build --locked --release -p linchpin-web-sign-module --target wasm32-unknown-unknown
-wasm-bindgen --target web --no-typescript --out-name sign --out-dir "$output" "$build_target/wasm32-unknown-unknown/release/linchpin_web_sign_module.wasm"
+cargo build --locked --release -p linchpin-app-sign-module --target wasm32-unknown-unknown
+wasm-bindgen --target web --no-typescript --out-name sign --out-dir "$output" "$build_target/wasm32-unknown-unknown/release/linchpin_app_sign_module.wasm"
 printf 'Staff Sign module assets built in %s\n' "$output"

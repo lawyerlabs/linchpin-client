@@ -18,7 +18,7 @@ use super::{
 };
 
 pub const ADMIN_EMAIL: &str = "admin@example.invalid";
-const ROLES: [&str; 3] = ["auth", "linchpin-web", "share"];
+const ROLES: [&str; 3] = ["auth", "app", "share"];
 
 pub struct RunningPilot {
     pub onboarding_url: String,
@@ -299,7 +299,7 @@ pub fn start(
     let wslc = wslc_path()?;
     let helper = images.image_id("init").ok_or(PullError)?;
     let auth = images.image_id("auth").ok_or(PullError)?;
-    let web = images.image_id("linchpin-web").ok_or(PullError)?;
+    let web = images.image_id("app").ok_or(PullError)?;
     let share = images.image_id("share").ok_or(PullError)?;
     let prefix = format!("linchpin-{}", device.token);
     let fixture = format!("type=volume,source={prefix}-fixture,target=/fixture");
@@ -425,7 +425,7 @@ pub fn start(
                         &format!("{prefix}-{suffix}-web-credential"),
                         auth,
                         &[&auth_mount, &fixture],
-                        "linchpin:web:session",
+                        "linchpin:app:session",
                         &identity,
                         "/fixture/web.credential",
                     )?;
@@ -487,7 +487,7 @@ pub fn start(
                     journal.append(Event::AuthServiceContainerId(id)).map_err(journal_error)?;
                 }
                 Step::CreateWebContainer => {
-                    let id = create_service(&wslc, &format!("{prefix}-linchpin-web"), web, &network, mounts[1], args[1])?;
+                    let id = create_service(&wslc, &format!("{prefix}-app"), web, &network, mounts[1], args[1])?;
                     journal.append(Event::WebServiceContainerId(id)).map_err(journal_error)?;
                 }
                 Step::CreateShareContainer => {

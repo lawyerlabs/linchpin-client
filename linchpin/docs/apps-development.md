@@ -1,5 +1,10 @@
 # Linchpin apps development base
 
+> **Branch model note.** The branch narrative below is historical. For current
+> PR targets, follow `AGENTS.md` (`## This repository: Linchpin Client`): feature
+> and fix branches start from and target `origin/dev` in `lawyerlabs/linchpin-client`.
+> `prepare/linchpin-client` and `linchpin-apps-dev` are not development destinations.
+
 `linchpin-apps-dev` is the integration branch for Sign, Share, Admin, Auth and
 their supporting services. WordCraft and PDFCraft source lives elsewhere.
 Changes scoped to the extracted workspace target this branch. Monorepo `dev`
@@ -13,13 +18,13 @@ be unpublished, so verify their status before handing work to another clone.
 
 ## Current product and deployment guidance
 
-For browser UI work, use the [Linchpin Web workspace spec](staff-web-workspace.md)
+For browser UI work, use the [Linchpin browser application workspace spec](staff-web-workspace.md)
 and [approved prototype](../plans/prototypes/current/staff-web-workspace.html).
 The [prototype index](../plans/prototypes/README.md) records scope and precedence.
 
 The [ADR index](../../docs/adr/linchpin/INDEX.md) links the current staff PWA,
 Auth admission, firm stack and licensing decisions. The [workspace README](../../README.md)
-lists the current components. Use the [linchpin-web runbook](../../deploy/linchpin-web/README.md)
+lists the current components. Use the [linchpin-app runbook](../../deploy/app/README.md)
 for host-based qualification and the [Share operations runbook](../../docs/operations/share.md)
 for standalone Share qualification.
 
@@ -28,14 +33,14 @@ historical. See the [extraction checkpoint](../../docs/progress/2026-12-13-apps-
 and [native Sign review](ui-foundation/native-sign-review.md) for their context.
 Native Sign now has integrated preview and placement code. Browser Sign is
 tracked separately in #278. Share now includes its native sender, CLI,
-public recipient viewer and linchpin-web module.
+public recipient viewer and linchpin-app module.
 
 ## CI scope
 
 The Rust apps workflow selects affected Sign, Share and Admin packages and
 their dependencies. The Go signing and AI workflow services have separate
-path-filtered checks. Auth server and linchpin-web source do not yet have
-automatic Rust package groups on this branch. Linchpin Web coverage is tracked in
+path-filtered checks. Auth server and linchpin-app source do not yet have
+automatic Rust package groups on this branch. Linchpin browser application coverage is tracked in
 #334 (internal).
 
 The automatic workflows use the existing private Linux `local-ci` pool. Their
