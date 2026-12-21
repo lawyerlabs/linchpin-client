@@ -212,3 +212,59 @@ fn nested_attachment_occurrences_are_reported_separately() {
     assert!(report.outcomes.iter().all(|outcome| outcome.status == AttachmentStatus::Unsupported));
     assert!(!report.all_enumerated_converted());
 }
+
+fn eml_with_attachments(attachments: &[(&str, &str, &[u8])]) -> Vec<u8> {
+    use base64::Engine;
+    let parts: String = attachments.iter().map(|(ctype, name, bytes)| {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let wrapped: Vec<&str> = b64.as_bytes().chunks(76).map(|c| std::str::from_utf8(c).unwrap()).collect();
+        format!("--B\r\nContent-Type: {ctype}; name=\"{name}\"\r\nContent-Disposition: attachment; filename=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n", wrapped.join("\r\n"))
+    }).collect();
+    format!("From: alice@firm.example\r\nTo: bob@firm.example\r\nDate: Mon, 03 Mar 2025 10:00:00 +0000\r\nMessage-ID: <m3@firm.example>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"B\"\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\nSee attached.\r\n{}--B--\r\n", parts).into_bytes()
+}
+fn eml_with_two_attachments(first: (&str, &str, &[u8]), second: (&str, &str, &[u8])) -> Vec<u8> {
+    eml_with_attachments(&[first, second])
+}
+
+#[test]
+fn oversize_attachment_is_metadata_only_and_sibling_survives() {
+    let bytes = eml_with_two_attachments(
+        ("application/pdf", "good.pdf", &synthetic_pdf("Synthetic Agreement Note")),
+        ("application/octet-stream", "big.bin", &vec![0u8; (16 << 20) + 1]),
+    );
+    let mut graph = Graph::new();
+    let id = ingest_eml(&mut graph, "big.eml", &bytes).expect("ingest");
+    let report = convert_email_attachments(&mut graph, &id, &bytes).expect("report");
+    assert_eq!(report.outcomes[0].status, AttachmentStatus::Converted, "{:?}", report.outcomes[0]);
+    assert!(report.outcomes[0].source_id.is_some());
+    let big = &report.outcomes[1];
+    assert_eq!(big.status, AttachmentStatus::Error, "{big:?}");
+    assert!(big.error.as_deref().unwrap_or_default().contains("exceeds conversion size limits"));
+    assert!(big.source_id.is_some());
+    assert_eq!(big.regions_ingested, 0);
+}
+
+#[test]
+fn aggregate_limit_isolated_by_three_attachments_at_or_below_per_attachment_limit() {
+    // Each <= 16 MiB, so only the 32 MiB aggregate can reject the third.
+    let bytes = eml_with_attachments(&[
+        ("application/octet-stream", "first.bin", &vec![0u8; 16 << 20]),
+        ("application/octet-stream", "second.bin", &vec![0u8; 16 << 20]),
+        ("application/octet-stream", "third.bin", &[0u8]),
+    ]);
+    let mut graph = Graph::new();
+    let id = ingest_eml(&mut graph, "agg3.eml", &bytes).expect("ingest");
+    let report = convert_email_attachments(&mut graph, &id, &bytes).expect("report");
+    assert_eq!(report.outcomes.len(), 3);
+    for (i, outcome) in report.outcomes[..2].iter().enumerate() {
+        assert_eq!(outcome.status, AttachmentStatus::Unsupported, "attachment {i}: {outcome:?}");
+        assert!(outcome.source_id.is_some());
+        assert_eq!(outcome.regions_ingested, 0);
+    }
+    let third = &report.outcomes[2];
+    assert_eq!(third.name.as_deref(), Some("third.bin"));
+    assert_eq!(third.status, AttachmentStatus::Error, "{third:?}");
+    assert!(third.error.as_deref().unwrap_or_default().contains("exceeds conversion size limits"), "{third:?}");
+    assert!(third.source_id.is_some());
+    assert_eq!(third.regions_ingested, 0);
+}
