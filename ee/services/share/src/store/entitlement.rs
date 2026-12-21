@@ -45,16 +45,21 @@ pub(super) enum GrantSource {
 }
 
 /// What observation of the stored grants establishes for Share.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Observation {
     pub status: PlanStatus,
     pub expires_at: Option<i64>,
     pub monthly_limit: Option<u64>,
     pub source: GrantSource,
+    /// Verified LM1 grants for modules other than `share`, in stored order.
+    /// A stored row that fails verification is omitted: fail closed.
+    pub modules: Vec<ModuleGrant>,
 }
 
 impl Observation {
-    const UNAVAILABLE: Self = Self { status: PlanStatus::Unavailable, expires_at: None, monthly_limit: None, source: GrantSource::None };
+    fn unavailable() -> Self {
+        Self { status: PlanStatus::Unavailable, expires_at: None, monthly_limit: None, source: GrantSource::None, modules: Vec::new() }
+    }
 }
 
 /// The singleton plan row as stored.
@@ -329,22 +334,23 @@ pub(super) fn observe_entitlement(
     deployment_id: &str,
     trusted_key: impl Fn(&str) -> Option<[u8; 32]>,
 ) -> Result<Observation> {
-    let Some(row) = load(tx)? else { return Ok(Observation::UNAVAILABLE) };
+    let Some(row) = load(tx)? else { return Ok(Observation::unavailable()) };
     if !consistent(&row) || row.deployment_id != deployment_id || now < row.clock_high_water {
-        return Ok(Observation::UNAVAILABLE);
+        return Ok(Observation::unavailable());
     }
 
     let legacy = match row.receipt.as_deref() {
         None => None,
         Some(receipt) => match entitlement::verify(receipt, deployment_id, now, &trusted_key) {
             Ok(verified) if verified.revision == row.revision && verified.share_unlimited => Some((verified.validity, verified.expires_at)),
-            _ => return Ok(Observation::UNAVAILABLE),
+            _ => return Ok(Observation::unavailable()),
         },
     };
 
     // Re-verify every stored module grant. Only the `share` module feeds the
     // Share status; a bad row for another module is ignored here.
     let mut share_grant: Option<ModuleGrant> = None;
+    let mut other_grants: Vec<ModuleGrant> = Vec::new();
     let mut share_bad = false;
     for stored in load_module_grants(tx, deployment_id)? {
         if !consistent_module(&stored) || now < stored.clock_high_water {
@@ -377,31 +383,48 @@ pub(super) fn observe_entitlement(
         }
         if stored.module == "share" {
             share_grant = Some(verified);
+        } else {
+            other_grants.push(verified);
         }
     }
     if share_bad {
-        return Ok(Observation::UNAVAILABLE);
+        return Ok(Observation::unavailable());
     }
 
     let observation = match legacy {
-        Some((Validity::Current, expires_at)) => {
-            Observation { status: PlanStatus::Active, expires_at: Some(expires_at), monthly_limit: None, source: GrantSource::Legacy }
-        }
+        Some((Validity::Current, expires_at)) => Observation {
+            status: PlanStatus::Active,
+            expires_at: Some(expires_at),
+            monthly_limit: None,
+            source: GrantSource::Legacy,
+            modules: other_grants,
+        },
         _ => match share_grant {
             Some(grant) if grant.validity == Validity::Current => Observation {
                 status: PlanStatus::Active,
                 expires_at: Some(grant.expires_at),
                 monthly_limit: grant.monthly_limit,
                 source: GrantSource::Module,
+                modules: other_grants,
             },
-            Some(grant) => {
-                Observation { status: PlanStatus::Expired, expires_at: Some(grant.expires_at), monthly_limit: None, source: GrantSource::Module }
-            }
+            Some(grant) => Observation {
+                status: PlanStatus::Expired,
+                expires_at: Some(grant.expires_at),
+                monthly_limit: None,
+                source: GrantSource::Module,
+                modules: other_grants,
+            },
             None => match legacy {
-                Some((Validity::Expired, expires_at)) => {
-                    Observation { status: PlanStatus::Expired, expires_at: Some(expires_at), monthly_limit: None, source: GrantSource::Legacy }
+                Some((Validity::Expired, expires_at)) => Observation {
+                    status: PlanStatus::Expired,
+                    expires_at: Some(expires_at),
+                    monthly_limit: None,
+                    source: GrantSource::Legacy,
+                    modules: other_grants,
+                },
+                _ => {
+                    Observation { status: PlanStatus::Free, expires_at: None, monthly_limit: None, source: GrantSource::None, modules: other_grants }
                 }
-                _ => Observation { status: PlanStatus::Free, expires_at: None, monthly_limit: None, source: GrantSource::None },
             },
         },
     };

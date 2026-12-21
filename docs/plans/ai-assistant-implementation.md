@@ -20,7 +20,7 @@ every screen and builds against the contract from day one.
 | B4 | Workflow core in `ee/crates/assistant` (PR #123, draft) | Guarded single provider call against the `ChatProvider` trait; need not wait for the HTTP client |
 | B3 | Provider client in `linchpin-libs` (PR #29) | **Blocked:** `linchpin-local-ai` is not on `linchpin-libs` main (only `doc-convert` + `linchpin-guard` at `4c64d03`). Interim loopback-only client lives in `services/app/src/assistant.rs`; pin and replace it when the crate merges. |
 | B2 | Mock service implementing the contract exactly | **Landed on `feat/assistant-mock-b2`:** `services/app` mock mode, all `mock:*` scenarios, integration tests. |
-| B5 | Real service in `services/app` | **First slice landed on `feat/assistant-mock-b2`:** preflight/runs, preflight-token binding, loopback dispatch to the Go completion endpoint, `answer-from-sources` assignable in `modelpolicy`. Fails closed (`not_entitled`) without config/entitlement authority. |
+| B5 | Real service in `services/app` | **First slice landed (#136); entitlement gate added on `feat/assistant-entitlement-gate`:** loopback mode now requires a verified `chat` module grant (ADR 0019) read through the plan bridge — Share exposes verified non-`share` module rows in `plan_usage_modules`, and any read failure or missing grant fails closed with `not_entitled` and zero model calls. |
 | B6 | Qualification | B5 + frontend integration + evidence → release review |
 
 Handoffs: after B1, the contract and reason-code table go to the

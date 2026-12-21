@@ -181,3 +181,81 @@ fn loopback_mode_requires_literal_loopback_host() {
     assert!(AssistantState::loopback("http://127.0.0.1:8096", "tok").is_some());
     assert!(AssistantState::loopback("http://[::1]:8096", "tok").is_some());
 }
+
+fn plan_stub_with_chat(chat: bool) -> Arc<dyn PlanExchange> {
+    struct Stub {
+        chat: bool,
+    }
+    impl PlanExchange for Stub {
+        fn read(&self, _product: PlanProduct, _session: Secret) -> Result<PlanSnapshot, PlanBridgeError> {
+            let modules = if self.chat {
+                Some(vec![linchpin_auth_client::entitlement::ModuleRow {
+                    module: linchpin_auth_client::entitlement::ModuleId::Chat,
+                    state: linchpin_auth_client::entitlement::ModuleState::Included,
+                    expires_at: Some(9_999_999_999),
+                    used: None,
+                    limit: None,
+                    remaining: None,
+                    resets_at: None,
+                }])
+            } else {
+                None
+            };
+            Ok(PlanSnapshot {
+                plan: linchpin_auth_client::plan::PlanKind::Free,
+                used: 0,
+                limit: Some(5),
+                remaining: Some(5),
+                resets_at: 9_999_999_999,
+                observed_at: 1_000_000,
+                entitlement_expires_at: None,
+                modules,
+            })
+        }
+        fn activate(&self, _product: PlanProduct, _session: Secret, _receipt: &str) -> Result<PlanSnapshot, PlanBridgeError> {
+            Err(PlanBridgeError::Unavailable)
+        }
+        fn admit_activation(&self, _product: PlanProduct, _session: Secret) -> Result<(), PlanBridgeError> {
+            Err(PlanBridgeError::Unavailable)
+        }
+    }
+    Arc::new(Stub { chat })
+}
+
+fn loopback_state(plan: Option<Arc<dyn PlanExchange>>) -> AppState {
+    let mut s = make_staff_state();
+    s.plan = plan;
+    s.assistant = AssistantState::loopback("http://127.0.0.1:1", "test-bearer");
+    s
+}
+
+#[tokio::test]
+async fn loopback_preflight_fails_closed_without_chat_grant() {
+    for plan in [None, Some(plan_stub_with_chat(false))] {
+        let (s, body) = post(
+            loopback_state(plan),
+            "/app/assistant/api/preflight",
+            r#"{"source_ids":["doc_7f3a"]}"#,
+            Some(&format!("https://{HOST}")),
+            Some(&session()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["reason"], "not_entitled");
+    }
+}
+
+#[tokio::test]
+async fn loopback_preflight_passes_entitlement_gate_with_chat_grant() {
+    let (s, body) = post(
+        loopback_state(Some(plan_stub_with_chat(true))),
+        "/app/assistant/api/preflight",
+        r#"{"source_ids":["doc_7f3a"]}"#,
+        Some(&format!("https://{HOST}")),
+        Some(&session()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert!(v["preflight_token"].as_str().is_some_and(|t| !t.is_empty()));
+}

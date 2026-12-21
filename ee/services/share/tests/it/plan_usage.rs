@@ -337,3 +337,39 @@ async fn unlimited_lm1_grant_reports_included_not_free() {
     assert_eq!((row.used, row.limit, row.remaining, row.resets_at), (None, None, None, None));
     assert_eq!(row.expires_at, Some(T0 + 31_536_000));
 }
+
+#[tokio::test]
+async fn chat_lm1_grant_surfaces_as_module_row_without_touching_share_row() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use linchpin_auth_client::entitlement::{ModuleId, ModuleState};
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    let material = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+    let key_pair = Ed25519KeyPair::from_pkcs8(material.as_ref()).unwrap();
+    let public_key: [u8; 32] = key_pair.public_key().as_ref().try_into().unwrap();
+    let h = open_harness(T0, BTreeMap::from([("lm1-test-1".to_owned(), public_key)]));
+    h.store.provision_free_plan(DEPLOYMENT).unwrap();
+    let payload = json!({
+        "installation_id": DEPLOYMENT,
+        "module": "chat",
+        "revision": 1,
+        "issued_at": T0,
+        "expires_at": T0 + 31_536_000,
+    });
+    let body = format!("LM1.lm1-test-1.{}", URL_SAFE_NO_PAD.encode(payload.to_string()));
+    let receipt = format!("{body}.{}", URL_SAFE_NO_PAD.encode(key_pair.sign(body.as_bytes())));
+    h.store.activate_bound_plan_before(&receipt, std::time::Instant::now() + std::time::Duration::from_secs(2)).unwrap();
+
+    let modules = h.store.plan_usage_modules().unwrap();
+    assert_eq!(modules.modules.len(), 2, "share row plus the chat grant");
+    assert_eq!(modules.modules[0].module, ModuleId::Share);
+    let chat = modules.modules.iter().find(|row| row.module == ModuleId::Chat).expect("chat row");
+    assert_eq!(chat.state, ModuleState::Included);
+    assert_eq!(chat.expires_at, Some(T0 + 31_536_000));
+    assert_eq!((chat.used, chat.limit, chat.remaining, chat.resets_at), (None, None, None, None));
+
+    // Legacy snapshot is unchanged by a chat grant.
+    let legacy = h.store.plan_usage().unwrap();
+    assert_eq!(legacy.plan, linchpin_share_server::store::PlanStatus::Free);
+}
