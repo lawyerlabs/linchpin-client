@@ -345,3 +345,38 @@ func TestConcurrentUse(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestAnswerFromSourcesAssignAuthorize(t *testing.T) {
+	p, conns := setup(t)
+	caller := Caller{Firm: firm, Surface: StaffAssistant}
+	must(t, p.Grant(StaffAssistant, modelA))
+	must(t, p.Assign(StaffAssistant, AnswerFromSources, modelA))
+	d, err := p.Describe(caller, AnswerFromSources)
+	must(t, err)
+	if d.Workflow != AnswerFromSources || d.Revision == "" {
+		t.Fatalf("unexpected descriptor: %+v", d)
+	}
+	ex, err := p.Authorize(caller, AnswerFromSources, d.Revision)
+	must(t, err)
+	if ex.ModelID != modelA || ex.Connection != connA || ex.ConnectionGeneration != "g1" || ex.Route != routeA {
+		t.Fatalf("unexpected execution: %+v", ex)
+	}
+	// Stale revision fails closed.
+	if _, err := p.Authorize(caller, AnswerFromSources, "mp1-stale"); !errors.Is(err, ErrStalePolicy) {
+		t.Fatalf("stale revision: %v", err)
+	}
+	// Unassigned surface fails closed.
+	if _, err := p.Describe(Caller{Firm: firm, Surface: docs}, AnswerFromSources); !errors.Is(err, ErrNotAssigned) {
+		t.Fatalf("unassigned: %v", err)
+	}
+	// Credential generation change makes the revision stale.
+	conns.set(connA, ConnectionStatus{Connected: true, Generation: "g2"})
+	if _, err := p.Authorize(caller, AnswerFromSources, d.Revision); !errors.Is(err, ErrStalePolicy) {
+		t.Fatalf("generation change: %v", err)
+	}
+	// Revocation removes the assignment.
+	p.Revoke(modelA)
+	if _, err := p.Describe(caller, AnswerFromSources); err == nil {
+		t.Fatal("revoked model still describes")
+	}
+}
