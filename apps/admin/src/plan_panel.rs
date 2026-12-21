@@ -52,7 +52,7 @@ pub(crate) struct PlanPanel {
 
 enum Finished {
     SignedIn(Result<(), Error>),
-    Observed([Observation; 2], bool, Instant),
+    Observed(Box<[Observation; 2]>, bool, Instant),
 }
 
 impl PlanPanel {
@@ -135,7 +135,7 @@ impl PlanPanel {
                 Action::SignIn => Finished::SignedIn(connection.sign_in(&cancel)),
                 _ => {
                     let is_activation = !matches!(&action, Action::Read);
-                    Finished::Observed(connection.run(&action), is_activation, started)
+                    Finished::Observed(Box::new(connection.run(&action)), is_activation, started)
                 }
             };
             let _ = send.send(finished);
@@ -198,7 +198,7 @@ impl PlanPanel {
                 if self.bundle_activation {
                     let partial = plan::bundle_is_partial(&result);
                     let success = plan::bundle_both_active(&result);
-                    self.bundle_message = Some(plan::bundle_summary(result));
+                    self.bundle_message = Some(plan::bundle_summary(*result));
                     self.result = None;
                     self.message = if success {
                         "Annual plan activated for Sign and Share."
@@ -217,7 +217,7 @@ impl PlanPanel {
                         self.focus_check = true;
                     }
                 } else {
-                    self.result = Some((result, started));
+                    self.result = Some((*result, started));
                     self.message = if activation {
                         "Check the service results below. Refresh to verify the plan after an interrupted activation."
                     } else {
@@ -314,7 +314,7 @@ impl PlanPanel {
             ui.push_id(index, |ui| {
                 section_heading(ui, plan::name(product));
                 if let Some((result, started)) = &self.result {
-                    match result[index] {
+                    match &result[index] {
                         Ok(snapshot) => {
                             let elapsed = started.elapsed();
                             let expiry = snapshot
@@ -324,12 +324,15 @@ impl PlanPanel {
                             let fresh_for = expiry.unwrap_or(Duration::from_secs(30)).min(Duration::from_secs(30));
                             if elapsed < fresh_for {
                                 ui.ctx().request_repaint_after(fresh_for - elapsed);
-                                ui.label(plan::describe(snapshot));
+                                ui.label(plan::describe(snapshot.clone()));
+                                if let Some(modules) = plan::describe_modules(snapshot) {
+                                    ui.label(modules);
+                                }
                             } else {
                                 live_read_status(ui, "This observation is stale. Check plan and usage again.");
                             }
                         }
-                        Err(error) => live_read_status(ui, plan::status(error)),
+                        Err(error) => live_read_status(ui, plan::status(*error)),
                     }
                 } else {
                     Text::new(Word::plain("Usage unavailable")).show(ui);

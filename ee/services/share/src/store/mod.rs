@@ -23,7 +23,7 @@ pub(crate) use shares::prepare_create;
 pub use shares::{CreateOutcome, PartPlan};
 pub(crate) use staff::Staff;
 pub use sweep::{DEFAULT_RETENTION_DAYS, MAX_RETENTION_DAYS, UNCOMMITTED_TTL};
-pub use usage::ShareUsage;
+pub use usage::{ShareUsage, ShareUsageModules};
 
 use crate::ApiError;
 use crate::blob::Blobs;
@@ -62,6 +62,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema5.sql"),
     include_str!("schema6.sql"),
     include_str!("schema7.sql"),
+    include_str!("schema8.sql"),
 ];
 
 pub type Result<T> = std::result::Result<T, ApiError>;

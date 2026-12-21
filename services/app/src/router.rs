@@ -1183,7 +1183,7 @@ async fn read_all(plan: Arc<dyn PlanExchange>, token: String, activation: Option
         })
     })
     .await
-    .unwrap_or([Err(PlanBridgeError::Unavailable); 2])
+    .unwrap_or(std::array::from_fn(|_| Err(PlanBridgeError::Unavailable)))
 }
 
 // ── Admin: licence by code and check (#311) ──────────────────────────────────
@@ -1232,7 +1232,7 @@ async fn licence_action(
             _ => StatusCode::SERVICE_UNAVAILABLE,
         };
         // Both products show the refusal (administrator required, or Auth unavailable).
-        return plan_page(status, Some([Err(e); 2]), idle_licence(&s), &s, &view);
+        return plan_page(status, Some(std::array::from_fn(|_| Err(e))), idle_licence(&s), &s, &view);
     }
     let authority = lic.authority.clone();
     let result = tokio::task::spawn_blocking(move || call(authority.as_ref())).await.unwrap_or(Err(LicenceError::Unavailable));
@@ -1264,7 +1264,7 @@ async fn apply_receipt_to_both(plan: Arc<dyn PlanExchange>, token: String, recei
         })
     })
     .await
-    .unwrap_or([Err(PlanBridgeError::Unavailable); 2])
+    .unwrap_or(std::array::from_fn(|_| Err(PlanBridgeError::Unavailable)))
 }
 
 // ── Admin: firm settings (#383) ──────────────────────────────────────────────

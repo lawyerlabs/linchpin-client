@@ -552,6 +552,7 @@ impl PlanExchange for StubPlan {
             resets_at: 9_999_999_999,
             observed_at: 1_000_000,
             entitlement_expires_at: None,
+            modules: None,
         })
     }
     fn activate(&self, product: PlanProduct, _session: Secret, _receipt: &str) -> Result<PlanSnapshot, PlanBridgeError> {
@@ -1418,6 +1419,7 @@ impl PlanExchange for StubPlanLicence {
             resets_at: 9_999_999_999,
             observed_at: 1_000_000,
             entitlement_expires_at: None,
+            modules: None,
         })
     }
     fn activate(&self, product: PlanProduct, session: Secret, receipt: &str) -> Result<PlanSnapshot, PlanBridgeError> {
