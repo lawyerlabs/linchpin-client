@@ -1288,6 +1288,7 @@ mod tests {
                 resets_at: 0,
                 observed_at: 0,
                 entitlement_expires_at: None,
+                modules: None,
             })
         }
         fn activate(&self, _product: PlanProduct, _session: Secret, _receipt: &str) -> Result<PlanSnapshot, PlanBridgeError> {
