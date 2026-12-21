@@ -154,6 +154,8 @@ pub struct AppState {
     pub members: Option<Arc<dyn Members>>,
     /// `None` when Share sender management is not configured.
     pub share_management: Option<Arc<dyn ShareManagement>>,
+    /// Staff assistant (`answer-from-sources`); `None` fails closed with `not_entitled`.
+    pub assistant: Option<Arc<crate::assistant::AssistantState>>,
 }
 
 /// One startup credential read: whether it succeeded and when it was checked.
@@ -271,6 +273,8 @@ pub fn routes(state: AppState) -> Router {
         .route("/app/share/api/shares/{id}", delete(share_delete))
         .route("/app/share/api/shares/{id}/objects/{o}/parts/{p}", put(share_part).layer(DefaultBodyLimit::max(8_325_104)))
         .route("/app/share/api/shares/{id}/commit", post(share_commit).layer(DefaultBodyLimit::max(4096)))
+        .route("/app/assistant/api/preflight", post(crate::assistant::preflight).layer(DefaultBodyLimit::max(65536)))
+        .route("/app/assistant/api/runs", post(crate::assistant::runs).layer(DefaultBodyLimit::max(65536)))
         .merge(people::routes())
         .route("/app/{*path}", get(not_found))
         .with_state(state)
@@ -358,7 +362,7 @@ fn admin_only() -> Response {
     )
 }
 
-fn session_cookie(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn session_cookie(headers: &HeaderMap) -> Option<String> {
     const NAME: &str = "__Host-auth-session";
     let mut found: Option<String> = None;
     for line in headers.get_all(header::COOKIE) {

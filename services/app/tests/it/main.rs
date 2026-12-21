@@ -13,6 +13,7 @@ use linchpin_auth_client::{Error as AuthError, Result as AuthResult, Secret, adm
 use std::sync::Arc;
 use tower::ServiceExt;
 
+mod assistant;
 mod sign_drafts;
 mod sign_poller;
 mod sign_records;
@@ -58,6 +59,7 @@ fn make_staff_state() -> AppState {
         sign_installation_id: None,
         members: None,
         share_management: None,
+        assistant: None,
     }
 }
 
@@ -77,6 +79,7 @@ fn make_staff_state_with_plan(plan: Arc<dyn PlanExchange>) -> AppState {
         sign_installation_id: None,
         members: None,
         share_management: None,
+        assistant: None,
     }
 }
 
@@ -96,6 +99,7 @@ fn make_state(accept: bool) -> AppState {
         sign_installation_id: None,
         members: None,
         share_management: None,
+        assistant: None,
     }
 }
 
@@ -115,6 +119,7 @@ fn make_state_with_plan(accept: bool, plan: Arc<dyn PlanExchange>) -> AppState {
         sign_installation_id: None,
         members: None,
         share_management: None,
+        assistant: None,
     }
 }
 
@@ -705,6 +710,7 @@ fn counting_state(is_admin: bool, tls_calls: Arc<std::sync::atomic::AtomicUsize>
         sign_installation_id: None,
         members: None,
         share_management: None,
+        assistant: None,
     }
 }
 
@@ -907,6 +913,7 @@ fn share_state(auth: Option<AuthError>, answer: Result<Reply, ForwardError>, wit
         sign_installation_id: None,
         members: None,
         share_management: None,
+        assistant: None,
     };
     (state, up)
 }
@@ -1446,6 +1453,7 @@ fn lic_state(lic: Arc<dyn LicenceAuthority>, plan: Arc<dyn PlanExchange>) -> App
         sign_installation_id: None,
         members: None,
         share_management: None,
+        assistant: None,
     }
 }
 
@@ -1641,6 +1649,7 @@ mod firm_name {
             sign_installation_id: None,
             members: None,
             share_management: None,
+            assistant: None,
         }
     }
 
@@ -2276,6 +2285,7 @@ mod sign_relay {
             sign_installation_id: None,
             members: None,
             share_management: None,
+            assistant: None,
         };
         (app, auth, firm)
     }
@@ -2628,6 +2638,7 @@ mod destination_shell {
             sign_installation_id: None,
             members: None,
             share_management: None,
+            assistant: None,
         }
     }
 

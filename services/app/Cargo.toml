@@ -19,6 +19,9 @@ path = "src/main.rs"
 linchpin-auth-client = { path = "../../crates/auth-client" }
 linchpin-sendmail = { path = "../../crates/sendmail" }
 linchpin-share-workflow = { path = "../../crates/share-workflow" }
+linchpin-assistant = { path = "../../ee/crates/assistant" }
+linchpin-guard = { workspace = true }
+url = "2.5"
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "form", "query"] }
 chrono = { workspace = true, features = ["serde"] }
@@ -30,7 +33,6 @@ base64 = { workspace = true }
 getrandom = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
 ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier"] }
-url = "2.5"
 zeroize = { workspace = true }
 
 [dev-dependencies]
