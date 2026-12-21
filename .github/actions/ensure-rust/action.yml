@@ -1,0 +1,25 @@
+name: Ensure Rust toolchain
+description: Install rustup (and the stable toolchain) when the runner's ~/.cargo/bin has none. Idempotent.
+runs:
+  using: composite
+  steps:
+    - name: Ensure rustup and cargo
+      shell: bash
+      run: |
+        # rustup installs under the runner user's home, whose name differs per runner.
+        cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+        if [ ! -x "$cargo_bin/cargo" ]; then
+          cargo_bin=/home/ghrunner/.cargo/bin
+        fi
+        export PATH="$cargo_bin:$PATH"
+        echo "$cargo_bin" >> "$GITHUB_PATH"
+        if ! command -v rustup >/dev/null 2>&1; then
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+          export PATH="$cargo_bin:$PATH"
+        fi
+        if ! rustup toolchain list 2>/dev/null | grep -q .; then
+          rustup toolchain install stable --profile minimal
+        fi
+        rustup component add rustfmt clippy
+        rustc --version
+        cargo --version
