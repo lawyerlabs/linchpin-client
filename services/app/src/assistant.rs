@@ -7,8 +7,12 @@
 //!
 //! Modes:
 //! - `Disabled` (default): preflight and runs return `not_entitled`
-//!   with zero model calls. This is the fail-closed state until an
-//!   entitlement authority exists (ADR 0019).
+//!   with zero model calls.
+//! - `Loopback` additionally requires a verified `chat` module grant
+//!   (ADR 0019) read through the plan bridge; any read failure or
+//!   missing grant fails closed with `not_entitled` and zero model
+//!   calls. `Mock` is a synthetic-only development mode and is not
+//!   entitlement-gated.
 //! - `Mock`: B2 contract mock over synthetic sources only, selected
 //!   by `mock:*` prefixes in the question.
 //! - `Loopback`: real runs through the `linchpin-assistant` workflow
@@ -33,6 +37,8 @@ use std::time::Duration;
 
 use crate::router::{AppState, now_secs, session_cookie};
 use linchpin_auth_client::Secret;
+use linchpin_auth_client::admission::PlanProduct;
+use linchpin_auth_client::entitlement::ModuleId;
 
 pub const POLICY_REVISION: &str = "assistant-p1";
 const TOKEN_TTL_SECS: u64 = 15 * 60;
@@ -192,13 +198,14 @@ fn notices_value(notices: &[SourceNotice]) -> Value {
 
 // ── auth helpers ───────────────────────────────────────────────────────────
 
-async fn assistant_identity(state: &AppState, headers: &HeaderMap) -> Result<String, Box<Response>> {
+async fn assistant_identity(state: &AppState, headers: &HeaderMap) -> Result<(String, Secret), Box<Response>> {
     let Some(token) = session_cookie(headers) else {
         return Err(Box::new(reason_response("session_expired")));
     };
     let bridge = state.bridge.clone();
-    match tokio::task::spawn_blocking(move || bridge.exchange_identity(Secret::from_string(token))).await {
-        Ok(Ok((user_id, _is_admin))) => Ok(user_id),
+    let session = Secret::from_string(token.clone());
+    match tokio::task::spawn_blocking(move || bridge.exchange_identity(session)).await {
+        Ok(Ok((user_id, _is_admin))) => Ok((user_id, Secret::from_string(token))),
         Ok(Err(linchpin_auth_client::Error::Denied)) => Err(Box::new(reason_response("denied"))),
         Ok(Err(
             linchpin_auth_client::Error::Rejected
@@ -207,6 +214,19 @@ async fn assistant_identity(state: &AppState, headers: &HeaderMap) -> Result<Str
             | linchpin_auth_client::Error::DeviceRevoked,
         )) => Err(Box::new(reason_response("session_expired"))),
         _ => Err(Box::new(reason_response("internal"))),
+    }
+}
+
+/// Real (loopback) runs require a verified `chat` module grant (ADR 0019),
+/// read from the Share plan snapshot. Fail closed on any error.
+async fn assistant_entitled(state: &AppState, assistant: &AssistantState, session: Secret) -> bool {
+    if !matches!(assistant.mode, AssistantMode::Loopback { .. }) {
+        return true;
+    }
+    let Some(plan) = state.plan.clone() else { return false };
+    match tokio::task::spawn_blocking(move || plan.read(PlanProduct::Share, session)).await {
+        Ok(Ok(snapshot)) => snapshot.has_module(ModuleId::Chat),
+        _ => false,
     }
 }
 
@@ -251,11 +271,14 @@ pub async fn preflight(State(state): State<AppState>, headers: HeaderMap, body: 
     if !exact_origin(&headers, &state.expected_hostname) {
         return reason_response("forbidden_origin");
     }
-    let user_id = match assistant_identity(&state, &headers).await {
-        Ok(u) => u,
+    let (user_id, session) = match assistant_identity(&state, &headers).await {
+        Ok(pair) => pair,
         Err(r) => return *r,
     };
     if matches!(assistant.mode, AssistantMode::Disabled) {
+        return reason_response("not_entitled");
+    }
+    if !assistant_entitled(&state, &assistant, session).await {
         return reason_response("not_entitled");
     }
     let Some(value) = parse_strict(&body, &["source_ids"]) else {
@@ -320,11 +343,14 @@ pub async fn runs(State(state): State<AppState>, headers: HeaderMap, body: Bytes
     if !exact_origin(&headers, &state.expected_hostname) {
         return reason_response("forbidden_origin");
     }
-    let user_id = match assistant_identity(&state, &headers).await {
-        Ok(u) => u,
+    let (user_id, session) = match assistant_identity(&state, &headers).await {
+        Ok(pair) => pair,
         Err(r) => return *r,
     };
     if matches!(assistant.mode, AssistantMode::Disabled) {
+        return reason_response("not_entitled");
+    }
+    if !assistant_entitled(&state, &assistant, session).await {
         return reason_response("not_entitled");
     }
     let Some(value) = parse_strict(&body, &["preflight_token", "policy_revision", "source_ids", "question"]) else {
