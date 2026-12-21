@@ -1,0 +1,41 @@
+# Tech spec: single-file conversion in the staff browser
+
+Status: **Proposed; browser workflow not implemented or qualified.** [ADR 0020](../adr/linchpin/0020-local-document-conversion.md) describes the conversion engine; the [Linux acceptance record](../../investigations/doc-convert-acceptance-v1/EVIDENCE.md) covers synthetic CLI and OCR checks, not a deployed browser flow. The [staff browser access ADR](../adr/linchpin/0014-staff-browser-access.md) defines the private staff-origin boundary. This spec records the proposed first browser slice without changing those decisions.
+
+## Outcome and scope
+
+An authorized, signed-in firm staff member uploads one PDF, DOCX, PNG or JPEG to the firm's processing host and downloads Markdown. The UI explicitly states that the selected file is transferred from the browser to the firm host, is processed there, and that the result is **unredacted**. OCR-derived text is **approximate** and must be reviewed, especially dates and amounts. Show unsupported, partial or skipped content and meaningful conversion warnings; never call output redacted or anonymized.
+
+Reuse the existing `doc-convert` engine with locally provisioned models. No remote OCR, model download during conversion, batch, redaction, MCP, customer CLI, saved job history or automatic filing is included. Native text is used where the engine reports it; provenance and confidence must not be invented. The CLI is an engineering tool.
+
+## Access and request flow
+
+The user enters through the private HTTPS staff origin and authenticates. Require the existing session, firm binding, operation authorization, exact-origin/CSRF protections and recheck appropriate to every protected request, upload and download. Tailscale membership by itself does not authorize a staff member. Never expose the staff operation through public Share or Sign recipient routes, nor put service credentials in the browser. A dedicated conversion operation/admission rule must be reviewed if the existing contract does not cover it; fail closed until it does.
+
+1. Render a labeled single-file form showing accepted formats, the firm-host transfer, unredacted output, OCR approximation and applicable limits. One explicit user action begins processing. Accessible errors must identify the failed stage without exposing host paths or contents.
+2. Enforce request and per-file bounds while receiving the stream, including when content length is absent or false. Validate actual content and supported format independently of filename and MIME hints. Reject excess, malformed, encrypted or unsupported inputs unless their support is explicitly implemented and tested; do not treat an empty or partial engine failure as success.
+3. Run the engine on the firm's approved processing host with a bounded number of concurrent jobs and bounded memory, CPU/time, document pages, expansion and output size. Resource accounting must cover decompression and parser expansion, not just upload bytes. Resource exhaustion, timeout or unavailable models returns a truthful error. Avoid an unbounded in-memory or disk buffer.
+4. Present the result only to the initiating authorized session. A download is a same-origin authorized response with a safe generated filename, Markdown content type, `Content-Disposition: attachment`, no content sniffing, and `Cache-Control: no-store`. Do not embed untrusted Markdown as executable HTML. No pages, uploaded documents, outputs or credentials enter service-worker or browser application caches.
+5. Recheck session and authorization at result retrieval. Expiry, sign-out, revocation or a different user/session denies access and triggers the approved cleanup path. Avoid placing content, session secrets or sensitive filenames in URLs. Do not expose public or reusable download links.
+
+## Lifecycle, limits and logging: decisions required before coding
+
+The specific limits and deployment implementation are **not yet approved**. Before coding the upload/processing path, document and review the upload byte cap; decompressed/input character and output byte budgets; page, image/pixel and processing-time limits; per-firm concurrency and aggregate storage ceiling; response behavior at each limit; and how the engine's process-wide limits are safely initialized and enforced under concurrent requests. Select limits from measured memory, disk and latency on each supported processing host. No unlimited or library-default fallback is acceptable.
+
+Prefer transient in-memory handling only where all applicable bounds can be enforced. If temporary files are necessary, use a private, access-controlled, non-public location with unpredictable server-generated names; never trust a user-supplied path. Record the location, access owner, disk capacity control and encryption requirements for each supported host. Delete input, intermediate and output files on successful download, failure, timeout, cancellation and session expiry; define a bounded expiry and startup/periodic recovery for crashes and abandoned uploads before implementation. Do not promise secure erasure on SSDs, snapshots, swap or backups; document and verify the deployment's actual storage and backup policy. Cleanup failures must be observable without leaking contents and must not be represented as successful deletion.
+
+No durable document or output retention is intended for this slice. Approve the transient lifetime, behavior when download fails or disconnects, cleanup retries, crash recovery and any exceptional retention before building. Never log uploaded bytes, Markdown, document names, paths, credentials or model contents. Define permitted minimal operational metadata, its access, retention and purge; ensure proxy, application, model and error logs follow the same policy. Avoid response-body logging and payload-bearing crash reports.
+
+Name supported processing host operating systems and architecture, model provisioning and licence/provenance, sandboxing/resource isolation and the fail-closed no-network configuration. Linux synthetic OCR results do not qualify other hosts. Windows OCR runtime needs qualification only if Windows is chosen as a processing host; a Windows browser alone does not trigger it.
+
+## Result behavior and accessibility
+
+A successful download must be accompanied by the unredacted warning. Mark results using OCR as approximate and expose available per-page provenance, confidence and skipped content without fabricating data or presenting unsupported pages as complete. A result with partial content may be offered only when the engine explicitly reports it and the UI clearly identifies the missing content; otherwise fail with a clear error. Model absence on a scan must not return empty success. Output should reflect the engine's text, with no silent redaction or substantive alteration.
+
+The form and result state must work by keyboard with visible focus, clear labels, translated user-facing text, error/status announcements and no color-only signals. Review the accessibility tree with screenshots and complete applicable human keyboard and screen-reader checks.
+
+## Acceptance and rollout
+
+Using synthetic fixtures, test authenticated browser upload and download for text PDF and DOCX, scanned PDF with and without local OCR models, PNG and JPEG OCR, mixed or incomplete results, invalid input, oversized/expanded input, timeouts and each configured limit. Exercise cleanup after success, failure, cancellation, disconnect, expiry and simulated process crash; verify the approved recovery process and restricted temporary location. Test that another user or expired session cannot retrieve a result; cross-origin requests, missing CSRF, unauthenticated staff and public-recipient paths cannot use conversion. Verify no document or output is cached or appears in logs, and that the actual processing deployment makes no external OCR calls.
+
+Qualify OCR and resource limits on each selected processing host with real local models and synthetic inputs, including dates and amounts; disclose that real-world scan quality remains unmeasured until separately evaluated. Full live staff and external-recipient boundary verification is a separate board task; a browser conversion test or a login-page probe alone does not establish that deployment boundary. No customer release is implied by this spec.
