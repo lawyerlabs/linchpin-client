@@ -126,7 +126,8 @@ with no completed request makes the exit status nonzero. `processing_complete` o
 describes this processing; it does not mean facts were found or scores passed.
 Invalid or unanchored model output is counted as an abstention; only anchored
 unknown or non-event candidates appear in their separate counts. Unscored
-outputs suppress the affected date accuracy.
+outputs suppress the affected date accuracy, as do body reports with any
+unmatched events, unverified events, or unverified relative predictions.
 
 The attempted-part p95 measures decoding and extraction attempts, including
 failures before a request is sent; it excludes skipped parts, full email/page
