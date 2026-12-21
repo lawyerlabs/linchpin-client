@@ -1,6 +1,7 @@
 //! Native client's private product plan requests. Only a delegated bearer for
 //! the configured product and issuer is sent, never the Auth device credential.
 use crate::admission::PlanProduct;
+use crate::entitlement::{ModuleId, ModuleRow, present_or_absent, validate_modules};
 use crate::{Delegated, Server, Trust, transport::Transport};
 use serde::Deserialize;
 
@@ -22,7 +23,7 @@ pub enum PlanKind {
     Expired,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanSnapshot {
     pub plan: PlanKind,
@@ -35,6 +36,8 @@ pub struct PlanSnapshot {
     pub observed_at: i64,
     #[serde(deserialize_with = "present")]
     pub entitlement_expires_at: Option<i64>,
+    #[serde(default, deserialize_with = "present_or_absent")]
+    pub modules: Option<Vec<ModuleRow>>,
 }
 
 fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -58,7 +61,22 @@ impl PlanSnapshot {
         if self.observed_at <= 0 || self.resets_at <= self.observed_at || !valid_plan {
             return Err(PlanError::InvalidResponse);
         }
+        if let Some(modules) = &self.modules
+            && !validate_modules(modules, self.observed_at)
+        {
+            return Err(PlanError::InvalidResponse);
+        }
         Ok(self)
+    }
+
+    /// Whether a module is currently enabled. Answers *enabled*, not quota
+    /// and not capability. Legacy responses without `modules` fall back to
+    /// LP2 semantics: `sign` and `share` exactly when the plan is `Active`.
+    pub fn has_module(&self, module: ModuleId) -> bool {
+        if let Some(modules) = &self.modules {
+            return modules.iter().find(|row| row.module == module).is_some_and(|row| row.state.enabled());
+        }
+        self.plan == PlanKind::Active && matches!(module, ModuleId::Sign | ModuleId::Share)
     }
 }
 
@@ -91,5 +109,69 @@ impl PlanClient {
             return Err(PlanError::Denied);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entitlement::ModuleId;
+    use serde::Deserialize;
+    use std::collections::BTreeMap;
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        vectors: Vec<Vector>,
+    }
+    #[derive(Deserialize)]
+    struct Vector {
+        name: String,
+        response: serde_json::Value,
+        expected: String,
+        has_module: Option<BTreeMap<String, bool>>,
+    }
+
+    #[test]
+    fn plan_modules_vectors() {
+        let fixture: Fixture =
+            serde_json::from_str(include_str!("../../../linchpin/contracts/firm-apps/fixtures/plan-modules-vectors-v1.json")).unwrap();
+        let all = [ModuleId::Sign, ModuleId::Share, ModuleId::Redaction, ModuleId::BatchConversion, ModuleId::McpGateway, ModuleId::Chat];
+        let names = ["sign", "share", "redaction", "batch_conversion", "mcp_gateway", "chat"];
+        for vector in fixture.vectors {
+            let parsed: Result<PlanSnapshot, _> = serde_json::from_value(vector.response);
+            match vector.expected.as_str() {
+                "valid" => {
+                    let snapshot =
+                        parsed.unwrap_or_else(|e| panic!("{}: {e}", vector.name)).validate().unwrap_or_else(|e| panic!("{}: {e:?}", vector.name));
+                    for (module, name) in all.iter().zip(names) {
+                        assert_eq!(snapshot.has_module(*module), vector.has_module.as_ref().unwrap()[name], "{}: {name}", vector.name);
+                    }
+                }
+                "invalid" => {
+                    let refused = match parsed {
+                        Ok(snapshot) => snapshot.validate().is_err(),
+                        Err(_) => true,
+                    };
+                    assert!(refused, "expected refusal: {}", vector.name);
+                }
+                other => panic!("unknown expected: {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn has_module_legacy_fallback_free_is_disabled() {
+        let snapshot = PlanSnapshot {
+            plan: PlanKind::Free,
+            used: 0,
+            limit: Some(5),
+            remaining: Some(5),
+            resets_at: 2_000_000_000,
+            observed_at: 1_000_000_000,
+            entitlement_expires_at: None,
+            modules: None,
+        };
+        assert!(!snapshot.has_module(ModuleId::Sign));
+        assert!(!snapshot.has_module(ModuleId::Share));
     }
 }

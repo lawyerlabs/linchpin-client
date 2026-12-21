@@ -7,6 +7,7 @@
 pub mod admission;
 mod callback;
 mod client;
+pub mod entitlement;
 mod error;
 pub mod members;
 pub mod plan;

@@ -86,7 +86,7 @@ impl Connection {
     /// One actor per operation. A revoked or changed session discards both
     /// observations, including a successful response received before revocation.
     pub fn run(&self, action: &Action) -> [Observation; 2] {
-        self.run_checked(action).unwrap_or_else(|error| [Err(auth_error(error)); 2])
+        self.run_checked(action).unwrap_or_else(|error| std::array::from_fn(|_| Err(auth_error(error))))
     }
 
     fn run_checked(&self, action: &Action) -> Result<[Observation; 2], Error> {
