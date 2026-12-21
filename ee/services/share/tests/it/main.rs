@@ -27,6 +27,7 @@ mod config;
 mod entitlement;
 mod logging;
 mod loopback;
+mod module_grants;
 mod plan_clock;
 mod plan_usage;
 mod public;

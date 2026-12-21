@@ -1,6 +1,6 @@
 //! Deployment-wide quota, recorded in the same transaction as publication.
 
-use super::entitlement::{PlanStatus, observe_plan};
+use super::entitlement::{GrantSource, Observation, PlanStatus, observe_entitlement};
 use super::{Result, Store};
 use crate::{ApiError, entitlement::valid_installation_id};
 use chrono::{DateTime, Datelike, Months};
@@ -52,13 +52,17 @@ impl Store {
     /// authorization. Missing or unverifiable plans return unavailable.
     pub fn plan_usage(&self) -> Result<ShareUsage> {
         let plan = self.plan.as_deref().ok_or(ApiError(ErrorCode::ServiceUnavailable))?;
-        self.tx(|tx, now| plan.snapshot(tx, now).map(|(status, _)| status))
+        self.tx(|tx, now| plan.snapshot(tx, now).map(|(status, _, _)| status))
     }
 }
 
 impl PlanAuthority {
-    pub(super) fn snapshot(&self, tx: &Transaction<'_>, now: i64) -> Result<(ShareUsage, i64)> {
-        let (plan, entitlement_expires_at) = observe_plan(tx, now, &self.deployment_id, |id| self.trusted_keys.get(id).copied())?;
+    pub(super) fn snapshot(&self, tx: &Transaction<'_>, now: i64) -> Result<(ShareUsage, i64, Observation)> {
+        let observation = observe_entitlement(tx, now, &self.deployment_id, |id| self.trusted_keys.get(id).copied())?;
+        let plan = observation.status;
+        // Legacy responses keep legacy semantics: `limit` is only the Free
+        // allowance. A capped LM1 grant enforces through `observation`, not
+        // through this legacy field.
         let limit = match plan {
             PlanStatus::Free | PlanStatus::Expired => Some(FREE_LIMIT),
             PlanStatus::Active => None,
@@ -77,17 +81,32 @@ impl PlanAuthority {
                 remaining: limit.map(|limit| limit.saturating_sub(used)),
                 resets_at,
                 observed_at: now,
-                entitlement_expires_at,
+                entitlement_expires_at: observation.expires_at,
             },
             month_start,
+            observation,
         ))
+    }
+
+    /// The monthly publication cap in force for the effective grant: the Free
+    /// allowance, an LM1 `monthly_limit`, or `None` when unlimited (LP2 or
+    /// an uncapped LM1 grant).
+    fn enforcement_limit(observation: &Observation) -> Option<u64> {
+        match observation.status {
+            PlanStatus::Free | PlanStatus::Expired => Some(FREE_LIMIT),
+            PlanStatus::Active => match observation.source {
+                GrantSource::Module => observation.monthly_limit,
+                _ => None,
+            },
+            PlanStatus::Unavailable => None,
+        }
     }
 
     /// The caller commits this transaction even on quota refusal so a verified
     /// time observation cannot be rolled back along with a denied publication.
     pub(super) fn record_publication(&self, tx: &Transaction<'_>, now: i64, share_id: &str) -> Result<bool> {
-        let (status, month_start) = self.snapshot(tx, now)?;
-        if status.remaining == Some(0) {
+        let (status, month_start, observation) = self.snapshot(tx, now)?;
+        if Self::enforcement_limit(&observation).is_some_and(|limit| status.used >= limit) {
             return Ok(false);
         }
         tx.execute("INSERT INTO publication_usage (share_id, month_start) VALUES (?1, ?2)", params![share_id, month_start])?;
