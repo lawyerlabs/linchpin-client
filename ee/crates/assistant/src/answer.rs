@@ -117,13 +117,48 @@ impl Answerer {
         messages.push(ProviderMessage::User(request.question.clone()));
 
         let guarded = self.run_guard(request_id, &messages)?;
-        let final_text = self.provider.complete(&guarded, sink).map_err(|err| match err.kind {
+        // Stream deltas through a citation sanitizer: invalid numeric
+        // markers never reach the sink, even split across deltas. The
+        // returned text is authoritative; after completion only a missing
+        // suffix of the checked final text is emitted, never the whole.
+        let mut sanitizer = CitationSanitizer::new(request.sources.len());
+        let mut cancelled = false;
+        let mut streaming = |delta: &str| {
+            if cancelled {
+                return std::ops::ControlFlow::Break(());
+            }
+            if let Some(chunk) = sanitizer.push(delta)
+                && sink(&chunk).is_break()
+            {
+                cancelled = true;
+                return std::ops::ControlFlow::Break(());
+            }
+            std::ops::ControlFlow::Continue(())
+        };
+        let final_text = self.provider.complete(&guarded, &mut streaming).map_err(|err| match err.kind {
             ProviderErrorKind::Unavailable => RunError::ModelUnavailable,
             ProviderErrorKind::Timeout => RunError::Timeout,
             ProviderErrorKind::Cancelled => RunError::Cancelled,
             ProviderErrorKind::BadResponse | ProviderErrorKind::TooLarge => RunError::Internal,
         })?;
-        Ok(check_citations(final_text, &request.sources))
+        if cancelled {
+            return Err(RunError::Cancelled);
+        }
+        if let Some(chunk) = sanitizer.flush()
+            && sink(&chunk).is_break()
+        {
+            return Err(RunError::Cancelled);
+        }
+        let answer = check_citations(final_text, &request.sources);
+        if let Some(suffix) = answer.text.strip_prefix(sanitizer.emitted.as_str())
+            && !suffix.is_empty()
+            && sink(suffix).is_break()
+        {
+            return Err(RunError::Cancelled);
+        }
+        // Non-prefix divergence cannot be retracted from the sink; the
+        // returned `answer` remains authoritative.
+        Ok(answer)
     }
 
     /// Run the guard over `messages`, returning the (possibly rewritten)
@@ -171,6 +206,83 @@ fn with_text(original: &ProviderMessage, text: &str) -> ProviderMessage {
         ProviderMessage::System(_) => ProviderMessage::System(text.to_owned()),
         ProviderMessage::User(_) => ProviderMessage::User(text.to_owned()),
         ProviderMessage::Source { id, number, .. } => ProviderMessage::Source { id: id.clone(), number: *number, text: text.to_owned() },
+    }
+}
+
+/// Incremental sanitizer mirroring `check_citations` for streamed deltas:
+/// holds a trailing `[...` candidate (digits/whitespace only) across
+/// deltas, emits ordinary text, passes valid markers normalized, and
+/// strips out-of-range markers. `emitted` tracks what reached the sink.
+struct CitationSanitizer {
+    source_count: usize,
+    pending: String,
+    emitted: String,
+}
+
+impl CitationSanitizer {
+    fn new(source_count: usize) -> Self {
+        Self { source_count, pending: String::new(), emitted: String::new() }
+    }
+
+    fn push(&mut self, delta: &str) -> Option<String> {
+        let mut buf = std::mem::take(&mut self.pending);
+        buf.push_str(delta);
+        let mut out = String::new();
+        let mut rest = buf.as_str();
+        while let Some(open) = rest.find('[') {
+            out.push_str(&rest[..open]);
+            let after = &rest[open + 1..];
+            match after.find(']') {
+                Some(close) => {
+                    let inner = &after[..close];
+                    if !inner.trim_ascii().is_empty() && inner.trim_ascii().bytes().all(|b| b.is_ascii_digit()) {
+                        if let Ok(n) = inner.trim_ascii().parse::<usize>()
+                            && (1..=self.source_count).contains(&n)
+                        {
+                            out.push_str(&format!("[{n}]"));
+                        }
+                    } else {
+                        // Re-scan the contents like check_citations: a nested
+                        // `[n]` inside a non-numeric span is still a marker.
+                        out.push('[');
+                        rest = after;
+                        continue;
+                    }
+                    rest = &after[close + 1..];
+                }
+                None if after.contains('[') || after.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_whitespace()) => {
+                    // Hold a nested opening too: its `]` may arrive in a
+                    // later delta, and emitting now would leak `[n]`.
+                    self.pending = format!("[{after}");
+                    rest = "";
+                }
+                None => {
+                    out.push('[');
+                    out.push_str(after);
+                    rest = "";
+                }
+            }
+        }
+        out.push_str(rest);
+        if out.is_empty() {
+            None
+        } else {
+            self.emitted.push_str(&out);
+            Some(out)
+        }
+    }
+
+    /// Flush a held partial candidate unchanged: pending is always an
+    /// unterminated span, which `check_citations` passes through too.
+    /// Closed invalid markers were already stripped by `push`.
+    fn flush(&mut self) -> Option<String> {
+        let pending = std::mem::take(&mut self.pending);
+        if pending.is_empty() {
+            None
+        } else {
+            self.emitted.push_str(&pending);
+            Some(pending)
+        }
     }
 }
 

@@ -438,8 +438,167 @@ fn deltas_reach_sink_and_final_text_is_authoritative() {
     let answerer = Answerer::new(Box::new(LyingStreamer), pass_pipeline(), MAX_BYTES);
     let (deltas, mut sink) = collect_sink();
     let answer = answerer.answer("req-1", &req("hi", vec![src("a", "text")]), &mut sink).unwrap();
-    assert_eq!(*deltas.lock().unwrap(), vec!["Hel", "lo"]);
+    // Sanitized deltas stream; final text is authoritative, so only the
+    // missing suffix (not the whole final text) is emitted afterwards.
+    assert_eq!(*deltas.lock().unwrap(), vec!["Hel", "lo", ", final text [1]."]);
     assert_eq!(answer.text, "Hello, final text [1].");
+}
+
+#[test]
+fn sink_never_receives_invented_citation_markers() {
+    // Provider streams the invented marker in a delta and returns it in
+    // the final text; the sink must see neither, only the cleaned text.
+    struct InventingStreamer;
+    impl ChatProvider for InventingStreamer {
+        fn complete(&self, _messages: &[ProviderMessage], sink: &mut dyn FnMut(&str) -> ControlFlow<()>) -> Result<String, ProviderError> {
+            let _ = sink("It ends in March [1] and the sky is blue [7].");
+            Ok("It ends in March [1] and the sky is blue [7].".to_owned())
+        }
+    }
+    let answerer = Answerer::new(Box::new(InventingStreamer), pass_pipeline(), MAX_BYTES);
+    let (deltas, mut sink) = collect_sink();
+    let answer = answerer.answer("req-1", &req("when?", vec![src("lease", "ends")]), &mut sink).unwrap();
+    assert_eq!(answer.removed_citations, 1);
+    assert!(!answer.text.contains("[7]"));
+    let streamed: String = deltas.lock().unwrap().concat();
+    assert_eq!(streamed, answer.text);
+    assert!(!streamed.contains("[7]"));
+}
+
+#[test]
+fn split_invented_marker_never_reaches_sink() {
+    struct SplitStreamer;
+    impl ChatProvider for SplitStreamer {
+        fn complete(&self, _messages: &[ProviderMessage], sink: &mut dyn FnMut(&str) -> ControlFlow<()>) -> Result<String, ProviderError> {
+            let _ = sink("Blue [");
+            let _ = sink("7");
+            let _ = sink("] and red [1].");
+            Ok("Blue [7] and red [1].".to_owned())
+        }
+    }
+    let answerer = Answerer::new(Box::new(SplitStreamer), pass_pipeline(), MAX_BYTES);
+    let (deltas, mut sink) = collect_sink();
+    let answer = answerer.answer("req-1", &req("color?", vec![src("a", "text")]), &mut sink).unwrap();
+    assert_eq!(answer.text, "Blue  and red [1].");
+    assert_eq!(*deltas.lock().unwrap(), vec!["Blue ", " and red [1]."]);
+    assert!(!deltas.lock().unwrap().concat().contains("[7]"));
+}
+
+#[test]
+fn nested_invented_marker_inside_non_numeric_span_never_reaches_sink() {
+    struct NestedStreamer;
+    impl ChatProvider for NestedStreamer {
+        fn complete(&self, _messages: &[ProviderMessage], sink: &mut dyn FnMut(&str) -> ControlFlow<()>) -> Result<String, ProviderError> {
+            let _ = sink("x[abc[7]y [1].");
+            Ok("x[abc[7]y [1].".to_owned())
+        }
+    }
+    let answerer = Answerer::new(Box::new(NestedStreamer), pass_pipeline(), MAX_BYTES);
+    let (deltas, mut sink) = collect_sink();
+    let answer = answerer.answer("req-1", &req("q?", vec![src("a", "text")]), &mut sink).unwrap();
+    assert_eq!(answer.text, "x[abcy [1].");
+    assert_eq!(answer.removed_citations, 1);
+    assert_eq!(deltas.lock().unwrap().concat(), answer.text);
+}
+
+#[test]
+fn split_nested_invented_marker_never_reaches_sink() {
+    struct SplitNestedStreamer;
+    impl ChatProvider for SplitNestedStreamer {
+        fn complete(&self, _messages: &[ProviderMessage], sink: &mut dyn FnMut(&str) -> ControlFlow<()>) -> Result<String, ProviderError> {
+            let _ = sink("x[abc[7");
+            let _ = sink("]y [1].");
+            Ok("x[abc[7]y [1].".to_owned())
+        }
+    }
+    let answerer = Answerer::new(Box::new(SplitNestedStreamer), pass_pipeline(), MAX_BYTES);
+    let (deltas, mut sink) = collect_sink();
+    let answer = answerer.answer("req-1", &req("q?", vec![src("a", "text")]), &mut sink).unwrap();
+    assert_eq!(answer.text, "x[abcy [1].");
+    assert_eq!(answer.removed_citations, 1);
+    assert_eq!(deltas.lock().unwrap().concat(), answer.text);
+    assert!(!deltas.lock().unwrap().concat().contains("[7"));
+}
+
+#[test]
+fn nested_valid_marker_inside_non_numeric_span_is_kept_normalized() {
+    struct NestedValidStreamer;
+    impl ChatProvider for NestedValidStreamer {
+        fn complete(&self, _messages: &[ProviderMessage], sink: &mut dyn FnMut(&str) -> ControlFlow<()>) -> Result<String, ProviderError> {
+            let _ = sink("x[abc[ 1 ]y.");
+            Ok("x[abc[ 1 ]y.".to_owned())
+        }
+    }
+    let answerer = Answerer::new(Box::new(NestedValidStreamer), pass_pipeline(), MAX_BYTES);
+    let (deltas, mut sink) = collect_sink();
+    let answer = answerer.answer("req-1", &req("q?", vec![src("a", "text")]), &mut sink).unwrap();
+    assert_eq!(answer.text, "x[abc[1]y.");
+    assert_eq!(deltas.lock().unwrap().concat(), answer.text);
+}
+
+struct DeltasProvider {
+    deltas: &'static [&'static str],
+    final_text: &'static str,
+}
+
+impl ChatProvider for DeltasProvider {
+    fn complete(&self, _messages: &[ProviderMessage], sink: &mut dyn FnMut(&str) -> ControlFlow<()>) -> Result<String, ProviderError> {
+        for delta in self.deltas {
+            if sink(delta).is_break() {
+                return Err(ProviderError::new(ProviderErrorKind::Cancelled));
+            }
+        }
+        Ok(self.final_text.to_owned())
+    }
+}
+
+fn streamed_text(deltas: &Arc<Mutex<Vec<String>>>) -> String {
+    deltas.lock().unwrap().concat()
+}
+
+#[test]
+fn flush_passes_unterminated_numeric_and_whitespace_partials_unchanged() {
+    for (deltas, final_text) in
+        [(&["Answer [7"][..], "Answer [7"), (&["Answer [ 1"][..], "Answer [ 1"), (&["Answer [ "][..], "Answer [ "), (&["Answer ["][..], "Answer [")]
+    {
+        let answerer = Answerer::new(Box::new(DeltasProvider { deltas, final_text }), pass_pipeline(), MAX_BYTES);
+        let (sink_deltas, mut sink) = collect_sink();
+        let answer = answerer.answer("req-1", &req("q?", vec![src("a", "text")]), &mut sink).unwrap();
+        assert_eq!(answer.text, final_text);
+        assert_eq!(streamed_text(&sink_deltas), final_text);
+    }
+}
+
+#[test]
+fn closed_overflow_marker_is_stripped_like_check_citations() {
+    // Parse-overflow and out-of-range closed markers both strip.
+    let answerer = Answerer::new(
+        Box::new(DeltasProvider {
+            deltas: &["x [99999999999999999999999999] y [99] z [1]."],
+            final_text: "x [99999999999999999999999999] y [99] z [1].",
+        }),
+        pass_pipeline(),
+        MAX_BYTES,
+    );
+    let (sink_deltas, mut sink) = collect_sink();
+    let answer = answerer.answer("req-1", &req("q?", vec![src("a", "text")]), &mut sink).unwrap();
+    assert_eq!(answer.text, "x  y  z [1].");
+    assert_eq!(answer.removed_citations, 2);
+    assert_eq!(streamed_text(&sink_deltas), answer.text);
+}
+
+#[test]
+fn split_whitespace_invalid_marker_is_stripped_like_check_citations() {
+    let answerer = Answerer::new(
+        Box::new(DeltasProvider { deltas: &["Blue [ ", "7", "] and red [1]."], final_text: "Blue [ 7] and red [1]." }),
+        pass_pipeline(),
+        MAX_BYTES,
+    );
+    let (sink_deltas, mut sink) = collect_sink();
+    let answer = answerer.answer("req-1", &req("q?", vec![src("a", "text")]), &mut sink).unwrap();
+    assert_eq!(answer.text, "Blue  and red [1].");
+    assert_eq!(answer.removed_citations, 1);
+    assert_eq!(streamed_text(&sink_deltas), answer.text);
 }
 
 #[test]
@@ -448,6 +607,36 @@ fn sink_break_cancels_with_no_answer() {
     let mut sink = |_d: &str| ControlFlow::Break(());
     let err = answerer.answer("req-1", &req("hi", vec![src("a", "text")]), &mut sink).unwrap_err();
     assert_eq!(err.reason(), "cancelled");
+}
+
+#[test]
+fn sink_break_stops_provider_streaming_promptly() {
+    // Provider counts every callback invocation and respects `Break`
+    // by returning `Cancelled`; a breaking caller sink must stop it
+    // after the first delta, with no raw delta delivered.
+    struct CountingStreamer {
+        callbacks: Arc<Mutex<usize>>,
+    }
+    impl ChatProvider for CountingStreamer {
+        fn complete(&self, _messages: &[ProviderMessage], sink: &mut dyn FnMut(&str) -> ControlFlow<()>) -> Result<String, ProviderError> {
+            for _ in 0..5 {
+                *self.callbacks.lock().unwrap() += 1;
+                if sink("raw delta [7]").is_break() {
+                    return Err(ProviderError::new(ProviderErrorKind::Cancelled));
+                }
+            }
+            Ok("unreachable".to_owned())
+        }
+    }
+    let callbacks = Arc::new(Mutex::new(0usize));
+    let answerer = Answerer::new(Box::new(CountingStreamer { callbacks: Arc::clone(&callbacks) }), pass_pipeline(), MAX_BYTES);
+    let mut sink = |d: &str| {
+        assert!(!d.contains("[7]"), "caller sink must never receive an invalid marker");
+        ControlFlow::Break(())
+    };
+    let err = answerer.answer("req-1", &req("hi", vec![src("a", "text")]), &mut sink).unwrap_err();
+    assert_eq!(err, RunError::Cancelled);
+    assert_eq!(*callbacks.lock().unwrap(), 1, "provider must stop after the first sink Break");
 }
 
 #[test]
