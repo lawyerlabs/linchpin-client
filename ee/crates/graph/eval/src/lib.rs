@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+pub mod corpus_spike;
 pub mod spike;
 
 use chrono::NaiveDate;
