@@ -22,6 +22,7 @@ class SelectionTests(unittest.TestCase):
             "linchpin-share": "apps/share", "linchpin-share-cli": "apps/share-cli",
             "linchpin-share-server": "ee/services/share", "linchpin-share-viewer": "ee/services/share/viewer",
             "linchpin-web": "services/linchpin-web", "linchpin-web-share-module": "services/linchpin-web/share-module",
+            "linchpin-app-sign-module": "services/app/sign-module",
         }
         names.add("linchpin-theme")
         names.update({"linchpin-assistant", "linchpin-graph"})
@@ -93,6 +94,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_linchpin_web_and_its_share_module_select_linchpin_web(self):
         self.assertEqual(self.selected(["services/linchpin-web/src/router.rs"]), ["linchpin-web"])
+        self.assertEqual(self.selected(["services/app/sign-module/src/render.rs"]), ["linchpin-web"])
         self.assertEqual(self.selected(["services/linchpin-web/share-module/src/lib.rs"]), ["linchpin-web"])
         self.assertEqual(self.selected(["crates/auth-client/src/admission.rs"]), ["linchpin-web"])
 
