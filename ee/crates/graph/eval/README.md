@@ -80,7 +80,10 @@ rather than an explicit participant statement and require independent semantic
 review before the annotations can be used as qualification gold.
 
 `score_body_events` is a separate diagnostic for explicitly selected event
-IDs. It matches exact labels one-to-one, checks the gold quote against the
+IDs. It matches exact labels one-to-one with a globally optimal assignment
+(maximum matches, then maximum evidence/date quality), computed by
+min-cost max-flow in polynomial time with no size-based fallback, not a
+fact-order greedy pass, checks the gold quote against the
 independently recorded email SHA-256 and checks the
 prediction's cited source, and reports unresolved or unverified gold and
 unmatched, unsupported or unverified predictions. A correct date counts only
