@@ -41,6 +41,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - uses: ./.github/actions/ensure-rust
       - name: Select affected apps
         id: select
         shell: bash

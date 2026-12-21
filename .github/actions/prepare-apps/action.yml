@@ -18,19 +18,7 @@ runs:
       run: |
         python3 .github/scripts/test_prepare_apps_cache.py
         python3 .github/scripts/prepare-apps-cache.py
-    - name: Prepare Rust tools
-      shell: bash
-      run: |
-        # rustup installs under the runner user's home, whose name differs per runner.
-        cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
-        if [ ! -x "$cargo_bin/cargo" ]; then
-          cargo_bin=/home/ghrunner/.cargo/bin
-        fi
-        export PATH="$cargo_bin:$PATH"
-        echo "$cargo_bin" >> "$GITHUB_PATH"
-        rustup component add rustfmt clippy
-        rustc --version
-        cargo --version
+    - uses: ./.github/actions/ensure-rust
     - name: Prepare browser target
       if: inputs.wasm == 'true'
       shell: bash
