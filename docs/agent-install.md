@@ -35,19 +35,30 @@ cd linchpin-client
 explicit `CARGO_TARGET_DIR`. Do not use `--workspace`: it compiles the
 `ee/` server, which `ee/LICENSE` does not license in self-built form.
 
-## Run
+## Install on a Linux server (one command)
 
-`linchpin-app` takes a `--config` JSON file and refuses to start
-without Auth. It binds loopback only (`127.0.0.1:7000`) and needs:
+For a real server, use the installer — it builds Auth and `linchpin-app`,
+bootstraps Auth, mints the service credential, writes both configs, installs
+systemd units, and registers the `tailscale serve` mounts:
 
-- an Auth instance, with the `linchpin:app:session` audience registered;
-- a 64-character hex service credential, in its own file;
-- a config copied from [`deploy/app/example-config.json`](../deploy/app/example-config.json).
+```sh
+git clone https://github.com/lawyerlabs/linchpin-client.git
+cd linchpin-client
+bash deploy/linux/install.sh
+```
 
-Follow [`deploy/app/README.md`](../deploy/app/README.md) for the full
-setup. The Sign and Share browser modules are built separately with
-`scripts/build-web-sign-module.sh` and `scripts/build-web-share-module.sh`
-(they need the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` 0.2.129).
+Ask the user first: the script installs rustup if missing, uses `sudo`, and
+contacts the SMTP relay it is configured with. It prompts for the firm
+tailnet hostname, admin name/email, and mail settings (or preset them via
+the environment variables documented at the top of the script). It deploys
+the shell and Auth only; the Sign and Share browser modules are built
+separately with `scripts/build-web-sign-module.sh` and
+`scripts/build-web-share-module.sh` (they need the `wasm32-unknown-unknown`
+target and `wasm-bindgen-cli` 0.2.129).
+
+Manual setup is documented in [`deploy/app/README.md`](../deploy/app/README.md);
+`linchpin-app` takes a `--config` JSON file and refuses to start without
+Auth. It binds loopback only (`127.0.0.1:7000`).
 
 ## Test
 
@@ -59,6 +70,8 @@ setup. The Sign and Share browser modules are built separately with
 
 - `check` and `test` pass for `linchpin-app`.
 - With Auth configured, `GET /health` answers on `127.0.0.1:7000`.
+- After the installer: `systemctl is-active linchpin-auth linchpin-app`
+  and `tailscale serve status` show the root and `/app/` mounts.
 
 ## Licence
 

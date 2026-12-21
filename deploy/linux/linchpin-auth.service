@@ -1,0 +1,18 @@
+[Unit]
+Description=Linchpin Auth
+After=network.target
+
+[Service]
+Type=simple
+User=linchpin
+Group=linchpin
+ExecStart=/opt/linchpin/bin/auth-server serve --config /etc/linchpin/auth.json
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
