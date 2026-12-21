@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use chrono::NaiveDate;
 use linchpin_graph::{Added, Entity, Event, Graph, Id, Locator, Mention, Provenance, Source, SourceKind, When};
-use linchpin_graph_eval::{build_matter, load_corpus, p95_ms, resolve_gold_body_facts, score, score_body_events, score_with_root};
+use linchpin_graph_eval::{
+    build_matter, load_corpus, p95_ms, resolve_gold_body_facts, score, score_body_candidates, score_body_events, score_with_root,
+};
 
 fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("corpus")
@@ -301,6 +303,9 @@ fn body_event_diagnostics_distinguish_wrong_and_fabricated_quotes() {
         assert_eq!(report.unverified_events, expected_unverified, "{report:?}");
         assert_eq!(report.unsupported_events, expected_unsupported, "{report:?}");
         assert_eq!(report.date_correct, 0);
+        if expected_unverified > 0 {
+            assert_eq!(report.date_accuracy, None);
+        }
     }
 }
 
@@ -309,6 +314,72 @@ fn empty_body_diagnostics_have_no_date_accuracy() {
     let report = score_body_events(&adv_gold(), &Graph::new(), &[], None).unwrap();
     assert_eq!(report.date_accuracy, None);
     assert_eq!(report.predicted_events, 0);
+}
+
+#[test]
+fn raw_body_candidates_preserve_duplicate_occurrences_without_graph_insertion() {
+    use sha2::{Digest, Sha256};
+    let (dir, mut gold) = load_corpus(&corpus_dir()).unwrap().into_iter().find(|(_, g)| g.matter == "matter-02-cc-alias").unwrap();
+    gold.body_facts.truncate(1);
+    let fact = &gold.body_facts[0];
+    let span = fact.source_span.as_ref().unwrap();
+    let bytes = std::fs::read(dir.join(&span.email)).unwrap();
+    let hash: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let mut graph = Graph::new();
+    let source = graph.add_source(Source::new(SourceKind::Email, &span.email, &hash)).unwrap();
+    let mention = Mention {
+        source,
+        locator: Locator::MimeText { path: span.mime_part.clone(), start: span.start, end: span.end },
+        text: fact.evidence.clone(),
+        provenance: Provenance::Model,
+        confidence: None,
+    };
+    let candidate = Event {
+        id: Id("candidate-1".into()),
+        label: fact.label.clone(),
+        when: When::Day { date: fact.date.unwrap() },
+        participants: Vec::new(),
+        mentions: vec![mention],
+    };
+    let mut duplicate = candidate.clone();
+    duplicate.id = Id("candidate-2".into());
+    assert_eq!(score_body_candidates(&gold, &graph, std::slice::from_ref(&candidate), Some(&dir)).unwrap().date_accuracy, Some(1.0));
+    let report = score_body_candidates(&gold, &graph, &[candidate.clone(), duplicate], Some(&dir)).unwrap();
+    assert_eq!(report.predicted_events, 2);
+    assert_eq!(report.matched_events, 1);
+    assert_eq!(report.unmatched_events, 1);
+    assert_eq!(report.date_accuracy, Some(0.5));
+    assert!(graph.events().is_empty(), "diagnostics must not insert candidate facts");
+    assert!(score_body_candidates(&gold, &graph, &[candidate.clone(), candidate], Some(&dir)).is_err());
+}
+
+#[test]
+fn raw_body_candidates_reject_dangling_references_and_graph_id_collisions() {
+    let dir = adv_dir("candidate-refs");
+    let gold = adv_gold();
+    let mut graph = adv_graph("1-root.eml", &adv_hash(), "alice@firm.example", Locator::Header { name: "From".into() });
+    let mention = graph.entities().values().next().unwrap().mentions[0].clone();
+    let mut candidate = Event {
+        id: Id("raw".into()),
+        label: "body".into(),
+        when: When::Day { date: day(2025, 3, 1) },
+        participants: Vec::new(),
+        mentions: vec![mention.clone()],
+    };
+    candidate.mentions[0].source = Id("missing-source".into());
+    assert!(score_body_candidates(&gold, &graph, std::slice::from_ref(&candidate), Some(&dir)).is_err());
+    candidate.mentions[0] = mention.clone();
+    candidate.when = When::Relative { days: 1, anchor: Id("missing-anchor".into()) };
+    assert!(score_body_candidates(&gold, &graph, std::slice::from_ref(&candidate), Some(&dir)).is_err());
+    let event = match graph.add_event("existing", When::Day { date: day(2025, 3, 1) }, vec![], vec![mention]).unwrap() {
+        Added::Recorded(id) => id,
+        other => panic!("unexpected {other:?}"),
+    };
+    candidate.when = When::Day { date: day(2025, 3, 1) };
+    candidate.id = event.clone();
+    assert!(score_body_candidates(&gold, &graph, &[candidate], Some(&dir)).is_err());
+    assert!(score_body_events(&gold, &graph, &[event], Some(&dir)).is_ok());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

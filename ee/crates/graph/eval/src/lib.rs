@@ -450,13 +450,43 @@ fn body_gold_quote_verified(fact: &GoldBodyFact, root: Option<&Path>) -> bool {
 /// The independent matter root must remain unchanged throughout the run.
 /// Quote and date agreement do not verify participants or semantic truth.
 pub fn score_body_events(gold: &Gold, graph: &Graph, event_ids: &[Id], root: Option<&Path>) -> Result<BodyReport, String> {
+    let candidates: Vec<linchpin_graph::Event> =
+        event_ids.iter().map(|id| graph.events().get(id).cloned().ok_or_else(|| "unknown body event id".to_owned())).collect::<Result<_, _>>()?;
+    score_body_predictions(gold, graph, &candidates, root, false)
+}
+
+/// Score raw event candidate occurrences before graph deduplication.
+/// Each candidate must have a distinct ID, even when all other fields match.
+/// The graph supplies sources and anchors; this function does not insert facts.
+pub fn score_body_candidates(gold: &Gold, graph: &Graph, candidates: &[linchpin_graph::Event], root: Option<&Path>) -> Result<BodyReport, String> {
+    score_body_predictions(gold, graph, candidates, root, true)
+}
+
+fn score_body_predictions(
+    gold: &Gold,
+    graph: &Graph,
+    candidates: &[linchpin_graph::Event],
+    root: Option<&Path>,
+    raw_candidates: bool,
+) -> Result<BodyReport, String> {
     let mut unique = std::collections::HashSet::new();
-    let mut predictions = Vec::with_capacity(event_ids.len());
-    for id in event_ids {
-        if !unique.insert(id) {
+    let mut predictions = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        if candidate.id.0.trim().is_empty() || !unique.insert(&candidate.id) {
             return Err("duplicate body event id".into());
         }
-        predictions.push(graph.events().get(id).ok_or_else(|| "unknown body event id".to_owned())?);
+        if raw_candidates && graph.events().contains_key(&candidate.id) {
+            return Err("body candidate id collides with graph event".into());
+        }
+        if candidate.mentions.iter().any(|mention| !graph.sources().contains_key(&mention.source)) {
+            return Err("unknown body candidate source".into());
+        }
+        if let linchpin_graph::When::Relative { anchor, .. } = &candidate.when
+            && !graph.events().contains_key(anchor)
+        {
+            return Err("unknown body candidate anchor".into());
+        }
+        predictions.push(candidate);
     }
     predictions.sort_by(|a, b| a.id.cmp(&b.id));
     let (dates, _) = resolve_gold_body_facts(gold);
@@ -534,6 +564,7 @@ pub fn score_body_events(gold: &Gold, graph: &Graph, event_ids: &[Id], root: Opt
         && report.unresolved_gold_events == 0
         && report.unverified_relative_gold_events == 0
         && report.unverified_relative_predictions == 0
+        && report.unverified_events == 0
     {
         report.date_accuracy = Some(report.date_correct as f64 / denominator as f64);
     }
