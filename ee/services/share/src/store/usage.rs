@@ -70,7 +70,9 @@ impl Store {
         let plan = self.plan.as_deref().ok_or(ApiError(ErrorCode::ServiceUnavailable))?;
         self.tx(|tx, now| {
             let (usage, _, observation) = plan.snapshot(tx, now)?;
-            Ok(ShareUsageModules { modules: vec![module_row(&usage, &observation)], usage })
+            let mut modules = vec![module_row(&usage, &observation)];
+            modules.extend(observation.modules.iter().map(other_module_row));
+            Ok(ShareUsageModules { modules, usage })
         })
     }
 }
@@ -167,4 +169,23 @@ fn module_row(usage: &ShareUsage, observation: &Observation) -> linchpin_auth_cl
         PlanStatus::Unavailable => (ModuleState::Unavailable, None, None, None, None, None),
     };
     ModuleRow { module: ModuleId::Share, state, expires_at, used, limit, remaining, resets_at }
+}
+
+/// Row for a verified non-`share` module grant. Chat and the gateway have no
+/// metered cap in v1 (ADR 0019 decision 7); other modules report state only
+/// here — their owning services enforce their own ledgers.
+fn other_module_row(grant: &linchpin_auth_client::entitlement::ModuleGrant) -> linchpin_auth_client::entitlement::ModuleRow {
+    use linchpin_auth_client::entitlement::{ModuleRow, ModuleState, Validity};
+    ModuleRow {
+        module: grant.module,
+        state: match grant.validity {
+            Validity::Current => ModuleState::Included,
+            Validity::Expired => ModuleState::Expired,
+        },
+        expires_at: Some(grant.expires_at),
+        used: None,
+        limit: None,
+        remaining: None,
+        resets_at: None,
+    }
 }
