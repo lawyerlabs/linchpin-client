@@ -177,9 +177,9 @@ async fn assistant_disabled_fails_closed_with_not_entitled() {
 
 #[test]
 fn loopback_mode_requires_literal_loopback_host() {
-    assert!(AssistantState::loopback("http://example.com", "tok").is_none());
-    assert!(AssistantState::loopback("http://127.0.0.1:8096", "tok").is_some());
-    assert!(AssistantState::loopback("http://[::1]:8096", "tok").is_some());
+    assert!(AssistantState::loopback("http://example.com", "test-model").is_none());
+    assert!(AssistantState::loopback("http://127.0.0.1:8096", "test-model").is_some());
+    assert!(AssistantState::loopback("http://[::1]:8096", "test-model").is_some());
 }
 
 fn plan_stub_with_chat(chat: bool) -> Arc<dyn PlanExchange> {
@@ -225,7 +225,7 @@ fn plan_stub_with_chat(chat: bool) -> Arc<dyn PlanExchange> {
 fn loopback_state(plan: Option<Arc<dyn PlanExchange>>) -> AppState {
     let mut s = make_staff_state();
     s.plan = plan;
-    s.assistant = AssistantState::loopback("http://127.0.0.1:1", "test-bearer");
+    s.assistant = AssistantState::loopback("http://127.0.0.1:1", "test-model");
     s
 }
 
