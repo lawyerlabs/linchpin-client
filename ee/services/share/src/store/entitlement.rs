@@ -112,6 +112,7 @@ fn module_name(module: ModuleId) -> &'static str {
         ModuleId::BatchConversion => "batch_conversion",
         ModuleId::McpGateway => "mcp_gateway",
         ModuleId::Chat => "chat",
+        ModuleId::Extraction => "extraction",
     }
 }
 
@@ -123,6 +124,7 @@ fn module_from_name(name: &str) -> Option<ModuleId> {
         "batch_conversion" => ModuleId::BatchConversion,
         "mcp_gateway" => ModuleId::McpGateway,
         "chat" => ModuleId::Chat,
+        "extraction" => ModuleId::Extraction,
         _ => return None,
     })
 }

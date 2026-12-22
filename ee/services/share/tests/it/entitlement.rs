@@ -123,6 +123,7 @@ fn verifies_lm1_module_vectors() -> Result<(), Box<dyn std::error::Error>> {
                     "batch_conversion" => ModuleId::BatchConversion,
                     "mcp_gateway" => ModuleId::McpGateway,
                     "chat" => ModuleId::Chat,
+                    "extraction" => ModuleId::Extraction,
                     other => return Err(format!("unknown module in fixture: {other}").into()),
                 };
                 assert_eq!(grant.module, module, "{}", vector.name);
