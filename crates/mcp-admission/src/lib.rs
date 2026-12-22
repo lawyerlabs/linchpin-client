@@ -14,8 +14,11 @@
 #![forbid(unsafe_code)]
 
 use chrono::{DateTime, Utc};
-use linchpin_mcp_client::{Admission, AdmissionGate, ClientError, CredentialProvider, ServerConfig};
+use linchpin_mcp_client::{
+    Admission, AdmissionGate, ClientError, CredentialProvider, McpClient, ProvenancedResult, ServerConfig, ToolInfo, Transport,
+};
 use serde::Serialize;
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
@@ -125,6 +128,53 @@ impl RegistryGate {
 impl AdmissionGate for RegistryGate {
     fn check(&self, agent: &str, staff: &str) -> Admission {
         self.registry.decision(agent, staff)
+    }
+}
+
+/// App-side MCP entry point with one audit event per client operation.
+pub struct AuditedMcpClient<T: Transport, C: CredentialProvider> {
+    client: McpClient<T, C, RegistryGate>,
+    registry: Arc<AdmissionRegistry>,
+}
+
+impl<T: Transport, C: CredentialProvider> AuditedMcpClient<T, C> {
+    pub fn new(servers: Vec<ServerConfig>, transport: T, credentials: C, registry: Arc<AdmissionRegistry>) -> Result<Self, ClientError> {
+        let client = McpClient::new(servers, transport, credentials, RegistryGate::new(registry.clone()))?;
+        Ok(Self { client, registry })
+    }
+
+    pub fn initialize(&self, server: &str, agent: &str, staff: &str) -> Result<Value, ClientError> {
+        self.audit(server, agent, staff, self.client.initialize(server, agent, staff))
+    }
+
+    pub fn list_tools(&self, server: &str, agent: &str, staff: &str) -> Result<Vec<ToolInfo>, ClientError> {
+        self.audit(server, agent, staff, self.client.list_tools(server, agent, staff))
+    }
+
+    pub fn call_tool(&self, server: &str, tool: &str, args: Value, agent: &str, staff: &str) -> Result<ProvenancedResult, ClientError> {
+        self.audit(server, agent, staff, self.client.call_tool(server, tool, args, agent, staff))
+    }
+
+    fn audit<R>(&self, server: &str, agent: &str, staff: &str, result: Result<R, ClientError>) -> Result<R, ClientError> {
+        let (decision, reason) = match &result {
+            Ok(_) => ("allowed", "success"),
+            Err(ClientError::Denied) => ("denied", "not_admitted"),
+            Err(ClientError::ToolDenied(_)) => ("denied", "unknown_tool"),
+            Err(ClientError::AdmissionUnavailable) => ("unavailable", "admission_unavailable"),
+            Err(ClientError::NoCredential) => ("unavailable", "no_credential"),
+            Err(ClientError::Unavailable(_)) => ("unavailable", "server_unavailable"),
+            Err(ClientError::ServerError(_)) => ("unavailable", "server_error"),
+            Err(ClientError::Registry(_)) => ("unavailable", "unknown_server"),
+        };
+        self.registry.record_audit(AuditEvent {
+            timestamp: Utc::now(),
+            agent_id: agent.into(),
+            staff_member_id: staff.into(),
+            server: server.into(),
+            decision: decision.into(),
+            reason: reason.into(),
+        });
+        result
     }
 }
 

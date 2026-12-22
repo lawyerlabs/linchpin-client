@@ -1,5 +1,5 @@
 use chrono::{Duration, Utc};
-use linchpin_mcp_admission::{AdmissionRegistry, AuditEvent, ByokStore, RegistryGate};
+use linchpin_mcp_admission::{AdmissionRegistry, AuditedMcpClient, ByokStore, RegistryGate};
 use linchpin_mcp_client::{Admission, AdmissionGate, AuthKind, ClientError, CredentialProvider, ServerConfig, Transport};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -31,7 +31,7 @@ fn admitted_for_a_refused_for_b_before_transport() {
     let reg = Arc::new(AdmissionRegistry::new());
     reg.grant("agent-1", "staff-a", "admin-1", None);
     let transport = CountingTransport;
-    let client = linchpin_mcp_client::McpClient::new(vec![server("legalx")], transport, ByokStore::new(), RegistryGate::new(reg.clone())).unwrap();
+    let client = AuditedMcpClient::new(vec![server("legalx")], transport, ByokStore::new(), reg).unwrap();
     // staff-a: admission passes, then NoCredential (no key) — still zero transport calls.
     assert_eq!(client.initialize("legalx", "agent-1", "staff-a"), Err(ClientError::NoCredential));
     // staff-b: denied before transport.
@@ -67,22 +67,6 @@ fn byok_per_user_missing_and_removed_is_no_credential() {
 }
 
 #[test]
-fn audit_event_carries_only_gate2_fields() {
-    let reg = AdmissionRegistry::new();
-    reg.record_audit(AuditEvent {
-        timestamp: Utc::now(),
-        agent_id: "agent-1".into(),
-        staff_member_id: "staff-a".into(),
-        server: "legalx".into(),
-        decision: "denied".into(),
-        reason: "not admitted".into(),
-    });
-    let serialized = serde_json::to_string(&reg.audit_events()[0]).unwrap();
-    assert!(!serialized.contains("key"), "audit must never contain credentials");
-    assert!(serialized.contains("\"server\":\"legalx\""));
-}
-
-#[test]
 fn list_shows_grants_and_revokes() {
     let reg = AdmissionRegistry::new();
     reg.grant("agent-1", "staff-a", "admin-1", None);
@@ -94,74 +78,102 @@ fn list_shows_grants_and_revokes() {
     assert!(list.iter().any(|r| r.staff_member_id == "staff-b" && r.revoked_at.is_some()));
 }
 
-/// Full stack: McpClient + HttpTransport (real HTTP) + RegistryGate + ByokStore
-/// against a local fake MCP server. Proves transport, admission-before-
-/// transport, and per-user BYOK header injection together. This is the
-/// local synthetic; the real-server V1 check still needs a live endpoint
-/// and key (Gate 1).
+/// Shared connector acceptance against an original synthetic MCP stub.
 #[test]
-fn full_stack_admitted_call_over_http_with_byok_header() {
+fn shared_connector_acceptance() {
     use linchpin_mcp_http_transport::HttpTransport;
-    use std::io::{Read, Write};
+    use std::io::{ErrorKind, Read, Write};
     use std::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
+    let stub = listener.try_clone().unwrap();
     let handle = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 4096];
-        loop {
-            let n = stream.read(&mut chunk).unwrap();
-            if n == 0 {
-                break;
-            }
-            buf.extend_from_slice(&chunk[..n]);
-            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                let headers = String::from_utf8_lossy(&buf[..pos]);
-                let len: usize = headers
-                    .lines()
-                    .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
-                    .and_then(|l| l.split(':').nth(1))
-                    .and_then(|v| v.trim().parse().ok())
-                    .unwrap_or(0);
-                if buf.len() >= pos + 4 + len {
+        let body = r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"synthetic-ok"}]}}"#;
+        [("200 OK", body), ("503 Service Unavailable", "synthetic failure")].map(|(status, body)| {
+            let (mut stream, _) = stub.accept().unwrap();
+            stream.set_read_timeout(Some(StdDuration::from_secs(5))).unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut chunk).unwrap();
+                if n == 0 {
                     break;
                 }
+                buf.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&buf[..pos]);
+                    let len: usize = headers
+                        .lines()
+                        .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+                        .and_then(|l| l.split(':').nth(1))
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0);
+                    if buf.len() >= pos + 4 + len {
+                        break;
+                    }
+                }
             }
-        }
-        let request = String::from_utf8_lossy(&buf).to_string();
-        let body = r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"synthetic-ok"}]}}"#;
-        write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body)
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
             .unwrap();
-        request
+            String::from_utf8(buf).unwrap()
+        })
     });
 
-    let reg = Arc::new(AdmissionRegistry::new());
-    reg.grant("agent-1", "staff-a", "admin-1", None);
+    let registry = Arc::new(AdmissionRegistry::new());
+    registry.grant("agent-1", "staff-a", "admin-1", None);
     let store = ByokStore::new();
-    store.set_key("staff-a", "signalx", "staff-a-key");
-    let client = linchpin_mcp_client::McpClient::new(
-        vec![ServerConfig {
-            id: "signalx".into(),
-            endpoint: format!("http://{addr}/mcp"),
-            auth: AuthKind::HeaderKey,
-            header_name: Some("X-Api-Key".into()),
-            timeout: StdDuration::from_secs(5),
-            allowlist: BTreeSet::from(["research".into()]),
-        }],
-        HttpTransport::new(),
-        store,
-        RegistryGate::new(reg),
-    )
-    .unwrap();
+    store.set_key("staff-a", "stub", "synthetic-key");
+    let mut config = server("stub");
+    config.endpoint = format!("http://{addr}/mcp");
+    let client = AuditedMcpClient::new(vec![config], HttpTransport::new(), store, registry.clone()).unwrap();
+    let call = |agent, tool| client.call_tool("stub", tool, json!({"q": "synthetic input"}), agent, "staff-a");
 
-    let result = client.call_tool("signalx", "research", json!({"q": "x"}), "agent-1", "staff-a").unwrap();
-    assert_eq!(result.server_id, "signalx");
-    assert_eq!(result.tool, "research");
-    let request = handle.join().unwrap();
-    assert!(request.contains("x-api-key: staff-a-key") || request.contains("X-Api-Key: staff-a-key"), "BYOK header missing: {request}");
-    assert!(request.contains("\"tools/call\""), "expected tools/call envelope: {request}");
+    let result = call("agent-1", "research").unwrap();
+    assert_eq!((result.server_id.as_str(), result.tool.as_str()), ("stub", "research"));
+    assert_eq!(result.result["content"][0]["text"], "synthetic-ok");
+    assert_eq!(call("unadmitted-agent", "research"), Err(ClientError::Denied));
+    assert_eq!(call("agent-1", "unknown"), Err(ClientError::ToolDenied("unknown".into())));
+    assert!(matches!(call("agent-1", "research"), Err(ClientError::Unavailable(_))));
+    assert!(registry.revoke("agent-1", "staff-a"));
+    assert_eq!(call("agent-1", "research"), Err(ClientError::Denied));
+
+    for request in handle.join().unwrap() {
+        assert!(request.to_ascii_lowercase().contains("x-api-key: synthetic-key"));
+        let (_, body) = request.split_once("\r\n\r\n").unwrap();
+        let envelope: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(envelope["method"], "tools/call");
+        assert_eq!(envelope["params"]["name"], "research");
+    }
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+
+    let events = registry.audit_events();
+    let expected = [
+        ("agent-1", "allowed", "success"),
+        ("unadmitted-agent", "denied", "not_admitted"),
+        ("agent-1", "denied", "unknown_tool"),
+        ("agent-1", "unavailable", "server_unavailable"),
+        ("agent-1", "denied", "not_admitted"),
+    ];
+    assert_eq!(events.len(), expected.len());
+    for (event, (agent, decision, reason)) in events.iter().zip(expected) {
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            json!({
+                "timestamp": event.timestamp,
+                "agent_id": agent,
+                "staff_member_id": "staff-a",
+                "server": "stub",
+                "decision": decision,
+                "reason": reason,
+            })
+        );
+    }
 }
 
 /// Live exercise only: initialize + tools/list against a real server
@@ -178,7 +190,7 @@ fn live_server_initialize_and_list_tools() {
     reg.grant("agent-live", "staff-live", "admin", None);
     let store = ByokStore::new();
     store.set_key("staff-live", "live", &token);
-    let client = linchpin_mcp_client::McpClient::new(
+    let client = AuditedMcpClient::new(
         vec![ServerConfig {
             id: "live".into(),
             endpoint: url,
@@ -189,7 +201,7 @@ fn live_server_initialize_and_list_tools() {
         }],
         HttpTransport::new(),
         store,
-        RegistryGate::new(reg),
+        reg,
     )
     .unwrap();
     let init = client.initialize("live", "agent-live", "staff-live").expect("initialize failed");
@@ -211,7 +223,7 @@ fn live_tool_json(server: &str, endpoint: &str, token_var: &str, tool: &str, arg
     reg.grant("agent-live", "staff-live", "admin", None);
     let store = ByokStore::new();
     store.set_key("staff-live", server, token.trim());
-    let client = linchpin_mcp_client::McpClient::new(
+    let client = AuditedMcpClient::new(
         vec![ServerConfig {
             id: server.into(),
             endpoint: endpoint.into(),
@@ -222,7 +234,7 @@ fn live_tool_json(server: &str, endpoint: &str, token_var: &str, tool: &str, arg
         }],
         HttpTransport::new(),
         store,
-        RegistryGate::new(reg),
+        reg,
     )
     .unwrap();
 
