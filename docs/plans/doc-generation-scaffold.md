@@ -1,5 +1,14 @@
 # Document generation — scaffold plan
 
+> **Execution annotation (2026-12-22):** Tasks 1–2 complete and reviewed clean.
+> - Task 1 (commit `8cefd05`): verification fragment written; fix round 1 addressed a false "no test harness" claim (`tests/test_docgen_tools.py` exists) and the `gating_setup.py:72` citation.
+> - Task 2 (commit `356417d`): provisional spec drafted; review PASS/PASS.
+> - **GATE:** Tasks 3–6 blocked until the spec-only PR is merged (owner approval).
+> - **Decisions (grill round 1):** generation-only first slice; LegalX templates only; `ArtifactUrl` (URL, not bytes); guard inspects serialized facts JSON; `ee/crates/docgen`; DocGen service not deployed → spec provisional, approval enforcement upstream-only.
+> - **Rulings:** subagents draft+commit only, no PR/push (owner-approval gate is a shared-branch side effect). `FailMode::FailClosed` (not `Closed`) verified in `linchpin-guard`.
+> - **Deferred minors:** spec:12 `config.py` line ref (252 vs evidence 255); §4.3 shared-credential mechanism is inference; §3.2/§4.5/§5 are unevidenced design — owner review venue.
+> Full ledger: `.superpowers/sdd/doc-generation-scaffold/progress.md` (scratch; git history is the record).
+
 > **For agentic workers:** Execute task-by-task; each task ends with a testable deliverable and a commit. Tasks 1–2 are gates: no crate code until the LegalX contract is verified and the tech spec is approved.
 
 **Goal:** Scaffold the Linchpin document-generation vertical — a guarded `ee/crates/docgen` crate with a LegalX client trait, a WordCraft handoff type, and synthetic acceptance cases — so the first real slice can be built without re-deciding ownership, approval, or save semantics.
@@ -45,7 +54,7 @@
 **Interfaces:**
 - Produces: verified tool catalogue (names, schemas, access tiers), approval-gate behaviour, and the deployed-vs-local discrepancy list consumed by Task 2.
 
-- [ ] **Step 1: Record the local catalogue**
+- [x] **Step 1: Record the local catalogue**
 
   In `~/sites/mcp-legalx/src/docgen_tools.py` (7 tools, thin proxy to `app-legalx`):
   `docgen_list_templates`, `docgen_create_draft`, `docgen_get_draft_status`,
@@ -54,13 +63,13 @@
   `DOCGEN_TOOL_CAPABILITY` gate, and the shared workspace-credential header
   (`_headers`/`_workspace`).
 
-- [ ] **Step 2: Confirm the approval gate in code**
+- [x] **Step 2: Confirm the approval gate in code**
 
   Verify no tool in `docgen_tools.py` can emit approve/reject, and that
   `docgen_generate_document` is only callable after a human approval state.
   Quote the guard lines in the progress fragment.
 
-- [ ] **Step 3: Record the deployment status**
+- [x] **Step 3: Record the deployment status**
 
   The deployed `app-legalx` DocGen service is **not deployed** — verified
   2026-12-22 in `~/sites/mcp-legalx/src/config.py:252-253` ("DocGen is
@@ -71,7 +80,7 @@
   Do not substitute local-checkout behaviour for deployed evidence, and
   do not attempt live calls with real or synthetic credentials.
 
-- [ ] **Step 4: Write the fragment and commit**
+- [x] **Step 4: Write the fragment and commit**
 
   `docs/progress/doc-generation-legalx-verification.md` with: catalogue table,
   gate evidence, synthetic run results, discrepancies, open questions for
@@ -92,7 +101,7 @@ the plan stops here and Task 2 records the blocker as a spec precondition.
 - Produces: the spec Tasks 3–6 implement; first-slice decision (research,
   generation, or both) recorded in §1.
 
-- [ ] **Step 1: Draft the spec** with sections: §1 first slice (generation
+- [x] **Step 1: Draft the spec** with sections: §1 first slice (generation
   only — decided; research is a later trait) + non-goals;
   §2 ownership (LegalX: templates/research/approval; Linchpin: editable
   DOCX, save, versioning); §3 request/provenance model (citations preserved,
@@ -104,12 +113,12 @@ the plan stops here and Task 2 records the blocker as a spec precondition.
   entitlement seam (module gate via `crates/auth-client`, fail-closed);
   §7 acceptance cases (synthetic, mapped to Task 6).
 
-- [ ] **Step 2: Owner approval**
+- [x] **Step 2: Owner approval**
 
   Open a PR for the spec only. Do not start Task 3 until the PR is merged.
   Record the decision on the first-slice question in the PR description.
 
-- [ ] **Step 3: Commit** `docs(docgen): add document generation tech spec`.
+- [x] **Step 3: Commit** `docs(docgen): add document generation tech spec`.
 
 ---
 
