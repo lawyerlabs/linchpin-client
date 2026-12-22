@@ -17,7 +17,7 @@ The deployed `app-legalx` DocGen service is **not deployed**. Evidence, `~/sites
 
 Consequences:
 
-- No plan in `PLAN_CAPABILITIES` (`config.py:68-152`) grants `docgen:draft` or `docgen:generate`, so all 7 tools are filtered from every `tools/list` and `_check_docgen_access` would deny every caller.
+- No plan in `PLAN_CAPABILITIES` (`config.py:68-152`) grants `docgen:draft` or `docgen:generate`, so all 7 tools are filtered from every `tools/list` — `HIDDEN_CAPABILITIES` (`config.py:255`) combined with `filter_tools_list=True` in the `GatingConfig` wiring at `~/sites/mcp-legalx/src/gating_setup.py:72` — and `_check_docgen_access` would deny every caller.
 - `DOCGEN_BASE_URL` / `DOCGEN_SECRET` / `DOCGEN_WORKSPACE` default to `""` (`config.py:246-248`); `_configured()` / `_workspace()` raise `RuntimeError` if unset (`docgen_tools.py:76-90`).
 - Live synthetic exercise is therefore impossible and was not attempted. Local-checkout behaviour is **not** deployed evidence.
 - Task 2's spec is written against this local code contract and must be marked **provisional** until the service deploys. This blocker is a spec precondition for Task 2.
@@ -53,11 +53,13 @@ Caveat — where the generate guard lives: `docgen_generate_document` (`docgen_t
 
 ## Synthetic run results
 
-**None run.** No network calls were made (task constraint and Blocker). The only verification performed was static: file reads, grep for approve/reject/action literals, and extraction of the 7 `httpx` call sites. There is no local test harness or mock for `docgen_tools.py` in the LegalX checkout evidence inspected, and no synthetic fixture was substituted for deployed behaviour.
+**None run by this task.** No network calls were made (task constraint and Blocker). The only verification performed was static: file reads, grep for approve/reject/action literals, and extraction of the 7 `httpx` call sites. No synthetic fixture was substituted for deployed behaviour.
+
+Correction (fix round 1): a local test harness does exist — `~/sites/mcp-legalx/tests/test_docgen_tools.py` (222 lines), with mocked-`httpx` tests covering: tool-list registration (7 tools), no tool emitting approve/reject, the review gate (`submit_for_review` always sends `action=submit`), capability gating (generate blocked for a draft-only plan, allowed for a full plan, via test-only plans injected into `PLAN_CAPABILITIES`), endpoint mapping and header forwarding (`x-docgen-secret`), upstream error passthrough, and network-error → `docgen_unreachable`. These are unit tests against mocked `httpx`, not live/synthetic exercise of the deployed service, so the Blocker above stands.
 
 ## Discrepancies / deployed-vs-local
 
-1. **Hidden, not merely undeployed:** tools are absent from `tools/list` via `HIDDEN_CAPABILITIES`, not just unreachable — a client cannot even discover them.
+1. **Hidden, not merely undeployed:** tools are absent from `tools/list` via `HIDDEN_CAPABILITIES` (`config.py:255`) together with `filter_tools_list=True` in the `GatingConfig` wiring (`gating_setup.py:72`), not just unreachable — a client cannot even discover them.
 2. **Intended vs actual tiers:** `DOCGEN_TOOL_CAPABILITY` implies standard+/premium, but no plan grants either capability; the comment at `config.py:253-254` gives the re-enable recipe.
 3. **Generate guard location:** approval enforcement is upstream-only in the local code (see Caveat above); the brief's phrasing "only callable after a human approval state" describes intended upstream behaviour, not a verifiable local guard.
 4. **Response shapes are pass-through:** all success bodies are raw upstream JSON under a single key; no local schema validation — Task 2 cannot pin response schemas from local code alone.
