@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "description": "Conformance vectors for the capability-gated plan `modules` response from ADR 0019 decision 4. Clients request module-aware responses with ?capabilities=modules.v1; services omit `modules` entirely unless requested. Row states: included, free, allowance_used, expired, not_included, unavailable. `has_module` answers enabled, not quota: included, free and allowance_used are true.",
+  "description": "Conformance vectors for the capability-gated plan `modules` response from ADR 0019 decision 4. Clients request module-aware responses with ?capabilities=modules.v1; services omit `modules` entirely unless requested. Row states: included, free, allowance_used, expired, not_included, unavailable. `has_module` answers enabled, not quota: included, free and allowance_used are true. external_plugins is unmetered, so free/allowance_used usage rows for it are invalid and LP2 never grants it.",
   "capability_marker": "capabilities=modules.v1",
   "vectors": [
     {
@@ -23,7 +23,8 @@
         "batch_conversion": false,
         "mcp_gateway": false,
         "chat": false,
-        "extraction": false
+        "extraction": false,
+        "external_plugins": false
       },
       "note": "Legacy fallback: Active means LP2 covers sign and share only."
     },
@@ -83,7 +84,8 @@
         "batch_conversion": false,
         "mcp_gateway": false,
         "chat": false,
-        "extraction": false
+        "extraction": false,
+        "external_plugins": false
       },
       "note": "allowance_used means enabled but quota exhausted: has_module is true."
     },
@@ -310,7 +312,8 @@
         "batch_conversion": false,
         "mcp_gateway": false,
         "chat": false,
-        "extraction": true
+        "extraction": true,
+        "external_plugins": false
       },
       "note": "Extraction included row enables has_module(Extraction)."
     },
@@ -370,9 +373,100 @@
         "batch_conversion": false,
         "mcp_gateway": false,
         "chat": false,
-        "extraction": false
+        "extraction": false,
+        "external_plugins": false
       },
       "note": "Expired extraction row is fail-closed: has_module(Extraction) is false."
+    },
+    {
+      "name": "external_plugins_included",
+      "capabilities": "modules.v1",
+      "response": {
+        "plan": "active",
+        "used": 0,
+        "limit": null,
+        "remaining": null,
+        "resets_at": 1831622400,
+        "observed_at": 1800000001,
+        "entitlement_expires_at": 1831622400,
+        "modules": [
+          {
+            "module": "external_plugins",
+            "state": "included",
+            "expires_at": 1831622400
+          }
+        ]
+      },
+      "expected": "valid",
+      "has_module": {
+        "sign": false,
+        "share": false,
+        "redaction": false,
+        "batch_conversion": false,
+        "mcp_gateway": false,
+        "chat": false,
+        "extraction": false,
+        "external_plugins": true
+      },
+      "note": "Included external_plugins row enables has_module(ExternalPlugins) without a usage count."
+    },
+    {
+      "name": "external_plugins_expired",
+      "capabilities": "modules.v1",
+      "response": {
+        "plan": "active",
+        "used": 0,
+        "limit": null,
+        "remaining": null,
+        "resets_at": 1831622400,
+        "observed_at": 1800000001,
+        "entitlement_expires_at": 1831622400,
+        "modules": [
+          {
+            "module": "external_plugins",
+            "state": "expired",
+            "expires_at": 1000
+          }
+        ]
+      },
+      "expected": "valid",
+      "has_module": {
+        "sign": false,
+        "share": false,
+        "redaction": false,
+        "batch_conversion": false,
+        "mcp_gateway": false,
+        "chat": false,
+        "extraction": false,
+        "external_plugins": false
+      },
+      "note": "Expired external_plugins row is fail-closed: has_module(ExternalPlugins) is false."
+    },
+    {
+      "name": "external_plugins_metered_invalid",
+      "capabilities": "modules.v1",
+      "response": {
+        "plan": "active",
+        "used": 0,
+        "limit": null,
+        "remaining": null,
+        "resets_at": 1831622400,
+        "observed_at": 1800000001,
+        "entitlement_expires_at": 1831622400,
+        "modules": [
+          {
+            "module": "external_plugins",
+            "state": "free",
+            "used": 0,
+            "limit": 5,
+            "remaining": 5,
+            "resets_at": 1802592000
+          }
+        ]
+      },
+      "expected": "invalid",
+      "has_module": null,
+      "note": "external_plugins is unmetered and never reports a usage count."
     }
   ]
 }

@@ -21,6 +21,7 @@ pub enum ModuleId {
     McpGateway,
     Chat,
     Extraction,
+    ExternalPlugins,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, serde::Serialize)]
@@ -88,6 +89,9 @@ pub struct ModuleRow {
 
 impl ModuleRow {
     pub fn validate(&self, observed_at: i64) -> bool {
+        if self.module == ModuleId::ExternalPlugins && matches!(self.state, ModuleState::Free | ModuleState::AllowanceUsed) {
+            return false;
+        }
         let usage = (self.used, self.limit, self.remaining, self.resets_at);
         let expiry = self.expires_at;
         match self.state {
@@ -114,7 +118,7 @@ impl ModuleRow {
 /// Validate a module row list against `observed_at`: no duplicates, every row
 /// internally consistent.
 pub fn validate_modules(rows: &[ModuleRow], observed_at: i64) -> bool {
-    let mut seen = [false; 7];
+    let mut seen = [false; 8];
     for row in rows {
         let index = match row.module {
             ModuleId::Sign => 0,
@@ -124,6 +128,7 @@ pub fn validate_modules(rows: &[ModuleRow], observed_at: i64) -> bool {
             ModuleId::McpGateway => 4,
             ModuleId::Chat => 5,
             ModuleId::Extraction => 6,
+            ModuleId::ExternalPlugins => 7,
         };
         if seen[index] || !row.validate(observed_at) {
             return false;
@@ -299,6 +304,7 @@ pub fn verify_module(
     if !check_common(payload.revision, payload.issued_at, payload.expires_at, now, MAX_GRANT_LIFETIME_SECONDS)
         || payload.installation_id != installation_id
         || payload.monthly_limit.is_some_and(|limit| limit == 0)
+        || (payload.module == ModuleId::ExternalPlugins && payload.monthly_limit.is_some())
     {
         return Err(InvalidReceipt);
     }
@@ -361,5 +367,70 @@ mod tests {
         free.used = Some(5);
         assert!(free.validate(observed));
         assert!(!validate_modules(&[free.clone(), free], observed), "duplicates rejected");
+
+        let mut plugins = row(ModuleId::ExternalPlugins, ModuleState::Included);
+        plugins.expires_at = Some(observed + 1);
+        assert!(plugins.validate(observed));
+        let mut metered_plugins = row(ModuleId::ExternalPlugins, ModuleState::Free);
+        metered_plugins.used = Some(0);
+        metered_plugins.limit = Some(5);
+        metered_plugins.remaining = Some(5);
+        metered_plugins.resets_at = Some(observed + 1);
+        assert!(!metered_plugins.validate(observed));
+    }
+
+    #[test]
+    fn external_plugins_g0_lm1_vectors() {
+        #[derive(Deserialize)]
+        struct Fixture {
+            keys: std::collections::BTreeMap<String, String>,
+            vectors: Vec<Vector>,
+        }
+        #[derive(Deserialize)]
+        struct Vector {
+            name: String,
+            token: String,
+            installation_id: String,
+            now: i64,
+            status: String,
+            receipt: Claims,
+        }
+        #[derive(Deserialize)]
+        struct Claims {
+            module: String,
+            revision: i64,
+            expires_at: i64,
+        }
+
+        let fixture: Fixture =
+            serde_json::from_str(include_str!("../../../linchpin/contracts/firm-apps/fixtures/external-plugins/lm1-external-plugins-vectors.json"))
+                .unwrap();
+        let keys: std::collections::BTreeMap<_, [u8; 32]> = fixture
+            .keys
+            .into_iter()
+            .map(|(id, encoded)| {
+                let key = URL_SAFE_NO_PAD.decode(encoded).unwrap().try_into().unwrap();
+                (id, key)
+            })
+            .collect();
+        for vector in fixture.vectors {
+            let actual = verify_module(&vector.token, &vector.installation_id, vector.now, |id| keys.get(id).copied());
+            match vector.status.as_str() {
+                "invalid" => assert!(actual.is_err(), "{}", vector.name),
+                status @ ("valid" | "expired") => {
+                    let grant = actual.unwrap_or_else(|_| panic!("{}: expected success", vector.name));
+                    assert_eq!(vector.receipt.module, "external_plugins", "{}", vector.name);
+                    assert_eq!(grant.module, ModuleId::ExternalPlugins, "{}", vector.name);
+                    assert_eq!(grant.validity, if status == "valid" { Validity::Current } else { Validity::Expired }, "{}", vector.name);
+                    assert_eq!(grant.revision, vector.receipt.revision, "{}", vector.name);
+                    assert_eq!(grant.expires_at, vector.receipt.expires_at, "{}", vector.name);
+                    assert_eq!(grant.monthly_limit, None, "{}", vector.name);
+                    assert!(verify_module(&vector.token, &vector.installation_id, vector.now, |_| None).is_err(), "removed key: {}", vector.name);
+                }
+                other => panic!("invalid status {other}: {}", vector.name),
+            }
+        }
+        assert_eq!(serde_json::from_str::<ModuleId>("\"external_plugins\"").unwrap(), ModuleId::ExternalPlugins);
+        assert_eq!(serde_json::to_string(&ModuleId::ExternalPlugins).unwrap(), "\"external_plugins\"");
     }
 }

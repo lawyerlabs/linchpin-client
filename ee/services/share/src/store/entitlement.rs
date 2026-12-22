@@ -113,6 +113,7 @@ fn module_name(module: ModuleId) -> &'static str {
         ModuleId::McpGateway => "mcp_gateway",
         ModuleId::Chat => "chat",
         ModuleId::Extraction => "extraction",
+        ModuleId::ExternalPlugins => "external_plugins",
     }
 }
 
@@ -125,6 +126,7 @@ fn module_from_name(name: &str) -> Option<ModuleId> {
         "mcp_gateway" => ModuleId::McpGateway,
         "chat" => ModuleId::Chat,
         "extraction" => ModuleId::Extraction,
+        "external_plugins" => ModuleId::ExternalPlugins,
         _ => return None,
     })
 }
