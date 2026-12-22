@@ -5,6 +5,8 @@ decisions below. Not implemented. Implementation contracts, live issuance,
 payment, credential use and deployment remain separate approvals; this record
 authorizes no live issuance, payment, credential use or deployment.
 
+**External Plugins amendment (lawyerlabs/linchpin-ops#64):** Operator approved on 2026-12-22. See the amendment at the end of this record.
+
 **Date:** 2026-12-18
 
 **Owner decisions:** 2026-12-20 (records all prior open questions)
@@ -182,3 +184,12 @@ admission before any authority call; new modules need their own
 - Remaining details are technical, not open decisions: the exact wire name
   of the capability marker, conformance fixtures, and implementation and
   release qualification.
+
+## Amendment for lawyerlabs/linchpin-ops#64: `external_plugins` module
+
+**Status:** Operator approved on 2026-12-22. Implementation is downstream. It authorizes no issuance, payment, credential use or deployment.
+
+- **Module and receipt.** Add `external_plugins` to the closed LM1 module ID list in decision 1. A valid `external_plugins` LM1 is an installation-bound receipt for one deployment, using the same `lm1-` key IDs, Ed25519 envelope, bounded payload, strict parsing, monotonic `revision` per `(installation_id, external_plugins)` and five-year maximum term. It has **no usage counter and no monthly limit**: `monthly_limit` is absent for this module, and the firm plugin service keeps no metered ledger for it. Reject, do not meter, an `external_plugins` receipt carrying `monthly_limit`. Its Admin plan row, if added, uses the existing inclusive/expired/not-included/unavailable states and never displays a usage count.
+- **Issuance boundary.** Operations issuance of `external_plugins` receipts is future work and needs separate approval. Current `LP2` maps only to `sign` and `share` (decision 2) and **does not grant `external_plugins`**. No existing receipt grants it by implication, and this draft defines no price or live issuance path.
+- **Service enforcement.** Only the firm plugin service enforces the module server-side. It verifies an active, same-installation `external_plugins` receipt or entitlement on plugin install, enable, installation-key add or replace and every admitted call. Client display never decides access; missing, expired, unverifiable or wrong-installation entitlement fails closed with the shared refusal vocabulary (`module_not_included`, `module_expired`, `entitlement_unavailable`).
+- **Expiry and other services.** Expiry refuses new installs, enables, key additions and replacements, and plugin calls. It retains plugin state, keys and backend data. Firm administrators may disable, uninstall, delete keys, export audit events and renew through the management path. Those actions do not grant plugin calls. Renewal follows decision 3 and never resets or invents a usage count. Expiry or absence of `external_plugins` leaves Sign, Share, redaction, conversion, gateway and chat unaffected. Encrypted firm backup and verified restore preserve the entitlement state and plugin protected state under decisions 8 and 11.
