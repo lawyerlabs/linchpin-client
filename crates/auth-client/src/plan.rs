@@ -135,7 +135,15 @@ mod tests {
     fn plan_modules_vectors() {
         let fixture: Fixture =
             serde_json::from_str(include_str!("../../../linchpin/contracts/firm-apps/fixtures/plan-modules-vectors-v1.json")).unwrap();
-        let all = [ModuleId::Sign, ModuleId::Share, ModuleId::Redaction, ModuleId::BatchConversion, ModuleId::McpGateway, ModuleId::Chat, ModuleId::Extraction];
+        let all = [
+            ModuleId::Sign,
+            ModuleId::Share,
+            ModuleId::Redaction,
+            ModuleId::BatchConversion,
+            ModuleId::McpGateway,
+            ModuleId::Chat,
+            ModuleId::Extraction,
+        ];
         let names = ["sign", "share", "redaction", "batch_conversion", "mcp_gateway", "chat", "extraction"];
         for vector in fixture.vectors {
             let parsed: Result<PlanSnapshot, _> = serde_json::from_value(vector.response);
