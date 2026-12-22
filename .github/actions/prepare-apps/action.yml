@@ -11,15 +11,14 @@ runs:
   using: composite
   steps:
     - name: Restore workspace-local Cargo cache
-      # Skip on rebuild: an exact cache hit makes actions/cache skip its
-      # post-job save, so a discarded-and-rebuilt target would never persist.
-      if: inputs.rebuild != 'true'
+      # Always registered so actions/cache saves post-job on rebuild too;
+      # rebuild uses a run-specific key and no restore-keys, so the discarded
+      # target is never restored and the fresh build is persisted.
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: .cargo-target
-        key: cargo-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
-        restore-keys: |
-          cargo-target-${{ runner.os }}-${{ runner.arch }}-
+        key: ${{ inputs.rebuild == 'true' && format('cargo-target-rebuild-{0}-{1}-{2}-{3}', github.run_id, github.run_attempt, runner.os, runner.arch) || format('cargo-target-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('Cargo.lock')) }}
+        restore-keys: ${{ inputs.rebuild == 'true' && format('cargo-target-rebuild-{0}-{1}-{2}-{3}', github.run_id, github.run_attempt, runner.os, runner.arch) || format('cargo-target-{0}-{1}-{2}-', runner.os, runner.arch) }}
     - name: Prepare workspace-local Cargo cache
       shell: bash
       env:
