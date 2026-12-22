@@ -21,7 +21,8 @@ linchpin-sendmail = { path = "../../crates/sendmail" }
 linchpin-share-workflow = { path = "../../crates/share-workflow" }
 linchpin-assistant = { path = "../../ee/crates/assistant" }
 linchpin-guard = { workspace = true }
-linchpin-local-ai = { workspace = true }
+linchpin-llm = { workspace = true }
+linchpin-llm-openai = { workspace = true }
 url = "2.5"
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "form", "query"] }
