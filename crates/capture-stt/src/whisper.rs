@@ -6,9 +6,9 @@
 
 #![forbid(unsafe_code)]
 
+use crate::TranscribeError;
 #[cfg(feature = "whisper-rs")]
 use crate::Transcriber;
-use crate::TranscribeError;
 
 /// Decode a PCM16 WAV byte slice into (sample_rate, i16 samples).
 /// Rejects non-WAV, non-PCM, and non-16-bit input.
@@ -41,10 +41,7 @@ pub fn decode_wav(bytes: &[u8]) -> Result<(u32, Vec<i16>), TranscribeError> {
         pos = start + size + (size % 2);
     }
     let data = data.ok_or_else(bad)?;
-    let samples = data
-        .as_chunks::<2>().0.iter()
-        .map(|c| i16::from_le_bytes([c[0], c[1]]))
-        .collect();
+    let samples = data.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
     Ok((sample_rate, samples))
 }
 
@@ -94,11 +91,8 @@ impl Transcriber for WhisperTranscriber {
             let (rate, decoded) = decode_wav(chunk)?;
             samples.extend(resample_to_16k(rate, &decoded));
         }
-        let ctx = whisper_rs::WhisperContext::new_with_params(
-            &self.model_path,
-            whisper_rs::WhisperContextParameters::default(),
-        )
-        .map_err(|e| TranscribeError(format!("model load failed: {e}")))?;
+        let ctx = whisper_rs::WhisperContext::new_with_params(&self.model_path, whisper_rs::WhisperContextParameters::default())
+            .map_err(|e| TranscribeError(format!("model load failed: {e}")))?;
         let mut state = ctx.create_state().map_err(|e| TranscribeError(format!("state: {e}")))?;
         let mut params = whisper_rs::FullParams::new(whisper_rs::SamplingStrategy::Greedy { best_of: 1 });
         params.set_language(Some("en"));
@@ -106,9 +100,7 @@ impl Transcriber for WhisperTranscriber {
         params.set_print_progress(false);
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
-        state
-            .full(params, &samples)
-            .map_err(|e| TranscribeError(format!("inference failed: {e}")))?;
+        state.full(params, &samples).map_err(|e| TranscribeError(format!("inference failed: {e}")))?;
         let mut text = String::new();
         for segment in state.as_iter() {
             text.push_str(&segment.to_string());
