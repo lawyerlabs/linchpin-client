@@ -6,7 +6,9 @@
 
 #![forbid(unsafe_code)]
 
-use crate::{Transcriber, TranscribeError};
+#[cfg(feature = "whisper-rs")]
+use crate::Transcriber;
+use crate::TranscribeError;
 
 /// Decode a PCM16 WAV byte slice into (sample_rate, i16 samples).
 /// Rejects non-WAV, non-PCM, and non-16-bit input.

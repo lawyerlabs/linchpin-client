@@ -16,7 +16,7 @@ name = "capture"
 path = "src/main.rs"
 
 [dependencies]
-capture-stt = { path = "../../crates/capture-stt" }
+capture-stt = { path = "../../crates/capture-stt", features = ["candle"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "form", "query", "json"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { workspace = true }
