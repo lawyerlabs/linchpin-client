@@ -3,7 +3,13 @@
 //! One approved backend implements [`Transcriber`]; the host calls it once,
 //! after the last audio chunk lands on stop. No network calls in this path.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+
+pub mod whisper;
+
+#[cfg(feature = "candle")]
+#[allow(unsafe_code)]
+pub mod candle_whisper;
 
 /// Error from a transcription backend. Carries no audio content.
 #[derive(Debug, Clone, PartialEq, Eq)]

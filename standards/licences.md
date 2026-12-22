@@ -1,0 +1,31 @@
+# Dependency licences
+
+Policy: a dependency may be added only if its licence is listed here as
+**Approved**, or an RFC is merged first. Every entry cites a primary
+source checked on the date given. Unlisted dependencies are not approved.
+
+## Approved
+
+| Dependency | Licence | Source (checked 2026-12-21) | Notes |
+|---|---|---|---|
+| `candle` / `candle-transformers` 0.11 | MIT OR Apache-2.0 | Workspace `Cargo.toml` (`license = "MIT OR Apache-2.0"`); `LICENSE-MIT`/`LICENSE-APACHE` in `huggingface/candle` | Pure-Rust Whisper backend (preferred). |
+| OpenAI Whisper weights (safetensors) | Apache-2.0 | Hugging Face `openai/whisper-*` model cards | Used by the candle backend. |
+| `whisper-rs` 0.16.0 | Unlicense (public domain dedication) | crates.io API (`license: Unlicense`); upstream `LICENSE` file, `tazz4843/whisper-rs` | Rust bindings; no copyleft. |
+| whisper.cpp (via `whisper-rs`) | MIT | `ggerganov/whisper.cpp` `LICENSE` file | C++ engine built by the crate. |
+| Whisper model weights (ggml-converted, e.g. `ggml-small.bin`) | MIT | ggml-org model card on Hugging Face (`license: mit`) | Use ggml-org converted weights, not raw OpenAI checkpoints. |
+| `rusqlite` 0.37 `bundled` | MIT OR Apache-2.0 | crates.io | Already used by `services/auth`, `ee/services/share`. |
+| `axum` 0.8, `tokio` 1, `serde`/`serde_json` 1, `chrono` | MIT OR Apache-2.0 | crates.io | Already in workspace. |
+
+## Pending / not approved
+
+| Dependency | Status |
+|---|---|
+| `candle` | Approved — see table above. |
+| `cpal` | Not needed: Capture uses browser mic capture (`getUserMedia`), not native audio input. |
+| OpenAI Whisper original checkpoints | Apache-2.0; not used (ggml MIT weights instead). |
+
+## Capture decision (issue #51)
+
+STT backend: **candle-transformers 0.11** (pure Rust), with `whisper-rs` 0.16.0
+as fallback. Both tested on `jfk.wav` 2026-12-22 — see
+`docs/progress/capture-stt-assessment.md`.
