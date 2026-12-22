@@ -238,7 +238,12 @@ fn main() -> ExitCode {
     let deployment_id = config.licence.as_ref().map(|l| l.deployment_id.clone());
     let sign_installation_id = config.sign.as_ref().and_then(|sc| sc.installation_id.clone());
     let auth_installation_id = config.auth_installation_id.clone();
+    let capture = match config.capture.map(linchpin_app::capture::Capture::open).transpose() {
+        Ok(capture) => capture,
+        Err(e) => return fail(&format!("capture configuration: {e}")),
+    };
     let state = router::AppState {
+        capture,
         bridge,
         expected_hostname: Arc::from(config.expected_hostname.as_str()),
         plan,

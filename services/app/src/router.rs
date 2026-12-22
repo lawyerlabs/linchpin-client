@@ -50,6 +50,7 @@ use linchpin_auth_client::{
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
+mod capture;
 mod people;
 mod sign;
 
@@ -134,6 +135,7 @@ pub struct AppState {
     pub plan: Option<Arc<dyn PlanExchange>>,
     /// `None` when browser Share is not configured.
     pub share: Option<Arc<ShareState>>,
+    pub capture: Option<crate::capture::Capture>,
     /// `None` when browser Sign is not configured.
     pub sign: Option<Arc<SignState>>,
     /// `None` when licence delivery is not configured.
@@ -249,6 +251,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/app/admin/sign/invitation/reset", post(invite_reset).layer(DefaultBodyLimit::max(1024)))
         .route("/app/admin/sign/invitation/reset/confirm", post(invite_reset_confirm).layer(DefaultBodyLimit::max(1024)))
         .route("/app/admin/{product}/activate", post(activate).layer(DefaultBodyLimit::max(8192)))
+        .merge(capture::routes(state.clone()))
         .route("/app/sign", get(sign_frame))
         .route("/app/sign/boot.js", get(sign_asset))
         .route("/app/sign/sign.js", get(sign_asset))

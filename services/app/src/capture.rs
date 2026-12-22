@@ -1,0 +1,510 @@
+//! Staff-scoped Capture persistence and API.
+
+use axum::{
+    Extension, Router,
+    extract::{Path, Query},
+    http::StatusCode,
+    response::IntoResponse,
+    routing::{delete, get, post},
+};
+use linchpin_stt::{TranscribeError, Transcriber};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::{Path as FsPath, PathBuf},
+    sync::Arc,
+};
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY, started_at TEXT NOT NULL, stopped_at TEXT,
+    status TEXT NOT NULL, consent_shown_at TEXT
+);
+CREATE TABLE IF NOT EXISTS chunks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+    seq INTEGER NOT NULL, path TEXT NOT NULL, duration_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS transcripts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+    text TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS transcripts_fts USING fts5(text, content='transcripts', content_rowid='id');
+CREATE TRIGGER IF NOT EXISTS transcripts_ai AFTER INSERT ON transcripts BEGIN
+    INSERT INTO transcripts_fts(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS transcripts_ad AFTER DELETE ON transcripts BEGIN
+    INSERT INTO transcripts_fts(transcripts_fts, rowid, text) VALUES ('delete', old.id, old.text);
+END;
+";
+
+#[derive(Clone)]
+struct Store {
+    db: Arc<std::sync::Mutex<Connection>>,
+    audio_dir: PathBuf,
+}
+
+impl Store {
+    pub fn open(db_path: &FsPath, audio_dir: &FsPath) -> Result<Self, String> {
+        fs::create_dir_all(audio_dir).map_err(|e| e.to_string())?;
+        let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
+        conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+        Ok(Self { db: Arc::new(std::sync::Mutex::new(conn)), audio_dir: audio_dir.to_path_buf() })
+    }
+
+    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.db.lock().unwrap()
+    }
+
+    pub fn start_session(&self, id: &str, now: &str) -> Result<(), String> {
+        self.conn()
+            .execute("INSERT INTO sessions (id, started_at, status) VALUES (?1, ?2, 'recording')", params![id, now])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn mark_consent(&self, id: &str, now: &str) -> Result<Option<String>, String> {
+        self.conn().query_row(
+            "UPDATE sessions SET consent_shown_at = COALESCE(consent_shown_at, ?2) WHERE id = ?1 AND status = 'recording' RETURNING consent_shown_at",
+            params![id, now],
+            |row| row.get(0),
+        ).optional().map_err(|e| e.to_string())
+    }
+
+    fn add_chunk(&self, session_id: &str, seq: i64, bytes: &[u8], duration_ms: i64) -> Result<bool, String> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+        let path = self.audio_dir.join(format!("{session_id}-{seq}.wav"));
+        let inserted = tx
+            .execute(
+                "INSERT INTO chunks (session_id, seq, path, duration_ms)
+             SELECT id, ?2, ?3, ?4 FROM sessions WHERE id = ?1 AND status = 'recording' AND consent_shown_at IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM chunks WHERE session_id = ?1 AND seq = ?2)",
+                params![session_id, seq, path.to_string_lossy(), duration_ms],
+            )
+            .map_err(|e| e.to_string())?;
+        if inserted == 0 {
+            return Ok(false);
+        }
+        crate::sign_drafts::atomic_write(&self.audio_dir, &path, bytes).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
+    fn stop_and_transcribe(&self, id: &str, now: &str, stt: &dyn Transcriber) -> Result<String, String> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+        if tx
+            .execute(
+                "UPDATE sessions SET stopped_at = ?2, status = 'done' WHERE id = ?1 AND status = 'recording' AND consent_shown_at IS NOT NULL",
+                params![id, now],
+            )
+            .map_err(|e| e.to_string())?
+            == 0
+        {
+            return Err("session is not a consented recording".into());
+        }
+        let chunks = {
+            let mut stmt = tx.prepare("SELECT path FROM chunks WHERE session_id = ?1 ORDER BY seq").map_err(|e| e.to_string())?;
+            stmt.query_map(params![id], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?
+                .map(|path| fs::read(path.map_err(|e| e.to_string())?).map_err(|e| e.to_string()))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let result = match stt.transcribe(&chunks) {
+            Ok(text) => {
+                tx.execute("INSERT INTO transcripts (session_id, text, created_at) VALUES (?1, ?2, ?3)", params![id, text, now])
+                    .map_err(|e| e.to_string())?;
+                Ok(text)
+            }
+            Err(TranscribeError(_)) => {
+                tx.execute("UPDATE sessions SET status = 'failed' WHERE id = ?1", params![id]).map_err(|e| e.to_string())?;
+                Err("transcription failed; audio retained".into())
+            }
+        };
+        tx.commit().map_err(|e| e.to_string())?;
+        result
+    }
+
+    pub fn search(&self, phrase: &str) -> Result<Vec<(String, String)>, String> {
+        let guard = self.conn();
+        let mut stmt = guard
+            .prepare("SELECT t.session_id, t.text FROM transcripts_fts f JOIN transcripts t ON t.id = f.rowid WHERE transcripts_fts MATCH ?1")
+            .map_err(|e| e.to_string())?;
+        stmt.query_map(params![phrase], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn get_transcript(&self, session_id: &str) -> Result<Option<String>, String> {
+        self.conn()
+            .query_row("SELECT text FROM transcripts WHERE session_id = ?1 ORDER BY id DESC LIMIT 1", params![session_id], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn list_sessions(&self) -> Result<Vec<String>, String> {
+        let guard = self.conn();
+        let mut stmt = guard.prepare("SELECT id FROM sessions ORDER BY started_at DESC").map_err(|e| e.to_string())?;
+        stmt.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    fn retention_days(&self) -> rusqlite::Result<i64> {
+        Ok(self
+            .conn()
+            .query_row("SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'retention_days'", [], |row| row.get(0))
+            .optional()?
+            .unwrap_or(90))
+    }
+
+    fn set_retention_days(&self, days: i64) -> rusqlite::Result<()> {
+        self.conn().execute(
+            "INSERT INTO settings (key, value) VALUES ('retention_days', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![days.to_string()],
+        )?;
+        Ok(())
+    }
+
+    fn purge_expired_audio(&self, now: &str) -> Result<(), String> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+        let expired = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT c.id, c.path FROM chunks c JOIN sessions s ON c.session_id = s.id
+                 CROSS JOIN (SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'retention_days'), 90) AS days)
+                 WHERE days > 0 AND julianday(?1) - julianday(s.stopped_at) >= days",
+                )
+                .map_err(|e| e.to_string())?;
+            stmt.query_map([now], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        };
+        for (id, path) in expired {
+            remove_audio(&path)?;
+            tx.execute("DELETE FROM chunks WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    fn purge(&self, session_id: &str) -> Result<(), String> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+        let paths = {
+            let mut stmt = tx.prepare("SELECT path FROM chunks WHERE session_id = ?1").map_err(|e| e.to_string())?;
+            stmt.query_map(params![session_id], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        };
+        for path in paths {
+            remove_audio(&path)?;
+        }
+        tx.execute("DELETE FROM chunks WHERE session_id = ?1", params![session_id]).map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM transcripts WHERE session_id = ?1", params![session_id]).map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM sessions WHERE id = ?1", params![session_id]).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+}
+
+fn remove_audio(path: &str) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[derive(Serialize)]
+struct ApiError {
+    error: String,
+}
+fn err(msg: &str) -> axum::response::Response {
+    (StatusCode::BAD_REQUEST, axum::Json(ApiError { error: msg.into() })).into_response()
+}
+
+#[derive(Clone)]
+pub(crate) struct CaptureSession {
+    store: Store,
+    stt: Arc<dyn Transcriber>,
+}
+
+async fn start(Extension(s): Extension<CaptureSession>) -> axum::response::Response {
+    let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
+    let mut raw = [0_u8; 16];
+    if getrandom::fill(&mut raw).is_err() {
+        return storage_error();
+    }
+    let id = format!("{:032x}", u128::from_be_bytes(raw));
+    on_storage_thread(move || match s.store.start_session(&id, &now) {
+        Ok(()) => (StatusCode::CREATED, axum::Json(serde_json::json!({"id": id, "status": "recording"}))).into_response(),
+        Err(_) => storage_error(),
+    })
+    .await
+}
+
+async fn consent(Extension(s): Extension<CaptureSession>, Path(id): Path<String>) -> axum::response::Response {
+    let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
+    on_storage_thread(move || match s.store.mark_consent(&id, &now) {
+        Ok(Some(at)) => (StatusCode::OK, axum::Json(serde_json::json!({"consent_shown_at": at}))).into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(_) => storage_error(),
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct ChunkQuery {
+    seq: i64,
+    duration_ms: i64,
+}
+
+async fn chunk(
+    Extension(s): Extension<CaptureSession>,
+    Path(id): Path<String>,
+    Query(chunk): Query<ChunkQuery>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    if headers.get(axum::http::header::CONTENT_TYPE).and_then(|value| value.to_str().ok()) != Some("audio/wav") {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
+    let Some(duration_ms) = wav_duration_ms(&body) else {
+        return err("expected mono 16 kHz PCM16 WAV");
+    };
+    if chunk.seq < 0 || chunk.duration_ms != duration_ms {
+        return err("invalid chunk metadata");
+    }
+    on_storage_thread(move || match s.store.add_chunk(&id, chunk.seq, &body, chunk.duration_ms) {
+        Ok(true) => (StatusCode::CREATED, axum::Json(serde_json::json!({"seq": chunk.seq}))).into_response(),
+        Ok(false) => (StatusCode::CONFLICT, "chunk requires a recording with consent and an unused sequence").into_response(),
+        Err(_) => storage_error(),
+    })
+    .await
+}
+
+// shortcut: accepts canonical PCM WAV until the browser container decoder lands.
+fn wav_duration_ms(bytes: &[u8]) -> Option<i64> {
+    let header = bytes.get(..44)?;
+    let data_len = bytes.len() - header.len();
+    let riff_size = u32::from_le_bytes(header[4..8].try_into().ok()?) as usize;
+    let wav_size = u32::from_le_bytes(header[40..44].try_into().ok()?) as usize;
+    // PCM, one channel, 16 kHz, 32000 bytes/s, block alignment 2, 16 bits.
+    const FORMAT: &[u8] = b"WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\x00\x7d\0\0\x02\0\x10\0data";
+    if &header[..4] != b"RIFF" || &header[8..40] != FORMAT || riff_size != bytes.len() - 8 || wav_size != data_len || !data_len.is_multiple_of(2) {
+        return None;
+    }
+    let ms = i64::try_from(data_len / 32).ok()?;
+    (ms > 0).then_some(ms)
+}
+
+async fn stop(Extension(s): Extension<CaptureSession>, Path(id): Path<String>) -> axum::response::Response {
+    let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
+    match tokio::task::spawn_blocking(move || s.store.stop_and_transcribe(&id, &now, s.stt.as_ref())).await {
+        Ok(Ok(text)) => (StatusCode::OK, axum::Json(serde_json::json!({"transcript": text}))).into_response(),
+        Ok(Err(e)) if e == "transcription failed; audio retained" => (StatusCode::UNPROCESSABLE_ENTITY, e).into_response(),
+        Ok(Err(e)) if e == "session is not a consented recording" => (StatusCode::CONFLICT, e).into_response(),
+        _ => storage_error(),
+    }
+}
+
+async fn transcript(Extension(s): Extension<CaptureSession>, Path(id): Path<String>) -> axum::response::Response {
+    on_storage_thread(move || match s.store.get_transcript(&id) {
+        Ok(Some(t)) => (StatusCode::OK, axum::Json(serde_json::json!({"transcript": t}))).into_response(),
+        Ok(None) => err("no transcript"),
+        Err(_) => storage_error(),
+    })
+    .await
+}
+
+async fn search(
+    Extension(s): Extension<CaptureSession>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> axum::response::Response {
+    on_storage_thread(move || match q.get("q") {
+        Some(phrase) => match s.store.search(phrase) {
+            Ok(hits) => (StatusCode::OK, axum::Json(hits)).into_response(),
+            Err(_) => storage_error(),
+        },
+        None => err("missing q"),
+    })
+    .await
+}
+
+async fn sessions(Extension(s): Extension<CaptureSession>) -> axum::response::Response {
+    on_storage_thread(move || {
+        let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
+        match s.store.purge_expired_audio(&now).and_then(|()| s.store.list_sessions()) {
+            Ok(ids) => axum::Json(ids).into_response(),
+            Err(_) => storage_error(),
+        }
+    })
+    .await
+}
+
+async fn purge(Extension(s): Extension<CaptureSession>, Path(id): Path<String>) -> axum::response::Response {
+    on_storage_thread(move || match s.store.purge(&id) {
+        Ok(()) => (StatusCode::OK, axum::Json(serde_json::json!({"purged": id}))).into_response(),
+        Err(_) => storage_error(),
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct Retention {
+    retention_days: i64,
+}
+
+async fn get_retention(Extension(s): Extension<CaptureSession>) -> axum::response::Response {
+    on_storage_thread(move || match s.store.retention_days() {
+        Ok(days) => axum::Json(serde_json::json!({"retention_days": days})).into_response(),
+        Err(_) => storage_error(),
+    })
+    .await
+}
+
+async fn set_retention(Extension(s): Extension<CaptureSession>, axum::Json(setting): axum::Json<Retention>) -> axum::response::Response {
+    let days = setting.retention_days;
+    if days < 0 {
+        return err("retention_days must be nonnegative");
+    }
+    on_storage_thread(move || {
+        let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
+        if s.store.set_retention_days(days).is_err() || s.store.purge_expired_audio(&now).is_err() {
+            return storage_error();
+        }
+        axum::Json(serde_json::json!({"retention_days": days})).into_response()
+    })
+    .await
+}
+
+pub(crate) fn api<S: Clone + Send + Sync + 'static>() -> Router<S> {
+    Router::new()
+        .route("/sessions", post(start).get(sessions))
+        .route("/sessions/{id}/consent", post(consent))
+        .route("/sessions/{id}/chunks", post(chunk))
+        .route("/sessions/{id}/stop", post(stop))
+        .route("/sessions/{id}/transcript", get(transcript))
+        .route("/sessions/{id}", delete(purge))
+        .route("/settings/retention", get(get_retention).put(set_retention))
+        .route("/search", get(search))
+}
+
+async fn on_storage_thread(work: impl FnOnce() -> axum::response::Response + Send + 'static) -> axum::response::Response {
+    tokio::task::spawn_blocking(work).await.unwrap_or_else(|_| storage_error())
+}
+
+fn storage_error() -> axum::response::Response {
+    (StatusCode::INTERNAL_SERVER_ERROR, "Capture storage unavailable").into_response()
+}
+
+#[derive(Clone)]
+pub struct Capture {
+    data_dir: PathBuf,
+    stt: Arc<dyn Transcriber>,
+}
+
+impl Capture {
+    pub fn open(config: crate::config::CaptureConfig) -> Result<Self, String> {
+        for file in ["config.json", "tokenizer.json", "model.safetensors"] {
+            if !config.model_dir.join(file).is_file() {
+                return Err(format!("capture.model_dir is missing {file}"));
+            }
+        }
+        let data_dir = config.data_dir.join("staff");
+        crate::sign_drafts::ensure_private_dir(&config.data_dir).map_err(|e| e.to_string())?;
+        crate::sign_drafts::ensure_private_dir(&data_dir).map_err(|e| e.to_string())?;
+        Ok(Self { data_dir, stt: Arc::new(linchpin_stt::candle_whisper::CandleTranscriber::new(config.model_dir)) })
+    }
+
+    pub(crate) fn session(&self, user_id: &str) -> Result<CaptureSession, String> {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        use sha2::{Digest, Sha256};
+        let dir = self.data_dir.join(URL_SAFE_NO_PAD.encode(Sha256::digest(user_id.as_bytes())));
+        let store = Store::open(&dir.join("capture.sqlite"), &dir.join("audio"))?;
+        Ok(CaptureSession { store, stt: self.stt.clone() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use linchpin_stt::TestTranscriber;
+
+    fn tmp_store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("db.sqlite"), &dir.path().join("audio")).unwrap();
+        (dir, store)
+    }
+
+    #[test]
+    fn wav_upload_requires_complete_canonical_pcm() {
+        let mut wav = b"RIFF\x44\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\x00\x7d\0\0\x02\0\x10\0data\x20\0\0\0".to_vec();
+        wav.extend([0; 32]);
+        assert_eq!(wav_duration_ms(&wav), Some(1));
+        wav.pop();
+        assert_eq!(wav_duration_ms(&wav), None);
+    }
+
+    #[test]
+    fn fts5_search_finds_transcript() {
+        let (_dir, store) = tmp_store();
+        store.start_session("s1", "2026-12-21T00:00:00Z").unwrap();
+        store.mark_consent("s1", "2026-12-21T00:00:01Z").unwrap();
+        store.add_chunk("s1", 0, b"hello", 100).unwrap();
+        store.stop_and_transcribe("s1", "2026-12-21T00:01:00Z", &TestTranscriber).unwrap();
+        // TestTranscriber emits "5" for a 5-byte chunk; search for it.
+        assert_eq!(store.search("5").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn restart_preserves_recording_and_purge_removes_audio_and_rows() {
+        let (dir, store) = tmp_store();
+        store.start_session("s1", "2026-12-21T00:00:00Z").unwrap();
+        store.mark_consent("s1", "2026-12-21T00:00:01Z").unwrap();
+        assert!(store.add_chunk("s1", 0, b"abc", 100).unwrap());
+        drop(store);
+
+        let audio = dir.path().join("audio");
+        let store = Store::open(&dir.path().join("db.sqlite"), &audio).unwrap();
+        assert_eq!(store.stop_and_transcribe("s1", "2026-12-21T00:01:00Z", &TestTranscriber).unwrap(), "3");
+        store.purge("s1").unwrap();
+        assert!(audio.read_dir().unwrap().next().is_none());
+        assert!(store.search("3").unwrap().is_empty());
+        assert!(store.get_transcript("s1").unwrap().is_none());
+        assert!(store.list_sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn retention_preserves_transcripts_and_only_removes_expired_audio() {
+        let (dir, store) = tmp_store();
+        assert_eq!(store.retention_days().unwrap(), 90);
+        for (id, date) in [("old", "2026-11-01T00:00:00Z"), ("new", "2026-12-20T00:00:00Z")] {
+            store.start_session(id, date).unwrap();
+            store.mark_consent(id, date).unwrap();
+            assert!(store.add_chunk(id, 0, b"abc", 100).unwrap());
+            store.stop_and_transcribe(id, date, &TestTranscriber).unwrap();
+        }
+        store.set_retention_days(30).unwrap();
+        store.purge_expired_audio("2026-12-22T00:00:00Z").unwrap();
+        assert!(!dir.path().join("audio/old-0.wav").exists());
+        assert!(dir.path().join("audio/new-0.wav").exists());
+        assert!(store.get_transcript("old").unwrap().is_some());
+        store.set_retention_days(0).unwrap();
+        store.purge_expired_audio("2027-12-22T00:00:00Z").unwrap();
+        assert!(dir.path().join("audio/new-0.wav").exists());
+    }
+
+    #[test]
+    fn consent_required_before_chunk() {
+        let (_dir, store) = tmp_store();
+        store.start_session("s1", "2026-12-21T00:00:00Z").unwrap();
+        assert!(!store.add_chunk("s1", 0, b"abc", 100).unwrap());
+        store.mark_consent("s1", "2026-12-21T00:00:01Z").unwrap();
+        assert!(store.add_chunk("s1", 0, b"abc", 100).unwrap());
+        assert!(!store.add_chunk("s1", 0, b"duplicate", 100).unwrap());
+    }
+}

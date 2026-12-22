@@ -1127,18 +1127,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "capture"
-version = "0.1.0"
-dependencies = [
- "axum",
- "linchpin-stt",
- "rusqlite",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "capture-mcp"
 version = "0.1.0"
 dependencies = [
@@ -4775,7 +4763,9 @@ dependencies = [
  "linchpin-llm-openai",
  "linchpin-sendmail",
  "linchpin-share-workflow",
+ "linchpin-stt",
  "log",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.1",
