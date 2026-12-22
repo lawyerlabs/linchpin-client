@@ -13,7 +13,7 @@ use axum::{
     response::{Html, IntoResponse},
     routing::{delete, get, post},
 };
-use capture_stt::{TranscribeError, Transcriber};
+use linchpin_stt::{TranscribeError, Transcriber};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf, sync::Arc};
@@ -285,7 +285,7 @@ pub fn router(state: AppState) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use capture_stt::TestTranscriber;
+    use linchpin_stt::TestTranscriber;
 
     fn tmp_store() -> Store {
         let dir = std::env::temp_dir().join(format!(

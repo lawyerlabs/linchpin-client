@@ -3,7 +3,7 @@
 //! Usage: `capture --data-dir DIR [--port 8765]` — binds 127.0.0.1 only.
 
 use capture::{AppState, Store, router};
-use capture_stt::TestTranscriber;
+use linchpin_stt::candle_whisper::CandleTranscriber;
 use std::{path::PathBuf, process::ExitCode, sync::Arc};
 
 fn main() -> ExitCode {
@@ -31,9 +31,10 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    // NOTE: TestTranscriber is a fixture backend for this scaffold; the real
-    // approved backend lands with issue #54 after the M0 decision.
-    let state = AppState { store, stt: Arc::new(TestTranscriber) };
+    // Pure-Rust candle backend (linchpin-stt); model dir via CAPTURE_CANDLE_DIR
+    // (config.json, tokenizer.json, model.safetensors from openai/whisper-*).
+    let model_dir = std::env::var("CAPTURE_CANDLE_DIR").unwrap_or_else(|_| "models/whisper-tiny".into());
+    let state = AppState { store, stt: Arc::new(CandleTranscriber::new(model_dir.into())) };
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     rt.block_on(async move {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.expect("bind 127.0.0.1");
