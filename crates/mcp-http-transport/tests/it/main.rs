@@ -68,15 +68,9 @@ fn server(endpoint: String, auth: AuthKind, header_name: Option<&str>) -> Server
 
 #[test]
 fn plain_json_reply_and_bearer_header() {
-    let (endpoint, handle) = fake_server(
-        200,
-        "application/json",
-        r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#,
-    );
+    let (endpoint, handle) = fake_server(200, "application/json", r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#);
     let cfg = server(endpoint, AuthKind::Bearer, None);
-    let out = HttpTransport::new()
-        .request(&cfg, Some("tok-123"), "initialize", json!({}))
-        .unwrap();
+    let out = HttpTransport::new().request(&cfg, Some("tok-123"), "initialize", json!({})).unwrap();
     assert_eq!(out["result"]["ok"], json!(true));
     let req = handle.join().unwrap();
     assert!(req.contains("authorization: Bearer tok-123"), "{req}");
@@ -85,15 +79,10 @@ fn plain_json_reply_and_bearer_header() {
 
 #[test]
 fn sse_reply_and_header_key() {
-    let (endpoint, handle) = fake_server(
-        200,
-        "text/event-stream",
-        "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[]}}\n\n",
-    );
+    let (endpoint, handle) =
+        fake_server(200, "text/event-stream", "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[]}}\n\n");
     let cfg = server(endpoint, AuthKind::HeaderKey, Some("X-CanLII-Token"));
-    let out = HttpTransport::new()
-        .request(&cfg, Some("key-9"), "tools/list", json!({}))
-        .unwrap();
+    let out = HttpTransport::new().request(&cfg, Some("key-9"), "tools/list", json!({})).unwrap();
     assert_eq!(out["result"]["tools"], json!([]));
     let req = handle.join().unwrap();
     assert!(req.contains("x-canlii-token: key-9"), "{req}");
@@ -103,9 +92,7 @@ fn sse_reply_and_header_key() {
 fn non_2xx_is_unavailable_not_a_result() {
     let (endpoint, handle) = fake_server(500, "application/json", "{}");
     let cfg = server(endpoint, AuthKind::None, None);
-    let err = HttpTransport::new()
-        .request(&cfg, None, "initialize", json!({}))
-        .unwrap_err();
+    let err = HttpTransport::new().request(&cfg, None, "initialize", json!({})).unwrap_err();
     assert!(matches!(err, ClientError::Unavailable(_)), "{err:?}");
     let _ = handle.join().unwrap();
 }
@@ -114,9 +101,7 @@ fn non_2xx_is_unavailable_not_a_result() {
 fn unparseable_body_is_unavailable() {
     let (endpoint, handle) = fake_server(200, "application/json", "not json");
     let cfg = server(endpoint, AuthKind::None, None);
-    let err = HttpTransport::new()
-        .request(&cfg, None, "initialize", json!({}))
-        .unwrap_err();
+    let err = HttpTransport::new().request(&cfg, None, "initialize", json!({})).unwrap_err();
     assert!(matches!(err, ClientError::Unavailable(_)), "{err:?}");
     let _ = handle.join().unwrap();
 }
