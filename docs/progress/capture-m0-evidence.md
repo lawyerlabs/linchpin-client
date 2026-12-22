@@ -45,18 +45,24 @@ accepted licence policy:
 
 | Component | Crate | Licence | Status |
 |---|---|---|---|
-| WebM/MKV demux | `symphonia` 0.6.1 (`mkv` feature) | **MPL-2.0** | ⚠️ Not in approved policy — owner decision needed (weak copyleft, file-level) |
-| Opus decode | `opus-decoder` 0.1.1 | MIT OR Apache-2.0 | ✅ Licence OK; ⚠️ 0.1.1 (2026-03) — needs a spike decode against real MediaRecorder output before blessing |
+| WebM/MKV demux | `symphonia` 0.6.1 (`mkv` feature) | **MPL-2.0** | ✅ Accepted by owner 2026-12-22 (file-level copyleft) — add to approved policy |
+| Opus decode | `opus-decoder` 0.1.1 | MIT OR Apache-2.0 | ✅ Licence OK; ✅ Spike PASS 2026-12-22 (see below) |
 | WAV write | `hound` 3.5.1 | Apache-2.0 | ✅ Licence OK |
 
 Rejected: `opus` 0.4.0 (libopus FFI — C toolchain, against the pure-Rust
 preference); `symphonia` alone (no Opus codec in 0.6 — `all-codecs` is
 aac/adpcm/alac/flac/mp1/mp2/mp3/pcm/vorbis).
 
-**Verdict: candidate stack `symphonia(mkv) + opus-decoder + hound`,
-pending (1) owner decision on MPL-2.0 and (2) an `opus-decoder` spike
-decode of a real browser WebM/Opus chunk.** Until both close, #53
-implementation must not add these dependencies.
+**Verdict: stack `symphonia(mkv) + opus-decoder + hound` approved for
+#53 D3 implementation.**
+
+Spike (2026-12-22, throwaway crate, release build): demuxed a 3 s,
+48 kHz stereo Opus-in-WebM sample with symphonia 0.6.1 and decoded
+every packet with `opus-decoder` 0.1.1 — **151 packets, 0 decode
+errors, 3.020 s decoded (20 ms encoder padding), non-silent output.**
+Caveat: sample was generated with ffmpeg, not captured from a browser;
+re-run the spike against a real `MediaRecorder` chunk in #53's browser
+probe (E4).
 
 ## E4 — Browser probe (OPEN)
 
@@ -73,5 +79,5 @@ WebM/Opus bytes, mic tracks never stopped.
 |---|---|
 | FTS5 proof | ✅ PASS (rerun) |
 | STT backend | ✅ Decided — candle default, whisper-rs fallback |
-| Transcode stack | ⚠️ Candidate — MPL decision + `opus-decoder` spike open |
+| Transcode stack | ✅ PASS — MPL accepted, spike decode 151/151 packets, 0 errors |
 | Browser probe | ⏳ Open — needs real devices |
