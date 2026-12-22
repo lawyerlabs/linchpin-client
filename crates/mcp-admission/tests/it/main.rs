@@ -1,7 +1,7 @@
 use chrono::{Duration, Utc};
 use linchpin_mcp_admission::{AdmissionRegistry, AuditEvent, ByokStore, RegistryGate};
 use linchpin_mcp_client::{Admission, AdmissionGate, AuthKind, ClientError, CredentialProvider, ServerConfig, Transport};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
@@ -92,4 +92,74 @@ fn list_shows_grants_and_revokes() {
     assert_eq!(list.len(), 2);
     assert!(list.iter().any(|r| r.staff_member_id == "staff-a" && r.revoked_at.is_none()));
     assert!(list.iter().any(|r| r.staff_member_id == "staff-b" && r.revoked_at.is_some()));
+}
+
+/// Full stack: McpClient + HttpTransport (real HTTP) + RegistryGate + ByokStore
+/// against a local fake MCP server. Proves transport, admission-before-
+/// transport, and per-user BYOK header injection together. This is the
+/// local synthetic; the real-server V1 check still needs a live endpoint
+/// and key (Gate 1).
+#[test]
+fn full_stack_admitted_call_over_http_with_byok_header() {
+    use linchpin_mcp_http_transport::HttpTransport;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = stream.read(&mut chunk).unwrap();
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&buf[..pos]);
+                let len: usize = headers
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+                    .and_then(|l| l.split(':').nth(1))
+                    .and_then(|v| v.trim().parse().ok())
+                    .unwrap_or(0);
+                if buf.len() >= pos + 4 + len {
+                    break;
+                }
+            }
+        }
+        let request = String::from_utf8_lossy(&buf).to_string();
+        let body = r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"synthetic-ok"}]}}"#;
+        write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body)
+            .unwrap();
+        request
+    });
+
+    let reg = Arc::new(AdmissionRegistry::new());
+    reg.grant("agent-1", "staff-a", "admin-1", None);
+    let store = ByokStore::new();
+    store.set_key("staff-a", "signalx", "staff-a-key");
+    let client = linchpin_mcp_client::McpClient::new(
+        vec![ServerConfig {
+            id: "signalx".into(),
+            endpoint: format!("http://{addr}/mcp"),
+            auth: AuthKind::HeaderKey,
+            header_name: Some("X-Api-Key".into()),
+            timeout: StdDuration::from_secs(5),
+            allowlist: BTreeSet::from(["research".into()]),
+        }],
+        HttpTransport::new(),
+        store,
+        RegistryGate::new(reg),
+    )
+    .unwrap();
+
+    let result = client.call_tool("signalx", "research", json!({"q": "x"}), "agent-1", "staff-a").unwrap();
+    assert_eq!(result.server_id, "signalx");
+    assert_eq!(result.tool, "research");
+    let request = handle.join().unwrap();
+    assert!(request.contains("x-api-key: staff-a-key") || request.contains("X-Api-Key: staff-a-key"), "BYOK header missing: {request}");
+    assert!(request.contains("\"tools/call\""), "expected tools/call envelope: {request}");
 }
