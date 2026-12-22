@@ -1,7 +1,7 @@
 use chrono::{Duration, Utc};
 use linchpin_mcp_admission::{AdmissionRegistry, AuditEvent, ByokStore, RegistryGate};
 use linchpin_mcp_client::{Admission, AdmissionGate, AuthKind, ClientError, CredentialProvider, ServerConfig, Transport};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
@@ -31,13 +31,7 @@ fn admitted_for_a_refused_for_b_before_transport() {
     let reg = Arc::new(AdmissionRegistry::new());
     reg.grant("agent-1", "staff-a", "admin-1", None);
     let transport = CountingTransport::default();
-    let client = linchpin_mcp_client::McpClient::new(
-        vec![server("legalx")],
-        transport,
-        ByokStore::for_staff_arc(&Arc::new(ByokStore::new()), "staff-a"),
-        RegistryGate::new(reg.clone()),
-    )
-    .unwrap();
+    let client = linchpin_mcp_client::McpClient::new(vec![server("legalx")], transport, ByokStore::new(), RegistryGate::new(reg.clone())).unwrap();
     // staff-a: admission passes, then NoCredential (no key) — still zero transport calls.
     assert_eq!(client.initialize("legalx", "agent-1", "staff-a"), Err(ClientError::NoCredential));
     // staff-b: denied before transport.
@@ -62,15 +56,14 @@ fn revoked_refused_next_attempt_and_expired_refused() {
 
 #[test]
 fn byok_per_user_missing_and_removed_is_no_credential() {
-    let store = Arc::new(ByokStore::new());
+    let store = ByokStore::new();
     store.set_key("staff-a", "legalx", "key-a");
     store.set_key("staff-b", "legalx", "key-b");
-    let pa = ByokStore::for_staff_arc(&store, "staff-a");
-    assert_eq!(pa.credential(&server("legalx")).unwrap(), "key-a");
-    assert_eq!(ByokStore::for_staff_arc(&store, "staff-c").credential(&server("legalx")), Err(ClientError::NoCredential));
+    assert_eq!(store.credential(&server("legalx"), "staff-a").unwrap(), "key-a");
+    assert_eq!(store.credential(&server("legalx"), "staff-c"), Err(ClientError::NoCredential));
     assert!(store.remove_key("staff-a", "legalx"));
-    assert_eq!(pa.credential(&server("legalx")), Err(ClientError::NoCredential));
-    assert_eq!(ByokStore::for_staff_arc(&store, "staff-b").credential(&server("legalx")).unwrap(), "key-b");
+    assert_eq!(store.credential(&server("legalx"), "staff-a"), Err(ClientError::NoCredential));
+    assert_eq!(store.credential(&server("legalx"), "staff-b").unwrap(), "key-b");
 }
 
 #[test]
