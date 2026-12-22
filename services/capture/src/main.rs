@@ -2,7 +2,7 @@
 //!
 //! Usage: `capture --data-dir DIR [--port 8765]` — binds 127.0.0.1 only.
 
-use capture::{router, AppState, Store};
+use capture::{AppState, Store, router};
 use capture_stt::TestTranscriber;
 use std::{path::PathBuf, process::ExitCode, sync::Arc};
 
@@ -36,9 +36,7 @@ fn main() -> ExitCode {
     let state = AppState { store, stt: Arc::new(TestTranscriber) };
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     rt.block_on(async move {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-            .await
-            .expect("bind 127.0.0.1");
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.expect("bind 127.0.0.1");
         axum::serve(listener, router(state)).await.expect("serve");
     });
     ExitCode::SUCCESS
