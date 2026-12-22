@@ -70,13 +70,24 @@ enum FetchError {
 pub struct CanliiService<G: AdmissionGate = DenyAllGate> {
     gate: G,
     base_url: String,
-    api_key: Option<String>,
+    installation_key: Box<dyn Fn() -> Option<String> + Send + Sync>,
     timeout: Duration,
 }
 
 impl<G: AdmissionGate> CanliiService<G> {
     pub fn new(gate: G, base_url: String, api_key: Option<String>, timeout: Duration) -> Self {
-        Self { gate, base_url, api_key, timeout }
+        Self::with_key_source(gate, base_url, move || api_key.clone(), timeout)
+    }
+
+    /// Read the server-side installation key once per admitted operation.
+    /// The source takes no staff identity; returning `None` disables CanLII.
+    pub fn with_key_source(
+        gate: G,
+        base_url: String,
+        installation_key: impl Fn() -> Option<String> + Send + Sync + 'static,
+        timeout: Duration,
+    ) -> Self {
+        Self { gate, base_url, installation_key: Box::new(installation_key), timeout }
     }
 
     /// Handle one form-v1 request. Returns `(http_status, body)`.
@@ -116,7 +127,7 @@ impl<G: AdmissionGate> CanliiService<G> {
             Admission::Allowed => {}
             _ => return Err(CallError::Denied),
         }
-        let key = self.api_key.clone().filter(|k| !k.is_empty()).ok_or(CallError::Unavailable)?;
+        let key = (self.installation_key)().filter(|k| !k.is_empty()).ok_or(CallError::Unavailable)?;
         let get = |path: &str| self.fetch(path, &key);
         let (tool, result) = match operation {
             "canlii.research_case" => {
