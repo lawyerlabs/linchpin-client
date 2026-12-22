@@ -20,6 +20,7 @@ pub enum ModuleId {
     BatchConversion,
     McpGateway,
     Chat,
+    Extraction,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, serde::Serialize)]
@@ -113,7 +114,7 @@ impl ModuleRow {
 /// Validate a module row list against `observed_at`: no duplicates, every row
 /// internally consistent.
 pub fn validate_modules(rows: &[ModuleRow], observed_at: i64) -> bool {
-    let mut seen = [false; 6];
+    let mut seen = [false; 7];
     for row in rows {
         let index = match row.module {
             ModuleId::Sign => 0,
@@ -122,6 +123,7 @@ pub fn validate_modules(rows: &[ModuleRow], observed_at: i64) -> bool {
             ModuleId::BatchConversion => 3,
             ModuleId::McpGateway => 4,
             ModuleId::Chat => 5,
+            ModuleId::Extraction => 6,
         };
         if seen[index] || !row.validate(observed_at) {
             return false;
