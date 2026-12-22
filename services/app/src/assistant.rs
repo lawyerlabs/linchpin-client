@@ -17,7 +17,7 @@
 //!   by `mock:*` prefixes in the question.
 //! - `Loopback`: real runs through the `linchpin-assistant` workflow
 //!   core to a firm-hosted local model runtime via the pinned
-//!   `linchpin-local-ai` crate (loopback-only, no credentials). The
+//!   `linchpin-llm-openai` crate (loopback-only by default, no credentials). The
 //!   Go completion endpoint remains the binding-verified seam for the
 //!   OpenRouter route, where credentials must stay server-side.
 
@@ -29,7 +29,8 @@ use axum::{
 };
 use linchpin_assistant::{AnswerRequest, Answerer, ChatProvider, ProviderError, ProviderErrorKind, ProviderMessage, Source};
 use linchpin_guard::Pipeline;
-use linchpin_local_ai::{ChatMessage, ClientConfig, LocalAiClient};
+use linchpin_llm::{ClientConfig, Message, ProviderErrorKind as LlmProviderErrorKind};
+use linchpin_llm_openai::OpenAiClient;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -50,7 +51,7 @@ const MODEL_TIMEOUT: Duration = Duration::from_secs(60);
 pub enum AssistantMode {
     Disabled,
     Mock,
-    Loopback { client: Arc<LocalAiClient> },
+    Loopback { client: Arc<OpenAiClient> },
 }
 
 pub struct AssistantState {
@@ -85,10 +86,10 @@ impl AssistantState {
 
     /// Loopback mode only for a literal loopback IP base URL with a
     /// non-empty model; anything else is refused at construction,
-    /// never at request time. The `LocalAiClient` re-validates the
+    /// never at request time. The `OpenAiClient` re-validates the
     /// endpoint as a literal loopback IP over plain HTTP.
     pub fn loopback(base_url: &str, model: &str) -> Option<Arc<Self>> {
-        let client = LocalAiClient::new(base_url, model, ClientConfig { read_timeout: MODEL_TIMEOUT, ..ClientConfig::default() }).ok()?;
+        let client = OpenAiClient::new(base_url, model, ClientConfig { read_timeout: MODEL_TIMEOUT, ..ClientConfig::default() }).ok()?;
         Some(Arc::new(Self { mode: AssistantMode::Loopback { client: Arc::new(client) }, tokens: Mutex::new(HashMap::new()) }))
     }
 }
@@ -449,32 +450,32 @@ fn mock_run(question: &str, sources: &[Source], binding: &Binding) -> Response {
 // ── loopback dispatch ──────────────────────────────────────────────────────
 
 struct LoopbackProvider {
-    client: Arc<LocalAiClient>,
+    client: Arc<OpenAiClient>,
 }
 
 impl ChatProvider for LoopbackProvider {
     fn complete(&self, messages: &[ProviderMessage], sink: &mut dyn FnMut(&str) -> std::ops::ControlFlow<()>) -> Result<String, ProviderError> {
-        let mapped: Vec<ChatMessage> = messages
+        let mapped: Vec<Message> = messages
             .iter()
             .map(|m| match m {
-                ProviderMessage::System(text) => ChatMessage::System(text.clone()),
-                ProviderMessage::User(text) => ChatMessage::User(text.clone()),
-                ProviderMessage::Source { id, text, .. } => ChatMessage::Tool { id: id.clone(), text: text.clone() },
+                ProviderMessage::System(text) => Message::System(text.clone()),
+                ProviderMessage::User(text) => Message::User(text.clone()),
+                ProviderMessage::Source { id, text, .. } => Message::Tool { id: id.clone(), text: text.clone() },
             })
             .collect();
         self.client.complete(&mapped, sink).map_err(|e| {
             ProviderError::new(match e.kind {
-                linchpin_local_ai::ProviderErrorKind::Unavailable => ProviderErrorKind::Unavailable,
-                linchpin_local_ai::ProviderErrorKind::BadResponse => ProviderErrorKind::BadResponse,
-                linchpin_local_ai::ProviderErrorKind::Timeout => ProviderErrorKind::Timeout,
-                linchpin_local_ai::ProviderErrorKind::TooLarge => ProviderErrorKind::TooLarge,
-                linchpin_local_ai::ProviderErrorKind::Cancelled => ProviderErrorKind::Cancelled,
+                LlmProviderErrorKind::Unavailable => ProviderErrorKind::Unavailable,
+                LlmProviderErrorKind::BadResponse => ProviderErrorKind::BadResponse,
+                LlmProviderErrorKind::Timeout => ProviderErrorKind::Timeout,
+                LlmProviderErrorKind::TooLarge => ProviderErrorKind::TooLarge,
+                LlmProviderErrorKind::Cancelled => ProviderErrorKind::Cancelled,
             })
         })
     }
 }
 
-fn loopback_run(client: &Arc<LocalAiClient>, question: &str, sources: &[Source], binding: &Binding) -> Response {
+fn loopback_run(client: &Arc<OpenAiClient>, question: &str, sources: &[Source], binding: &Binding) -> Response {
     let provider = Box::new(LoopbackProvider { client: client.clone() });
     let pipeline = Pipeline::builder().max_len(MAX_SOURCE_BYTES + linchpin_assistant::MAX_QUESTION_CHARS * 4).build();
     let answerer = Answerer::new(provider, pipeline, MAX_SOURCE_BYTES);

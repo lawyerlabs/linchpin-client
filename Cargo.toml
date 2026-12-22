@@ -13,7 +13,8 @@ rust-version = "1.95"
 [workspace.dependencies]
 doc-convert = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82", version = "=0.1.0" }
 linchpin-guard = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82", version = "=0.1.0" }
-linchpin-local-ai = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82", version = "=0.1.0" }
+linchpin-llm = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "506ca172fc30a0c132363ef2a7825d92658cedc2", version = "=0.1.0" }
+linchpin-llm-openai = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "506ca172fc30a0c132363ef2a7825d92658cedc2", version = "=0.1.0" }
 linchpin-mcp-access = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82", version = "=0.1.0" }
 linchpin-mcp-http-transport = { path = "crates/mcp-http-transport" }
 linchpin-mcp-client = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "506ca17", version = "=0.1.0", package = "linchpin-mcp-client" }

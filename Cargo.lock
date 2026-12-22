@@ -4805,7 +4805,8 @@ dependencies = [
  "linchpin-assistant",
  "linchpin-auth-client",
  "linchpin-guard",
- "linchpin-local-ai",
+ "linchpin-llm",
+ "linchpin-llm-openai",
  "linchpin-sendmail",
  "linchpin-share-workflow",
  "log",
@@ -4980,10 +4981,16 @@ version = "0.1.0"
 source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82#42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82"
 
 [[package]]
-name = "linchpin-local-ai"
+name = "linchpin-llm"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82#42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=506ca172fc30a0c132363ef2a7825d92658cedc2#506ca172fc30a0c132363ef2a7825d92658cedc2"
+
+[[package]]
+name = "linchpin-llm-openai"
+version = "0.1.0"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=506ca172fc30a0c132363ef2a7825d92658cedc2#506ca172fc30a0c132363ef2a7825d92658cedc2"
 dependencies = [
+ "linchpin-llm",
  "serde_json",
  "ureq",
 ]
