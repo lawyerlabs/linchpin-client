@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use linchpin_docgen::{
     ArtifactUrl, ClientError, DocgenError, DraftRef, DraftStatus, GenerationRequest, LegalXClient, MAX_FACTS_BYTES, MAX_TEMPLATE_ID_CHARS,
-    Provenance, RunError, RunOutcome, Workflow, WorkflowError,
+    Handoff, HandoffError, Provenance, RunError, RunOutcome, Workflow, WorkflowError,
 };
 use linchpin_guard::{BlockCode, Decision, FailMode, GuardError, GuardRequest, Message, Pipeline, Role, Stage, StageOutcome};
 
@@ -102,7 +102,7 @@ fn approved_returns_ready_handoff_with_artifact_url() {
     match outcome {
         RunOutcome::Ready(handoff) => {
             assert_eq!(handoff.draft.document_id, "doc-1");
-            assert_eq!(handoff.artifact.url, "https://example.invalid/doc-1.docx");
+            assert_eq!(handoff.artifact_url.url, "https://example.invalid/doc-1.docx");
         }
         other => panic!("expected Ready, got {other:?}"),
     }
@@ -193,4 +193,30 @@ fn provenance_round_trips() {
     let provenance = Provenance { source: "legalx".to_string(), verified: false };
     let serialized = serde_json::to_string(&provenance).unwrap();
     assert_eq!(serde_json::from_str::<Provenance>(&serialized).unwrap(), provenance);
+}
+
+fn valid_artifact() -> ArtifactUrl {
+    ArtifactUrl { url: "https://example.invalid/doc-1.docx".to_string(), expires_at: None }
+}
+fn valid_provenance() -> Vec<Provenance> {
+    vec![Provenance { source: "legalx".to_string(), verified: false }]
+}
+fn valid_draft() -> DraftRef { DraftRef { document_id: "doc-1".to_string() } }
+
+#[test]
+fn handoff_rejects_empty_url() {
+    let artifact = ArtifactUrl { url: "   ".to_string(), expires_at: None };
+    assert_eq!(Handoff::new(valid_draft(), artifact, valid_provenance()), Err(HandoffError::MissingArtifactUrl));
+}
+#[test]
+fn handoff_rejects_empty_provenance() {
+    assert_eq!(Handoff::new(valid_draft(), valid_artifact(), Vec::new()), Err(HandoffError::MissingProvenance));
+}
+#[test]
+fn handoff_valid_requires_review() {
+    let handoff = Handoff::new(valid_draft(), valid_artifact(), valid_provenance()).expect("valid handoff");
+    assert!(handoff.review_required);
+    assert_eq!(handoff.draft, valid_draft());
+    assert_eq!(handoff.artifact_url, valid_artifact());
+    assert_eq!(handoff.provenance, valid_provenance());
 }

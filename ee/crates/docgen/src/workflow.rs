@@ -2,14 +2,9 @@
 
 use linchpin_guard::{Decision, FailMode, GuardRequest, Message, Pipeline, Role};
 
-use crate::client::{ArtifactUrl, ClientError, DraftRef, DraftStatus, LegalXClient};
-use crate::request::{DocgenError, GenerationRequest};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Handoff {
-    pub draft: DraftRef,
-    pub artifact: ArtifactUrl,
-}
+use crate::client::{ClientError, DraftRef, DraftStatus, LegalXClient};
+use crate::handoff::{Handoff, HandoffError};
+use crate::request::{DocgenError, GenerationRequest, Provenance};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunOutcome {
@@ -23,6 +18,7 @@ pub enum RunError {
     GuardDenied,
     RejectedByReviewer,
     Client(ClientError),
+    Handoff(HandoffError),
     /// Serializing already-validated facts failed; not a size/validation error.
     Serialization,
 }
@@ -62,7 +58,12 @@ impl<C: LegalXClient> Workflow<C> {
             // fetch its URL (never bytes). Explicit mapping, tested.
             DraftStatus::Approved | DraftStatus::Generated => {
                 let artifact = self.client.artifact_url(&draft).map_err(RunError::Client)?;
-                Ok(RunOutcome::Ready(Handoff { draft, artifact }))
+                // No upstream provenance payload is available at this
+                // boundary; record the LegalX source as unverified rather
+                // than presenting it as verified.
+                let provenance = vec![Provenance { source: "legalx".to_string(), verified: false }];
+                let handoff = Handoff::new(draft, artifact, provenance).map_err(RunError::Handoff)?;
+                Ok(RunOutcome::Ready(handoff))
             }
             DraftStatus::Rejected => Err(RunError::RejectedByReviewer),
         }
