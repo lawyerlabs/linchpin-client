@@ -198,3 +198,71 @@ fn live_server_initialize_and_list_tools() {
     assert!(!tools.is_empty(), "server returned no tools");
     eprintln!("live OK: {} tools listed", tools.len());
 }
+
+/// Calls one read-only tool on a real server through the full stack and
+/// returns its JSON payload. Each service reads its own token variable,
+/// so `--ignored` never sends one service's bearer to another.
+fn live_tool_json(server: &str, endpoint: &str, token_var: &str, tool: &str, args: Value) -> Value {
+    use linchpin_mcp_http_transport::HttpTransport;
+
+    let token = std::env::var(token_var).unwrap_or_else(|_| panic!("set {token_var} for a test subscriber"));
+    assert!(!token.trim().is_empty(), "{token_var} is empty");
+    let reg = Arc::new(AdmissionRegistry::new());
+    reg.grant("agent-live", "staff-live", "admin", None);
+    let store = ByokStore::new();
+    store.set_key("staff-live", server, token.trim());
+    let client = linchpin_mcp_client::McpClient::new(
+        vec![ServerConfig {
+            id: server.into(),
+            endpoint: endpoint.into(),
+            auth: AuthKind::Bearer,
+            header_name: None,
+            timeout: StdDuration::from_secs(20),
+            allowlist: BTreeSet::from([tool.into()]),
+        }],
+        HttpTransport::new(),
+        store,
+        RegistryGate::new(reg),
+    )
+    .unwrap();
+
+    client.initialize(server, "agent-live", "staff-live").expect("initialize failed");
+    let tools = client.list_tools(server, "agent-live", "staff-live").expect("tools/list failed");
+    assert!(tools.iter().any(|t| t.name == tool), "{server} does not offer {tool} to this subscriber");
+    let call = client.call_tool(server, tool, args, "agent-live", "staff-live").expect("tools/call failed");
+    assert_eq!((call.server_id.as_str(), call.tool.as_str()), (server, tool));
+    assert_ne!(call.result["isError"], json!(true), "{server} reported a tool error");
+
+    // FastMCP wraps non-object results as `{"result": …}`; the text block
+    // then carries the payload.
+    let structured = &call.result["structuredContent"];
+    if structured.is_object() && structured.get("result").is_none() {
+        return structured.clone();
+    }
+    let text = call.result["content"]
+        .as_array()
+        .and_then(|items| items.iter().find_map(|item| item["text"].as_str()))
+        .expect("no structured or text content");
+    serde_json::from_str(text).expect("text content is not JSON")
+}
+
+#[test]
+#[ignore = "live: requires LEGALX_MCP_TOKEN"]
+fn live_legalx_list_instruments() {
+    let content = live_tool_json("legalx", "https://mcp.legalx.ca/mcp", "LEGALX_MCP_TOKEN", "list_instruments", json!({}));
+    let instruments = content["instruments"].as_array().expect("no instruments array");
+    assert!(!instruments.is_empty(), "LegalX returned no instruments");
+    assert!(instruments.iter().all(|i| i["slug"].as_str().is_some_and(|s| !s.is_empty())), "instrument without a slug");
+}
+
+#[test]
+#[ignore = "live: requires SIGNALX_MCP_TOKEN"]
+fn live_signalx_contract_explore() {
+    let topic = "commercial-lease";
+    let content = live_tool_json("signalx", "https://mcp.signallawyers.ca/mcp", "SIGNALX_MCP_TOKEN", "contract_explore", json!({ "topic": topic }));
+    assert!(content["error"].is_null(), "SignalX returned a business error");
+    assert!(content["domain"] == "contract" && content["topic"] == topic, "unexpected SignalX result");
+    for field in ["overview", "disclaimer"] {
+        assert!(content[field].as_str().is_some_and(|v| !v.trim().is_empty()), "SignalX result missing {field}");
+    }
+}
