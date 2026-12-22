@@ -163,3 +163,38 @@ fn full_stack_admitted_call_over_http_with_byok_header() {
     assert!(request.contains("x-api-key: staff-a-key") || request.contains("X-Api-Key: staff-a-key"), "BYOK header missing: {request}");
     assert!(request.contains("\"tools/call\""), "expected tools/call envelope: {request}");
 }
+
+/// Live exercise only: initialize + tools/list against a real server
+/// with a static bearer from the environment. Skipped unless
+/// MCP_LIVE_URL and MCP_LIVE_TOKEN are set.
+#[test]
+fn live_server_initialize_and_list_tools() {
+    let (Ok(url), Ok(token)) = (std::env::var("MCP_LIVE_URL"), std::env::var("MCP_LIVE_TOKEN")) else {
+        eprintln!("skipping live test: MCP_LIVE_URL/MCP_LIVE_TOKEN not set");
+        return;
+    };
+    use linchpin_mcp_http_transport::HttpTransport;
+    let reg = Arc::new(AdmissionRegistry::new());
+    reg.grant("agent-live", "staff-live", "admin", None);
+    let store = ByokStore::new();
+    store.set_key("staff-live", "live", &token);
+    let client = linchpin_mcp_client::McpClient::new(
+        vec![ServerConfig {
+            id: "live".into(),
+            endpoint: url,
+            auth: AuthKind::Bearer,
+            header_name: None,
+            timeout: StdDuration::from_secs(20),
+            allowlist: BTreeSet::from(["*".into()]),
+        }],
+        HttpTransport::new(),
+        store,
+        RegistryGate::new(reg),
+    )
+    .unwrap();
+    let init = client.initialize("live", "agent-live", "staff-live").expect("initialize failed");
+    assert!(init.is_object(), "initialize result not an object: {init}");
+    let tools = client.list_tools("live", "agent-live", "staff-live").expect("tools/list failed");
+    assert!(!tools.is_empty(), "server returned no tools");
+    eprintln!("live OK: {} tools listed", tools.len());
+}
