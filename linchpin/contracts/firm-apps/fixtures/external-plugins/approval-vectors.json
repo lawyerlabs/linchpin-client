@@ -155,7 +155,7 @@
     {
       "name": "changed_raw_manifest_whitespace_invalid",
       "reference_approval": "existing_read",
-      "manifest_raw": "{\"schema\":2,\"id\":\"firm.canlii\",\"version\":\"0.3.0\",\"label\":\"CanLII research\",\"apps\":[\"plugins\"],\"pane\":[{\"type\":\"text\",\"id\":\"database_id\",\"label\":\"Database ID\"},{\"type\":\"text\",\"id\":\"case_id\",\"label\":\"Case ID\"},{\"type\":\"button\",\"label\":\"Find case\",\"action\":\"research_case\"},{\"type\":\"status\",\"id\":\"result\",\"label\":\"Result\"}],\"actions\":[{\"id\":\"research_case\",\"operation\":\"canlii.research_case\",\"inputs\":[\"database_id\",\"case_id\"],\"effect\":\"read\",\"result\":\"card/v1\"}],\"backend\":{\"type\":\"existing\",\"service\":\"firm-canlii\",\"key_ids\":[\"canlii\"]},\"link_hosts\":[\"www.canlii.org\"]}\n",
+      "manifest_raw": "{\"schema\":2,\"id\":\"firm.canlii\",\"version\":\"0.3.0\",\"label\":\"CanLII research\",\"apps\":[\"plugins\"],\"pane\":[{\"type\":\"text\",\"id\":\"database_id\",\"label\":\"Database ID\"},{\"type\":\"text\",\"id\":\"case_id\",\"label\":\"Case ID\"},{\"type\":\"button\",\"label\":\"Find case\",\"action\":\"research_case\"},{\"type\":\"status\",\"label\":\"Result\",\"action\":\"research_case\"}],\"actions\":[{\"id\":\"research_case\",\"operation\":\"canlii.research_case\",\"inputs\":[\"database_id\",\"case_id\"],\"effect\":\"read\",\"result\":\"card/v1\"}],\"service\":\"firm-canlii\",\"backend\":{\"type\":\"existing\",\"secrets\":[{\"id\":\"api_key\",\"label\":\"CanLII API key\",\"required\":true}]},\"link_hosts\":[\"www.canlii.org\"]} ",
       "approval": {
         "schema": 1,
         "package_id": "firm.canlii",

@@ -30,4 +30,10 @@ for name, manifest in approvals["manifests"].items():
     assert digest == approvals["manifest_sha256"][name], name
     assert digest == approvals["reference_approvals"][name]["manifest_sha256"], name
 
+whitespace = next(case for case in approvals["vectors"] if case["name"] == "changed_raw_manifest_whitespace_invalid")
+reference = approvals["manifests"][whitespace["reference_approval"]]
+changed = whitespace["manifest_raw"]
+assert changed != reference and json.loads(changed) == json.loads(reference), whitespace["name"]
+assert hashlib.sha256(changed.encode("utf-8")).hexdigest() != approvals["manifest_sha256"][whitespace["reference_approval"]]
+
 print("External Plugins fixture integrity checks passed")
