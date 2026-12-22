@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - 'linchpin/contracts/firm-apps/fixtures/external-plugins/**'
+      - 'docs/adr/linchpin/0007-firm-plugin-host.md'
+      - 'docs/adr/linchpin/0015-firm-container-stack.md'
+      - 'docs/adr/linchpin/0019-per-module-entitlements.md'
       - '.github/workflows/external-plugins-fixtures.yml'
 
 permissions:
