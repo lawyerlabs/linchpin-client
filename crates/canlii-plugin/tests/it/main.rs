@@ -157,6 +157,28 @@ fn denied_call_does_not_read_installation_key() {
 }
 
 #[test]
+fn mounted_secret_is_read_again_after_replacement_and_removal() {
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("canlii-test-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("canlii");
+    let replacement = dir.join("replacement");
+    let (base, server) = fake_api(vec![("legislationBrowse", 200, r#"{"title":"Fixture"}"#)], 2);
+    let svc = CanliiService::with_secret_file(AllowAll, base, path.clone(), Duration::from_secs(5));
+    let request = json!({"operation":"canlii.research_statute","inputs":{"database_id":"ons","statute_id":"fixture"}});
+    assert_eq!(svc.handle(&request, "agent", "staff").0, 503);
+    std::fs::write(&path, "fixture&one\n").unwrap();
+    assert_eq!(svc.handle(&request, "agent", "staff").0, 200);
+    std::fs::write(&replacement, "fixture-two\r\n").unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    assert_eq!(svc.handle(&request, "agent", "staff").0, 200);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(svc.handle(&request, "agent", "staff").0, 503);
+    let seen = server.join().unwrap();
+    assert!(seen[0].contains("api_key=fixture%26one"));
+    assert!(seen[1].contains("api_key=fixture-two"));
+}
+
+#[test]
 fn missing_installation_key_is_unavailable() {
     let svc = service("http://127.0.0.1:1/v1".into(), None, AllowAll);
     let (status, body) =
