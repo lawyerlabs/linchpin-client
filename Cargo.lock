@@ -4442,6 +4442,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "linchpin-docgen"
+version = "0.1.0"
+dependencies = [
+ "linchpin-guard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "linchpin-firm-setup"
 version = "0.21.0"
 dependencies = [
