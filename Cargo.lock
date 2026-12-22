@@ -4489,6 +4489,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "linchpin-canlii-plugin"
+version = "0.21.0"
+dependencies = [
+ "linchpin-mcp-client",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "linchpin-convert-cli"
 version = "0.21.0"
 dependencies = [

@@ -1,0 +1,20 @@
+[package]
+name = "linchpin-canlii-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Canlii firm-app plugin: declarative manifest plus service-side adapter over the server-agnostic MCP client core. BYOK, server-side only; no live Canlii calls in tests."
+
+[dependencies]
+linchpin-mcp-client = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true

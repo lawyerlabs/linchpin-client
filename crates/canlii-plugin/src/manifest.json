@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "firm.canlii",
+  "version": "0.1.0",
+  "label": "Canlii research",
+  "service": "firm-canlii",
+  "pane": [
+    {"type": "text", "id": "query", "label": "Search query"},
+    {"type": "choice", "id": "jurisdiction", "label": "Jurisdiction", "options": [
+      {"id": "ca", "label": "Canada"},
+      {"id": "on", "label": "Ontario"},
+      {"id": "bc", "label": "British Columbia"},
+      {"id": "qc", "label": "Quebec"}
+    ]},
+    {"type": "button", "label": "Search Canlii", "action": "search"},
+    {"type": "status", "id": "result"}
+  ],
+  "actions": [
+    {"id": "search", "operation": "canlii.search", "inputs": ["query", "jurisdiction"], "result": "status/v1"}
+  ]
+}
