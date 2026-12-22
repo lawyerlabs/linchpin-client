@@ -2,8 +2,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use linchpin_docgen::{
-    ArtifactUrl, ClientError, DocgenError, DraftRef, DraftStatus, GenerationRequest, LegalXClient, MAX_FACTS_BYTES, MAX_TEMPLATE_ID_CHARS,
-    Handoff, HandoffError, Provenance, RunError, RunOutcome, Workflow, WorkflowError,
+    ArtifactUrl, AssemblyRecord, ClientError, Component, ComponentError, ComponentKind, ComponentLibrary, Connector, DenyReason, DocgenError,
+    DraftRef, DraftStatus, GenerationRequest, Handoff, HandoffError, LegalXClient, MAX_FACTS_BYTES, MAX_TEMPLATE_ID_CHARS, McpTool, McpTransport,
+    Provenance, RunError, RunOutcome, Workflow, WorkflowError,
 };
 use linchpin_guard::{BlockCode, Decision, FailMode, GuardError, GuardRequest, Message, Pipeline, Role, Stage, StageOutcome};
 
@@ -201,7 +202,9 @@ fn valid_artifact() -> ArtifactUrl {
 fn valid_provenance() -> Vec<Provenance> {
     vec![Provenance { source: "legalx".to_string(), verified: false }]
 }
-fn valid_draft() -> DraftRef { DraftRef { document_id: "doc-1".to_string() } }
+fn valid_draft() -> DraftRef {
+    DraftRef { document_id: "doc-1".to_string() }
+}
 
 #[test]
 fn handoff_rejects_empty_url() {
@@ -236,6 +239,93 @@ impl LegalXClient for FailingClient {
     fn artifact_url(&self, _draft: &DraftRef) -> Result<ArtifactUrl, ClientError> {
         Err(ClientError("upstream 409".to_string()))
     }
+}
+
+struct CountingTransport {
+    calls: Cell<usize>,
+}
+impl McpTransport for CountingTransport {
+    fn call(&self, _tool: McpTool, _args: serde_json::Value) -> Result<serde_json::Value, DenyReason> {
+        self.calls.set(self.calls.get() + 1);
+        Ok(serde_json::json!({"ok": true}))
+    }
+}
+
+#[test]
+fn connector_denies_when_disconnected() {
+    let mut c = Connector::new(CountingTransport { calls: Cell::new(0) });
+    assert_eq!(c.call(McpTool::CasesSearch, serde_json::json!({})), Err(DenyReason::Disconnected));
+    c.connect();
+    assert!(c.call(McpTool::CasesSearch, serde_json::json!({})).is_ok());
+    c.disconnect();
+    assert_eq!(c.call(McpTool::CasesSearch, serde_json::json!({})), Err(DenyReason::Disconnected));
+}
+
+#[test]
+fn connector_allowlist_covers_research_and_components_only() {
+    for tool in [
+        McpTool::CasesSearch,
+        McpTool::LegislationSearch,
+        McpTool::ClauseSearch,
+        McpTool::PleadingsSearch,
+        McpTool::CrossSearch,
+        McpTool::ListComponents,
+    ] {
+        assert!(tool.is_allowed(), "{tool:?} must be allowlisted");
+    }
+}
+
+fn sample_library() -> ComponentLibrary {
+    ComponentLibrary::from_fetched(vec![
+        Component {
+            id: "headnote-standard".into(),
+            version: "1".into(),
+            kind: ComponentKind::Headnote,
+            template_id: "pleading".into(),
+            fields: vec!["court".into(), "case_name".into()],
+        },
+        Component {
+            id: "headnote-standard".into(),
+            version: "2".into(),
+            kind: ComponentKind::Headnote,
+            template_id: "pleading".into(),
+            fields: vec!["court".into(), "case_name".into(), "file_number".into()],
+        },
+        Component {
+            id: "body-statement".into(),
+            version: "1".into(),
+            kind: ComponentKind::Body,
+            template_id: "pleading".into(),
+            fields: vec!["text".into()],
+        },
+        Component {
+            id: "backpage-solicitor".into(),
+            version: "1".into(),
+            kind: ComponentKind::Backpage,
+            template_id: "pleading".into(),
+            fields: vec!["name".into(), "lso".into()],
+        },
+    ])
+    .unwrap()
+}
+
+#[test]
+fn assembly_pins_current_versions_as_snapshot() {
+    let lib = sample_library();
+    let record = AssemblyRecord::assemble("doc-1", &lib, &["headnote-standard", "body-statement", "backpage-solicitor"]).unwrap();
+    assert_eq!(record.instances[0].version, "2"); // current, not v1
+    assert_eq!(record.instances[1].kind, ComponentKind::Body);
+    assert_eq!(record.instances[2].position, 2);
+    assert!(AssemblyRecord::assemble("doc-2", &lib, &["missing"]).is_err_and(|e| e == ComponentError::UnknownComponent));
+    assert!(AssemblyRecord::assemble("doc-3", &lib, &["body-statement", "body-statement"]).is_err_and(|e| e == ComponentError::DuplicateInstance));
+}
+
+#[test]
+fn library_browses_by_kind_and_gets_exact_version() {
+    let lib = sample_library();
+    assert_eq!(lib.by_kind(ComponentKind::Headnote).len(), 2);
+    assert_eq!(lib.get("headnote-standard", "1").unwrap().version, "1");
+    assert_eq!(lib.current("headnote-standard").unwrap().version, "2");
 }
 
 #[test]
