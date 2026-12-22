@@ -2377,7 +2377,7 @@ dependencies = [
 [[package]]
 name = "doc-convert"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=2794bdc72815dc4ff99b8dbcd098b7ee5e34ae44#2794bdc72815dc4ff99b8dbcd098b7ee5e34ae44"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=9d3edfe1da161924bf36157f7859d89fd32b137a#9d3edfe1da161924bf36157f7859d89fd32b137a"
 dependencies = [
  "image",
  "office_oxide",
@@ -4934,17 +4934,17 @@ dependencies = [
 [[package]]
 name = "linchpin-guard"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=2794bdc72815dc4ff99b8dbcd098b7ee5e34ae44#2794bdc72815dc4ff99b8dbcd098b7ee5e34ae44"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=9d3edfe1da161924bf36157f7859d89fd32b137a#9d3edfe1da161924bf36157f7859d89fd32b137a"
 
 [[package]]
 name = "linchpin-llm"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=2794bdc72815dc4ff99b8dbcd098b7ee5e34ae44#2794bdc72815dc4ff99b8dbcd098b7ee5e34ae44"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=9d3edfe1da161924bf36157f7859d89fd32b137a#9d3edfe1da161924bf36157f7859d89fd32b137a"
 
 [[package]]
 name = "linchpin-llm-openai"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=2794bdc72815dc4ff99b8dbcd098b7ee5e34ae44#2794bdc72815dc4ff99b8dbcd098b7ee5e34ae44"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=9d3edfe1da161924bf36157f7859d89fd32b137a#9d3edfe1da161924bf36157f7859d89fd32b137a"
 dependencies = [
  "linchpin-llm",
  "serde_json",
@@ -4954,7 +4954,7 @@ dependencies = [
 [[package]]
 name = "linchpin-mcp-access"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=2794bdc72815dc4ff99b8dbcd098b7ee5e34ae44#2794bdc72815dc4ff99b8dbcd098b7ee5e34ae44"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=9d3edfe1da161924bf36157f7859d89fd32b137a#9d3edfe1da161924bf36157f7859d89fd32b137a"
 
 [[package]]
 name = "linchpin-mcp-admission"
@@ -4970,7 +4970,7 @@ dependencies = [
 [[package]]
 name = "linchpin-mcp-client"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=2794bdc72815dc4ff99b8dbcd098b7ee5e34ae44#2794bdc72815dc4ff99b8dbcd098b7ee5e34ae44"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=9d3edfe1da161924bf36157f7859d89fd32b137a#9d3edfe1da161924bf36157f7859d89fd32b137a"
 dependencies = [
  "chrono",
  "serde",
@@ -5142,7 +5142,7 @@ dependencies = [
 [[package]]
 name = "linchpin-stt"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=2794bdc72815dc4ff99b8dbcd098b7ee5e34ae44#2794bdc72815dc4ff99b8dbcd098b7ee5e34ae44"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=9d3edfe1da161924bf36157f7859d89fd32b137a#9d3edfe1da161924bf36157f7859d89fd32b137a"
 dependencies = [
  "byteorder",
  "candle-core",
