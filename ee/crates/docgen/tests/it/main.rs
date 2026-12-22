@@ -1,8 +1,9 @@
 use std::cell::Cell;
+use std::rc::Rc;
 
 use linchpin_docgen::{
     ArtifactUrl, ClientError, DocgenError, DraftRef, DraftStatus, GenerationRequest, LegalXClient, MAX_FACTS_BYTES, MAX_TEMPLATE_ID_CHARS,
-    Provenance, RunError, RunOutcome, Workflow,
+    Provenance, RunError, RunOutcome, Workflow, WorkflowError,
 };
 use linchpin_guard::{BlockCode, Decision, FailMode, GuardError, GuardRequest, Message, Pipeline, Role, Stage, StageOutcome};
 
@@ -49,6 +50,22 @@ impl Stage for DenyAll {
     }
 }
 
+struct CountingStage {
+    calls: Rc<Cell<usize>>,
+}
+impl Stage for CountingStage {
+    fn name(&self) -> &'static str {
+        "counting"
+    }
+    fn run(&self, request: GuardRequest) -> Result<StageOutcome, GuardError> {
+        self.calls.set(self.calls.get() + 1);
+        Ok(StageOutcome::Continue(request))
+    }
+}
+fn workflow_with(client: &FakeClient, pipeline: Pipeline) -> Workflow<&FakeClient> {
+    Workflow::new(pipeline, client).expect("fail-closed pipeline")
+}
+
 fn deny_pipeline() -> Pipeline {
     Pipeline::builder().stage(DenyAll).fail_mode(FailMode::FailClosed).build()
 }
@@ -59,16 +76,18 @@ fn allow_pipeline() -> Pipeline {
 #[test]
 fn guard_denial_returns_guard_denied_and_client_never_called() {
     let client = FakeClient::new(DraftStatus::PendingReview);
-    let workflow = Workflow { pipeline: deny_pipeline(), client: &client };
+    let workflow = workflow_with(&client, deny_pipeline());
     assert_eq!(workflow.run(valid_request()), Err(RunError::GuardDenied));
     assert_eq!(client.create_calls.get(), 0);
     assert_eq!(client.submit_calls.get(), 0);
+    assert_eq!(client.status_calls.get(), 0);
+    assert_eq!(client.artifact_calls.get(), 0);
 }
 
 #[test]
 fn pending_review_awaits_review_without_artifact_url() {
     let client = FakeClient::new(DraftStatus::PendingReview);
-    let workflow = Workflow { pipeline: allow_pipeline(), client: &client };
+    let workflow = workflow_with(&client, allow_pipeline());
     assert_eq!(workflow.run(valid_request()), Ok(RunOutcome::AwaitingReview(DraftRef { document_id: "doc-1".to_string() })));
     assert_eq!(client.artifact_calls.get(), 0);
     assert_eq!(client.create_calls.get(), 1);
@@ -78,7 +97,7 @@ fn pending_review_awaits_review_without_artifact_url() {
 #[test]
 fn approved_returns_ready_handoff_with_artifact_url() {
     let client = FakeClient::new(DraftStatus::Approved);
-    let workflow = Workflow { pipeline: allow_pipeline(), client: &client };
+    let workflow = workflow_with(&client, allow_pipeline());
     let outcome = workflow.run(valid_request()).expect("approved");
     match outcome {
         RunOutcome::Ready(handoff) => {
@@ -93,7 +112,7 @@ fn approved_returns_ready_handoff_with_artifact_url() {
 #[test]
 fn rejected_returns_rejected_by_reviewer() {
     let client = FakeClient::new(DraftStatus::Rejected);
-    let workflow = Workflow { pipeline: allow_pipeline(), client: &client };
+    let workflow = workflow_with(&client, allow_pipeline());
     assert_eq!(workflow.run(valid_request()), Err(RunError::RejectedByReviewer));
     assert_eq!(client.artifact_calls.get(), 0);
 }
@@ -103,11 +122,29 @@ fn invalid_request_fails_before_guard_and_client() {
     let mut req = valid_request();
     req.matter_ref = "  ".to_string();
     let client = FakeClient::new(DraftStatus::Approved);
-    let workflow = Workflow { pipeline: allow_pipeline(), client: &client };
+    let calls = Rc::new(Cell::new(0usize));
+    let pipeline = Pipeline::builder().stage(CountingStage { calls: calls.clone() }).fail_mode(FailMode::FailClosed).build();
+    let workflow = workflow_with(&client, pipeline);
     assert!(matches!(workflow.run(req), Err(RunError::Invalid(DocgenError::EmptyMatterRef))));
+    assert_eq!(calls.get(), 0, "guard must not run for invalid request");
     assert_eq!(client.create_calls.get(), 0);
-    // Guard message shape is exercised by the deny-all test; ensure Decision/Role imports are used in workflow contract.
     let _ = (Decision::Allow, Role::User, Message::new(Role::User, "{}"));
+}
+
+#[test]
+fn fail_open_pipeline_is_rejected_before_any_client_call() {
+    let client = FakeClient::new(DraftStatus::Approved);
+    let pipeline = Pipeline::builder().fail_mode(FailMode::FailOpen).build();
+    assert_eq!(Workflow::new(pipeline, &client).err(), Some(WorkflowError::FailOpenPipeline));
+    assert_eq!(client.create_calls.get(), 0);
+}
+
+#[test]
+fn generated_maps_to_ready_with_artifact_url() {
+    let client = FakeClient::new(DraftStatus::Generated);
+    let workflow = workflow_with(&client, allow_pipeline());
+    assert!(matches!(workflow.run(valid_request()), Ok(RunOutcome::Ready(_))));
+    assert_eq!(client.artifact_calls.get(), 1);
 }
 
 fn valid_request() -> GenerationRequest {
