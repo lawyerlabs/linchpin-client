@@ -4567,6 +4567,16 @@ version = "0.1.0"
 source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82#42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82"
 
 [[package]]
+name = "linchpin-mcp-admission"
+version = "0.21.0"
+dependencies = [
+ "chrono",
+ "linchpin-mcp-client",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "linchpin-mcp-client"
 version = "0.1.0"
 source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=e43051d50db519f68d17d03a28ad5ec76b869c9f#e43051d50db519f68d17d03a28ad5ec76b869c9f"
