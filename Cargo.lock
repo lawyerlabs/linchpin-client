@@ -4494,7 +4494,7 @@ dependencies = [
 [[package]]
 name = "linchpin-guard"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=84cceb0d32c1b87f47d53f46b17b784312c03988#84cceb0d32c1b87f47d53f46b17b784312c03988"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82#42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82"
 
 [[package]]
 name = "linchpin-sendmail"
