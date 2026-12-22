@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const MANIFEST: &str = include_str!("manifest.json");
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
@@ -127,7 +127,8 @@ impl<G: AdmissionGate> CanliiService<G> {
         let db = id(&request.inputs, "database_id")?;
         let id = id(&request.inputs, id_field)?;
         let key = (self.installation_key)().filter(|key| !key.is_empty()).ok_or(CallError::MissingKey)?;
-        let get = |path: &str| self.fetch(path, &key).map_err(map_fetch);
+        let started = Instant::now();
+        let get = |path: &str| self.fetch(path, &key, self.timeout.saturating_sub(started.elapsed())).map_err(map_fetch);
         let path = if operation == "canlii.research_statute" { "legislationBrowse" } else { "caseBrowse" };
         let metadata = get(&format!("{path}/en/{db}/{id}/"))?;
         let source_url =
@@ -139,12 +140,14 @@ impl<G: AdmissionGate> CanliiService<G> {
             .collect::<Vec<_>>();
         let mut sections = vec![json!({"label": "Source", "items": [{"text": "View on CanLII", "url": source_url}], "truncated": false})];
         if operation == "canlii.graph_case" {
+            // Bound each list alongside text and link limits to fit the wire envelope.
+            const MAX_RELATIONS: usize = 12;
             for (label, relation) in [("Cited cases", "citedCases"), ("Citing cases", "citingCases"), ("Cited legislation", "citedLegislations")] {
                 let relations = get(&format!("caseCitator/en/{db}/{id}/{relation}"))?;
                 let entries = relations[relation].as_array().ok_or(CallError::Unavailable)?;
                 let items = entries
                     .iter()
-                    .take(12)
+                    .take(MAX_RELATIONS)
                     .map(|entry| {
                         let label = text(&entry["citation"]).or_else(|| text(&entry["title"])).ok_or(CallError::Unavailable)?;
                         Ok(match entry.get("url").and_then(source_link) {
@@ -153,7 +156,7 @@ impl<G: AdmissionGate> CanliiService<G> {
                         })
                     })
                     .collect::<Result<Vec<_>, CallError>>()?;
-                sections.push(json!({"label": label, "items": items, "truncated": entries.len() > 12}));
+                sections.push(json!({"label": label, "items": items, "truncated": entries.len() > MAX_RELATIONS}));
             }
         }
         let body = json!({
@@ -169,9 +172,12 @@ impl<G: AdmissionGate> CanliiService<G> {
         Ok(body)
     }
 
-    fn fetch(&self, path: &str, key: &str) -> Result<Value, FetchError> {
+    fn fetch(&self, path: &str, key: &str, remaining: Duration) -> Result<Value, FetchError> {
+        if remaining.is_zero() {
+            return Err(FetchError::Unavailable);
+        }
         let agent: ureq::Agent =
-            ureq::Agent::config_builder().timeout_global(Some(self.timeout)).max_redirects(0).http_status_as_error(false).build().into();
+            ureq::Agent::config_builder().timeout_global(Some(remaining)).max_redirects(0).http_status_as_error(false).build().into();
         let resp = agent.get(&format!("{}/{}", self.base_url, path)).query("api_key", key).call().map_err(|_| FetchError::Unavailable)?;
         let status = resp.status().as_u16();
         if status == 404 {
@@ -271,5 +277,6 @@ fn source_link(value: &Value) -> Option<String> {
     }
     url.set_query(None);
     url.set_fragment(None);
-    Some(url.into())
+    let url = url.to_string();
+    (serde_json::to_string(&url).ok()?.len() <= 514).then_some(url)
 }

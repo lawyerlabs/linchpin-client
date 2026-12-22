@@ -65,7 +65,7 @@ async fn main() -> Result<(), &'static str> {
         return Err("invalid CanLII key file setting");
     }
     let token = read_secret_file(&token_path).filter(|token| token.len() >= 32).ok_or("invalid backend credential file")?;
-    let service = CanliiService::with_secret_file(HostAuthorized, DEFAULT_BASE_URL.into(), key_path, Duration::from_secs(10));
+    let service = CanliiService::with_secret_file(HostAuthorized, DEFAULT_BASE_URL.into(), key_path, Duration::from_secs(20));
     let app = Router::new().route("/healthz", get(health)).route("/v2/action", post(dispatch)).with_state(Arc::new(Backend { service, token }));
     let listener = tokio::net::TcpListener::bind(address).await.map_err(|_| "could not bind backend")?;
     axum::serve(listener, app).await.map_err(|_| "backend stopped")

@@ -24,6 +24,9 @@ read-only secret mounts and the following environment variables.
   `0.0.0.0:8443` inside the container and the standalone binary defaults to
   `127.0.0.1:8443`. The listener is HTTP, so terminate TLS at the private ingress.
 
+Allow at least 25 seconds at the host for a single dispatch. The backend
+shares one 20-second provider deadline across all lookups in an operation.
+
 Use authenticated GET `/healthz` and POST `/v2/action`. Staff identity,
 admission, confirmation and plugin approval are enforced by the host.
 The backend accepts only the dedicated bearer and does not accept staff
