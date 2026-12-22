@@ -2,7 +2,7 @@
 
 **Status:** Cross-product design accepted for an offline proof under #78. The firm package contract remains proposed pending separate disposition in #80.
 
-**Draft amendment (lawyerlabs/linchpin-ops#64):** A browser Plugins host and external plugin service are drafted at the end of this record. They are **pending operator review**, not accepted and not implemented. They do not accept the earlier native Docs package proposal below.
+**External Plugins amendment (lawyerlabs/linchpin-ops#64):** Operator approved on 2026-12-22. See the amendment at the end of this record.
 
 **Decision in #78.** Separate two questions: how Linchpin products invoke the same workflow, and how a firm installs and approves a package without rebuilding a host. The [confirmed product intent](../../intent/firm-managed-plugins.md) makes Sign the first cross-product case. A firm-installed intake form can prove package extensibility; it cannot prove that Sign works across hosts. The first cross-product proof uses a bundled test workflow and does not require post-build installation. #81 proves post-build installation separately with Intake.
 
@@ -92,9 +92,9 @@ Use an ordinary firm-built app to prove installation into an existing build. If 
 
 **Done for the design issue:** review the boundary, lifecycle and proposed offline proof. Running the proof requires separately scoped implementation. Passing it would not establish production identity, Documenso delivery, live AI route safety, platform-wide accessibility or permission to use client documents. No publication, credentials, provider calls or deployment are part of this decision.
 
-## Draft amendment for lawyerlabs/linchpin-ops#64: browser Plugins host (pending operator review)
+## Amendment for lawyerlabs/linchpin-ops#64: browser Plugins host
 
-**Status:** Draft for lawyerlabs/linchpin-ops#64. Pending operator review; not accepted and not implemented. This section does not accept the earlier native Docs package host, form-v1 or schema 1 package contract. Those remain proposals and are not replaced by implementation work from this draft.
+**Status:** Operator approved on 2026-12-22. Implementation is downstream. This section does not accept the earlier native Docs package host, form-v1 or schema 1 package contract. Those remain proposals and are not replaced by implementation work from this draft.
 
 ### Host and backend boundary
 
@@ -109,10 +109,10 @@ Use an ordinary firm-built app to prove installation into an existing build. If 
 The firm plugin service owns policy enforcement, not the browser host or manifest.
 
 - The service enforces the `external_plugins` module entitlement, the plugin's current firm approval, the caller's current access and role, and the declared operation on every admitted call. It rechecks the current module entitlement, approval and access before returning a result; disabling or removing a plugin blocks new calls even in already-open browser pages. An unavailable or unverifiable approval, entitlement or Auth answer fails closed.
-- Auth gains distinct audiences `linchpin:plugins:management` and `linchpin:plugins:staff`, with exact audience matching and firm/installation binding. Management admits active firm administrators for approval, enable/disable, key and backend policy operations. Staff admits eligible active firm members for permitted plugin use. A management token is rejected on staff routes and a staff token on management routes. The service checks the delegated token through Auth admission with its own audience-bound service credential and also enforces plugin-specific target and operation access itself; Auth or host admission alone is not authorization. The exact operation names, policy version and role matrix are **pending operator review**.
+- Auth gains distinct audiences `linchpin:plugins:management` and `linchpin:plugins:staff`, with exact audience matching and firm/installation binding. Management admits active firm administrators for approval, enable/disable, key and backend policy operations. Staff admits eligible active firm members for permitted plugin use. A management token is rejected on staff routes and a staff token on management routes. The service checks the delegated token through Auth admission with its own audience-bound service credential and also enforces plugin-specific target and operation access itself; Auth or host admission alone is not authorization. The exact operation names, policy version and role matrix are defined in the downstream authorization contract and require review before implementation merges.
 - Provider credentials stay server-side in the plugin backend or the approved secret store named by deployment configuration, never in a manifest, browser page, host log or API response. The host does not log or cache secret material, approvals or delegated tokens.
 
-### Installation keys and protected state — pending operator review
+### Installation keys and protected state
 
 - The firm plugin service keeps protected service state for each plugin, keyed by plugin and declared ID. There is **one installation key per plugin/declared ID pair**, entered by a firm administrator and held by that service. The service stores the value in a private per-installation state volume available only to its service account. It updates the value atomically and supplies only the individual read-only key file to the approved backend. Approval and key state are not supplied by the manifest.
 - Firm administrators may add, replace or delete an installation key through the management audience. The service never reads a key back to the browser or host application; the host application logs and caches none of it. A change takes effect on the next admitted call, without relying on a browser reload or cached host policy.

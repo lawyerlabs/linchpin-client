@@ -3,7 +3,7 @@
 **Status:** Accepted by the operator on 2026-12-15. Partially implemented. The authority enrolment and credential check, mail relay, and signing firm mode have landed. The complete installer, staff-web Sign integration and firm stack remain open. Auth,
 Sign and Share owner review applies to each implementing change.
 
-**Draft amendment (lawyerlabs/linchpin-ops#64):** A firm plugin service and its container boundary are drafted at the end of this record. They are **pending operator review**, not accepted and not implemented.
+**External Plugins amendment (lawyerlabs/linchpin-ops#64):** Operator approved on 2026-12-22. See the amendment at the end of this record.
 
 **Issues:** Epic #273 (internal).
 Sign PWA #278 (internal).
@@ -307,9 +307,9 @@ Other choices:
 - The setup app's technology and how it is signed for Windows.
 - Whether a firm can run without the Linchpin API (Share only).
 
-## Draft amendment for lawyerlabs/linchpin-ops#64: firm plugin service boundary and release role (pending operator review)
+## Amendment for lawyerlabs/linchpin-ops#64: firm plugin service boundary and release role
 
-**Status:** Draft for lawyerlabs/linchpin-ops#64. Pending operator review; not accepted and not implemented. It adds no image, Compose file, installer behavior or authority feed change.
+**Status:** Operator approved on 2026-12-22. Implementation is downstream. It adds no image, Compose file, installer behavior or authority feed change.
 
 ### Runner and plugin backend isolation
 
@@ -326,8 +326,8 @@ Existing constraints inspected in the repository:
 - `apps/firm-setup/src/release.rs` fixes `IMAGE_ROLES` to exactly six ordered roles — `app`, `auth`, `share`, `init`, `backup`, `tailscale` — for schemas 2 and 3. The normal configured verifier requires schema 3 (`MIN_SCHEMA = 3`), a signed `channel` and the exact three payload roles; schema 2 is accepted only by the synthetic Windows-pilot mode.
 - Signature domains are version-bound (`linchpin-release-v2\0`, `linchpin-release-v3\0`). Role lists, counts and order are exact. The authority serves one configured pre-signed envelope, not parallel schema feeds.
 
-Changing the schema-2 or schema-3 role list in place is not backward-compatible: existing verifiers reject a seventh role, and a new verifier requiring seven roles would reject existing six-role releases. Recommendation for operator review, with no implementation here:
+Changing the schema-2 or schema-3 role list in place is not backward-compatible: existing verifiers reject a seventh role, and a new verifier requiring seven roles would reject existing six-role releases. Approved rollout:
 
-1. Define a **schema 4** envelope with its own domain, `linchpin-release-v4\0`, reusing the schema-3 envelope shape, key selection, channel and payload rules and adding exactly one fixed ordered role `plugins` to the existing six (final position and name to be approved). Keep schema 3 verification unchanged for existing releases and pilots.
+1. Define a **schema 4** envelope with its own domain, `linchpin-release-v4\0`, reusing the schema-3 envelope shape, key selection, channel and payload rules and adding exactly one fixed ordered role `plugins` to the existing six (after the six existing roles). Keep schema 3 verification unchanged for existing releases and pilots.
 2. Ship verifier and renderer support in a schema-3 `setup` payload first, so installed setups can verify both schema 3 and schema 4 while the authority continues serving a schema-3 release. Only after that setup is distributed should the authority's configured envelope move to schema-4 releases with the `plugins` role. Old setups continue running their verified schema-3 stack but will reject schema-4 updates, so the rollout must be monitored and may need capability-negotiated feed selection if old setups must keep receiving updates. Withdraw or roll back only to still-approved releases; a schema-3 rollback removes the plugin service, whose state remains governed by approval and backup policy.
-3. The `plugins` image role runs only the firm plugin service. The runner remains a separate host component. No container from the plugin release is given container-engine access, and plugin backends remain in their separate Compose project. This role recommendation, the schema-4 contract and the setup rollout all require separate operator approval and implementation.
+3. The `plugins` image role runs only the firm plugin service. The runner remains a separate host component. No container from the plugin release is given container-engine access, and plugin backends remain in their separate Compose project. The downstream schema-4 implementation and release deployment require their own reviews.

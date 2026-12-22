@@ -5,7 +5,7 @@ decisions below. Not implemented. Implementation contracts, live issuance,
 payment, credential use and deployment remain separate approvals; this record
 authorizes no live issuance, payment, credential use or deployment.
 
-**Draft amendment (lawyerlabs/linchpin-ops#64):** An `external_plugins` module receipt and its limited enforcement are drafted at the end of this record. They are **pending operator review**, not accepted and not implemented.
+**External Plugins amendment (lawyerlabs/linchpin-ops#64):** Operator approved on 2026-12-22. See the amendment at the end of this record.
 
 **Date:** 2026-12-18
 
@@ -185,9 +185,9 @@ admission before any authority call; new modules need their own
   of the capability marker, conformance fixtures, and implementation and
   release qualification.
 
-## Draft amendment for lawyerlabs/linchpin-ops#64: `external_plugins` module (pending operator review)
+## Amendment for lawyerlabs/linchpin-ops#64: `external_plugins` module
 
-**Status:** Draft for lawyerlabs/linchpin-ops#64. Pending operator review; not accepted and not implemented. It authorizes no issuance, payment, credential use or deployment.
+**Status:** Operator approved on 2026-12-22. Implementation is downstream. It authorizes no issuance, payment, credential use or deployment.
 
 - **Module and receipt.** Add `external_plugins` to the closed LM1 module ID list in decision 1. A valid `external_plugins` LM1 is an installation-bound receipt for one deployment, using the same `lm1-` key IDs, Ed25519 envelope, bounded payload, strict parsing, monotonic `revision` per `(installation_id, external_plugins)` and five-year maximum term. It has **no usage counter and no monthly limit**: `monthly_limit` is absent for this module, and the firm plugin service keeps no metered ledger for it. Reject, do not meter, an `external_plugins` receipt carrying `monthly_limit`. Its Admin plan row, if added, uses the existing inclusive/expired/not-included/unavailable states and never displays a usage count.
 - **Issuance boundary.** Operations issuance of `external_plugins` receipts is future work and needs separate approval. Current `LP2` maps only to `sign` and `share` (decision 2) and **does not grant `external_plugins`**. No existing receipt grants it by implication, and this draft defines no price or live issuance path.
