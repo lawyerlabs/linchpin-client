@@ -5007,7 +5007,7 @@ dependencies = [
 [[package]]
 name = "linchpin-mcp-client"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=cfddb8f471b3dc66c9997a5691a42f543c4a02f2#cfddb8f471b3dc66c9997a5691a42f543c4a02f2"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=506ca17#506ca172fc30a0c132363ef2a7825d92658cedc2"
 dependencies = [
  "chrono",
  "serde",

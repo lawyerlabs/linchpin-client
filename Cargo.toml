@@ -16,7 +16,7 @@ linchpin-guard = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "4
 linchpin-local-ai = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82", version = "=0.1.0" }
 linchpin-mcp-access = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82", version = "=0.1.0" }
 linchpin-mcp-http-transport = { path = "crates/mcp-http-transport" }
-linchpin-mcp-client = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "cfddb8f471b3dc66c9997a5691a42f543c4a02f2", version = "=0.1.0", package = "linchpin-mcp-client" }
+linchpin-mcp-client = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "506ca17", version = "=0.1.0", package = "linchpin-mcp-client" }
 # Pinned to the linchpin-stt PR head (feat/linchpin-stt) pending promotion to libs main; re-pin to the main rev once lawyerlabs/linchpin-libs#38 is promoted.
 linchpin-stt = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "fb78852c259674a3b8c8cead60028b8266701c52", version = "=0.1.0" }
 
