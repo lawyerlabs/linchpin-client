@@ -21,6 +21,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const MANIFEST: &str = include_str!("manifest.json");
@@ -88,6 +90,13 @@ impl<G: AdmissionGate> CanliiService<G> {
         timeout: Duration,
     ) -> Self {
         Self { gate, base_url, installation_key: Box::new(installation_key), timeout }
+    }
+
+    /// Use an operator-configured, server-mounted secret file (for example,
+    /// `/run/secrets/canlii`). The file is reread after admission on every
+    /// operation. This path must come from deployment config, not a request.
+    pub fn with_secret_file(gate: G, base_url: String, path: PathBuf, timeout: Duration) -> Self {
+        Self::with_key_source(gate, base_url, move || read_installation_key(&path), timeout)
     }
 
     /// Handle one form-v1 request. Returns `(http_status, body)`.
@@ -167,7 +176,7 @@ impl<G: AdmissionGate> CanliiService<G> {
     fn fetch(&self, path: &str, key: &str) -> Result<Value, FetchError> {
         let agent: ureq::Agent =
             ureq::Agent::config_builder().timeout_global(Some(self.timeout)).max_redirects(0).http_status_as_error(false).build().into();
-        let resp = agent.get(&format!("{}/{}?api_key={}", self.base_url, path, key)).call().map_err(|_| FetchError::Unavailable)?;
+        let resp = agent.get(&format!("{}/{}", self.base_url, path)).query("api_key", key).call().map_err(|_| FetchError::Unavailable)?;
         let status = resp.status().as_u16();
         if status == 404 {
             return Err(FetchError::NotFound);
@@ -182,6 +191,20 @@ impl<G: AdmissionGate> CanliiService<G> {
         }
         Ok(data)
     }
+}
+
+fn read_installation_key(path: &Path) -> Option<String> {
+    const MAX_BYTES: u64 = 4096;
+    if !path.is_absolute() || !path.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut value = String::new();
+    std::fs::File::open(path).ok()?.take(MAX_BYTES + 1).read_to_string(&mut value).ok()?;
+    if value.len() as u64 > MAX_BYTES {
+        return None;
+    }
+    value.truncate(value.trim_end_matches(['\r', '\n']).len());
+    (!value.is_empty() && !value.chars().any(char::is_whitespace)).then_some(value)
 }
 
 impl CanliiService<DenyAllGate> {
