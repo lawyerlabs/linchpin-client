@@ -16,6 +16,8 @@ name = "linchpin-app"
 path = "src/main.rs"
 
 [dependencies]
+linchpin-stt = { workspace = true, features = ["candle"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
 linchpin-auth-client = { path = "../../crates/auth-client" }
 linchpin-sendmail = { path = "../../crates/sendmail" }
 linchpin-share-workflow = { path = "../../crates/share-workflow" }
@@ -25,7 +27,7 @@ linchpin-llm = { workspace = true }
 linchpin-llm-openai = { workspace = true }
 url = "2.5"
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "form", "query"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "form", "query", "json"] }
 chrono = { workspace = true, features = ["serde"] }
 log = { workspace = true }
 serde = { workspace = true }

@@ -39,6 +39,9 @@ pub struct Config {
     #[serde(default)]
     pub sign: Option<SignConfig>,
 
+    #[serde(default)]
+    pub capture: Option<CaptureConfig>,
+
     /// Annual licence delivery (#311). Optional; admin page says "not configured"
     /// when absent. Requires `plan` to also be configured.
     #[serde(default)]
@@ -150,4 +153,12 @@ pub struct PlanConfig {
 pub struct AdmissionConfig {
     pub sign_installation_id: String,
     pub share_installation_id: String,
+}
+
+/// Optional local recording storage and offline Candle model.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureConfig {
+    pub data_dir: PathBuf,
+    pub model_dir: PathBuf,
 }

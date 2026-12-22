@@ -14,6 +14,7 @@ use std::sync::Arc;
 use tower::ServiceExt;
 
 mod assistant;
+mod capture;
 mod sign_drafts;
 mod sign_poller;
 mod sign_records;
@@ -60,6 +61,7 @@ fn make_staff_state() -> AppState {
         members: None,
         share_management: None,
         assistant: None,
+        capture: None,
     }
 }
 
@@ -80,6 +82,7 @@ fn make_staff_state_with_plan(plan: Arc<dyn PlanExchange>) -> AppState {
         members: None,
         share_management: None,
         assistant: None,
+        capture: None,
     }
 }
 
@@ -100,6 +103,7 @@ fn make_state(accept: bool) -> AppState {
         members: None,
         share_management: None,
         assistant: None,
+        capture: None,
     }
 }
 
@@ -120,6 +124,7 @@ fn make_state_with_plan(accept: bool, plan: Arc<dyn PlanExchange>) -> AppState {
         members: None,
         share_management: None,
         assistant: None,
+        capture: None,
     }
 }
 
@@ -712,6 +717,7 @@ fn counting_state(is_admin: bool, tls_calls: Arc<std::sync::atomic::AtomicUsize>
         members: None,
         share_management: None,
         assistant: None,
+        capture: None,
     }
 }
 
@@ -915,6 +921,7 @@ fn share_state(auth: Option<AuthError>, answer: Result<Reply, ForwardError>, wit
         members: None,
         share_management: None,
         assistant: None,
+        capture: None,
     };
     (state, up)
 }
@@ -1456,6 +1463,7 @@ fn lic_state(lic: Arc<dyn LicenceAuthority>, plan: Arc<dyn PlanExchange>) -> App
         members: None,
         share_management: None,
         assistant: None,
+        capture: None,
     }
 }
 
@@ -1652,6 +1660,7 @@ mod firm_name {
             members: None,
             share_management: None,
             assistant: None,
+            capture: None,
         }
     }
 
@@ -2288,6 +2297,7 @@ mod sign_relay {
             members: None,
             share_management: None,
             assistant: None,
+            capture: None,
         };
         (app, auth, firm)
     }
@@ -2641,6 +2651,7 @@ mod destination_shell {
             members: None,
             share_management: None,
             assistant: None,
+            capture: None,
         }
     }
 
