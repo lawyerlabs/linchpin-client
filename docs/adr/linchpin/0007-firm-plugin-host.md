@@ -2,6 +2,8 @@
 
 **Status:** Cross-product design accepted for an offline proof under #78. The firm package contract remains proposed pending separate disposition in #80.
 
+**Draft amendment (lawyerlabs/linchpin-ops#64):** A browser Plugins host and external plugin service are drafted at the end of this record. They are **pending operator review**, not accepted and not implemented. They do not accept the earlier native Docs package proposal below.
+
 **Decision in #78.** Separate two questions: how Linchpin products invoke the same workflow, and how a firm installs and approves a package without rebuilding a host. The [confirmed product intent](../../intent/firm-managed-plugins.md) makes Sign the first cross-product case. A firm-installed intake form can prove package extensibility; it cannot prove that Sign works across hosts. The first cross-product proof uses a bundled test workflow and does not require post-build installation. #81 proves post-build installation separately with Intake.
 
 ## Cross-product workflow boundary
@@ -89,3 +91,34 @@ Use an ordinary firm-built app to prove installation into an existing build. If 
 **Alternatives:** compiling each app as a Cargo feature requires redistributing Docs; loading native code gives it access that Docs cannot reliably limit; a sandboxed code runtime would support richer offline apps but introduces a new execution and update boundary neither first case needs. Revisit only for a concrete workflow the supported controls and capabilities cannot express.
 
 **Done for the design issue:** review the boundary, lifecycle and proposed offline proof. Running the proof requires separately scoped implementation. Passing it would not establish production identity, Documenso delivery, live AI route safety, platform-wide accessibility or permission to use client documents. No publication, credentials, provider calls or deployment are part of this decision.
+
+## Draft amendment for lawyerlabs/linchpin-ops#64: browser Plugins host (pending operator review)
+
+**Status:** Draft for lawyerlabs/linchpin-ops#64. Pending operator review; not accepted and not implemented. This section does not accept the earlier native Docs package host, form-v1 or schema 1 package contract. Those remain proposals and are not replaced by implementation work from this draft.
+
+### Host and backend boundary
+
+- **Browser host only.** The host is a Plugins area in the Linchpin browser application (`services/app`), following ADR 0014's staff session, origin, CSRF and server-side delegated-token rules. There is no native Docs panel, native task pane or native plugin host under this feature. Host-presented pages do not hold product credentials, provider keys or plugin secrets in browser storage.
+- **Firm-admin-approved private executable backends.** Each plugin has an approved manifest and a private executable backend service deployed for the firm, not an in-browser script, WASM module, manifest-supplied URL, command, header or credential. A firm administrator approves the package ID and exact manifest digest, action IDs, operations, bound input IDs and effects, the HTTPS destination or image digest, and the approved egress hosts, link hosts and declared key IDs. Staff access grants are separate from this approval. The host resolves destinations from protected firm configuration; installing or opening a plugin never grants a destination or credential by itself.
+- **Contract versions.** This feature uses manifest schema 2 and wire 2. Schema 2 carries the plugin's declared identity, controlled form actions and read/write classification; wire 2 carries only the versioned request and bounded typed result/error for an approved operation. Unsupported schema or wire versions, undeclared fields, duplicate keys and unknown operations fail closed; there is no fallback to schema 1 or wire 1. The exact field set, error vocabulary and fixtures remain a separately reviewed draft.
+- **Explicit confirmation for writes.** Opening a plugin and editing fields send nothing. A read may follow the host's ordinary dispatch rules. A write sends only after the user explicitly confirms a host-owned summary naming the plugin, backend service, operation and exact values to be sent. A changed value, destination, action, policy or manifest digest invalidates the confirmation. The host never retries a write automatically and treats a lost or ambiguous response as outcome unknown.
+- **CanLII first.** CanLII is the first plugin. Its manifest, operations and backend follow this same approval, confirmation, entitlement and authorization path; it has no privileged host shortcut.
+
+### Service-side authorization and enforcement
+
+The firm plugin service owns policy enforcement, not the browser host or manifest.
+
+- The service enforces the `external_plugins` module entitlement, the plugin's current firm approval, the caller's current access and role, and the declared operation on every admitted call. It rechecks the current module entitlement, approval and access before returning a result; disabling or removing a plugin blocks new calls even in already-open browser pages. An unavailable or unverifiable approval, entitlement or Auth answer fails closed.
+- Auth gains distinct audiences `linchpin:plugins:management` and `linchpin:plugins:staff`, with exact audience matching and firm/installation binding. Management admits active firm administrators for approval, enable/disable, key and backend policy operations. Staff admits eligible active firm members for permitted plugin use. A management token is rejected on staff routes and a staff token on management routes. The service checks the delegated token through Auth admission with its own audience-bound service credential and also enforces plugin-specific target and operation access itself; Auth or host admission alone is not authorization. The exact operation names, policy version and role matrix are **pending operator review**.
+- Provider credentials stay server-side in the plugin backend or the approved secret store named by deployment configuration, never in a manifest, browser page, host log or API response. The host does not log or cache secret material, approvals or delegated tokens.
+
+### Installation keys and protected state — pending operator review
+
+- The firm plugin service keeps protected service state for each plugin, keyed by plugin and declared ID. There is **one installation key per plugin/declared ID pair**, entered by a firm administrator and held by that service. The service stores the value in a private per-installation state volume available only to its service account. It updates the value atomically and supplies only the individual read-only key file to the approved backend. Approval and key state are not supplied by the manifest.
+- Firm administrators may add, replace or delete an installation key through the management audience. The service never reads a key back to the browser or host application; the host application logs and caches none of it. A change takes effect on the next admitted call, without relying on a browser reload or cached host policy.
+- Encrypted firm backups include the plugin service's protected state and installation keys, and restore preserves them only under the existing verified same-installation rules. A clone or unverifiable restore does not silently mint or reset keys.
+- A plugin backend receives only its own plugin-specific key or credential material, mounted read-only where a file is used. It never receives another plugin's keys, Auth secrets, the firm credential, backup keys or the plugin service's protected state.
+
+### Lifecycle and evidence
+
+Installing or enabling a plugin requires current approval and the module entitlement. Replacing a manifest or backend requires new approval of the exact digest and changed operations or destination; existing grants are not widened implicitly. Disabling or removing a plugin stops new dispatches and discards pending UI state, while the service enforces the change independently of the host. A service that has already received a write may have acted on it; disabling cannot undo that remote effect. Implementation gates must show no native panel, service-side refusal on module, approval, role and audience mismatch, explicit confirmation for writes, no secret readback or logging, and next-call observation of key and approval changes.
