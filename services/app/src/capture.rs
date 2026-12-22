@@ -294,7 +294,7 @@ fn wav_duration_ms(bytes: &[u8]) -> Option<i64> {
     let wav_size = u32::from_le_bytes(header[40..44].try_into().ok()?) as usize;
     // PCM, one channel, 16 kHz, 32000 bytes/s, block alignment 2, 16 bits.
     const FORMAT: &[u8] = b"WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\x00\x7d\0\0\x02\0\x10\0data";
-    if &header[..4] != b"RIFF" || &header[8..40] != FORMAT || riff_size != bytes.len() - 8 || wav_size != data_len || data_len % 2 != 0 {
+    if &header[..4] != b"RIFF" || &header[8..40] != FORMAT || riff_size != bytes.len() - 8 || wav_size != data_len || !data_len.is_multiple_of(2) {
         return None;
     }
     let ms = i64::try_from(data_len / 32).ok()?;
