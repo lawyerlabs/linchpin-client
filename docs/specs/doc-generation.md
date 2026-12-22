@@ -1,6 +1,12 @@
 # Document generation — tech spec
 
 Status: provisional — pending owner approval; service not deployed.
+Reconciled 2026-12-22 with the run-11 connector spec
+(`orca/workspaces/linchpin-ops/auto-linchpin-tech-spec-planning-run-11-20261222T0200/docs/specs/2026-12-22-linchpin-legalx-connector-techspec-v1.md`):
+this document is the single spec for issue #34. Generation-first is
+retained; that spec's research-slice design is adopted as gated Slice 2
+(§9), with its path/tool-name errors corrected against the checkout below.
+Its §6.4 first-slice question is settled here, not reopened.
 
 Date: 2026-12-22
 Branch: `feat/documents`
@@ -9,7 +15,7 @@ LegalX checkout inspected read-only: `~/sites/mcp-legalx` at `5e7cff9`.
 
 This spec is written against the local `mcp-legalx` code contract only. The
 deployed `app-legalx` DocGen service is **not deployed**
-(`~/sites/mcp-legalx/src/config.py:252` — `HIDDEN_CAPABILITIES` includes
+(`~/sites/mcp-legalx/src/config.py:253-255` — `HIDDEN_CAPABILITIES` includes
 `docgen:draft` and `docgen:generate`, so all seven DocGen tools are filtered
 from every `tools/list`). Nothing in this spec has been verified against a
 live service. Re-verify the open questions in §8 against the deployed
@@ -222,3 +228,59 @@ Tasks 3–6 are considered done:
    separate capability.
 5. Deployment date / `DOCGEN_BASE_URL` value — needed before any synthetic
    live exercise.
+6. Research-slice (Slice 2, §9): deployed research tool catalogue and
+   response schemas; whether research queries pass the `linchpin-guard`
+   pipeline and under what entitlement mapping (caselaw plan tiers in
+   `cases_tools.py` are server-side; the Linchpin-side seam is undecided).
+7. Docgen workspace isolation: code uses `DOCGEN_WORKSPACE`
+   (`config.py:248`, `docgen_tools.py:87-89`); the 2026-09-28 plan doc says
+   all callers share `DOCGEN_WORKSPACE_ID` per deployment. Confirm the
+   current variable/name and whether per-user/per-firm workspaces exist
+   before Slice 2 generation is exposed to multi-user workspaces.
+
+## 9. Slice 2 — research (gated, not in v1)
+
+Adopted from the run-11 connector spec, corrected against the checkout.
+Slice 2 is read-only legal research from the workspace right-panel Tools
+surface. It starts only after (a) A0-style deployed-contract verification
+for the research tools (see §8.6) and (b) owner approval of this section.
+It does **not** change the generation-first order in §1.
+
+- **Connector shape:** Linchpin as outbound MCP *client* (EE-gated, same
+  home as `ee/crates/docgen` unless §6.1 is re-decided), hard-coded
+  allowlist of research reads only (`src/cases_tools.py`:
+  `search_cases`, `get_case`, `get_full_brief`, `find_precedents`, etc.;
+  `src/legislation_tools.py`, `src/clause_tools.py`,
+  `src/pleadings_tools.py`, `src/cross_tools.py`). DocGen tools are
+  excluded until generation is separately enabled. Non-allowlisted tools
+  are denied client-side and logged.
+- **Guard + entitlement:** research queries pass the same fail-closed
+  `linchpin-guard` pipeline and `crates/auth-client` entitlement seam as
+  §4.4/§6 (pending §8.6 confirmation of the mapping). No default-allow.
+- **Rendering/provenance:** every result carries `disclaimer`, `caseURL`
+  (or explicit `null` only for the three named P1 exemptions in
+  `docs/mcp-response-shapes.md:33`), and coverage state
+  (`briefed` / `unbriefed` / CanLII metadata). A persistent
+  "Retrieved ≠ verified currency / applicability / legal approval"
+  marker is required. Denied, unavailable, no-match, and ambiguous
+  responses render as distinct non-success states — never as empty
+  success, never fabricated.
+- **Insert requires explicit review:** the connector proposes an insertion
+  (citation + pinpoint + source record); the user accepts or rejects.
+  No auto-insert; rejection makes no edit; acceptance is undoable and
+  survives DOCX save/reopen; insertion into a switched/stale document is
+  refused.
+- **Data transfer:** only the user's explicit query text (and, with
+  explicit consent, a short non-identifying matter summary). Never the
+  open document or document bytes, implicitly or otherwise. Per-user
+  OAuth 2.1 PKCE via Logto; the `PORTAL_SECRET_KEY` portal path is not
+  reused for workspace users. Disconnect revokes the stored token and
+  clears cached results; revocation failure is reported, not hidden.
+  No credentials in logs or access events.
+- **Acceptance (synthetic only, added to §7 when Slice 2 is approved):**
+  result carries source/`caseURL`/coverage/disclaimer with unverified
+  marking; denied/unavailable/no-match render distinctly; insert needs
+  explicit accept, is undoable, survives save/reopen; disconnect revokes
+  and fails closed; canary-string end-to-end run proves no document
+  bytes or identifying data leave the client except via an explicit,
+  labeled transfer.
