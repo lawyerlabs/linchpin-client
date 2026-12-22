@@ -7,14 +7,9 @@
 //!   missing, revoked, or expired records are `Admission::Denied`.
 //! - [`ByokStore`] holds per-user (per staff member) API keys for
 //!   LegalX / SignalX / Canlii, entered on a setup page. Keys are never
-//!   logged, audited, or returned in errors.
-//!
-//! Known core limitation: `CredentialProvider::credential` receives only
-//! the `ServerConfig`, not the staff member, so per-user keys cannot be
-//! selected inside `McpClient` as-is. [`ByokStore::for_staff`] returns a
-//! staff-scoped [`StaffCredentialProvider`] view that the app constructs
-//! per connection attempt. Upstream fix (tracked, not done here): add a
-//! `staff` parameter to `CredentialProvider::credential`.
+//!   logged, audited, or returned in errors. It implements
+//!   `CredentialProvider` directly, selecting by the `staff` parameter
+//!   (linchpin-libs PR #37).
 
 #![forbid(unsafe_code)]
 
@@ -163,29 +158,13 @@ impl ByokStore {
     pub fn has_key(&self, staff_member_id: &str, server_id: &str) -> bool {
         self.keys.read().expect("byok store lock").contains_key(&(staff_member_id.into(), server_id.into()))
     }
-
-    /// Staff-scoped provider view for one connection attempt.
-    /// Reads keys live from the store, so removal takes effect on
-    /// the next call. Caller wraps the store in `Arc` once.
-    pub fn for_staff_arc(store: &Arc<Self>, staff_member_id: &str) -> StaffCredentialProvider {
-        StaffCredentialProvider { store: Arc::clone(store), staff_member_id: staff_member_id.to_string() }
-    }
 }
 
-#[derive(Debug, Clone)]
-pub struct StaffCredentialProvider {
-    store: Arc<ByokStore>,
-    staff_member_id: String,
-}
-
-impl CredentialProvider for StaffCredentialProvider {
-    fn credential(&self, server: &ServerConfig) -> Result<String, ClientError> {
-        self.store
-            .keys
-            .read()
-            .expect("byok store lock")
-            .get(&(self.staff_member_id.clone(), server.id.clone()))
-            .cloned()
-            .ok_or(ClientError::NoCredential)
+impl CredentialProvider for ByokStore {
+    /// Per-user BYOK: select the acting staff member's key for this
+    /// server, read live so removal takes effect on the next call.
+    /// Never returns another staff member's key.
+    fn credential(&self, server: &ServerConfig, staff: &str) -> Result<String, ClientError> {
+        self.keys.read().expect("byok store lock").get(&(staff.to_string(), server.id.clone())).cloned().ok_or(ClientError::NoCredential)
     }
 }
