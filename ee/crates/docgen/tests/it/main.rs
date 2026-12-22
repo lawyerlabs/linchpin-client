@@ -1,4 +1,114 @@
-use linchpin_docgen::{DocgenError, GenerationRequest, Provenance, MAX_FACTS_BYTES, MAX_TEMPLATE_ID_CHARS};
+use std::cell::Cell;
+
+use linchpin_docgen::{
+    ArtifactUrl, ClientError, DocgenError, DraftRef, DraftStatus, GenerationRequest, LegalXClient, MAX_FACTS_BYTES, MAX_TEMPLATE_ID_CHARS,
+    Provenance, RunError, RunOutcome, Workflow,
+};
+use linchpin_guard::{BlockCode, Decision, FailMode, GuardError, GuardRequest, Message, Pipeline, Role, Stage, StageOutcome};
+
+struct FakeClient {
+    status: DraftStatus,
+    create_calls: Cell<usize>,
+    submit_calls: Cell<usize>,
+    status_calls: Cell<usize>,
+    artifact_calls: Cell<usize>,
+}
+
+impl FakeClient {
+    fn new(status: DraftStatus) -> Self {
+        Self { status, create_calls: Cell::new(0), submit_calls: Cell::new(0), status_calls: Cell::new(0), artifact_calls: Cell::new(0) }
+    }
+}
+
+impl LegalXClient for FakeClient {
+    fn create_draft(&self, _req: &GenerationRequest) -> Result<DraftRef, ClientError> {
+        self.create_calls.set(self.create_calls.get() + 1);
+        Ok(DraftRef { document_id: "doc-1".to_string() })
+    }
+    fn status(&self, _draft: &DraftRef) -> Result<DraftStatus, ClientError> {
+        self.status_calls.set(self.status_calls.get() + 1);
+        Ok(self.status)
+    }
+    fn submit_for_review(&self, _draft: &DraftRef) -> Result<(), ClientError> {
+        self.submit_calls.set(self.submit_calls.get() + 1);
+        Ok(())
+    }
+    fn artifact_url(&self, _draft: &DraftRef) -> Result<ArtifactUrl, ClientError> {
+        self.artifact_calls.set(self.artifact_calls.get() + 1);
+        Ok(ArtifactUrl { url: "https://example.invalid/doc-1.docx".to_string(), expires_at: Some("2026-12-22T00:00:00Z".to_string()) })
+    }
+}
+
+struct DenyAll;
+impl Stage for DenyAll {
+    fn name(&self) -> &'static str {
+        "deny-all"
+    }
+    fn run(&self, _request: GuardRequest) -> Result<StageOutcome, GuardError> {
+        Ok(StageOutcome::Block(BlockCode::STAGE_REFUSED))
+    }
+}
+
+fn deny_pipeline() -> Pipeline {
+    Pipeline::builder().stage(DenyAll).fail_mode(FailMode::FailClosed).build()
+}
+fn allow_pipeline() -> Pipeline {
+    Pipeline::default()
+}
+
+#[test]
+fn guard_denial_returns_guard_denied_and_client_never_called() {
+    let client = FakeClient::new(DraftStatus::PendingReview);
+    let workflow = Workflow { pipeline: deny_pipeline(), client: &client };
+    assert_eq!(workflow.run(valid_request()), Err(RunError::GuardDenied));
+    assert_eq!(client.create_calls.get(), 0);
+    assert_eq!(client.submit_calls.get(), 0);
+}
+
+#[test]
+fn pending_review_awaits_review_without_artifact_url() {
+    let client = FakeClient::new(DraftStatus::PendingReview);
+    let workflow = Workflow { pipeline: allow_pipeline(), client: &client };
+    assert_eq!(workflow.run(valid_request()), Ok(RunOutcome::AwaitingReview(DraftRef { document_id: "doc-1".to_string() })));
+    assert_eq!(client.artifact_calls.get(), 0);
+    assert_eq!(client.create_calls.get(), 1);
+    assert_eq!(client.submit_calls.get(), 1);
+}
+
+#[test]
+fn approved_returns_ready_handoff_with_artifact_url() {
+    let client = FakeClient::new(DraftStatus::Approved);
+    let workflow = Workflow { pipeline: allow_pipeline(), client: &client };
+    let outcome = workflow.run(valid_request()).expect("approved");
+    match outcome {
+        RunOutcome::Ready(handoff) => {
+            assert_eq!(handoff.draft.document_id, "doc-1");
+            assert_eq!(handoff.artifact.url, "https://example.invalid/doc-1.docx");
+        }
+        other => panic!("expected Ready, got {other:?}"),
+    }
+    assert_eq!(client.artifact_calls.get(), 1);
+}
+
+#[test]
+fn rejected_returns_rejected_by_reviewer() {
+    let client = FakeClient::new(DraftStatus::Rejected);
+    let workflow = Workflow { pipeline: allow_pipeline(), client: &client };
+    assert_eq!(workflow.run(valid_request()), Err(RunError::RejectedByReviewer));
+    assert_eq!(client.artifact_calls.get(), 0);
+}
+
+#[test]
+fn invalid_request_fails_before_guard_and_client() {
+    let mut req = valid_request();
+    req.matter_ref = "  ".to_string();
+    let client = FakeClient::new(DraftStatus::Approved);
+    let workflow = Workflow { pipeline: allow_pipeline(), client: &client };
+    assert!(matches!(workflow.run(req), Err(RunError::Invalid(DocgenError::EmptyMatterRef))));
+    assert_eq!(client.create_calls.get(), 0);
+    // Guard message shape is exercised by the deny-all test; ensure Decision/Role imports are used in workflow contract.
+    let _ = (Decision::Allow, Role::User, Message::new(Role::User, "{}"));
+}
 
 fn valid_request() -> GenerationRequest {
     GenerationRequest {
