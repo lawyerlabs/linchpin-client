@@ -1,0 +1,21 @@
+[package]
+name = "linchpin-canlii-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Canlii firm-app plugin: declarative manifest plus service-side REST adapter over api.canlii.org/v1. One admin-managed installation key, server-side only; metadata only, no search, no full text."
+
+[dependencies]
+chrono = { version = "0.4.46", default-features = false, features = ["std", "clock", "serde"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true

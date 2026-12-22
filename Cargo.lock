@@ -4489,6 +4489,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "linchpin-canlii-plugin"
+version = "0.21.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "linchpin-convert-cli"
 version = "0.21.0"
 dependencies = [

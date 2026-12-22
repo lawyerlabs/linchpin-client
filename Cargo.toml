@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/admin", "apps/convert-cli", "apps/firm-setup", "apps/share", "apps/share-cli", "apps/sign", "crates/auth-client", "crates/linchpin-theme", "crates/linchpin-windows-store", "crates/linchpin-workspace", "crates/sendmail", "crates/share-client", "crates/share-workflow", "crates/mcp-http-transport", "services/auth", "ee/crates/graph", "ee/crates/graph-attachments", "ee/services/share", "ee/services/share/viewer", "services/app", "services/app/share-module", "services/app/sign-module", "ee/crates/assistant", "crates/capture-stt", "services/capture", "apps/capture-mcp"]
+members = ["apps/admin", "apps/convert-cli", "apps/firm-setup", "apps/share", "apps/share-cli", "apps/sign", "crates/auth-client", "crates/linchpin-theme", "crates/linchpin-windows-store", "crates/linchpin-workspace", "crates/sendmail", "crates/share-client", "crates/share-workflow", "crates/mcp-http-transport", "crates/canlii-plugin", "services/auth", "ee/crates/graph", "ee/crates/graph-attachments", "ee/services/share", "ee/services/share/viewer", "services/app", "services/app/share-module", "services/app/sign-module", "ee/crates/assistant", "crates/capture-stt", "services/capture", "apps/capture-mcp"]
 # The preview spike keeps its own manifest and lockfile when rebased onto this branch.
 exclude = ["investigations/shared-ui/sign-pdf-preview", "investigations/doc-convert-ocr-spike"]
 
