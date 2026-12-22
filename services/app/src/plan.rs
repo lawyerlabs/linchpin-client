@@ -200,6 +200,7 @@ fn module_name(module: linchpin_auth_client::entitlement::ModuleId) -> &'static 
         ModuleId::BatchConversion => "Batch conversion",
         ModuleId::McpGateway => "MCP gateway",
         ModuleId::Chat => "Chat",
+        ModuleId::Extraction => "Extraction",
     }
 }
 

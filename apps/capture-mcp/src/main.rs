@@ -40,13 +40,11 @@ fn tool_result(conn: &Connection, name: &str, args: &serde_json::Value) -> serde
             let mut stmt = conn
                 .prepare("SELECT t.session_id, t.text FROM transcripts_fts f JOIN transcripts t ON t.id = f.rowid WHERE transcripts_fts MATCH ?1")
                 .expect("fts5 query");
-            let rows = stmt
-                .query_map(params![phrase], |r| Ok(format!("{}: {}", r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            stmt.query_map(params![phrase], |r| Ok(format!("{}: {}", r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
                 .expect("fts5 rows")
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap_or_default()
-                .join("\n");
-            rows
+                .join("\n")
         }
         "capture_get_transcript" => {
             let id = args.get("session_id").and_then(|v| v.as_str()).unwrap_or("");

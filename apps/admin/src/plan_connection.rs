@@ -215,6 +215,7 @@ pub fn module_name(module: ModuleId) -> &'static str {
         ModuleId::BatchConversion => "Batch conversion",
         ModuleId::McpGateway => "MCP gateway",
         ModuleId::Chat => "Chat",
+        ModuleId::Extraction => "Extraction",
     }
 }
 

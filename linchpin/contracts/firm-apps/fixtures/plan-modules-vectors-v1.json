@@ -1,256 +1,378 @@
 {
- "schema": 1,
- "description": "Conformance vectors for the capability-gated plan `modules` response from ADR 0019 decision 4. Clients request module-aware responses with ?capabilities=modules.v1; services omit `modules` entirely unless requested. Row states: included, free, allowance_used, expired, not_included, unavailable. `has_module` answers enabled, not quota: included, free and allowance_used are true.",
- "capability_marker": "capabilities=modules.v1",
- "vectors": [
-  {
-   "name": "legacy_response_no_modules",
-   "capabilities": null,
-   "response": {
-    "plan": "active",
-    "used": 0,
-    "limit": null,
-    "remaining": null,
-    "resets_at": 1831622400,
-    "observed_at": 1800000001,
-    "entitlement_expires_at": 1831622400
-   },
-   "expected": "valid",
-   "has_module": {
-    "sign": true,
-    "share": true,
-    "redaction": false,
-    "batch_conversion": false,
-    "mcp_gateway": false,
-    "chat": false
-   },
-   "note": "Legacy fallback: Active means LP2 covers sign and share only."
-  },
-  {
-   "name": "all_six_states",
-   "capabilities": "modules.v1",
-   "response": {
-    "plan": "active",
-    "used": 0,
-    "limit": null,
-    "remaining": null,
-    "resets_at": 1831622400,
-    "observed_at": 1800000001,
-    "entitlement_expires_at": 1831622400,
-    "modules": [
-     {
-      "module": "sign",
-      "state": "included",
-      "expires_at": 1831622400
-     },
-     {
-      "module": "share",
-      "state": "free",
-      "used": 2,
-      "limit": 5,
-      "remaining": 3,
-      "resets_at": 1802592000
-     },
-     {
-      "module": "redaction",
-      "state": "allowance_used",
-      "used": 5,
-      "limit": 5,
-      "remaining": 0,
-      "resets_at": 1802592000
-     },
-     {
-      "module": "batch_conversion",
-      "state": "expired",
-      "expires_at": 1767225600
-     },
-     {
-      "module": "mcp_gateway",
-      "state": "not_included"
-     },
-     {
-      "module": "chat",
-      "state": "unavailable"
-     }
-    ]
-   },
-   "expected": "valid",
-   "has_module": {
-    "sign": true,
-    "share": true,
-    "redaction": true,
-    "batch_conversion": false,
-    "mcp_gateway": false,
-    "chat": false
-   },
-   "note": "allowance_used means enabled but quota exhausted: has_module is true."
-  },
-  {
-   "name": "duplicate_row",
-   "capabilities": "modules.v1",
-   "response": {
-    "plan": "active",
-    "used": 0,
-    "limit": null,
-    "remaining": null,
-    "resets_at": 1831622400,
-    "observed_at": 1800000001,
-    "entitlement_expires_at": 1831622400,
-    "modules": [
-     {
-      "module": "share",
-      "state": "included",
-      "expires_at": 1831622400
-     },
-     {
-      "module": "share",
-      "state": "free",
-      "used": 0,
-      "limit": 5,
-      "remaining": 5,
-      "resets_at": 1802592000
-     }
-    ]
-   },
-   "expected": "invalid",
-   "has_module": null
-  },
-  {
-   "name": "unknown_module",
-   "capabilities": "modules.v1",
-   "response": {
-    "plan": "active",
-    "used": 0,
-    "limit": null,
-    "remaining": null,
-    "resets_at": 1831622400,
-    "observed_at": 1800000001,
-    "entitlement_expires_at": 1831622400,
-    "modules": [
-     {
-      "module": "extraction",
-      "state": "included",
-      "expires_at": 1831622400
-     }
-    ]
-   },
-   "expected": "invalid",
-   "has_module": null
-  },
-  {
-   "name": "unknown_field",
-   "capabilities": "modules.v1",
-   "response": {
-    "plan": "active",
-    "used": 0,
-    "limit": null,
-    "remaining": null,
-    "resets_at": 1831622400,
-    "observed_at": 1800000001,
-    "entitlement_expires_at": 1831622400,
-    "modules": [
-     {
-      "module": "share",
-      "state": "included",
-      "expires_at": 1831622400,
-      "note": "x"
-     }
-    ]
-   },
-   "expected": "invalid",
-   "has_module": null
-  },
-  {
-   "name": "null_modules",
-   "capabilities": "modules.v1",
-   "response": {
-    "plan": "active",
-    "used": 0,
-    "limit": null,
-    "remaining": null,
-    "resets_at": 1831622400,
-    "observed_at": 1800000001,
-    "entitlement_expires_at": 1831622400,
-    "modules": null
-   },
-   "expected": "invalid",
-   "has_module": null,
-   "note": "Services omit modules entirely, never null."
-  },
-  {
-   "name": "inconsistent_remaining",
-   "capabilities": "modules.v1",
-   "response": {
-    "plan": "active",
-    "used": 0,
-    "limit": null,
-    "remaining": null,
-    "resets_at": 1831622400,
-    "observed_at": 1800000001,
-    "entitlement_expires_at": 1831622400,
-    "modules": [
-     {
-      "module": "share",
-      "state": "free",
-      "used": 2,
-      "limit": 5,
-      "remaining": 2,
-      "resets_at": 1802592000
-     }
-    ]
-   },
-   "expected": "invalid",
-   "has_module": null,
-   "note": "remaining must equal limit - used."
-  },
-  {
-   "name": "free_with_zero_remaining",
-   "capabilities": "modules.v1",
-   "response": {
-    "plan": "active",
-    "used": 0,
-    "limit": null,
-    "remaining": null,
-    "resets_at": 1831622400,
-    "observed_at": 1800000001,
-    "entitlement_expires_at": 1831622400,
-    "modules": [
-     {
-      "module": "share",
-      "state": "free",
-      "used": 5,
-      "limit": 5,
-      "remaining": 0,
-      "resets_at": 1802592000
-     }
-    ]
-   },
-   "expected": "invalid",
-   "has_module": null,
-   "note": "Zero remaining is allowance_used, not free."
-  },
-  {
-   "name": "included_but_expired",
-   "capabilities": "modules.v1",
-   "response": {
-    "plan": "active",
-    "used": 0,
-    "limit": null,
-    "remaining": null,
-    "resets_at": 1831622400,
-    "observed_at": 1800000001,
-    "entitlement_expires_at": 1831622400,
-    "modules": [
-     {
-      "module": "share",
-      "state": "included",
-      "expires_at": 1767225600
-     }
-    ]
-   },
-   "expected": "invalid",
-   "has_module": null,
-   "note": "included requires expires_at after observed_at."
-  }
- ]
+  "schema": 1,
+  "description": "Conformance vectors for the capability-gated plan `modules` response from ADR 0019 decision 4. Clients request module-aware responses with ?capabilities=modules.v1; services omit `modules` entirely unless requested. Row states: included, free, allowance_used, expired, not_included, unavailable. `has_module` answers enabled, not quota: included, free and allowance_used are true.",
+  "capability_marker": "capabilities=modules.v1",
+  "vectors": [
+    {
+      "name": "legacy_response_no_modules",
+      "capabilities": null,
+      "response": {
+        "plan": "active",
+        "used": 0,
+        "limit": null,
+        "remaining": null,
+        "resets_at": 1831622400,
+        "observed_at": 1800000001,
+        "entitlement_expires_at": 1831622400
+      },
+      "expected": "valid",
+      "has_module": {
+        "sign": true,
+        "share": true,
+        "redaction": false,
+        "batch_conversion": false,
+        "mcp_gateway": false,
+        "chat": false,
+        "extraction": false
+      },
+      "note": "Legacy fallback: Active means LP2 covers sign and share only."
+    },
+    {
+      "name": "all_six_states",
+      "capabilities": "modules.v1",
+      "response": {
+        "plan": "active",
+        "used": 0,
+        "limit": null,
+        "remaining": null,
+        "resets_at": 1831622400,
+        "observed_at": 1800000001,
+        "entitlement_expires_at": 1831622400,
+        "modules": [
+          {
+            "module": "sign",
+            "state": "included",
+            "expires_at": 1831622400
+          },
+          {
+            "module": "share",
+            "state": "free",
+            "used": 2,
+            "limit": 5,
+            "remaining": 3,
+            "resets_at": 1802592000
+          },
+          {
+            "module": "redaction",
+            "state": "allowance_used",
+            "used": 5,
+            "limit": 5,
+            "remaining": 0,
+            "resets_at": 1802592000
+          },
+          {
+            "module": "batch_conversion",
+            "state": "expired",
+            "expires_at": 1767225600
+          },
+          {
+            "module": "mcp_gateway",
+            "state": "not_included"
+          },
+          {
+            "module": "chat",
+            "state": "unavailable"
+          }
+        ]
+      },
+      "expected": "valid",
+      "has_module": {
+        "sign": true,
+        "share": true,
+        "redaction": true,
+        "batch_conversion": false,
+        "mcp_gateway": false,
+        "chat": false,
+        "extraction": false
+      },
+      "note": "allowance_used means enabled but quota exhausted: has_module is true."
+    },
+    {
+      "name": "duplicate_row",
+      "capabilities": "modules.v1",
+      "response": {
+        "plan": "active",
+        "used": 0,
+        "limit": null,
+        "remaining": null,
+        "resets_at": 1831622400,
+        "observed_at": 1800000001,
+        "entitlement_expires_at": 1831622400,
+        "modules": [
+          {
+            "module": "share",
+            "state": "included",
+            "expires_at": 1831622400
+          },
+          {
+            "module": "share",
+            "state": "free",
+            "used": 0,
+            "limit": 5,
+            "remaining": 5,
+            "resets_at": 1802592000
+          }
+        ]
+      },
+      "expected": "invalid",
+      "has_module": null
+    },
+    {
+      "name": "unknown_module",
+      "capabilities": "modules.v1",
+      "response": {
+        "plan": "active",
+        "used": 0,
+        "limit": null,
+        "remaining": null,
+        "resets_at": 1831622400,
+        "observed_at": 1800000001,
+        "entitlement_expires_at": 1831622400,
+        "modules": [
+          {
+            "module": "telemetry",
+            "state": "included",
+            "expires_at": 1831622400
+          }
+        ]
+      },
+      "expected": "invalid",
+      "has_module": null
+    },
+    {
+      "name": "unknown_field",
+      "capabilities": "modules.v1",
+      "response": {
+        "plan": "active",
+        "used": 0,
+        "limit": null,
+        "remaining": null,
+        "resets_at": 1831622400,
+        "observed_at": 1800000001,
+        "entitlement_expires_at": 1831622400,
+        "modules": [
+          {
+            "module": "share",
+            "state": "included",
+            "expires_at": 1831622400,
+            "note": "x"
+          }
+        ]
+      },
+      "expected": "invalid",
+      "has_module": null
+    },
+    {
+      "name": "null_modules",
+      "capabilities": "modules.v1",
+      "response": {
+        "plan": "active",
+        "used": 0,
+        "limit": null,
+        "remaining": null,
+        "resets_at": 1831622400,
+        "observed_at": 1800000001,
+        "entitlement_expires_at": 1831622400,
+        "modules": null
+      },
+      "expected": "invalid",
+      "has_module": null,
+      "note": "Services omit modules entirely, never null."
+    },
+    {
+      "name": "inconsistent_remaining",
+      "capabilities": "modules.v1",
+      "response": {
+        "plan": "active",
+        "used": 0,
+        "limit": null,
+        "remaining": null,
+        "resets_at": 1831622400,
+        "observed_at": 1800000001,
+        "entitlement_expires_at": 1831622400,
+        "modules": [
+          {
+            "module": "share",
+            "state": "free",
+            "used": 2,
+            "limit": 5,
+            "remaining": 2,
+            "resets_at": 1802592000
+          }
+        ]
+      },
+      "expected": "invalid",
+      "has_module": null,
+      "note": "remaining must equal limit - used."
+    },
+    {
+      "name": "free_with_zero_remaining",
+      "capabilities": "modules.v1",
+      "response": {
+        "plan": "active",
+        "used": 0,
+        "limit": null,
+        "remaining": null,
+        "resets_at": 1831622400,
+        "observed_at": 1800000001,
+        "entitlement_expires_at": 1831622400,
+        "modules": [
+          {
+            "module": "share",
+            "state": "free",
+            "used": 5,
+            "limit": 5,
+            "remaining": 0,
+            "resets_at": 1802592000
+          }
+        ]
+      },
+      "expected": "invalid",
+      "has_module": null,
+      "note": "Zero remaining is allowance_used, not free."
+    },
+    {
+      "name": "included_but_expired",
+      "capabilities": "modules.v1",
+      "response": {
+        "plan": "active",
+        "used": 0,
+        "limit": null,
+        "remaining": null,
+        "resets_at": 1831622400,
+        "observed_at": 1800000001,
+        "entitlement_expires_at": 1831622400,
+        "modules": [
+          {
+            "module": "share",
+            "state": "included",
+            "expires_at": 1767225600
+          }
+        ]
+      },
+      "expected": "invalid",
+      "has_module": null,
+      "note": "included requires expires_at after observed_at."
+    },
+    {
+      "name": "extraction_included",
+      "response": {
+        "plan": "active",
+        "used": 0,
+        "limit": null,
+        "remaining": null,
+        "resets_at": 1831622400,
+        "observed_at": 1800000001,
+        "entitlement_expires_at": 1831622400,
+        "modules": [
+          {
+            "module": "sign",
+            "state": "included",
+            "expires_at": 1831622400
+          },
+          {
+            "module": "share",
+            "state": "free",
+            "used": 2,
+            "limit": 5,
+            "remaining": 3,
+            "resets_at": 1802592000
+          },
+          {
+            "module": "redaction",
+            "state": "allowance_used",
+            "used": 5,
+            "limit": 5,
+            "remaining": 0,
+            "resets_at": 1802592000
+          },
+          {
+            "module": "batch_conversion",
+            "state": "expired",
+            "expires_at": 1767225600
+          },
+          {
+            "module": "mcp_gateway",
+            "state": "not_included"
+          },
+          {
+            "module": "extraction",
+            "state": "included",
+            "expires_at": 1831622400
+          }
+        ]
+      },
+      "expected": "valid",
+      "has_module": {
+        "sign": true,
+        "share": true,
+        "redaction": true,
+        "batch_conversion": false,
+        "mcp_gateway": false,
+        "chat": false,
+        "extraction": true
+      },
+      "note": "Extraction included row enables has_module(Extraction)."
+    },
+    {
+      "name": "extraction_expired",
+      "response": {
+        "plan": "active",
+        "used": 0,
+        "limit": null,
+        "remaining": null,
+        "resets_at": 1831622400,
+        "observed_at": 1800000001,
+        "entitlement_expires_at": 1831622400,
+        "modules": [
+          {
+            "module": "sign",
+            "state": "included",
+            "expires_at": 1831622400
+          },
+          {
+            "module": "share",
+            "state": "free",
+            "used": 2,
+            "limit": 5,
+            "remaining": 3,
+            "resets_at": 1802592000
+          },
+          {
+            "module": "redaction",
+            "state": "allowance_used",
+            "used": 5,
+            "limit": 5,
+            "remaining": 0,
+            "resets_at": 1802592000
+          },
+          {
+            "module": "batch_conversion",
+            "state": "expired",
+            "expires_at": 1767225600
+          },
+          {
+            "module": "mcp_gateway",
+            "state": "not_included"
+          },
+          {
+            "module": "extraction",
+            "state": "expired",
+            "expires_at": 1000
+          }
+        ]
+      },
+      "expected": "valid",
+      "has_module": {
+        "sign": true,
+        "share": true,
+        "redaction": true,
+        "batch_conversion": false,
+        "mcp_gateway": false,
+        "chat": false,
+        "extraction": false
+      },
+      "note": "Expired extraction row is fail-closed: has_module(Extraction) is false."
+    }
+  ]
 }
