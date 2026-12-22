@@ -1141,9 +1141,9 @@ dependencies = [
 
 [[package]]
 name = "chrono"
-version = "0.4.45"
+version = "0.4.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
+checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
 dependencies = [
  "iana-time-zone",
  "js-sys",
@@ -4565,6 +4565,25 @@ dependencies = [
 name = "linchpin-mcp-access"
 version = "0.1.0"
 source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82#42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82"
+
+[[package]]
+name = "linchpin-mcp-client"
+version = "0.1.0"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=e43051d50db519f68d17d03a28ad5ec76b869c9f#e43051d50db519f68d17d03a28ad5ec76b869c9f"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "linchpin-mcp-http-transport"
+version = "0.21.0"
+dependencies = [
+ "linchpin-mcp-client",
+ "serde_json",
+ "ureq",
+]
 
 [[package]]
 name = "linchpin-sendmail"

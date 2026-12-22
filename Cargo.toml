@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/admin", "apps/convert-cli", "apps/firm-setup", "apps/share", "apps/share-cli", "apps/sign", "crates/auth-client", "crates/linchpin-theme", "crates/linchpin-windows-store", "crates/linchpin-workspace", "crates/sendmail", "crates/share-client", "crates/share-workflow", "services/auth", "ee/crates/graph", "ee/crates/graph-attachments", "ee/services/share", "ee/services/share/viewer", "services/app", "services/app/share-module", "services/app/sign-module", "ee/crates/assistant", "crates/capture-stt", "services/capture", "apps/capture-mcp"]
+members = ["apps/admin", "apps/convert-cli", "apps/firm-setup", "apps/share", "apps/share-cli", "apps/sign", "crates/auth-client", "crates/linchpin-theme", "crates/linchpin-windows-store", "crates/linchpin-workspace", "crates/sendmail", "crates/share-client", "crates/share-workflow", "crates/mcp-http-transport", "services/auth", "ee/crates/graph", "ee/crates/graph-attachments", "ee/services/share", "ee/services/share/viewer", "services/app", "services/app/share-module", "services/app/sign-module", "ee/crates/assistant", "crates/capture-stt", "services/capture", "apps/capture-mcp"]
 # The preview spike keeps its own manifest and lockfile when rebased onto this branch.
 exclude = ["investigations/shared-ui/sign-pdf-preview", "investigations/doc-convert-ocr-spike"]
 
@@ -15,6 +15,7 @@ doc-convert = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "42fd
 linchpin-guard = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82", version = "=0.1.0" }
 linchpin-local-ai = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82", version = "=0.1.0" }
 linchpin-mcp-access = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82", version = "=0.1.0" }
+linchpin-mcp-client = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "e43051d50db519f68d17d03a28ad5ec76b869c9f", version = "=0.1.0", package = "linchpin-mcp-client" }
 
 craft-platform = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0", default-features = false }
 craft-settings = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
@@ -28,7 +29,7 @@ linchpin-windows-store = { path = "crates/linchpin-windows-store" }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 log = "0.4"
-chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+chrono = { version = "0.4.46", default-features = false, features = ["std"] }
 sha2 = "0.11"
 base64 = "0.23"
 getrandom = "0.3"
