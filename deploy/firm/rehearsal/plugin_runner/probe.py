@@ -2,10 +2,13 @@
 """Rehearse synthetic plugin isolation in a disposable Compose project."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
+import stat
+import sys
 import tempfile
 import time
 import uuid
@@ -68,9 +71,9 @@ assert conn.getresponse().status == 403
 """
 
 
-def docker(*args, check=True):
+def docker(*args, check=True, input=None):
     return subprocess.run(
-        ("docker", *args), check=check, text=True, capture_output=True, timeout=60
+        ("docker", *args), check=check, text=True, capture_output=True, timeout=60, input=input
     )
 
 
@@ -118,6 +121,44 @@ def plan(image):
     }
 
 
+def read_linux_state(path, approved_digest):
+    """Read one bounded snapshot and verify it before giving it to Compose."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), "rb") as source:
+        meta = os.fstat(source.fileno())
+        if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o077:
+            raise ValueError("desired state must be an owner-only regular file")
+        limit = 32 * 1024
+        raw = source.read(limit + 1)
+    if len(raw) > limit or hashlib.sha256(raw).hexdigest() != approved_digest:
+        raise ValueError("desired state does not match the approved bytes")
+    return raw
+
+
+def exercise_linux_state(path, raw):
+    approved = hashlib.sha256(raw).hexdigest()
+    if read_linux_state(path, approved) != raw:
+        raise RuntimeError("initial desired-state read differed")
+    with tempfile.TemporaryDirectory(prefix="plugin-state-check-", dir=path.parent) as name:
+        alias = Path(name) / "alias"
+        alias.symlink_to(path)
+        cases = [(alias, approved), (path, "0" * 64)]
+        for candidate, digest in cases:
+            result = subprocess.run(
+                [sys.executable, __file__, "--read-linux-state", str(candidate), digest],
+                capture_output=True, timeout=10,
+            )
+            if result.returncode != 2 or result.stdout:
+                raise RuntimeError("runner process did not refuse unapproved state")
+    restarted = subprocess.run(
+        [sys.executable, __file__, "--read-linux-state", str(path), approved],
+        check=True, capture_output=True, timeout=10,
+    )
+    if restarted.stdout != raw:
+        raise RuntimeError("restarted runner did not recover the approved bytes")
+    return restarted.stdout.decode("utf-8")
+
+
 def rehearse(image):
     if not docker_endpoint().startswith(("unix://", "npipe://")):
         raise RuntimeError("the rehearsal requires a local Docker engine")
@@ -126,14 +167,18 @@ def rehearse(image):
     image_id = docker("image", "inspect", "--format", "{{.Id}}", image).stdout.strip()
     with tempfile.TemporaryDirectory(prefix=project) as tmp:
         desired = Path(tmp) / "desired.json"
-        staging = desired.with_suffix(".tmp")
-        staging.write_text(json.dumps(plan(image_id)), encoding="utf-8")
-        staging.replace(desired)
+        raw = json.dumps(plan(image_id)).encode("utf-8")
+        with tempfile.NamedTemporaryFile(dir=tmp, delete=False) as staging:
+            staging.write(raw)
+        Path(staging.name).replace(desired)
+        # POSIX state validation is proven on Linux only. On other hosts the
+        # rehearsal feeds the original synthetic bytes to Compose.
+        snapshot = exercise_linux_state(desired, raw) if sys.platform.startswith("linux") else raw.decode("utf-8")
 
         def compose(*args, check=True):
             return docker(
-                "compose", "--file", str(desired), "--project-name", project,
-                *args, check=check,
+                "compose", "--file", "-", "--project-name", project,
+                *args, check=check, input=snapshot,
             )
 
         compose("config", "--quiet")
@@ -173,6 +218,14 @@ def rehearse(image):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("run without Python optimization to keep proof assertions enabled")
+    if len(sys.argv) == 4 and sys.argv[1] == "--read-linux-state":
+        try:
+            sys.stdout.buffer.write(read_linux_state(Path(sys.argv[2]), sys.argv[3]))
+        except (OSError, ValueError):
+            sys.exit(2)
+        sys.exit(0)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", help="already installed Python image, for example python:3.12-slim")
     rehearse(parser.parse_args().image)
