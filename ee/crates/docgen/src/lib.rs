@@ -5,9 +5,11 @@
 //! supply guard policy and transport.
 
 pub mod client;
+pub mod handoff;
 pub mod request;
 pub mod workflow;
 
 pub use client::{ArtifactUrl, ClientError, DraftRef, DraftStatus, LegalXClient};
+pub use handoff::{Handoff, HandoffError};
 pub use request::{DocgenError, GenerationRequest, MAX_FACTS_BYTES, MAX_TEMPLATE_ID_CHARS, Provenance};
-pub use workflow::{Handoff, RunError, RunOutcome, Workflow, WorkflowError};
+pub use workflow::{RunError, RunOutcome, Workflow, WorkflowError};
