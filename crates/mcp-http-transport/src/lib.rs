@@ -87,18 +87,18 @@ impl Transport for HttpTransport {
         if !(200..300).contains(&status) {
             return Err(ClientError::Unavailable(format!("HTTP {status}")));
         }
-        if let Some(sid) = &session_id {
-            if let Ok(mut sessions) = self.sessions.lock() {
-                sessions.insert(server.id.clone(), sid.clone());
-            }
+        if let Some(sid) = &session_id
+            && let Ok(mut sessions) = self.sessions.lock()
+        {
+            sessions.insert(server.id.clone(), sid.clone());
         }
         let parsed = parse_response_body(&text).ok_or_else(|| ClientError::Unavailable("no JSON-RPC payload in response".into()))?;
-        if method == "initialize" {
-            if let Some(sid) = &session_id {
-                let (s, _, _) = self.post(server, credential, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, Some(sid))?;
-                if !(200..300).contains(&s) {
-                    return Err(ClientError::Unavailable(format!("notifications/initialized: HTTP {s}")));
-                }
+        if method == "initialize"
+            && let Some(sid) = &session_id
+        {
+            let (s, _, _) = self.post(server, credential, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, Some(sid))?;
+            if !(200..300).contains(&s) {
+                return Err(ClientError::Unavailable(format!("notifications/initialized: HTTP {s}")));
             }
         }
         Ok(parsed)

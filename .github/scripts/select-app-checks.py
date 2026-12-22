@@ -11,6 +11,7 @@ GROUPS = {
     "share": ["linchpin-share-workflow", "linchpin-share-server", "linchpin-share-client", "linchpin-share-cli", "linchpin-share", "linchpin-share-viewer"],
     "admin": ["linchpin-admin", "linchpin-workspace"],
     "linchpin-web": ["linchpin-web", "linchpin-web-share-module", "linchpin-auth-client", "linchpin-app-sign-module"],
+    "mcp": ["linchpin-mcp-http-transport", "linchpin-mcp-admission"],
 }
 
 EE_CRATES_GROUP = "ee-crates"

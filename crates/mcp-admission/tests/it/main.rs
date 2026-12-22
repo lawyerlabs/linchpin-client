@@ -30,7 +30,7 @@ impl Transport for CountingTransport {
 fn admitted_for_a_refused_for_b_before_transport() {
     let reg = Arc::new(AdmissionRegistry::new());
     reg.grant("agent-1", "staff-a", "admin-1", None);
-    let transport = CountingTransport::default();
+    let transport = CountingTransport;
     let client = linchpin_mcp_client::McpClient::new(vec![server("legalx")], transport, ByokStore::new(), RegistryGate::new(reg.clone())).unwrap();
     // staff-a: admission passes, then NoCredential (no key) — still zero transport calls.
     assert_eq!(client.initialize("legalx", "agent-1", "staff-a"), Err(ClientError::NoCredential));

@@ -32,7 +32,7 @@ pub struct AdmissionRecord {
 
 impl AdmissionRecord {
     fn active(&self, now: DateTime<Utc>) -> bool {
-        self.revoked_at.is_none() && self.expires_at.map_or(true, |e| now < e)
+        self.revoked_at.is_none() && self.expires_at.is_none_or(|e| now < e)
     }
 }
 
