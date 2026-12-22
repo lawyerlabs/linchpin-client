@@ -124,6 +124,39 @@ fn research_statute_uses_legislation_browse() {
 }
 
 #[test]
+fn installation_key_is_shared_and_rotation_and_removal_take_effect_on_next_call() {
+    use std::sync::{Arc, Mutex};
+
+    let (base, server) = fake_api(vec![("legislationBrowse", 200, r#"{"title":"Fixture"}"#)], 3);
+    let key = Arc::new(Mutex::new(Some("first-fixture".to_owned())));
+    let source = Arc::clone(&key);
+    let svc = CanliiService::with_key_source(AllowAll, base, move || source.lock().unwrap().clone(), Duration::from_secs(5));
+    let request = json!({"operation":"canlii.research_statute","inputs":{"database_id":"ons","statute_id":"fixture"}});
+    assert_eq!(svc.handle(&request, "agent", "staff-a").0, 200);
+    assert_eq!(svc.handle(&request, "agent", "staff-b").0, 200);
+    *key.lock().unwrap() = Some("second-fixture".into());
+    assert_eq!(svc.handle(&request, "agent", "staff-b").0, 200);
+    *key.lock().unwrap() = None;
+    assert_eq!(svc.handle(&request, "agent", "staff-a").0, 503);
+    let seen = server.join().unwrap();
+    assert!(seen[0].contains("api_key=first-fixture"));
+    assert!(seen[1].contains("api_key=first-fixture"));
+    assert!(seen[2].contains("api_key=second-fixture"));
+}
+
+#[test]
+fn denied_call_does_not_read_installation_key() {
+    let svc = CanliiService::with_key_source(
+        DenyAll,
+        "http://127.0.0.1:1/v1".into(),
+        || panic!("denied calls must not read credentials"),
+        Duration::from_secs(5),
+    );
+    let request = json!({"operation":"canlii.research_statute","inputs":{"database_id":"ons","statute_id":"fixture"}});
+    assert_eq!(svc.handle(&request, "agent", "staff").0, 403);
+}
+
+#[test]
 fn missing_installation_key_is_unavailable() {
     let svc = service("http://127.0.0.1:1/v1".into(), None, AllowAll);
     let (status, body) =
