@@ -10,4 +10,4 @@ pub mod workflow;
 
 pub use client::{ArtifactUrl, ClientError, DraftRef, DraftStatus, LegalXClient};
 pub use request::{DocgenError, GenerationRequest, MAX_FACTS_BYTES, MAX_TEMPLATE_ID_CHARS, Provenance};
-pub use workflow::{Handoff, RunError, RunOutcome, Workflow};
+pub use workflow::{Handoff, RunError, RunOutcome, Workflow, WorkflowError};

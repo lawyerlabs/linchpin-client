@@ -28,7 +28,7 @@ pub struct ClientError(pub String);
 
 impl std::fmt::Display for ClientError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "LegalX client error")
+        write!(f, "LegalX client error: {}", self.0)
     }
 }
 impl std::error::Error for ClientError {}
