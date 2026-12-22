@@ -154,8 +154,15 @@ impl Store {
     }
 
     pub fn set_retention_days(&self, days: i64) -> Result<(), String> {
-        if days < 0 { return Err("retention_days must be >= 0".into()); }
-        self.conn().execute("INSERT INTO settings (key, value) VALUES ('retention_days', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![days.to_string()]).map_err(|e| e.to_string())?;
+        if days < 0 {
+            return Err("retention_days must be >= 0".into());
+        }
+        self.conn()
+            .execute(
+                "INSERT INTO settings (key, value) VALUES ('retention_days', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![days.to_string()],
+            )
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -163,15 +170,27 @@ impl Store {
     /// retention period ago. Transcripts and sessions are kept.
     pub fn purge_expired_audio(&self, now_iso: &str) -> Result<usize, String> {
         let days = self.retention_days();
-        if days == 0 { return Ok(0); }
+        if days == 0 {
+            return Ok(0);
+        }
         let cutoff = date_minus_days(now_iso, days);
         let paths: Vec<String> = {
             let guard = self.conn();
-            let mut stmt = guard.prepare("SELECT c.path FROM chunks c JOIN sessions s ON s.id = c.session_id WHERE s.stopped_at IS NOT NULL AND s.stopped_at < ?1").map_err(|e| e.to_string())?;
+            let mut stmt = guard
+                .prepare("SELECT c.path FROM chunks c JOIN sessions s ON s.id = c.session_id WHERE s.stopped_at IS NOT NULL AND s.stopped_at < ?1")
+                .map_err(|e| e.to_string())?;
             stmt.query_map(params![cutoff], |r| r.get(0)).map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
         };
-        for p in &paths { let _ = fs::remove_file(p); }
-        let n = self.conn().execute("DELETE FROM chunks WHERE session_id IN (SELECT id FROM sessions WHERE stopped_at IS NOT NULL AND stopped_at < ?1)", params![cutoff]).map_err(|e| e.to_string())?;
+        for p in &paths {
+            let _ = fs::remove_file(p);
+        }
+        let n = self
+            .conn()
+            .execute(
+                "DELETE FROM chunks WHERE session_id IN (SELECT id FROM sessions WHERE stopped_at IS NOT NULL AND stopped_at < ?1)",
+                params![cutoff],
+            )
+            .map_err(|e| e.to_string())?;
         Ok(n)
     }
 
@@ -303,7 +322,10 @@ fn date_minus_days(iso: &str, days: i64) -> String {
     let (y, m, d): (i64, i64, i64) = match iso.get(0..10).and_then(|s| {
         let mut it = s.split('-');
         Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?))
-    }) { Some(v) => v, None => return String::new() };
+    }) {
+        Some(v) => v,
+        None => return String::new(),
+    };
     let z = days_from_civil(y, m, d) - days;
     let (yy, mm, dd) = civil_from_days(z);
     format!("{yy:04}-{mm:02}-{dd:02}")
@@ -337,7 +359,10 @@ async fn get_retention(State(s): State<AppState>) -> axum::response::Response {
 async fn set_retention(State(s): State<AppState>, axum::Json(b): axum::Json<serde_json::Value>) -> axum::response::Response {
     let days = b.get("retention_days").and_then(|v| v.as_i64()).unwrap_or(-1);
     match s.store.set_retention_days(days) {
-        Ok(()) => match s.store.purge_expired_audio(&now_iso()) { Ok(_) => (StatusCode::OK, axum::Json(serde_json::json!({"retention_days": days}))).into_response(), Err(e) => err(&e), },
+        Ok(()) => match s.store.purge_expired_audio(&now_iso()) {
+            Ok(_) => (StatusCode::OK, axum::Json(serde_json::json!({"retention_days": days}))).into_response(),
+            Err(e) => err(&e),
+        },
         Err(e) => err(&e),
     }
 }
