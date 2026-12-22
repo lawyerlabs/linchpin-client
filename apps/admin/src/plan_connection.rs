@@ -216,6 +216,7 @@ pub fn module_name(module: ModuleId) -> &'static str {
         ModuleId::McpGateway => "MCP gateway",
         ModuleId::Chat => "Chat",
         ModuleId::Extraction => "Extraction",
+        ModuleId::ExternalPlugins => "External plugins",
     }
 }
 
@@ -302,6 +303,8 @@ mod tests {
         free.limit = Some(5);
         free.remaining = Some(3);
         free.resets_at = Some(2_000_000_000);
+        let mut plugins = row(ModuleId::ExternalPlugins, ModuleState::Included);
+        plugins.expires_at = Some(1_800_000_000);
         let text = describe_modules(&snapshot(Some(vec![
             included,
             free,
@@ -309,6 +312,7 @@ mod tests {
             row(ModuleId::Redaction, ModuleState::Expired),
             row(ModuleId::BatchConversion, ModuleState::NotIncluded),
             row(ModuleId::McpGateway, ModuleState::Unavailable),
+            plugins,
         ])))
         .unwrap();
         assert!(text.contains("Sign: Included \u{2014} expires 2027-01-15"), "{text}");
@@ -317,5 +321,6 @@ mod tests {
         assert!(text.contains("Redaction: Expired"), "{text}");
         assert!(text.contains("Batch conversion: Not included in your plan"), "{text}");
         assert!(text.contains("MCP gateway: Unavailable"), "{text}");
+        assert!(text.contains("External plugins: Included \u{2014} expires 2027-01-15"), "{text}");
     }
 }
