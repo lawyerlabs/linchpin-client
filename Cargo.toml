@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/admin", "apps/convert-cli", "apps/firm-setup", "apps/share", "apps/share-cli", "apps/sign", "crates/auth-client", "crates/linchpin-theme", "crates/linchpin-windows-store", "crates/linchpin-workspace", "crates/sendmail", "crates/share-client", "crates/share-workflow", "services/auth", "ee/crates/graph", "ee/crates/graph-attachments", "ee/services/share", "ee/services/share/viewer", "services/app", "services/app/share-module", "services/app/sign-module", "ee/crates/assistant"]
+members = ["apps/admin", "apps/convert-cli", "apps/firm-setup", "apps/share", "apps/share-cli", "apps/sign", "crates/auth-client", "crates/linchpin-theme", "crates/linchpin-windows-store", "crates/linchpin-workspace", "crates/sendmail", "crates/share-client", "crates/share-workflow", "services/auth", "ee/crates/graph", "ee/crates/graph-attachments", "ee/services/share", "ee/services/share/viewer", "services/app", "services/app/share-module", "services/app/sign-module", "ee/crates/assistant", "crates/capture-stt", "services/capture", "apps/capture-mcp"]
 # The preview spike keeps its own manifest and lockfile when rebased onto this branch.
 exclude = ["investigations/shared-ui/sign-pdf-preview", "investigations/doc-convert-ocr-spike"]
 
@@ -14,6 +14,7 @@ rust-version = "1.95"
 doc-convert = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82", version = "=0.1.0" }
 linchpin-guard = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82", version = "=0.1.0" }
 linchpin-local-ai = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82", version = "=0.1.0" }
+linchpin-mcp-access = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "42fdfd54cf8f0a0e98d4764eb3adc2a1d702dc82", version = "=0.1.0" }
 
 craft-platform = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0", default-features = false }
 craft-settings = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
