@@ -220,3 +220,28 @@ fn handoff_valid_requires_review() {
     assert_eq!(handoff.artifact_url, valid_artifact());
     assert_eq!(handoff.provenance, valid_provenance());
 }
+
+struct FailingClient;
+
+impl LegalXClient for FailingClient {
+    fn create_draft(&self, _req: &GenerationRequest) -> Result<DraftRef, ClientError> {
+        Err(ClientError("upstream 409".to_string()))
+    }
+    fn status(&self, _draft: &DraftRef) -> Result<DraftStatus, ClientError> {
+        Err(ClientError("upstream 409".to_string()))
+    }
+    fn submit_for_review(&self, _draft: &DraftRef) -> Result<(), ClientError> {
+        Err(ClientError("upstream 409".to_string()))
+    }
+    fn artifact_url(&self, _draft: &DraftRef) -> Result<ArtifactUrl, ClientError> {
+        Err(ClientError("upstream 409".to_string()))
+    }
+}
+
+#[test]
+fn client_error_propagates_as_run_error_client() {
+    let client = FailingClient;
+    let workflow = Workflow::new(allow_pipeline(), &client).expect("fail-closed pipeline");
+    let err = workflow.run(valid_request()).unwrap_err();
+    assert!(matches!(err, RunError::Client(_)));
+}
