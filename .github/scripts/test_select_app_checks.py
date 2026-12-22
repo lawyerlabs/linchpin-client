@@ -21,6 +21,7 @@ class SelectionTests(unittest.TestCase):
             "linchpin-sign": "apps/sign", "linchpin-admin": "apps/admin",
             "linchpin-share": "apps/share", "linchpin-share-cli": "apps/share-cli",
             "linchpin-share-server": "ee/services/share", "linchpin-share-viewer": "ee/services/share/viewer",
+            "linchpin-plugins-service": "ee/services/plugins",
             "linchpin-web": "services/linchpin-web", "linchpin-web-share-module": "services/linchpin-web/share-module",
             "linchpin-app-sign-module": "services/app/sign-module",
         }
@@ -41,6 +42,7 @@ class SelectionTests(unittest.TestCase):
         graph["linchpin-share-client"] = ["linchpin-share-workflow"]
         graph["linchpin-web"] = ["linchpin-auth-client"]
         graph["linchpin-web-share-module"] = ["linchpin-share-workflow"]
+        graph["linchpin-plugins-service"] = ["linchpin-auth-client"]
         graph["linchpin-mcp-admission"] = ["linchpin-mcp-http-transport"]
         self.metadata = {"packages": [
             {"name": name, "manifest_path": str(self.root / locations[name] / "Cargo.toml"),
@@ -97,7 +99,10 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.selected(["services/linchpin-web/src/router.rs"]), ["linchpin-web"])
         self.assertEqual(self.selected(["services/app/sign-module/src/render.rs"]), ["linchpin-web"])
         self.assertEqual(self.selected(["services/linchpin-web/share-module/src/lib.rs"]), ["linchpin-web"])
-        self.assertEqual(self.selected(["crates/auth-client/src/admission.rs"]), ["linchpin-web"])
+        self.assertEqual(self.selected(["crates/auth-client/src/admission.rs"]), ["linchpin-web", "plugins"])
+
+    def test_plugin_service_edit_selects_plugins(self):
+        self.assertEqual(self.selected(["ee/services/plugins/src/lib.rs"]), ["plugins"])
 
     def test_mcp_crate_change_selects_mcp(self):
         for crate in ["mcp-admission", "mcp-http-transport"]:

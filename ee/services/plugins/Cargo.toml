@@ -1,0 +1,32 @@
+[package]
+name = "linchpin-plugins-service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
+linchpin-auth-client = { path = "../../../crates/auth-client" }
+linchpin-plugin-contract.workspace = true
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+base64.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+getrandom.workspace = true
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier"] }
+url = "2.5"
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", default-features = false, features = ["util"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true

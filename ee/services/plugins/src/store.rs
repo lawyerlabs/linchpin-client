@@ -1,0 +1,274 @@
+use crate::{Failure, Outcome};
+use linchpin_plugin_contract::sha256_hex;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use std::{path::Path, sync::Mutex};
+
+pub(crate) struct Store(Mutex<Connection>);
+
+pub(crate) struct ActiveInstall {
+    pub digest: String,
+    pub epoch: i64,
+    pub manifest: Vec<u8>,
+    pub approval: Vec<u8>,
+}
+
+pub(crate) struct Confirmation<'a> {
+    pub actor: &'a str,
+    pub package: &'a str,
+    pub epoch: i64,
+    pub action: &'a str,
+    pub request_hash: &'a str,
+}
+
+impl Store {
+    pub(crate) fn open(path: &Path) -> Outcome<Self> {
+        let conn = Connection::open(path)?;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")?;
+        conn.execute_batch(include_str!("schema.sql"))?;
+        Ok(Self(Mutex::new(conn)))
+    }
+
+    fn connection(&self) -> Outcome<std::sync::MutexGuard<'_, Connection>> {
+        self.0.lock().map_err(|_| Failure::Unavailable)
+    }
+
+    pub(crate) fn upload(&self, actor: &str, package: &str, digest: &str, manifest: &[u8]) -> Outcome<()> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("INSERT OR IGNORE INTO packages VALUES (?1, ?2, ?3)", params![package, digest, manifest])?;
+        audit(&tx, actor, package, Some(digest), "uploaded")?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn manifest(&self, package: &str, digest: &str) -> Outcome<Vec<u8>> {
+        self.connection()?
+            .query_row("SELECT manifest FROM packages WHERE package=?1 AND digest=?2", params![package, digest], |row| row.get(0))
+            .optional()?
+            .ok_or(Failure::NotFound)
+    }
+
+    pub(crate) fn approve(&self, actor: &str, package: &str, digest: &str, approval: &[u8]) -> Outcome<()> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO approvals VALUES (?1, ?2, ?3) ON CONFLICT(package,digest) DO UPDATE SET approval=excluded.approval",
+            params![package, digest, approval],
+        )?;
+        tx.execute("UPDATE installs SET epoch=epoch+1 WHERE package=?1 AND digest=?2", params![package, digest])?;
+        audit(&tx, actor, package, Some(digest), "approved")?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn approval(&self, package: &str, digest: &str) -> Outcome<Vec<u8>> {
+        self.connection()?
+            .query_row("SELECT approval FROM approvals WHERE package=?1 AND digest=?2", params![package, digest], |row| row.get(0))
+            .optional()?
+            .ok_or(Failure::NotReady)
+    }
+
+    pub(crate) fn enable(&self, actor: &str, package: &str, digest: &str, checked_approval: &[u8]) -> Outcome<()> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current: Vec<u8> = tx
+            .query_row("SELECT approval FROM approvals WHERE package=?1 AND digest=?2", params![package, digest], |row| row.get(0))
+            .optional()?
+            .ok_or(Failure::NotReady)?;
+        if current != checked_approval {
+            return Err(Failure::NotReady);
+        }
+        tx.execute(
+            "INSERT INTO installs VALUES (?1, ?2, 'ready', 1)
+             ON CONFLICT(package) DO UPDATE SET digest=excluded.digest, state='ready', epoch=installs.epoch+1",
+            params![package, digest],
+        )?;
+        audit(&tx, actor, package, Some(digest), "ready")?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn stop(&self, actor: &str, package: &str, remove: bool) -> Outcome<()> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let state = if remove { "removed" } else { "disabled" };
+        let digest: String = tx
+            .query_row(
+                "UPDATE installs SET state=?2, epoch=epoch+1 WHERE package=?1 AND state!='removed' RETURNING digest",
+                params![package, state],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(Failure::NotFound)?;
+        if remove {
+            tx.execute("DELETE FROM access_grants WHERE package=?1", [package])?;
+        }
+        audit(&tx, actor, package, Some(&digest), state)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn grant(&self, actor: &str, package: &str, staff: &str, allow: bool) -> Outcome<()> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let digest: String = tx
+            .query_row("UPDATE installs SET epoch=epoch+1 WHERE package=?1 AND state!='removed' RETURNING digest", [package], |row| row.get(0))
+            .optional()?
+            .ok_or(Failure::NotFound)?;
+        if allow {
+            tx.execute("INSERT OR IGNORE INTO access_grants VALUES (?1, ?2)", params![package, staff])?;
+        } else {
+            tx.execute("DELETE FROM access_grants WHERE package=?1 AND staff=?2", params![package, staff])?;
+        }
+        audit(&tx, actor, package, Some(&digest), if allow { "access_granted" } else { "access_revoked" })?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn active(&self, package: &str) -> Outcome<ActiveInstall> {
+        self.connection()?
+            .query_row(
+                "SELECT i.digest,i.epoch,p.manifest,a.approval FROM installs i
+             JOIN packages p USING(package,digest) JOIN approvals a USING(package,digest)
+             WHERE i.package=?1 AND i.state='ready'",
+                [package],
+                |row| Ok(ActiveInstall { digest: row.get(0)?, epoch: row.get(1)?, manifest: row.get(2)?, approval: row.get(3)? }),
+            )
+            .optional()?
+            .ok_or(Failure::NotReady)
+    }
+
+    pub(crate) fn check_access(&self, package: &str, actor: &str, epoch: i64) -> Outcome<()> {
+        let conn = self.connection()?;
+        authorized_digest(&conn, package, actor, epoch).map(|_| ())
+    }
+
+    pub(crate) fn staff_packages(&self, actor: &str) -> Outcome<Vec<String>> {
+        let conn = self.connection()?;
+        let mut query = conn.prepare(
+            "SELECT i.package FROM installs i JOIN access_grants g USING(package)
+             WHERE g.staff=?1 AND i.state='ready' ORDER BY i.package",
+        )?;
+        let rows = query.query_map([actor], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    pub(crate) fn inventory(&self) -> Outcome<Vec<serde_json::Value>> {
+        let conn = self.connection()?;
+        let mut query = conn.prepare(
+            "SELECT p.package, p.digest,
+            CASE WHEN i.state IS NOT NULL THEN i.state WHEN a.digest IS NOT NULL THEN 'approved' ELSE 'uploaded' END
+            FROM packages p LEFT JOIN approvals a USING (package, digest)
+            LEFT JOIN installs i ON i.package=p.package AND i.digest=p.digest ORDER BY p.package, p.digest",
+        )?;
+        let rows = query
+            .query_map([], |row| {
+                let package: String = row.get(0)?;
+                let digest: String = row.get(1)?;
+                let state: String = row.get(2)?;
+                Ok(serde_json::json!({"package": package, "digest": digest, "state": state}))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    pub(crate) fn audit_list(&self) -> Outcome<Vec<serde_json::Value>> {
+        let conn = self.connection()?;
+        let mut query = conn.prepare("SELECT at,actor,package,digest,decision FROM audit_events ORDER BY id DESC LIMIT 500")?;
+        let rows = query
+            .query_map([], |row| {
+                let at: i64 = row.get(0)?;
+                let actor: String = row.get(1)?;
+                let package: String = row.get(2)?;
+                let digest: Option<String> = row.get(3)?;
+                let decision: String = row.get(4)?;
+                Ok(serde_json::json!({"time": at, "actor": actor, "package": package, "digest": digest, "decision": decision}))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    pub(crate) fn audit_refusal(&self, actor: &str, package: &str) -> Outcome<()> {
+        let conn = self.connection()?;
+        let known: Option<(String, String)> =
+            conn.query_row("SELECT package,digest FROM installs WHERE package=?1", [package], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+        let (package, digest) = known.as_ref().map_or(("unknown", None), |(id, digest)| (id.as_str(), Some(digest.as_str())));
+        audit(&conn, actor, package, digest, "refused")
+    }
+
+    pub(crate) fn audit(&self, actor: &str, package: &str, digest: Option<&str>, decision: &str) -> Outcome<()> {
+        let conn = self.connection()?;
+        audit(&conn, actor, package, digest, decision)
+    }
+
+    pub(crate) fn confirm(&self, token: &str, confirmation: &Confirmation<'_>, now: i64) -> Outcome<()> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM confirmations WHERE expires_at <= ?1", [now])?;
+        let updated = tx.execute(
+            "INSERT INTO confirmations
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+             WHERE (SELECT COUNT(*) FROM confirmations WHERE staff=?2) < 32",
+            params![
+                sha256_hex(token.as_bytes()),
+                confirmation.actor,
+                confirmation.package,
+                confirmation.epoch,
+                confirmation.action,
+                confirmation.request_hash,
+                now + 300
+            ],
+        )?;
+        if updated != 1 {
+            return Err(Failure::Rejected);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn begin_dispatch(&self, confirmation: &Confirmation<'_>, token: Option<&str>) -> Outcome<()> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let digest = authorized_digest(&tx, confirmation.package, confirmation.actor, confirmation.epoch)?;
+        if let Some(token) = token {
+            let deleted = tx.execute(
+                "DELETE FROM confirmations WHERE token_hash=?1 AND staff=?2 AND package=?3 AND epoch=?4 AND action=?5
+                 AND request_hash=?6 AND expires_at>?7",
+                params![
+                    sha256_hex(token.as_bytes()),
+                    confirmation.actor,
+                    confirmation.package,
+                    confirmation.epoch,
+                    confirmation.action,
+                    confirmation.request_hash,
+                    chrono::Utc::now().timestamp()
+                ],
+            )?;
+            if deleted != 1 {
+                return Err(Failure::Rejected);
+            }
+        }
+        audit(&tx, confirmation.actor, confirmation.package, Some(&digest), "dispatching")?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+fn authorized_digest(conn: &Connection, package: &str, actor: &str, epoch: i64) -> Outcome<String> {
+    conn.query_row(
+        "SELECT i.digest FROM access_grants g JOIN installs i USING (package)
+         WHERE g.package=?1 AND g.staff=?2 AND i.epoch=?3 AND i.state='ready'",
+        params![package, actor, epoch],
+        |row| row.get(0),
+    )
+    .optional()?
+    .ok_or(Failure::Denied)
+}
+
+fn audit(conn: &Connection, actor: &str, package: &str, digest: Option<&str>, decision: &str) -> Outcome<()> {
+    conn.execute(
+        "INSERT INTO audit_events (at,actor,package,digest,decision) VALUES (?1,?2,?3,?4,?5)",
+        params![chrono::Utc::now().timestamp(), actor, package, digest, decision],
+    )?;
+    Ok(())
+}

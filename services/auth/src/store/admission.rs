@@ -175,6 +175,17 @@ impl Registry {
                     Operation::mutation("ai.model.test", &["ai_installation"], false),
                 ],
             )
+            .with_audience(
+                PLUGINS_AUDIENCE,
+                vec![
+                    Operation::read("plugins.inspect", &["plan_installation"]),
+                    Operation::mutation("plugins.manage", &["plan_installation"], false),
+                ],
+            )
+            .with_audience(
+                PLUGINS_STAFF_AUDIENCE,
+                vec![Operation::read("plugins.list", &["plan_installation"]), Operation::mutation("plugins.run", &["plan_installation"], false)],
+            )
             // linchpin-app's session gate: a token proves only a live session and admits no operation.
             .with_audience(LINCHPIN_APP_SESSION_AUDIENCE, vec![])
     }
@@ -198,6 +209,10 @@ pub const SHARE_STAFF_AUDIENCE: &str = "linchpin:share:staff";
 pub const SIGN_STAFF_AUDIENCE: &str = "linchpin:sign:staff";
 /// The audience of AI management (administrator operations, ADR 0023 T3).
 pub const AI_AUDIENCE: &str = "linchpin:ai:management";
+/// The administrator audience for plugin management.
+pub const PLUGINS_AUDIENCE: &str = "linchpin:plugins:management";
+/// The staff audience for plugin discovery and dispatch.
+pub const PLUGINS_STAFF_AUDIENCE: &str = "linchpin:plugins:staff";
 /// The audience linchpin-app exchanges a browser session for, to check it is live (ADR 0014).
 pub const LINCHPIN_APP_SESSION_AUDIENCE: &str = "linchpin:app:session";
 
@@ -307,6 +322,11 @@ struct Subject {
     user_id: String,
     active: bool,
     is_admin: bool,
+    browser_session: bool,
+}
+
+fn plugins_browser_only(audience: &str) -> bool {
+    matches!(audience, PLUGINS_AUDIENCE | PLUGINS_STAFF_AUDIENCE)
 }
 
 fn lower_hex(value: &str, len: usize) -> bool {
@@ -352,7 +372,7 @@ impl Store {
     /// behind a live native access token. Only its hash is stored.
     pub fn native_delegate(&mut self, access_token: &str, audience: &str) -> Result<Delegated, AuthError> {
         let Some(installation) = self.installation_id()? else { return Err(AuthError::AdmissionUnavailable) };
-        if !self.registry.has_audience(audience) {
+        if !self.registry.has_audience(audience) || plugins_browser_only(audience) {
             return Err(AuthError::InvalidRequest);
         }
         let token = Zeroizing::new(ids::random_token()?);
@@ -406,7 +426,7 @@ impl Store {
             .optional()?;
         let Some((session_id, user_id, abs_exp, is_admin)) = row else { return Err(AuthError::ChallengeRejected) };
         // Management audiences require an administrator.
-        let management_audience = matches!(audience, SHARE_AUDIENCE | SIGN_AUDIENCE | AI_AUDIENCE);
+        let management_audience = matches!(audience, SHARE_AUDIENCE | SIGN_AUDIENCE | AI_AUDIENCE | PLUGINS_AUDIENCE);
         if management_audience && !is_admin {
             return Err(AuthError::AdminRequired);
         }
@@ -547,7 +567,7 @@ impl Store {
         let subject: Option<Subject> = tx
             .query_row(
                 "SELECT t.audience, t.expires_at, COALESCE(d.id, s.id), COALESCE(d.revoked, s.revoked), \
-                        COALESCE(d.family_expires_at, s.absolute_expires_at), u.id, u.active, u.is_admin \
+                        COALESCE(d.family_expires_at, s.absolute_expires_at), u.id, u.active, u.is_admin, s.id IS NOT NULL \
                  FROM delegated_tokens t LEFT JOIN devices d ON d.id = t.device_id LEFT JOIN sessions s ON s.id = t.session_id \
                  JOIN users u ON u.id = t.user_id WHERE t.hash = ?1",
                 params![sha256_hex(request.subject_token.as_bytes())],
@@ -561,6 +581,7 @@ impl Store {
                         user_id: r.get(5)?,
                         active: r.get::<_, i64>(6)? != 0,
                         is_admin: r.get::<_, i64>(7)? != 0,
+                        browser_session: r.get(8)?,
                     })
                 },
             )
@@ -568,6 +589,9 @@ impl Store {
         let Some(subject) = subject else { return deny(DenyReason::NotAuthenticated) };
         if subject.audience != bound_audience {
             return deny(DenyReason::WrongAudience);
+        }
+        if plugins_browser_only(&bound_audience) && !subject.browser_session {
+            return deny(DenyReason::NotPermitted);
         }
         if !subject.active {
             return deny(DenyReason::AccountDisabled);
@@ -649,7 +673,7 @@ impl Store {
         }
         // Policy version 2: management audiences require an administrator;
         // staff audiences allow any active firm member.
-        let staff_audience = matches!(bound_audience.as_str(), SIGN_STAFF_AUDIENCE | SHARE_STAFF_AUDIENCE);
+        let staff_audience = matches!(bound_audience.as_str(), SIGN_STAFF_AUDIENCE | SHARE_STAFF_AUDIENCE | PLUGINS_STAFF_AUDIENCE);
         if !subject.is_admin && !staff_audience {
             return deny(DenyReason::NotPermitted);
         }

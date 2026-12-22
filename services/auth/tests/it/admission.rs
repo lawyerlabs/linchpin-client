@@ -14,8 +14,8 @@ use linchpin_auth_server::{
     mail::{FakeSink, MailTransport},
     router,
     store::admission::{
-        AI_AUDIENCE, CheckOutcome, CheckRequest, Decision, DenyReason, LINCHPIN_APP_SESSION_AUDIENCE, Phase, Registry, SHARE_AUDIENCE,
-        SHARE_STAFF_AUDIENCE, SIGN_AUDIENCE, SIGN_STAFF_AUDIENCE, Target,
+        AI_AUDIENCE, CheckOutcome, CheckRequest, Decision, DenyReason, LINCHPIN_APP_SESSION_AUDIENCE, PLUGINS_AUDIENCE, PLUGINS_STAFF_AUDIENCE,
+        Phase, Registry, SHARE_AUDIENCE, SHARE_STAFF_AUDIENCE, SIGN_AUDIENCE, SIGN_STAFF_AUDIENCE, Target,
     },
 };
 use sha2::{Digest, Sha256};
@@ -771,6 +771,44 @@ fn browser_session(store: &mut Store, email: &str) -> String {
 
 mod session_bridge {
     use super::*;
+
+    #[test]
+    fn plugins_keep_management_and_staff_admission_separate() {
+        let mut w = world();
+        add_member(&mut w.store, "bo@example.invalid", false);
+        let admin_session = browser_session(&mut w.store, "ada@example.invalid");
+        let staff_session = browser_session(&mut w.store, "bo@example.invalid");
+        assert!(matches!(w.store.session_delegate(&staff_session, PLUGINS_AUDIENCE), Err(linchpin_auth_server::error::AuthError::AdminRequired)));
+        let native = signed_in(&mut w.store, "bo@example.invalid");
+        assert!(w.store.native_delegate(&native.access_token, PLUGINS_STAFF_AUDIENCE).is_err());
+        let admin = w.store.session_delegate(&admin_session, PLUGINS_AUDIENCE).unwrap().delegated;
+        let staff = w.store.session_delegate(&staff_session, PLUGINS_STAFF_AUDIENCE).unwrap().delegated;
+        let management_credential = service(&mut w, PLUGINS_AUDIENCE);
+        let staff_credential = service(&mut w, PLUGINS_STAFF_AUDIENCE);
+        let mut run = req(&staff.token, "plugins.run", Phase::Effect, "plan_installation", PRODUCT, None);
+        run.audience = PLUGINS_STAFF_AUDIENCE.into();
+        assert_eq!(decide(&mut w, &staff_credential, &run).decision, "allow");
+        assert!(matches!(w.store.admission_check(&management_credential, &run).unwrap(), CheckOutcome::Forbidden));
+
+        let imported_native = delegated(&mut w, &native, SHARE_STAFF_AUDIENCE);
+        let user = user_id(&w, "bo@example.invalid");
+        let changed = raw(&w.data)
+            .execute(
+                "UPDATE delegated_tokens SET audience=?1 WHERE audience=?2 AND user_id=?3 AND session_id IS NULL",
+                [PLUGINS_STAFF_AUDIENCE, SHARE_STAFF_AUDIENCE, &user],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        run.subject_token = imported_native;
+        denied(&decide(&mut w, &staff_credential, &run), DenyReason::NotPermitted);
+        run.subject_token = staff.token.to_string();
+        run.operation = "plugins.manage".into();
+        denied(&decide(&mut w, &staff_credential, &run), DenyReason::UnknownOperation);
+        run.audience = PLUGINS_AUDIENCE.into();
+        denied(&decide(&mut w, &management_credential, &run), DenyReason::WrongAudience);
+        run.subject_token = admin.token.to_string();
+        assert_eq!(decide(&mut w, &management_credential, &run).decision, "allow");
+    }
 
     #[test]
     fn live_session_yields_delegated_token_accepted_by_admission_check() {
