@@ -13,8 +13,8 @@ use axum::{
     response::{Html, IntoResponse},
     routing::{delete, get, post},
 };
-use capture_stt::{Transcriber, TranscribeError};
-use rusqlite::{params, Connection};
+use capture_stt::{TranscribeError, Transcriber};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf, sync::Arc};
 
@@ -54,51 +54,46 @@ impl Store {
         Ok(Self { db: Arc::new(std::sync::Mutex::new(conn)), audio_dir: audio_dir.clone() })
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> { self.db.lock().unwrap() }
+    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.db.lock().unwrap()
+    }
 
     pub fn start_session(&self, id: &str, now: &str) -> Result<(), String> {
-        self.conn().execute(
-            "INSERT INTO sessions (id, started_at, status) VALUES (?1, ?2, 'recording')",
-            params![id, now],
-        ).map_err(|e| e.to_string())?;
+        self.conn()
+            .execute("INSERT INTO sessions (id, started_at, status) VALUES (?1, ?2, 'recording')", params![id, now])
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
     pub fn mark_consent(&self, id: &str, now: &str) -> Result<(), String> {
-        self.conn().execute(
-            "UPDATE sessions SET consent_shown_at = ?2 WHERE id = ?1",
-            params![id, now],
-        ).map_err(|e| e.to_string())?;
+        self.conn().execute("UPDATE sessions SET consent_shown_at = ?2 WHERE id = ?1", params![id, now]).map_err(|e| e.to_string())?;
         Ok(())
     }
 
     pub fn has_consent(&self, id: &str) -> bool {
-        self.conn().query_row(
-            "SELECT consent_shown_at IS NOT NULL FROM sessions WHERE id = ?1",
-            params![id],
-            |r| r.get(0),
-        ).unwrap_or(false)
+        self.conn().query_row("SELECT consent_shown_at IS NOT NULL FROM sessions WHERE id = ?1", params![id], |r| r.get(0)).unwrap_or(false)
     }
 
     pub fn add_chunk(&self, session_id: &str, seq: i64, bytes: &[u8], duration_ms: i64) -> Result<(), String> {
         let path = self.audio_dir.join(format!("{session_id}-{seq}.wav"));
         fs::write(&path, bytes).map_err(|e| e.to_string())?;
-        self.conn().execute(
-            "INSERT INTO chunks (session_id, seq, path, duration_ms) VALUES (?1, ?2, ?3, ?4)",
-            params![session_id, seq, path.to_string_lossy().to_string(), duration_ms],
-        ).map_err(|e| e.to_string())?;
+        self.conn()
+            .execute(
+                "INSERT INTO chunks (session_id, seq, path, duration_ms) VALUES (?1, ?2, ?3, ?4)",
+                params![session_id, seq, path.to_string_lossy().to_string(), duration_ms],
+            )
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
     pub fn chunk_bytes(&self, session_id: &str) -> Result<Vec<Vec<u8>>, String> {
         let paths: Vec<String> = {
             let guard = self.conn();
-            let mut stmt = guard.prepare(
-                "SELECT path FROM chunks WHERE session_id = ?1 ORDER BY seq",
-            ).map_err(|e| e.to_string())?;
+            let mut stmt = guard.prepare("SELECT path FROM chunks WHERE session_id = ?1 ORDER BY seq").map_err(|e| e.to_string())?;
             stmt.query_map(params![session_id], |r| r.get::<_, String>(0))
                 .map_err(|e| e.to_string())?
-                .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
         };
         paths.iter().map(|p| fs::read(p).map_err(|e| e.to_string())).collect()
     }
@@ -107,21 +102,18 @@ impl Store {
         let chunks = self.chunk_bytes(session_id)?;
         match stt.transcribe(&chunks) {
             Ok(text) => {
-                self.conn().execute(
-                    "INSERT INTO transcripts (session_id, text, created_at) VALUES (?1, ?2, ?3)",
-                    params![session_id, text, now],
-                ).map_err(|e| e.to_string())?;
-                self.conn().execute(
-                    "UPDATE sessions SET stopped_at = ?2, status = 'done' WHERE id = ?1",
-                    params![session_id, now],
-                ).map_err(|e| e.to_string())?;
+                self.conn()
+                    .execute("INSERT INTO transcripts (session_id, text, created_at) VALUES (?1, ?2, ?3)", params![session_id, text, now])
+                    .map_err(|e| e.to_string())?;
+                self.conn()
+                    .execute("UPDATE sessions SET stopped_at = ?2, status = 'done' WHERE id = ?1", params![session_id, now])
+                    .map_err(|e| e.to_string())?;
                 Ok(text)
             }
             Err(TranscribeError(_)) => {
-                self.conn().execute(
-                    "UPDATE sessions SET stopped_at = ?2, status = 'failed' WHERE id = ?1",
-                    params![session_id, now],
-                ).map_err(|e| e.to_string())?;
+                self.conn()
+                    .execute("UPDATE sessions SET stopped_at = ?2, status = 'failed' WHERE id = ?1", params![session_id, now])
+                    .map_err(|e| e.to_string())?;
                 Err("transcription failed; audio retained".into())
             }
         }
@@ -129,67 +121,66 @@ impl Store {
 
     pub fn search(&self, phrase: &str) -> Result<Vec<(String, String)>, String> {
         let guard = self.conn();
-        let mut stmt = guard.prepare(
-            "SELECT t.session_id, t.text FROM transcripts_fts f JOIN transcripts t ON t.id = f.rowid WHERE transcripts_fts MATCH ?1",
-        ).map_err(|e| e.to_string())?;
+        let mut stmt = guard
+            .prepare("SELECT t.session_id, t.text FROM transcripts_fts f JOIN transcripts t ON t.id = f.rowid WHERE transcripts_fts MATCH ?1")
+            .map_err(|e| e.to_string())?;
         stmt.query_map(params![phrase], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
     }
 
     pub fn get_transcript(&self, session_id: &str) -> Result<Option<String>, String> {
-        self.conn().query_row(
-            "SELECT text FROM transcripts WHERE session_id = ?1 ORDER BY id DESC LIMIT 1",
-            params![session_id],
-            |r| r.get(0),
-        ).optional().map_err(|e| e.to_string())
+        self.conn()
+            .query_row("SELECT text FROM transcripts WHERE session_id = ?1 ORDER BY id DESC LIMIT 1", params![session_id], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())
     }
 
     pub fn list_sessions(&self) -> Result<Vec<String>, String> {
         let guard = self.conn();
-        let mut stmt = guard.prepare("SELECT id FROM sessions ORDER BY started_at DESC")
-            .map_err(|e| e.to_string())?;
-        stmt.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        let mut stmt = guard.prepare("SELECT id FROM sessions ORDER BY started_at DESC").map_err(|e| e.to_string())?;
+        stmt.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
 
     pub fn purge(&self, session_id: &str) -> Result<(), String> {
         let paths: Vec<String> = {
             let guard = self.conn();
-            let mut stmt = guard.prepare("SELECT path FROM chunks WHERE session_id = ?1")
-                .map_err(|e| e.to_string())?;
-            stmt.query_map(params![session_id], |r| r.get(0))
-                .map_err(|e| e.to_string())?
-                .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+            let mut stmt = guard.prepare("SELECT path FROM chunks WHERE session_id = ?1").map_err(|e| e.to_string())?;
+            stmt.query_map(params![session_id], |r| r.get(0)).map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
         };
-        for p in &paths { let _ = fs::remove_file(p); }
-        self.conn().execute("DELETE FROM chunks WHERE session_id = ?1", params![session_id])
-            .map_err(|e| e.to_string())?;
-        self.conn().execute("DELETE FROM transcripts WHERE session_id = ?1", params![session_id])
-            .map_err(|e| e.to_string())?;
-        self.conn().execute("DELETE FROM sessions WHERE id = ?1", params![session_id])
-            .map_err(|e| e.to_string())?;
+        for p in &paths {
+            let _ = fs::remove_file(p);
+        }
+        self.conn().execute("DELETE FROM chunks WHERE session_id = ?1", params![session_id]).map_err(|e| e.to_string())?;
+        self.conn().execute("DELETE FROM transcripts WHERE session_id = ?1", params![session_id]).map_err(|e| e.to_string())?;
+        self.conn().execute("DELETE FROM sessions WHERE id = ?1", params![session_id]).map_err(|e| e.to_string())?;
         Ok(())
     }
 }
 
-trait Optional<T> { fn optional(self) -> Result<Option<T>, rusqlite::Error>; }
+trait Optional<T> {
+    fn optional(self) -> Result<Option<T>, rusqlite::Error>;
+}
 impl<T> Optional<T> for Result<T, rusqlite::Error> {
     fn optional(self) -> Result<Option<T>, rusqlite::Error> {
-        match self { Ok(v) => Ok(Some(v)), Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None), Err(e) => Err(e) }
+        match self {
+            Ok(v) => Ok(Some(v)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 }
 
 fn now_iso() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     format!("{secs}.000000000+00:00")
 }
 
 #[derive(Serialize)]
-struct ApiError { error: String }
+struct ApiError {
+    error: String,
+}
 fn err(msg: &str) -> axum::response::Response {
     (StatusCode::BAD_REQUEST, axum::Json(ApiError { error: msg.into() })).into_response()
 }
@@ -201,7 +192,9 @@ pub struct AppState {
 }
 
 #[derive(Deserialize)]
-struct StartBody { id: String }
+struct StartBody {
+    id: String,
+}
 
 async fn start(State(s): State<AppState>, axum::Json(b): axum::Json<StartBody>) -> axum::response::Response {
     let now = now_iso();
@@ -245,7 +238,10 @@ async fn transcript(State(s): State<AppState>, Path(id): Path<String>) -> axum::
     }
 }
 
-async fn search(State(s): State<AppState>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> axum::response::Response {
+async fn search(
+    State(s): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> axum::response::Response {
     match q.get("q") {
         Some(phrase) => match s.store.search(phrase) {
             Ok(hits) => (StatusCode::OK, axum::Json(hits)).into_response(),
@@ -292,7 +288,11 @@ mod tests {
     use capture_stt::TestTranscriber;
 
     fn tmp_store() -> Store {
-        let dir = std::env::temp_dir().join(format!("capture-test-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!(
+            "capture-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
         let _ = fs::remove_dir_all(&dir);
         Store::open(&dir.join("db.sqlite"), &dir.join("audio")).unwrap()
     }

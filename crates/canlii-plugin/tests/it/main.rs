@@ -10,10 +10,7 @@ use std::time::Duration;
 fn fake_api(routes: Vec<(&str, u16, &str)>, n: usize) -> (String, thread::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let routes: Vec<(String, u16, String)> = routes
-        .into_iter()
-        .map(|(a, s, b)| (a.to_string(), s, b.to_string()))
-        .collect();
+    let routes: Vec<(String, u16, String)> = routes.into_iter().map(|(a, s, b)| (a.to_string(), s, b.to_string())).collect();
     let handle = thread::spawn(move || {
         let mut seen = Vec::new();
         for _ in 0..n {
@@ -22,11 +19,7 @@ fn fake_api(routes: Vec<(&str, u16, &str)>, n: usize) -> (String, thread::JoinHa
             let mut chunk = [0u8; 4096];
             let nread = stream.read(&mut chunk).unwrap();
             buf.extend_from_slice(&chunk[..nread]);
-            let request_line = String::from_utf8_lossy(&buf)
-                .lines()
-                .next()
-                .unwrap_or("")
-                .to_string();
+            let request_line = String::from_utf8_lossy(&buf).lines().next().unwrap_or("").to_string();
             seen.push(request_line.clone());
             let (status, body) = routes
                 .iter()
@@ -61,12 +54,7 @@ impl AdmissionGate for DenyAll {
 }
 
 fn service(base: String, key: Option<&str>, gate: impl AdmissionGate) -> CanliiService<impl AdmissionGate> {
-    CanliiService::new(
-        gate,
-        base,
-        key.map(str::to_string),
-        Duration::from_secs(5),
-    )
+    CanliiService::new(gate, base, key.map(str::to_string), Duration::from_secs(5))
 }
 
 #[test]
@@ -83,7 +71,11 @@ fn manifest_has_no_endpoint_or_credential() {
 #[test]
 fn research_case_returns_provenanced_metadata() {
     let (base, handle) = fake_api(
-        vec![("caseBrowse/en/onsc/2024onsc1", 200, r#"{"url":"https://www.canlii.org/en/on/onsc/doc/2024/2024onsc1/2024onsc1.html","citation":"2024 ONSC 1 (CanLII)"}"#)],
+        vec![(
+            "caseBrowse/en/onsc/2024onsc1",
+            200,
+            r#"{"url":"https://www.canlii.org/en/on/onsc/doc/2024/2024onsc1/2024onsc1.html","citation":"2024 ONSC 1 (CanLII)"}"#,
+        )],
         1,
     );
     let svc = service(base, Some("synthetic-key"), AllowAll);
@@ -113,11 +105,8 @@ fn graph_case_fans_out_to_four_paths() {
         4,
     );
     let svc = service(base, Some("k"), AllowAll);
-    let (status, body) = svc.handle(
-        &json!({"version":1,"operation":"canlii.graph_case","inputs":{"database_id":"onsc","case_id":"2024onsc1"}}),
-        "a",
-        "s",
-    );
+    let (status, body) =
+        svc.handle(&json!({"version":1,"operation":"canlii.graph_case","inputs":{"database_id":"onsc","case_id":"2024onsc1"}}), "a", "s");
     assert_eq!(status, 200);
     assert_eq!(body["data"]["citedCases"].as_array().unwrap().len(), 1);
     assert_eq!(handle.join().unwrap().len(), 4);
@@ -125,16 +114,10 @@ fn graph_case_fans_out_to_four_paths() {
 
 #[test]
 fn research_statute_uses_legislation_browse() {
-    let (base, handle) = fake_api(
-        vec![("legislationBrowse/en/ons/rso-1990-c-a1", 200, r#"{"title":"synthetic"}"#)],
-        1,
-    );
+    let (base, handle) = fake_api(vec![("legislationBrowse/en/ons/rso-1990-c-a1", 200, r#"{"title":"synthetic"}"#)], 1);
     let svc = service(base, Some("k"), AllowAll);
-    let (status, body) = svc.handle(
-        &json!({"version":1,"operation":"canlii.research_statute","inputs":{"database_id":"ons","statute_id":"rso-1990-c-a1"}}),
-        "a",
-        "s",
-    );
+    let (status, body) =
+        svc.handle(&json!({"version":1,"operation":"canlii.research_statute","inputs":{"database_id":"ons","statute_id":"rso-1990-c-a1"}}), "a", "s");
     assert_eq!(status, 200);
     assert_eq!(body["provenance"]["tool"], json!("canlii_research_statute"));
     assert!(handle.join().unwrap()[0].contains("legislationBrowse"));
@@ -143,11 +126,8 @@ fn research_statute_uses_legislation_browse() {
 #[test]
 fn missing_installation_key_is_unavailable() {
     let svc = service("http://127.0.0.1:1/v1".into(), None, AllowAll);
-    let (status, body) = svc.handle(
-        &json!({"version":1,"operation":"canlii.research_case","inputs":{"database_id":"onsc","case_id":"2024onsc1"}}),
-        "a",
-        "s",
-    );
+    let (status, body) =
+        svc.handle(&json!({"version":1,"operation":"canlii.research_case","inputs":{"database_id":"onsc","case_id":"2024onsc1"}}), "a", "s");
     assert_eq!(status, 503);
     assert_eq!(body["error"]["code"], json!("unavailable"));
 }
@@ -156,22 +136,16 @@ fn missing_installation_key_is_unavailable() {
 fn unadmitted_agent_makes_no_http_call() {
     // Point at a dead port: if admission leaked, we'd get a 503, not 403.
     let svc = service("http://127.0.0.1:1/v1".into(), Some("k"), DenyAll);
-    let (status, _) = svc.handle(
-        &json!({"version":1,"operation":"canlii.research_case","inputs":{"database_id":"onsc","case_id":"2024onsc1"}}),
-        "a",
-        "s",
-    );
+    let (status, _) =
+        svc.handle(&json!({"version":1,"operation":"canlii.research_case","inputs":{"database_id":"onsc","case_id":"2024onsc1"}}), "a", "s");
     assert_eq!(status, 403);
 }
 
 #[test]
 fn bad_slug_rejected_before_network() {
     let svc = service("http://127.0.0.1:1/v1".into(), Some("k"), AllowAll);
-    let (status, body) = svc.handle(
-        &json!({"version":1,"operation":"canlii.research_case","inputs":{"database_id":"onsc","case_id":"../etc/passwd"}}),
-        "a",
-        "s",
-    );
+    let (status, body) =
+        svc.handle(&json!({"version":1,"operation":"canlii.research_case","inputs":{"database_id":"onsc","case_id":"../etc/passwd"}}), "a", "s");
     assert_eq!(status, 400);
     assert_eq!(body["error"]["code"], json!("invalid_input"));
 }
@@ -180,11 +154,8 @@ fn bad_slug_rejected_before_network() {
 fn upstream_404_is_not_a_fabricated_result() {
     let (base, handle) = fake_api(vec![("caseBrowse", 404, "{}")], 1);
     let svc = service(base, Some("k"), AllowAll);
-    let (status, body) = svc.handle(
-        &json!({"version":1,"operation":"canlii.research_case","inputs":{"database_id":"onsc","case_id":"nope1"}}),
-        "a",
-        "s",
-    );
+    let (status, body) =
+        svc.handle(&json!({"version":1,"operation":"canlii.research_case","inputs":{"database_id":"onsc","case_id":"nope1"}}), "a", "s");
     assert_eq!(status, 404);
     assert_eq!(body["error"]["code"], json!("operation_unavailable"));
     let _ = handle.join().unwrap();

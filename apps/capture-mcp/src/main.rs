@@ -8,8 +8,8 @@
 
 #![forbid(unsafe_code)]
 
-use linchpin_mcp_access::{decide, AdmissionInput, CredentialKind, Decision, PolicyState};
-use rusqlite::{params, Connection};
+use linchpin_mcp_access::{AdmissionInput, CredentialKind, Decision, PolicyState, decide};
+use rusqlite::{Connection, params};
 use std::io::{self, BufRead, Write};
 
 fn policy_from_env() -> PolicyState {
@@ -30,11 +30,7 @@ fn admit() -> Result<(), String> {
         credential_verified: std::env::var("CAPTURE_MCP_CREDENTIAL_VERIFIED").as_deref() == Ok("1"),
         policy: policy_from_env(),
     });
-    if verdict.decision == Decision::Allowed {
-        Ok(())
-    } else {
-        Err(format!("admission {}: {}", verdict.decision.as_str(), verdict.reason.0))
-    }
+    if verdict.decision == Decision::Allowed { Ok(()) } else { Err(format!("admission {}: {}", verdict.decision.as_str(), verdict.reason.0)) }
 }
 
 fn tool_result(conn: &Connection, name: &str, args: &serde_json::Value) -> serde_json::Value {
@@ -54,20 +50,12 @@ fn tool_result(conn: &Connection, name: &str, args: &serde_json::Value) -> serde
         }
         "capture_get_transcript" => {
             let id = args.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
-            conn.query_row(
-                "SELECT text FROM transcripts WHERE session_id = ?1 ORDER BY id DESC LIMIT 1",
-                params![id],
-                |r| r.get::<_, String>(0),
-            )
-            .unwrap_or_else(|_| "(no transcript)".into())
+            conn.query_row("SELECT text FROM transcripts WHERE session_id = ?1 ORDER BY id DESC LIMIT 1", params![id], |r| r.get::<_, String>(0))
+                .unwrap_or_else(|_| "(no transcript)".into())
         }
         "capture_list_sessions" => {
             let mut stmt = conn.prepare("SELECT id FROM sessions ORDER BY started_at DESC").expect("list");
-            stmt.query_map([], |r| r.get::<_, String>(0))
-                .expect("list rows")
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap_or_default()
-                .join("\n")
+            stmt.query_map([], |r| r.get::<_, String>(0)).expect("list rows").collect::<Result<Vec<_>, _>>().unwrap_or_default().join("\n")
         }
         _ => return serde_json::json!({"error": "unknown tool"}),
     };
@@ -93,7 +81,9 @@ fn main() {
         let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
         let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
         let result = match method {
-            "initialize" => serde_json::json!({"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "capture-mcp", "version": "0.1.0"}}),
+            "initialize" => {
+                serde_json::json!({"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "capture-mcp", "version": "0.1.0"}})
+            }
             "tools/list" => serde_json::json!({"tools": serde_json::from_str::<serde_json::Value>(TOOLS).unwrap()}),
             "tools/call" => {
                 let params = req.get("params").cloned().unwrap_or(serde_json::json!({}));

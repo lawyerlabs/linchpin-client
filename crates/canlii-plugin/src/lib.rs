@@ -76,12 +76,7 @@ pub struct CanliiService<G: AdmissionGate = DenyAllGate> {
 
 impl<G: AdmissionGate> CanliiService<G> {
     pub fn new(gate: G, base_url: String, api_key: Option<String>, timeout: Duration) -> Self {
-        Self {
-            gate,
-            base_url,
-            api_key,
-            timeout,
-        }
+        Self { gate, base_url, api_key, timeout }
     }
 
     /// Handle one form-v1 request. Returns `(http_status, body)`.
@@ -116,51 +111,28 @@ impl<G: AdmissionGate> CanliiService<G> {
     }
 
     /// Core call: admission, slug validation, then REST.
-    fn call(
-        &self,
-        operation: &str,
-        inputs: &serde_json::Map<String, Value>,
-        agent: &str,
-        staff: &str,
-    ) -> Result<ProvenancedResult, CallError> {
+    fn call(&self, operation: &str, inputs: &serde_json::Map<String, Value>, agent: &str, staff: &str) -> Result<ProvenancedResult, CallError> {
         match self.gate.check(agent, staff) {
             Admission::Allowed => {}
             _ => return Err(CallError::Denied),
         }
-        let key = self
-            .api_key
-            .clone()
-            .filter(|k| !k.is_empty())
-            .ok_or(CallError::Unavailable)?;
+        let key = self.api_key.clone().filter(|k| !k.is_empty()).ok_or(CallError::Unavailable)?;
         let get = |path: &str| self.fetch(path, &key);
         let (tool, result) = match operation {
             "canlii.research_case" => {
                 let (db, id) = ids(inputs, "database_id", "case_id")?;
                 let metadata = get(&format!("caseBrowse/en/{db}/{id}/")).map_err(map_fetch)?;
-                let case_url = metadata
-                    .get("url")
-                    .or_else(|| metadata.get("longUrl"))
-                    .and_then(Value::as_str)
-                    .ok_or(CallError::Unavailable)?;
-                (
-                    "canlii_research_case",
-                    json!({"metadata": metadata, "caseURL": case_url}),
-                )
+                let case_url = metadata.get("url").or_else(|| metadata.get("longUrl")).and_then(Value::as_str).ok_or(CallError::Unavailable)?;
+                ("canlii_research_case", json!({"metadata": metadata, "caseURL": case_url}))
             }
             "canlii.graph_case" => {
                 let (db, id) = ids(inputs, "database_id", "case_id")?;
                 let base = format!("{db}/{id}");
                 let metadata = get(&format!("caseBrowse/en/{base}/")).map_err(map_fetch)?;
                 let cited = get(&format!("caseCitator/en/{base}/citedCases")).map_err(map_fetch)?;
-                let citing =
-                    get(&format!("caseCitator/en/{base}/citingCases")).map_err(map_fetch)?;
-                let legislation =
-                    get(&format!("caseCitator/en/{base}/citedLegislations")).map_err(map_fetch)?;
-                let case_url = metadata
-                    .get("url")
-                    .or_else(|| metadata.get("longUrl"))
-                    .and_then(Value::as_str)
-                    .ok_or(CallError::Unavailable)?;
+                let citing = get(&format!("caseCitator/en/{base}/citingCases")).map_err(map_fetch)?;
+                let legislation = get(&format!("caseCitator/en/{base}/citedLegislations")).map_err(map_fetch)?;
+                let case_url = metadata.get("url").or_else(|| metadata.get("longUrl")).and_then(Value::as_str).ok_or(CallError::Unavailable)?;
                 (
                     "canlii_graph_case",
                     json!({
@@ -173,31 +145,18 @@ impl<G: AdmissionGate> CanliiService<G> {
             }
             "canlii.research_statute" => {
                 let (db, id) = ids(inputs, "database_id", "statute_id")?;
-                let metadata =
-                    get(&format!("legislationBrowse/en/{db}/{id}/")).map_err(map_fetch)?;
+                let metadata = get(&format!("legislationBrowse/en/{db}/{id}/")).map_err(map_fetch)?;
                 ("canlii_research_statute", json!({"result": metadata}))
             }
             _ => return Err(CallError::Invalid),
         };
-        Ok(ProvenancedResult {
-            server_id: "canlii".into(),
-            tool: tool.into(),
-            result,
-            fetched_at: Utc::now(),
-        })
+        Ok(ProvenancedResult { server_id: "canlii".into(), tool: tool.into(), result, fetched_at: Utc::now() })
     }
 
     fn fetch(&self, path: &str, key: &str) -> Result<Value, FetchError> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(self.timeout))
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .build()
-            .into();
-        let resp = agent
-            .get(&format!("{}/{}?api_key={}", self.base_url, path, key))
-            .call()
-            .map_err(|_| FetchError::Unavailable)?;
+        let agent: ureq::Agent =
+            ureq::Agent::config_builder().timeout_global(Some(self.timeout)).max_redirects(0).http_status_as_error(false).build().into();
+        let resp = agent.get(&format!("{}/{}?api_key={}", self.base_url, path, key)).call().map_err(|_| FetchError::Unavailable)?;
         let status = resp.status().as_u16();
         if status == 404 {
             return Err(FetchError::NotFound);
@@ -205,10 +164,7 @@ impl<G: AdmissionGate> CanliiService<G> {
         if !(200..300).contains(&status) {
             return Err(FetchError::Unavailable);
         }
-        let text = resp
-            .into_body()
-            .read_to_string()
-            .map_err(|_| FetchError::Unavailable)?;
+        let text = resp.into_body().read_to_string().map_err(|_| FetchError::Unavailable)?;
         let data: Value = serde_json::from_str(&text).map_err(|_| FetchError::Unreadable)?;
         if data.is_array() || data.get("error").is_some() {
             return Err(FetchError::Unavailable);
@@ -221,12 +177,7 @@ impl CanliiService<DenyAllGate> {
     /// Convenience constructor: fail-closed gate, default base URL,
     /// 20s timeout (matching mcp-legalx).
     pub fn with_installation_key(api_key: Option<String>) -> Self {
-        Self::new(
-            DenyAllGate,
-            DEFAULT_BASE_URL.to_string(),
-            api_key,
-            Duration::from_secs(20),
-        )
+        Self::new(DenyAllGate, DEFAULT_BASE_URL.to_string(), api_key, Duration::from_secs(20))
     }
 }
 
@@ -261,9 +212,5 @@ fn ids(inputs: &serde_json::Map<String, Value>, a: &str, b: &str) -> Result<(Str
 /// CanLII identifiers are plain slugs; anything else is rejected
 /// before it is interpolated into a URL path.
 fn is_slug(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 64
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    !value.is_empty() && value.len() <= 64 && value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }

@@ -33,11 +33,7 @@ impl Transcriber for TestTranscriber {
         if chunks.is_empty() {
             return Err(TranscribeError("no chunks".into()));
         }
-        Ok(chunks
-            .iter()
-            .map(|c| c.len().to_string())
-            .collect::<Vec<_>>()
-            .join(" "))
+        Ok(chunks.iter().map(|c| c.len().to_string()).collect::<Vec<_>>().join(" "))
     }
 }
 
