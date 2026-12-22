@@ -30,7 +30,7 @@ concurrency:
 
 jobs:
   check:
-    runs-on: [self-hosted, linux, local-ci]
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
@@ -46,7 +46,7 @@ jobs:
         id: select
         shell: bash
         run: |
-          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:/home/ghrunner/.cargo/bin:$PATH"
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
           python3 .github/scripts/test_select_app_checks.py
           python3 .github/scripts/select-app-checks.py
       - uses: ./.github/actions/prepare-apps
