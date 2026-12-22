@@ -41,6 +41,7 @@ class SelectionTests(unittest.TestCase):
         graph["linchpin-share-client"] = ["linchpin-share-workflow"]
         graph["linchpin-web"] = ["linchpin-auth-client"]
         graph["linchpin-web-share-module"] = ["linchpin-share-workflow"]
+        graph["linchpin-mcp-admission"] = ["linchpin-mcp-http-transport"]
         self.metadata = {"packages": [
             {"name": name, "manifest_path": str(self.root / locations[name] / "Cargo.toml"),
              "dependencies": [{"path": str(self.root / locations[dep])} for dep in graph[name]]}
@@ -97,6 +98,11 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.selected(["services/app/sign-module/src/render.rs"]), ["linchpin-web"])
         self.assertEqual(self.selected(["services/linchpin-web/share-module/src/lib.rs"]), ["linchpin-web"])
         self.assertEqual(self.selected(["crates/auth-client/src/admission.rs"]), ["linchpin-web"])
+
+    def test_mcp_crate_change_selects_mcp(self):
+        for crate in ["mcp-admission", "mcp-http-transport"]:
+            with self.subTest(crate=crate):
+                self.assertEqual(self.selected([f"crates/{crate}/src/lib.rs"]), ["mcp"])
 
     def test_deleted_crate_unknown_to_current_graph_checks_all(self):
         self.assertEqual(self.selected(["crates/removed/src/lib.rs"]), self.all_groups())

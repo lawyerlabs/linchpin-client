@@ -13,7 +13,7 @@ on:
       product:
         description: Apps to check
         type: choice
-        options: [all, sign, share, admin, linchpin-web, ee-crates]
+        options: [all, sign, share, admin, linchpin-web, mcp, ee-crates]
         default: all
       rebuild:
         description: Discard this runner's app build output before compiling
