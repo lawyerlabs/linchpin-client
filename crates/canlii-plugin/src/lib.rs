@@ -177,7 +177,7 @@ impl<G: AdmissionGate> CanliiService<G> {
             return Err(FetchError::Unavailable);
         }
         let agent: ureq::Agent =
-            ureq::Agent::config_builder().timeout_global(Some(remaining)).max_redirects(0).http_status_as_error(false).build().into();
+            ureq::Agent::config_builder().proxy(None).timeout_global(Some(remaining)).max_redirects(0).http_status_as_error(false).build().into();
         let resp = agent.get(&format!("{}/{}", self.base_url, path)).query("api_key", key).call().map_err(|_| FetchError::Unavailable)?;
         let status = resp.status().as_u16();
         if status == 404 {
