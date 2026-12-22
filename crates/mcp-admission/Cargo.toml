@@ -9,6 +9,7 @@ description = "Admin admission registry (agent x staff member) and BYOK credenti
 
 [dependencies]
 linchpin-mcp-client = { workspace = true }
+linchpin-mcp-http-transport = { workspace = true }
 chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

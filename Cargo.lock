@@ -4582,6 +4582,7 @@ version = "0.21.0"
 dependencies = [
  "chrono",
  "linchpin-mcp-client",
+ "linchpin-mcp-http-transport",
  "serde",
  "serde_json",
 ]
