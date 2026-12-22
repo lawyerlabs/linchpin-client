@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS chunks (
     id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
     seq INTEGER NOT NULL, path TEXT NOT NULL, duration_ms INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS transcripts (
     id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
     text TEXT NOT NULL, created_at TEXT NOT NULL
@@ -141,6 +142,37 @@ impl Store {
         let guard = self.conn();
         let mut stmt = guard.prepare("SELECT id FROM sessions ORDER BY started_at DESC").map_err(|e| e.to_string())?;
         stmt.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Audio retention in days; 0 = keep forever. Default 90.
+    pub fn retention_days(&self) -> i64 {
+        self.conn()
+            .query_row("SELECT value FROM settings WHERE key = 'retention_days'", [], |r| r.get::<_, String>(0))
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(90)
+    }
+
+    pub fn set_retention_days(&self, days: i64) -> Result<(), String> {
+        if days < 0 { return Err("retention_days must be >= 0".into()); }
+        self.conn().execute("INSERT INTO settings (key, value) VALUES ('retention_days', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![days.to_string()]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Delete audio files and chunk rows for sessions stopped more than the
+    /// retention period ago. Transcripts and sessions are kept.
+    pub fn purge_expired_audio(&self, now_iso: &str) -> Result<usize, String> {
+        let days = self.retention_days();
+        if days == 0 { return Ok(0); }
+        let cutoff = date_minus_days(now_iso, days);
+        let paths: Vec<String> = {
+            let guard = self.conn();
+            let mut stmt = guard.prepare("SELECT c.path FROM chunks c JOIN sessions s ON s.id = c.session_id WHERE s.stopped_at IS NOT NULL AND s.stopped_at < ?1").map_err(|e| e.to_string())?;
+            stmt.query_map(params![cutoff], |r| r.get(0)).map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+        for p in &paths { let _ = fs::remove_file(p); }
+        let n = self.conn().execute("DELETE FROM chunks WHERE session_id IN (SELECT id FROM sessions WHERE stopped_at IS NOT NULL AND stopped_at < ?1)", params![cutoff]).map_err(|e| e.to_string())?;
+        Ok(n)
     }
 
     pub fn purge(&self, session_id: &str) -> Result<(), String> {
@@ -265,6 +297,51 @@ async fn purge(State(s): State<AppState>, Path(id): Path<String>) -> axum::respo
     }
 }
 
+/// Subtract `days` from an ISO-8601 date/time, returning the date part.
+/// Uses the civil-from-days algorithm (Howard Hinnant); no chrono needed.
+fn date_minus_days(iso: &str, days: i64) -> String {
+    let (y, m, d): (i64, i64, i64) = match iso.get(0..10).and_then(|s| {
+        let mut it = s.split('-');
+        Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+    }) { Some(v) => v, None => return String::new() };
+    let z = days_from_civil(y, m, d) - days;
+    let (yy, mm, dd) = civil_from_days(z);
+    format!("{yy:04}-{mm:02}-{dd:02}")
+}
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+async fn get_retention(State(s): State<AppState>) -> axum::response::Response {
+    (StatusCode::OK, axum::Json(serde_json::json!({"retention_days": s.store.retention_days()}))).into_response()
+}
+
+async fn set_retention(State(s): State<AppState>, axum::Json(b): axum::Json<serde_json::Value>) -> axum::response::Response {
+    let days = b.get("retention_days").and_then(|v| v.as_i64()).unwrap_or(-1);
+    match s.store.set_retention_days(days) {
+        Ok(()) => match s.store.purge_expired_audio(&now_iso()) { Ok(_) => (StatusCode::OK, axum::Json(serde_json::json!({"retention_days": days}))).into_response(), Err(e) => err(&e), },
+        Err(e) => err(&e),
+    }
+}
+
 async fn index() -> axum::response::Response {
     Html(include_str!("../assets/index.html")).into_response()
 }
@@ -278,6 +355,7 @@ pub fn router(state: AppState) -> Router {
         .route("/sessions/{id}/stop", post(stop))
         .route("/sessions/{id}/transcript", get(transcript))
         .route("/sessions/{id}", delete(purge))
+        .route("/settings/retention", get(get_retention).put(set_retention))
         .route("/search", get(search))
         .with_state(state)
 }
@@ -318,6 +396,27 @@ mod tests {
         store.purge("s1").unwrap();
         assert!(store.get_transcript("s1").unwrap().is_none());
         assert!(store.list_sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn retention_purges_audio_keeps_transcripts() {
+        let store = tmp_store();
+        assert_eq!(store.retention_days(), 90);
+        store.set_retention_days(30).unwrap();
+        store.start_session("old", "2026-11-01T00:00:00Z").unwrap();
+        store.mark_consent("old", "2026-11-01T00:00:01Z").unwrap();
+        store.add_chunk("old", 0, b"abc", 100).unwrap();
+        store.stop_and_transcribe("old", "2026-11-01T00:01:00Z", &TestTranscriber).unwrap();
+        store.start_session("new", "2026-12-20T00:00:00Z").unwrap();
+        store.mark_consent("new", "2026-12-20T00:00:01Z").unwrap();
+        store.add_chunk("new", 0, b"xyz", 100).unwrap();
+        store.stop_and_transcribe("new", "2026-12-20T00:01:00Z", &TestTranscriber).unwrap();
+        assert_eq!(store.purge_expired_audio("2026-12-22T00:00:00Z").unwrap(), 1);
+        assert!(store.get_transcript("old").unwrap().is_some(), "transcript kept");
+        assert_eq!(store.chunk_bytes("old").unwrap().len(), 0);
+        assert_eq!(store.chunk_bytes("new").unwrap().len(), 1);
+        store.set_retention_days(0).unwrap();
+        assert_eq!(store.purge_expired_audio("2027-01-01T00:00:00Z").unwrap(), 0);
     }
 
     #[test]

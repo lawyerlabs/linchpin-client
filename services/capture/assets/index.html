@@ -19,6 +19,15 @@
   <button id="search">Search</button>
 </div>
 <pre id="results"></pre>
+<div>
+  <label for="retention">Keep audio for</label>
+  <select id="retention">
+    <option value="0">Forever</option>
+    <option value="30">30 days</option>
+    <option value="90" selected>90 days</option>
+    <option value="365">1 year</option>
+  </select>
+</div>
 <script>
 let mediaRecorder, chunks = [], sessionId, seq = 0;
 const status = m => document.getElementById('status').textContent = m;
@@ -58,6 +67,15 @@ document.getElementById('stop').onclick = async () => {
   document.getElementById('stop').disabled = true;
   status('Done');
 };
+async function loadRetention() {
+  try { const r = await fetch('/settings/retention'); const d = await r.json();
+    document.getElementById('retention').value = String(d.retention_days); } catch {}
+}
+document.getElementById('retention').onchange = async e => {
+  await fetch('/settings/retention', {method:'PUT', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({retention_days: Number(e.target.value)})});
+};
+loadRetention();
 document.getElementById('search').onclick = async () => {
   const q = document.getElementById('q').value;
   const r = await fetch('/search?q=' + encodeURIComponent(q));
