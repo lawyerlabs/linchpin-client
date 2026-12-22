@@ -4492,9 +4492,10 @@ dependencies = [
 name = "linchpin-canlii-plugin"
 version = "0.21.0"
 dependencies = [
- "linchpin-mcp-client",
+ "chrono",
  "serde",
  "serde_json",
+ "ureq",
 ]
 
 [[package]]

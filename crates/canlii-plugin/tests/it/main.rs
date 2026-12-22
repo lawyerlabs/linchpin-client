@@ -1,44 +1,49 @@
-use linchpin_canlii_plugin::{MANIFEST, CanliiService, OperationBinding};
-use linchpin_mcp_client::{
-    Admission, AdmissionGate, AuthKind, ClientError, CredentialProvider, McpClient, ServerConfig,
-    Transport,
-};
+use linchpin_canlii_plugin::{Admission, AdmissionGate, CanliiService, MANIFEST};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::thread;
 use std::time::Duration;
 
-/// Records every transport call; returns a synthetic result.
-struct FakeTransport {
-    calls: Arc<Mutex<Vec<(String, String)>>>, // (method, tool name from params)
-    fail: bool,
-}
-impl Transport for FakeTransport {
-    fn request(
-        &self,
-        _server: &ServerConfig,
-        _credential: Option<&str>,
-        method: &str,
-        params: Value,
-    ) -> Result<Value, ClientError> {
-        if self.fail {
-            return Err(ClientError::Unavailable("synthetic outage".into()));
+/// Serves `routes` (path-substring -> (status, body)) for every request,
+/// recording request lines. Runs until `n` requests served.
+fn fake_api(routes: Vec<(&str, u16, &str)>, n: usize) -> (String, thread::JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let routes: Vec<(String, u16, String)> = routes
+        .into_iter()
+        .map(|(a, s, b)| (a.to_string(), s, b.to_string()))
+        .collect();
+    let handle = thread::spawn(move || {
+        let mut seen = Vec::new();
+        for _ in 0..n {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let nread = stream.read(&mut chunk).unwrap();
+            buf.extend_from_slice(&chunk[..nread]);
+            let request_line = String::from_utf8_lossy(&buf)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_string();
+            seen.push(request_line.clone());
+            let (status, body) = routes
+                .iter()
+                .find(|(needle, _, _)| request_line.contains(needle.as_str()))
+                .map(|(_, s, b)| (*s, b.clone()))
+                .unwrap_or((500, "{}".to_string()));
+            let reason = if status == 200 { "OK" } else { "Error" };
+            write!(
+                stream,
+                "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
         }
-        let tool = params
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        self.calls.lock().unwrap().push((method.to_string(), tool));
-        Ok(json!({"jsonrpc": "2.0", "id": 1, "result": {"hits": []}}))
-    }
-}
-
-struct StaticCred(Option<&'static str>);
-impl CredentialProvider for StaticCred {
-    fn credential(&self, _server: &ServerConfig) -> Result<String, ClientError> {
-        self.0.map(str::to_string).ok_or(ClientError::NoCredential)
-    }
+        seen
+    });
+    (format!("http://{addr}/v1"), handle)
 }
 
 struct AllowAll;
@@ -55,84 +60,132 @@ impl AdmissionGate for DenyAll {
     }
 }
 
-fn service(transport: FakeTransport, cred: StaticCred, gate: impl AdmissionGate) -> CanliiService<FakeTransport, StaticCred, impl AdmissionGate> {
-    let cfg = ServerConfig {
-        id: "canlii".into(),
-        endpoint: "https://canlii.example/mcp".into(),
-        auth: AuthKind::HeaderKey,
-        header_name: Some("X-CanLII-Token".into()),
-        timeout: Duration::from_secs(5),
-        allowlist: BTreeSet::from(["canlii_search".to_string()]),
-    };
-    let client = McpClient::new(vec![cfg], transport, cred, gate).unwrap();
+fn service(base: String, key: Option<&str>, gate: impl AdmissionGate) -> CanliiService<impl AdmissionGate> {
     CanliiService::new(
-        client,
-        "canlii".into(),
-        vec![OperationBinding {
-            operation: "canlii.search",
-            tool: "canlii_search".into(),
-        }],
+        gate,
+        base,
+        key.map(str::to_string),
+        Duration::from_secs(5),
     )
-}
-
-fn request() -> Value {
-    json!({"version": 1, "operation": "canlii.search",
-           "inputs": {"query": "synthetic case", "jurisdiction": "on"}})
 }
 
 #[test]
 fn manifest_has_no_endpoint_or_credential() {
     let m: Value = serde_json::from_str(MANIFEST).unwrap();
-    assert_eq!(m["schema"], json!(1));
     assert_eq!(m["id"], json!("firm.canlii"));
-    assert_eq!(m["service"], json!("firm-canlii"));
+    assert_eq!(m["actions"].as_array().unwrap().len(), 3);
     let text = MANIFEST.to_lowercase();
-    for forbidden in ["http", "token", "api_key", "apikey", "bearer"] {
+    for forbidden in ["api.canlii", "api_key", "apikey", "token", "bearer"] {
         assert!(!text.contains(forbidden), "manifest contains {forbidden}");
     }
 }
 
 #[test]
-fn search_accepted_through_adapter() {
-    let svc = service(FakeTransport { calls: Arc::new(Mutex::new(vec![])), fail: false }, StaticCred(Some("synthetic-key")), AllowAll);
-    let (status, body) = svc.handle(&request(), "agent-1", "staff-1");
+fn research_case_returns_provenanced_metadata() {
+    let (base, handle) = fake_api(
+        vec![("caseBrowse/en/onsc/2024onsc1", 200, r#"{"url":"https://www.canlii.org/en/on/onsc/doc/2024/2024onsc1/2024onsc1.html","citation":"2024 ONSC 1 (CanLII)"}"#)],
+        1,
+    );
+    let svc = service(base, Some("synthetic-key"), AllowAll);
+    let (status, body) = svc.handle(
+        &json!({"version":1,"operation":"canlii.research_case","inputs":{"database_id":"onsc","case_id":"2024onsc1"}}),
+        "agent-1",
+        "staff-1",
+    );
     assert_eq!(status, 200);
     assert_eq!(body["result"]["status"], json!("accepted"));
+    assert_eq!(body["provenance"]["tool"], json!("canlii_research_case"));
+    assert!(body["provenance"]["fetched_at"].is_string());
+    assert_eq!(body["data"]["caseURL"].as_str().unwrap(), "https://www.canlii.org/en/on/onsc/doc/2024/2024onsc1/2024onsc1.html");
+    let seen = handle.join().unwrap();
+    assert!(seen[0].contains("api_key=synthetic-key"), "{}", seen[0]);
 }
 
 #[test]
-fn unadmitted_agent_makes_no_transport_call() {
-    let calls = Arc::new(Mutex::new(vec![]));
-    let svc = service(
-        FakeTransport { calls: Arc::clone(&calls), fail: false },
-        StaticCred(Some("k")),
-        DenyAll,
+fn graph_case_fans_out_to_four_paths() {
+    let (base, handle) = fake_api(
+        vec![
+            ("caseBrowse", 200, r#"{"url":"https://www.canlii.org/en/on/onsc/doc/2024/2024onsc1/2024onsc1.html"}"#),
+            ("citedCases", 200, r#"{"citedCases":[{"id":"a"}]}"#),
+            ("citingCases", 200, r#"{"citingCases":[]}"#),
+            ("citedLegislations", 200, r#"{"citedLegislations":[]}"#),
+        ],
+        4,
     );
-    let (status, body) = svc.handle(&request(), "agent-1", "staff-1");
-    assert_eq!(status, 403);
-    assert_eq!(body["error"]["code"], json!("not_authorized"));
-    assert!(calls.lock().unwrap().is_empty(), "denial must precede transport");
+    let svc = service(base, Some("k"), AllowAll);
+    let (status, body) = svc.handle(
+        &json!({"version":1,"operation":"canlii.graph_case","inputs":{"database_id":"onsc","case_id":"2024onsc1"}}),
+        "a",
+        "s",
+    );
+    assert_eq!(status, 200);
+    assert_eq!(body["data"]["citedCases"].as_array().unwrap().len(), 1);
+    assert_eq!(handle.join().unwrap().len(), 4);
 }
 
 #[test]
-fn missing_byok_key_is_unavailable_not_fabricated() {
-    let svc = service(FakeTransport { calls: Arc::new(Mutex::new(vec![])), fail: false }, StaticCred(None), AllowAll);
-    let (status, body) = svc.handle(&request(), "agent-1", "staff-1");
+fn research_statute_uses_legislation_browse() {
+    let (base, handle) = fake_api(
+        vec![("legislationBrowse/en/ons/rso-1990-c-a1", 200, r#"{"title":"synthetic"}"#)],
+        1,
+    );
+    let svc = service(base, Some("k"), AllowAll);
+    let (status, body) = svc.handle(
+        &json!({"version":1,"operation":"canlii.research_statute","inputs":{"database_id":"ons","statute_id":"rso-1990-c-a1"}}),
+        "a",
+        "s",
+    );
+    assert_eq!(status, 200);
+    assert_eq!(body["provenance"]["tool"], json!("canlii_research_statute"));
+    assert!(handle.join().unwrap()[0].contains("legislationBrowse"));
+}
+
+#[test]
+fn missing_installation_key_is_unavailable() {
+    let svc = service("http://127.0.0.1:1/v1".into(), None, AllowAll);
+    let (status, body) = svc.handle(
+        &json!({"version":1,"operation":"canlii.research_case","inputs":{"database_id":"onsc","case_id":"2024onsc1"}}),
+        "a",
+        "s",
+    );
     assert_eq!(status, 503);
     assert_eq!(body["error"]["code"], json!("unavailable"));
 }
 
 #[test]
-fn server_outage_is_unavailable() {
-    let svc = service(FakeTransport { calls: Arc::new(Mutex::new(vec![])), fail: true }, StaticCred(Some("k")), AllowAll);
-    let (status, _) = svc.handle(&request(), "agent-1", "staff-1");
-    assert_eq!(status, 503);
+fn unadmitted_agent_makes_no_http_call() {
+    // Point at a dead port: if admission leaked, we'd get a 503, not 403.
+    let svc = service("http://127.0.0.1:1/v1".into(), Some("k"), DenyAll);
+    let (status, _) = svc.handle(
+        &json!({"version":1,"operation":"canlii.research_case","inputs":{"database_id":"onsc","case_id":"2024onsc1"}}),
+        "a",
+        "s",
+    );
+    assert_eq!(status, 403);
 }
 
 #[test]
-fn unknown_operation_is_unavailable() {
-    let svc = service(FakeTransport { calls: Arc::new(Mutex::new(vec![])), fail: false }, StaticCred(Some("k")), AllowAll);
-    let (status, body) = svc.handle(&json!({"version":1,"operation":"canlii.delete","inputs":{}}), "a", "s");
+fn bad_slug_rejected_before_network() {
+    let svc = service("http://127.0.0.1:1/v1".into(), Some("k"), AllowAll);
+    let (status, body) = svc.handle(
+        &json!({"version":1,"operation":"canlii.research_case","inputs":{"database_id":"onsc","case_id":"../etc/passwd"}}),
+        "a",
+        "s",
+    );
+    assert_eq!(status, 400);
+    assert_eq!(body["error"]["code"], json!("invalid_input"));
+}
+
+#[test]
+fn upstream_404_is_not_a_fabricated_result() {
+    let (base, handle) = fake_api(vec![("caseBrowse", 404, "{}")], 1);
+    let svc = service(base, Some("k"), AllowAll);
+    let (status, body) = svc.handle(
+        &json!({"version":1,"operation":"canlii.research_case","inputs":{"database_id":"onsc","case_id":"nope1"}}),
+        "a",
+        "s",
+    );
     assert_eq!(status, 404);
     assert_eq!(body["error"]["code"], json!("operation_unavailable"));
+    let _ = handle.join().unwrap();
 }
