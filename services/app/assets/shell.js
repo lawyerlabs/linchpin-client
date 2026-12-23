@@ -27,6 +27,24 @@
   window.addEventListener('online', function () { say('You are back online.'); });
   if (!navigator.onLine) { say('You are offline. Reconnect before you save work.'); }
 
+  // Full-page Settings links keep keyboard focus predictable when the browser goes back.
+  document.addEventListener('click', function (event) {
+    var link = event.target.closest('a[data-settings-destination]');
+    if (!link || link.target || event.defaultPrevented || event.button !== 0 ||
+        event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) { return; }
+    history.replaceState(Object.assign({}, history.state, {settingsDestination: link.pathname}), '');
+  });
+  window.addEventListener('pageshow', function (event) {
+    var navigation = performance.getEntriesByType('navigation')[0];
+    if (!event.persisted && (!navigation || navigation.type !== 'back_forward')) { return; }
+    var destination = history.state && history.state.settingsDestination;
+    if (!destination || document.activeElement !== document.body) { return; }
+    var link = Array.from(document.querySelectorAll('a[data-settings-destination]')).find(function (candidate) {
+      return candidate.pathname === destination;
+    });
+    if (link) { link.focus(); }
+  });
+
   function productTabs(root) {
     root.querySelectorAll('[data-product-tabs]').forEach(function (group) {
       var sections = Array.from(group.querySelectorAll(':scope > details[data-product-tab]'));

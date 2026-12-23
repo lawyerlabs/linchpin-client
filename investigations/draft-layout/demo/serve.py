@@ -35,7 +35,8 @@ def one(pattern):
 
 JS, WASM = one("wordcraft-web-*.js"), one("wordcraft-web-*_bg.wasm")
 FILES = {"/": HERE / "index.html", "/demo.js": HERE / "demo.js", "/demo.css": HERE / "demo.css",
-         "/fields.json": FIXTURES / "fields-1.json"}
+         "/fields.json": FIXTURES / "fields-1.json",
+         "/browser-tokens.css": HERE.parents[2] / "assets" / "browser-tokens.css"}
 FILES |= {f"/{p.relative_to(DIST).as_posix()}": p for p in DIST.rglob("*") if p.is_file() and p.name != "index.html"}
 PACKED = {}
 
