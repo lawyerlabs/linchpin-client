@@ -71,7 +71,7 @@ impl ComponentLibrary {
 
     /// The current version of a component, if the library has one.
     pub fn current(&self, id: &str) -> Option<&Component> {
-        self.components.iter().filter(|c| c.id == id).next_back()
+        self.components.iter().rfind(|c| c.id == id)
     }
 }
 
