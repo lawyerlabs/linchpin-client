@@ -7,6 +7,8 @@ authorizes no live issuance, payment, credential use or deployment.
 
 **External Plugins amendment (lawyerlabs/linchpin-ops#64):** Operator approved on 2026-12-22. See the amendment at the end of this record.
 
+**Draft amendment (lawyerlabs/linchpin-ops#80):** Proposed on 2026-12-22. See [ADR 0026](0026-draft-app-plugin.md) decision 3 for the `draft` module.
+
 **Date:** 2026-12-18
 
 **Owner decisions:** 2026-12-20 (records all prior open questions)
