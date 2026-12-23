@@ -143,6 +143,9 @@ impl PluginForward for Service {
         if request.path == "/management/v1/audit" {
             return reply(200, json!({"events": [{"time": 1, "actor": ADA, "package": PACKAGE, "digest": low(), "decision": "ready"}]}));
         }
+        if request.path == "/staff/v1/plugins" {
+            return reply(200, json!({"packages": [{"package": PACKAGE, "label": "Synthetic staff plugin"}]}));
+        }
         let rest = request.path.strip_prefix("/management/v1/packages").unwrap();
         match rest.strip_prefix("/firm.canlii/") {
             None if rest.is_empty() => {

@@ -7,7 +7,7 @@ use linchpin_plugin_contract::{Manifest, catalogue::verify_catalogue, sha256_hex
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::collections::{BTreeMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const MAX_ENVELOPE: usize = 256 * 1024;
@@ -192,22 +192,22 @@ impl Catalogue {
         Self { source, keys, keep, retry, cache: Mutex::default() }
     }
 
-    fn cache(&self) -> MutexGuard<'_, Cache> {
-        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// The current index. This can wait for the network, so do not call it on an async thread.
     pub fn current(&self) -> Answer {
-        if let Some((read, answer)) = &self.cache().last {
+        // One refresh at a time, so a late answer cannot replace a newer one. A request waits here only
+        // when there is no usable answer in the cache, and at most for the timeout of the source.
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((read, answer)) = &cache.last {
             let lifetime = if answer.is_ok() { self.keep } else { self.retry };
             if read.elapsed() < lifetime {
                 return answer.clone();
             }
         }
-        // The lock is not held here. A slow server must not stop a request that has a cached answer.
-        let read = self.source.fetch().and_then(|raw| Index::verify(&raw, &self.keys));
-        let mut cache = self.cache();
-        let answer = read.and_then(|index| if index.revision < cache.highest { Err("the revision is too low") } else { Ok(Arc::new(index)) });
+        let answer = self
+            .source
+            .fetch()
+            .and_then(|raw| Index::verify(&raw, &self.keys))
+            .and_then(|index| if index.revision < cache.highest { Err("the revision is too low") } else { Ok(Arc::new(index)) });
         let answer = match answer {
             Ok(index) => {
                 cache.highest = index.revision;

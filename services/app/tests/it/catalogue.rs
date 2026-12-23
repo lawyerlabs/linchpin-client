@@ -169,9 +169,11 @@ async fn installed_plugins_and_uploads_work_without_the_catalogue() {
         let state = with(&service, &source);
 
         // Only the Available and review pages read the catalogue.
-        for uri in ["/app/admin/plugins", "/app/admin/plugins/upload", BASE, "/app/plugins"] {
-            assert_ne!(read(&state, uri).await.status, StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+        for uri in ["/app/admin/plugins/upload", BASE] {
+            assert_eq!(read(&state, uri).await.status, StatusCode::OK, "{uri}");
         }
+        let staff = read(&state, "/app/plugins").await;
+        assert!(staff.status == StatusCode::OK && staff.body.contains("Synthetic staff plugin"));
         let installed = read(&state, "/app/admin/plugins").await;
         assert!(installed.status == StatusCode::OK && installed.body.contains(&low()));
         let uploaded = post(&state, "/app/admin/plugins/upload", &format!("manifest={}", encode(&raw("existing_read")))).await;
@@ -298,6 +300,26 @@ fn a_lower_revision_is_refused_and_answers_are_cached() {
         assert_eq!(catalogue.current().is_ok(), catalogue.current().is_ok());
         assert_eq!(source.fetches(), 1);
     }
+}
+
+/// Requests that arrive together share one fetch, so a late answer cannot replace a newer one.
+#[test]
+fn requests_that_arrive_together_share_one_fetch() {
+    struct Slow(Source);
+    impl CatalogueSource for Slow {
+        fn fetch(&self) -> Result<Vec<u8>, &'static str> {
+            let answer = self.0.fetch();
+            std::thread::sleep(Duration::from_millis(100));
+            answer
+        }
+    }
+    let source = Source::new(&[Some(&index(6, &[])), Some(&index(5, &[]))]);
+    let catalogue = Catalogue::new(Box::new(Slow(source.clone())), keys(), KEEP, RETRY);
+    std::thread::scope(|scope| {
+        let requests: Vec<_> = (0..4).map(|_| scope.spawn(|| catalogue.current().is_ok())).collect();
+        assert!(requests.into_iter().all(|request| request.join().unwrap()));
+    });
+    assert_eq!(source.fetches(), 1);
 }
 
 #[test]
