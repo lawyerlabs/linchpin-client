@@ -1,0 +1,10 @@
+FROM rust@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS build
+WORKDIR /src
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
+COPY . .
+RUN cargo build --release --locked -p linchpin-auth-server -p linchpin-app
+
+FROM ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates openssl python3     && rm -rf /var/lib/apt/lists/*
+COPY LICENSE-MIT LICENSE-APACHE NOTICE /opt/linchpin/notices/
+COPY --from=build /src/target/release/auth-server /src/target/release/linchpin-app /opt/linchpin/bin/

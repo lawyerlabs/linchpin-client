@@ -1,0 +1,48 @@
+# Docker Desktop staff node. Apply alongside compose.yaml with --project-directory.
+services:
+  edge: !override
+    image: tailscale/tailscale@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45
+    hostname: ${TS_HOSTNAME:?set TS_HOSTNAME}
+    environment:
+      TS_HOSTNAME: ${TS_HOSTNAME:?set TS_HOSTNAME}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SOCKET: /tmp/tailscaled.sock
+      TS_AUTH_ONCE: "true"
+      TS_BOOT_TIMEOUT: 5m
+      TS_USERSPACE: "true"
+      TS_ACCEPT_DNS: "false"
+      TS_SERVE_CONFIG: /etc/linchpin/serve.json
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - tailnet-state:/var/lib/tailscale
+      - ./serve.json:/etc/linchpin/serve.json:ro
+    restart: unless-stopped
+
+  auth:
+    volumes: !override
+      - auth-config:/instance/config:ro
+      - auth-state:/instance/state
+
+  app:
+    volumes: !override
+      - app-config:/instance/config:ro
+
+  init:
+    user: "0:0"
+    cap_add: [CHOWN, SETUID, SETGID]
+    entrypoint: [/usr/bin/python3, /instance/desktop-setup.py]
+    volumes: !override
+      - ./bootstrap.sh:/instance/bootstrap.sh:ro
+      - ./desktop-setup.py:/instance/desktop-setup.py:ro
+      - auth-state:/instance/state
+      - auth-config:/instance/config
+      - app-config:/instance/app
+      - setup-data:/instance/setup
+
+volumes:
+  tailnet-state: {}
+  auth-state: {}
+  auth-config: {}
+  app-config: {}
+  setup-data: {}

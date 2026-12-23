@@ -41,7 +41,9 @@ Agent, tell the operator before you start:
 ## Choose the deployment path
 
 Use the [Docker Compose sample](../deploy/compose/README.md) when deploying
-with Docker. Run the offline `setup` profile once with the confirmed admin
+with Docker. On Docker Desktop, use the
+[desktop guide](../deploy/compose/DESKTOP.md) instead (shell/docker compose
+only, no PowerShell). Run the offline `setup` profile once with the confirmed admin
 name and email, then start the runtime services with normal Compose startup.
 For a replacement, stage the new stack on free loopback ports and qualify it
 before switching the staff routes. Use the systemd installer below for a
