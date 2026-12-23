@@ -168,10 +168,12 @@ fn without_address_key(log: &str) -> String {
     let mut parts = log.split("http://127.0.0.1:");
     let mut kept = parts.next().unwrap_or("").to_owned();
     for part in parts {
-        let end = part.find(|c: char| c.is_whitespace() || c == '"').unwrap_or(part.len());
+        let end = part.find(|c: char| c.is_whitespace() || c == '"' || c == ',').unwrap_or(part.len());
         let (address, rest) = part.split_at(end);
-        let address = if address.contains("/v1/") { address.replace(&format!("?api_key={FAKE_KEY}"), "?api_key=") } else { address.into() };
-        kept.push_str(&address);
+        let allowed = address
+            .strip_suffix(&format!("?api_key={FAKE_KEY}"))
+            .filter(|before| !before.contains('?') && before.split_once('/').is_some_and(|(_, path)| path.starts_with("v1/")));
+        kept.push_str(allowed.unwrap_or(address));
         kept.push_str(rest);
     }
     kept
@@ -433,9 +435,13 @@ async fn full_run_from_activation_to_a_canlii_lookup() {
 fn the_log_check_permits_the_key_only_in_a_fake_server_address() {
     let address = format!("http://127.0.0.1:9/v1/caseBrowse/en/onsc/1/?api_key={FAKE_KEY}");
     assert!(!without_address_key(&format!("GET {address} sent")).contains(FAKE_KEY));
-    for leak in
-        [format!("GET {address} body api_key={FAKE_KEY}"), format!("?api_key={FAKE_KEY}"), format!("http://127.0.0.1:9/other?api_key={FAKE_KEY}")]
-    {
+    for leak in [
+        format!("GET {address} body api_key={FAKE_KEY}"),
+        format!("?api_key={FAKE_KEY}"),
+        format!("http://127.0.0.1:9/other?api_key={FAKE_KEY}"),
+        format!("http://127.0.0.1:9/other?return=/v1/?api_key={FAKE_KEY}"),
+        format!("http://127.0.0.1:9/v1/x?q=1?api_key={FAKE_KEY}"),
+    ] {
         assert!(without_address_key(&leak).contains(FAKE_KEY), "{leak}");
     }
 }
