@@ -13,6 +13,7 @@ pub(crate) mod tests;
 
 const DOMAIN_V2: &[u8] = b"linchpin-release-v2\0";
 const DOMAIN_V3: &[u8] = b"linchpin-release-v3\0";
+const DOMAIN_V4: &[u8] = b"linchpin-release-v4\0";
 pub(crate) const MAX_ENVELOPE_BYTES: usize = 16 * 1024;
 const MAX_REVISION: u64 = (1 << 53) - 1;
 // The normal firm-stack build accepts only the payload-manifest schema; retired
@@ -29,6 +30,15 @@ const ACCEPTED_SCHEMA: u64 = MIN_SCHEMA;
 #[cfg(feature = "windows-pilot")]
 const PILOT_REPOSITORY: &str = "ghcr.io/lawyerlabs/linchpin-pilot/";
 pub(crate) const IMAGE_ROLES: [&str; 6] = ["app", "auth", "share", "init", "backup", "tailscale"];
+pub(crate) const IMAGE_ROLES_V4: [&str; 7] = ["app", "auth", "share", "init", "backup", "tailscale", "plugins"];
+
+fn image_roles_for_schema(schema: u64) -> Option<&'static [&'static str]> {
+    match schema {
+        2 | 3 => Some(&IMAGE_ROLES),
+        4 => Some(&IMAGE_ROLES_V4),
+        _ => None,
+    }
+}
 const PAYLOAD_ROLES_V3: [&str; 3] = ["setup", "docs-msi", "credential-store-provisioner"];
 type Key = (&'static str, [u8; 32]);
 // Public only. Changing trust roots requires an application update.
@@ -88,11 +98,11 @@ pub struct Manifest {
     pub revision: u64,
     pub release_type: ReleaseType,
     pub state: ReleaseState,
-    /// Signed channel; schema 3 only, absent from schema 2.
+    /// Signed channel; schemas 3 and 4, absent from schema 2.
     #[serde(default)]
     pub channel: Option<String>,
     pub images: Vec<Image>,
-    /// Signed update payloads; schema 3 only, absent from schema 2.
+    /// Signed update payloads; schemas 3 and 4, absent from schema 2.
     #[serde(default)]
     pub payloads: Vec<Payload>,
 }
@@ -143,6 +153,12 @@ impl VerifiedRelease {
     /// payloads were already validated against that schema at verification.
     pub fn is_published(&self) -> bool {
         self.manifest.state == ReleaseState::Published && self.manifest.schema >= ACCEPTED_SCHEMA
+    }
+
+    /// The exact ordered image roles of this release's schema.
+    pub(crate) fn image_roles(&self) -> &'static [&'static str] {
+        // Verification refuses a schema without a role list. An empty list matches no release.
+        image_roles_for_schema(self.manifest.schema).unwrap_or_default()
     }
 
     pub(crate) fn manifest_hash(&self) -> [u8; 32] {
@@ -240,6 +256,7 @@ fn verify_with_keys_at(raw: &[u8], keys: &[Key], repository: &str) -> Result<Ver
     let domain = match decoded.schema {
         2 => DOMAIN_V2,
         3 => DOMAIN_V3,
+        4 => DOMAIN_V4,
         _ => return Err(VerifyError::Manifest),
     };
     let mut message = Vec::with_capacity(domain.len() + manifest.len());
@@ -256,10 +273,7 @@ fn verify_with_keys_at(raw: &[u8], keys: &[Key], repository: &str) -> Result<Ver
 
 impl Manifest {
     fn valid(&self, repository: &str) -> bool {
-        let roles: &[&str] = match self.schema {
-            2 | 3 => &IMAGE_ROLES,
-            _ => return false,
-        };
+        let Some(roles) = image_roles_for_schema(self.schema) else { return false };
         self.product == "linchpin"
             && valid_id(&self.release_id)
             && (1..=MAX_REVISION).contains(&self.revision)
@@ -268,11 +282,11 @@ impl Manifest {
             && self.attachments_valid()
     }
 
-    /// Schema 3 carries a signed channel and an exact, ordered payload allowlist;
+    /// Schemas 3 and 4 carry a signed channel and an exact, ordered payload allowlist;
     /// schema 2 must not carry either field.
     fn attachments_valid(&self) -> bool {
         match self.schema {
-            3 => {
+            3 | 4 => {
                 self.channel.as_deref().is_some_and(valid_id)
                     && self.payloads.len() == PAYLOAD_ROLES_V3.len()
                     && self.payloads.iter().zip(PAYLOAD_ROLES_V3).all(|(payload, role)| payload.valid_for(role))

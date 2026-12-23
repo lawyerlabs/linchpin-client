@@ -5,7 +5,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::PullError;
+#[cfg(feature = "windows-pilot")]
 use crate::release::IMAGE_ROLES;
+use crate::release::IMAGE_ROLES_V4;
 
 const MAX_MANIFEST: usize = 1024 * 1024;
 const MAX_INSPECTION: usize = 1024 * 1024;
@@ -75,7 +77,7 @@ pub fn inspect_evidence(reference: &str, manifest: &[u8], inspection: &[u8]) -> 
 
 fn pinned_manifest(reference: &str, manifest: &[u8]) -> Result<Manifest, PullError> {
     let (repository, expected_digest) = reference.split_once('@').ok_or(PullError)?;
-    let known_repository = IMAGE_ROLES.iter().any(|role| repository == format!("ghcr.io/lawyerlabs/linchpin/{role}"));
+    let known_repository = IMAGE_ROLES_V4.iter().any(|role| repository == format!("ghcr.io/lawyerlabs/linchpin/{role}"));
     #[cfg(feature = "windows-pilot")]
     let known_repository = known_repository || IMAGE_ROLES.iter().any(|role| repository == format!("ghcr.io/lawyerlabs/linchpin-pilot/{role}"));
     if !known_repository || manifest.len() > MAX_MANIFEST || digest(manifest) != expected_digest {
