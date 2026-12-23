@@ -502,17 +502,22 @@ async fn profile(State(s): State<AppState>, headers: HeaderMap) -> Response {
         &format!(
             "<h1>Profile</h1><p>You are signed in.</p>\
              <p><a href=\"/\">Manage your account, passkeys and sign out</a></p>{}",
-            if is_admin { "<p><a href=\"/app/admin\">Plan &amp; usage</a></p>" } else { "" }
+            if is_admin { "<p><a href=\"/app/admin\">Settings</a></p>" } else { "" }
         ),
     );
     navigation(response, &headers, &session_tag(&token))
 }
 
 async fn settings(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, _) = match gate(&s, &headers).await {
+    let (token, is_admin) = match gate(&s, &headers).await {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
+    // Admins land on the admin Settings directory; staff keep the ordinary
+    // placeholder and gain no administrator access.
+    if is_admin {
+        return (StatusCode::SEE_OTHER, [(header::LOCATION, "/app/admin")]).into_response();
+    }
     let shell = Shell { firm: read_firm_name(&s).await };
     let response = page(StatusCode::OK, "Settings", "settings", &shell, "<h1>Settings</h1><p>Workspace settings are not available yet.</p>");
     navigation(response, &headers, &session_tag(&token))
@@ -1816,8 +1821,49 @@ struct LicenceOutcome {
     fingerprint: String,
 }
 
+/// Grouped Settings directory for `/app/admin`. Status comes only from local
+/// configuration already read for this page; configured is not verified, and
+/// every link stays usable regardless of status. External Plugins has no
+/// functional link yet, so it is listed without one.
+fn settings_directory(s: &AppState, view: &PageState, plan_configured: bool, licence_configured: bool) -> String {
+    let firm_status = match &view.firm {
+        FirmName::Set(_) => "Firm name set",
+        FirmName::Unset => "Firm name not set",
+        FirmName::NotConfigured => "Not configured",
+        FirmName::Unavailable => "Unavailable",
+    };
+    let item = |href: &str, label: &str, status: &str| format!("<li><a href=\"{href}\">{label}</a> <span class=\"status\">{status}</span></li>");
+    format!(
+        "<section class=\"card\" aria-labelledby=\"h-get-started\"><h2 id=\"h-get-started\">Get started</h2>\
+         <p><a href=\"/app/admin/onboarding\">Get started</a> — the firm setup checklist.</p></section>\
+         <section class=\"card\" aria-labelledby=\"h-settings-firm\"><h2 id=\"h-settings-firm\">Firm and access</h2><ul>\
+         {}{}{}</ul></section>\
+         <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2><ul>\
+         {}{}<li>External Plugins <span class=\"status\">Not available yet</span></li></ul></section>\
+         <section class=\"card\" aria-labelledby=\"h-settings-plan\"><h2 id=\"h-settings-plan\">Plan and operations</h2><ul>\
+         {}{}{}{}</ul></section>",
+        item("#h-firm", "Firm details", firm_status),
+        item("/app/admin/people", "People", "Manage people and access"),
+        item("/app/admin/signing", "Signing", if s.sign.is_some() { "Sign configured" } else { "Sign not configured" }),
+        item(
+            "/app/admin/sharing",
+            "Sharing",
+            if s.share_management.is_some() { "Share management configured" } else { "Share management not configured" }
+        ),
+        item(
+            "/app/admin/email",
+            "Email",
+            if matches!(&s.sign, Some(sign) if sign.mail.is_some()) { "Firm mail configured" } else { "Firm mail not configured" }
+        ),
+        item("/app/admin", "Plan and usage", if plan_configured { "Plan configured" } else { "Plan not configured" }),
+        item("#h-licence", "Licence", if licence_configured { "Licence delivery configured" } else { "Licence delivery not configured" }),
+        item("/app/admin/audit", "Audit", "Activity and audit"),
+        item("/app/admin/system", "System", "System and backups"),
+    )
+}
+
 fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Option<LicenceOutcome>, s: &AppState, view: &PageState) -> Response {
-    let mut body = format!("<h1>Admin</h1>{}", admin_nav("/app/admin"));
+    let mut body = format!("<h1>Settings</h1>{}{}", admin_nav("/app/admin"), settings_directory(s, view, results.is_some(), licence.is_some()));
 
     // Firm, identifier, Sign, Security and TLS sections never read Plan results; they render even when Plan is not configured (#383).
     body.push_str(&firm_settings_section_html(&view.firm, None, ""));

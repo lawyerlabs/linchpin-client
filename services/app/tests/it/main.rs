@@ -343,7 +343,7 @@ async fn staff_shell_routes_and_profile_plan_entry() {
         assert!(body.contains("<summary>Ask Assistant</summary>") && body.contains("Assistant is currently unavailable."));
         if path == "/app/profile" {
             // Staff profile page must NOT show the Plan & usage link.
-            assert!(!body.contains("href=\"/app/admin\">Plan &amp; usage"), "staff profile must not link to admin");
+            assert!(!body.contains("href=\"/app/admin\">Settings"), "staff profile must not link to admin");
             assert!(body.contains("href=\"/\">Manage your account"));
         }
         let (status, _) = req(false, path, Some(HOST), None).await;
@@ -395,12 +395,12 @@ async fn admin_profile_plan_link_shown_only_for_admin() {
     let request = Request::builder().uri("/app/profile").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
     let response = routes(make_state(true)).oneshot(request).await.unwrap();
     let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 65536).await.unwrap().to_vec()).unwrap();
-    assert!(body.contains("href=\"/app/admin\">Plan &amp; usage"), "admin profile must link to admin");
+    assert!(body.contains("href=\"/app/admin\">Settings"), "admin profile must link to admin");
     // Staff does not get link.
     let request = Request::builder().uri("/app/profile").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
     let response = routes(make_staff_state()).oneshot(request).await.unwrap();
     let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 65536).await.unwrap().to_vec()).unwrap();
-    assert!(!body.contains("href=\"/app/admin\">Plan &amp; usage"), "staff profile must not link to admin");
+    assert!(!body.contains("href=\"/app/admin\">Settings"), "staff profile must not link to admin");
 }
 
 // ── #276: profile, workspace frames, public assets ───────────────────────────
@@ -623,9 +623,63 @@ async fn admin_plan_read_ok() {
     assert!(text.contains("Sign"), "Sign section missing");
     assert!(text.contains("Share"), "Share section missing");
     assert!(text.contains("Free"), "plan kind missing");
-    assert!(text.contains("<h1>Admin</h1>"), "admin home heading missing");
+    assert!(text.contains("<h1>Settings</h1>"), "settings heading missing");
     assert!(text.contains("href=\"/app/admin/people\""), "People link missing from admin home");
     assert!(text.contains("<h2 id=\"h-firm\">Firm</h2>"), "Firm section missing");
+}
+
+#[tokio::test]
+async fn admin_settings_directory_groups_all_destinations() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    let r = routes(make_state(true))
+        .oneshot(Request::builder().uri("/app/admin").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let text = String::from_utf8(axum::body::to_bytes(r.into_body(), 65536).await.unwrap().to_vec()).unwrap();
+    let headings = [
+        "<h2 id=\"h-get-started\">Get started</h2>",
+        "<h2 id=\"h-settings-firm\">Firm and access</h2>",
+        "<h2 id=\"h-settings-tools\">Tools and integrations</h2>",
+        "<h2 id=\"h-settings-plan\">Plan and operations</h2>",
+    ];
+    let mut last = 0;
+    for h in headings {
+        let pos = text.find(h).unwrap_or_else(|| panic!("missing heading {h}"));
+        assert!(pos > last, "heading order wrong for {h}");
+        last = pos;
+    }
+    for href in [
+        "#h-firm",
+        "/app/admin/people",
+        "/app/admin/signing",
+        "/app/admin/sharing",
+        "/app/admin/email",
+        "/app/admin",
+        "#h-licence",
+        "/app/admin/audit",
+        "/app/admin/system",
+        "/app/admin/onboarding",
+    ] {
+        assert!(text.contains(&format!("href=\"{href}\"")), "directory missing {href}");
+    }
+    assert!(
+        text.contains("External Plugins") && !text.contains("href=\"/app/admin/plugins\""),
+        "External Plugins must be listed without a functional link"
+    );
+    assert!(text.contains("Plan not configured"), "local-config status expected");
+    // Staff: /app/settings stays ordinary; admins redirect to the directory.
+    let staff = routes(make_staff_state())
+        .oneshot(Request::builder().uri("/app/settings").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(staff.status(), StatusCode::OK);
+    let admin = routes(make_state(true))
+        .oneshot(Request::builder().uri("/app/settings").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(admin.status(), StatusCode::SEE_OTHER);
+    assert_eq!(admin.headers()[header::LOCATION], "/app/admin");
 }
 
 #[tokio::test]
