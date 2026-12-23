@@ -56,7 +56,9 @@ impl ReceiptFile {
         }
         if let Some(installed) = self.read()?
             && let Ok(text) = std::str::from_utf8(&installed)
-            && let Ok(old) = self.verify(text.trim())
+            // An operator's file can end with a newline. That is still the same receipt.
+            && let text = text.trim()
+            && let Ok(old) = self.verify(text)
         {
             if grant.revision < old.revision || (grant.revision == old.revision && raw != text) {
                 return Err(Failure::Rejected);

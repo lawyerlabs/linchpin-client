@@ -694,6 +694,15 @@ async fn module_action(s: AppState, headers: HeaderMap, submitted: Submitted<Vec
                 Ok(Reply { status: 204, ref body }) if body.is_empty() => {
                     (StatusCode::OK, "The current receipt was installed. External Plugins is active.")
                 }
+                // A definite refusal repeats until the operator corrects the configuration.
+                Ok(Reply { status: 400 | 409, ref body }) if matches!(error_code(body).as_deref(), Some("invalid_input" | "rejected")) => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    if fetch {
+                        "The plugin service refused the receipt. The installed receipt was not changed. Ask the deployment operator to check the deployment ID and the receipt keys."
+                    } else {
+                        "The licensing service accepted the code, but the plugin service refused the receipt. The installed receipt was not changed. Ask the deployment operator to check the deployment ID and the receipt keys. Do not use a new code. Use Get the current receipt after the correction."
+                    },
+                ),
                 _ => (
                     StatusCode::SERVICE_UNAVAILABLE,
                     if fetch {

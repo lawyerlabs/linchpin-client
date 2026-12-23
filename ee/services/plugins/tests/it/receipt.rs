@@ -89,6 +89,15 @@ fn installs_from_nothing_and_repeat_does_not_replace_the_file() {
 }
 
 #[test]
+fn an_operator_file_with_a_final_newline_is_the_same_receipt() {
+    let f = Receipts::new();
+    let raw = f.current(2);
+    std::fs::write(&f.path, format!("{raw}\n")).unwrap();
+    assert_eq!(f.file.require_active(), Ok(()));
+    f.file.install(&raw).unwrap();
+    f.refused_unchanged(&f.current(1));
+}
+#[test]
 fn altered_signature_keeps_the_installed_bytes() {
     let f = Receipts::new();
     f.file.install(&f.current(2)).unwrap();

@@ -46,7 +46,7 @@ Runtime uses `ReceiptFile` for both install and each active-module check. It use
 `verify_module` without changing the verifier. Only a current `external_plugins`
 receipt for the configured deployment and keyring can be installed. An older
 revision is refused, even when the installed receipt expired. Identical text at
-the same revision succeeds without writing. Different text at that revision is
+the same revision succeeds without writing. A final newline in an operator's file is ignored. Different text at that revision is
 refused. Missing or readable but unverifiable installed bytes may be replaced.
 Other read errors block replacement and report unavailable.
 

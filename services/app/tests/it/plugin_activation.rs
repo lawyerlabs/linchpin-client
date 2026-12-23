@@ -458,7 +458,10 @@ async fn a_refused_receipt_keeps_the_installed_file_and_offers_fetch_recovery() 
         let seen = f.activate().await;
         assert_eq!(seen.status, StatusCode::SERVICE_UNAVAILABLE);
         assert!(seen.body.contains("accepted the code") && seen.body.contains("Use Get the current receipt"));
+        assert!(seen.body.contains("refused the receipt") && !seen.body.contains("not confirmed"));
         assert!(!seen.body.contains("Nothing was changed"));
+        let fetched = f.post("receipt", "").await;
+        assert!(fetched.body.contains("refused the receipt") && !fetched.body.contains("not confirmed"));
         assert_eq!(std::fs::read(&f.path).unwrap(), installed);
     }
     let audit = send(f.state.clone(), "GET", "/app/admin/plugins/audit", "", None).await;
