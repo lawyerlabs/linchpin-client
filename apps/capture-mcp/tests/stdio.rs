@@ -48,8 +48,13 @@ fn run_with(cwd: &Path, pairs: &[(&str, String)], input: &str) -> Output {
         cmd.env(k, v);
     }
     let mut child = cmd.spawn().unwrap();
-    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
-    child.wait_with_output().unwrap()
+    let write = child.stdin.take().unwrap().write_all(input.as_bytes());
+    let output = child.wait_with_output().unwrap();
+    // A rejected process may exit before the parent writes the request.
+    if let Err(error) = write {
+        assert!(!output.status.success() && error.kind() == std::io::ErrorKind::BrokenPipe, "{error}");
+    }
+    output
 }
 
 #[test]
