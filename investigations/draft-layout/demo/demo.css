@@ -1,22 +1,59 @@
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; }
-body { display: grid; grid-template-columns: 11rem minmax(0, 1fr) 19rem; font: 15px/1.4 system-ui, sans-serif; color: #1c2430; background: #f5f6f8; overflow: hidden; }
-nav, aside { padding: 1rem; overflow-y: auto; height: 100vh; background: #fff; }
-nav { border-right: 1px solid #d5d9e0; }
-aside { border-left: 1px solid #d5d9e0; }
-h1 { font-size: 1.25rem; margin: 0 0 .5rem; }
-h2 { font-size: .95rem; margin: 1.25rem 0 .25rem; }
+body {
+  /* Keep the editor’s invisible input from extending the page when the caret moves on resize. */
+  position: relative;
+  contain: paint;
+  display: grid;
+  grid-template-columns: 11rem minmax(0, 1fr) var(--size-dock-column);
+  margin: 0;
+  font: var(--type-body-size)/1.5 var(--type-family);
+  color: var(--text-normal);
+  background: var(--surface-canvas);
+}
+nav, aside { padding: 1rem; overflow-y: auto; height: 100dvh; background: var(--surface-panel); }
+nav { border-inline-end: 1px solid var(--line-border); }
+aside { border-inline-start: 1px solid var(--line-border); }
+h1 { font-size: var(--type-title-size); margin: 0 0 .5rem; }
+h2 { font-size: var(--type-heading-size); margin: 1.25rem 0 .25rem; }
 aside h2:first-child { margin-top: 0; }
-main { position: relative; min-width: 0; height: 100vh; }
+main { position: relative; min-width: 0; height: 100dvh; }
 #wordcraft_canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 #wordcraft_loading { position: absolute; inset: 0; display: grid; place-content: center; padding: 1rem; text-align: center; pointer-events: none; }
 #wordcraft_loading[hidden] { display: none; }
-label { display: block; margin: .6rem 0; }
-input, textarea { display: block; width: 100%; margin-top: .2rem; padding: .45rem; font: inherit; border: 1px solid #8a94a3; border-radius: 4px; }
-footer { position: sticky; bottom: -1rem; margin: 1rem -1rem -1rem; padding: .75rem 1rem; background: #fff; border-top: 1px solid #d5d9e0; }
-footer p { margin: .4rem 0; font-size: .85rem; }
-#message { color: #a40000; }
+#fields label { display: block; margin: .5rem 0; }
+#fields :is(input, textarea) {
+  display: block;
+  width: 100%;
+  min-height: var(--size-control-md);
+  margin-top: .25rem;
+  padding: .5rem;
+  font: inherit;
+  color: var(--text-normal);
+  background: var(--surface-page);
+  border: 1px solid var(--line-control-edge);
+  border-radius: var(--radius-control);
+}
+footer { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--line-border); }
+footer p { margin: .5rem 0; font-size: var(--type-label-size); }
+#message { color: var(--status-bad-fg); }
 #message:empty { display: none; }
-button { width: 100%; padding: .6rem; font: inherit; font-weight: 600; color: #fff; background: #1f4fbf; border: 0; border-radius: 4px; cursor: pointer; }
-button:disabled { background: #8a94a3; cursor: default; }
-:focus-visible { outline: 3px solid #f0a000; outline-offset: 1px; }
+#fields button {
+  width: 100%;
+  min-height: var(--size-control-md);
+  padding: .5rem .75rem;
+  font: inherit;
+  font-weight: 600;
+  color: var(--text-on-strong);
+  background: var(--accent-strong);
+  border: 1px solid var(--accent-strong);
+  border-radius: var(--radius-button);
+  cursor: pointer;
+}
+#fields button:disabled { color: var(--text-muted); background: var(--surface-page); border-color: var(--line-border); cursor: default; }
+:focus-visible { outline: 3px solid var(--line-focus); outline-offset: 2px; }
+
+@media (max-width: 60rem) {
+  body { grid-template-columns: minmax(0, 1fr); }
+  nav, aside { height: auto; overflow: visible; border-inline: 0; }
+  main { height: 75dvh; min-height: 20rem; }
+}
