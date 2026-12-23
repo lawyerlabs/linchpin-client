@@ -82,7 +82,7 @@ impl RecordStore {
         let dir = self.dir(id)?;
         std::fs::create_dir_all(&dir).map_err(|e| RecordError::Io(e.to_string()))?;
         let blob = self.drafts.encrypt_record(plain, &Self::aad(id, filename))?;
-        crate::sign_drafts::atomic_write(&dir, &dir.join(filename), &blob).map_err(RecordError::from)?;
+        linchpin_sealed_store::atomic_write(&dir, &dir.join(filename), &blob).map_err(DraftError::from)?;
         Ok(())
     }
 

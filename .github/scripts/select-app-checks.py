@@ -10,7 +10,7 @@ GROUPS = {
     "sign": ["linchpin-sign", "linchpin-workspace"],
     "share": ["linchpin-share-workflow", "linchpin-share-server", "linchpin-share-client", "linchpin-share-cli", "linchpin-share", "linchpin-share-viewer"],
     "admin": ["linchpin-admin", "linchpin-workspace"],
-    "linchpin-web": ["linchpin-web", "linchpin-web-share-module", "linchpin-auth-client", "linchpin-app-sign-module"],
+    "linchpin-web": ["linchpin-web", "linchpin-web-share-module", "linchpin-auth-client", "linchpin-app-sign-module", "linchpin-sealed-store"],
     "mcp": ["linchpin-mcp-http-transport", "linchpin-mcp-admission", "linchpin-canlii-plugin"],
     "plugins": ["linchpin-plugins-service"],
 }

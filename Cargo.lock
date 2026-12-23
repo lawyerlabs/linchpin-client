@@ -4943,6 +4943,7 @@ dependencies = [
  "linchpin-llm-openai",
  "linchpin-plugin-contract",
  "linchpin-plugins-service",
+ "linchpin-sealed-store",
  "linchpin-sendmail",
  "linchpin-share-workflow",
  "linchpin-stt",
@@ -5225,6 +5226,16 @@ dependencies = [
  "tower",
  "ureq",
  "url",
+]
+
+[[package]]
+name = "linchpin-sealed-store"
+version = "0.21.0"
+dependencies = [
+ "aes-gcm",
+ "getrandom 0.3.4",
+ "tempfile",
+ "zeroize",
 ]
 
 [[package]]
