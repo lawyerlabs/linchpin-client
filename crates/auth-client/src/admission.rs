@@ -360,6 +360,103 @@ impl SignAdmission {
     }
 }
 
+/// Auth audiences for the External Plugins service.
+pub const PLUGINS_MANAGEMENT_AUDIENCE: &str = "linchpin:plugins:management";
+pub const PLUGINS_STAFF_AUDIENCE: &str = "linchpin:plugins:staff";
+
+#[derive(Clone, Copy)]
+pub enum PluginOperation {
+    Inspect,
+    Manage,
+    List,
+    Run,
+}
+
+impl PluginOperation {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Inspect => "plugins.inspect",
+            Self::Manage => "plugins.manage",
+            Self::List => "plugins.list",
+            Self::Run => "plugins.run",
+        }
+    }
+
+    fn staff(self) -> bool {
+        matches!(self, Self::List | Self::Run)
+    }
+}
+
+pub struct PluginAdmission {
+    transport: Transport,
+    management: Secret,
+    staff: Secret,
+    issuer: String,
+    installation: String,
+}
+
+impl PluginAdmission {
+    pub fn new(
+        server: Server,
+        trust: &Trust,
+        management: Secret,
+        staff: Secret,
+        issuer: String,
+        installation: String,
+    ) -> Result<Self, AdmissionError> {
+        if !issuer.strip_prefix("lpa_").is_some_and(user_id)
+            || !installation.strip_prefix("lps_").is_some_and(user_id)
+            || ![&management, &staff].iter().all(|secret| crate::secret::is_hex64(secret.expose()))
+        {
+            return Err(AdmissionError::Unavailable);
+        }
+        let transport = Transport::new(server, trust).map_err(|_| AdmissionError::Unavailable)?;
+        Ok(Self { transport, management, staff, issuer, installation })
+    }
+
+    /// Returns the current firm user's ID from an audience-bound admission decision.
+    pub fn check(&self, subject: &str, operation: PluginOperation, phase: Phase) -> Result<String, AdmissionError> {
+        if !crate::secret::is_hex64(subject) {
+            return Err(AdmissionError::Denied);
+        }
+        let (audience, credential) =
+            if operation.staff() { (PLUGINS_STAFF_AUDIENCE, &self.staff) } else { (PLUGINS_MANAGEMENT_AUDIENCE, &self.management) };
+        let request_id = request_id()?;
+        let target = Target { kind: "plan_installation".into(), id: self.installation.as_str().into(), auth_user_id: None };
+        let request = AuthCheck {
+            request_id: &request_id,
+            audience,
+            product_installation_id: &self.installation,
+            operation: operation.wire(),
+            phase,
+            target: &target,
+            subject_token: subject,
+        };
+        let started = Instant::now();
+        let response: Decision = self.transport.plan_check(credential, &request, BUDGET).map_err(|_| AdmissionError::Unavailable)?;
+        if started.elapsed() >= BUDGET
+            || response.version != 1
+            || !matches!(response.policy_version, 1..=4)
+            || response.decided_at <= 0
+            || response.auth_installation_id != self.issuer
+            || response.request_id != request.request_id
+            || response.audience != request.audience
+            || response.product_installation_id != request.product_installation_id
+            || response.operation != request.operation
+            || response.phase != request.phase
+            || &response.target != request.target
+            || response.owner_user_id.is_some()
+        {
+            return Err(AdmissionError::Unavailable);
+        }
+        match (response.decision.as_str(), response.deny_reason, response.firm_id, response.user_id, response.device_id) {
+            ("allow", None, Some(firm), Some(user), Some(device)) if firm == "firm" && user_id(&user) && !device.is_empty() => Ok(user),
+            ("deny", Some(_), None, None, None) => Err(AdmissionError::Denied),
+            _ => Err(AdmissionError::Unavailable),
+        }
+    }
+}
+
 fn plain_id(value: &str) -> bool {
     !value.is_empty() && value.len() <= 128 && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }

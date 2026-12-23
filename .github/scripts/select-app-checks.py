@@ -12,6 +12,7 @@ GROUPS = {
     "admin": ["linchpin-admin", "linchpin-workspace"],
     "linchpin-web": ["linchpin-web", "linchpin-web-share-module", "linchpin-auth-client", "linchpin-app-sign-module"],
     "mcp": ["linchpin-mcp-http-transport", "linchpin-mcp-admission", "linchpin-canlii-plugin"],
+    "plugins": ["linchpin-plugins-service"],
 }
 
 EE_CRATES_GROUP = "ee-crates"

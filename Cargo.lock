@@ -5004,6 +5004,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "linchpin-plugins-service"
+version = "0.21.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "getrandom 0.3.4",
+ "linchpin-auth-client",
+ "linchpin-plugin-contract",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "linchpin-sendmail"
 version = "0.21.0"
 dependencies = [
