@@ -205,13 +205,19 @@ impl Store {
         authorized_digest(&conn, package, actor, epoch).map(|_| ())
     }
 
-    pub(crate) fn staff_packages(&self, actor: &str) -> Outcome<Vec<String>> {
+    /// The ready installs that this person can use, from one read of the database.
+    pub(crate) fn staff_installs(&self, actor: &str) -> Outcome<Vec<(String, ActiveInstall)>> {
         let conn = self.connection()?;
         let mut query = conn.prepare(
-            "SELECT i.package FROM installs i JOIN access_grants g USING(package)
+            "SELECT i.package,i.digest,i.epoch,p.manifest,a.approval FROM installs i JOIN access_grants g USING(package)
+             JOIN packages p USING(package,digest) JOIN approvals a USING(package,digest)
              WHERE g.staff=?1 AND i.state='ready' ORDER BY i.package",
         )?;
-        let rows = query.query_map([actor], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        let rows = query
+            .query_map([actor], |row| {
+                Ok((row.get(0)?, ActiveInstall { digest: row.get(1)?, epoch: row.get(2)?, manifest: row.get(3)?, approval: row.get(4)? }))
+            })?
+            .collect::<Result<_, _>>()?;
         Ok(rows)
     }
 

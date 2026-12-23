@@ -1648,6 +1648,45 @@ async fn discovery_rechecks_everything_before_disclosure() {
     }
 }
 
+#[tokio::test]
+async fn the_list_leaves_out_only_the_plugin_that_changed() {
+    let f = Fixture::new();
+    let (_, mut approval) = f.staged_ready(false).await;
+    let fixtures: Value = serde_json::from_str(APPROVALS).unwrap();
+    let mut other: Value = serde_json::from_str(fixtures["manifests"]["existing_read"].as_str().unwrap()).unwrap();
+    other["id"] = json!("firm.other");
+    let digest = f.call("POST", MANAGE, ADMIN, &other.to_string(), None).await.1["digest"].as_str().unwrap().to_owned();
+    approval["package_id"] = json!("firm.other");
+    approval["manifest_sha256"] = json!(digest);
+    approval["backend"]["destination"] = json!(Synthetic(f.flags.clone()).destination("firm.other"));
+    let path = format!("{MANAGE}/firm.other/{digest}");
+    assert_eq!(f.call("PUT", &format!("{path}/approval"), ADMIN, &approval.to_string(), None).await.0, 204);
+    assert_eq!(f.call("POST", &format!("{path}/enable"), ADMIN, "", None).await.0, 204);
+    assert_eq!(f.call("PUT", &format!("{MANAGE}/firm.other/access/{STAFF}"), ADMIN, r#"{"allow":true}"#, None).await.0, 204);
+    assert_eq!(f.call("GET", DISCOVER, STAFF_TOKEN, "", None).await.1["packages"].as_array().unwrap().len(), 2);
+
+    let db = f.db.clone();
+    *f.flags.before_disclosure.lock().unwrap() = Some(Box::new(move |_| {
+        let changed = rusqlite::Connection::open(db).unwrap().execute("DELETE FROM access_grants WHERE package='firm.canlii'", []);
+        assert_eq!(changed.unwrap(), 1);
+        Ok(())
+    }));
+    let (status, body) = f.call("GET", DISCOVER, STAFF_TOKEN, "", None).await;
+    assert_eq!((status, body), (200, json!({"packages": [{"package": "firm.other", "label": "CanLII research"}]})));
+}
+
+#[tokio::test]
+async fn an_empty_list_also_checks_the_module_again() {
+    let f = Fixture::new();
+    f.flags.active.store(true, SeqCst);
+    assert_eq!(f.call("GET", DISCOVER, STAFF_TOKEN, "", None).await, (200, json!({"packages": []})));
+    *f.flags.before_disclosure.lock().unwrap() = Some(Box::new(|flags| {
+        flags.active.store(false, SeqCst);
+        Ok(())
+    }));
+    assert_eq!(f.call("GET", DISCOVER, STAFF_TOKEN, "", None).await.0, 503);
+}
+
 /// An unusable body gets no different answer until the caller passes each access check.
 #[tokio::test]
 async fn staff_actions_check_access_before_the_body() {
@@ -1673,4 +1712,9 @@ async fn staff_actions_check_access_before_the_body() {
         }
     }
     assert_eq!(f.flags.calls.load(SeqCst), 0);
+    // The refused action is audited, without its contents.
+    let audit = f.call("GET", "/management/v1/audit", ADMIN, "", None).await.1;
+    let refused = audit["events"].as_array().unwrap().iter().filter(|event| event["decision"] == "refused_or_unavailable" && event["actor"] == STAFF);
+    assert_eq!(refused.count(), 2, "{audit}");
+    assert!(!audit.to_string().contains("synthetic-private-input") && !audit.to_string().contains("xxxx"));
 }

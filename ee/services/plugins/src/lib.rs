@@ -292,28 +292,26 @@ impl Service {
 
     fn list(&self, bearer: &str) -> Outcome<Vec<Value>> {
         let actor = self.boundary.authenticate(bearer, PluginOperation::List, Phase::Admission)?;
-        self.boundary.require_active_module()?;
-        let found = self
-            .store
-            .staff_packages(&actor)?
-            .into_iter()
-            .filter_map(|package| {
-                let install = self.store.active(&package).ok()?;
-                let manifest = self.approved(&package, &install.manifest, &install.approval).ok()?;
-                Some((package, install.epoch, manifest.label().to_owned()))
-            })
-            .collect::<Vec<_>>();
+        let mut shown = self.staff_list(&actor)?;
         self.recheck_staff(bearer, PluginOperation::List, &actor)?;
-        let mut shown = Vec::with_capacity(found.len());
-        for (package, epoch, label) in found {
-            match self.recheck_access(&package, &actor, epoch) {
-                Ok(()) => shown.push(json!({"package": package, "label": label})),
-                // Another plugin that changed does not stop the list.
-                Err(Failure::Denied | Failure::NotReady) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(shown)
+        // One read checks all plugins again, so none can change while another is checked.
+        let current = self.staff_list(&actor)?;
+        shown.retain(|entry| current.contains(entry));
+        Ok(shown.into_iter().map(|(package, _, label)| json!({"package": package, "label": label})).collect())
+    }
+
+    /// The package, installed epoch and label of each plugin that this person can use now.
+    fn staff_list(&self, actor: &str) -> Outcome<Vec<(String, i64, String)>> {
+        self.boundary.require_active_module()?;
+        let installs = self.store.staff_installs(actor)?;
+        Ok(installs
+            .into_iter()
+            .filter_map(|(package, install)| {
+                let manifest = self.approved(&package, &install.manifest, &install.approval).ok()?;
+                let label = manifest.label().to_owned();
+                Some((package, install.epoch, label))
+            })
+            .collect())
     }
 
     fn view(&self, bearer: &str, package: &str) -> Outcome<Value> {
