@@ -928,6 +928,53 @@ async fn startup_deletes_returned_keys_of_removed_installs_without_a_mount() {
     assert!(key_files(&f.db).is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn linked_database_is_refused_and_databases_that_share_a_vault_share_the_lock() {
+    use linchpin_plugins_service::runtime::lock_state;
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let mount = state.join("canlii-mount");
+    std::fs::create_dir_all(&mount).unwrap();
+    // The link hides that the real database is in the mounted folder.
+    let link = state.join("linked.sqlite");
+    std::os::unix::fs::symlink(mount.join("real.sqlite"), &link).unwrap();
+    let service = || Synthetic(Arc::new(Flags::default()));
+    assert!(Service::open_with_mount(&link, service(), &mount).is_err());
+    assert!(Service::open(&link, service()).is_err());
+    assert!(!mount.join("real.sqlite").exists());
+
+    let lock = lock_state(&state.join("one.sqlite")).unwrap();
+    assert!(lock_state(&state.join("two.sqlite")).is_err());
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&state, &alias).unwrap();
+    assert!(lock_state(&alias.join("one.sqlite")).is_err());
+    drop(lock);
+    lock_state(&state.join("two.sqlite")).unwrap();
+}
+
+#[tokio::test]
+async fn emptied_key_file_that_returns_after_deletion_counts_as_missing() {
+    let (f, mount) = mounted();
+    f.staged_ready(false).await;
+    // A second name for the same file shows what deletion leaves on the disk.
+    let saved = key_files(&f.db)[0].0.clone();
+    let copies = [(saved.clone(), f.db.with_extension("vault-copy")), (mount.join("canlii"), f.db.with_extension("mount-copy"))];
+    for (file, copy) in &copies {
+        std::fs::hard_link(file, copy).unwrap();
+    }
+    assert_eq!(f.call("DELETE", &format!("{MANAGE}/{PACKAGE}/keys/api_key"), ADMIN, "", None).await.0, 204);
+    for (file, copy) in &copies {
+        assert!(std::fs::read(copy).unwrap().is_empty());
+        std::fs::rename(copy, file).unwrap();
+    }
+    drop(Service::open_with_mount(&f.db, Synthetic(f.flags.clone()), &mount).unwrap());
+    assert!(!mount.join("canlii").exists());
+    assert_eq!(f.key_status().await["keys"][0]["status"], "missing");
+    let (status, body) = f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (503, Some("setup_required")));
+}
+
 #[test]
 fn second_process_start_is_refused_before_it_touches_key_files() {
     use std::process::Command;

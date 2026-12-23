@@ -32,10 +32,25 @@ pub(crate) fn parent_of(path: &Path) -> &Path {
     path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }
 
-/// Removes a file if it exists. Syncs also when it is absent, because an earlier
+/// The vault folder beside the database. Refuses a linked database, because the
+/// real file could be in the mounted folder or belong to a different vault.
+pub(crate) fn root_for(database: &Path) -> Outcome<PathBuf> {
+    if database.is_symlink() {
+        return Err(Failure::Invalid);
+    }
+    Ok(parent_of(database).join("plugin-keys"))
+}
+
+fn has_content(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() > 0)
+}
+
+/// Removes a file if it exists. Empties it first: if a power loss restores the
+/// name, the key does not return, also where a folder cannot be synced. Syncs also when it is absent, because an earlier
 /// removal can have failed at the sync.
 fn remove_file(path: &Path) -> Outcome<()> {
     let absent = |e: std::io::Error| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(Failure::Unavailable) };
+    fs::File::options().write(true).truncate(true).open(path).and_then(|file| file.sync_all()).or_else(absent)?;
     fs::remove_file(path).or_else(absent)?;
     sync_dir(parent_of(path)).or_else(absent)
 }
@@ -149,7 +164,7 @@ impl FileKeyVault {
     /// A saved key that this manifest does not declare.
     pub(crate) fn has_undeclared(&self, package: &str, manifest: &linchpin_plugin_contract::Manifest) -> Outcome<bool> {
         let declared: Vec<PathBuf> = secret_ids(manifest).iter().map(|(id, _)| self.file(package, id)).collect();
-        Ok(self.package_files(package)?.iter().any(|path| !declared.contains(&path.with_extension(""))))
+        Ok(self.package_files(package)?.iter().any(|path| has_content(path) && !declared.contains(&path.with_extension(""))))
     }
 
     /// Matches the package hash; package input is never followed as a path.
@@ -173,7 +188,7 @@ impl FileKeyVault {
         write_atomic(&self.file(package, secret), value)
     }
     pub(crate) fn has(&self, package: &str, secret: &str) -> bool {
-        self.file(package, secret).is_file()
+        has_content(&self.file(package, secret))
     }
     pub(crate) fn delete(&self, package: &str, secret: &str) -> Outcome<()> {
         // Unproject first: a failed unproject must not leave a deleted key

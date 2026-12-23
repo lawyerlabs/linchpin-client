@@ -61,13 +61,13 @@ pub struct Service {
 
 impl Service {
     pub fn open(database: &Path, boundary: impl Boundary) -> Outcome<Self> {
-        let root = vault::parent_of(database).join("plugin-keys");
+        let root = vault::root_for(database)?;
         Self::open_inner(database, boundary, FileKeyVault::new(root))
     }
 
     pub fn open_with_mount(database: &Path, boundary: impl Boundary, mount: &Path) -> Outcome<Self> {
         let db_dir = vault::parent_of(database);
-        let root = db_dir.join("plugin-keys");
+        let root = vault::root_for(database)?;
         vault::create_dir(&root)?;
         vault::create_dir(mount)?;
         let (vault_c, db_c, mount_c) = (

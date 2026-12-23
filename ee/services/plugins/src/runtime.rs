@@ -55,13 +55,14 @@ pub struct Runtime {
     http: ureq::Agent,
 }
 
-/// Lets one process at a time use the database and the key files. Take it before
+/// Lets one process at a time use the key files and their database. Take it before
 /// opening the service: startup copies a key, and a second process could copy an old one.
 /// The lock ends when the returned file closes.
 pub fn lock_state(database: &Path) -> Outcome<File> {
-    let mut path = database.as_os_str().to_owned();
-    path.push(".lock");
-    let file = File::options().create(true).write(true).truncate(false).open(path).map_err(|_| Failure::Unavailable)?;
+    // The lock is in the vault folder, so every path to the same vault finds it.
+    let vault = crate::vault::root_for(database)?;
+    crate::vault::create_dir(&vault)?;
+    let file = File::options().create(true).write(true).truncate(false).open(vault.join("service.lock")).map_err(|_| Failure::Unavailable)?;
     file.try_lock().map_err(|_| Failure::Unavailable)?;
     Ok(file)
 }
