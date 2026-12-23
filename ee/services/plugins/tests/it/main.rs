@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::{
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
     },
 };
@@ -29,6 +29,8 @@ const ACTION: &str = "/staff/v1/plugins/firm.canlii/actions/research_case";
 const REQUEST: &str = r#"{"version":2,"operation":"canlii.research_case","inputs":{"database_id":"onsc","case_id":"synthetic-private-input"}}"#;
 const APPROVALS: &str = include_str!("../../../../../linchpin/contracts/firm-apps/fixtures/external-plugins/approval-vectors.json");
 
+const MOVED: &str = "https://moved.internal.example/v1/action";
+
 #[derive(Default)]
 struct Flags {
     active: AtomicBool,
@@ -40,12 +42,23 @@ struct Flags {
     /// Manage checks that still succeed before the administrator is revoked (0 = no limit).
     manage_checks_left: AtomicUsize,
     manage_revoked: AtomicBool,
+    /// The operator configured another destination.
+    moved: AtomicBool,
+    /// A change that occurs at the last sign-in check, after the service read the data.
+    before_disclosure: Mutex<Option<BeforeDisclosure>>,
 }
+
+type BeforeDisclosure = Box<dyn FnOnce(&Flags) -> Outcome<()> + Send>;
 
 struct Synthetic(Arc<Flags>);
 
 impl Boundary for Synthetic {
-    fn authenticate(&self, bearer: &str, operation: PluginOperation, _: Phase) -> Outcome<String> {
+    fn authenticate(&self, bearer: &str, operation: PluginOperation, phase: Phase) -> Outcome<String> {
+        if matches!(phase, Phase::Disclosure)
+            && let Some(change) = self.0.before_disclosure.lock().unwrap().take()
+        {
+            change(&self.0)?;
+        }
         if matches!(operation, PluginOperation::Manage) {
             if self.0.manage_revoked.load(SeqCst) {
                 return Err(Failure::Denied);
@@ -78,6 +91,7 @@ impl Boundary for Synthetic {
 
     fn destination(&self, package: &str) -> Option<&str> {
         match package {
+            PACKAGE if self.0.moved.load(SeqCst) => Some(MOVED),
             PACKAGE => Some("https://canlii.internal.example/v1/action"),
             "firm.other" => Some("https://other.internal.example/v1/action"),
             _ => None,
@@ -615,6 +629,35 @@ async fn writes_need_fresh_single_use_confirmation_for_exact_values() {
     statuses.sort_unstable();
     assert_eq!(statuses, [200, 409]);
     assert_eq!(f.flags.calls.load(SeqCst), 1);
+}
+
+/// Criterion 7. A confirmation is valid for one person, for five minutes, and for one enabled version.
+#[tokio::test]
+async fn an_old_confirmation_or_one_of_another_person_is_refused() {
+    let f = Fixture::new();
+    let (digest, _) = f.staged_ready(true).await;
+    assert_eq!(f.call("PUT", &format!("{MANAGE}/{PACKAGE}/access/{OTHER}"), ADMIN, r#"{"allow":true}"#, None).await.0, 204);
+    let confirm = || async {
+        let (status, body) = f.call("POST", &format!("{ACTION}/confirm"), STAFF_TOKEN, REQUEST, None).await;
+        assert_eq!(status, 200, "{body}");
+        body["confirmation"].as_str().unwrap().to_owned()
+    };
+
+    let token = confirm().await;
+    assert_eq!(f.call("POST", ACTION, OTHER_TOKEN, REQUEST, Some(&token)).await.0, 409);
+    let db = rusqlite::Connection::open(&f.db).unwrap();
+    let left: i64 = db.query_row("SELECT expires_at-unixepoch() FROM confirmations", [], |row| row.get(0)).unwrap();
+    assert!((290..=300).contains(&left), "{left}");
+    assert_eq!(db.execute("UPDATE confirmations SET expires_at=unixepoch()", []).unwrap(), 1);
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, Some(&token)).await.0, 409);
+
+    let token = confirm().await;
+    assert_eq!(f.call("POST", &format!("{MANAGE}/{PACKAGE}/disable"), ADMIN, "", None).await.0, 204);
+    assert_eq!(f.enable(&digest).await, 204);
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, Some(&token)).await.0, 409);
+    assert_eq!(f.flags.calls.load(SeqCst), 0);
+    let token = confirm().await;
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, Some(&token)).await.0, 200);
 }
 
 fn block_key_audit(db: &PathBuf) {
@@ -1468,4 +1511,166 @@ async fn package_detail_and_access_are_read_only_inspect_routes() {
     f.flags.active.store(false, SeqCst);
     assert_eq!(f.call("GET", &format!("{MANAGE}/{PACKAGE}/{digest}"), ADMIN, "", None).await.0, 200);
     assert_eq!(f.call("GET", &format!("{MANAGE}/{PACKAGE}/access"), ADMIN, "", None).await.0, 200);
+}
+
+/// Criterion 4. The approval of the installed version is valid for nothing else.
+#[tokio::test]
+async fn each_changed_part_needs_a_new_approval() {
+    type Change = fn(&mut Value);
+    // Each change to the manifest, with the same change to a new approval.
+    let cases: [(&str, Change, Change); 5] = [
+        ("one byte", |m| m["label"] = json!("CanLII researcH"), |_| {}),
+        (
+            "link host",
+            |m| m["link_hosts"] = json!(["www.canlii.org", "other.example"]),
+            |a| a["link_hosts"] = json!(["www.canlii.org", "other.example"]),
+        ),
+        ("operation", |m| m["actions"][0]["operation"] = json!("canlii.other"), |a| a["grants"][0]["operation"] = json!("canlii.other")),
+        ("effect", |m| m["actions"][0]["effect"] = json!("write"), |a| a["grants"][0]["effect"] = json!("write")),
+        (
+            "action",
+            |m| {
+                m["actions"][0]["id"] = json!("find");
+                m["pane"][2]["action"] = json!("find");
+                m["pane"][3]["action"] = json!("find");
+            },
+            |a| a["grants"][0]["action"] = json!("find"),
+        ),
+    ];
+    let fixtures: Value = serde_json::from_str(APPROVALS).unwrap();
+    for (name, change_manifest, change_approval) in cases {
+        let f = Fixture::new();
+        let (digest, approval) = f.staged_ready(false).await;
+        let mut manifest: Value = serde_json::from_str(fixtures["manifests"]["existing_read"].as_str().unwrap()).unwrap();
+        change_manifest(&mut manifest);
+        let (status, uploaded) = f.call("POST", MANAGE, ADMIN, &manifest.to_string(), None).await;
+        assert_eq!(status, 201, "{name}: {uploaded}");
+        let changed = uploaded["digest"].as_str().unwrap().to_owned();
+        assert_ne!(changed, digest, "{name}");
+        // The old approval is refused, also with only its digest corrected.
+        assert_ne!(f.approve(&changed, &approval).await, 204, "{name}");
+        let mut new = approval.clone();
+        new["manifest_sha256"] = json!(changed);
+        if name != "one byte" {
+            assert_ne!(f.approve(&changed, &new).await, 204, "{name}: approval of the old values");
+        }
+        assert_ne!(f.enable(&changed).await, 204, "{name}: enabled without an approval");
+        // The approved version stays in service.
+        assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 200, "{name}");
+        // Only the missing approval stopped the change.
+        change_approval(&mut new);
+        assert_eq!(f.approve(&changed, &new).await, 204, "{name}");
+        assert_eq!(f.enable(&changed).await, 204, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_changed_destination_stops_calls_until_a_new_approval() {
+    let f = Fixture::new();
+    let (digest, mut approval) = f.staged_ready(false).await;
+    let detail = format!("{MANAGE}/{PACKAGE}/{digest}");
+    f.flags.moved.store(true, SeqCst);
+    assert_eq!(f.call("GET", &detail, ADMIN, "", None).await.1["approval_current"], false);
+    assert_eq!(f.call("GET", DISCOVER, STAFF_TOKEN, "", None).await.1, json!({"packages": []}));
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 403);
+    assert_ne!(f.enable(&digest).await, 204);
+    assert_ne!(f.approve(&digest, &approval).await, 204);
+    assert_eq!(f.flags.calls.load(SeqCst), 0);
+    approval["backend"]["destination"] = json!(MOVED);
+    assert_eq!(f.approve(&digest, &approval).await, 204);
+    assert_eq!(f.enable(&digest).await, 204);
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 200);
+}
+
+/// This service does not run containers yet, so it approves and enables no image digest at all.
+/// The contract crate tests that an approval of one image digest does not match another.
+#[tokio::test]
+async fn a_container_package_cannot_be_approved_or_enabled_yet() {
+    let f = Fixture::new();
+    f.flags.active.store(true, SeqCst);
+    let fixtures: Value = serde_json::from_str(APPROVALS).unwrap();
+    let raw = fixtures["manifests"]["container_read"].as_str().unwrap();
+    let approval = &fixtures["reference_approvals"]["container_read"];
+    let digest = f.call("POST", MANAGE, ADMIN, raw, None).await.1["digest"].as_str().unwrap().to_owned();
+    assert_eq!(approval["manifest_sha256"], json!(digest));
+    assert_eq!(f.approve(&digest, approval).await, 404);
+    assert_eq!(f.enable(&digest).await, 404);
+}
+
+/// Criterion 5. A change after the read, and before the reply, stops the disclosure.
+#[tokio::test]
+async fn discovery_rechecks_everything_before_disclosure() {
+    let view = format!("{DISCOVER}/{PACKAGE}");
+    let sql = |db: &PathBuf, statement: &'static str| -> BeforeDisclosure {
+        let db = db.clone();
+        Box::new(move |_| {
+            assert_eq!(rusqlite::Connection::open(db).unwrap().execute(statement, []).unwrap(), 1);
+            Ok(())
+        })
+    };
+    // Each change, then the expected status of the list and of the details.
+    for (name, list, detail) in [
+        ("signed out", 403, 403),
+        ("module expired", 503, 503),
+        ("access removed", 200, 403),
+        ("disabled", 200, 403),
+        ("other version enabled", 200, 404),
+        ("destination changed", 200, 403),
+    ] {
+        for (path, expected) in [(DISCOVER, list), (view.as_str(), detail)] {
+            let f = Fixture::new();
+            f.staged_ready(false).await;
+            let (status, before) = f.call("GET", path, STAFF_TOKEN, "", None).await;
+            assert!(status == 200 && before.to_string().contains("CanLII research"), "{name}: {before}");
+            let change: BeforeDisclosure = match name {
+                "signed out" => Box::new(|_| Err(Failure::Denied)),
+                "module expired" => Box::new(|flags| {
+                    flags.active.store(false, SeqCst);
+                    Ok(())
+                }),
+                "access removed" => sql(&f.db, "DELETE FROM access_grants"),
+                "disabled" => sql(&f.db, "UPDATE installs SET state='disabled'"),
+                "other version enabled" => sql(&f.db, "UPDATE installs SET epoch=epoch+1"),
+                _ => Box::new(|flags| {
+                    flags.moved.store(true, SeqCst);
+                    Ok(())
+                }),
+            };
+            *f.flags.before_disclosure.lock().unwrap() = Some(change);
+            let (status, body) = f.call("GET", path, STAFF_TOKEN, "", None).await;
+            assert!(f.flags.before_disclosure.lock().unwrap().is_none(), "{name}: no check before disclosure");
+            assert_eq!(status, expected, "{name}: {path}: {body}");
+            if status == 200 {
+                assert_eq!(body, json!({"packages": []}), "{name}");
+            }
+            assert!(!body.to_string().contains("CanLII research") && !body.to_string().contains("internal.example"), "{name}: {body}");
+        }
+    }
+}
+
+/// An unusable body gets no different answer until the caller passes each access check.
+#[tokio::test]
+async fn staff_actions_check_access_before_the_body() {
+    let f = Fixture::new();
+    f.staged_ready(false).await;
+    let confirm = format!("{ACTION}/confirm");
+    let large = "x".repeat(2 * 1024 * 1024);
+    for path in [ACTION, confirm.as_str()] {
+        for (kind, data) in [("text/plain", REQUEST), ("application/json", large.as_str())] {
+            for (token, active, expected) in [("unknown", true, 403), (OTHER_TOKEN, true, 403), (STAFF_TOKEN, false, 503), (STAFF_TOKEN, true, 400)] {
+                f.flags.active.store(active, SeqCst);
+                let request = Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", kind)
+                    .header("linchpin-plugin-revision", "none")
+                    .body(Body::from(data.to_owned()))
+                    .unwrap();
+                let status = f.app.clone().oneshot(request).await.unwrap().status().as_u16();
+                assert_eq!(status, expected, "{path} {kind} {token} {active}");
+            }
+        }
+    }
+    assert_eq!(f.flags.calls.load(SeqCst), 0);
 }

@@ -201,7 +201,7 @@ async fn confirm(State(service): State<Arc<Service>>, Path((package, action)): P
     let data = body(&parts.headers, stream).await;
     response(move || {
         service
-            .confirm(&bearer(&parts.headers)?, &package, &action, &data?, shown_revision(&parts.headers))
+            .confirm(&bearer(&parts.headers)?, &package, &action, data, shown_revision(&parts.headers))
             .map(|confirmation| reply(200, json!({"confirmation": confirmation})))
     })
     .await
@@ -212,7 +212,7 @@ async fn run(State(service): State<Arc<Service>>, Path((package, action)): Path<
     let data = body(&parts.headers, stream).await;
     response(move || {
         let confirmation = single_header(&parts.headers, HeaderName::from_static("linchpin-plugin-confirmation"));
-        let (status, result) = service.run(&bearer(&parts.headers)?, &package, &action, &data?, confirmation, shown_revision(&parts.headers))?;
+        let (status, result) = service.run(&bearer(&parts.headers)?, &package, &action, data, confirmation, shown_revision(&parts.headers))?;
         Ok(reply(status, wire_result(result)))
     })
     .await
