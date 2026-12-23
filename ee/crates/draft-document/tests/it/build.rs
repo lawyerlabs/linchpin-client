@@ -225,4 +225,5 @@ fn the_signature_block_stays_on_one_page() {
     assert!(last > first + 5);
     assert!(all[first..last].iter().all(|p| p.props.keep_next == Some(true)));
     assert_ne!(all[last].props.keep_next, Some(true), "the list of other lawyers can go to the next page");
+    assert_eq!(all[last + 1].props.keep_next, Some(true), "TO: stays with its list");
 }

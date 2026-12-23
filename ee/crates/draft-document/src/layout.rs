@@ -179,7 +179,9 @@ fn signature_blocks(input: &Input, values: &Resolved, ids: &mut Ids) -> Result<B
     }
     let others = values.text.get("other_lawyers").ok_or_else(|| Refused::new("missing_value", "other_lawyers"))?;
     if !others.is_empty() {
-        blocks.push(para_block(line("TO:", Align::Left, CharProps::default())));
+        let mut to = line("TO:", Align::Left, CharProps::default());
+        to.props.keep_next = Some(true);
+        blocks.push(para_block(to));
         blocks.push(para_block(field_line("", "other_lawyers", "", Align::Left, input, values, ids)?));
     }
     Ok(part("signature_block", blocks, ids))
