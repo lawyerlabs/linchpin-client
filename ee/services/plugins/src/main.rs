@@ -1,6 +1,6 @@
 use linchpin_plugins_service::{
     Service, routes,
-    runtime::{Config, Runtime},
+    runtime::{Config, Runtime, lock_state},
 };
 use std::{path::Path, sync::Arc};
 
@@ -23,6 +23,7 @@ async fn run(path: &Path) -> Result<(), ()> {
     let database = config.database.clone();
     let mount = config.canlii_key_mount.clone();
     let runtime = Runtime::new(config).map_err(|_| ())?;
+    let _state_lock = lock_state(&database).map_err(|_| ())?;
     let service = Arc::new(
         match mount {
             Some(mount) => Service::open_with_mount(&database, runtime, &mount),

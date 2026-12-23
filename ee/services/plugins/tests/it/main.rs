@@ -928,6 +928,40 @@ async fn startup_deletes_returned_keys_of_removed_installs_without_a_mount() {
     assert!(key_files(&f.db).is_empty());
 }
 
+#[test]
+fn second_process_start_is_refused_before_it_touches_key_files() {
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    let db = path("plugins.sqlite");
+    let mount = path("canlii-mount");
+    std::fs::create_dir(&mount).unwrap();
+    std::fs::write(mount.join("canlii"), "current-fake").unwrap();
+    std::fs::write(path("management"), "a".repeat(64)).unwrap();
+    std::fs::write(path("staff"), "b".repeat(64)).unwrap();
+    // Port 0 would let the process listen, so the port is one that this test holds.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = json!({
+        "listen": port.local_addr().unwrap(), "database": db, "auth_origin": "https://auth.example",
+        "auth_installation_id": format!("lpa_{}", "1".repeat(32)),
+        "product_installation_id": format!("lps_{}", "2".repeat(32)),
+        "management_credential_file": path("management"), "staff_credential_file": path("staff"),
+        "deployment_id": "33333333-3333-4333-8333-333333333333", "receipt_file": path("receipt"),
+        "receipt_keys": {"test": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}, "backends": {}, "canlii_key_mount": mount,
+    });
+    std::fs::write(path("config.json"), config.to_string()).unwrap();
+    let start = || Command::new(env!("CARGO_BIN_EXE_linchpin-plugins-service")).arg(path("config.json")).output().unwrap();
+
+    let lock = linchpin_plugins_service::runtime::lock_state(&db).unwrap();
+    assert!(!start().status.success());
+    assert_eq!(std::fs::read_to_string(mount.join("canlii")).unwrap(), "current-fake");
+    assert!(!db.exists());
+    drop(lock);
+    // Without the lock the same configuration reaches startup, which removes the unowned copy.
+    assert!(!start().status.success());
+    assert!(!mount.join("canlii").exists());
+}
+
 // --- Container test (ignored: needs Docker + linchpin-canlii:local) ---
 #[cfg(unix)]
 struct ContainerGuard(Vec<String>);
