@@ -1,4 +1,4 @@
-# Docker Desktop staff node. Apply alongside compose.yaml with --project-directory.
+# Docker Desktop staff node. Apply after compose.yaml; desktop.env does this. See DESKTOP.md.
 services:
   edge: !override
     image: tailscale/tailscale@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45
@@ -6,7 +6,7 @@ services:
     environment:
       TS_HOSTNAME: ${TS_HOSTNAME:?set TS_HOSTNAME}
       TS_STATE_DIR: /var/lib/tailscale
-      TS_SOCKET: /tmp/tailscaled.sock
+      TS_SOCKET: /run/linchpin-tailscale/tailscaled.sock
       TS_AUTH_ONCE: "true"
       TS_BOOT_TIMEOUT: 5m
       TS_USERSPACE: "true"
@@ -16,6 +16,7 @@ services:
     security_opt: [no-new-privileges:true]
     volumes:
       - tailnet-state:/var/lib/tailscale
+      - tailnet-socket:/run/linchpin-tailscale
       - ./serve.json:/etc/linchpin/serve.json:ro
     restart: unless-stopped
 
@@ -28,7 +29,14 @@ services:
     volumes: !override
       - app-config:/instance/config:ro
 
+  # The guided setup. It asks its questions in the terminal and prints the first
+  # administrator's link, so no log keeps its output.
   init:
+    build:
+      context: ../..
+      dockerfile: deploy/compose/Dockerfile.desktop
+    depends_on: [edge]
+    logging: {driver: none}
     user: "0:0"
     cap_add: [CHOWN, SETUID, SETGID]
     entrypoint: [/usr/bin/python3, /instance/desktop-setup.py]
@@ -39,9 +47,16 @@ services:
       - auth-config:/instance/config
       - app-config:/instance/app
       - setup-data:/instance/setup
+      - tailnet-socket:/run/linchpin-tailscale:ro
+
+  admin-link:
+    volumes: !override
+      - auth-config:/instance/config:ro
+      - auth-state:/instance/state
 
 volumes:
   tailnet-state: {}
+  tailnet-socket: {}
   auth-state: {}
   auth-config: {}
   app-config: {}
