@@ -400,7 +400,7 @@ fn matches(format: Format, text: &str) -> bool {
                 && (7..=15).contains(&number.chars().filter(char::is_ascii_digit).count())
         }
         Format::LsoNumber => {
-            let digits = |t: &str| (4..=6).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit());
+            let digits = |t: &str| (4..=8).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit());
             text.strip_prefix('P').is_some_and(digits) || text.strip_suffix(|c: char| c.is_ascii_uppercase()).is_some_and(digits)
         }
     }

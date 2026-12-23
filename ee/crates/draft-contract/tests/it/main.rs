@@ -361,6 +361,15 @@ fn each_invalid_value_fails_for_its_own_reason_and_is_not_repeated() {
     }
 }
 
+#[test]
+fn the_shortest_and_longest_lso_numbers_pass() {
+    let mut case = Case::new("affidavit");
+    for number in ["0000A", "00000000A", "P0000", "P00000000"] {
+        case.proceeding.insert("lawyer_lso_number".into(), json!(number));
+        case.contract.check_proceeding(&case.proceeding).unwrap_or_else(|p| panic!("{number}: {p:?}"));
+    }
+}
+
 /// A release list with one entry for the synthetic affidavit.
 fn entry() -> Value {
     json!({
