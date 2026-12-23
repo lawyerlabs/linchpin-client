@@ -4,7 +4,7 @@ This contract says which fields all documents share, which layout parts use them
 content a release can hold. [ADR 0026](../../../docs/adr/linchpin/0026-draft-app-plugin.md) gives the reasons.
 
 **State:** The shipped release has no documents. The fixtures are synthetic and are not approved
-wording. A lawyer has not approved the field list yet.
+wording. A lawyer approved the shared field list on 2026-12-23 (lawyerlabs/linchpin-ops#82).
 
 | File | Purpose |
 |---|---|
@@ -47,6 +47,7 @@ the fixture documents.
 A party that is not in the proceeding any more counts as missing.
 
 The format checks find typing mistakes. They do not prove that an email address or LSO number exists.
+An LSO number is 4 to 8 digits and a capital letter (`12345A`), or `P` and 4 to 8 digits (`P12345`).
 
 ## What applies
 

@@ -91,6 +91,8 @@
     {"name": "no domain in email", "document_type": "affidavit", "where": "proceeding", "key": "lawyer_email", "value": "lawyer@example", "field": "lawyer_email", "code": "format"},
     {"name": "letters in telephone", "document_type": "affidavit", "where": "proceeding", "key": "lawyer_phone", "value": "call me", "field": "lawyer_phone", "code": "format"},
     {"name": "LSO number too short", "document_type": "affidavit", "where": "proceeding", "key": "lawyer_lso_number", "value": "123A", "field": "lawyer_lso_number", "code": "format"},
+    {"name": "LSO number too long", "document_type": "affidavit", "where": "proceeding", "key": "lawyer_lso_number", "value": "123456789A", "field": "lawyer_lso_number", "code": "format"},
+    {"name": "LSO number without a letter", "document_type": "affidavit", "where": "proceeding", "key": "lawyer_lso_number", "value": "123456", "field": "lawyer_lso_number", "code": "format"},
     {"name": "row without a name", "document_type": "affidavit", "where": "proceeding", "key": "other_lawyers", "value": [{"address": "1 Test Street"}], "field": "other_lawyers.0.name", "code": "empty"},
     {"name": "unknown column", "document_type": "affidavit", "where": "proceeding", "key": "other_lawyers", "value": [{"name": "A", "address": "B", "fax": "1"}], "field": "other_lawyers.0", "code": "unknown_field"},
     {"name": "bad email in a row", "document_type": "affidavit", "where": "proceeding", "key": "other_lawyers", "value": [{"name": "A", "address": "B", "email": "x"}], "field": "other_lawyers.0.email", "code": "format"},
