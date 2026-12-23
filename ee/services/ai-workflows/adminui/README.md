@@ -100,18 +100,20 @@ The script creates a disposable local certificate, installation and synthetic se
 From this directory, open `public/index.html` in a browser, or serve **only** `public/` on loopback:
 
 ```sh
-python3 -m http.server 8052 --bind 127.0.0.1 --directory public
+preview_dir=$(mktemp -d)
+cp public/*.html public/settings.css ../../../../assets/browser-tokens.css "$preview_dir/"
+python3 -m http.server 8052 --bind 127.0.0.1 --directory "$preview_dir"
 ```
 
 Then visit `http://127.0.0.1:8052/`. The preview uses local HTTP for layout checks only; real setup and sign-in require a supported passkey browser and the configured HTTPS hostname.
 
 ## Reuse and provenance
 
-The shared `public/settings.css` defines a compact token set, centered entry panel, and two-column settings shell that collapses to a directory above content on smaller screens. The directory is ordinary fragment navigation, not a tab widget: native links, focusable headings, and a skip link work without JavaScript.
+The console serves the repository’s `assets/browser-tokens.css` before `public/settings.css`. The console stylesheet defines a centered entry panel and a two-column settings shell that collapses to a directory above content on smaller screens. The directory is ordinary fragment navigation, not a tab widget: native links, focusable headings, and a skip link work without JavaScript.
 
 Visual reference: first-party `lawyerlabs/linchpin` (`app-linchpin` checkout) at `c571a14e45b2da8c84dbf83097a0c8272cc28f64`:
 
-- `frontend/src/tailwind.css` and `frontend/src/app.css`: white and cool neutral surfaces, navy accent, focus ring, spacing steps, type hierarchy and touch target. This stylesheet uses selected design values under local CSS names; it ships no font or theme dependency and uses the browser’s system sans fallback.
+- `frontend/src/tailwind.css` and `frontend/src/app.css`: white and cool neutral surfaces, navy accent, focus ring, spacing steps, type hierarchy and touch target. The console uses the shared browser roles and falls back to system sans when Geist is unavailable.
 - `frontend/src/lib/components/settings/{SettingsShell,SettingsDirectory,SettingsPageFrame}.svelte`: grouped directory, desktop sidebar and padded content frame.
 - `frontend/src/routes/login/+page.svelte` and `frontend/src/lib/components/settings/{PersonalPasskeys,ProviderKeys}.svelte`: centered sign-in, passkey management and provider status/action layout.
 

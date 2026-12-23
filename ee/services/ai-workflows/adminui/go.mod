@@ -6,6 +6,7 @@ require (
 	github.com/OpenRouterTeam/go-sdk v0.9.198
 	github.com/fxamacker/cbor/v2 v2.9.4
 	github.com/go-webauthn/webauthn v0.18.2
+	github.com/lawyerlabs/linchpin-client/assets v0.0.0
 	golang.org/x/sys v0.48.0
 )
 
@@ -24,3 +25,5 @@ require (
 )
 
 replace github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows => ..
+
+replace github.com/lawyerlabs/linchpin-client/assets => ../../../../assets

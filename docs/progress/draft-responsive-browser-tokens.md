@@ -14,3 +14,8 @@ preservation on refused Apply. It checked editor width, no horizontal overflow,
 and keyboard tabbing in the field panel at 640, 390, and 320 CSS pixels. No CSP,
 page, or cross-origin request errors were reported. This was the embedded-demo
 check, not the full Draft investigation or a browser-zoom qualification.
+
+A separate Chromium run used the browser's tab zoom API at 200% with dark
+appearance and the loaded editor. The logical width changed from 1440px to
+720px, the editor and fields stacked, the page matched the viewport width, and
+Apply took keyboard focus. The field panel resolved to the shared dark surface.
