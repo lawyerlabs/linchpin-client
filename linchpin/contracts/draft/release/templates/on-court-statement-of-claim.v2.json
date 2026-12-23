@@ -1,0 +1,234 @@
+{
+  "template": {
+    "slug": "on-court-statement-of-claim",
+    "name": "Statement of Claim",
+    "description": "Ontario court document: Statement of Claim.",
+    "matter_type_code": "21",
+    "review_status": "unreviewed",
+    "metadata": {
+      "schema": "court-template/v1",
+      "template_version": 2,
+      "document_type": "statement_of_claim",
+      "title": "STATEMENT OF CLAIM",
+      "court_level": "onsc",
+      "form": {
+        "number": "14A",
+        "version_date": "2014-06-09",
+        "source_url": "https://ontariocourtforms.on.ca/static/media/uploads/courtforms/civil/14a/rcp-e-14a-0614.docx"
+      },
+      "layout_parts": [
+        "court_heading",
+        "body",
+        "signature_block",
+        "backsheet"
+      ],
+      "numbering": "document",
+      "shared": {
+        "uses": [],
+        "requires": [],
+        "fixed": {
+          "proceeding_type": "action"
+        }
+      },
+      "inputs": [
+        {
+          "key": "costs_amount",
+          "type": "money",
+          "label": "Costs amount for money-only notice",
+          "group": "Claim notices",
+          "required": false,
+          "help": "Only used when the money-only notice is included."
+        },
+        {
+          "key": "court_office_address",
+          "type": "lines",
+          "label": "Address of court office",
+          "group": "Court office",
+          "required": false,
+          "help": "Leave empty to write it by hand."
+        }
+      ],
+      "review": null
+    }
+  },
+  "blocks": [
+    {
+      "slug": "on-court-statement-of-claim-b001",
+      "kind": "paragraph",
+      "text": "TO THE DEFENDANT:",
+      "include": "always",
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-statement-of-claim-b002",
+      "kind": "paragraph",
+      "text": "A LEGAL PROCEEDING HAS BEEN COMMENCED AGAINST YOU by the Plaintiff. The Claim made against you is set out in the following pages.",
+      "include": "always",
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-statement-of-claim-b003",
+      "kind": "paragraph",
+      "text": "IF YOU WISH TO DEFEND THIS PROCEEDING, you or an Ontario lawyer acting for you must prepare a Statement of Defence in Form 18A prescribed by the Rules of Civil Procedure, serve it on the Plaintiff’s lawyer or, where the Plaintiff does not have a lawyer, serve it on the Plaintiff, and file it, with proof of service in this court office, WITHIN TWENTY DAYS after this Statement of Claim is served on you, if you are served in Ontario.",
+      "include": "always",
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-statement-of-claim-b004",
+      "kind": "paragraph",
+      "text": "If you are served in another province or territory of Canada or in the United States of America, the period for serving and filing your Statement of Defence is forty days. If you are served outside Canada and the United States of America, the period is sixty days.",
+      "include": "always",
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-statement-of-claim-b005",
+      "kind": "paragraph",
+      "text": "Instead of serving and filing a Statement of Defence, you may serve and file a Notice of Intent to Defend in Form 18B prescribed by the Rules of Civil Procedure. This will entitle you to ten more days within which to serve and file your Statement of Defence.",
+      "include": "always",
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-statement-of-claim-b006",
+      "kind": "paragraph",
+      "text": "IF YOU FAIL TO DEFEND THIS PROCEEDING, JUDGMENT MAY BE GIVEN AGAINST YOU IN YOUR ABSENCE AND WITHOUT FURTHER NOTICE TO YOU. IF YOU WISH TO DEFEND THIS PROCEEDING BUT ARE UNABLE TO PAY LEGAL FEES, LEGAL AID MAY BE AVAILABLE TO YOU BY CONTACTING A LOCAL LEGAL AID OFFICE.",
+      "include": "always",
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-statement-of-claim-money-only",
+      "kind": "paragraph",
+      "text": "IF YOU PAY THE PLAINTIFF’S CLAIM, and {{costs_amount}} for costs, within the time for serving and filing your statement of defence you may move to have this proceeding dismissed by the court.  If you believe the amount claimed for costs is excessive, you may pay the plaintiff’s claim and $400 for costs and have the costs assessed by the court.",
+      "include": "optional",
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-statement-of-claim-b007",
+      "kind": "paragraph",
+      "text": "TAKE NOTICE: THIS ACTION WILL AUTOMATICALLY BE DISMISSED if it has not been set down for trial or terminated by any means within five years after the action was commenced unless otherwise ordered by the court.",
+      "include": "always",
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-statement-of-claim-issued-by",
+      "kind": "paragraph",
+      "text": "Date __________________________ Issued by __________________________",
+      "locked": true,
+      "include": "always",
+      "numbered": false
+    },
+    {
+      "slug": "on-court-statement-of-claim-issued-registrar",
+      "kind": "paragraph",
+      "text": "Local registrar",
+      "locked": true,
+      "include": "always",
+      "numbered": false
+    },
+    {
+      "slug": "on-court-statement-of-claim-issued-court-office",
+      "kind": "paragraph",
+      "text": "Address of court office: {{court_office_address}}",
+      "locked": true,
+      "include": "always",
+      "numbered": false
+    },
+    {
+      "slug": "on-court-statement-of-claim-rule76",
+      "kind": "paragraph",
+      "text": "THIS ACTION IS BROUGHT AGAINST YOU UNDER THE SIMPLIFIED PROCEDURE PROVIDED IN RULE 76 OF THE RULES OF CIVIL PROCEDURE.",
+      "include": "optional",
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-statement-of-claim-b008",
+      "kind": "heading",
+      "text": "CLAIM",
+      "include": "always",
+      "level": 1,
+      "locked": false
+    },
+    {
+      "slug": "on-court-statement-of-claim-relief",
+      "kind": "paragraph",
+      "text": "The Plaintiff claims:",
+      "include": "always",
+      "numbered": true,
+      "level": 1,
+      "locked": true
+    },
+    {
+      "slug": "on-court-statement-of-claim-relief-prompt",
+      "kind": "prompt",
+      "text": "State the precise relief claimed, in numbered paragraphs. Include interest, costs or any other relief only if it applies to this claim; do not plead alternative interest bases together by default.",
+      "include": "always",
+      "numbered": true,
+      "level": 2
+    },
+    {
+      "slug": "on-court-statement-of-claim-parties",
+      "kind": "heading",
+      "text": "THE PARTIES",
+      "include": "suggested",
+      "level": 1,
+      "locked": false
+    },
+    {
+      "slug": "on-court-statement-of-claim-parties-prompt",
+      "kind": "prompt",
+      "text": "State the identity and relevant role of each party, in numbered paragraphs. Do not assume a party is a corporation or holds any particular role.",
+      "include": "always",
+      "numbered": true,
+      "level": 1
+    },
+    {
+      "slug": "on-court-statement-of-claim-facts",
+      "kind": "heading",
+      "text": "MATERIAL FACTS",
+      "include": "suggested",
+      "level": 1,
+      "locked": false
+    },
+    {
+      "slug": "on-court-statement-of-claim-facts-prompt",
+      "kind": "prompt",
+      "text": "Set out in separate, consecutively numbered paragraphs each allegation of material fact relied on to substantiate the claim. Do not plead debt, breach, demand or default facts unless they apply to this claim.",
+      "include": "always",
+      "numbered": true,
+      "level": 1
+    },
+    {
+      "slug": "on-court-statement-of-claim-legal-bases",
+      "kind": "heading",
+      "text": "LEGAL BASES",
+      "include": "suggested",
+      "level": 1,
+      "locked": false
+    },
+    {
+      "slug": "on-court-statement-of-claim-legal-bases-prompt",
+      "kind": "prompt",
+      "text": "State the legal basis or bases relied on, in numbered paragraphs, only as they apply to the facts pleaded. Do not assume breach of contract, unjust enrichment, or any other cause of action.",
+      "include": "always",
+      "numbered": true,
+      "level": 1
+    },
+    {
+      "slug": "on-court-statement-of-claim-rule17-prompt",
+      "kind": "prompt",
+      "text": "State the facts, and the specific provisions of Rule 17, relied on in support of service outside Ontario without a court order.",
+      "include": "optional",
+      "numbered": true,
+      "level": 1,
+      "label": "Service outside Ontario"
+    }
+  ]
+}

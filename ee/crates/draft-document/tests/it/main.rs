@@ -2,6 +2,7 @@
 
 mod apply;
 mod build;
+mod shipped;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -41,7 +42,7 @@ impl Case {
         let template = Template::read(&contract, &fixture(&format!("templates/{slug}.v1.json"))).unwrap();
         let layout = template.built_parts().map(|p| (p.clone(), 1)).collect();
         let approval = Approval { reviewer: "Synthetic Reviewer".into(), date: "2026-12-23".into(), example_sha256: "0".repeat(64) };
-        let document = Document { template, layout, offered: true, approval };
+        let document = Document { template, layout, offered: true, approval: Some(approval) };
         let kept = default_blocks(&document);
         let object = |v: Value| v.as_object().unwrap().clone();
         Case { contract, document, proceeding: object(json("proceeding.json")), details: object(json("details.json")[kind].clone()), kept }

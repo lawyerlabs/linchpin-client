@@ -110,10 +110,19 @@ impl Contract {
             if let Some(id) = answered {
                 out.choices.insert(f.key.clone(), id.clone());
             }
+            let source = if own { details } else { proceeding };
             let (text, empty) = match f.kind {
                 FieldType::Choice => (answered.and_then(|id| f.option(id)).and_then(|o| o.text.clone()).unwrap_or_default(), answered.is_none()),
                 FieldType::Party => {
-                    let text = details.get(&f.key).map(|v| party(v, kind, names)).unwrap_or_default();
+                    let text = source.get(&f.key).map(|v| party(v, kind, names)).unwrap_or_default();
+                    (text.clone(), text.is_empty())
+                }
+                FieldType::Records => {
+                    let mut stale_rows = Vec::new();
+                    let text = records_text(f, source.get(&f.key), kind, names, &mut stale_rows);
+                    for (i, col) in stale_rows {
+                        out.missing.push(format!("{}.{i}.{col}", f.key));
+                    }
                     (text.clone(), text.is_empty())
                 }
                 _ => {
@@ -122,7 +131,7 @@ impl Contract {
                 }
             };
             // A party that is not in the proceeding any more is a mistake, not an empty blank.
-            let stale = f.kind == FieldType::Party && empty && details.get(&f.key).is_some_and(|v| !v.is_null());
+            let stale = f.kind == FieldType::Party && empty && source.get(&f.key).is_some_and(|v| !v.is_null());
             let required = f.required || template.shared.requires.contains(&f.key) || stale;
             if required && empty {
                 out.missing.push(f.key.clone());
@@ -231,6 +240,38 @@ fn unknown<'a>(values: &Values, fields: impl Iterator<Item = &'a Field>) -> Vec<
     let extra = values.keys().filter(|k| !known.contains(k.as_str()));
     // The name of an unknown field comes from outside, so it is not repeated.
     extra.map(|_| Problem { field: String::new(), code: "unknown_field" }).collect()
+}
+
+/// Records text with party columns resolved against the proceeding. Values were already checked;
+/// a party column that resolves empty but was entered is stale and reported by row and column.
+fn records_text<'a>(f: &Field, value: Option<&Value>, kind: &str, names: impl Fn(&str) -> &'a [Value], stale: &mut Vec<(usize, String)>) -> String {
+    let Some(rows) = value.and_then(Value::as_array) else { return String::new() };
+    let mut out = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let Some(row) = row.as_object() else { continue };
+        let mut cells = BTreeMap::new();
+        for c in &f.columns {
+            let text = match c.kind {
+                FieldType::Party => match row.get(&c.key).filter(|v| !v.is_null()) {
+                    Some(v) => {
+                        let t = party(v, kind, &names);
+                        if t.is_empty() {
+                            stale.push((i, c.key.clone()));
+                        }
+                        t
+                    }
+                    None => String::new(),
+                },
+                _ => {
+                    let mut scratch = Vec::new();
+                    check(c, row.get(&c.key), "", &mut scratch)
+                }
+            };
+            cells.insert(c.key.as_str(), text);
+        }
+        out.push(person(&cells));
+    }
+    out.join("\n\n")
 }
 
 /// The text of one value; empty if there is none, or if it is refused.

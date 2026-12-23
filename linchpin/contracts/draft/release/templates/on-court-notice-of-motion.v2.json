@@ -1,0 +1,450 @@
+{
+  "template": {
+    "slug": "on-court-notice-of-motion",
+    "name": "Notice of Motion",
+    "description": "Ontario court document: Notice of Motion.",
+    "matter_type_code": "21",
+    "review_status": "unreviewed",
+    "metadata": {
+      "schema": "court-template/v1",
+      "template_version": 2,
+      "document_type": "notice_of_motion",
+      "title": "NOTICE OF MOTION",
+      "court_level": "onsc",
+      "form": {
+        "number": "37A",
+        "version_date": "2020-09-01",
+        "source_url": "https://ontariocourtforms.on.ca/static/media/uploads/courtforms/civil/37a/rcp-e-37a-0920.docx"
+      },
+      "layout_parts": [
+        "court_heading",
+        "body",
+        "signature_block",
+        "backsheet"
+      ],
+      "numbering": "section",
+      "shared": {
+        "uses": [],
+        "requires": [
+          "court_file_number"
+        ]
+      },
+      "inputs": [
+        {
+          "key": "moving_party",
+          "type": "party",
+          "label": "Who makes the motion?",
+          "group": "Moving party",
+          "required": true
+        },
+        {
+          "key": "hearing_timing",
+          "type": "choice",
+          "label": "When is the hearing?",
+          "group": "Hearing",
+          "required": true,
+          "options": [
+            {
+              "id": "set_date",
+              "label": "Date and time set"
+            },
+            {
+              "id": "registrar",
+              "label": "Day to be set by the registrar"
+            }
+          ]
+        },
+        {
+          "key": "hearing_date",
+          "type": "date",
+          "label": "Date",
+          "group": "Hearing",
+          "required": false
+        },
+        {
+          "key": "hearing_time",
+          "type": "time",
+          "label": "Time",
+          "group": "Hearing",
+          "required": false
+        },
+        {
+          "key": "hearing_method",
+          "type": "choice",
+          "label": "How will the motion be heard?",
+          "group": "Hearing",
+          "required": true,
+          "options": [
+            {
+              "id": "in_person",
+              "label": "In person"
+            },
+            {
+              "id": "video",
+              "label": "By video conference"
+            },
+            {
+              "id": "telephone",
+              "label": "By telephone conference"
+            },
+            {
+              "id": "writing",
+              "label": "In writing"
+            }
+          ]
+        },
+        {
+          "key": "writing_reason",
+          "type": "choice",
+          "label": "Why is it in writing?",
+          "group": "Hearing",
+          "required": true,
+          "applies_when": {
+            "hearing_method": [
+              "writing"
+            ]
+          },
+          "options": [
+            {
+              "id": "consent",
+              "label": "All parties consent"
+            },
+            {
+              "id": "unopposed",
+              "label": "No one opposes it"
+            },
+            {
+              "id": "no_notice",
+              "label": "It is made without notice"
+            },
+            {
+              "id": "opposed",
+              "label": "It is opposed"
+            }
+          ]
+        },
+        {
+          "key": "courthouse_address",
+          "type": "lines",
+          "label": "Courthouse address",
+          "group": "Hearing",
+          "required": false,
+          "help": "Include the courtroom if you know it."
+        },
+        {
+          "key": "video_details",
+          "type": "lines",
+          "label": "Video link and access code",
+          "group": "Hearing",
+          "required": false
+        },
+        {
+          "key": "telephone_details",
+          "type": "lines",
+          "label": "Telephone number and access code",
+          "group": "Hearing",
+          "required": false
+        },
+        {
+          "key": "affidavit_deponent",
+          "type": "text",
+          "label": "Who makes the affidavit?",
+          "group": "Affidavit in support",
+          "required": true
+        },
+        {
+          "key": "affidavit_date",
+          "type": "date",
+          "label": "Date of the affidavit",
+          "group": "Affidavit in support",
+          "required": false
+        }
+      ],
+      "review": null
+    }
+  },
+  "blocks": [
+    {
+      "slug": "on-court-notice-of-motion-opening",
+      "kind": "paragraph",
+      "text": "The {{moving_party}} will make a motion to the court on {{hearing_date}} at {{hearing_time}}, or as soon after that time as the motion can be heard.",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "hearing_timing": [
+            "set_date"
+          ]
+        }
+      }
+    },
+    {
+      "slug": "on-court-notice-of-motion-opening-registrar",
+      "kind": "paragraph",
+      "text": "The {{moving_party}} will make a motion to the court on a day to be set by the registrar.",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "hearing_timing": [
+            "registrar"
+          ]
+        }
+      }
+    },
+    {
+      "slug": "on-court-notice-of-motion-method",
+      "kind": "heading",
+      "text": "PROPOSED METHOD OF HEARING: The motion is to be heard",
+      "locked": true,
+      "level": 1,
+      "include": "always",
+      "label": "Method of hearing"
+    },
+    {
+      "slug": "on-court-notice-of-motion-writing-consent",
+      "kind": "paragraph",
+      "text": "In writing under subrule 37.12.1 (1) because it is on consent;",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "writing_reason": [
+            "consent"
+          ]
+        }
+      }
+    },
+    {
+      "slug": "on-court-notice-of-motion-writing-unopposed",
+      "kind": "paragraph",
+      "text": "In writing under subrule 37.12.1 (1) because it is unopposed;",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "writing_reason": [
+            "unopposed"
+          ]
+        }
+      }
+    },
+    {
+      "slug": "on-court-notice-of-motion-writing-no-notice",
+      "kind": "paragraph",
+      "text": "In writing under subrule 37.12.1 (1) because it is made without notice;",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "writing_reason": [
+            "no_notice"
+          ]
+        }
+      }
+    },
+    {
+      "slug": "on-court-notice-of-motion-writing-opposed",
+      "kind": "paragraph",
+      "text": "In writing as an opposed motion under subrule 37.12.1 (4);",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "writing_reason": [
+            "opposed"
+          ]
+        }
+      }
+    },
+    {
+      "slug": "on-court-notice-of-motion-in-person",
+      "kind": "paragraph",
+      "text": "In person;",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "hearing_method": [
+            "in_person"
+          ]
+        }
+      }
+    },
+    {
+      "slug": "on-court-notice-of-motion-telephone",
+      "kind": "paragraph",
+      "text": "By telephone conference;",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "hearing_method": [
+            "telephone"
+          ]
+        }
+      }
+    },
+    {
+      "slug": "on-court-notice-of-motion-video",
+      "kind": "paragraph",
+      "text": "By video conference.",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "hearing_method": [
+            "video"
+          ]
+        }
+      }
+    },
+    {
+      "slug": "on-court-notice-of-motion-location-in-person",
+      "kind": "paragraph",
+      "text": "at the following location: {{courthouse_address}}",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "hearing_method": [
+            "in_person"
+          ]
+        }
+      }
+    },
+    {
+      "slug": "on-court-notice-of-motion-location-telephone",
+      "kind": "paragraph",
+      "text": "at the following location: {{telephone_details}}",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "hearing_method": [
+            "telephone"
+          ]
+        }
+      }
+    },
+    {
+      "slug": "on-court-notice-of-motion-location-video",
+      "kind": "paragraph",
+      "text": "at the following location: {{video_details}}",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "hearing_method": [
+            "video"
+          ]
+        }
+      }
+    },
+    {
+      "slug": "on-court-notice-of-motion-relief",
+      "kind": "heading",
+      "text": "THE MOTION IS FOR",
+      "locked": true,
+      "level": 1,
+      "include": "always",
+      "label": "Relief sought"
+    },
+    {
+      "slug": "on-court-notice-of-motion-relief-prompt",
+      "kind": "prompt",
+      "text": "State the precise relief sought.",
+      "numbered": true,
+      "level": 1,
+      "include": "always"
+    },
+    {
+      "slug": "on-court-notice-of-motion-relief-costs",
+      "kind": "paragraph",
+      "text": "The costs of this motion;",
+      "locked": false,
+      "numbered": true,
+      "level": 1,
+      "include": "suggested"
+    },
+    {
+      "slug": "on-court-notice-of-motion-relief-other",
+      "kind": "paragraph",
+      "text": "Such further and other relief as this Honourable Court may consider just.",
+      "locked": false,
+      "numbered": true,
+      "level": 1,
+      "include": "suggested"
+    },
+    {
+      "slug": "on-court-notice-of-motion-grounds",
+      "kind": "heading",
+      "text": "THE GROUNDS FOR THE MOTION ARE",
+      "locked": true,
+      "level": 1,
+      "include": "always",
+      "label": "Grounds"
+    },
+    {
+      "slug": "on-court-notice-of-motion-grounds-prompt",
+      "kind": "prompt",
+      "text": "State the grounds to be argued. Refer to each statutory provision or rule relied on.",
+      "numbered": true,
+      "level": 1,
+      "include": "always"
+    },
+    {
+      "slug": "on-court-notice-of-motion-grounds-other",
+      "kind": "paragraph",
+      "text": "Such further and other grounds as the lawyers may advise.",
+      "locked": false,
+      "numbered": true,
+      "level": 1,
+      "include": "suggested"
+    },
+    {
+      "slug": "on-court-notice-of-motion-evidence",
+      "kind": "heading",
+      "text": "THE FOLLOWING DOCUMENTARY EVIDENCE will be used at the hearing of the motion:",
+      "locked": true,
+      "level": 1,
+      "include": "always",
+      "label": "Evidence"
+    },
+    {
+      "slug": "on-court-notice-of-motion-evidence-affidavit",
+      "kind": "paragraph",
+      "text": "The affidavit of {{affidavit_deponent}}, dated {{affidavit_date}};",
+      "locked": false,
+      "numbered": true,
+      "level": 1,
+      "include": "suggested"
+    },
+    {
+      "slug": "on-court-notice-of-motion-evidence-pleadings",
+      "kind": "paragraph",
+      "text": "The pleadings exchanged in this proceeding;",
+      "locked": false,
+      "numbered": true,
+      "level": 1,
+      "include": "optional"
+    },
+    {
+      "slug": "on-court-notice-of-motion-evidence-prompt",
+      "kind": "prompt",
+      "text": "List each other affidavit or document to be relied on.",
+      "numbered": true,
+      "level": 1,
+      "include": "optional"
+    },
+    {
+      "slug": "on-court-notice-of-motion-evidence-other",
+      "kind": "paragraph",
+      "text": "Such further and other evidence as the lawyers may advise and this Honourable Court may permit.",
+      "locked": false,
+      "numbered": true,
+      "level": 1,
+      "include": "suggested"
+    }
+  ]
+}
