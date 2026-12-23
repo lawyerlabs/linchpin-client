@@ -188,7 +188,7 @@ pub fn prepare_release(
 ) -> Result<PreparedImages, PullError> {
     use std::{io::Read, path::Path, process::Stdio};
 
-    if !release.is_published() {
+    if !release.is_published() || !release.windows_can_start() {
         return Err(PullError);
     }
     let folder = winsafe::SHGetKnownFolderPath(&winsafe::co::KNOWNFOLDERID::ProgramFiles, winsafe::co::KF::DEFAULT, None).map_err(|_| PullError)?;

@@ -549,3 +549,11 @@ fn v4_uses_v3_channel_and_payload_rules() {
     assert!(verify_configured_test(&synthetic_v4("published")).is_ok());
     assert!(verify_configured_test(&synthetic_v3("published")).is_ok());
 }
+
+#[test]
+fn windows_refuses_a_release_with_a_service_it_cannot_start() {
+    let v3 = verify(&signed_with_context(&v3_value().to_string(), &test_signer(), b"linchpin-release-v3\0")).unwrap();
+    let v4 = verify(&v4_envelope(&v4_value().to_string())).unwrap();
+    assert!(v3.windows_can_start());
+    assert!(!v4.windows_can_start());
+}

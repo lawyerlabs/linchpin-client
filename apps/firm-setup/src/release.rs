@@ -161,6 +161,12 @@ impl VerifiedRelease {
         image_roles_for_schema(self.manifest.schema).unwrap_or_default()
     }
 
+    /// Whether the Windows setup can start every service of this release. It cannot start the plugin
+    /// service yet, so it must refuse schema 4 before it changes anything.
+    pub fn windows_can_start(&self) -> bool {
+        self.image_roles() == IMAGE_ROLES
+    }
+
     pub(crate) fn manifest_hash(&self) -> [u8; 32] {
         self.manifest_hash
     }

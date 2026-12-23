@@ -18,6 +18,11 @@ are unchanged from schema 3.
   The configured path accepts schemas 3 and 4; the `windows-pilot` path still
   accepts schema 2 only.
 
+## Limit: Windows start
+
+The Windows setup verifies schema 4 but cannot start the plugin service yet. It refuses a schema 4 release before it
+downloads or changes anything. The feed must not move to schema 4 before a distributed setup can start the service.
+
 ## Rollout order
 
 1. Setup support for schema 4 ships in a schema-3 release first, so installed
