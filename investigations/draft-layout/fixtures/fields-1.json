@@ -12,5 +12,11 @@
   "deponent_name": "SAMPLE DEPONENT",
   "deponent_location": "Sampletown",
   "lawyer_name": "SAMPLE LAWYER",
-  "firm_name": "SAMPLE FIRM"
+  "firm_name": "SAMPLE FIRM",
+  "court_location": "Sampletown",
+  "lawyer_address": "1 Sample Street, Suite 100, Sampletown ON A1A 1A1",
+  "lawyer_phone": "555-555-0100",
+  "lawyer_email": "lawyer@example.com",
+  "lawyer_lso_number": "00000A",
+  "lawyer_for": "Applicants"
 }

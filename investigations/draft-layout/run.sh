@@ -17,11 +17,12 @@ bin=$DRAFT_LAYOUT_BIN old=fixtures/fields-1.json new=fixtures/fields-2.json
 rm -f "$out"/{1-built,2-edited,3-applied}.* "$out"/attack-* "$out"/*.log
 "$bin" build fixtures/content.json $old "$out/1-built.docx"
 
-port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+port=$(free_port)
 base=http://127.0.0.1:$port
 python3 "$docs/linchpin/web/smoke/serve.py" "$port" "$docs/dist/web" "$out/1-built.docx" >"$out/server.log" 2>&1 &
-server=$!
-trap 'kill $server 2>/dev/null || true' EXIT
+servers=($!)
+trap 'kill "${servers[@]}" 2>/dev/null || true' EXIT
 until curl -sf "$base/fixture.docx" -o /dev/null; do sleep 0.2; done
 
 pids=()
@@ -51,7 +52,12 @@ for f in "$out"/attack-*.broken-*.docx; do
   fi
 done
 
+# The editor embedded in a page with app columns on both sides, together with the PDF exports.
+demo_port=$(free_port)
+python3 demo/serve.py "$demo_port" "$docs/dist/web" >"$out/demo.log" 2>&1 & servers+=($!)
+until curl -sf "http://127.0.0.1:$demo_port/" -o /dev/null; do sleep 0.2; done
 pids=()
+node browser/embed.cjs "http://127.0.0.1:$demo_port" "$out/embedded.png" & pids+=($!)
 for f in 1-built 2-edited 3-applied; do node browser/export.cjs "$base" "$out/$f.docx" "$out/$f.pdf" & pids+=($!); done
 for p in "${pids[@]}"; do wait "$p"; done
 for f in 1-built 2-edited 3-applied; do

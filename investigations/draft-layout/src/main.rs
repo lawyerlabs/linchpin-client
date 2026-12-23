@@ -9,7 +9,8 @@ use craft_wordmodel::props::{Align, Border, Borders, CharProps, NumRef, RowProps
 use craft_wordmodel::{Block, Blocks, Cell, ContentControl, Document, InlineObject, Paragraph, Row, SectionProps, Table};
 
 const PARTS: [&str; 3] = ["court_heading", "jurat", "backsheet"];
-const REQUIRED_FIELDS: [&str; 3] = ["deponent_name", "deponent_location", "respondent_1"];
+/// Fields in prescribed wording. A field in editable text can go with its paragraph.
+const REQUIRED_FIELDS: [&str; 2] = ["deponent_name", "deponent_location"];
 const LOCK: ControlLock = ControlLock::SdtContentLocked;
 
 #[derive(serde::Deserialize)]
@@ -22,6 +23,12 @@ struct Fields {
     deponent_location: String,
     lawyer_name: String,
     firm_name: String,
+    court_location: String,
+    lawyer_address: String,
+    lawyer_phone: String,
+    lawyer_email: String,
+    lawyer_lso_number: String,
+    lawyer_for: String,
 }
 
 impl Fields {
@@ -33,6 +40,12 @@ impl Fields {
             "deponent_location" => Some(self.deponent_location.clone()),
             "lawyer_name" => Some(self.lawyer_name.clone()),
             "firm_name" => Some(self.firm_name.clone()),
+            "court_location" => Some(self.court_location.clone()),
+            "lawyer_address" => Some(self.lawyer_address.clone()),
+            "lawyer_phone" => Some(self.lawyer_phone.clone()),
+            "lawyer_email" => Some(self.lawyer_email.clone()),
+            "lawyer_lso_number" => Some(self.lawyer_lso_number.clone()),
+            "lawyer_for" => Some(self.lawyer_for.clone()),
             n if n.starts_with("applicant_") => {
                 let i: usize = n["applicant_".len()..].parse::<usize>().ok()?.checked_sub(1)?;
                 self.applicants.get(i).cloned()
@@ -45,10 +58,23 @@ impl Fields {
         }
     }
     fn known_fields(&self) -> HashSet<String> {
-        let mut s: HashSet<String> = ["court_name", "court_file_number", "deponent_name", "deponent_location", "lawyer_name", "firm_name"]
-            .iter()
-            .map(|x| (*x).to_string())
-            .collect();
+        let mut s: HashSet<String> = [
+            "court_name",
+            "court_file_number",
+            "deponent_name",
+            "deponent_location",
+            "lawyer_name",
+            "firm_name",
+            "court_location",
+            "lawyer_address",
+            "lawyer_phone",
+            "lawyer_email",
+            "lawyer_lso_number",
+            "lawyer_for",
+        ]
+        .iter()
+        .map(|x| (*x).to_string())
+        .collect();
         for i in 1..=self.applicants.len() {
             s.insert(format!("applicant_{i}"));
         }
@@ -104,11 +130,14 @@ fn para_block(p: Paragraph) -> Arc<Block> {
 }
 
 fn push_field(p: &mut Paragraph, name: &str, fields: &Fields, ids: &mut Ids) {
+    push_locked_field(p, name, LOCK, fields, ids);
+}
+
+fn push_locked_field(p: &mut Paragraph, name: &str, lock: ControlLock, fields: &Fields, ids: &mut Ids) {
     let props = CharProps::default();
-    p.push_object(
-        InlineObject::ControlStart { control: Box::new(control(&format!("field:{name}"), ControlKind::Text { multi_line: false }, false, ids)) },
-        &props,
-    );
+    let mut field = control(&format!("field:{name}"), ControlKind::Text { multi_line: false }, false, ids);
+    field.lock = lock;
+    p.push_object(InlineObject::ControlStart { control: Box::new(field) }, &props);
     if let Some(v) = fields.value(name) {
         p.push_text(&v, &props);
     }
@@ -116,14 +145,14 @@ fn push_field(p: &mut Paragraph, name: &str, fields: &Fields, ids: &mut Ids) {
 }
 
 /// Append template text, substituting `{{name}}` with inline field controls.
-fn push_template(p: &mut Paragraph, content: &str, fields: &Fields, ids: &mut Ids) {
+fn push_template(p: &mut Paragraph, content: &str, lock: ControlLock, fields: &Fields, ids: &mut Ids) {
     let props = CharProps::default();
     let mut rest = content;
     loop {
         match (rest.find("{{"), rest.find("}}")) {
             (Some(a), Some(b)) if b > a + 1 => {
                 p.push_text(&rest[..a], &props);
-                push_field(p, rest[a + 2..b].trim(), fields, ids);
+                push_locked_field(p, rest[a + 2..b].trim(), lock, fields, ids);
                 rest = &rest[b + 2..];
             }
             _ => {
@@ -272,6 +301,31 @@ fn backsheet_blocks(fields: &Fields, ids: &mut Ids) -> Blocks {
     let rule = Borders { top: Some(Border::single(0.75)), ..no_lines() };
     let mut court = line("", Align::Center, plain());
     push_field(&mut court, "court_name", fields, ids);
+    // Third column: court, document name, then the contact block with close lines.
+    let mut title = line("AFFIDAVIT", Align::Center, bold());
+    title.props.space_before = Some(12.0);
+    title.props.space_after = Some(18.0);
+    let mut contact = vec![
+        field_line("", "firm_name", "", Align::Left, fields, ids),
+        field_line("", "lawyer_address", "", Align::Left, fields, ids),
+        field_line("", "lawyer_name", "", Align::Left, fields, ids),
+        field_line("LSO No. ", "lawyer_lso_number", "", Align::Left, fields, ids),
+        field_line("Tel: ", "lawyer_phone", "", Align::Left, fields, ids),
+        field_line("Email: ", "lawyer_email", "", Align::Left, fields, ids),
+        field_line("Lawyer for the ", "lawyer_for", "", Align::Left, fields, ids),
+    ];
+    for (i, p) in contact.iter_mut().enumerate() {
+        // Space before the lawyer's name and before "Lawyer for the".
+        p.props.space_before = Some(if i == 2 || i == 6 { 10.0 } else { 0.0 });
+        p.props.space_after = Some(0.0);
+    }
+    let mut third = vec![
+        line("ONTARIO", Align::Center, bold()),
+        court,
+        field_line("Proceeding commenced at ", "court_location", "", Align::Center, fields, ids),
+        title,
+    ];
+    third.extend(contact);
     let mut last = Paragraph::new();
     last.mark.size = Some(1.0);
     let blocks = vec![
@@ -293,20 +347,8 @@ fn backsheet_blocks(fields: &Fields, ids: &mut Ids) -> Blocks {
         ),
         para_block(line("", Align::Left, plain())),
         table(
-            vec![vec![
-                cell(vec![line("", Align::Left, plain())]),
-                cell(vec![
-                    line("ONTARIO", Align::Center, bold()),
-                    court,
-                    line("", Align::Left, plain()),
-                    line("AFFIDAVIT", Align::Center, bold()),
-                    line("", Align::Left, plain()),
-                    field_line("", "firm_name", "", Align::Left, fields, ids),
-                    field_line("", "lawyer_name", "", Align::Left, fields, ids),
-                    line("Lawyer for the Applicants", Align::Left, plain()),
-                ]),
-            ]],
-            vec![324.0, 324.0],
+            vec![vec![cell(vec![line("", Align::Left, plain())]), cell(vec![line("", Align::Left, plain())]), cell(third)]],
+            vec![290.0, 68.0, 290.0],
             rule,
         ),
         para_block(last),
@@ -335,7 +377,7 @@ fn body_blocks(content: &Content, fields: &Fields, ids: &mut Ids, num_id: u32) -
                 InlineObject::ControlStart { control: Box::new(control(&format!("fixed:{}", clause.slug), ControlKind::RichText, true, ids)) },
                 &CharProps::default(),
             );
-            push_template(&mut p, &clause.content, fields, ids);
+            push_template(&mut p, &clause.content, LOCK, fields, ids);
             p.push_object(InlineObject::ControlEnd, &CharProps::default());
             if numbered {
                 p.props.numbering = Some(NumRef { num: num_id, level });
@@ -343,7 +385,8 @@ fn body_blocks(content: &Content, fields: &Fields, ids: &mut Ids, num_id: u32) -
             out.push(para_block(p));
         } else {
             let mut p = Paragraph::new();
-            push_template(&mut p, &clause.content, fields, ids);
+            // Staff can delete their own paragraph, with the field in it, but can't change the field.
+            push_template(&mut p, &clause.content, ControlLock::ContentLocked, fields, ids);
             if numbered {
                 p.props.numbering = Some(NumRef { num: num_id, level });
             }

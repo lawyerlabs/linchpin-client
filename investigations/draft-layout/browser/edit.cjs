@@ -227,7 +227,7 @@ async function main() {
       await page.keyboard.press('Delete');
       await settle();
       const gone = !fullText(await inspect()).includes('I am a witness');
-      check('info-staff-can-delete-a-paragraph-with-a-field', true, String(gone));
+      check('staff-can-delete-a-paragraph-with-a-field', gone);
       if (!(await undoAll())) throw new Error('could not restore the document');
     }
 

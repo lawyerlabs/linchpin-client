@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use craft_wordmodel::control::{ControlLock, walk_controls};
+use craft_wordmodel::control::walk_controls;
 use craft_wordmodel::props::{CharProps, NumRef};
 use craft_wordmodel::{Block, Cell, Document, Paragraph, Row, Table};
 use std::sync::Arc;
@@ -61,7 +61,7 @@ fn build_has_parts_fields_and_locks() {
     let mut locks_ok = true;
     walk_controls(&doc.body, &mut |c| {
         if c.tag.starts_with("part:") || c.tag.starts_with("fixed:") || c.tag.starts_with("field:") {
-            locks_ok &= c.lock == ControlLock::SdtContentLocked;
+            locks_ok &= !c.lock.can_edit();
         }
     });
     assert!(locks_ok, "a part/fixed/field control is not SdtContentLocked");
@@ -133,6 +133,22 @@ fn apply_after_model_edit_preserves_unrelated_blocks() {
     assert!(text.matches("RENAMED RESPONDENT É & <CO>").count() >= 3, "renamed respondent should be in body, heading and backsheet: {text}");
     assert!(text.matches("SAMPLE RESPONDENT THREE").count() >= 2, "third respondent missing from heading/backsheet");
     assert!(text.contains("CV-00-00000000-0000"));
+    for contact in ["Tel: 555-555-0199", "Email: new.lawyer@example.com", "LSO No. 00000A", "Proceeding commenced at Sampletown"] {
+        assert!(text.contains(contact), "backsheet lacks {contact}");
+    }
+
+    // Third column of the backsheet, in order: court, document name, contact block.
+    let doc = read_doc(&applied);
+    let backsheet = doc.body.iter().rev().find_map(|b| if let Block::Table(t) = &**b { Some(t) } else { None }).expect("backsheet table");
+    let columns: Vec<String> = backsheet.rows[0]
+        .cells
+        .iter()
+        .map(|c| c.blocks.iter().filter_map(|b| if let Block::Para(p) = &**b { Some(p.plain_text()) } else { None }).collect())
+        .collect();
+    assert_eq!((columns.len(), columns[0].as_str(), columns[1].as_str()), (3, "", ""));
+    let order = ["ONTARIO", "SUPERIOR COURT OF JUSTICE", "Proceeding commenced at", "AFFIDAVIT", "SAMPLE FIRM", "Tel:", "Lawyer for the"];
+    let at: Vec<usize> = order.iter().map(|s| columns[2].find(s).unwrap_or_else(|| panic!("third column lacks {s}"))).collect();
+    assert!(at.is_sorted(), "third column order: {}", columns[2]);
 
     let doc = read_doc(&applied);
     let secs = doc.sections();
@@ -265,4 +281,19 @@ fn a_field_used_twice_in_one_paragraph_changes_in_both_places() {
     let p = doc.body.iter().filter_map(|b| b.as_para()).find(|p| p.plain_text().contains("I am a witness")).unwrap();
     assert_eq!(p.plain_text().matches("RENAMED RESPONDENT É & <CO>").count(), 2, "{}", p.plain_text());
     assert_eq!(p.plain_text().matches("I am a witness in this proceeding against").count(), 2);
+}
+
+/// Staff can delete their own paragraph even if it holds a field. Apply must accept that.
+#[test]
+fn a_deleted_staff_paragraph_with_a_field_is_accepted() {
+    let d = tmpdir("deleted");
+    let built = d.join("built.docx");
+    let (content, one, two) = (fixture("content.json"), fixture("fields-1.json"), fixture("fields-2.json"));
+    assert!(run(&["build", content.to_str().unwrap(), one.to_str().unwrap(), built.to_str().unwrap()]).status.success());
+    let mut doc = read_doc(&built);
+    doc.body.retain(|b| !matches!(&**b, Block::Para(p) if p.plain_text().contains("I am a witness")));
+    let (edited, out) = (d.join("edited.docx"), d.join("out.docx"));
+    std::fs::write(&edited, craft_docx::write(&doc).unwrap()).unwrap();
+    let r = run(&["apply", edited.to_str().unwrap(), one.to_str().unwrap(), two.to_str().unwrap(), out.to_str().unwrap()]);
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
 }
