@@ -16,24 +16,28 @@ Tags:
 
 ## Use in Compose
 
-The app and the plugin service must share a network namespace, because the plugin service listens only on a loopback address.
+Auth's private address, the app and the plugin service all use loopback addresses. They must share the network namespace of the `edge` service in `deploy/compose/compose.yaml`.
 
 ```yaml
 services:
+  auth:
+    image: ghcr.io/lawyerlabs/linchpin-dev/auth:dev
+    network_mode: service:edge
+    command: [serve, --config, /instance/config/auth.json, --admission]
   app:
     image: ghcr.io/lawyerlabs/linchpin-dev/app:dev
+    network_mode: service:edge
     command: [--config, /instance/config/app.json]
   plugins:
     image: ghcr.io/lawyerlabs/linchpin-dev/plugins:dev
-    network_mode: service:app
+    network_mode: service:edge
     command: [/instance/config/plugins.json]
-  auth:
-    image: ghcr.io/lawyerlabs/linchpin-dev/auth:dev
-    command: [serve, --config, /instance/config/auth.json, --admission]
   canlii:
     image: ghcr.io/lawyerlabs/linchpin-dev/canlii:dev
 ```
 
-This example shows only the images and commands. Volumes, HTTPS and configuration are in `deploy/compose/` and [the CanLII operator steps](../progress/canlii-operator-steps.md). All four images use user 10001, so the CanLII backend can read the key copy that the plugin service writes.
+This example shows only the images, commands and network. It is not a complete stack: `deploy/compose/` has no configuration for the plugin service or the CanLII backend. The plugin service also needs an HTTPS address with a public certificate for the backend. See [the CanLII operator steps](../progress/canlii-operator-steps.md).
+
+By default, all four images use user 10001. The plugin service and the CanLII backend must use the same user, because the key file is owner-only.
 
 > **Warning:** The CanLII backend always uses the real CanLII address. A lookup needs separate approval, also with a synthetic key.
