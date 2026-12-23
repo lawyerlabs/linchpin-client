@@ -1867,10 +1867,12 @@ fn settings_directory(s: &AppState, firm: &FirmName) -> String {
         FirmName::NotConfigured => "Not configured",
         FirmName::Unavailable => "Unavailable",
     };
-    let item = |href: &str, label: &str, status: &str| format!("<li><a href=\"{href}\">{label}</a> <span class=\"status\">{status}</span></li>");
+    let item = |href: &str, label: &str, status: &str| {
+        format!("<li><a href=\"{href}\" data-settings-destination>{label}</a> <span class=\"status\">{status}</span></li>")
+    };
     format!(
         "<section class=\"card\" aria-labelledby=\"h-get-started\"><h2 id=\"h-get-started\">Get started</h2>\
-         <p><a href=\"/app/admin/onboarding\">Get started</a> — the firm setup checklist.</p></section>\
+         <p><a href=\"/app/admin/onboarding\" data-settings-destination>Get started</a> — the firm setup checklist.</p></section>\
          <section class=\"card\" aria-labelledby=\"h-settings-firm\"><h2 id=\"h-settings-firm\">Firm and access</h2><ul>\
          {}{}</ul></section>\
          <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2><ul>\
