@@ -159,7 +159,7 @@ async fn stored_wav_plays_and_seeks_only_for_its_staff() {
     state.bridge = Arc::new(StaffIdentities);
     let app = routes(state);
     let origin = format!("https://{HOST}");
-    let created = send(&app, Method::POST, SESSIONS, Some(SESSION), Some(&origin), None, vec![]).await;
+    let created = send(&app, Method::POST, &format!("{SESSIONS}?require_complete_upload=true"), Some(SESSION), Some(&origin), None, vec![]).await;
     assert_eq!(created.status(), StatusCode::CREATED);
     let body: serde_json::Value = serde_json::from_slice(&to_bytes(created.into_body(), 4096).await.unwrap()).unwrap();
     let id = body["id"].as_str().unwrap().to_owned();
@@ -176,6 +176,14 @@ async fn stored_wav_plays_and_seeks_only_for_its_staff() {
     // While still recording, the committed-looking upload is in-flight only.
     assert_eq!(send(&app, Method::GET, &chunk, Some(SESSION), None, None, vec![]).await.status(), StatusCode::NOT_FOUND);
     assert_eq!(send(&app, Method::HEAD, &chunk, Some(SESSION), None, None, vec![]).await.status(), StatusCode::NOT_FOUND);
+    let stop = format!("{SESSIONS}/{id}/stop");
+    let complete = format!("{SESSIONS}/{id}/uploads/complete?chunk_count=1");
+    assert_eq!(request(&app, Method::POST, &stop, Some(SESSION), Some(&origin)).await.status(), StatusCode::CONFLICT);
+    assert_eq!(request(&app, Method::POST, &complete, Some(&"b".repeat(64)), Some(&origin)).await.status(), StatusCode::CONFLICT);
+    assert_eq!(request(&app, Method::POST, &complete, Some(SESSION), None).await.status(), StatusCode::FORBIDDEN);
+    let receipt = request(&app, Method::POST, &complete, Some(SESSION), Some(&origin)).await;
+    assert_eq!(receipt.status(), StatusCode::OK);
+    assert_eq!(to_bytes(receipt.into_body(), 4096).await.unwrap(), r#"{"chunk_count":1}"#);
     // The stub model files cannot transcribe, so Stop retains the audio in a
     // failed state; committed audio is then playable.
     assert_eq!(

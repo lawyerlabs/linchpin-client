@@ -24,6 +24,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY, started_at TEXT NOT NULL, stopped_at TEXT,
     status TEXT NOT NULL, consent_shown_at TEXT
 );
+CREATE TABLE IF NOT EXISTS upload_completion (
+    session_id TEXT PRIMARY KEY, chunk_count INTEGER
+);
 CREATE TABLE IF NOT EXISTS chunks (
     id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
     seq INTEGER NOT NULL, path TEXT NOT NULL, duration_ms INTEGER NOT NULL
@@ -60,11 +63,14 @@ impl Store {
         self.db.lock().unwrap()
     }
 
-    pub fn start_session(&self, id: &str, now: &str) -> Result<(), String> {
-        self.conn()
-            .execute("INSERT INTO sessions (id, started_at, status) VALUES (?1, ?2, 'recording')", params![id, now])
-            .map_err(|e| e.to_string())?;
-        Ok(())
+    fn start_session(&self, id: &str, now: &str, require_complete_upload: bool) -> Result<(), String> {
+        let mut conn = self.conn();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("INSERT INTO sessions (id, started_at, status) VALUES (?1, ?2, 'recording')", params![id, now]).map_err(|e| e.to_string())?;
+        if require_complete_upload {
+            tx.execute("INSERT INTO upload_completion (session_id) VALUES (?1)", [id]).map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
     }
 
     fn mark_consent(&self, id: &str, now: &str) -> Result<Option<String>, String> {
@@ -83,16 +89,49 @@ impl Store {
             .execute(
                 "INSERT INTO chunks (session_id, seq, path, duration_ms)
              SELECT id, ?2, ?3, ?4 FROM sessions WHERE id = ?1 AND status = 'recording' AND consent_shown_at IS NOT NULL
-             AND NOT EXISTS (SELECT 1 FROM chunks WHERE session_id = ?1 AND seq = ?2)",
+             AND NOT EXISTS (SELECT 1 FROM chunks WHERE session_id = ?1 AND seq = ?2)
+             AND NOT EXISTS (SELECT 1 FROM upload_completion WHERE session_id = ?1 AND chunk_count IS NOT NULL)",
                 params![session_id, seq, path.to_string_lossy(), duration_ms],
             )
             .map_err(|e| e.to_string())?;
         if inserted == 0 {
-            return Ok(false);
+            // A lost receipt can be retried without replacing previously committed audio.
+            let previous: Option<String> = tx
+                .query_row(
+                    "SELECT c.path FROM chunks c JOIN upload_completion u ON u.session_id = c.session_id
+                 JOIN sessions s ON s.id = c.session_id
+                 WHERE c.session_id = ?1 AND c.seq = ?2 AND c.duration_ms = ?3 AND s.status = 'recording'",
+                    params![session_id, seq, duration_ms],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            return match previous {
+                Some(path) => fs::read(path).map(|stored| stored == bytes).map_err(|e| e.to_string()),
+                None => Ok(false),
+            };
         }
         crate::sign_drafts::atomic_write(&self.audio_dir, &path, bytes).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(true)
+    }
+
+    fn complete_upload(&self, id: &str, chunk_count: i64) -> rusqlite::Result<bool> {
+        // One SQLite statement serializes this check with uploads and Stop.
+        self.conn()
+            .query_row(
+                "UPDATE upload_completion SET chunk_count = ?2 WHERE session_id = ?1
+             AND (chunk_count = ?2 OR (
+                 chunk_count IS NULL
+                 AND EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND status = 'recording' AND consent_shown_at IS NOT NULL)
+                 AND (SELECT COUNT(*) FROM chunks WHERE session_id = ?1) = ?2
+                 AND NOT EXISTS (SELECT 1 FROM chunks WHERE session_id = ?1 AND (seq < 0 OR seq >= ?2))
+             )) RETURNING chunk_count",
+                params![id, chunk_count],
+                |_| Ok(true),
+            )
+            .optional()
+            .map(|matched| matched.unwrap_or(false))
     }
 
     fn stop_and_transcribe(&self, id: &str, now: &str, stt: &dyn Transcriber) -> Result<String, String> {
@@ -100,13 +139,23 @@ impl Store {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
         if tx
             .execute(
-                "UPDATE sessions SET stopped_at = ?2, status = 'done' WHERE id = ?1 AND status = 'recording' AND consent_shown_at IS NOT NULL",
+                "UPDATE sessions SET stopped_at = ?2, status = 'done' WHERE id = ?1 AND status = 'recording' AND consent_shown_at IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM upload_completion WHERE session_id = ?1 AND chunk_count IS NULL)",
                 params![id, now],
             )
             .map_err(|e| e.to_string())?
             == 0
         {
-            return Err("session is not a consented recording".into());
+            let saved = tx
+                .query_row(
+                    "SELECT t.text FROM transcripts t JOIN upload_completion u ON u.session_id = t.session_id
+                 JOIN sessions s ON s.id = t.session_id WHERE t.session_id = ?1 AND s.status = 'done'",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            return saved.ok_or_else(|| "session requires consent and a complete upload before Stop".into());
         }
         let chunks = {
             let mut stmt = tx.prepare("SELECT path FROM chunks WHERE session_id = ?1 ORDER BY seq").map_err(|e| e.to_string())?;
@@ -269,6 +318,7 @@ impl Store {
         }
         tx.execute("DELETE FROM chunks WHERE session_id = ?1", params![session_id]).map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM transcripts WHERE session_id = ?1", params![session_id]).map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM upload_completion WHERE session_id = ?1", params![session_id]).map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM sessions WHERE id = ?1", params![session_id]).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())
     }
@@ -296,14 +346,20 @@ pub(crate) struct CaptureSession {
     stt: Arc<dyn Transcriber>,
 }
 
-async fn start(Extension(s): Extension<CaptureSession>) -> axum::response::Response {
+#[derive(Deserialize)]
+struct StartQuery {
+    #[serde(default)]
+    require_complete_upload: bool,
+}
+
+async fn start(Extension(s): Extension<CaptureSession>, Query(query): Query<StartQuery>) -> axum::response::Response {
     let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
     let mut raw = [0_u8; 16];
     if getrandom::fill(&mut raw).is_err() {
         return storage_error();
     }
     let id = format!("{:032x}", u128::from_be_bytes(raw));
-    on_storage_thread(move || match s.store.start_session(&id, &now) {
+    on_storage_thread(move || match s.store.start_session(&id, &now, query.require_complete_upload) {
         Ok(()) => (StatusCode::CREATED, axum::Json(serde_json::json!({"id": id, "status": "recording"}))).into_response(),
         Err(_) => storage_error(),
     })
@@ -365,12 +421,33 @@ fn wav_duration_ms(bytes: &[u8]) -> Option<i64> {
     (ms > 0).then_some(ms)
 }
 
+#[derive(Deserialize)]
+struct CompleteUploadQuery {
+    chunk_count: i64,
+}
+
+async fn complete_upload(
+    Extension(s): Extension<CaptureSession>,
+    Path(id): Path<String>,
+    Query(query): Query<CompleteUploadQuery>,
+) -> axum::response::Response {
+    if query.chunk_count <= 0 {
+        return err("chunk count must be positive");
+    }
+    on_storage_thread(move || match s.store.complete_upload(&id, query.chunk_count) {
+        Ok(true) => axum::Json(serde_json::json!({"chunk_count": query.chunk_count})).into_response(),
+        Ok(false) => (StatusCode::CONFLICT, "upload completion requires every chunk in the recording").into_response(),
+        Err(_) => storage_error(),
+    })
+    .await
+}
+
 async fn stop(Extension(s): Extension<CaptureSession>, Path(id): Path<String>) -> axum::response::Response {
     let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
     match tokio::task::spawn_blocking(move || s.store.stop_and_transcribe(&id, &now, s.stt.as_ref())).await {
         Ok(Ok(text)) => (StatusCode::OK, axum::Json(serde_json::json!({"transcript": text}))).into_response(),
         Ok(Err(e)) if e == "transcription failed; audio retained" => (StatusCode::UNPROCESSABLE_ENTITY, e).into_response(),
-        Ok(Err(e)) if e == "session is not a consented recording" => (StatusCode::CONFLICT, e).into_response(),
+        Ok(Err(e)) if e == "session requires consent and a complete upload before Stop" => (StatusCode::CONFLICT, e).into_response(),
         _ => storage_error(),
     }
 }
@@ -535,6 +612,7 @@ pub(crate) fn api<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/sessions/{id}/consent", post(consent))
         .route("/sessions/{id}/chunks", post(chunk))
         .route("/sessions/{id}/chunks/{seq}", get(get_chunk).head(head_chunk))
+        .route("/sessions/{id}/uploads/complete", post(complete_upload))
         .route("/sessions/{id}/stop", post(stop))
         .route("/sessions/{id}/transcript", get(transcript))
         .route("/sessions/{id}", delete(purge))
@@ -590,6 +668,38 @@ mod tests {
     }
 
     #[test]
+    fn stop_requires_a_complete_upload_and_replays_success() {
+        let (dir, store) = tmp_store();
+        let peer = Store::open(&dir.path().join("db.sqlite"), &dir.path().join("audio")).unwrap();
+        let now = "2026-12-21T00:00:00Z";
+        store.start_session("s1", now, true).unwrap();
+        store.mark_consent("s1", now).unwrap();
+        assert!(store.add_chunk("s1", 0, b"hello", 100).unwrap());
+        assert!(!peer.complete_upload("s1", 3).unwrap());
+        // A count match alone would accept a gap followed by a later sequence.
+        assert!(store.add_chunk("s1", 2, b"end", 100).unwrap());
+        assert!(!peer.complete_upload("s1", 2).unwrap());
+        assert!(peer.stop_and_transcribe("s1", now, &TestTranscriber).is_err());
+        assert!(peer.get_transcript("s1").unwrap().is_none());
+        assert!(peer.search("hello").unwrap().is_empty());
+
+        assert!(store.add_chunk("s1", 1, b"middle", 100).unwrap());
+        assert!(peer.stop_and_transcribe("s1", now, &TestTranscriber).is_err());
+        assert!(peer.complete_upload("s1", 3).unwrap());
+        assert!(store.complete_upload("s1", 3).unwrap());
+        assert!(!store.complete_upload("s1", 2).unwrap());
+        assert!(store.add_chunk("s1", 2, b"end", 100).unwrap());
+        assert!(!store.add_chunk("s1", 2, b"BAD", 100).unwrap());
+        assert!(!store.add_chunk("s1", 3, b"late", 100).unwrap());
+
+        assert_eq!(peer.stop_and_transcribe("s1", now, &TestTranscriber).unwrap(), "5 6 3");
+        assert_eq!(store.stop_and_transcribe("s1", now, &TestTranscriber).unwrap(), "5 6 3");
+        assert_eq!(store.search("6").unwrap().len(), 1);
+        store.purge("s1").unwrap();
+        assert!(!peer.complete_upload("s1", 3).unwrap());
+    }
+
+    #[test]
     fn wav_upload_requires_complete_canonical_pcm() {
         let mut wav = b"RIFF\x44\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\x00\x7d\0\0\x02\0\x10\0data\x20\0\0\0".to_vec();
         wav.extend([0; 32]);
@@ -601,7 +711,7 @@ mod tests {
     #[test]
     fn fts5_search_finds_transcript() {
         let (_dir, store) = tmp_store();
-        store.start_session("s1", "2026-12-21T00:00:00Z").unwrap();
+        store.start_session("s1", "2026-12-21T00:00:00Z", false).unwrap();
         store.mark_consent("s1", "2026-12-21T00:00:01Z").unwrap();
         store.add_chunk("s1", 0, b"hello", 100).unwrap();
         store.stop_and_transcribe("s1", "2026-12-21T00:01:00Z", &TestTranscriber).unwrap();
@@ -612,7 +722,7 @@ mod tests {
     #[test]
     fn restart_preserves_recording_and_purge_removes_audio_and_rows() {
         let (dir, store) = tmp_store();
-        store.start_session("s1", "2026-12-21T00:00:00Z").unwrap();
+        store.start_session("s1", "2026-12-21T00:00:00Z", false).unwrap();
         store.mark_consent("s1", "2026-12-21T00:00:01Z").unwrap();
         assert!(store.add_chunk("s1", 0, b"abc", 100).unwrap());
         drop(store);
@@ -632,7 +742,7 @@ mod tests {
         let (dir, store) = tmp_store();
         assert_eq!(store.retention_days().unwrap(), 90);
         for (id, date) in [("old", "2026-11-01T00:00:00Z"), ("new", "2026-12-20T00:00:00Z")] {
-            store.start_session(id, date).unwrap();
+            store.start_session(id, date, false).unwrap();
             store.mark_consent(id, date).unwrap();
             assert!(store.add_chunk(id, 0, b"abc", 100).unwrap());
             store.stop_and_transcribe(id, date, &TestTranscriber).unwrap();
@@ -674,7 +784,7 @@ mod tests {
     #[test]
     fn stored_audio_readable_until_retention_expiry_without_listing() {
         let (_dir, store) = tmp_store();
-        store.start_session("s1", "2026-12-21T00:00:00Z").unwrap();
+        store.start_session("s1", "2026-12-21T00:00:00Z", false).unwrap();
         store.mark_consent("s1", "2026-12-21T00:00:01Z").unwrap();
         let wav = synthetic_wav(&[7; 64]);
         assert!(store.add_chunk("s1", 0, &wav, 2).unwrap());
@@ -693,7 +803,7 @@ mod tests {
     #[test]
     fn huge_retention_setting_does_not_expire_or_panic() {
         let (_dir, store) = tmp_store();
-        store.start_session("s1", "2026-12-21T00:00:00Z").unwrap();
+        store.start_session("s1", "2026-12-21T00:00:00Z", false).unwrap();
         store.mark_consent("s1", "2026-12-21T00:00:01Z").unwrap();
         let wav = synthetic_wav(&[7; 64]);
         assert!(store.add_chunk("s1", 0, &wav, 2).unwrap());
@@ -705,7 +815,7 @@ mod tests {
     #[test]
     fn consent_required_before_chunk() {
         let (_dir, store) = tmp_store();
-        store.start_session("s1", "2026-12-21T00:00:00Z").unwrap();
+        store.start_session("s1", "2026-12-21T00:00:00Z", false).unwrap();
         assert!(!store.add_chunk("s1", 0, b"abc", 100).unwrap());
         store.mark_consent("s1", "2026-12-21T00:00:01Z").unwrap();
         assert!(store.add_chunk("s1", 0, b"abc", 100).unwrap());
