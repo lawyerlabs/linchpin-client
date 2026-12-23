@@ -5,9 +5,9 @@ on:
   # delete/add pair when services/linchpin-web becomes services/app.
   push:
     branches: [dev, main]
-    paths: ["apps/**", "crates/**", "ee/crates/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
+    paths: ["apps/**", "crates/**", "ee/crates/**", "linchpin/contracts/draft/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
   pull_request:
-    paths: ["apps/**", "crates/**", "ee/crates/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
+    paths: ["apps/**", "crates/**", "ee/crates/**", "linchpin/contracts/draft/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
   workflow_dispatch:
     inputs:
       product:
