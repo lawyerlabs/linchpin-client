@@ -1381,7 +1381,10 @@ enum Action {
     Name(String),
     /// `None` restores the built-in invitation text.
     Invite(Option<(String, String)>),
-    Address(String),
+    Address {
+        address: String,
+        expected: Option<String>,
+    },
     LawyerAdd(crate::firm_settings::LawyerDraft),
     LawyerEdit {
         id: String,
