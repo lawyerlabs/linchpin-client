@@ -1,0 +1,97 @@
+{
+  "template": {
+    "slug": "on-court-synthetic-statement-of-defence",
+    "name": "Synthetic statement of defence",
+    "description": "Synthetic test content. Not approved wording.",
+    "matter_type_code": "21",
+    "review_status": "reviewed",
+    "variables": [
+      {
+        "key": "second_role",
+        "label": "Name of the second side",
+        "type": "text",
+        "required": true
+      }
+    ],
+    "metadata": {
+      "schema": "court-template/v1",
+      "template_version": 1,
+      "document_type": "statement_of_defence",
+      "court_level": "onsc",
+      "form": {
+        "number": "18A",
+        "version_date": "2026-01-01",
+        "source_url": "https://example.invalid/synthetic-form"
+      },
+      "layout_parts": [
+        "court_heading",
+        "body",
+        "signature_block",
+        "backsheet"
+      ],
+      "review": {
+        "reviewer": "Synthetic Reviewer",
+        "date": "2026-12-23",
+        "template_version": 1,
+        "content_sha256": "c5e3dfabf0b20344335e98e05579b351f9f3ac06f14f0a285e3248ce573127b8"
+      }
+    }
+  },
+  "clauses": [
+    {
+      "slug": "on-court-synthetic-statement-of-defence-admissions",
+      "label": "Admissions",
+      "content": "[SYNTHETIC] The {{second_role}} admits these paragraphs of the claim:",
+      "variables": [
+        {
+          "key": "second_role",
+          "label": "Name of the second side",
+          "type": "text",
+          "required": true
+        }
+      ],
+      "defined_terms": [],
+      "display_order": 10,
+      "required": false,
+      "default_included": true,
+      "provision_type": "court_content",
+      "tags": [
+        "court",
+        "statement_of_defence"
+      ],
+      "enrichments": {
+        "block": {
+          "kind": "paragraph",
+          "edit": "editable",
+          "numbering": "paragraph",
+          "level": 1
+        },
+        "drafting_notes": []
+      }
+    },
+    {
+      "slug": "on-court-synthetic-statement-of-defence-facts",
+      "label": "Facts",
+      "content": "[Write the facts of the defence.]",
+      "variables": [],
+      "defined_terms": [],
+      "display_order": 20,
+      "required": false,
+      "default_included": true,
+      "provision_type": "court_staff_text",
+      "tags": [
+        "court",
+        "statement_of_defence"
+      ],
+      "enrichments": {
+        "block": {
+          "kind": "staff_text",
+          "edit": "editable",
+          "numbering": "paragraph",
+          "level": 1
+        },
+        "drafting_notes": []
+      }
+    }
+  ]
+}
