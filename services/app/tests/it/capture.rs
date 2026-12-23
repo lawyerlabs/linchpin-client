@@ -77,7 +77,12 @@ async fn configured_capture_shares_the_tools_panel_without_replacing_home() {
     let (workspace, tools) = home.split_once("aria-label=\"Tools\"").unwrap();
     assert!(workspace.contains("What do you want to do?"));
     assert!(tools.contains("Ask Assistant") && tools.contains("Record a meeting") && tools.contains("<summary>Capture</summary>"));
-    assert!(tools.contains("Recording in the browser is not available yet."));
+    if cfg!(feature = "capture-webm-trial") {
+        assert!(tools.contains("I have permission to record this conversation.") && tools.contains("Open transcript"));
+        assert!(!workspace.contains("Open transcript"));
+    } else {
+        assert!(tools.contains("Recording in the browser is not available yet."));
+    }
     assert!(tools.contains("data-panel-id=\"capture\"") && tools.contains("data-panel-tab=\"tools-capture-tab\""));
     assert!(!home.contains("tools-view-1-tab"));
     assert!(!home.contains("capture-retention.js"));
@@ -320,8 +325,31 @@ async fn chrome_webm_stop_saves_searchable_candle_transcript() {
     assert_eq!(stored.status(), StatusCode::OK);
     let stored: serde_json::Value = serde_json::from_slice(&to_bytes(stored.into_body(), 4096).await.unwrap()).unwrap();
     assert_eq!(stored, stopped);
+    let playback = request(&app, Method::GET, &format!("{session}/audio"), Some(SESSION), None).await;
+    assert_eq!(playback.status(), StatusCode::OK);
+    assert_eq!(to_bytes(playback.into_body(), 4096).await.unwrap(), "[[0,0]]");
+    let audio_path = format!("{session}/chunks/0");
+    let range = send(&app, Method::GET, &audio_path, Some(SESSION), None, Some("bytes=0-43"), vec![]).await;
+    assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
+    assert!(to_bytes(range.into_body(), 4096).await.unwrap().starts_with(b"RIFF"));
+    assert_eq!(request(&app, Method::GET, &audio_path, Some(&"a".repeat(64)), None).await.status(), StatusCode::NOT_FOUND);
     let hits = request(&app, Method::GET, search, Some(SESSION), None).await;
     assert_eq!(hits.status(), StatusCode::OK);
     let hits: Vec<(String, String)> = serde_json::from_slice(&to_bytes(hits.into_body(), 4096).await.unwrap()).unwrap();
     assert_eq!(hits, [(id.to_owned(), transcript.to_owned())]);
+}
+
+#[cfg(feature = "capture-webm-trial")]
+#[tokio::test]
+#[ignore = "loopback-only synthetic staff harness for actual browser verification"]
+async fn capture_browser_harness() {
+    let model_dir = std::path::PathBuf::from(std::env::var_os("CAPTURE_CANDLE_MODEL").unwrap());
+    let data = tempfile::tempdir().unwrap();
+    let mut state = make_staff_state();
+    state.expected_hostname = Arc::from(std::env::var("CAPTURE_BROWSER_HOST").unwrap());
+    state.capture = Some(Capture::open(CaptureConfig { data_dir: data.path().join("capture"), model_dir }).unwrap());
+    state.bridge = Arc::new(StaffIdentities);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:18824").await.unwrap();
+    println!("Capture browser test server ready");
+    axum::serve(listener, routes(state)).await.unwrap();
 }

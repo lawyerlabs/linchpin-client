@@ -20,6 +20,11 @@ use std::{
 const MAX_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
 
 const SCHEMA: &str = "
+PRAGMA secure_delete = ON;
+CREATE TABLE IF NOT EXISTS playback_segments (
+    session_id TEXT NOT NULL, seq INTEGER NOT NULL, start_ms INTEGER NOT NULL,
+    wav BLOB NOT NULL, PRIMARY KEY (session_id, seq)
+);
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY, started_at TEXT NOT NULL, stopped_at TEXT,
     status TEXT NOT NULL, consent_shown_at TEXT
@@ -188,8 +193,28 @@ impl Store {
         };
         let webm: bool =
             tx.query_row("SELECT EXISTS(SELECT 1 FROM webm_uploads WHERE session_id = ?1)", [id], |row| row.get(0)).map_err(|e| e.to_string())?;
-        let result = match if webm { transcribe_webm(chunks, stt) } else { stt.transcribe(&chunks) } {
+        let decoded = if webm { decode_webm(chunks) } else { Ok(chunks) };
+        let text = match &decoded {
+            Ok(segments) if webm => {
+                segments.iter().map(|wav| stt.transcribe(std::slice::from_ref(wav))).collect::<Result<Vec<_>, _>>().map(|parts| parts.join(" "))
+            }
+            Ok(chunks) => stt.transcribe(chunks),
+            Err(e) => Err(TranscribeError(e.to_string())),
+        };
+        let result = match text {
             Ok(text) => {
+                if webm && let Ok(segments) = decoded {
+                    let mut start_ms = 0;
+                    for (seq, wav) in segments.iter().enumerate() {
+                        let duration = wav_duration_ms(wav).ok_or("invalid decoded WAV")?;
+                        tx.execute(
+                            "INSERT INTO playback_segments (session_id, seq, start_ms, wav) VALUES (?1, ?2, ?3, ?4)",
+                            params![id, seq, start_ms, wav],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        start_ms += duration;
+                    }
+                }
                 tx.execute("INSERT INTO transcripts (session_id, text, created_at) VALUES (?1, ?2, ?3)", params![id, text, now])
                     .map_err(|e| e.to_string())?;
                 Ok(text)
@@ -211,10 +236,11 @@ impl Store {
         if seq < 0 {
             return Ok(None);
         }
-        let found: Option<(String, String, Option<String>)> = self
+        let found: Option<(Option<String>, String, Option<String>)> = self
             .conn()
             .query_row(
-                "SELECT c.path, s.status, s.stopped_at FROM chunks c JOIN sessions s ON s.id = c.session_id WHERE c.session_id = ?1 AND c.seq = ?2",
+                "SELECT (SELECT path FROM chunks WHERE session_id = s.id AND seq = ?2), s.status, s.stopped_at
+                 FROM sessions s WHERE s.id = ?1",
                 params![session_id, seq],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -244,6 +270,19 @@ impl Store {
         {
             return Ok(None);
         }
+        let wav: Option<Vec<u8>> = self
+            .conn()
+            .query_row(
+                "SELECT wav FROM playback_segments WHERE session_id = ?1 AND seq = ?2 AND length(wav) <= ?3",
+                params![session_id, seq, MAX_CHUNK_BYTES],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if wav.is_some() {
+            return Ok(wav.filter(|bytes| wav_duration_ms(bytes).is_some()));
+        }
+        let Some(path) = path else { return Ok(None) };
         // Only the canonical path this store itself would have written.
         let expected = self.audio_dir.join(format!("{session_id}-{seq}.wav"));
         if path != expected.to_string_lossy() {
@@ -262,6 +301,19 @@ impl Store {
             return Ok(None);
         }
         Ok(Some(bytes))
+    }
+
+    fn playback_segments(&self, id: &str) -> rusqlite::Result<Vec<(i64, i64)>> {
+        let guard = self.conn();
+        let mut stmt = guard.prepare(
+            "SELECT seq, start_ms FROM playback_segments WHERE session_id = ?1
+             UNION ALL
+             SELECT c.seq, COALESCE(SUM(c.duration_ms) OVER (ORDER BY c.seq ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0)
+             FROM chunks c JOIN sessions s ON s.id = c.session_id
+             WHERE c.session_id = ?1 AND c.duration_ms > 0 AND s.status IN ('done', 'failed')
+             ORDER BY seq",
+        )?;
+        stmt.query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
     }
 
     pub fn search(&self, phrase: &str) -> Result<Vec<(String, String)>, String> {
@@ -324,6 +376,15 @@ impl Store {
             remove_audio(&path)?;
             tx.execute("DELETE FROM chunks WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
         }
+        tx.execute(
+            "DELETE FROM playback_segments WHERE session_id IN (
+                SELECT id FROM sessions
+                CROSS JOIN (SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'retention_days'), 90) AS days)
+                WHERE days > 0 AND julianday(?1) - julianday(stopped_at) >= days
+            )",
+            [now],
+        )
+        .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())
     }
 
@@ -340,6 +401,7 @@ impl Store {
         for path in paths {
             remove_audio(&path)?;
         }
+        tx.execute("DELETE FROM playback_segments WHERE session_id = ?1", params![session_id]).map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM chunks WHERE session_id = ?1", params![session_id]).map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM transcripts WHERE session_id = ?1", params![session_id]).map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM webm_uploads WHERE session_id = ?1", params![session_id]).map_err(|e| e.to_string())?;
@@ -351,10 +413,10 @@ impl Store {
 
 const MAX_WEBM_BYTES: usize = 64 * 1024 * 1024;
 
-fn transcribe_webm(chunks: Vec<Vec<u8>>, stt: &dyn Transcriber) -> Result<String, TranscribeError> {
+fn decode_webm(chunks: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>, TranscribeError> {
     #[cfg(feature = "capture-webm-trial")]
     {
-        use linchpin_stt_opus_trial::webm::{DecodeLimits, decode_webm_opus};
+        use linchpin_stt::webm::{DecodeLimits, decode_webm_opus};
         let total: usize = chunks.iter().map(Vec::len).sum();
         if total > MAX_WEBM_BYTES {
             return Err(TranscribeError("WebM input exceeds limit".into()));
@@ -364,12 +426,11 @@ fn transcribe_webm(chunks: Vec<Vec<u8>>, stt: &dyn Transcriber) -> Result<String
             webm.extend(chunk);
         }
         let decoded = decode_webm_opus(&webm, &DecodeLimits::default()).map_err(|e| TranscribeError(e.to_string()))?;
-        let segments: Vec<_> = decoded.segments.into_iter().map(|segment| segment.wav).collect();
-        stt.transcribe(&segments)
+        Ok(decoded.segments.into_iter().map(|segment| segment.wav).collect())
     }
     #[cfg(not(feature = "capture-webm-trial"))]
     {
-        let _ = (chunks, stt);
+        let _ = chunks;
         Err(TranscribeError("WebM trial is disabled".into()))
     }
 }
@@ -610,6 +671,20 @@ async fn transcript(Extension(s): Extension<CaptureSession>, Path(id): Path<Stri
     .await
 }
 
+async fn playback(Extension(s): Extension<CaptureSession>, Path(id): Path<String>) -> axum::response::Response {
+    on_storage_thread(move || {
+        let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
+        if s.store.purge_expired_audio(&now).is_err() {
+            return storage_error();
+        }
+        match s.store.playback_segments(&id) {
+            Ok(segments) => axum::Json(segments).into_response(),
+            Err(_) => storage_error(),
+        }
+    })
+    .await
+}
+
 async fn search(
     Extension(s): Extension<CaptureSession>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
@@ -679,6 +754,7 @@ pub(crate) fn api<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/sessions/{id}/chunks/{seq}", get(get_chunk).head(head_chunk))
         .route("/sessions/{id}/uploads/complete", post(complete_upload))
         .route("/sessions/{id}/stop", post(stop))
+        .route("/sessions/{id}/audio", get(playback))
         .route("/sessions/{id}/transcript", get(transcript))
         .route("/sessions/{id}", delete(purge))
         .route("/settings/retention", get(get_retention).put(set_retention))

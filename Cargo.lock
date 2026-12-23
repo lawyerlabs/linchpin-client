@@ -4851,8 +4851,7 @@ dependencies = [
  "linchpin-llm-openai",
  "linchpin-sendmail",
  "linchpin-share-workflow",
- "linchpin-stt 0.1.0",
- "linchpin-stt 0.1.0 (git+https://github.com/lawyerlabs/linchpin-libs?rev=9d3edfe1da161924bf36157f7859d89fd32b137a)",
+ "linchpin-stt",
  "log",
  "rusqlite",
  "serde",
@@ -5270,23 +5269,16 @@ dependencies = [
 name = "linchpin-stt"
 version = "0.1.0"
 dependencies = [
- "hound",
- "opus-rs",
- "webm-iterable",
-]
-
-[[package]]
-name = "linchpin-stt"
-version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=9d3edfe1da161924bf36157f7859d89fd32b137a#9d3edfe1da161924bf36157f7859d89fd32b137a"
-dependencies = [
  "byteorder",
  "candle-core",
  "candle-nn",
  "candle-transformers",
+ "hound",
+ "opus-rs",
  "rand 0.9.5",
  "serde_json",
  "tokenizers 0.22.2",
+ "webm-iterable",
 ]
 
 [[package]]

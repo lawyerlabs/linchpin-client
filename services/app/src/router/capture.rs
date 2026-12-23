@@ -9,7 +9,12 @@ use axum::{
 
 pub(super) fn routes(state: AppState) -> Router<AppState> {
     let api = crate::capture::api().route_layer(axum::middleware::from_fn_with_state(state, authorize));
-    Router::new().route("/app/capture", get(frame)).route("/app/capture/retention.js", get(retention_script)).nest("/app/capture/api", api)
+    Router::new()
+        .route("/app/capture", get(frame))
+        .route("/app/capture/retention.js", get(retention_script))
+        .route("/app/capture/recorder.js", get(recorder_script))
+        .route("/app/capture/tool.js", get(tool_script))
+        .nest("/app/capture/api", api)
 }
 
 async fn frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -35,6 +40,15 @@ impl Tool {
     pub(super) fn render(self) -> (&'static str, &'static str, &'static str) {
         let action = "<button type=\"button\" data-panel-tab=\"tools-capture-tab\" hidden>Record a meeting</button>";
         match self {
+            Self::Shortcut if cfg!(feature = "capture-webm-trial") => (
+                action,
+                concat!(
+                    r#"<details data-product-tab data-panel-id="capture"><summary>Capture</summary>"#,
+                    include_str!("../../assets/capture-tool.html"),
+                    r#"<p><a href="/app/capture">Manage audio retention</a></p></details>"#
+                ),
+                "",
+            ),
             Self::Shortcut => (
                 action,
                 "<details data-product-tab data-panel-id=\"capture\"><summary>Capture</summary>\
@@ -42,7 +56,25 @@ impl Tool {
                  <p><a href=\"/app/capture\">Manage audio retention</a></p></details>",
                 "",
             ),
-            Self::Workspace => (action, include_str!("../../assets/capture-retention.html"), " data-panel-open"),
+            Self::Workspace if cfg!(feature = "capture-webm-trial") => (
+                action,
+                concat!(
+                    r#"<details open data-product-tab data-panel-id="capture"><summary>Capture</summary>"#,
+                    include_str!("../../assets/capture-tool.html"),
+                    include_str!("../../assets/capture-retention.html"),
+                    "</details>"
+                ),
+                " data-panel-open",
+            ),
+            Self::Workspace => (
+                action,
+                concat!(
+                    r#"<details open data-product-tab data-panel-id="capture"><summary>Capture</summary>"#,
+                    include_str!("../../assets/capture-retention.html"),
+                    "</details>"
+                ),
+                " data-panel-open",
+            ),
         }
     }
 }
@@ -67,10 +99,18 @@ async fn authorize(State(s): State<AppState>, mut request: axum::extract::Reques
     response
 }
 
+fn script(body: &'static str) -> Response {
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-cache"), (NOSNIFF, "nosniff")], body).into_response()
+}
+
 async fn retention_script() -> Response {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-cache"), (NOSNIFF, "nosniff")],
-        include_str!("../../assets/capture-retention.js"),
-    )
-        .into_response()
+    script(include_str!("../../assets/capture-retention.js"))
+}
+
+async fn recorder_script() -> Response {
+    script(include_str!("../../assets/capture-recorder.js"))
+}
+
+async fn tool_script() -> Response {
+    script(include_str!("../../assets/capture-tool.js"))
 }

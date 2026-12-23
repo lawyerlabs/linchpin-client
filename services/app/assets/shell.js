@@ -7,7 +7,7 @@
   var net = document.getElementById('net');
   var say = function (t) { net.textContent = t; };
   var hasWork = function () {
-    return dirty.size > 0 || !!document.body.dataset.shareBusy || !!document.body.dataset.signBusy || !!document.body.dataset.busy;
+    return dirty.size > 0 || !!document.body.dataset.captureBusy || !!document.body.dataset.shareBusy || !!document.body.dataset.signBusy || !!document.body.dataset.busy;
   };
   function guardEdit(event) {
     var form = event.target.closest('form[data-guard]');
@@ -351,9 +351,25 @@
     changes.observe(overlay, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'aria-label']});
     update();
   }
+  var captureCleanup;
+  function unmountCapture() {
+    var cleanup = captureCleanup;
+    captureCleanup = null;
+    if (cleanup) { cleanup(); }
+  }
+  function captureTool(root) {
+    var tool = root.querySelector('[data-capture]');
+    if (!tool) { return; }
+    import('/app/capture/tool.js').then(function (module) {
+      if (tool.isConnected) { captureCleanup = module.mount(tool); }
+    }).catch(function () {
+      tool.querySelector('[data-status]').textContent = 'Capture could not start.';
+    });
+  }
   productTabs(document);
   productPanels(document);
   signContext(document);
+  captureTool(document);
 
   // Start an in-memory workspace only on a configured Share document. Normal
   // links still work without JS and before Share is opened. Never write files,
@@ -536,6 +552,7 @@
       delete document.body.dataset.shareBusy;
       delete document.body.dataset.signBusy;
       delete document.body.dataset.busy;
+      unmountCapture();
       main.replaceChildren();
       location.replace(path);
     }
@@ -560,6 +577,11 @@
     async function switchApp(path, push) {
       if (switching) { requested = {path: path, push: push}; return; }
       if (path === current) { return; }
+      if (document.body.dataset.captureBusy) {
+        if (!push) { history.replaceState(null, '', current); }
+        say('Finish the recording before switching workspaces.');
+        return;
+      }
       if (editingNonWorkspaceForm()) {
         if (!push) { history.replaceState(null, '', current); }
         say('Finish or discard the current form before switching workspaces.');
@@ -582,10 +604,11 @@
         if (current === '/app/share' || current === '/app/sign') { retained.set(current, main); }
         else { main.querySelectorAll('form[data-guard]').forEach(function (form) { dirty.delete(form); }); }
         var replacement = saved || document.importNode(next, true);
+        unmountCapture();
         main.replaceWith(replacement);
         main = replacement;
         retained.delete(path);
-        if (!saved) { productTabs(main); productPanels(main); signContext(main); }
+        if (!saved) { productTabs(main); productPanels(main); signContext(main); captureTool(main); }
         swapped = true;
         current = path;
         document.title = view.title;
