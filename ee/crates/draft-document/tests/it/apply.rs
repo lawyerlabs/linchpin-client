@@ -6,10 +6,12 @@ use craft_wordmodel::{Block, Comment, ContentControl, Document as Word, InlineOb
 use linchpin_draft_document::{Refused, apply, build};
 use serde_json::json;
 
-use crate::{Case, TYPES, controls, para, paragraphs, position, read, tagged, text};
+use crate::{Case, TYPES, controls, labels, para, paragraphs, position, read, tagged, text};
 
 fn changed(case: &Case) -> Case {
     let mut new = Case::new(&case.document.template.document_type);
+    // The saved name of the party is in the old list.
+    new.details.entry("moving_party").and_modify(|v| *v = json!({"side": "second"}));
     new.proceeding.insert("second_parties".into(), json!(["Renamed É & <Co>", "Added Synthetic Party"]));
     new.proceeding.insert("court_file_number".into(), json!("SYN-9999"));
     new.proceeding.insert("lawyer_address".into(), json!("77 Changed Street\nOttawa"));
@@ -163,47 +165,47 @@ fn prescribed_wording_must_be_there_once_and_unchanged() {
     let p = para(&mut doc, at);
     let words = p.text.find("[SYNTHETIC]").unwrap();
     p.insert_text(words, "not ", &CharProps::default()).unwrap();
-    assert_eq!(refused(&doc), ("block_changed", "on-court-synthetic-affidavit-opening".into()));
+    assert_eq!(refused(&doc), ("block_changed", "on-court-synthetic-affidavit-opening-connected".into()));
 
     let mut doc = good.clone();
     doc.body.remove(at);
-    assert_eq!(refused(&doc), ("block_missing", "on-court-synthetic-affidavit-opening".into()));
+    assert_eq!(refused(&doc), ("block_missing", "on-court-synthetic-affidavit-opening-connected".into()));
 
     let mut doc = good.clone();
     let copy = doc.body[at].clone();
     doc.body.insert(at, copy);
-    assert_eq!(refused(&doc), ("block_repeated", "on-court-synthetic-affidavit-opening".into()));
+    assert_eq!(refused(&doc), ("block_repeated", "on-court-synthetic-affidavit-opening-connected".into()));
 }
 
 #[test]
 fn a_field_in_staff_text_can_be_deleted_or_repeated_but_not_changed() {
     let case = Case::new("affidavit");
     let mut new = changed(&case);
-    new.details.insert("deponent_capacity".into(), json!("a new position"));
+    new.details.insert("source_name".into(), json!("a new position"));
     let good = case.built();
-    let at = position(&good, "the Plaintiff");
+    let at = position(&good, "Synthetic Source");
 
     let mut doc = good.clone();
     doc.body.remove(at);
-    assert!(tagged(&run(&case, &new, &doc).unwrap(), "field:deponent_capacity").is_empty(), "staff can delete their paragraph");
+    assert!(tagged(&run(&case, &new, &doc).unwrap(), "field:source_name").is_empty(), "staff can delete their paragraph");
 
     let mut doc = good.clone();
     let copy = doc.body[at].clone();
     doc.body.insert(at, copy);
-    assert_eq!(tagged(&run(&case, &new, &doc).unwrap(), "field:deponent_capacity"), ["a new position", "a new position"]);
+    assert_eq!(tagged(&run(&case, &new, &doc).unwrap(), "field:source_name"), ["a new position", "a new position"]);
 
     let mut doc = good.clone();
     let p = para(&mut doc, at);
-    let inside = p.text.find("the Plaintiff").unwrap() + 3;
+    let inside = p.text.find("Synthetic Source").unwrap() + 3;
     p.insert_text(inside, " other", &CharProps::default()).unwrap();
     let e = run(&case, &new, &doc).map(drop).unwrap_err();
-    assert_eq!((e.code, e.at.as_str()), ("field_changed", "deponent_capacity"));
+    assert_eq!((e.code, e.at.as_str()), ("field_changed", "source_name"));
 
-    // A field that is not in this document type.
+    // A field that is not in this template.
     let mut doc = good.clone();
     let mut p = Paragraph::new();
     let mut control = ContentControl::new(ControlKind::Text { multi_line: false });
-    control.tag = "field:trial_location".into();
+    control.tag = "field:amount_claimed".into();
     p.push_object(InlineObject::ControlStart { control: Box::new(control) }, &CharProps::default());
     p.push_object(InlineObject::ControlEnd, &CharProps::default());
     doc.body.insert(at, Arc::new(Block::Para(p)));
@@ -215,7 +217,7 @@ fn staff_controls_prompts_and_formatting_are_kept() {
     let case = Case::new("affidavit");
     let new = changed(&case);
     let mut doc = case.built();
-    let at = position(&doc, "the Plaintiff");
+    let at = position(&doc, "Synthetic Source");
     // A control that staff added in Word, without a Draft tag.
     let mut p = Paragraph::new();
     let mut control = ContentControl::new(ControlKind::RichText);
@@ -226,7 +228,7 @@ fn staff_controls_prompts_and_formatting_are_kept() {
     doc.body.insert(at, Arc::new(Block::Para(p)));
     // Bold on a field in staff text stays after its text changes.
     let mut new = new;
-    new.details.insert("deponent_capacity".into(), json!("a longer new position"));
+    new.details.insert("source_name".into(), json!("a longer new position"));
     let p = para(&mut doc, at + 1);
     let end = p.len();
     p.format(0, end, &|c| c.bold = Some(true)).unwrap();
@@ -246,7 +248,7 @@ fn other_files_are_refused() {
     for bytes in [&b""[..], b"PK\x03\x04 not a document", b"%PDF-1.7"] {
         assert_eq!(apply(bytes, &case.input(&values), &values).unwrap_err().code, "not_docx");
     }
-    let other = Case::new("factum");
+    let other = Case::new("notice_of_motion");
     let docx = build(&other.input(&other.values())).unwrap();
     assert!(apply(&docx, &case.input(&values), &values).is_err());
 }
@@ -256,11 +258,11 @@ fn other_files_are_refused() {
 fn content_that_apply_would_lose_is_refused() {
     let case = Case::new("affidavit");
     let mut new = changed(&case);
-    new.details.insert("deponent_capacity".into(), json!("a new position"));
+    new.details.insert("source_name".into(), json!("a new position"));
     let refused = |doc: &Word| run(&case, &new, doc).map(drop).map_err(|e| (e.code, e.at)).unwrap_err();
     let good = case.built();
     let title = position(&good, "AFFIDAVIT");
-    let staff = position(&good, "the Plaintiff");
+    let staff = position(&good, "Synthetic Source");
     let comment = |doc: &mut Word| {
         let story = doc.add_part(PartKind::Comment, vec![Arc::new(Block::Para(Paragraph::with_text("a note", CharProps::default())))]);
         doc.comments.insert(1, Comment { author: "Synthetic".into(), part: story, ..Default::default() });
@@ -286,19 +288,19 @@ fn content_that_apply_would_lose_is_refused() {
     assert_eq!(refused(&doc), ("part_changed", "court_heading".into()));
     let mut doc = good.clone();
     deletion(&mut doc, position(&good, "Synthetic Deponent"));
-    assert_eq!(refused(&doc), ("block_changed", "on-court-synthetic-affidavit-opening".into()));
+    assert_eq!(refused(&doc), ("block_changed", "on-court-synthetic-affidavit-opening-connected".into()));
 
     // A comment mark or a tracked deletion in a field that gets a new value.
     let mut doc = good.clone();
     comment(&mut doc);
     let p = para(&mut doc, staff);
-    let inside = p.text.find("the Plaintiff").unwrap() + 3;
+    let inside = p.text.find("Synthetic Source").unwrap() + 3;
     p.insert_object(inside, InlineObject::CommentStart { id: 1 }, &CharProps::default()).unwrap();
     p.push_object(InlineObject::CommentEnd { id: 1 }, &CharProps::default());
-    assert_eq!(refused(&doc), ("field_changed", "deponent_capacity".into()));
+    assert_eq!(refused(&doc), ("field_changed", "source_name".into()));
     let mut doc = good.clone();
     deletion(&mut doc, staff);
-    assert_eq!(refused(&doc), ("field_changed", "deponent_capacity".into()));
+    assert_eq!(refused(&doc), ("field_changed", "source_name".into()));
 
     // A field copied to a header would keep the old value.
     let mut doc = good.clone();
@@ -311,19 +313,19 @@ fn content_that_apply_would_lose_is_refused() {
 #[test]
 fn a_field_split_over_two_paragraphs_is_refused() {
     let mut case = Case::new("affidavit");
-    case.details.insert("deponent_capacity".into(), json!("the Plaintiff"));
+    case.details.insert("source_name".into(), json!("Synthetic Source"));
     let new = changed(&case);
     let mut doc = case.built();
-    let at = position(&doc, "the Plaintiff");
+    let at = position(&doc, "Synthetic Source");
     let p = para(&mut doc, at);
-    let inside = p.text.find("the Plaintiff").unwrap() + 3;
+    let inside = p.text.find("Synthetic Source").unwrap() + 3;
     let rest = p.split_off(inside).unwrap();
     doc.body.insert(at + 1, Arc::new(Block::Para(rest)));
     // The saved value has a line break at the same place, so the text alone looks the same.
     let mut values = case.values();
-    values.text.insert("deponent_capacity".into(), "the\n Plaintiff".into());
+    values.text.insert("source_name".into(), "Syn\nthetic Source".into());
     let e = apply(&craft_docx::write(&doc).unwrap(), &case.input(&values), &new.values()).unwrap_err();
-    assert_eq!((e.code, e.at.as_str()), ("field_changed", "deponent_capacity"));
+    assert_eq!((e.code, e.at.as_str()), ("field_changed", "source_name"));
 }
 
 /// Word puts this hidden bookmark where a person last worked. It must not stop Apply.
@@ -337,4 +339,129 @@ fn the_last_position_bookmark_is_not_a_change() {
     p.push_object(InlineObject::BookmarkStart { name: "_GoBack".into() }, &CharProps::default());
     p.push_object(InlineObject::BookmarkEnd { name: "_GoBack".into() }, &CharProps::default());
     assert!(run(&case, &new, &doc).is_ok());
+}
+
+/// A motion that staff worked on: they replaced a prompt, and added a paragraph after it.
+fn motion(method: &str) -> Case {
+    let mut case = Case::new("notice_of_motion");
+    case.details.insert("hearing_method".into(), json!(method));
+    case
+}
+
+fn words(doc: &Word) -> Vec<String> {
+    paragraphs(&doc.body).iter().map(text).filter(|t| t.starts_with("[SYNTHETIC]") || t.starts_with("STAFF")).collect()
+}
+
+fn with_staff_text(doc: &Word) -> Word {
+    let mut doc = doc.clone();
+    let at = position(&doc, "State the relief sought.");
+    let list = para(&mut doc, at).props.numbering;
+    for (i, words) in ["STAFF ONE", "STAFF TWO"].into_iter().enumerate() {
+        let mut p = Paragraph::with_text(words, CharProps::default());
+        p.props.numbering = list;
+        doc.body.insert(at + 1 + i, Arc::new(Block::Para(p)));
+    }
+    doc.body.remove(at);
+    doc
+}
+
+#[test]
+fn a_changed_answer_changes_the_blocks_and_keeps_staff_text() {
+    let (video, person, writing) = (motion("video"), motion("in_person"), motion("writing"));
+    let doc = with_staff_text(&video.built());
+    let after = run(&video, &person, &doc).unwrap();
+    let whole = format!("{after:?}");
+    assert!(!whole.contains("video.example") && !whole.contains("video_details"), "the old value is not in the file");
+    assert_eq!(tagged(&after, "field:courthouse_address"), ["9 Test Avenue\nToronto"]);
+
+    // A numbered block joins the list at its place, after the staff text.
+    let after = run(&person, &writing, &after).unwrap();
+    assert_eq!(
+        words(&after),
+        [
+            "[SYNTHETIC] The Defendant Synthetic Defendant Ltd. will make a motion on January 5, 2027 at 10:00 a.m..",
+            "[SYNTHETIC] METHOD OF HEARING",
+            "[SYNTHETIC] In writing, on consent.",
+            "[SYNTHETIC] THE MOTION IS FOR",
+            "STAFF ONE",
+            "STAFF TWO",
+            "[SYNTHETIC] The costs of this motion;",
+            "[SYNTHETIC] A decision in writing;",
+            "[SYNTHETIC] THE EVIDENCE IS",
+            "[SYNTHETIC] The affidavit of Synthetic Deponent;",
+        ]
+    );
+    let numbers: Vec<String> = labels(&after).into_iter().map(|(l, _)| l).collect();
+    assert_eq!(numbers, ["(a)", "(b)", "(c)", "(d)", "(a)"]);
+
+    // Back to the first answer: the same file text as before.
+    let back = run(&writing, &video, &after).unwrap();
+    assert_eq!(words(&back), words(&doc));
+    let ids: std::collections::BTreeSet<_> = controls(&back).iter().map(|(c, _)| c.id).collect();
+    assert_eq!(ids.len(), controls(&back).len());
+}
+
+#[test]
+fn each_answer_gives_the_file_that_a_new_document_has() {
+    let methods = ["video", "in_person", "writing"];
+    for from in methods {
+        for to in methods {
+            let (old, new) = (motion(from), motion(to));
+            let after = run(&old, &new, &old.built()).unwrap();
+            assert_eq!((words(&after), labels(&after)), (words(&new.built()), labels(&new.built())), "{from} to {to}");
+        }
+    }
+}
+
+#[test]
+fn staff_can_add_and_take_out_a_suggested_paragraph() {
+    let case = Case::new("notice_of_motion");
+    let mut new = Case::new("notice_of_motion");
+    new.kept.remove(&new.slug("affidavit"));
+    new.kept.insert(new.slug("pleadings"));
+    let after = run(&case, &new, &with_staff_text(&case.built())).unwrap();
+    assert!(tagged(&after, "field:affidavit_deponent").is_empty());
+    assert_eq!(labels(&after).last().unwrap(), &("(a)".to_string(), "[SYNTHETIC] The pleadings;".to_string()));
+
+    // The only paragraph of its section comes back, also with its number.
+    let mut none = Case::new("notice_of_motion");
+    none.kept.remove(&none.slug("affidavit"));
+    let empty = run(&case, &none, &case.built()).unwrap();
+    let again = run(&none, &case, &empty).unwrap();
+    assert_eq!((words(&again), labels(&again)), (words(&case.built()), labels(&case.built())));
+
+    // Staff already deleted the paragraph in the document.
+    let mut doc = case.built();
+    let at = position(&doc, "The affidavit of");
+    doc.body.remove(at);
+    assert!(run(&case, &none, &doc).is_ok());
+}
+
+#[test]
+fn a_paragraph_that_staff_changed_is_not_removed() {
+    let case = Case::new("notice_of_motion");
+    let mut new = Case::new("notice_of_motion");
+    new.kept.remove(&new.slug("costs"));
+    let mut doc = case.built();
+    let at = position(&doc, "The costs of this motion;");
+    para(&mut doc, at).insert_text(0, "STAFF ", &CharProps::default()).unwrap();
+    assert!(words(&run(&case, &new, &doc).unwrap()).contains(&"STAFF [SYNTHETIC] The costs of this motion;".to_string()));
+
+    // It still has a field that does not apply any more, so its value would stay.
+    new.kept.remove(&new.slug("affidavit"));
+    let at = position(&doc, "The affidavit of");
+    para(&mut doc, at).insert_text(0, "STAFF ", &CharProps::default()).unwrap();
+    let e = run(&case, &new, &doc).map(drop).unwrap_err();
+    assert_eq!((e.code, e.at.as_str()), ("field_not_used", "affidavit_deponent"));
+
+    // A comment would go with the paragraph.
+    let mut doc = case.built();
+    let story = doc.add_part(PartKind::Comment, vec![Arc::new(Block::Para(Paragraph::with_text("a note", CharProps::default())))]);
+    doc.comments.insert(1, Comment { author: "Synthetic".into(), part: story, ..Default::default() });
+    let at = position(&doc, "The costs of this motion;");
+    let p = para(&mut doc, at);
+    p.insert_object(0, InlineObject::CommentStart { id: 1 }, &CharProps::default()).unwrap();
+    p.push_object(InlineObject::CommentEnd { id: 1 }, &CharProps::default());
+    let e = run(&case, &new, &doc).map(drop).unwrap_err();
+    assert_eq!((e.code, e.at), ("block_changed", case.slug("costs")));
 }

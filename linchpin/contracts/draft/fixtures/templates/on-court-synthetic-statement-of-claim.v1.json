@@ -5,36 +5,11 @@
     "description": "Synthetic test content. Not approved wording.",
     "matter_type_code": "21",
     "review_status": "reviewed",
-    "variables": [
-      {
-        "key": "second_parties",
-        "label": "Defendants or respondents",
-        "type": "text",
-        "required": true
-      },
-      {
-        "key": "court_office_address",
-        "label": "Address of the court office",
-        "type": "text",
-        "required": true
-      },
-      {
-        "key": "first_role",
-        "label": "Name of the first side",
-        "type": "text",
-        "required": true
-      },
-      {
-        "key": "trial_location",
-        "label": "Proposed place of trial",
-        "type": "text",
-        "required": true
-      }
-    ],
     "metadata": {
       "schema": "court-template/v1",
       "template_version": 1,
       "document_type": "statement_of_claim",
+      "title": "STATEMENT OF CLAIM",
       "court_level": "onsc",
       "form": {
         "number": "14A",
@@ -47,235 +22,122 @@
         "signature_block",
         "backsheet"
       ],
+      "numbering": "document",
+      "shared": {
+        "uses": [
+          "proceeding_type",
+          "court_location",
+          "first_parties"
+        ],
+        "requires": [],
+        "fixed": {
+          "proceeding_type": "action"
+        }
+      },
+      "inputs": [
+        {
+          "key": "amount_claimed",
+          "type": "money",
+          "label": "Amount claimed",
+          "group": "Claim",
+          "required": true
+        },
+        {
+          "key": "interest_rate",
+          "type": "number",
+          "label": "Interest rate, percent a year",
+          "group": "Claim",
+          "required": false
+        },
+        {
+          "key": "claimants",
+          "type": "names",
+          "label": "Who makes this claim?",
+          "group": "Claim",
+          "required": true
+        },
+        {
+          "key": "against",
+          "type": "party",
+          "label": "Against",
+          "group": "Claim",
+          "required": false
+        }
+      ],
       "review": {
         "reviewer": "Synthetic Reviewer",
         "date": "2026-12-23",
         "template_version": 1,
-        "content_sha256": "ff8fe46b4d6628e076642da284f05753ec8a62440667b7ae4645778166caef17"
+        "content_sha256": "954742710832ceb8c7a82f7aae06ce80d2e0829b28fba378179c04c80c006916"
       }
     }
   },
-  "clauses": [
-    {
-      "slug": "on-court-synthetic-statement-of-claim-notice-heading",
-      "label": "Notice heading",
-      "content": "SYNTHETIC HEADING OF A NOTICE",
-      "variables": [],
-      "defined_terms": [],
-      "display_order": 10,
-      "required": false,
-      "default_included": true,
-      "provision_type": "court_content",
-      "tags": [
-        "court",
-        "statement_of_claim"
-      ],
-      "enrichments": {
-        "block": {
-          "kind": "heading",
-          "edit": "locked",
-          "level": 1
-        },
-        "drafting_notes": []
-      }
-    },
+  "blocks": [
     {
       "slug": "on-court-synthetic-statement-of-claim-notice",
-      "label": "Notice",
-      "content": "[SYNTHETIC] Prescribed notice to {{second_parties}}.",
-      "variables": [
-        {
-          "key": "second_parties",
-          "label": "Defendants or respondents",
-          "type": "text",
-          "required": true
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] A proceeding was started in {{court_location}}.",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "proceeding_type": [
+            "action"
+          ]
         }
-      ],
-      "defined_terms": [],
-      "display_order": 20,
-      "required": true,
-      "default_included": true,
-      "provision_type": "court_content",
-      "tags": [
-        "court",
-        "statement_of_claim"
-      ],
-      "enrichments": {
-        "block": {
-          "kind": "fixed",
-          "edit": "locked",
-          "level": 0
-        },
-        "drafting_notes": []
       }
     },
     {
-      "slug": "on-court-synthetic-statement-of-claim-issue",
-      "label": "Issue",
-      "content": "[SYNTHETIC] Address of the court office: {{court_office_address}}",
-      "variables": [
-        {
-          "key": "court_office_address",
-          "label": "Address of the court office",
-          "type": "text",
-          "required": true
-        }
-      ],
-      "defined_terms": [],
-      "display_order": 30,
-      "required": true,
-      "default_included": true,
-      "provision_type": "court_content",
-      "tags": [
-        "court",
-        "statement_of_claim"
-      ],
-      "enrichments": {
-        "block": {
-          "kind": "fixed",
-          "edit": "locked",
-          "level": 0
-        },
-        "drafting_notes": []
-      }
+      "slug": "on-court-synthetic-statement-of-claim-claim",
+      "kind": "heading",
+      "text": "[SYNTHETIC] CLAIM",
+      "locked": false,
+      "level": 2,
+      "include": "always"
     },
     {
-      "slug": "on-court-synthetic-statement-of-claim-claim-heading",
-      "label": "Claim heading",
-      "content": "CLAIM",
-      "variables": [],
-      "defined_terms": [],
-      "display_order": 40,
-      "required": false,
-      "default_included": true,
-      "provision_type": "court_content",
-      "tags": [
-        "court",
-        "statement_of_claim"
-      ],
-      "enrichments": {
-        "block": {
-          "kind": "heading",
-          "edit": "editable",
-          "level": 1
-        },
-        "drafting_notes": []
-      }
+      "slug": "on-court-synthetic-statement-of-claim-amount",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] {{claimants}} claim from {{against}}:",
+      "locked": true,
+      "numbered": true,
+      "level": 1,
+      "include": "always"
     },
     {
-      "slug": "on-court-synthetic-statement-of-claim-relief",
-      "label": "Relief",
-      "content": "[SYNTHETIC] The {{first_role}} claims the following:",
-      "variables": [
-        {
-          "key": "first_role",
-          "label": "Name of the first side",
-          "type": "text",
-          "required": true
-        }
-      ],
-      "defined_terms": [],
-      "display_order": 50,
-      "required": false,
-      "default_included": true,
-      "provision_type": "court_content",
-      "tags": [
-        "court",
-        "statement_of_claim"
-      ],
-      "enrichments": {
-        "block": {
-          "kind": "paragraph",
-          "edit": "editable",
-          "numbering": "paragraph",
-          "level": 1
-        },
-        "drafting_notes": []
-      }
+      "slug": "on-court-synthetic-statement-of-claim-damages",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] damages of {{amount_claimed}};",
+      "locked": false,
+      "numbered": true,
+      "level": 2,
+      "include": "always"
     },
     {
-      "slug": "on-court-synthetic-statement-of-claim-relief-item",
-      "label": "Relief item",
-      "content": "[Write one item of relief.]",
-      "variables": [],
-      "defined_terms": [],
-      "display_order": 60,
-      "required": false,
-      "default_included": true,
-      "provision_type": "court_staff_text",
-      "tags": [
-        "court",
-        "statement_of_claim"
-      ],
-      "enrichments": {
-        "block": {
-          "kind": "staff_text",
-          "edit": "editable",
-          "numbering": "paragraph",
-          "level": 2
-        },
-        "drafting_notes": []
-      }
+      "slug": "on-court-synthetic-statement-of-claim-interest",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] interest at {{interest_rate}} percent;",
+      "locked": false,
+      "numbered": true,
+      "level": 2,
+      "include": "suggested"
     },
     {
-      "slug": "on-court-synthetic-statement-of-claim-facts",
-      "label": "Facts",
-      "content": "[Write the facts.]",
-      "variables": [],
-      "defined_terms": [],
-      "display_order": 70,
-      "required": false,
-      "default_included": true,
-      "provision_type": "court_staff_text",
-      "tags": [
-        "court",
-        "statement_of_claim"
-      ],
-      "enrichments": {
-        "block": {
-          "kind": "staff_text",
-          "edit": "editable",
-          "numbering": "paragraph",
-          "level": 1
-        },
-        "drafting_notes": []
-      }
+      "slug": "on-court-synthetic-statement-of-claim-detail",
+      "kind": "prompt",
+      "text": "Give the details.",
+      "numbered": true,
+      "level": 3,
+      "include": "optional"
     },
     {
-      "slug": "on-court-synthetic-statement-of-claim-trial",
-      "label": "Trial",
-      "content": "[SYNTHETIC] The {{first_role}} proposes that this action be tried at {{trial_location}}.",
-      "variables": [
-        {
-          "key": "first_role",
-          "label": "Name of the first side",
-          "type": "text",
-          "required": true
-        },
-        {
-          "key": "trial_location",
-          "label": "Proposed place of trial",
-          "type": "text",
-          "required": true
-        }
-      ],
-      "defined_terms": [],
-      "display_order": 80,
-      "required": false,
-      "default_included": true,
-      "provision_type": "court_content",
-      "tags": [
-        "court",
-        "statement_of_claim"
-      ],
-      "enrichments": {
-        "block": {
-          "kind": "paragraph",
-          "edit": "editable",
-          "level": 0
-        },
-        "drafting_notes": []
-      }
+      "slug": "on-court-synthetic-statement-of-claim-parties",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] {{first_parties}} live in Ontario.",
+      "locked": false,
+      "numbered": true,
+      "level": 1,
+      "include": "always"
     }
   ]
 }

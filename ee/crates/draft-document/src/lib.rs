@@ -11,7 +11,7 @@ mod layout;
 use std::collections::BTreeSet;
 use std::fmt;
 
-use linchpin_draft_contract::{Contract, Document, Resolved};
+use linchpin_draft_contract::{Contract, Document, Include, Resolved};
 
 pub use apply::apply;
 pub use build::build;
@@ -22,14 +22,13 @@ pub struct Input<'a> {
     pub contract: &'a Contract,
     /// The template version and the layout versions that the draft recorded.
     pub document: &'a Document,
+    /// The text of each field, and the content blocks in the document.
     pub values: &'a Resolved,
-    /// The slugs of the content blocks in the document.
-    pub blocks: &'a BTreeSet<String>,
 }
 
-/// The blocks that a new document starts with.
+/// The blocks that staff can take out of a new document. [`Contract::resolve`] adds the others.
 pub fn default_blocks(document: &Document) -> BTreeSet<String> {
-    document.template.blocks.iter().filter(|b| b.included).map(|b| b.slug.clone()).collect()
+    document.template.blocks.iter().filter(|b| b.include == Include::Suggested).map(|b| b.slug.clone()).collect()
 }
 
 /// Why nothing was built or changed: a stable code, and the part, field or block. It never quotes

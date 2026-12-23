@@ -1,4 +1,7 @@
 //! Reads one `court-template/v1` file from LegalX and refuses what Draft cannot build exactly.
+//!
+//! One file is one document: its title, wording, fields and rules. LegalX's own checker also tests
+//! the quality of the wording, such as an instruction to staff in printed text.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -6,7 +9,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::{Contract, FieldType, MAX_TAG, Refused, text_is_safe};
+use crate::{BODY, Choice, Condition, Contract, Field, FieldType, Group, MAX_TAG, Refused, is_key, text_is_safe};
 
 /// A checked content file. The document builder needs nothing else from LegalX.
 #[derive(Clone, Debug)]
@@ -14,12 +17,20 @@ pub struct Template {
     pub slug: String,
     pub name: String,
     pub version: u32,
-    /// The key of a document type in the contract.
+    /// A name for lists and records. No rule depends on it.
     pub document_type: String,
+    /// The document name in the court heading and on the backsheet.
+    pub title: String,
     pub form: Form,
+    /// In document order. One of them is [`BODY`].
+    pub layout_parts: Vec<String>,
+    pub numbering: Numbering,
+    pub shared: Shared,
+    /// The fields that this document adds to those of the proceeding, in screen order.
+    pub fields: Vec<Group>,
     /// In document order.
     pub blocks: Vec<Block>,
-    /// The digest a reviewer approves: all of the file except the approval and the library code.
+    /// The digest a reviewer approves: the slug, the metadata without the approval, and the blocks.
     pub content_sha256: String,
     reviewed: bool,
     review: Option<Approved>,
@@ -44,37 +55,64 @@ pub struct Approved {
     pub content_sha256: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Numbering {
+    /// `1.`, `(a)`, `(i)`, through the whole document.
+    Document,
+    /// `(a)`, `(i)`, `(A)`, and again from `(a)` after each heading.
+    Section,
+}
+
+/// How a document uses the fields of the proceeding.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shared {
+    /// The content or a condition uses them.
+    pub uses: Vec<String>,
+    /// This document needs a value, although a proceeding can be saved without one.
+    pub requires: Vec<String>,
+    /// Choices that this document sets. The value of the proceeding has no effect.
+    #[serde(default)]
+    pub fixed: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BlockKind {
     Heading,
     Paragraph,
-    /// Prescribed wording.
-    Fixed,
     /// An instruction to staff. It is a placeholder, and is never text of the document.
-    StaffText,
+    Prompt,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Edit {
-    Locked,
-    Editable,
+/// Whether a block is in the document.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Include {
+    Always,
+    /// It starts in the document. Staff can take it out.
+    Suggested,
+    /// It starts out of the document. Staff can add it.
+    Optional,
+    /// The answers decide, and staff cannot.
+    When(Condition),
 }
 
 /// One paragraph of content.
 #[derive(Clone, Debug)]
 pub struct Block {
     pub slug: String,
-    pub label: String,
+    /// A short name for lists on the screen, when the text is not a good one.
+    pub label: Option<String>,
     pub kind: BlockKind,
-    pub edit: Edit,
+    /// Staff cannot change the text.
+    pub locked: bool,
     /// Word numbers the paragraph.
     pub numbered: bool,
-    /// Heading level, numbering level, or indent.
+    /// Heading or numbering level, from 1. Zero for other paragraphs.
     pub level: u8,
-    /// Staff cannot leave the block out.
-    pub required: bool,
-    /// The block is in a new document unless staff leave it out.
-    pub included: bool,
+    pub include: Include,
     /// The tag of the control around the block: `fixed:` or `prompt:`. Other blocks have none.
     pub tag: Option<String>,
     pub text: Vec<Piece>,
@@ -87,11 +125,18 @@ pub enum Piece {
     Field(String),
 }
 
+impl Block {
+    /// The fields that the block prints.
+    pub fn fields(&self) -> impl Iterator<Item = &str> {
+        self.text.iter().filter_map(|p| if let Piece::Field(k) = p { Some(k.as_str()) } else { None })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
     template: Head,
-    clauses: Vec<Clause>,
+    blocks: Vec<RawBlock>,
 }
 
 #[derive(Deserialize)]
@@ -104,7 +149,6 @@ struct Head {
     #[serde(rename = "matter_type_code")]
     _matter_type_code: String,
     review_status: String,
-    variables: Vec<Variable>,
     metadata: Metadata,
 }
 
@@ -115,62 +159,53 @@ struct Metadata {
     _schema: String,
     template_version: u32,
     document_type: String,
+    title: String,
     court_level: String,
     form: Form,
     layout_parts: Vec<String>,
+    numbering: Numbering,
+    shared: Shared,
+    inputs: Vec<RawInput>,
     review: Option<Approved>,
 }
 
-#[derive(Clone, PartialEq, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Variable {
+struct RawInput {
     key: String,
-    label: String,
     #[serde(rename = "type")]
-    kind: String,
-    required: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Clause {
-    slug: String,
+    kind: FieldType,
     label: String,
-    content: String,
-    variables: Vec<Variable>,
-    #[serde(rename = "defined_terms")]
-    _defined_terms: Vec<Value>,
-    display_order: u32,
+    group: String,
+    #[serde(default)]
+    help: String,
     required: bool,
-    default_included: bool,
-    #[serde(rename = "provision_type")]
-    _provision_type: String,
-    #[serde(rename = "tags")]
-    _tags: Vec<String>,
-    enrichments: Enrichments,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Enrichments {
-    block: RawBlock,
-    #[serde(rename = "drafting_notes")]
-    _drafting_notes: Vec<Value>,
+    #[serde(default)]
+    applies_when: Condition,
+    #[serde(default)]
+    options: Vec<Choice>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawBlock {
-    kind: String,
-    edit: String,
+    slug: String,
+    kind: BlockKind,
+    text: String,
     #[serde(default, deserialize_with = "present")]
-    numbering: Option<String>,
-    level: u8,
+    label: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    locked: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    numbered: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    level: Option<u8>,
+    include: Include,
 }
 
-/// `numbering` is absent or a string. `null` is not in the LegalX schema.
-fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    String::deserialize(d).map(Some)
+/// A member is absent or has a value. `null` is not in the LegalX schema.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 impl Template {
@@ -187,158 +222,48 @@ impl Template {
         }
         let content_sha256 = content_sha256(&raw)?;
         // The message of a serde error can quote the file, so only its place is kept.
-        let File { template: head, mut clauses } = serde_json::from_value(raw).map_err(|_| Refused::new("shape", "file"))?;
+        let File { template: head, blocks } = serde_json::from_value(raw).map_err(|_| Refused::new("shape", "file"))?;
         let meta = head.metadata;
 
         if !is_slug(&head.slug) {
             return Err(Refused::new("slug", "template.slug"));
         }
-        if !text_is_safe(&head.name, false) || head.name.trim().is_empty() {
-            return Err(Refused::new("characters", "template.name"));
+        for (text, at) in [(&head.name, "template.name"), (&meta.title, "template.metadata.title")] {
+            if !is_label(text) {
+                return Err(Refused::new("characters", at));
+            }
         }
         if meta.template_version == 0 {
             return Err(Refused::new("version", "template.metadata.template_version"));
         }
-        let Some(doc) = contract.document_type(&meta.document_type) else {
-            return Err(Refused::new("unknown_document_type", "template.metadata.document_type"));
-        };
+        if !is_key(&meta.document_type) {
+            return Err(Refused::new("document_type", "template.metadata.document_type"));
+        }
         if meta.court_level != "onsc" {
             return Err(Refused::new("court_level", "template.metadata.court_level"));
         }
-        if meta.layout_parts.iter().any(|p| p != crate::BODY && contract.part(p).is_none()) {
-            return Err(Refused::new("unknown_part", "template.metadata.layout_parts"));
-        }
-        if meta.layout_parts != doc.layout_parts {
-            return Err(Refused::new("parts_mismatch", "template.metadata.layout_parts"));
-        }
-        if clauses.is_empty() {
-            return Err(Refused::new("no_blocks", "clauses"));
-        }
-        if clauses.len() > contract.limits.blocks {
-            return Err(Refused::new("too_many_blocks", "clauses"));
-        }
+        check_parts(contract, &meta.layout_parts)?;
+        let fields = groups(contract, meta.inputs)?;
+        let blocks = read_blocks(contract, &head.slug, blocks)?;
 
-        let types: BTreeMap<&str, FieldType> = contract.fields(doc).map(|f| (f.key.as_str(), f.kind)).collect();
-        let field_type = |key: &str| types.get(key).copied().or_else(|| contract.is_derived(key).then_some(FieldType::Text));
-        clauses.sort_by_key(|c| c.display_order);
-        let mut declared: BTreeMap<String, Variable> = BTreeMap::new();
-        let (mut slugs, mut orders) = (BTreeSet::new(), BTreeSet::new());
-        let mut blocks = Vec::new();
-        for c in clauses {
-            // A bad slug is not repeated; the order finds the block.
-            let at = if is_slug(&c.slug) { c.slug.clone() } else { format!("clauses.{}", c.display_order) };
-            let refuse = |code| Err(Refused::new(code, at.clone()));
-            let name = match c.slug.strip_prefix(&head.slug).and_then(|s| s.strip_prefix('-')) {
-                Some(name) if is_slug(&c.slug) && !name.is_empty() => name.to_string(),
-                _ => return refuse("slug"),
-            };
-            if !slugs.insert(c.slug.clone()) {
-                return refuse("duplicate_slug");
-            }
-            if !orders.insert(c.display_order) {
-                return refuse("duplicate_order");
-            }
-            if c.required && !c.default_included {
-                return refuse("required_not_included");
-            }
-            if c.content.chars().count() > contract.limits.block_chars {
-                return refuse("too_long");
-            }
-            if !text_is_safe(&c.content, false) || !text_is_safe(&c.label, false) {
-                return refuse("characters");
-            }
-            if c.content.trim().is_empty() {
-                return refuse("empty");
-            }
-            if has_typed_number(&c.content) {
-                return refuse("typed_number");
-            }
-            for v in &c.variables {
-                let Some(kind) = field_type(&v.key) else { return refuse("unknown_field") };
-                let expected = if kind == FieldType::Date { "date" } else { "text" };
-                if kind == FieldType::Records || v.kind != expected {
-                    return refuse("field_type");
-                }
-                if declared.entry(v.key.clone()).or_insert_with(|| v.clone()) != v {
-                    return refuse("blank_defined_twice");
-                }
-            }
-            let Some(text) = pieces(&c.content) else { return refuse("broken_blank") };
-            let used: BTreeSet<&str> = text.iter().filter_map(|p| if let Piece::Field(k) = p { Some(k.as_str()) } else { None }).collect();
-            let listed: BTreeSet<&str> = c.variables.iter().map(|v| v.key.as_str()).collect();
-            if used != listed || listed.len() != c.variables.len() {
-                return refuse("blanks_differ");
-            }
-
-            let b = c.enrichments.block;
-            let kind = match b.kind.as_str() {
-                "heading" => BlockKind::Heading,
-                "paragraph" => BlockKind::Paragraph,
-                "fixed" => BlockKind::Fixed,
-                "staff_text" => BlockKind::StaffText,
-                _ => return refuse("unknown_block"),
-            };
-            let edit = match b.edit.as_str() {
-                "locked" => Edit::Locked,
-                "editable" => Edit::Editable,
-                _ => return refuse("unknown_edit"),
-            };
-            let numbered = match b.numbering.as_deref() {
-                None => false,
-                Some("paragraph") => true,
-                Some(_) => return refuse("unknown_numbering"),
-            };
-            match (kind, edit) {
-                (BlockKind::Heading, _) | (BlockKind::Fixed, Edit::Locked) | (BlockKind::Paragraph | BlockKind::StaffText, Edit::Editable) => {}
-                _ => return refuse("edit_rule"),
-            }
-            if kind == BlockKind::StaffText && !used.is_empty() {
-                return refuse("blank_in_prompt");
-            }
-            if kind == BlockKind::Heading && numbered {
-                return refuse("numbered_heading");
-            }
-            let levels = if kind == BlockKind::Heading || numbered { 1..=3 } else { 0..=3 };
-            if !levels.contains(&b.level) {
-                return refuse("level");
-            }
-            let tag = match (kind, edit) {
-                (BlockKind::StaffText, _) => Some(format!("prompt:{name}")),
-                (_, Edit::Locked) => Some(format!("fixed:{name}")),
-                _ => None,
-            };
-            if tag.as_ref().is_some_and(|t| t.len() > MAX_TAG) {
-                return refuse("tag_too_long");
-            }
-            blocks.push(Block {
-                slug: c.slug,
-                label: c.label,
-                kind,
-                edit,
-                numbered,
-                level: b.level,
-                required: c.required,
-                included: c.default_included,
-                tag,
-                text,
-            });
-        }
-        let listed: BTreeMap<String, Variable> = head.variables.iter().map(|v| (v.key.clone(), v.clone())).collect();
-        if listed != declared || listed.len() != head.variables.len() {
-            return Err(Refused::new("blanks_differ", "template.variables"));
-        }
-
-        Ok(Template {
+        let template = Template {
             slug: head.slug,
             name: head.name,
             version: meta.template_version,
             document_type: meta.document_type,
+            title: meta.title,
             form: meta.form,
+            layout_parts: meta.layout_parts,
+            numbering: meta.numbering,
+            shared: meta.shared,
+            fields,
             blocks,
             content_sha256,
             reviewed: head.review_status == "reviewed",
             review: meta.review,
-        })
+        };
+        template.check_references(contract)?;
+        Ok(template)
     }
 
     /// The approval, if it is for exactly this content and version and names its source.
@@ -362,10 +287,238 @@ impl Template {
         Ok(review)
     }
 
-    /// The fields that the content shows.
-    pub fn fields(&self) -> BTreeSet<&str> {
-        self.blocks.iter().flat_map(|b| &b.text).filter_map(|p| if let Piece::Field(k) = p { Some(k.as_str()) } else { None }).collect()
+    /// The fields that this document adds, without their groups.
+    pub fn own_fields(&self) -> impl Iterator<Item = &Field> {
+        self.fields.iter().flat_map(|g| &g.fields)
     }
+
+    /// The fields that a block can print, also when the block is not in the document.
+    pub fn printed(&self) -> BTreeSet<&str> {
+        self.blocks.iter().flat_map(Block::fields).collect()
+    }
+
+    /// The parts that Draft builds, in document order.
+    pub fn built_parts(&self) -> impl Iterator<Item = &String> {
+        self.layout_parts.iter().filter(|p| *p != BODY)
+    }
+
+    /// Every name in the file is defined, and every condition can be decided.
+    fn check_references(&self, contract: &Contract) -> Result<(), Refused> {
+        let refuse = |code, at: &str| Err(Refused::new(code, at));
+        let own: BTreeMap<&str, &Field> = self.own_fields().map(|f| (f.key.as_str(), f)).collect();
+        let shared: BTreeSet<&str> = self.shared.uses.iter().map(String::as_str).collect();
+        let printed = self.printed();
+
+        for key in self.shared.uses.iter().chain(&self.shared.requires) {
+            // The place names the list, because the key comes from the file and can be wrong.
+            if contract.shared(key).is_none() {
+                return refuse("not_shared", "template.metadata.shared");
+            }
+        }
+        for (key, id) in &self.shared.fixed {
+            if contract.shared(key).is_none_or(|f| f.option(id).is_none()) {
+                return refuse("not_shared", "template.metadata.shared.fixed");
+            }
+        }
+        for b in &self.blocks {
+            for key in b.fields() {
+                let field = own.get(key).copied().or_else(|| contract.shared(key).filter(|_| shared.contains(key)));
+                match field {
+                    None => return refuse("unknown_field", &b.slug),
+                    // A list of people to serve has several paragraphs.
+                    Some(f) if f.kind == FieldType::Records => return refuse("field_type", &b.slug),
+                    Some(f) if f.options.iter().any(|o| o.text.is_none()) => return refuse("choice_text", &b.slug),
+                    Some(_) => {}
+                }
+            }
+        }
+
+        let conditions = self
+            .own_fields()
+            .map(|f| (&f.key, &f.applies_when))
+            .chain(self.blocks.iter().filter_map(|b| if let Include::When(c) = &b.include { Some((&b.slug, c)) } else { None }));
+        for (at, condition) in conditions {
+            for (key, ids) in condition {
+                let field = own.get(key.as_str()).copied().or_else(|| contract.shared(key).filter(|_| shared.contains(key.as_str())));
+                let Some(field) = field else { return refuse("unknown_field", at) };
+                if field.kind != FieldType::Choice || ids.is_empty() || ids.iter().any(|id| field.option(id).is_none()) {
+                    return refuse("condition", at);
+                }
+            }
+        }
+        for f in self.own_fields().filter(|f| !f.applies_when.is_empty()) {
+            // For a field that prints, the blocks already decide. A second rule could disagree.
+            if f.kind != FieldType::Choice || printed.contains(f.key.as_str()) {
+                return refuse("applies_when", &f.key);
+            }
+        }
+        for key in own.keys() {
+            // Follow the conditions. More steps than fields means that they make a loop.
+            let mut open = vec![*key];
+            for _ in 0..=own.len() {
+                open = open
+                    .iter()
+                    .filter_map(|k| own.get(k))
+                    .flat_map(|f| f.applies_when.keys())
+                    .map(String::as_str)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+            }
+            if !open.is_empty() {
+                return refuse("loop", key);
+            }
+        }
+
+        for part in self.built_parts() {
+            for (key, words) in contract.part(part).into_iter().flat_map(|p| &p.versions).flat_map(|v| &v.wording) {
+                let ids: Option<BTreeSet<&String>> = own.get(key.as_str()).map(|f| f.options.iter().map(|o| &o.id).collect());
+                if ids.is_none_or(|ids| !ids.into_iter().eq(words.keys())) {
+                    return refuse("part_needs_choice", part);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Known parts, each once. The backsheet has its own page size, so it is last, and the part before
+/// it ends the section.
+fn check_parts(contract: &Contract, parts: &[String]) -> Result<(), Refused> {
+    let refuse = |code| Err(Refused::new(code, "template.metadata.layout_parts"));
+    if parts.iter().any(|p| p != BODY && contract.part(p).is_none()) {
+        return refuse("unknown_part");
+    }
+    let once = parts.iter().collect::<BTreeSet<_>>().len() == parts.len();
+    let backsheet = parts.iter().position(|p| p == BACKSHEET);
+    let last = backsheet.is_none_or(|i| i + 1 == parts.len() && i > 0 && parts[i - 1] != BODY);
+    if !once || !last || !parts.iter().any(|p| p == BODY) { refuse("parts_order") } else { Ok(()) }
+}
+
+const BACKSHEET: &str = "backsheet";
+
+/// The fields in their groups, with the limits that the contract gives to each type.
+fn groups(contract: &Contract, inputs: Vec<RawInput>) -> Result<Vec<Group>, Refused> {
+    let (mut out, mut keys): (Vec<Group>, _) = (Vec::new(), BTreeSet::new());
+    for (n, i) in inputs.into_iter().enumerate() {
+        // A bad key is not repeated.
+        let at = if is_key(&i.key) { i.key.clone() } else { format!("inputs.{n}") };
+        let refuse = |code| Err(Refused::new(code, at.clone()));
+        if !is_key(&i.key) {
+            return refuse("key");
+        }
+        if contract.shared(&i.key).is_some() || contract.is_derived(&i.key) {
+            return refuse("shared_key");
+        }
+        if !keys.insert(i.key.clone()) {
+            return refuse("duplicate_field");
+        }
+        let option_texts = i.options.iter().filter_map(|o| o.text.as_ref());
+        if !is_label(&i.label)
+            || !is_label(&i.group)
+            || !text_is_safe(&i.help, false)
+            || !i.options.iter().map(|o| &o.label).chain(option_texts).all(|t| is_label(t))
+        {
+            return refuse("characters");
+        }
+        let (l, k) = (&contract.limits, i.kind);
+        let field = Field {
+            key: i.key,
+            label: i.label,
+            help: i.help,
+            kind: k,
+            required: i.required,
+            applies_when: i.applies_when,
+            max_chars: match k {
+                FieldType::Text | FieldType::Names => Some(l.text_chars),
+                FieldType::Lines => Some(l.lines_chars),
+                _ => None,
+            },
+            max_lines: (k == FieldType::Lines).then_some(l.lines),
+            max_items: (k == FieldType::Names).then_some(l.names),
+            format: None,
+            options: i.options,
+            columns: Vec::new(),
+        };
+        // `records` has no columns here, so it is refused too.
+        if !field.is_sound() {
+            return refuse("field");
+        }
+        match out.last_mut() {
+            Some(g) if g.label == i.group => g.fields.push(field),
+            _ => out.push(Group { label: i.group, fields: vec![field] }),
+        }
+    }
+    Ok(out)
+}
+
+fn read_blocks(contract: &Contract, template: &str, raw: Vec<RawBlock>) -> Result<Vec<Block>, Refused> {
+    if raw.is_empty() {
+        return Err(Refused::new("no_blocks", "blocks"));
+    }
+    if raw.len() > contract.limits.blocks {
+        return Err(Refused::new("too_many_blocks", "blocks"));
+    }
+    let (mut slugs, mut blocks) = (BTreeSet::new(), Vec::new());
+    for (n, b) in raw.into_iter().enumerate() {
+        // A bad slug is not repeated.
+        let at = if is_slug(&b.slug) { b.slug.clone() } else { format!("blocks.{n}") };
+        let refuse = |code| Err(Refused::new(code, at.clone()));
+        let name = match b.slug.strip_prefix(template).and_then(|s| s.strip_prefix('-')) {
+            Some(name) if is_slug(&b.slug) && !name.is_empty() => name.to_string(),
+            _ => return refuse("slug"),
+        };
+        if !slugs.insert(b.slug.clone()) {
+            return refuse("duplicate_slug");
+        }
+        if b.text.chars().count() > contract.limits.block_chars {
+            return refuse("too_long");
+        }
+        if !text_is_safe(&b.text, false) || b.label.as_ref().is_some_and(|l| !is_label(l)) {
+            return refuse("characters");
+        }
+        if b.text.trim().is_empty() {
+            return refuse("empty");
+        }
+        if has_typed_number(&b.text) {
+            return refuse("typed_number");
+        }
+        let Some(text) = pieces(&b.text) else { return refuse("broken_blank") };
+        let (heading, prompt) = (b.kind == BlockKind::Heading, b.kind == BlockKind::Prompt);
+        if prompt && text.iter().any(|p| matches!(p, Piece::Field(_))) {
+            return refuse("blank_in_prompt");
+        }
+        // A prompt has no lock, a heading has no number, and the others say so themselves.
+        if b.locked.is_some() == prompt {
+            return refuse("lock");
+        }
+        if b.numbered.is_some() == heading {
+            return refuse("numbered");
+        }
+        let (locked, numbered) = (b.locked == Some(true), b.numbered == Some(true));
+        // A changed answer takes the block out. In an unlocked block, that would delete staff text.
+        if matches!(b.include, Include::When(_)) && !locked {
+            return refuse("lock");
+        }
+        if matches!(&b.include, Include::When(c) if c.is_empty()) {
+            return refuse("condition");
+        }
+        let level = match b.level {
+            Some(l @ 1..=3) if heading || numbered => l,
+            None if !heading && !numbered => 0,
+            _ => return refuse("level"),
+        };
+        let tag = if prompt { Some(format!("prompt:{name}")) } else { locked.then(|| format!("fixed:{name}")) };
+        if tag.as_ref().is_some_and(|t| t.len() > MAX_TAG) {
+            return refuse("tag_too_long");
+        }
+        blocks.push(Block { slug: b.slug, label: b.label, kind: b.kind, locked, numbered, level, include: b.include, tag, text });
+    }
+    Ok(blocks)
+}
+
+fn is_label(text: &str) -> bool {
+    text_is_safe(text, false) && !text.trim().is_empty()
 }
 
 pub(crate) fn is_date(text: &str) -> bool {
@@ -407,20 +560,19 @@ fn has_typed_number(content: &str) -> bool {
         || word.strip_prefix('(').and_then(|t| t.strip_suffix(')')).is_some_and(|t| digits(t, 2) || letters(t))
 }
 
-/// The digest of `content_sha256` in the LegalX checker: compact JSON with
-/// sorted keys, without the approval and the library's matter type code.
+/// The digest of `content_sha256` in the LegalX checker: compact JSON with sorted keys. It covers
+/// the wording, fields and rules, and not the approval or the text and codes of the library list.
 fn content_sha256(raw: &Value) -> Result<String, Refused> {
-    let mut template = raw["template"].clone();
-    if let Some(t) = template.as_object_mut() {
-        t.retain(|k, _| k != "review_status" && k != "matter_type_code");
-    }
-    if let Some(m) = template["metadata"].as_object_mut() {
+    let mut metadata = raw["template"]["metadata"].clone();
+    if let Some(m) = metadata.as_object_mut() {
         m.retain(|k, _| k != "review");
     }
-    let mut text = String::from("{\"clauses\":");
-    canonical(&raw["clauses"], &mut text)?;
-    text.push_str(",\"template\":");
-    canonical(&template, &mut text)?;
+    let mut text = String::from("{\"blocks\":");
+    canonical(&raw["blocks"], &mut text)?;
+    text.push_str(",\"metadata\":");
+    canonical(&metadata, &mut text)?;
+    text.push_str(",\"slug\":");
+    canonical(&raw["template"]["slug"], &mut text)?;
     text.push('}');
     Ok(sha256(text.as_bytes()))
 }

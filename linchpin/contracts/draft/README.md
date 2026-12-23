@@ -1,14 +1,14 @@
 # Draft contract v1
 
-This contract says which fields Draft has, which layout parts use them, and which LegalX content a
-release can hold. [ADR 0026](../../../docs/adr/linchpin/0026-draft-app-plugin.md) gives the reasons.
+This contract says which fields all documents share, which layout parts use them, and which LegalX
+content a release can hold. [ADR 0026](../../../docs/adr/linchpin/0026-draft-app-plugin.md) gives the reasons.
 
 **State:** The shipped release has no documents. The fixtures are synthetic and are not approved
 wording. A lawyer has not approved the field list yet.
 
 | File | Purpose |
 |---|---|
-| `contract-v1.json` | The only list of fields, document types and layout parts |
+| `contract-v1.json` | The only list of shared fields and layout parts |
 | `release/release.json` | The approved content in this Linchpin release |
 | `release/templates/` | Exact copies of approved LegalX files, when there are any |
 | `fixtures/` | Synthetic content, one proceeding, and values that must be refused |
@@ -16,16 +16,19 @@ wording. A lawyer has not approved the field list yet.
 
 The form, the DOCX builder and Apply use the crate. They must not list fields again.
 
+**No code or setting can name one kind of document.** One LegalX file is one document: its title,
+wording, own fields and rules. A new document is a new file. A test checks the code for the names of
+the fixture documents.
+
 ## Fields
 
-- A **proceeding** holds the court, parties and lawyers. One saved proceeding fills every document type.
-- Each document type adds only its own fields.
+- A **proceeding** holds the court, parties and lawyers. One saved proceeding fills every document.
+- A template adds its own fields in `metadata.inputs`. A key cannot be the key of a shared field.
+- `metadata.shared` connects a template to the proceeding. `uses` lists the shared fields in its text or
+  rules. `requires` lists shared fields that this document needs. `fixed` sets a shared choice.
 - `first_role` and `second_role` are worked out from the type of proceeding and the number of parties.
   Staff do not enter them.
-- A document type can set its own `proceeding_type`. A statement of claim is always an action.
 - The draft keeps its own copy of the values. A later change to the proceeding does not reach it.
-- An incomplete draft can be saved. The crate returns the required fields that are missing. An empty
-  field has empty text and never a sample.
 - An invalid value is refused with a field name and a code. The value is not repeated.
 
 | Type | Stored value | Text in the document |
@@ -33,11 +36,34 @@ The form, the DOCX builder and Apply use the crate. They must not list fields ag
 | `text`, `lines` | Text | The same text |
 | `date` | `2027-01-05` | January 5, 2027 |
 | `time` | `16:30` | 4:30 p.m. |
-| `choice` | The `id` of an option | The `text` of the option |
+| `number` | `"4.5"` | 4.5 |
+| `money` | `"1250.50"` | $1,250.50 |
+| `choice` | The `id` of an option | The `text` of the option, if it has one |
 | `names` | List of names | A, B and C |
+| `party` | `{"side": "first", "name": "A"}` | Plaintiff A |
+| `party`, whole side | `{"side": "first"}` | Plaintiffs |
 | `records` | List of rows | Layout parts only |
 
+A party that is not in the proceeding any more counts as missing.
+
 The format checks find typing mistakes. They do not prove that an email address or LSO number exists.
+
+## What applies
+
+`Contract::resolve` is the only place that decides this. It returns the blocks in the document, the
+text of each field that applies, and the required fields that have no value.
+
+1. A field in the text applies when a block in the document prints it.
+2. Before staff answer a choice, a field also applies if every possible answer needs it.
+3. A choice applies when its `applies_when` is met, or when it has none.
+4. A choice that does not apply has no effect on other rules.
+5. A field that does not apply is not shown, counted or printed. The draft keeps its value.
+
+An incomplete draft can be saved. A required field without a value has empty text and never a sample.
+An optional field of a template without a value prints a blank line.
+
+**Warning:** Do not write the stored values into a document or an export. Use only the result of
+`resolve`. The stored values can hold an answer that does not apply.
 
 ## Tags and locks
 
@@ -57,43 +83,62 @@ The format checks find typing mistakes. They do not prove that an email address 
 ## Layout parts
 
 The closed list is `court_heading`, `body`, `signature_block`, `jurat` and `backsheet`. `body` is the
-place for the content blocks. Content must name exactly the parts of its document type, in order.
+place for the content blocks. A template names its parts in document order. The backsheet is last, and
+another part comes before it.
 
+- `wording` is text of a part that follows a choice, such as SWORN or AFFIRMED. A template that names
+  the part must define that choice with the same options.
 - `by_hand` lists what people complete on paper: the document date, the jurat place and date, and all
   signatures. **Draft must leave these blank.**
 - Do not change a published version of a part. Add a version. Existing drafts keep their own version.
 
 ## Blocks
 
-One LegalX clause is one Word paragraph.
+One block is one Word paragraph. The order in the file is the order in the document.
 
-| Kind | Edit | Word content |
-|---|---|---|
-| `heading` | `locked` or `editable` | Heading, level 1 to 3, no number |
-| `paragraph` | `editable` | Ordinary paragraph |
-| `fixed` | `locked` | Prescribed wording |
-| `staff_text` | `editable` | A placeholder control. It has no fields. |
+| Kind | Word content |
+|---|---|
+| `heading` | Heading, level 1 to 3, no number |
+| `paragraph` | Ordinary paragraph. With `locked`, staff cannot change it. |
+| `prompt` | A placeholder control. It has no fields. |
 
-- With `numbering: "paragraph"`, Word writes the number: level 1 is `1.`, level 2 is `(a)`, level 3 is
-  `(i)`. A number in the text is refused.
-- Without numbering, `level` is the indent, 0 to 3.
+| `include` | Result |
+|---|---|
+| `"always"` | In the document |
+| `"suggested"` | Starts in the document. Staff can take it out. |
+| `"optional"` | Starts out of the document. Staff can add it. |
+| `{"when": {"<choice>": ["<option>"]}}` | The answers decide. The block must be locked. |
+
+- With `numbered`, Word writes the number. A number in the text is refused.
+- `metadata.numbering` is `document` (`1.`, `(a)`, `(i)`) or `section` (`(a)`, `(i)`, `(A)`, and again
+  from `(a)` after each heading).
 - **A prompt must not become document text.** The builder makes it a placeholder. Export must remove
   a prompt that staff did not replace. The builder and export tests must prove this.
-- `required` blocks stay in the document. `default_included` blocks start in it.
+
+## Apply
+
+Apply changes only what Draft wrote:
+
+- It builds the layout parts again and updates the named fields.
+- It adds and removes the blocks that an answer or a staff choice changed. A new block goes beside its
+  closest neighbour in the template, and joins the list there.
+- It never removes a paragraph that staff changed. If that paragraph has a field that does not apply any
+  more, Apply refuses the file with `field_not_used`.
+- It refuses to remove a block with a comment or a tracked change.
 
 ## LegalX rules
 
-The JSON shape is `court-template/v1`, which LegalX defines. Draft adds these rules:
+The JSON shape is `court-template/v1`, which LegalX defines. The first shape of that name, with
+`clauses`, is refused. LegalX's checker also tests the wording, such as an instruction to staff in
+printed text. Draft adds these rules:
 
-1. Each blank is a field of that document type. The LegalX type is `date` for a date and `text` for
-   everything else. `other_lawyers` cannot be a blank.
-2. The court level is `onsc`.
-3. An approved file has a form version date and an `https` source, also when the document has no form
+1. The court level is `onsc`.
+2. An approved file has a form version date and an `https` source, also when the document has no form
    number.
-4. No number in the file has a fraction, because the two digest writers can differ.
+3. No number in the file has a fraction, because the two digest writers can differ.
 
-The fields in this contract decide what is required. The `label` and `required` values of a LegalX
-blank do not change the form.
+The digest covers the slug, the metadata without `review`, and the blocks. The library name, description
+and matter type code can change without a new approval.
 
 ## Release
 

@@ -33,8 +33,7 @@ pub(crate) fn para_block(p: Paragraph) -> Arc<Block> {
 
 /// Whether a field can hold line breaks: `lines` and `records` text does.
 fn multi_line(input: &Input, key: &str) -> bool {
-    let Some(doc) = input.contract.document_type(&input.document.template.document_type) else { return false };
-    input.contract.fields(doc).any(|f| f.key == key && matches!(f.kind, FieldType::Lines | FieldType::Records))
+    input.contract.fields(&input.document.template).any(|f| f.key == key && matches!(f.kind, FieldType::Lines | FieldType::Records))
 }
 
 /// One inline field control holding exactly the resolved text, empty when the value is empty.
@@ -117,7 +116,7 @@ fn no_lines() -> Borders {
 
 fn heading_blocks(input: &Input, values: &Resolved, ids: &mut Ids) -> Result<Blocks, Refused> {
     let plain = CharProps::default;
-    let title = input.contract.document_type(&input.document.template.document_type).map(|d| d.title.clone()).unwrap_or_default();
+    let title = &input.document.template.title;
     let mut court = line("", Align::Center, plain());
     push_field(&mut court, "court_name", input, values, ControlLock::SdtContentLocked, ids)?;
     let _ = court.format(0, court.len(), &|c| c.bold = Some(true));
@@ -146,7 +145,7 @@ fn heading_blocks(input: &Input, values: &Resolved, ids: &mut Ids) -> Result<Blo
     if !under.is_empty() {
         blocks.push(para_block(field_line("APPLICATION UNDER ", "application_under", "", Align::Center, input, values, ids)?));
     }
-    blocks.push(para_block(line(&title, Align::Center, bold())));
+    blocks.push(para_block(line(title, Align::Center, bold())));
     Ok(part("court_heading", blocks, ids))
 }
 
@@ -189,17 +188,8 @@ fn signature_blocks(input: &Input, values: &Resolved, ids: &mut Ids) -> Result<B
 
 fn jurat_blocks(input: &Input, values: &Resolved, ids: &mut Ids) -> Result<Blocks, Refused> {
     // The first word follows the oath choice; with no choice both words are offered.
-    let word = input
-        .contract
-        .document_type(&input.document.template.document_type)
-        .and_then(|doc| input.contract.fields(doc).find(|f| f.key == "oath"))
-        .and_then(|f| values.text.get("oath").and_then(|text| f.options.iter().find(|o| &o.text == text)))
-        .and_then(|option| {
-            input.contract.part("jurat").and_then(|p| p.version(1)).and_then(|v| v.wording.get("oath")).and_then(|words| words.get(&option.id))
-        })
-        .map(String::as_str)
-        .unwrap_or("SWORN/AFFIRMED")
-        .to_string();
+    let wording = input.contract.part("jurat").and_then(|p| p.version(1)).and_then(|v| v.wording.get("oath"));
+    let word = values.choices.get("oath").and_then(|id| wording?.get(id)).map_or("SWORN/AFFIRMED", String::as_str);
     let l = |s: &str| line(s, Align::Left, CharProps::default());
     let blocks = vec![
         para_block(l("")),
@@ -227,12 +217,12 @@ fn jurat_blocks(input: &Input, values: &Resolved, ids: &mut Ids) -> Result<Block
 
 fn backsheet_blocks(input: &Input, values: &Resolved, ids: &mut Ids) -> Result<Blocks, Refused> {
     let plain = CharProps::default;
-    let title = input.contract.document_type(&input.document.template.document_type).map(|d| d.title.clone()).unwrap_or_default();
+    let title = &input.document.template.title;
     let rule = Borders { top: Some(Border::single(0.75)), ..no_lines() };
     let mut court = line("", Align::Center, plain());
     push_field(&mut court, "court_name", input, values, ControlLock::SdtContentLocked, ids)?;
     // Third column: court, document name, then the contact block with close lines.
-    let mut title_para = line(&title, Align::Center, bold());
+    let mut title_para = line(title, Align::Center, bold());
     title_para.props.space_before = Some(12.0);
     // `space` keeps the text clear of the lines above and below it.
     let edge = Some(Border { space: 6.0, ..Border::single(0.75) });
@@ -300,8 +290,7 @@ pub(crate) fn part_blocks(part: &str, input: &Input, values: &Resolved, ids: &mu
         _ => Err(Refused::new("layout_version", part)),
     }?;
     // The part before the backsheet ends the portrait section; the backsheet is landscape.
-    let parts = input.contract.document_type(&input.document.template.document_type).map_or(&[][..], |d| &d.layout_parts);
-    if parts.windows(2).any(|w| w[0] == part && w[1] == "backsheet")
+    if input.document.template.layout_parts.windows(2).any(|w| w[0] == part && w[1] == "backsheet")
         && let Some(Block::Para(p)) = blocks.last_mut().map(Arc::make_mut)
     {
         p.section = Some(Box::new(SectionProps::default()));

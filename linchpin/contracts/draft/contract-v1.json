@@ -1,6 +1,6 @@
 {
   "schema": "draft-contract/v1",
-  "limits": {"template_bytes": 1048576, "blocks": 200, "block_chars": 20000},
+  "limits": {"template_bytes": 1048576, "blocks": 200, "block_chars": 20000, "text_chars": 300, "lines_chars": 600, "lines": 6, "names": 50},
   "proceeding": [
     {
       "label": "Court",
@@ -10,7 +10,10 @@
           "label": "Court",
           "type": "choice",
           "required": true,
-          "options": [{"id": "scj", "text": "SUPERIOR COURT OF JUSTICE"}, {"id": "scj_commercial", "text": "SUPERIOR COURT OF JUSTICE (COMMERCIAL LIST)"}]
+          "options": [
+            {"id": "scj", "label": "Superior Court of Justice", "text": "SUPERIOR COURT OF JUSTICE"},
+            {"id": "scj_commercial", "label": "Superior Court of Justice (Commercial List)", "text": "SUPERIOR COURT OF JUSTICE (COMMERCIAL LIST)"}
+          ]
         },
         {
           "key": "court_location",
@@ -34,15 +37,15 @@
           "help": "This sets the names of the two sides.",
           "type": "choice",
           "required": true,
-          "options": [{"id": "action", "text": "Action"}, {"id": "application", "text": "Application"}]
+          "options": [{"id": "action", "label": "Action"}, {"id": "application", "label": "Application"}]
         },
         {
           "key": "application_under",
           "label": "Application made under",
           "help": "The statute or rule. For example: rule 14.05(3) of the Rules of Civil Procedure.",
           "type": "lines",
-          "required": false,
-          "required_when": {"proceeding_type": "application"},
+          "required": true,
+          "applies_when": {"proceeding_type": ["application"]},
           "max_chars": 600,
           "max_lines": 6
         }
@@ -124,169 +127,6 @@
   "derived": [
     {"key": "first_role", "label": "Name of the first side", "help": "Plaintiff, Plaintiffs, Applicant or Applicants."},
     {"key": "second_role", "label": "Name of the second side", "help": "Defendant, Defendants, Respondent or Respondents."}
-  ],
-  "document_types": [
-    {
-      "key": "statement_of_claim",
-      "name": "Statement of claim",
-      "title": "STATEMENT OF CLAIM",
-      "proceeding_type": "action",
-      "layout_parts": ["court_heading", "body", "signature_block", "backsheet"],
-      "fields": [
-        {"key": "court_office_address", "label": "Address of the court office", "type": "lines", "required": true, "max_chars": 400, "max_lines": 5},
-        {"key": "trial_location", "label": "Proposed place of trial", "type": "text", "required": true, "max_chars": 120}
-      ]
-    },
-    {
-      "key": "statement_of_defence",
-      "name": "Statement of defence",
-      "title": "STATEMENT OF DEFENCE",
-      "proceeding_type": "action",
-      "layout_parts": ["court_heading", "body", "signature_block", "backsheet"],
-      "fields": []
-    },
-    {
-      "key": "notice_of_motion",
-      "name": "Notice of motion",
-      "title": "NOTICE OF MOTION",
-      "proceeding_type": null,
-      "layout_parts": ["court_heading", "body", "signature_block", "backsheet"],
-      "fields": [
-        {
-          "key": "moving_party",
-          "label": "Moving party",
-          "help": "For example: The Defendant, or the name of one party.",
-          "type": "text",
-          "required": true,
-          "max_chars": 300
-        },
-        {
-          "key": "hearing_date",
-          "label": "Hearing date",
-          "help": "Leave empty if the court has not set a date yet.",
-          "type": "date",
-          "required": false
-        },
-        {"key": "hearing_time", "label": "Hearing time", "type": "time", "required": false},
-        {
-          "key": "hearing_location",
-          "label": "Place of the hearing",
-          "help": "The court house address, or the video or telephone details.",
-          "type": "lines",
-          "required": false,
-          "max_chars": 400,
-          "max_lines": 5
-        },
-        {
-          "key": "hearing_method",
-          "label": "Method of hearing",
-          "type": "choice",
-          "required": true,
-          "options": [
-            {"id": "in_person", "text": "in person"},
-            {"id": "video", "text": "by video conference"},
-            {"id": "telephone", "text": "by telephone conference"},
-            {"id": "writing", "text": "in writing"}
-          ]
-        }
-      ]
-    },
-    {
-      "key": "notice_of_application",
-      "name": "Notice of application",
-      "title": "NOTICE OF APPLICATION",
-      "proceeding_type": "application",
-      "layout_parts": ["court_heading", "body", "signature_block", "backsheet"],
-      "fields": [
-        {"key": "court_office_address", "label": "Address of the court office", "type": "lines", "required": true, "max_chars": 400, "max_lines": 5},
-        {
-          "key": "hearing_date",
-          "label": "Hearing date",
-          "help": "Leave empty if the court has not set a date yet.",
-          "type": "date",
-          "required": false
-        },
-        {"key": "hearing_time", "label": "Hearing time", "type": "time", "required": false},
-        {
-          "key": "hearing_location",
-          "label": "Place of the hearing",
-          "help": "The court house address, or the video or telephone details.",
-          "type": "lines",
-          "required": false,
-          "max_chars": 400,
-          "max_lines": 5
-        },
-        {
-          "key": "hearing_method",
-          "label": "Method of hearing",
-          "type": "choice",
-          "required": true,
-          "options": [
-            {"id": "in_person", "text": "in person"},
-            {"id": "video", "text": "by video conference"},
-            {"id": "telephone", "text": "by telephone conference"},
-            {"id": "writing", "text": "in writing"}
-          ]
-        }
-      ]
-    },
-    {
-      "key": "affidavit",
-      "name": "Affidavit",
-      "title": "AFFIDAVIT",
-      "proceeding_type": null,
-      "layout_parts": ["court_heading", "body", "jurat", "backsheet"],
-      "fields": [
-        {
-          "key": "deponent_name",
-          "label": "Deponent's name",
-          "help": "The person who makes the affidavit.",
-          "type": "text",
-          "required": true,
-          "max_chars": 300
-        },
-        {
-          "key": "deponent_location",
-          "label": "Deponent's city",
-          "help": "For example: City of Toronto.",
-          "type": "text",
-          "required": true,
-          "max_chars": 200
-        },
-        {
-          "key": "deponent_capacity",
-          "label": "Deponent's position",
-          "help": "For example: the Plaintiff, or an officer of a party.",
-          "type": "text",
-          "required": false,
-          "max_chars": 300
-        },
-        {
-          "key": "oath",
-          "label": "Oath or affirmation",
-          "type": "choice",
-          "required": true,
-          "options": [{"id": "swear", "text": "MAKE OATH AND SAY"}, {"id": "affirm", "text": "AFFIRM"}]
-        }
-      ]
-    },
-    {
-      "key": "factum",
-      "name": "Factum",
-      "title": "FACTUM",
-      "proceeding_type": null,
-      "layout_parts": ["court_heading", "body", "signature_block", "backsheet"],
-      "fields": [
-        {
-          "key": "filing_party",
-          "label": "Party that files the factum",
-          "help": "For example: the Moving Party.",
-          "type": "text",
-          "required": true,
-          "max_chars": 300
-        }
-      ]
-    }
   ],
   "layout_parts": [
     {

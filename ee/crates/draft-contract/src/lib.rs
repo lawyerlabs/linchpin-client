@@ -1,9 +1,10 @@
-//! The Draft contract (ADR 0026): which fields exist, which layout parts use them, which LegalX
-//! content a release may hold, and what the text of each field is.
+//! The Draft contract (ADR 0026): the shared proceeding fields, the layout parts, which LegalX
+//! content a release may hold, what applies to a document, and what the text of each field is.
 //!
-//! `linchpin/contracts/draft/README.md` explains the rules. The fields and parts are in
-//! `contract-v1.json` beside it. The form, the document builder and Apply read them from here, and
-//! must not list them again.
+//! `linchpin/contracts/draft/README.md` explains the rules. The shared fields and parts are in
+//! `contract-v1.json` beside it. Each template file defines its own fields and rules. The form, the
+//! document builder and Apply read them from here, and must not list them again. Nothing in this
+//! code may name one kind of document.
 
 mod release;
 mod template;
@@ -15,8 +16,8 @@ use std::fmt;
 use serde::Deserialize;
 
 pub use release::{Approval, Document, Release};
-pub use template::{Approved, Block, BlockKind, Edit, Form, Piece, Template};
-pub use values::{Problem, Resolved, Values, text_is_safe};
+pub use template::{Approved, Block, BlockKind, Form, Include, Numbering, Piece, Shared, Template};
+pub use values::{BLANK_LINE, Problem, Resolved, Values, text_is_safe};
 
 const CONTRACT: &str = include_str!("../../../../linchpin/contracts/draft/contract-v1.json");
 
@@ -59,6 +60,13 @@ pub enum FieldType {
     Choice,
     /// A list of names.
     Names,
+    /// One party, or all parties on one side: `{"side": "first", "name": "..."}`. Without `name`,
+    /// it is the whole side.
+    Party,
+    /// Digits, with an optional decimal point. It shows as entered.
+    Number,
+    /// Dollars, with optional cents.
+    Money,
     /// A list of rows, each with the columns of the field. Layout parts only.
     Records,
 }
@@ -75,8 +83,15 @@ pub enum Format {
 #[serde(deny_unknown_fields)]
 pub struct Choice {
     pub id: String,
-    pub text: String,
+    /// The words on the screen.
+    pub label: String,
+    /// The words in the document. A choice that never prints has none.
+    #[serde(default)]
+    pub text: Option<String>,
 }
+
+/// True when each of these choices has one of the listed options.
+pub type Condition = BTreeMap<String, Vec<String>>;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -89,9 +104,9 @@ pub struct Field {
     pub kind: FieldType,
     /// A draft without this value can be saved, but it is incomplete.
     pub required: bool,
-    /// Also required when each of these fields has this value.
+    /// The field exists for staff only when this is true. Empty: always.
     #[serde(default)]
-    pub required_when: BTreeMap<String, String>,
+    pub applies_when: Condition,
     #[serde(default)]
     pub max_chars: Option<usize>,
     #[serde(default)]
@@ -128,20 +143,6 @@ pub struct Derived {
     pub help: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DocumentType {
-    pub key: String,
-    pub name: String,
-    /// The document name in the court heading and on the backsheet.
-    pub title: String,
-    /// The kind of proceeding this document belongs to; `None` uses the proceeding's own.
-    pub proceeding_type: Option<String>,
-    /// In document order.
-    pub layout_parts: Vec<String>,
-    pub fields: Vec<Field>,
-}
-
 /// One version of a layout part. A published version never changes; a correction adds a version.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -150,7 +151,8 @@ pub struct PartVersion {
     pub fields: Vec<String>,
     /// What a person completes on paper. Draft leaves it blank.
     pub by_hand: Vec<String>,
-    /// Text of the part that follows a choice: field, option, text.
+    /// Text of the part that follows a choice: field, option, text. A template that names the part
+    /// must define this choice, with exactly these options.
     #[serde(default)]
     pub wording: BTreeMap<String, BTreeMap<String, String>>,
 }
@@ -179,6 +181,11 @@ pub struct Limits {
     pub template_bytes: usize,
     pub blocks: usize,
     pub block_chars: usize,
+    /// The largest value of a field that a template defines. The fields of the proceeding have their own.
+    pub text_chars: usize,
+    pub lines_chars: usize,
+    pub lines: usize,
+    pub names: usize,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -188,7 +195,6 @@ pub struct Contract {
     pub limits: Limits,
     pub proceeding: Vec<Group>,
     pub derived: Vec<Derived>,
-    pub document_types: Vec<DocumentType>,
     pub layout_parts: Vec<Part>,
 }
 
@@ -207,10 +213,6 @@ impl Contract {
         Ok(c)
     }
 
-    pub fn document_type(&self, key: &str) -> Option<&DocumentType> {
-        self.document_types.iter().find(|d| d.key == key)
-    }
-
     pub fn part(&self, key: &str) -> Option<&Part> {
         self.layout_parts.iter().find(|p| p.key == key)
     }
@@ -219,9 +221,14 @@ impl Contract {
         self.proceeding.iter().flat_map(|g| &g.fields)
     }
 
-    /// The fields staff enter for a document: the proceeding's, then its own.
-    pub fn fields<'a>(&'a self, doc: &'a DocumentType) -> impl Iterator<Item = &'a Field> {
-        self.proceeding_fields().chain(&doc.fields)
+    /// Every field that staff can enter for a document: the proceeding's, then its own.
+    pub fn fields<'a>(&'a self, template: &'a Template) -> impl Iterator<Item = &'a Field> {
+        self.proceeding_fields().chain(template.own_fields())
+    }
+
+    /// A proceeding field.
+    pub fn shared(&self, key: &str) -> Option<&Field> {
+        self.proceeding_fields().find(|f| f.key == key)
     }
 
     fn is_derived(&self, key: &str) -> bool {
@@ -243,31 +250,24 @@ impl Contract {
                 return bad(&part.key);
             }
         }
-        for doc in &self.document_types {
-            let mut keys = BTreeSet::new();
-            for f in self.fields(doc) {
-                if !keys.insert(f.key.as_str())
-                    || self.is_derived(&f.key)
-                    || !f.is_sound()
-                    || f.required_when.keys().any(|k| !keys.contains(k.as_str()))
-                {
-                    return bad(&format!("{}.{}", doc.key, f.key));
-                }
+        let mut seen: BTreeMap<&str, &Field> = BTreeMap::new();
+        for f in self.proceeding_fields() {
+            // A condition can test only an earlier choice, so it cannot make a loop.
+            let tests = |(k, ids): (&String, &Vec<String>)| {
+                !ids.is_empty() && seen.get(k.as_str()).is_some_and(|c| ids.iter().all(|id| c.option(id).is_some()))
+            };
+            if seen.contains_key(f.key.as_str()) || self.is_derived(&f.key) || !f.is_sound() || !f.applies_when.iter().all(tests) {
+                return bad(&f.key);
             }
-            if doc.layout_parts.iter().filter(|p| *p == BODY).count() != 1 {
-                return bad(&doc.key);
-            }
-            for key in doc.layout_parts.iter().filter(|p| *p != BODY) {
-                let Some(part) = self.part(key) else { return bad(&format!("{}.{key}", doc.key)) };
-                let used = part.versions.iter().flat_map(|v| v.fields.iter().chain(v.wording.keys()));
-                if let Some(f) = used.into_iter().find(|f| !keys.contains(f.as_str()) && !self.is_derived(f)) {
-                    return bad(&format!("{}.{key}.{f}", doc.key));
+            seen.insert(&f.key, f);
+        }
+        for part in &self.layout_parts {
+            for v in &part.versions {
+                if let Some(f) = v.fields.iter().find(|f| !seen.contains_key(f.as_str()) && !self.is_derived(f)) {
+                    return bad(&format!("{}.{f}", part.key));
                 }
-                for (field, words) in part.versions.iter().flat_map(|v| &v.wording) {
-                    let options = self.fields(doc).find(|f| f.key == *field).map(|f| &f.options);
-                    if !options.is_some_and(|o| !o.is_empty() && o.len() == words.len() && o.iter().all(|o| words.contains_key(&o.id))) {
-                        return bad(&format!("{key}.wording.{field}"));
-                    }
+                if let Some(f) = v.wording.iter().find(|(k, words)| seen.contains_key(k.as_str()) || words.is_empty()) {
+                    return bad(&format!("{}.wording.{}", part.key, f.0));
                 }
             }
         }
@@ -276,6 +276,10 @@ impl Contract {
 }
 
 impl Field {
+    pub fn option(&self, id: &str) -> Option<&Choice> {
+        self.options.iter().find(|o| o.id == id)
+    }
+
     /// The field has the limits its type needs, and no others.
     fn is_sound(&self) -> bool {
         use FieldType as T;
@@ -285,18 +289,24 @@ impl Field {
             T::Lines => (true, true, false),
             T::Names => (true, false, true),
             T::Records => (false, false, true),
-            T::Date | T::Time | T::Choice => (false, false, false),
+            T::Party | T::Number | T::Money | T::Date | T::Time | T::Choice => (false, false, false),
         };
-        let key = self.key.starts_with(|c: char| c.is_ascii_lowercase())
-            && self.key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-            && (2..=50).contains(&self.key.len());
-        key && !self.label.is_empty()
+        let mut ids = BTreeSet::new();
+        is_key(&self.key)
+            && !self.label.trim().is_empty()
+            && self.options.iter().all(|o| is_key(&o.id) && !o.label.trim().is_empty() && ids.insert(&o.id))
             && limits == expected
             && self.options.is_empty() != (self.kind == T::Choice)
             && self.columns.is_empty() != (self.kind == T::Records)
             && (self.format.is_none() || self.kind == T::Text)
-            && self.columns.iter().all(|c| matches!(c.kind, T::Text | T::Lines) && c.required_when.is_empty() && c.is_sound())
+            && self.columns.iter().all(|c| matches!(c.kind, T::Text | T::Lines) && c.applies_when.is_empty() && c.is_sound())
     }
+}
+
+pub(crate) fn is_key(key: &str) -> bool {
+    key.starts_with(|c: char| c.is_ascii_lowercase())
+        && key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && (2..=50).contains(&key.len())
 }
 
 #[cfg(test)]
@@ -308,11 +318,12 @@ mod tests {
         for (from, to, at) in [
             ("draft-contract/v1", "draft-contract/v2", "schema"),
             ("\"key\": \"first_role\"", "\"key\": \"other_role\"", "derived"),
-            ("\"key\": \"trial_location\"", "\"key\": \"court_location\"", "statement_of_claim.court_location"),
-            ("\"key\": \"trial_location\"", "\"key\": \"first_role\"", "statement_of_claim.first_role"),
-            ("\"affirm\": \"AFFIRMED\"", "\"affirmed\": \"AFFIRMED\"", "jurat.wording.oath"),
-            ("\"key\": \"jurat\"", "\"key\": \"oath\"", "affidavit.jurat"),
-            ("\"key\": \"lawyer_for\"", "\"key\": \"client\"", "statement_of_claim.signature_block.lawyer_for"),
+            ("\"key\": \"court_location\"", "\"key\": \"court_name\"", "court_name"),
+            ("\"key\": \"court_location\"", "\"key\": \"first_role\"", "first_role"),
+            ("{\"proceeding_type\": [\"application\"]}", "{\"proceeding_type\": [\"appeal\"]}", "application_under"),
+            ("{\"proceeding_type\": [\"application\"]}", "{\"lawyer_for\": [\"application\"]}", "application_under"),
+            ("{\"oath\": {\"swear\"", "{\"court_name\": {\"swear\"", "jurat.wording.court_name"),
+            ("\"key\": \"lawyer_for\"", "\"key\": \"client\"", "signature_block.lawyer_for"),
         ] {
             assert!(CONTRACT.contains(from), "{from}");
             assert_eq!(Contract::parse(&CONTRACT.replacen(from, to, 1)).unwrap_err(), Refused::new("contract", at));

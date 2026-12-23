@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 
 use crate::template::{is_date, is_slug, sha256};
-use crate::{BODY, Contract, Refused, Template};
+use crate::{Contract, Refused, Template};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -88,8 +88,7 @@ impl Release {
                 return refuse("wrong_file");
             }
             template.approved()?;
-            let parts = contract.document_type(&template.document_type).map(|d| &d.layout_parts);
-            let built: BTreeSet<&String> = parts.into_iter().flatten().filter(|p| *p != BODY).collect();
+            let built: BTreeSet<&String> = template.built_parts().collect();
             if !e.layout.keys().eq(built) || e.layout.iter().any(|(p, v)| contract.part(p).is_none_or(|p| p.version(*v).is_none())) {
                 return refuse("layout_version");
             }

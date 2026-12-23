@@ -1,15 +1,17 @@
-//! Every fixture under `linchpin/contracts/draft/fixtures`. LegalX's own checker wrote the digests in
-//! the template fixtures, so an approved fixture proves that both sides compute the same digest.
+//! Every fixture under `linchpin/contracts/draft/fixtures`. The Python checker of `court-template/v1`
+//! wrote the digests in the template fixtures, so an approved fixture proves that both sides compute
+//! the same digest.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
-use linchpin_draft_contract::{BlockKind, Contract, Edit, Piece, Release, Template, Values, field_tag};
+use linchpin_draft_contract::{BLANK_LINE, BlockKind, Contract, Include, Piece, Release, Resolved, Template, Values, field_tag};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-const TYPES: [&str; 6] = ["statement_of_claim", "statement_of_defence", "notice_of_motion", "notice_of_application", "affidavit", "factum"];
+/// Three documents that share no field of their own. The code must treat them the same way.
+const TYPES: [&str; 3] = ["statement_of_claim", "notice_of_motion", "affidavit"];
 
 fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../linchpin/contracts/draft")
@@ -48,30 +50,80 @@ fn patch(file: &mut Value, step: &Value) {
     }
 }
 
+fn read_template(kind: &str) -> Template {
+    Template::read(&Contract::load().unwrap(), &template_bytes(kind)).unwrap()
+}
+
+/// The blocks that staff keep in a new document.
+fn suggested(t: &Template) -> BTreeSet<String> {
+    t.blocks.iter().filter(|b| b.include == Include::Suggested).map(|b| b.slug.clone()).collect()
+}
+
+/// One fixture document with its values.
+struct Case {
+    contract: Contract,
+    template: Template,
+    proceeding: Values,
+    details: Values,
+    kept: BTreeSet<String>,
+}
+
+impl Case {
+    fn new(kind: &str) -> Case {
+        let template = read_template(kind);
+        let kept = suggested(&template);
+        Case {
+            contract: Contract::load().unwrap(),
+            template,
+            proceeding: values(&fixture("proceeding.json")),
+            details: values(&fixture("details.json")[kind]),
+            kept,
+        }
+    }
+
+    fn set(mut self, key: &str, value: Value) -> Case {
+        self.details.insert(key.into(), value);
+        self
+    }
+
+    fn resolve(&self) -> Resolved {
+        self.contract.resolve(&self.template, &self.proceeding, &self.details, &self.kept).unwrap()
+    }
+
+    /// Whether the block with this short name is in the document.
+    fn has(&self, name: &str) -> bool {
+        self.resolve().blocks.contains(&format!("{}-{name}", self.template.slug))
+    }
+}
+
+/// A new kind of document is a new data file. If this fails, move the rule into the template.
 #[test]
-fn the_contract_has_the_six_document_types_and_five_parts() {
+fn the_code_and_the_contract_name_no_document() {
+    let crates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut code = fs::read_to_string(dir().join("contract-v1.json")).unwrap();
+    for name in ["draft-contract/src", "draft-document/src"] {
+        for file in fs::read_dir(crates.join(name)).unwrap() {
+            code += &fs::read_to_string(file.unwrap().path()).unwrap();
+        }
+    }
+    // The official words below a commissioner's signature.
+    let code = code.to_lowercase().replace("commissioner for taking affidavits", "");
     let c = Contract::load().unwrap();
-    assert_eq!(c.document_types.iter().map(|d| d.key.as_str()).collect::<Vec<_>>(), TYPES);
-    let parts: BTreeSet<&str> = c.document_types.iter().flat_map(|d| &d.layout_parts).map(String::as_str).collect();
-    assert_eq!(parts, BTreeSet::from(["court_heading", "body", "signature_block", "jurat", "backsheet"]));
-    assert_eq!(c.part("jurat").unwrap().version(1).unwrap().by_hand, ["place", "date", "commissioner_signature", "deponent_signature"]);
-    assert!(c.part("signature_block").unwrap().version(1).unwrap().by_hand.contains(&"lawyer_signature".to_string()));
+    let parts: BTreeSet<&String> = c.layout_parts.iter().flat_map(|p| &p.versions).flat_map(|v| v.wording.keys()).collect();
+    for kind in TYPES {
+        let t = read_template(kind);
+        let own = t.own_fields().map(|f| f.key.clone()).filter(|k| !parts.contains(k) && k != "against");
+        for word in own.chain([t.document_type.clone(), t.title.to_lowercase(), t.slug.clone()]) {
+            assert!(!code.contains(&word), "the code names {word}");
+        }
+    }
 }
 
 #[test]
-fn every_field_that_staff_enter_has_a_place_in_the_document() {
+fn layout_parts_list_what_people_complete_on_paper() {
     let c = Contract::load().unwrap();
-    for doc in &c.document_types {
-        let t = Template::read(&c, &template_bytes(&doc.key)).unwrap();
-        let parts = c.layout_parts.iter().filter(|p| doc.layout_parts.contains(&p.key)).flat_map(|p| &p.versions);
-        let mut shown: BTreeSet<&str> = parts.flat_map(|v| v.fields.iter().chain(v.wording.keys())).map(String::as_str).collect();
-        shown.extend(t.fields());
-        // It chooses the role names, and is not shown itself.
-        shown.insert("proceeding_type");
-        // An affidavit has no signature block for the people to serve.
-        let unused: Vec<&str> = c.fields(doc).map(|f| f.key.as_str()).filter(|k| !shown.contains(k)).collect();
-        assert_eq!(unused, if doc.key == "affidavit" { vec!["other_lawyers"] } else { vec![] }, "{}", doc.key);
-    }
+    assert_eq!(c.part("jurat").unwrap().version(1).unwrap().by_hand, ["place", "date", "commissioner_signature", "deponent_signature"]);
+    assert!(c.part("signature_block").unwrap().version(1).unwrap().by_hand.contains(&"lawyer_signature".to_string()));
 }
 
 #[test]
@@ -86,43 +138,42 @@ fn approved_fixtures_pass_with_the_digest_that_legalx_computed() {
 
 #[test]
 fn blocks_say_how_word_shows_them() {
-    let c = Contract::load().unwrap();
-    let t = Template::read(&c, &template_bytes("affidavit")).unwrap();
-    let [opening, capacity, facts] = &t.blocks[..] else { panic!() };
-    assert_eq!(
-        (opening.kind, opening.edit, opening.numbered, opening.tag.as_deref()),
-        (BlockKind::Fixed, Edit::Locked, false, Some("fixed:opening"))
-    );
+    let t = read_template("affidavit");
+    let [opening, _, knowledge, _, facts, exhibit] = &t.blocks[..] else { panic!() };
+    assert_eq!((opening.kind, opening.locked, opening.numbered, opening.level), (BlockKind::Paragraph, true, false, 0));
+    assert_eq!(opening.tag.as_deref(), Some("fixed:opening-connected"));
     assert_eq!(opening.text[1], Piece::Field("deponent_name".into()));
     assert_eq!(field_tag("deponent_name"), "field:deponent_name");
-    assert_eq!((capacity.kind, capacity.numbered, capacity.level, capacity.tag.as_deref()), (BlockKind::Paragraph, true, 1, None));
-    assert_eq!((facts.kind, facts.edit, facts.tag.as_deref()), (BlockKind::StaffText, Edit::Editable, Some("prompt:facts")));
+    assert_eq!((knowledge.locked, knowledge.numbered, knowledge.level, knowledge.tag.as_deref()), (false, true, 1, None));
+    assert_eq!((facts.kind, facts.locked, facts.tag.as_deref()), (BlockKind::Prompt, false, Some("prompt:facts")));
+    assert_eq!((exhibit.level, &exhibit.include), (2, &Include::Optional));
+    let groups: Vec<&str> = t.fields.iter().map(|g| g.label.as_str()).collect();
+    assert_eq!(groups, ["Deponent", "Information"], "the form shows the groups in file order");
 }
 
 #[test]
-fn a_long_document_and_a_changed_library_code_pass() {
+fn library_text_can_change_without_a_new_approval_and_limits_hold() {
     let c = Contract::load().unwrap();
     let mut file: Value = serde_json::from_slice(&template_bytes("affidavit")).unwrap();
-    // LegalX can move a template to another matter type without a new approval.
-    file["template"]["matter_type_code"] = json!("22");
+    for key in ["name", "description", "matter_type_code"] {
+        file["template"][key] = json!("22");
+    }
     Template::read(&c, file.to_string().as_bytes()).unwrap().approved().unwrap();
 
-    let clause = file["clauses"][2].clone();
+    let block = file["blocks"][2].clone();
     let add = |file: &mut Value, n: usize| {
-        let mut more = clause.clone();
+        let mut more = block.clone();
         more["slug"] = json!(format!("on-court-synthetic-affidavit-more-{n}"));
-        more["display_order"] = json!(1000 - n);
-        file["clauses"].as_array_mut().unwrap().push(more);
+        file["blocks"].as_array_mut().unwrap().push(more);
     };
-    (0..60).for_each(|n| add(&mut file, n));
+    (6..200).for_each(|n| add(&mut file, n));
     let t = Template::read(&c, file.to_string().as_bytes()).unwrap();
-    assert_eq!(t.blocks.iter().filter(|b| b.numbered).count(), 62);
-    assert_eq!(t.blocks[3].slug, "on-court-synthetic-affidavit-more-59", "display_order decides the place, not the file");
-    (60..200).for_each(|n| add(&mut file, n));
+    assert_eq!((t.blocks.len(), t.blocks[199].slug.as_str()), (200, "on-court-synthetic-affidavit-more-199"), "the file decides the order");
+    add(&mut file, 200);
     assert_eq!(Template::read(&c, file.to_string().as_bytes()).unwrap_err().code, "too_many_blocks");
 
-    file["clauses"].as_array_mut().unwrap().truncate(3);
-    file["clauses"][2]["content"] = json!("x".repeat(c.limits.block_chars + 1));
+    file["blocks"].as_array_mut().unwrap().truncate(6);
+    file["blocks"][4]["text"] = json!("x".repeat(c.limits.block_chars + 1));
     assert_eq!(Template::read(&c, file.to_string().as_bytes()).unwrap_err().code, "too_long");
     assert_eq!(Template::read(&c, &vec![b' '; c.limits.template_bytes + 1]).unwrap_err().code, "too_large");
 }
@@ -144,68 +195,154 @@ fn each_invalid_template_fails_for_its_own_reason() {
 }
 
 #[test]
-fn one_proceeding_fills_all_six_documents() {
-    let c = Contract::load().unwrap();
-    let (proceeding, details) = (values(&fixture("proceeding.json")), fixture("details.json"));
-    for doc in &c.document_types {
-        let r = c.resolve(doc, &proceeding, &values(&details[&doc.key])).unwrap();
-        assert_eq!(r.missing, [""; 0], "{}", doc.key);
-        let application = doc.key == "notice_of_application";
-        let roles = if application { ["Applicants", "Respondent"] } else { ["Plaintiffs", "Defendant"] };
-        assert_eq!([&r.text["first_role"], &r.text["second_role"]], roles);
-        assert_eq!(r.text["application_under"].is_empty(), !application, "only an application names its rule");
-        // Each field in the content has a text, also when staff left it empty.
-        let t = Template::read(&c, &template_bytes(&doc.key)).unwrap();
-        assert!(t.fields().iter().all(|f| r.text.contains_key(*f)));
+fn one_proceeding_fills_each_document() {
+    for kind in TYPES {
+        let mut case = Case::new(kind);
+        let r = case.resolve();
+        assert_eq!(r.missing, [""; 0], "{kind}");
+        assert_eq!([&r.text["first_role"], &r.text["second_role"]], ["Plaintiffs", "Defendant"]);
+        assert_eq!(r.text["application_under"], "", "only an application names its rule");
+        // Each block in the document has a text for each of its fields.
+        let blocks = case.template.blocks.iter().filter(|b| r.blocks.contains(&b.slug));
+        assert!(blocks.flat_map(|b| b.fields()).all(|f| r.text.contains_key(f)), "{kind}");
+
+        case.proceeding.insert("proceeding_type".into(), json!("application"));
+        let r = case.resolve();
+        // This template sets its own type of proceeding, so the saved one has no effect.
+        let fixed = case.template.shared.fixed.contains_key("proceeding_type");
+        assert_eq!(r.text["first_role"], if fixed { "Plaintiffs" } else { "Applicants" }, "{kind}");
+        assert_eq!(r.text["application_under"].is_empty(), fixed, "{kind}");
+        case.proceeding.remove("proceeding_type");
+        assert_eq!(case.resolve().missing.contains(&"proceeding_type".to_string()), !fixed, "{kind}");
     }
 }
 
 #[test]
 fn values_become_the_text_of_the_document() {
-    let c = Contract::load().unwrap();
-    let mut proceeding = values(&fixture("proceeding.json"));
-    let details = values(&fixture("details.json")["notice_of_motion"]);
-    let motion = c.document_type("notice_of_motion").unwrap();
-    let r = c.resolve(motion, &proceeding, &details).unwrap();
+    let mut case = Case::new("notice_of_motion");
+    let r = case.resolve();
     assert_eq!(r.text["first_parties"], "Synthetic Plaintiff One Inc. and Synthetic Plaintiff Two");
-    assert_eq!(r.text["hearing_date"], "January 5, 2027");
-    assert_eq!(r.text["hearing_time"], "10:00 a.m.");
+    assert_eq!((r.text["hearing_date"].as_str(), r.text["hearing_time"].as_str()), ("January 5, 2027", "10:00 a.m."));
     assert_eq!(r.text["court_name"], "SUPERIOR COURT OF JUSTICE");
     assert_eq!(
         r.text["other_lawyers"],
         "Other Synthetic Firm\n2 Test Street\nToronto, Ontario\nOther Lawyer\nLSO No. P00000\nTel: 416-555-0101 ext. 5\nEmail: other@example.invalid\nLawyer for the Defendant\n\n3 Test Street\nToronto, Ontario\nSynthetic Self-Represented Party"
     );
-
     for (time, text) in [("00:05", "12:05 a.m."), ("12:00", "12:00 p.m."), ("16:30", "4:30 p.m.")] {
-        let mut d = details.clone();
-        d.insert("hearing_time".into(), json!(time));
-        assert_eq!(c.resolve(motion, &proceeding, &d).unwrap().text["hearing_time"], text);
+        case.details.insert("hearing_time".into(), json!(time));
+        assert_eq!(case.resolve().text["hearing_time"], text);
     }
+
+    let mut claim = Case::new("statement_of_claim");
+    for (value, text) in
+        [("0.05", "$0.05"), ("999", "$999"), ("1000", "$1,000"), ("1250000.50", "$1,250,000.50"), ("999999999999", "$999,999,999,999")]
+    {
+        claim.details.insert("amount_claimed".into(), json!(value));
+        assert_eq!(claim.resolve().text["amount_claimed"], text);
+    }
+    assert_eq!(claim.resolve().text["interest_rate"], "4.5");
 
     // Many parties, the longest name, and no court file number yet.
     let mut names: Vec<String> = (1..50).map(|n| format!("Party {n}")).collect();
     names.push("é".repeat(300));
-    proceeding.insert("second_parties".into(), json!(names));
-    proceeding.remove("court_file_number");
-    let r = c.resolve(motion, &proceeding, &details).unwrap();
+    claim.proceeding.insert("second_parties".into(), json!(names));
+    claim.proceeding.remove("court_file_number");
+    let r = claim.resolve();
     assert!(r.text["second_parties"].starts_with("Party 1, Party 2, ") && r.text["second_parties"].contains("Party 49 and é"));
     assert_eq!((r.text["second_role"].as_str(), r.text["court_file_number"].as_str()), ("Defendants", ""));
     assert_eq!(r.missing, [""; 0]);
+    // The other two templates say that they need the number.
+    case.proceeding.remove("court_file_number");
+    assert_eq!(case.resolve().missing, ["court_file_number"]);
+}
+
+#[test]
+fn a_party_follows_the_proceeding() {
+    let mut case = Case::new("notice_of_motion");
+    let text = |c: &Case| c.resolve().text["moving_party"].clone();
+    assert_eq!(text(&case), "Defendant Synthetic Defendant Ltd.");
+    case.details.insert("moving_party".into(), json!({"side": "first"}));
+    assert_eq!(text(&case), "Plaintiffs");
+    case.proceeding.insert("proceeding_type".into(), json!("application"));
+    assert_eq!(text(&case), "Applicants");
+
+    // Staff renamed the party. The old name must not print, and the draft must still save.
+    case.details.insert("moving_party".into(), json!({"side": "second", "name": "Old Name"}));
+    let r = case.resolve();
+    assert_eq!((r.text["moving_party"].as_str(), r.missing), ("", vec!["moving_party".to_string()]));
+    let claim = Case::new("statement_of_claim").set("against", json!({"side": "second", "name": "Old Name"}));
+    assert_eq!(claim.resolve().missing, ["against"], "a wrong optional party is not a blank line");
+}
+
+#[test]
+fn the_answer_decides_the_blocks_and_fields() {
+    let case = Case::new("notice_of_motion");
+    let r = case.resolve();
+    assert!(case.has("video") && !case.has("in-person") && !case.has("consent"));
+    // The saved values of another method stay with the draft, and do not reach the document.
+    for key in ["courthouse_address", "writing_reason"] {
+        assert!(!r.applies(key) && !r.choices.contains_key(key), "{key}");
+    }
+    let case = case.set("hearing_method", json!("in_person"));
+    let r = case.resolve();
+    assert_eq!(r.text["courthouse_address"], "9 Test Avenue\nToronto");
+    assert!(!r.applies("video_details") && !r.text.values().any(|t| t.contains("video.example")));
+
+    // The reason counts only for a motion in writing.
+    let case = case.set("hearing_method", json!("writing"));
+    assert!(case.has("consent") && case.has("costs-writing") && !case.has("unopposed"));
+    let mut case = case;
+    case.details.remove("writing_reason");
+    assert_eq!(case.resolve().missing, ["writing_reason"]);
+    assert!(!case.has("consent"));
+}
+
+#[test]
+fn before_an_answer_the_form_shows_what_every_answer_needs() {
+    let mut case = Case::new("affidavit");
+    case.details.remove("deponent_connection");
+    let r = case.resolve();
+    assert!(!case.has("opening") && !case.has("opening-connected"));
+    assert!(r.applies("deponent_name") && r.applies("oath") && !r.applies("deponent_capacity"));
+    assert_eq!(r.missing, ["deponent_connection"]);
+    let mut case = Case::new("notice_of_motion");
+    case.details.remove("hearing_method");
+    assert!(!case.resolve().applies("video_details") && !case.resolve().applies("courthouse_address"));
+}
+
+#[test]
+fn a_block_that_staff_take_out_takes_its_fields_with_it() {
+    let mut case = Case::new("notice_of_motion");
+    case.details.remove("affidavit_deponent");
+    assert_eq!(case.resolve().missing, ["affidavit_deponent"]);
+    case.kept.remove("on-court-synthetic-notice-of-motion-affidavit");
+    let r = case.resolve();
+    assert!(r.missing.is_empty() && !r.applies("affidavit_deponent"));
+    case.kept.insert("on-court-synthetic-notice-of-motion-pleadings".into());
+    assert!(case.has("pleadings"));
+
+    // Staff cannot choose a block that an answer decides, or one from another document.
+    for name in ["consent", "opening", "other"] {
+        let mut case = Case::new("notice_of_motion");
+        case.kept.insert(format!("on-court-synthetic-notice-of-motion-{name}"));
+        let problems = case.contract.resolve(&case.template, &case.proceeding, &case.details, &case.kept).unwrap_err();
+        assert_eq!((problems.len(), problems[0].code), (1, "unknown_block"), "{name}");
+    }
 }
 
 #[test]
 fn an_empty_draft_names_what_is_missing_and_shows_no_sample_text() {
     let c = Contract::load().unwrap();
-    for doc in &c.document_types {
-        let r = c.resolve(doc, &Values::new(), &Values::new()).unwrap();
-        let own = doc.proceeding_type.is_some();
-        for f in c.fields(doc) {
-            let when = !f.required_when.is_empty() && doc.proceeding_type.as_deref() == Some("application");
-            let missing = (f.required || when) && !(own && f.key == "proceeding_type");
-            assert_eq!(r.missing.contains(&f.key), missing, "{}.{}", doc.key, f.key);
-            if f.key != "proceeding_type" {
-                assert_eq!(r.text[&f.key], "", "{}.{}", doc.key, f.key);
-            }
+    for kind in TYPES {
+        let t = read_template(kind);
+        let r = c.resolve(&t, &Values::new(), &Values::new(), &suggested(&t)).unwrap();
+        for f in c.fields(&t) {
+            let own = c.shared(&f.key).is_none();
+            let applies = if own { r.applies(&f.key) } else { f.applies_when.is_empty() };
+            let required = f.required || t.shared.requires.contains(&f.key);
+            assert_eq!(r.missing.contains(&f.key), applies && required && !t.shared.fixed.contains_key(&f.key), "{kind}.{}", f.key);
+            let expected = if own && !required { BLANK_LINE } else { "" };
+            assert!(r.text.get(&f.key).is_none_or(|text| text == expected), "{kind}.{}", f.key);
         }
     }
     c.check_proceeding(&Values::new()).unwrap();
@@ -213,17 +350,14 @@ fn an_empty_draft_names_what_is_missing_and_shows_no_sample_text() {
 
 #[test]
 fn each_invalid_value_fails_for_its_own_reason_and_is_not_repeated() {
-    let c = Contract::load().unwrap();
-    let (proceeding, details) = (values(&fixture("proceeding.json")), fixture("details.json"));
     for v in fixture("vectors.json")["values"].as_array().unwrap() {
-        let kind = v["document_type"].as_str().unwrap();
-        let (mut p, mut d) = (proceeding.clone(), values(&details[kind]));
+        let mut case = Case::new(v["document_type"].as_str().unwrap());
         let in_proceeding = v["where"] == "proceeding";
-        if in_proceeding { &mut p } else { &mut d }.insert(v["key"].as_str().unwrap().into(), v["value"].clone());
-        let problems = c.resolve(c.document_type(kind).unwrap(), &p, &d).unwrap_err();
+        if in_proceeding { &mut case.proceeding } else { &mut case.details }.insert(v["key"].as_str().unwrap().into(), v["value"].clone());
+        let problems = case.contract.resolve(&case.template, &case.proceeding, &case.details, &case.kept).unwrap_err();
         assert_eq!(problems.len(), 1, "{}", v["name"]);
         assert_eq!((json!(problems[0].field), json!(problems[0].code)), (v["field"].clone(), v["code"].clone()), "{}", v["name"]);
-        assert_eq!(c.check_proceeding(&p).err(), in_proceeding.then_some(problems), "{}", v["name"]);
+        assert_eq!(case.contract.check_proceeding(&case.proceeding).err(), in_proceeding.then_some(problems), "{}", v["name"]);
     }
 }
 
@@ -282,7 +416,7 @@ fn a_release_holds_only_approved_unchanged_content() {
     };
     assert_eq!(changed("/template/review_status", json!("reviewed"), 2), "wrong_file");
     assert_eq!(changed("/template/review_status", json!("unreviewed"), 1), "not_reviewed");
-    assert_eq!(changed("/template/name", json!("Changed"), 1), "changed_after_review");
+    assert_eq!(changed("/template/metadata/title", json!("CHANGED"), 1), "changed_after_review");
 }
 
 #[test]
