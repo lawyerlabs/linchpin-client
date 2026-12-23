@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use craft_wordmodel::control::ControlKind;
 use craft_wordmodel::props::CharProps;
-use craft_wordmodel::{Block, ContentControl, Document as Word, InlineObject, Paragraph};
+use craft_wordmodel::{Block, Comment, ContentControl, Document as Word, InlineObject, Paragraph, PartKind, Revision, RevisionKind};
 use linchpin_draft_document::{Refused, apply, build};
 use serde_json::json;
 
@@ -249,4 +249,92 @@ fn other_files_are_refused() {
     let other = Case::new("factum");
     let docx = build(&other.input(&other.values())).unwrap();
     assert!(apply(&docx, &case.input(&values), &values).is_err());
+}
+
+/// Everything here would be lost, or would keep an old value, without an error.
+#[test]
+fn content_that_apply_would_lose_is_refused() {
+    let case = Case::new("affidavit");
+    let mut new = changed(&case);
+    new.details.insert("deponent_capacity".into(), json!("a new position"));
+    let refused = |doc: &Word| run(&case, &new, doc).map(drop).map_err(|e| (e.code, e.at)).unwrap_err();
+    let good = case.built();
+    let title = position(&good, "AFFIDAVIT");
+    let staff = position(&good, "the Plaintiff");
+    let comment = |doc: &mut Word| {
+        let story = doc.add_part(PartKind::Comment, vec![Arc::new(Block::Para(Paragraph::with_text("a note", CharProps::default())))]);
+        doc.comments.insert(1, Comment { author: "Synthetic".into(), part: story, ..Default::default() });
+    };
+    let deletion = |doc: &mut Word, at: usize| {
+        doc.revisions.push(Revision::new(RevisionKind::Delete, "Synthetic", "2026-12-23T00:00:00Z"));
+        let p = para(doc, at);
+        let end = p.len();
+        p.format(0, end, &|c| c.del = Some(0)).unwrap();
+    };
+
+    // A comment on a part.
+    let mut doc = good.clone();
+    comment(&mut doc);
+    let p = para(&mut doc, title);
+    p.insert_object(0, InlineObject::CommentStart { id: 1 }, &CharProps::default()).unwrap();
+    p.push_object(InlineObject::CommentEnd { id: 1 }, &CharProps::default());
+    assert_eq!(refused(&doc), ("part_changed", "court_heading".into()));
+
+    // A tracked deletion in a part, and in prescribed wording.
+    let mut doc = good.clone();
+    deletion(&mut doc, title);
+    assert_eq!(refused(&doc), ("part_changed", "court_heading".into()));
+    let mut doc = good.clone();
+    deletion(&mut doc, position(&good, "Synthetic Deponent"));
+    assert_eq!(refused(&doc), ("block_changed", "on-court-synthetic-affidavit-opening".into()));
+
+    // A comment mark or a tracked deletion in a field that gets a new value.
+    let mut doc = good.clone();
+    comment(&mut doc);
+    let p = para(&mut doc, staff);
+    let inside = p.text.find("the Plaintiff").unwrap() + 3;
+    p.insert_object(inside, InlineObject::CommentStart { id: 1 }, &CharProps::default()).unwrap();
+    p.push_object(InlineObject::CommentEnd { id: 1 }, &CharProps::default());
+    assert_eq!(refused(&doc), ("field_changed", "deponent_capacity".into()));
+    let mut doc = good.clone();
+    deletion(&mut doc, staff);
+    assert_eq!(refused(&doc), ("field_changed", "deponent_capacity".into()));
+
+    // A field copied to a header would keep the old value.
+    let mut doc = good.clone();
+    let copy = doc.body[staff].clone();
+    let header = doc.add_part(PartKind::Header, vec![copy]);
+    doc.last_section.headers.default = Some(header);
+    assert_eq!(refused(&doc), ("field_moved", "file".into()));
+}
+
+#[test]
+fn a_field_split_over_two_paragraphs_is_refused() {
+    let mut case = Case::new("affidavit");
+    case.details.insert("deponent_capacity".into(), json!("the Plaintiff"));
+    let new = changed(&case);
+    let mut doc = case.built();
+    let at = position(&doc, "the Plaintiff");
+    let p = para(&mut doc, at);
+    let inside = p.text.find("the Plaintiff").unwrap() + 3;
+    let rest = p.split_off(inside).unwrap();
+    doc.body.insert(at + 1, Arc::new(Block::Para(rest)));
+    // The saved value has a line break at the same place, so the text alone looks the same.
+    let mut values = case.values();
+    values.text.insert("deponent_capacity".into(), "the\n Plaintiff".into());
+    let e = apply(&craft_docx::write(&doc).unwrap(), &case.input(&values), &new.values()).unwrap_err();
+    assert_eq!((e.code, e.at.as_str()), ("field_changed", "deponent_capacity"));
+}
+
+/// Word puts this hidden bookmark where a person last worked. It must not stop Apply.
+#[test]
+fn the_last_position_bookmark_is_not_a_change() {
+    let case = Case::new("affidavit");
+    let new = changed(&case);
+    let mut doc = case.built();
+    let at = position(&doc, "AFFIDAVIT");
+    let p = para(&mut doc, at);
+    p.push_object(InlineObject::BookmarkStart { name: "_GoBack".into() }, &CharProps::default());
+    p.push_object(InlineObject::BookmarkEnd { name: "_GoBack".into() }, &CharProps::default());
+    assert!(run(&case, &new, &doc).is_ok());
 }
