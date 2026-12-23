@@ -85,6 +85,11 @@ approved any fetch.
  `SMTP_USER` + `SMTP_PASS_FILE` only if authentication is required —
  operator provisions the private file, agent handles only its
  absolute path).
+ If mail is not ready, a Compose install can run with email off and
+ the first admin signs in with a one-time link; see "Sign in the first
+ administrator" in deploy/compose/README.md. The admin or operator runs
+ `auth-server bootstrap-link` in their own terminal. Never run it
+ yourself: its output is a credential.
 
 Completion: operator has seen the host, ref, chosen path,
 existing-install findings, and every input that will be used, and has

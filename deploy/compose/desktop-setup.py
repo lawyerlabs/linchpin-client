@@ -84,6 +84,35 @@ def status():
     }))
 
 
+def email_setting(settings):
+    """The Auth mail setting: an SMTP relay, or mail explicitly off."""
+    if settings.get("email") == "disabled":
+        return "disabled"
+    if "smtp" not in settings:
+        sys.exit("Give an SMTP relay, or choose to run with email off.")
+    smtp = {key: settings["smtp"][key] for key in ("host", "port", "tls", "from")}
+    if not smtp["host"] or not smtp["from"] or not 1 <= smtp["port"] <= 65535:
+        sys.exit("A valid SMTP relay and sender are required.")
+    if settings["smtp"].get("username"):
+        password = settings["smtp"].get("password")
+        if not password:
+            sys.exit("An SMTP password is required with an SMTP username.")
+        write(AUTH / "smtp-password", password.encode())
+        smtp.update(username=settings["smtp"]["username"], password_file="/instance/config/smtp-password")
+    return {"smtp": smtp}
+
+
+def publish(auth_config, value):
+    """Replace the Auth configuration only after Auth accepts the new one."""
+    candidate = AUTH / "auth.json.candidate"
+    write_json(candidate, value)
+    subprocess.run(
+        ["/opt/linchpin/bin/auth-server", "check-config", "--config", str(candidate)],
+        check=True,
+    )
+    candidate.replace(auth_config)
+
+
 def configure(settings):
     auth_config = AUTH / "auth.json"
     app_config = APP / "app.json"
@@ -92,21 +121,16 @@ def configure(settings):
         sys.exit("Expected the enrolled node's .ts.net DNS name.")
     origin = f"https://{host}"
     if auth_config.is_file():
-        if json.loads(auth_config.read_text())["server_address"] != origin:
+        current = json.loads(auth_config.read_text())
+        if current["server_address"] != origin:
             sys.exit("Auth belongs to another hostname. Preserve the existing volumes.")
+        # Only a stack that runs with email off takes a relay later.
+        if current["email_delivery"] == "disabled" and "smtp" in settings:
+            publish(auth_config, {**current, "email_delivery": email_setting(settings)})
     else:
-        smtp = {key: settings["smtp"][key] for key in ("host", "port", "tls", "from")}
-        if not smtp["host"] or not smtp["from"] or not 1 <= smtp["port"] <= 65535:
-            sys.exit("A valid SMTP relay and sender are required.")
-        if settings["smtp"].get("username"):
-            password = settings["smtp"].get("password")
-            if not password:
-                sys.exit("An SMTP password is required with an SMTP username.")
-            write(AUTH / "smtp-password", password.encode())
-            smtp.update(username=settings["smtp"]["username"], password_file="/instance/config/smtp-password")
+        email = email_setting(settings)
         prepare_tls()
-        candidate = AUTH / "auth.json.candidate"
-        write_json(candidate, {
+        publish(auth_config, {
             "server_address": origin,
             "rp_id": host.split(".", 1)[1],
             "allowed_origins": [origin],
@@ -119,13 +143,8 @@ def configure(settings):
             "bind_address": "127.0.0.1:8443",
             "staff_bind_address": "127.0.0.1:8080",
             "data_directory": "/instance/state",
-            "email_delivery": {"smtp": smtp},
+            "email_delivery": email,
         })
-        subprocess.run(
-            ["/opt/linchpin/bin/auth-server", "check-config", "--config", str(candidate)],
-            check=True,
-        )
-        candidate.replace(auth_config)
 
     subprocess.run(
         ["/bin/sh", "/instance/bootstrap.sh"],

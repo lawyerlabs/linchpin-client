@@ -6,6 +6,16 @@
 
 pub use linchpin_sendmail::{FakeSink, MailError, MailTransport, SENDMAIL_TIMEOUT, SendmailTransport};
 
+/// The transport when the operator has turned mail off. The router refuses code
+/// requests first, so nothing should reach it; anything that does fails.
+pub struct MailOff;
+
+impl MailTransport for MailOff {
+    fn deliver(&self, _: &str, _: &str) -> Result<(), MailError> {
+        Err(MailError::Failed)
+    }
+}
+
 /// RFC 2822 form of a Unix-epoch time (`chrono`), for the `Date` header and
 /// the body. The epoch itself backs an unrepresentable input so no caller can
 /// panic; a service clock that far out is broken anyway.
