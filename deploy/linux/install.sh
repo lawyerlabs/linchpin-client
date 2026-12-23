@@ -21,9 +21,27 @@
 #                   of SMTP)
 #   SKIP_SERVE=1    leave Tailscale Serve configuration alone
 #
+# The layout is fixed: PREFIX=/opt/linchpin, DATA=/var/lib/linchpin,
+# CONF=/etc/linchpin. Non-default values for those variables are rejected
+# before any change is made; the systemd units use the same fixed paths.
 # Existing configs and Auth state are preserved on repeat runs.
 set -euo pipefail
 umask 077
+
+die() { echo "install: $*" >&2; exit 1; }
+
+# Reject non-default layout overrides before sudo, builds or state changes,
+# so an existing install is never silently written to a different location.
+for override in PREFIX DATA CONF; do
+  case "$override" in
+    PREFIX) default=/opt/linchpin ;;
+    DATA) default=/var/lib/linchpin ;;
+    CONF) default=/etc/linchpin ;;
+  esac
+  if [ -n "${!override+x}" ] && [ "${!override}" != "$default" ]; then
+    die "$override=${!override} is not supported: this installer only supports the default $override=$default layout (systemd units and paths are fixed). Unset $override or set it to $default and re-run; no changes were made."
+  fi
+done
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
@@ -37,8 +55,8 @@ APP_PORT=7000
 SERVICE_USER=linchpin
 AUTH_ID_FILE="$CONF/auth-installation-id"
 CRED_FILE="$DATA/auth/linchpin-app-credential.hex"
+LEGACY_CRED_FILE="$CONF/linchpin-app-credential.hex"
 
-die() { echo "install: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"; }
 
 for cmd in git openssl python3 sudo curl cc flock systemctl; do need "$cmd"; done
@@ -111,8 +129,18 @@ sudo install -m 0755 "$CARGO_TARGET_DIR/release/linchpin-app" "$BIN/linchpin-app
 stage="$(mktemp -d)"
 trap 'rm -rf -- "$stage"' EXIT
 
-# Auth's TLS certificate is the last file published.
-if ! sudo test -s "$TLS_DIR/auth-cert.pem"; then
+# Auth's TLS certificate is the last file published. Partial or unreadable
+# TLS state is an error, never a reason to regenerate: overwriting would
+# replace the existing CA while configs still trust it.
+tls_present=0; tls_complete=1
+for tls_file in ca.pem ca-key.pem auth-cert.pem auth-key.pem; do
+  if sudo test -e "$TLS_DIR/$tls_file"; then tls_present=1; fi
+  sudo test -s "$TLS_DIR/$tls_file" && sudo test -r "$TLS_DIR/$tls_file" || tls_complete=0
+done
+if [ "$tls_present" = 1 ] && [ "$tls_complete" != 1 ]; then
+  die "partial or unreadable TLS state in $TLS_DIR: expected non-empty readable ca.pem, ca-key.pem, auth-cert.pem and auth-key.pem. The existing CA was left untouched; restore or remove the partial files manually and re-run."
+fi
+if [ "$tls_present" = 0 ]; then
   openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=linchpin-local-ca \
     -keyout "$stage/ca-key.pem" -out "$stage/ca.pem"
   openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$FIRM_HOST" \
@@ -144,6 +172,12 @@ if ! sudo test -s "$AUTH_ID_FILE"; then
   sudo mv -T "$AUTH_ID_FILE.tmp" "$AUTH_ID_FILE"
 fi
 AUTH_ID="$(sudo cat "$AUTH_ID_FILE")"
+# An app config is missing but a credential from the previous layout
+# survives: minting a new one would silently orphan the old credential.
+# Refuse instead and let the operator restore the config or move the file.
+if ! sudo test -f "$CONF/linchpin-app.json" && ! sudo test -s "$CRED_FILE" && sudo test -s "$LEGACY_CRED_FILE"; then
+  die "found a legacy app credential at $LEGACY_CRED_FILE but no $CONF/linchpin-app.json and no current credential at $CRED_FILE. Restore linchpin-app.json, or move the legacy credential to $CRED_FILE, then re-run; no new credential was minted, so the existing one was not orphaned."
+fi
 if ! sudo test -f "$CONF/linchpin-app.json" && ! sudo test -s "$CRED_FILE"; then
   credential_stage="$(run_as mktemp -d "$DATA/auth/credential.XXXXXXXX")"
   run_as "$BIN/auth-server" admission credential --data-dir "$DATA/auth" \

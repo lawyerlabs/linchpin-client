@@ -42,3 +42,18 @@ installs were not modified.
   `auth-key.pem` service-user-owned 0600 (`:123-124`); the old
   `chown -R` of `$DATA`/`$CONF` is gone. Re-runs over old installs keep the
   previous ownership; fresh installs rely on the explicit per-file modes.
+
+## Upgrade hazards addressed
+
+The `PREFIX`/`DATA`/`CONF` overrides documented by the previous installer
+are now explicitly rejected (non-default values die before `sudo`, builds
+or state changes) instead of being silently ignored, because the systemd
+units use fixed paths. A legacy app credential at
+`$CONF/linchpin-app-credential.hex` with no `linchpin-app.json` now stops
+the installer instead of being silently orphaned by minting a new
+credential. TLS state is checked as a set: any present-but-partial or
+unreadable `ca.pem`/`ca-key.pem`/`auth-cert.pem`/`auth-key.pem` refuses
+without regenerating, so an existing CA is never overwritten. Guards are
+covered by the mock-based, non-invasive harness
+`deploy/linux/tests/install-upgrade-guards.sh` (stubbed commands and a
+fake filesystem root; no real install, service, container or live data).
