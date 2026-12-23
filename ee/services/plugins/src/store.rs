@@ -41,6 +41,20 @@ impl Store {
         Ok(())
     }
 
+    /// Records a shipped (release) package once; restarts add no second audit event.
+    pub(crate) fn record_shipped(&self, package: &str, digest: &str, manifest: &[u8]) -> Outcome<()> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.query_row("SELECT EXISTS(SELECT 1 FROM packages WHERE package=?1 AND digest=?2)", params![package, digest], |r| r.get::<_, bool>(0))? {
+            tx.commit()?;
+            return Ok(());
+        }
+        tx.execute("INSERT INTO packages VALUES (?1, ?2, ?3)", params![package, digest, manifest])?;
+        audit(&tx, "release", package, Some(digest), "shipped")?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn manifest(&self, package: &str, digest: &str) -> Outcome<Vec<u8>> {
         self.connection()?
             .query_row("SELECT manifest FROM packages WHERE package=?1 AND digest=?2", params![package, digest], |row| row.get(0))

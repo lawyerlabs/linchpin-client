@@ -57,10 +57,11 @@ impl Boundary for ReceiptBoundary {
     fn authenticate(&self, bearer: &str, op: PluginOperation, phase: Phase) -> Outcome<String> {
         self.synthetic.authenticate(bearer, op, phase)
     }
-    fn require_active_module(&self) -> Outcome<()> {
+    fn require_active_module(&self, module: linchpin_auth_client::entitlement::ModuleId) -> Outcome<()> {
+        let _ = module;
         self.receipt.require_active()
     }
-    fn install_receipt(&self, raw: &str) -> Outcome<()> {
+    fn install_receipt(&self, _module: linchpin_auth_client::entitlement::ModuleId, raw: &str) -> Outcome<()> {
         self.receipt.install(raw)
     }
     fn destination(&self, package: &str) -> Option<&str> {

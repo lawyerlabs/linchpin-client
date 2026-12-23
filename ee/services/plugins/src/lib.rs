@@ -11,13 +11,18 @@ pub use http::routes;
 use vault::FileKeyVault;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use linchpin_auth_client::admission::{Phase, PluginOperation};
+use linchpin_auth_client::{
+    admission::{Phase, PluginOperation},
+    entitlement::ModuleId,
+};
 use linchpin_plugin_contract::{
-    Effect, Manifest,
+    Effect, Manifest, ManifestError,
+    app::{AppManifest, AppPlugin, check_app_approval},
     approval::check_approval,
     sha256_hex,
     wire::{Response, incomplete_outcome, parse_request, parse_response},
 };
+use receipt::ReceiptState;
 use serde_json::{Value, json};
 use std::path::Path;
 use store::{ActiveInstall, Confirmation, Store};
@@ -38,6 +43,7 @@ pub enum Failure {
     Unavailable,
     OutcomeUnknown,
     SetupRequired,
+    AppPluginNotAllowed,
 }
 
 pub type Outcome<T> = Result<T, Failure>;
@@ -48,13 +54,32 @@ impl From<rusqlite::Error> for Failure {
     }
 }
 
+pub const DRAFT_PACKAGE: &str = "linchpin.draft";
+/// Trusted app-plugin public keys, compiled in. EMPTY now: the operator must
+/// approve and supply the first key before Draft can be verified or used.
+pub const APP_PLUGIN_KEYS: &[(&str, [u8; 32])] = &[];
+
 pub trait Boundary: Send + Sync + 'static {
     fn authenticate(&self, bearer: &str, operation: PluginOperation, phase: Phase) -> Outcome<String>;
-    fn require_active_module(&self) -> Outcome<()>;
-    fn install_receipt(&self, receipt: &str) -> Outcome<()>;
+    fn require_active_module(&self, module: ModuleId) -> Outcome<()>;
+    fn install_receipt(&self, module: ModuleId, receipt: &str) -> Outcome<()>;
     fn destination(&self, package: &str) -> Option<&str>;
     fn healthy(&self, package: &str) -> Outcome<()>;
     fn post(&self, package: &str, raw: &[u8]) -> Outcome<(u16, Vec<u8>)>;
+    /// Shipped app manifest bytes and signature, if draft is configured.
+    fn draft_shipped(&self) -> Option<(Vec<u8>, [u8; 64])> {
+        None
+    }
+    fn draft_configured(&self) -> bool {
+        false
+    }
+    fn draft_receipt_state(&self) -> ReceiptState {
+        ReceiptState::Missing
+    }
+    /// Expected service credential as 64 lower-hex bytes (decoded), if configured.
+    fn draft_access_credential(&self) -> Option<[u8; 32]> {
+        None
+    }
 }
 
 pub struct Service {
@@ -62,12 +87,17 @@ pub struct Service {
     boundary: Box<dyn Boundary>,
     vault: FileKeyVault,
     key_lock: std::sync::Mutex<()>,
+    app_keys: Vec<[u8; 32]>,
 }
 
 impl Service {
     pub fn open(database: &Path, boundary: impl Boundary) -> Outcome<Self> {
+        Self::open_with_app_keys(database, boundary, APP_PLUGIN_KEYS.iter().map(|(_, k)| *k).collect())
+    }
+
+    pub fn open_with_app_keys(database: &Path, boundary: impl Boundary, app_keys: Vec<[u8; 32]>) -> Outcome<Self> {
         let root = vault::root_for(database)?;
-        Self::open_inner(database, boundary, FileKeyVault::new(root))
+        Self::open_inner(database, boundary, FileKeyVault::new(root), app_keys)
     }
 
     pub fn open_with_mount(database: &Path, boundary: impl Boundary, mount: &Path) -> Outcome<Self> {
@@ -84,10 +114,10 @@ impl Service {
         if mount_c.starts_with(&vault_c) || vault_c.starts_with(&mount_c) || db_c.starts_with(&mount_c) {
             return Err(Failure::Invalid);
         }
-        Self::open_inner(database, boundary, FileKeyVault::with_mount(vault_c, mount_c))
+        Self::open_inner(database, boundary, FileKeyVault::with_mount(vault_c, mount_c), APP_PLUGIN_KEYS.iter().map(|(_, k)| *k).collect())
     }
 
-    fn open_inner(database: &Path, boundary: impl Boundary, vault: FileKeyVault) -> Outcome<Self> {
+    fn open_inner(database: &Path, boundary: impl Boundary, vault: FileKeyVault, app_keys: Vec<[u8; 32]>) -> Outcome<Self> {
         let store = Store::open(database)?;
         vault.cleanup_tmp()?;
         // A power loss can restore a deleted file; the install state decides.
@@ -99,30 +129,94 @@ impl Service {
         } else {
             vault.unproject()?;
         }
-        Ok(Self { store, boundary: Box::new(boundary), vault, key_lock: std::sync::Mutex::new(()) })
+        let service = Self { store, boundary: Box::new(boundary), vault, key_lock: std::sync::Mutex::new(()), app_keys };
+        if let Some((manifest, digest)) = service.verified_draft() {
+            let _ = service.store.record_shipped(DRAFT_PACKAGE, &digest, &manifest);
+        }
+        Ok(service)
+    }
+
+    fn is_draft(package: &str) -> bool {
+        AppPlugin::from_package_id(package).is_some()
+    }
+    fn module_for(package: &str) -> ModuleId {
+        if Self::is_draft(package) { ModuleId::Draft } else { ModuleId::ExternalPlugins }
+    }
+
+    /// Verified shipped app manifest, if any trusted key verifies it.
+    fn verified_draft(&self) -> Option<(Vec<u8>, String)> {
+        let (raw, signature) = self.boundary.draft_shipped()?;
+        if self.app_keys.iter().any(|key| AppManifest::verify(&raw, &signature, key).is_ok()) {
+            let digest = sha256_hex(&raw);
+            Some((raw, digest))
+        } else {
+            None
+        }
+    }
+
+    fn verified_draft_manifest(&self) -> Option<(AppManifest, Vec<u8>, String)> {
+        let (raw, signature) = self.boundary.draft_shipped()?;
+        let manifest = self.app_keys.iter().find_map(|key| AppManifest::verify(&raw, &signature, key).ok())?;
+        let digest = sha256_hex(&raw);
+        Some((manifest, raw, digest))
     }
 
     fn manage(&self, bearer: &str, active: bool) -> Outcome<String> {
+        self.manage_module(bearer, active.then_some(ModuleId::ExternalPlugins))
+    }
+
+    fn manage_module(&self, bearer: &str, module: Option<ModuleId>) -> Outcome<String> {
         let actor = self.boundary.authenticate(bearer, PluginOperation::Manage, Phase::Effect)?;
-        if active {
-            self.boundary.require_active_module()?;
+        if let Some(module) = module {
+            self.boundary.require_active_module(module)?;
         }
         Ok(actor)
     }
 
     fn inventory(&self, bearer: &str) -> Outcome<Value> {
         self.boundary.authenticate(bearer, PluginOperation::Inspect, Phase::Admission)?;
-        let activation = match self.boundary.require_active_module() {
+        let activation = match self.boundary.require_active_module(ModuleId::ExternalPlugins) {
             Ok(()) => "active",
             Err(Failure::NotActivated) => "not_activated",
             Err(Failure::Inactive) => "expired",
             Err(_) => "unavailable",
         };
-        Ok(json!({"activation": activation, "packages": self.store.inventory()?}))
+        let apps = if self.boundary.draft_configured() {
+            let activation = match self.boundary.draft_receipt_state() {
+                ReceiptState::Current => "active",
+                ReceiptState::Missing => "not_activated",
+                ReceiptState::Expired => "expired",
+                ReceiptState::Unverifiable => "unavailable",
+            };
+            json!([{"package": DRAFT_PACKAGE, "activation": activation}])
+        } else {
+            json!([])
+        };
+        Ok(json!({"activation": activation, "packages": self.store.inventory()?, "apps": apps}))
     }
 
     fn package_detail(&self, bearer: &str, package: &str, digest: &str) -> Outcome<Value> {
         self.boundary.authenticate(bearer, PluginOperation::Inspect, Phase::Admission)?;
+        if Self::is_draft(package) {
+            let (manifest, raw, shipped) = self.verified_draft_manifest().ok_or(Failure::NotReady)?;
+            if digest != shipped {
+                return Err(Failure::NotFound);
+            }
+            let state = match self.store.package_detail(package, digest) {
+                Ok((_, state)) => state,
+                Err(Failure::NotFound) => "uploaded".to_owned(),
+                Err(error) => return Err(error),
+            };
+            let approval_current = match self.store.approval(package, digest) {
+                Ok(approval) => check_app_approval(&manifest, &raw, &approval).is_ok(),
+                Err(Failure::NotReady) => false,
+                Err(error) => return Err(error),
+            };
+            let parsed: Value = serde_json::from_slice(&raw).map_err(|_| Failure::Unavailable)?;
+            return Ok(json!({"package": package, "digest": digest, "manifest": parsed, "state": state,
+                "destination": Value::Null, "approval_current": approval_current,
+                "uninstall_pending": self.store.key_changing(package, "")?}));
+        }
         let (raw, state) = self.store.package_detail(package, digest)?;
         let manifest: Value = serde_json::from_slice(&raw).map_err(|_| Failure::Unavailable)?;
         // An approval stays saved when the destination changes, but it no longer applies.
@@ -150,11 +244,56 @@ impl Service {
     }
 
     /// Answers whether this administrator can install a receipt. The app asks before it spends a code.
+    pub fn draft_access(&self, credential: &[u8; 32], staff: &str) -> Outcome<Value> {
+        let expected = self.boundary.draft_access_credential().ok_or(Failure::Unavailable)?;
+        let mut diff = 0u8;
+        for (a, b) in credential.iter().zip(expected.iter()) {
+            diff |= a ^ b;
+        }
+        if diff != 0 {
+            let _ = self.store.audit("unattributed", "draft", None, "access_refused");
+            return Err(Failure::Denied);
+        }
+        let licence = match self.boundary.draft_receipt_state() {
+            ReceiptState::Current => "active",
+            ReceiptState::Expired => "expired",
+            _ => "unverifiable",
+        };
+        let mut access = false;
+        if licence == "active"
+            && let Some((manifest, raw, shipped)) = self.verified_draft_manifest()
+        {
+            match self.store.active(DRAFT_PACKAGE) {
+                Ok(install) if install.digest == shipped => match self.store.approval(DRAFT_PACKAGE, &install.digest) {
+                    Ok(approval)
+                        if check_app_approval(&manifest, &raw, &approval).is_ok()
+                            && self.store.check_access(DRAFT_PACKAGE, staff, install.epoch).is_ok() =>
+                    {
+                        access = true
+                    }
+                    Ok(_) | Err(Failure::NotReady) => {}
+                    Err(error) => return Err(error),
+                },
+                Ok(_) | Err(Failure::NotReady) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(json!({"access": access, "licence": licence}))
+    }
+
     fn receipt_access(&self, bearer: &str) -> Outcome<()> {
         self.manage(bearer, false).map(|_| ())
     }
 
     fn install_receipt(&self, bearer: &str, data: Outcome<Vec<u8>>) -> Outcome<()> {
+        self.install_receipt_for(bearer, data, ModuleId::ExternalPlugins, "external_plugins")
+    }
+
+    fn install_draft_receipt(&self, bearer: &str, data: Outcome<Vec<u8>>) -> Outcome<()> {
+        self.install_receipt_for(bearer, data, ModuleId::Draft, "draft")
+    }
+
+    fn install_receipt_for(&self, bearer: &str, data: Outcome<Vec<u8>>, module: ModuleId, audit_name: &str) -> Outcome<()> {
         let actor = self.manage(bearer, false)?;
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -162,32 +301,61 @@ impl Service {
             receipt: String,
         }
         // Persist intent before touching the file; a crash can lose the final event.
-        self.store.audit(&actor, "external_plugins", None, "receipt_install_requested")?;
+        self.store.audit(&actor, audit_name, None, "receipt_install_requested")?;
         let result = (|| {
             let input: Receipt = serde_json::from_slice(&data?).map_err(|_| Failure::Invalid)?;
-            self.boundary.install_receipt(&input.receipt)
+            self.boundary.install_receipt(module, &input.receipt)
         })();
-        self.store.audit(&actor, "external_plugins", None, if result.is_ok() { "receipt_installed" } else { "receipt_install_refused" })?;
+        self.store.audit(&actor, audit_name, None, if result.is_ok() { "receipt_installed" } else { "receipt_install_refused" })?;
         result
     }
 
     fn upload(&self, bearer: &str, raw: &[u8]) -> Outcome<Value> {
         let actor = self.manage(bearer, true)?;
-        let manifest = Manifest::parse(raw).map_err(|_| Failure::Invalid)?;
+        if serde_json::from_slice::<Value>(raw).ok().and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_owned)).as_deref()
+            == Some(DRAFT_PACKAGE)
+        {
+            return Err(Failure::AppPluginNotAllowed);
+        }
+        let manifest = Manifest::parse(raw).map_err(|error| match error {
+            ManifestError::AppPluginNotAllowed => Failure::AppPluginNotAllowed,
+            _ => Failure::Invalid,
+        })?;
         let digest = sha256_hex(raw);
         self.store.upload(&actor, manifest.id(), &digest, raw)?;
         Ok(json!({"package": manifest.id(), "digest": digest}))
     }
 
     fn approve(&self, bearer: &str, package: &str, digest: &str, approval: &[u8]) -> Outcome<()> {
-        let actor = self.manage(bearer, true)?;
+        let actor = self.manage_module(bearer, Some(Self::module_for(package)))?;
+        if Self::is_draft(package) {
+            let (manifest, raw, shipped) = self.verified_draft_manifest().ok_or(Failure::NotReady)?;
+            if digest != shipped {
+                return Err(Failure::NotFound);
+            }
+            check_app_approval(&manifest, &raw, approval).map_err(|_| Failure::NotReady)?;
+            return self.store.approve(&actor, package, digest, approval);
+        }
         let manifest = self.store.manifest(package, digest)?;
         check_approval(&manifest, approval, self.boundary.destination(package)).map_err(|_| Failure::NotReady)?;
         self.store.approve(&actor, package, digest, approval)
     }
 
     fn enable(&self, bearer: &str, package: &str, digest: &str) -> Outcome<()> {
-        let actor = self.manage(bearer, true)?;
+        let actor = self.manage_module(bearer, Some(Self::module_for(package)))?;
+        if Self::is_draft(package) {
+            let (manifest, raw, shipped) = self.verified_draft_manifest().ok_or(Failure::NotReady)?;
+            if digest != shipped {
+                return Err(Failure::NotFound);
+            }
+            let approval = self.store.approval(package, digest)?;
+            check_app_approval(&manifest, &raw, &approval).map_err(|_| Failure::NotReady)?;
+            let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
+            if actor != self.manage_module(bearer, Some(ModuleId::Draft))? {
+                return Err(Failure::Denied);
+            }
+            return self.store.enable(&actor, package, digest, &approval);
+        }
         let raw = self.store.manifest(package, digest)?;
         let approval = self.store.approval(package, digest)?;
         let manifest = self.approved(package, &raw, &approval)?;
@@ -219,6 +387,9 @@ impl Service {
     }
 
     fn set_key(&self, bearer: &str, package: &str, secret: &str, value: &str) -> Outcome<()> {
+        if Self::is_draft(package) {
+            return Err(Failure::NotFound);
+        }
         let actor = self.manage(bearer, true)?;
         let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
         if actor != self.manage(bearer, true)? {
@@ -277,7 +448,7 @@ impl Service {
     }
 
     fn grant(&self, bearer: &str, package: &str, staff: &str, allow: bool) -> Outcome<()> {
-        let actor = self.manage(bearer, allow)?;
+        let actor = if allow { self.manage_module(bearer, Some(Self::module_for(package)))? } else { self.manage(bearer, false)? };
         if staff.len() != 32 || !staff.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
             return Err(Failure::Invalid);
         }
@@ -302,11 +473,14 @@ impl Service {
 
     /// The package, installed epoch and label of each plugin that this person can use now.
     fn staff_list(&self, actor: &str) -> Outcome<Vec<(String, i64, String)>> {
-        self.boundary.require_active_module()?;
+        self.boundary.require_active_module(ModuleId::ExternalPlugins)?;
         let installs = self.store.staff_installs(actor)?;
         Ok(installs
             .into_iter()
             .filter_map(|(package, install)| {
+                if Self::is_draft(&package) {
+                    return None;
+                }
                 let manifest = self.approved(&package, &install.manifest, &install.approval).ok()?;
                 let label = manifest.label().to_owned();
                 Some((package, install.epoch, label))
@@ -347,7 +521,10 @@ impl Service {
     }
 
     fn authorize_access(&self, package: &str, actor: &str) -> Outcome<(ActiveInstall, Manifest)> {
-        self.boundary.require_active_module()?;
+        if Self::is_draft(package) {
+            return Err(Failure::Denied);
+        }
+        self.boundary.require_active_module(ModuleId::ExternalPlugins)?;
         // Staff without access get the same result for unknown and unready packages.
         let deny_hidden = |error| match error {
             Failure::NotFound | Failure::NotReady => Failure::Denied,
@@ -464,7 +641,7 @@ impl Service {
         if ctx.actor != self.boundary.authenticate(ctx.bearer, PluginOperation::Run, Phase::Effect)? {
             return Err(Failure::Denied);
         }
-        self.boundary.require_active_module()?;
+        self.boundary.require_active_module(ModuleId::ExternalPlugins)?;
         let confirmation = if action.effect() == Effect::Write { Some(ctx.confirmation.ok_or(Failure::Rejected)?) } else { None };
         self.store.begin_dispatch(
             &Confirmation {

@@ -1,3 +1,4 @@
+mod draft;
 mod receipt;
 
 use axum::{
@@ -5,7 +6,10 @@ use axum::{
     body::{Body, to_bytes},
     http::Request,
 };
-use linchpin_auth_client::admission::{Phase, PluginOperation};
+use linchpin_auth_client::{
+    admission::{Phase, PluginOperation},
+    entitlement::ModuleId,
+};
 use linchpin_plugins_service::{Boundary, Failure, Outcome, Service, routes};
 use serde_json::{Value, json};
 use std::{
@@ -44,6 +48,11 @@ struct Flags {
     manage_revoked: AtomicBool,
     /// The operator configured another destination.
     moved: AtomicBool,
+    /// Draft receipt: 0 missing, 1 current, 2 expired, 3 unverifiable.
+    draft_receipt_mode: AtomicUsize,
+    /// Shipped draft manifest (raw, signature) injected by tests.
+    draft_shipped: Mutex<Option<(Vec<u8>, [u8; 64])>>,
+    draft_credential: Mutex<[u8; 32]>,
     /// A change that occurs at the last sign-in check, after the service read the data.
     before_disclosure: Mutex<Option<BeforeDisclosure>>,
 }
@@ -76,10 +85,18 @@ impl Boundary for Synthetic {
         Ok(user.into())
     }
 
-    fn install_receipt(&self, _: &str) -> Outcome<()> {
+    fn install_receipt(&self, _: ModuleId, _: &str) -> Outcome<()> {
         Err(Failure::Unavailable)
     }
-    fn require_active_module(&self) -> Outcome<()> {
+    fn require_active_module(&self, module: ModuleId) -> Outcome<()> {
+        if module == ModuleId::Draft {
+            return match self.0.draft_receipt_mode.load(SeqCst) {
+                1 => Ok(()),
+                2 => Err(Failure::Inactive),
+                0 => Err(Failure::NotActivated),
+                _ => Err(Failure::Unavailable),
+            };
+        }
         if !self.0.active.load(SeqCst) {
             return Err(Failure::Inactive);
         }
@@ -100,6 +117,25 @@ impl Boundary for Synthetic {
 
     fn healthy(&self, _: &str) -> Outcome<()> {
         if self.0.healthy.load(SeqCst) { Ok(()) } else { Err(Failure::Unavailable) }
+    }
+
+    fn draft_shipped(&self) -> Option<(Vec<u8>, [u8; 64])> {
+        self.0.draft_shipped.lock().unwrap().clone()
+    }
+    fn draft_configured(&self) -> bool {
+        self.0.draft_shipped.lock().unwrap().is_some()
+    }
+    fn draft_receipt_state(&self) -> linchpin_plugins_service::receipt::ReceiptState {
+        use linchpin_plugins_service::receipt::ReceiptState;
+        match self.0.draft_receipt_mode.load(SeqCst) {
+            1 => ReceiptState::Current,
+            2 => ReceiptState::Expired,
+            0 => ReceiptState::Missing,
+            _ => ReceiptState::Unverifiable,
+        }
+    }
+    fn draft_access_credential(&self) -> Option<[u8; 32]> {
+        Some(*self.0.draft_credential.lock().unwrap())
     }
 
     fn post(&self, _: &str, _: &[u8]) -> Outcome<(u16, Vec<u8>)> {
@@ -441,11 +477,11 @@ impl Boundary for CanliiBoundary {
     fn authenticate(&self, bearer: &str, operation: PluginOperation, phase: Phase) -> Outcome<String> {
         Synthetic(self.flags.clone()).authenticate(bearer, operation, phase)
     }
-    fn install_receipt(&self, _: &str) -> Outcome<()> {
+    fn install_receipt(&self, _: ModuleId, _: &str) -> Outcome<()> {
         Err(Failure::Unavailable)
     }
-    fn require_active_module(&self) -> Outcome<()> {
-        Synthetic(self.flags.clone()).require_active_module()
+    fn require_active_module(&self, module: ModuleId) -> Outcome<()> {
+        Synthetic(self.flags.clone()).require_active_module(module)
     }
     fn destination(&self, package: &str) -> Option<&str> {
         (package == PACKAGE).then_some("https://canlii.internal.example/v1/action")
