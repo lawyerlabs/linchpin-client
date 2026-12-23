@@ -5268,6 +5268,7 @@ dependencies = [
 [[package]]
 name = "linchpin-stt"
 version = "0.1.0"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=782e26f485793b90f70c51dc182e2276817de9f9#782e26f485793b90f70c51dc182e2276817de9f9"
 dependencies = [
  "byteorder",
  "candle-core",
