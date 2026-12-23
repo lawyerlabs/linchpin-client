@@ -7,6 +7,9 @@ staff call, delegated Auth admission comes first, followed by the LM1
 module receipt, readiness and exact approval, staff access, wire inputs,
 and single-use confirmation for a write. The service checks the live
 receipt and the same installation and grant generation before disclosure.
+The plugin list and the plugin details get the same second check: sign-in,
+receipt, approval, access and version. The list then leaves out a plugin that
+changed. An action checks access before it reports an unusable request body.
 
 ## Run a test instance
 

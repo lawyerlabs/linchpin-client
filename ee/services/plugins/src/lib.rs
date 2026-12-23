@@ -292,15 +292,24 @@ impl Service {
 
     fn list(&self, bearer: &str) -> Outcome<Vec<Value>> {
         let actor = self.boundary.authenticate(bearer, PluginOperation::List, Phase::Admission)?;
+        let mut shown = self.staff_list(&actor)?;
+        self.recheck_staff(bearer, PluginOperation::List, &actor)?;
+        // One read checks all plugins again, so none can change while another is checked.
+        let current = self.staff_list(&actor)?;
+        shown.retain(|entry| current.contains(entry));
+        Ok(shown.into_iter().map(|(package, _, label)| json!({"package": package, "label": label})).collect())
+    }
+
+    /// The package, installed epoch and label of each plugin that this person can use now.
+    fn staff_list(&self, actor: &str) -> Outcome<Vec<(String, i64, String)>> {
         self.boundary.require_active_module()?;
-        Ok(self
-            .store
-            .staff_packages(&actor)?
+        let installs = self.store.staff_installs(actor)?;
+        Ok(installs
             .into_iter()
-            .filter_map(|package| {
-                let install = self.store.active(&package).ok()?;
+            .filter_map(|(package, install)| {
                 let manifest = self.approved(&package, &install.manifest, &install.approval).ok()?;
-                Some(json!({"package": package, "label": manifest.label()}))
+                let label = manifest.label().to_owned();
+                Some((package, install.epoch, label))
             })
             .collect())
     }
@@ -311,7 +320,20 @@ impl Service {
         let raw = serde_json::from_slice::<Value>(&install.manifest).map_err(|_| Failure::Unavailable)?;
         let setup_required = !self.keys_ready(package, &manifest)?;
         let revision = self.revision(package, &install);
+        self.recheck_staff(bearer, PluginOperation::List, &actor)?;
+        self.recheck_access(package, &actor, install.epoch)?;
         Ok(json!({"manifest": raw, "destination": self.boundary.destination(package), "setup_required": setup_required, "revision": revision}))
+    }
+
+    /// The same person must still be signed in immediately before the service discloses data.
+    fn recheck_staff(&self, bearer: &str, operation: PluginOperation, actor: &str) -> Outcome<()> {
+        if actor == self.boundary.authenticate(bearer, operation, Phase::Disclosure)? { Ok(()) } else { Err(Failure::Denied) }
+    }
+
+    /// The module, approval, access and installed version must still be the ones that were read.
+    fn recheck_access(&self, package: &str, actor: &str, epoch: i64) -> Outcome<()> {
+        let (current, _) = self.authorize_access(package, actor)?;
+        if current.epoch == epoch { Ok(()) } else { Err(Failure::NotReady) }
     }
 
     /// Identifies the installed manifest and the destination that a staff member sees.
@@ -359,11 +381,12 @@ impl Service {
         Ok(true)
     }
 
-    fn confirm(&self, bearer: &str, package: &str, action: &str, raw: &[u8], shown: &str) -> Outcome<String> {
+    fn confirm(&self, bearer: &str, package: &str, action: &str, raw: Outcome<Vec<u8>>, shown: &str) -> Outcome<String> {
         let actor = self.boundary.authenticate(bearer, PluginOperation::Run, Phase::Admission)?;
         let (install, manifest) = self.authorize_package(package, &actor)?;
+        let raw = raw?;
         self.check_revision(package, &install, shown)?;
-        parse_request(raw, &manifest, action).map_err(|_| Failure::Invalid)?;
+        parse_request(&raw, &manifest, action).map_err(|_| Failure::Invalid)?;
         if manifest.action(action).is_none_or(|action| action.effect() != Effect::Write) {
             return Err(Failure::Invalid);
         }
@@ -372,13 +395,21 @@ impl Service {
         let token = URL_SAFE_NO_PAD.encode(token);
         self.store.confirm(
             &token,
-            &Confirmation { actor: &actor, package, epoch: install.epoch, action, request_hash: &sha256_hex(raw) },
+            &Confirmation { actor: &actor, package, epoch: install.epoch, action, request_hash: &sha256_hex(&raw) },
             chrono::Utc::now().timestamp(),
         )?;
         Ok(token)
     }
 
-    fn run(&self, bearer: &str, package: &str, action: &str, raw: &[u8], confirmation: Option<&str>, shown: &str) -> Outcome<(u16, Response)> {
+    fn run(
+        &self,
+        bearer: &str,
+        package: &str,
+        action: &str,
+        raw: Outcome<Vec<u8>>,
+        confirmation: Option<&str>,
+        shown: &str,
+    ) -> Outcome<(u16, Response)> {
         let actor = match self.boundary.authenticate(bearer, PluginOperation::Run, Phase::Admission) {
             Ok(actor) => actor,
             Err(error) => {
@@ -393,8 +424,19 @@ impl Service {
                 return Err(error);
             }
         };
-        let result =
-            self.dispatch(&Dispatch { bearer, package, action, raw, confirmation, shown, actor: &actor, install: &install, manifest: &manifest });
+        let result = raw.and_then(|raw| {
+            self.dispatch(&Dispatch {
+                bearer,
+                package,
+                action,
+                raw: &raw,
+                confirmation,
+                shown,
+                actor: &actor,
+                install: &install,
+                manifest: &manifest,
+            })
+        });
         let decision = match &result {
             Ok((_, Response::Success(_))) => "result",
             Ok((_, Response::Failure(_))) => "backend_error",
@@ -445,9 +487,7 @@ impl Service {
     }
 
     fn disclose(&self, ctx: &Dispatch<'_>) -> Outcome<()> {
-        if ctx.actor != self.boundary.authenticate(ctx.bearer, PluginOperation::Run, Phase::Disclosure)? {
-            return Err(Failure::Denied);
-        }
+        self.recheck_staff(ctx.bearer, PluginOperation::Run, ctx.actor)?;
         let (current, _) = self.authorize_package(ctx.package, ctx.actor)?;
         if current.epoch != ctx.install.epoch {
             return Err(Failure::NotReady);
