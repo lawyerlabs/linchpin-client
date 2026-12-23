@@ -60,7 +60,7 @@ impl NotActivated {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn known(&self) -> bool {
+    fn known(&self) -> bool {
         self.state().1
     }
 

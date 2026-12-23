@@ -34,7 +34,9 @@ Page not found page and hides Plugins in navigation. It learns this installation
 state from existing admin and staff replies. Other pages make no new calls.
 After restart the state is unknown and navigation shows until a reply updates it.
 A reply to a request from before an install cannot hide navigation after it.
-A generic `unavailable` answer does not change the known state.
+A generic `unavailable` answer does not change the known state. An inventory that
+reports `unavailable` proves that a receipt file exists, so navigation shows.
+An action always shows its outcome, also when the receipt disappears during the action.
 Expiry still returns `503 module_inactive`. Staff see Plugins are paused.
 Renewal preserves keys, approvals and staff access.
 
@@ -50,7 +52,7 @@ Runtime uses `ReceiptFile` for both install and each active-module check. It use
 receipt for the configured deployment and keyring can be installed. An older
 revision is refused, even when the installed receipt expired. Identical text at
 the same revision succeeds. It writes only if the installed file is a link or if
-other users can access it. A final newline in an operator's file is ignored. Different text at that revision is
+other users can access it. It always syncs the file and the folder before it answers. A final newline in an operator's file is ignored. Different text at that revision is
 refused. Missing or readable but unverifiable installed bytes may be replaced.
 Other read errors block replacement and report unavailable.
 
@@ -112,6 +114,7 @@ modules are `ee/services/plugins/tests/it/receipt.rs` and
 | No private values in responses, headers, logs, audit or errors | `module_errors_are_specific_and_never_echo_private_values`, `module_http_failures_are_redacted_and_map_the_authority_statuses`, `receipt_route_checks_manage_first_and_audits_each_result_without_secrets`, recovery and success tests also check redaction |
 | No code is spent without the Manage right | `an_administrator_without_the_manage_right_never_spends_a_code` |
 | Late or generic replies and navigation | `a_late_missing_reply_does_not_hide_plugins_after_an_install`, `a_generic_failure_does_not_show_plugins_before_activation` |
+| Write outcome after the receipt disappears | `a_write_result_stays_visible_when_the_receipt_disappears` |
 | Newline, readable file or link | `an_operator_file_with_a_final_newline_is_the_same_receipt`, `the_same_receipt_replaces_a_readable_file_or_a_link` |
 | Lost install or licensing answer | `lost_install_after_an_accepted_code_recovers_by_fetching_the_current_receipt`, `lost_licensing_answer_can_recover_without_reusing_the_code`, `failed_install_before_delivery_recovers_by_fetching_the_current_receipt`, `a_refused_receipt_keeps_the_installed_file_and_offers_fetch_recovery` |
 | HTTP module body contract | `module_http_request_bodies_use_the_credential_not_its_hash` (loopback only) |
@@ -149,12 +152,12 @@ Only those two existing expected text values change for the new state distinctio
 |---|---|
 | `cargo fmt --all --check` | Passed |
 | `cargo clippy -p linchpin-app -p linchpin-plugins-service --all-targets -- -D warnings` | Passed |
-| `cargo test -p linchpin-app -p linchpin-plugins-service -- --include-ignored` | Passed: app 85 + 3 + 255, service 51. This includes the loopback and backup tests. |
+| `cargo test -p linchpin-app -p linchpin-plugins-service -- --include-ignored` | Passed: app 85 + 3 + 256, service 51. This includes the loopback and backup tests. |
 | Mutation check in a scratch copy | Tests failed for each removed check: module and expiry, revision and text comparison, exact origin, management read before the licence call, refused-receipt message. |
 | Keyboard only, 1280 and 390 px, synthetic service | Passed for the activation form and Get the current receipt. Focus was visible. Typing sent no request. The code field was empty after a submit. No horizontal overflow. This run was before the review fixes, which do not change the page. |
 
 On a slow disk, existing `sign_relay` tests can fail: their synthetic grant lasts
 2 seconds and the draft store syncs to `TMPDIR`. They pass with `TMPDIR` on an SSD.
 
-Not checked: real Auth/TLS, a live licensing service, crash injection and native
+Not checked: real Auth/TLS, a live licensing service, crash and sync-failure injection and native
 Windows durability. No real key was used.

@@ -269,14 +269,14 @@ async fn an_administrator_without_the_manage_right_never_spends_a_code() {
     assert!(!f.path.exists());
 }
 
-/// Holds one staff reply until the test releases it.
-struct LateReply(Arc<Wire>, std::sync::mpsc::SyncSender<()>, Mutex<Option<std::sync::mpsc::Receiver<()>>>);
+/// Holds the first reply for this path until the test releases it.
+struct LateReply(&'static str, Arc<Wire>, std::sync::mpsc::SyncSender<()>, Mutex<Option<std::sync::mpsc::Receiver<()>>>);
 impl PluginForward for LateReply {
     fn forward(&self, request: Upstream) -> Result<Reply, ForwardError> {
-        let staff = request.path == "/staff/v1/plugins";
-        let reply = self.0.forward(request);
-        if staff && let Some(release) = self.2.lock().unwrap().take() {
-            self.1.send(()).unwrap();
+        let hold = request.path == self.0;
+        let reply = self.1.forward(request);
+        if hold && let Some(release) = self.3.lock().unwrap().take() {
+            self.2.send(()).unwrap();
             release.recv().unwrap();
         }
         reply
@@ -291,7 +291,7 @@ async fn a_late_missing_reply_does_not_hide_plugins_after_an_install() {
         not_activated: Default::default(),
         exchange: plugins.exchange.clone(),
         staff: plugins.staff.clone(),
-        forward: Arc::new(LateReply(f.desk.wire.clone(), held, Mutex::new(Some(released)))),
+        forward: Arc::new(LateReply("/staff/v1/plugins", f.desk.wire.clone(), held, Mutex::new(Some(released)))),
     }));
     let mut state = f.state.clone();
     state.bridge = Arc::new(StaffStub);
@@ -301,6 +301,38 @@ async fn a_late_missing_reply_does_not_hide_plugins_after_an_install() {
     release.send(()).unwrap();
     assert_eq!(late.await.unwrap().status, StatusCode::NOT_FOUND);
     assert!(f.staff("/app/").await.body.contains("href=\"/app/plugins\""));
+}
+
+#[tokio::test]
+async fn a_write_result_stays_visible_when_the_receipt_disappears() {
+    let mut f = Activation::new();
+    assert_eq!(f.activate().await.status, StatusCode::OK);
+    f.desk.install(&manifest()).await;
+    assert_eq!(f.desk.admin(&format!("{ADMIN}/keys/api_key"), &format!("value={KEY}")).await.status, StatusCode::OK);
+    assert_eq!(f.desk.admin(&format!("{ADMIN}/access"), &format!("staff={ADA}&allow=true")).await.status, StatusCode::OK);
+    let confirm = hidden_fields(&f.desk.submit(&write_fields()).await.body);
+    let ((held, is_held), (release, released)) = (std::sync::mpsc::sync_channel(1), std::sync::mpsc::channel());
+    let plugins = f.state.plugins.as_ref().unwrap();
+    f.state.plugins = Some(Arc::new(PluginState {
+        not_activated: Default::default(),
+        exchange: plugins.exchange.clone(),
+        staff: plugins.staff.clone(),
+        forward: Arc::new(LateReply("/staff/v1/plugins/firm.demo/actions/file", f.desk.wire.clone(), held, Mutex::new(Some(released)))),
+    }));
+    let mut state = f.state.clone();
+    state.bridge = Arc::new(StaffStub);
+    let body = submit_body(&confirm, ("confirm", "file"));
+    let origin = format!("https://{HOST}");
+    // The backend's answer is not usable, so the outcome of the write is unknown.
+    f.desk.backend.answer(200, &json!("unusable"));
+    let write = tokio::spawn(async move { send(state, "POST", PAGE, &body, Some(&origin)).await });
+    tokio::task::spawn_blocking(move || is_held.recv().unwrap()).await.unwrap();
+    std::fs::remove_file(&f.path).unwrap();
+    assert_eq!(f.staff("/app/plugins").await.status, StatusCode::NOT_FOUND);
+    release.send(()).unwrap();
+    let seen = write.await.unwrap();
+    assert_eq!(f.desk.backend.requests().len(), 1, "the write was sent");
+    assert!(seen.body.contains("Outcome unknown") && !seen.body.contains("Page not found"), "{}", seen.body);
 }
 
 #[tokio::test]

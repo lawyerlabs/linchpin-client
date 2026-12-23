@@ -80,7 +80,8 @@ impl ReceiptFile {
                 return Err(Failure::Rejected);
             }
             if grant.revision == old.revision && self.owner_only() {
-                return Ok(());
+                // An earlier install can have failed after the rename, before the folder was synced.
+                return File::open(&self.path).and_then(|file| file.sync_all()).and_then(|()| folder.sync_all()).map_err(|_| Failure::Unavailable);
             }
         }
         self.replace(raw.as_bytes(), &folder).map_err(|_| Failure::Unavailable)

@@ -463,9 +463,7 @@ async fn submit(State(s): State<AppState>, headers: HeaderMap, Path(package): Pa
         },
         (_, Effect::Read) => return Err(refused()),
     };
-    if staff.plugins.not_activated.known() {
-        return Err(Stop(Box::new(missing(&staff.current_shell()))));
-    }
+    // Always show the outcome. A write can be sent although the receipt is missing by now.
     show(Some((action.id(), notice)), None)
 }
 
@@ -596,7 +594,7 @@ fn refusal(effect: Effect, code: &str) -> Notice {
              If you pressed the button more than one time, the first request can be complete. Check the result in the destination system before you start again.",
         ),
         ("plugin_changed", _) => (StatusCode::CONFLICT, CHANGED),
-        ("module_inactive", _) => (StatusCode::SERVICE_UNAVAILABLE, PAUSED),
+        ("module_not_activated" | "module_inactive", _) => (StatusCode::SERVICE_UNAVAILABLE, PAUSED),
         ("setup_required", _) => {
             (StatusCode::SERVICE_UNAVAILABLE, "Key missing. A required key is missing, or a key change is not finished. Contact your administrator.")
         }
