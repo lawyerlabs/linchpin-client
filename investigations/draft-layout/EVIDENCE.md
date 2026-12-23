@@ -2,7 +2,7 @@
 
 Test for lawyerlabs/linchpin-ops#101 and ADR 0026 decision 8. Test code only. All data is invented.
 
-**Date:** 2026-12-22. **Editor:** linchpinDocs browser build from branch `feat/browser-build`, in headless Chromium on Linux.
+**Date:** 2026-12-22. **Editor:** linchpinDocs browser build from branch `fix/locked-content`, in headless Chromium on Linux.
 
 ## Run
 
@@ -18,11 +18,11 @@ It takes two to three minutes. It needs the Rust toolchain, Node, Playwright wit
 |---|---|
 | Changed values are correct in heading, body and backsheet | Pass |
 | Staff text, numbering, formatting and table are the same after Apply | Pass: 6 blocks identical |
-| Editor actions cannot change a locked part | **Fail:** 12 of 47 actions changed a locked part or its lock |
+| Editor actions cannot change a locked part | Pass with the fixed editor: 47 of 47 actions refused |
 | A damaged document is refused and not changed | Pass: 4 kinds of damage |
 | Backsheet stays on one landscape page with three parties on one side | Pass, in the editor's PDF export |
 | The three files open in Microsoft Word without a repair message | Pass, checked by the operator. The Word version was not recorded. The backsheet changed after this check |
-| A lawyer accepts the layout | Accepted, with one change: the third column of the backsheet holds the court, the document name and a dynamic contact block. The change is made and is ready for review |
+| A lawyer accepts the layout | Accepted, with one change: the third column of the backsheet holds the court, the document name between two lines, and a dynamic contact block. The operator accepted the column. The lines were added after that |
 
 ## Editor embedded in a page
 
@@ -38,22 +38,16 @@ This is a test page, not the Linchpin PWA. Sign-in, the service worker, the PWA 
 
 To open it: `DRAFT_LAYOUT_BIN=<path> python3 demo/serve.py <port> <dist/web>`.
 
-## Locks that gave way
+## Editor locks
 
-| Action | Effect in the saved file | Apply |
-|---|---|---|
-| Type or paste before the first or after the last character of a locked part | The text becomes part of the locked part | Refuses |
-| Insert a table inside a part, or beside a field | The table, or nearby staff text, moves into the locked part or field | Refuses |
-| Insert a table row | A row is added | Refuses |
-| Bold or align locked text | The format changes | Restores the part |
-| Unlock through the Developer command | The lock is removed | Restores the part |
+The first editor build let 12 of 47 actions change a locked part or its lock: typing or pasting at the edge of a part, inserting a table or row, bold, align and unlock. Apply refused 9 of those files and restored 3. No staff text was lost.
 
-No case lost staff text without a message.
+The fix is in linchpinDocs, branch `fix/locked-content`. The editor now checks locked content after each command and rolls the command back if it changed. With that build, all 47 actions are refused, and the permitted edits still work.
 
 ## Findings for the real work
 
 1. **Apply needs the earlier field values.** The file alone cannot show that staff text moved into a locked part. Apply rebuilds each part from the saved values, compares the text, and refuses a difference. The first version did not do this and lost staff text without a message.
-2. **The editor needs a fix before staff use it.** It must refuse typing and pasting at the edge of a locked block, and refuse table and format commands inside one. Without the fix, staff can do this by accident, and then Apply refuses.
+2. **The Draft editor must include the lock fix.** Apply still checks, because staff can edit a downloaded file in Word.
 3. **Hide the Developer tab** in the Draft build.
 4. **Staff can delete their own paragraph with a field in it.** The operator decided this on 2026-12-22. These fields use the lock `contentLocked`. Fields in a locked part use `sdtContentLocked`. Apply accepts a missing field only in editable text.
 5. **Use a font that the editor includes.** With Aptos, a "Get the Missing Fonts" window covers the document and takes the keyboard.

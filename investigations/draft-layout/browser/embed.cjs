@@ -41,13 +41,18 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     check(after.includes('The staff typed this.'), 'the staff text is still there');
     await page.screenshot({ path: shot });
 
-    // Text typed directly after the locked title: Apply must refuse and keep the document.
+    // Text directly after the locked title: the editor refuses it.
     await run('select.text', { text: 'AFFIDAVIT' });
     await run('select.collapse', { end: true });
-    await run('edit.paste', { text: 'MISPLACED' });
+    await run('edit.paste', { text: 'MISPLACED' }).catch(() => {});
+    check(!(await text()).includes('MISPLACED'), 'the editor refuses text beside a locked part');
+
+    // A refused Apply keeps the open document.
+    const open = await text();
+    await page.route('**/apply', (r) => r.fulfill({ status: 422, contentType: 'application/json', body: '{"error":"a part is damaged"}' }));
     await page.click('#apply');
     await page.waitForFunction(() => document.getElementById('message').textContent !== '', null, { timeout: 20000 });
-    check((await text()).includes('MISPLACED'), 'a refused Apply keeps the document: ' + (await page.textContent('#message')));
+    check((await text()) === open, 'a refused Apply keeps the document: ' + (await page.textContent('#message')));
     check(problems.length === 0, 'no policy or page errors ' + problems.join(' | '));
     check(outside.length === 0, 'no request to another origin ' + outside.join(' '));
   } finally { await browser.close(); }

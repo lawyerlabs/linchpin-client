@@ -304,6 +304,9 @@ fn backsheet_blocks(fields: &Fields, ids: &mut Ids) -> Blocks {
     // Third column: court, document name, then the contact block with close lines.
     let mut title = line("AFFIDAVIT", Align::Center, bold());
     title.props.space_before = Some(12.0);
+    // `space` keeps the text clear of the lines above and below it.
+    let edge = Some(Border { space: 6.0, ..Border::single(0.75) });
+    title.props.borders = Some(Borders { top: edge, bottom: edge, ..Default::default() });
     title.props.space_after = Some(18.0);
     let mut contact = vec![
         field_line("", "firm_name", "", Align::Left, fields, ids),

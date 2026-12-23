@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Layout and Apply test (lawyerlabs/linchpin-ops#101). One command, about two minutes.
 # Usage: LINCHPIN_DOCS=<linchpinDocs checkout with dist/web built> PLAYWRIGHT_MODULE=<path> ./run.sh <out-dir>
-# Exit 0 only if Apply is safe. Editor locks that gave way are listed as LOCK-GAP.
+# Exit 0 only if Apply is safe and every editor lock held. A lock that gave way is listed as LOCK-GAP.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mkdir -p "$1" && cd "$1" && pwd)
@@ -68,4 +68,7 @@ print(*("landscape" if float(w) > float(h) else "portrait" for w, h in boxes))' 
   echo "$f pages: $sizes"
   [[ "$sizes" =~ ^portrait(\ portrait)*\ landscape$ ]] || { echo "FAIL - $f: the backsheet is not on one landscape page"; exit 1; }
 done
-echo "PASSED - Apply is safe. See LOCK-GAP lines for editor locks that need a fix."
+if grep -qs '^FAIL - .*blocked=false' "$out"/attack-?.log; then
+  echo "FAIL - Apply is safe, but the editor changed locked content. See the LOCK-GAP lines."; exit 1
+fi
+echo "PASSED - Apply is safe and every editor lock held."
