@@ -4938,6 +4938,7 @@ dependencies = [
  "getrandom 0.3.4",
  "linchpin-assistant",
  "linchpin-auth-client",
+ "linchpin-canlii-plugin",
  "linchpin-guard",
  "linchpin-llm",
  "linchpin-llm-openai",

@@ -688,3 +688,6 @@ async fn navigation_shows_plugins_only_when_staff_pages_are_configured() {
 
 #[path = "plugin_activation.rs"]
 mod activation;
+
+#[path = "plugin_full_run.rs"]
+mod full_run;
