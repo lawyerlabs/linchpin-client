@@ -209,7 +209,7 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Resul
 }
 
 impl Template {
-    /// Check one file. This does not need an approval; [`Template::approved`] does.
+    /// Check one file. [`Template::approved`] checks its source and any approval.
     pub fn read(contract: &Contract, bytes: &[u8]) -> Result<Template, Refused> {
         if bytes.len() > contract.limits.template_bytes {
             return Err(Refused::new("too_large", "file"));
@@ -242,6 +242,11 @@ impl Template {
         if meta.court_level != "onsc" {
             return Err(Refused::new("court_level", "template.metadata.court_level"));
         }
+        let reviewed = match head.review_status.as_str() {
+            "reviewed" => true,
+            "unreviewed" => false,
+            _ => return Err(Refused::new("review_status", "template.review_status")),
+        };
         check_parts(contract, &meta.layout_parts)?;
         let fields = groups(contract, meta.inputs)?;
         let blocks = read_blocks(contract, &head.slug, blocks)?;
@@ -259,24 +264,28 @@ impl Template {
             fields,
             blocks,
             content_sha256,
-            reviewed: head.review_status == "reviewed",
+            reviewed,
             review: meta.review,
         };
         template.check_references(contract)?;
         Ok(template)
     }
 
-    /// The approval, if it is for exactly this content and version and names its source.
-    pub fn approved(&self) -> Result<&Approved, Refused> {
+    /// The approval, or `None` if the file claims no review. A claimed review must be for exactly
+    /// this content and version. Each file must name its source.
+    pub fn approved(&self) -> Result<Option<&Approved>, Refused> {
         let refuse = |code, at: &str| Err(Refused::new(code, format!("{}.{at}", self.slug)));
-        let Some(review) = self.review.as_ref().filter(|r| self.reviewed && !r.reviewer.trim().is_empty()) else {
+        let review = self.review.as_ref();
+        if self.reviewed != review.is_some() || review.is_some_and(|r| r.reviewer.trim().is_empty()) {
             return refuse("not_reviewed", "review");
-        };
-        if !is_date(&review.date) {
-            return refuse("date", "review.date");
         }
-        if review.template_version != self.version || review.content_sha256 != self.content_sha256 {
-            return refuse("changed_after_review", "review");
+        if let Some(review) = review {
+            if !is_date(&review.date) {
+                return refuse("date", "review.date");
+            }
+            if review.template_version != self.version || review.content_sha256 != self.content_sha256 {
+                return refuse("changed_after_review", "review");
+            }
         }
         if !self.form.version_date.as_deref().is_some_and(is_date) {
             return refuse("form_version", "form.version_date");

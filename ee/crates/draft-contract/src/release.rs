@@ -1,4 +1,4 @@
-//! `release/release.json`: which approved content a Linchpin release holds.
+//! `release/release.json`: which content a Linchpin release holds.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,7 +22,8 @@ struct Entry {
     file_sha256: String,
     layout: BTreeMap<String, u32>,
     offered: bool,
-    approval: Approval,
+    /// Absent until a lawyer approves the layout and one finished example.
+    approval: Option<Approval>,
 }
 
 /// The approval of the layout and one finished example. The content has its own approval.
@@ -35,7 +36,7 @@ pub struct Approval {
     pub example_sha256: String,
 }
 
-/// One approved version of one template. A draft records the slug, the version and the layout.
+/// One version of one template. A draft records the slug, the version and the layout.
 #[derive(Clone, Debug)]
 pub struct Document {
     pub template: Template,
@@ -43,7 +44,7 @@ pub struct Document {
     pub layout: BTreeMap<String, u32>,
     /// Staff can start a new document from it. An earlier version stays for existing drafts.
     pub offered: bool,
-    pub approval: Approval,
+    pub approval: Option<Approval>,
 }
 
 #[derive(Clone, Debug)]
@@ -87,14 +88,16 @@ impl Release {
             if template.slug != e.slug || template.version != e.template_version {
                 return refuse("wrong_file");
             }
-            template.approved()?;
+            let content_approved = template.approved()?.is_some();
             let built: BTreeSet<&String> = template.built_parts().collect();
             if !e.layout.keys().eq(built) || e.layout.iter().any(|(p, v)| contract.part(p).is_none_or(|p| p.version(*v).is_none())) {
                 return refuse("layout_version");
             }
-            let digest = e.approval.example_sha256.len() == 64 && e.approval.example_sha256.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-            if e.approval.reviewer.trim().is_empty() || !is_date(&e.approval.date) || !digest {
-                return refuse("example_not_approved");
+            if let Some(a) = &e.approval {
+                let digest = a.example_sha256.len() == 64 && a.example_sha256.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+                if !content_approved || a.reviewer.trim().is_empty() || !is_date(&a.date) || !digest {
+                    return refuse("example_not_approved");
+                }
             }
             documents.push(Document { template, layout: e.layout, offered: e.offered, approval: e.approval });
         }
