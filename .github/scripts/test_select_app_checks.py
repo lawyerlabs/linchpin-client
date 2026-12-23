@@ -139,6 +139,17 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.selected(["ee/crates/assistant/src/lib.rs"]), ["admin", "ee-crates"])
         self.assertEqual(self.selected(["ee/crates/graph/src/lib.rs"]), ["admin", "ee-crates"])
 
+    def test_draft_contract_data_selects_the_crate_that_checks_it(self):
+        path = "linchpin/contracts/draft/release/release.json"
+        self.assertEqual(self.selected([path]), self.all_groups(), "without the crate, check all")
+        metadata = copy.deepcopy(self.metadata)
+        metadata["packages"].append({
+            "name": "linchpin-draft-contract",
+            "manifest_path": str(self.root / "ee/crates/draft-contract/Cargo.toml"),
+            "dependencies": [],
+        })
+        self.assertEqual(self.selected([path], metadata=metadata), ["ee-crates"])
+
     def test_root_and_github_changes_select_ee_crates(self):
         for path in ["Cargo.toml", "Cargo.lock", ".github/workflows/apps.yml"]:
             with self.subTest(path=path):

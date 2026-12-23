@@ -17,6 +17,9 @@ GROUPS = {
 
 EE_CRATES_GROUP = "ee-crates"
 
+# Files outside a crate that only the tests of that crate check.
+DATA_DIRECTORIES = {"linchpin/contracts/draft": "ee/crates/draft-contract"}
+
 BROWSER_PACKAGE_DIRECTORIES = {
     "linchpin-web": ("services/linchpin-web", "services/app"),
     "linchpin-web-share-module": ("services/linchpin-web/share-module", "services/app/share-module"),
@@ -83,6 +86,7 @@ def select(metadata, root, paths, product="all"):
     packages = {p["name"]: p for p in metadata["packages"]}
     directories = {Path(p["manifest_path"]).parent: name for name, p in packages.items()}
     owners = {str(directory.relative_to(root)): name for directory, name in directories.items()}
+    owners.update({data: owners[crate] for data, crate in DATA_DIRECTORIES.items() if crate in owners})
     changed = set()
     for path in paths:
         # Preserve the existing Admin docs-only exclusion.
