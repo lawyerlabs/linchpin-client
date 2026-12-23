@@ -54,7 +54,9 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 mod capture;
+mod confirm;
 mod people;
+mod plugins;
 mod sign;
 
 /// Abstraction over session exchange so tests can inject a stub without
@@ -161,7 +163,11 @@ pub struct AppState {
     pub share_management: Option<Arc<dyn ShareManagement>>,
     /// Staff assistant (`answer-from-sources`); `None` fails closed with `not_entitled`.
     pub assistant: Option<Arc<crate::assistant::AssistantState>>,
+    /// External Plugins management; `None` when it is not configured.
+    pub plugins: Option<Arc<PluginState>>,
 }
+
+pub use plugins::PluginState;
 
 /// One startup credential read: whether it succeeded and when it was checked.
 /// `None` means not checked (the read was not attempted or failed).
@@ -284,6 +290,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/app/assistant/api/preflight", post(crate::assistant::preflight).layer(DefaultBodyLimit::max(65536)))
         .route("/app/assistant/api/runs", post(crate::assistant::runs).layer(DefaultBodyLimit::max(65536)))
         .merge(people::routes())
+        .merge(plugins::routes())
         .route("/app/{*path}", get(not_found))
         .with_state(state)
 }
@@ -1086,7 +1093,7 @@ fn admin_nav(current: &str) -> String {
         format!("<li><a href=\"{href}\"{here}>{label}</a></li>")
     };
     format!(
-        "<nav aria-label=\"Admin sections\"><ul>{}{}{}{}{}{}{}{}{}{}</ul></nav>",
+        "<nav aria-label=\"Admin sections\"><ul>{}{}{}{}{}{}{}{}{}{}{}</ul></nav>",
         link("/app/admin", "Settings"),
         link("/app/admin/onboarding", "Get started"),
         link("/app/admin/firm", "Firm details"),
@@ -1094,6 +1101,7 @@ fn admin_nav(current: &str) -> String {
         link("/app/admin/signing", "Signing"),
         link("/app/admin/sharing", "Sharing"),
         link("/app/admin/email", "Email"),
+        link("/app/admin/plugins", "External Plugins"),
         link("/app/admin/plan", "Plan and usage"),
         link("/app/admin/audit", "Audit"),
         link("/app/admin/system", "System"),
@@ -1876,7 +1884,7 @@ fn settings_directory(s: &AppState, firm: &FirmName) -> String {
          <section class=\"card\" aria-labelledby=\"h-settings-firm\"><h2 id=\"h-settings-firm\">Firm and access</h2><ul>\
          {}{}</ul></section>\
          <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2><ul>\
-         {}{}{}<li>External Plugins <span class=\"status\">Not available yet</span></li></ul></section>\
+         {}{}{}{}</ul></section>\
          <section class=\"card\" aria-labelledby=\"h-settings-plan\"><h2 id=\"h-settings-plan\">Plan and operations</h2><ul>\
          {}{}{}</ul></section>",
         item("/app/admin/firm", "Firm details", firm_status),
@@ -1892,6 +1900,7 @@ fn settings_directory(s: &AppState, firm: &FirmName) -> String {
             "Email",
             if matches!(&s.sign, Some(sign) if sign.mail.is_some()) { "Firm mail configured" } else { "Firm mail not configured" }
         ),
+        item("/app/admin/plugins", "External Plugins", if s.plugins.is_some() { "Configured" } else { "Not configured" }),
         item("/app/admin/plan", "Plan and usage", if s.plan.is_some() { "Plan configured" } else { "Plan not configured" }),
         item("/app/admin/audit", "Audit", "Not available yet"),
         item("/app/admin/system", "System", "Connection and identifiers"),

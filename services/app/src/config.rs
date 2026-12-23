@@ -51,6 +51,17 @@ pub struct Config {
     /// closed with `not_entitled` (ADR 0019).
     #[serde(default)]
     pub assistant: Option<AssistantConfig>,
+    /// External Plugins management. Without it, the pages say that it is not configured.
+    #[serde(default)]
+    pub plugins: Option<PluginsConfig>,
+}
+
+/// Connection to the plugin service's loopback listener.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginsConfig {
+    pub origin: String,
+    pub credential_file: PathBuf,
 }
 
 /// Staff assistant configuration. `mock` serves the B2 contract mock

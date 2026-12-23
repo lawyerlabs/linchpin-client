@@ -4941,6 +4941,8 @@ dependencies = [
  "linchpin-guard",
  "linchpin-llm",
  "linchpin-llm-openai",
+ "linchpin-plugin-contract",
+ "linchpin-plugins-service",
  "linchpin-sendmail",
  "linchpin-share-workflow",
  "linchpin-stt",

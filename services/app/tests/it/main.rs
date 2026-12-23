@@ -15,6 +15,7 @@ use tower::ServiceExt;
 
 mod assistant;
 mod capture;
+mod plugins;
 mod sign_drafts;
 mod sign_poller;
 mod sign_records;
@@ -62,6 +63,7 @@ fn make_staff_state() -> AppState {
         share_management: None,
         assistant: None,
         capture: None,
+        plugins: None,
     }
 }
 
@@ -83,6 +85,7 @@ fn make_staff_state_with_plan(plan: Arc<dyn PlanExchange>) -> AppState {
         share_management: None,
         assistant: None,
         capture: None,
+        plugins: None,
     }
 }
 
@@ -104,6 +107,7 @@ fn make_state(accept: bool) -> AppState {
         share_management: None,
         assistant: None,
         capture: None,
+        plugins: None,
     }
 }
 
@@ -125,6 +129,7 @@ fn make_state_with_plan(accept: bool, plan: Arc<dyn PlanExchange>) -> AppState {
         share_management: None,
         assistant: None,
         capture: None,
+        plugins: None,
     }
 }
 
@@ -679,13 +684,13 @@ async fn admin_settings_directory_groups_all_destinations() {
             assert_eq!(s, StatusCode::FORBIDDEN, "staff target {href}");
         }
     }
-    // Audit and External Plugins are distinct unavailable states, no fake link.
+    // Audit stays unavailable; External Plugins is a real link (plugins: None here).
     assert!(
         text.contains("<li><a href=\"/app/admin/audit\" data-settings-destination>Audit</a> <span class=\"status\">Not available yet</span></li>")
     );
-    assert!(text.contains("<li>External Plugins <span class=\"status\">Not available yet</span></li>"));
-    assert!(text.contains("External Plugins") && !text.contains("href=\"/app/admin/plugins\""));
-    assert!(text.contains("Not available yet"), "Audit/Plugins unavailable wording");
+    assert!(text.contains(
+        "<li><a href=\"/app/admin/plugins\" data-settings-destination>External Plugins</a> <span class=\"status\">Not configured</span></li>"
+    ));
     assert!(text.contains("Plan not configured"), "local-config status (s.plan) expected");
     // Firm/plan owning sections keep their forms; nav marks the real Plan route.
     let (_, _, firm) = get(routes(make_state(true)), "/app/admin/firm", false, cookie()).await;
@@ -800,6 +805,7 @@ fn counting_state(is_admin: bool, tls_calls: Arc<std::sync::atomic::AtomicUsize>
         share_management: None,
         assistant: None,
         capture: None,
+        plugins: None,
     }
 }
 
@@ -835,6 +841,7 @@ fn counting_identity_state(is_admin: bool, calls: Arc<std::sync::atomic::AtomicU
         share_management: None,
         assistant: None,
         capture: None,
+        plugins: None,
     }
 }
 #[tokio::test]
@@ -1062,6 +1069,7 @@ fn share_state(auth: Option<AuthError>, answer: Result<Reply, ForwardError>, wit
         share_management: None,
         assistant: None,
         capture: None,
+        plugins: None,
     };
     (state, up)
 }
@@ -1604,6 +1612,7 @@ fn lic_state(lic: Arc<dyn LicenceAuthority>, plan: Arc<dyn PlanExchange>) -> App
         share_management: None,
         assistant: None,
         capture: None,
+        plugins: None,
     }
 }
 
@@ -1801,6 +1810,7 @@ mod firm_name {
             share_management: None,
             assistant: None,
             capture: None,
+            plugins: None,
         }
     }
 
@@ -2452,6 +2462,7 @@ mod sign_relay {
             share_management: None,
             assistant: None,
             capture: None,
+            plugins: None,
         };
         (app, auth, firm)
     }
@@ -2806,6 +2817,7 @@ mod destination_shell {
             share_management: None,
             assistant: None,
             capture: None,
+            plugins: None,
         }
     }
 

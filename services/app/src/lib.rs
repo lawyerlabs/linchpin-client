@@ -8,6 +8,7 @@ pub mod invite_template;
 pub mod licence;
 pub mod people;
 pub mod plan;
+pub mod plugins;
 pub mod router;
 pub mod share;
 pub mod sign_drafts;

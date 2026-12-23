@@ -1411,3 +1411,38 @@ async fn backup_restore_preserves_approvals_keys_and_receipt() {
     assert!(!out.status.success());
     assert_eq!(std::fs::read_dir(target3.path()).unwrap().count(), 0);
 }
+
+#[tokio::test]
+async fn package_detail_and_access_are_read_only_inspect_routes() {
+    let f = Fixture::new();
+    let (digest, _) = f.staged_ready(false).await;
+    // Staff tokens are refused on management routes.
+    assert_eq!(f.call("GET", &format!("{MANAGE}/{PACKAGE}/{digest}"), STAFF_TOKEN, "", None).await.0, 403);
+    assert_eq!(f.call("GET", &format!("{MANAGE}/{PACKAGE}/access"), STAFF_TOKEN, "", None).await.0, 403);
+    // Unknown package is 404.
+    assert_eq!(f.call("GET", &format!("{MANAGE}/firm.unknown/{digest}"), ADMIN, "", None).await.0, 404);
+    assert_eq!(f.call("GET", &format!("{MANAGE}/firm.unknown/access"), ADMIN, "", None).await.0, 404);
+    // Detail returns manifest, destination and state, never a key.
+    let (status, detail) = f.call("GET", &format!("{MANAGE}/{PACKAGE}/{digest}"), ADMIN, "", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(detail["package"], PACKAGE);
+    assert_eq!(detail["digest"], digest);
+    assert_eq!(detail["state"], "ready");
+    assert_eq!(detail["approval_current"], true);
+    let (unapproved, _) = f.stage(false, true).await;
+    let next = f.call("GET", &format!("{MANAGE}/{PACKAGE}/{unapproved}"), ADMIN, "", None).await.1;
+    assert_eq!((next["state"].as_str(), next["approval_current"].as_bool()), (Some("uploaded"), Some(false)));
+    assert!(detail["manifest"].is_object());
+    assert!(detail["destination"].is_string());
+    let rendered = serde_json::to_string(&detail).unwrap();
+    assert!(!rendered.contains("synthetic-key-value"), "key must never appear in detail");
+    // Access lists granted staff.
+    let (status, access) = f.call("GET", &format!("{MANAGE}/{PACKAGE}/access"), ADMIN, "", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(access["package"], PACKAGE);
+    assert_eq!(access["staff"], json!([STAFF]));
+    // Both work when the module is inactive.
+    f.flags.active.store(false, SeqCst);
+    assert_eq!(f.call("GET", &format!("{MANAGE}/{PACKAGE}/{digest}"), ADMIN, "", None).await.0, 200);
+    assert_eq!(f.call("GET", &format!("{MANAGE}/{PACKAGE}/access"), ADMIN, "", None).await.0, 200);
+}
