@@ -4886,6 +4886,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "linchpin-draft-contract"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "linchpin-firm-setup"
 version = "0.21.0"
 dependencies = [

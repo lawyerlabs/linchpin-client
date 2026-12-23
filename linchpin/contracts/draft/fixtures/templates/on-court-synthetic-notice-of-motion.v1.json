@@ -1,0 +1,191 @@
+{
+  "template": {
+    "slug": "on-court-synthetic-notice-of-motion",
+    "name": "Synthetic notice of motion",
+    "description": "Synthetic test content. Not approved wording.",
+    "matter_type_code": "21",
+    "review_status": "reviewed",
+    "variables": [
+      {
+        "key": "moving_party",
+        "label": "Moving party",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "hearing_date",
+        "label": "Hearing date",
+        "type": "date",
+        "required": false
+      },
+      {
+        "key": "hearing_time",
+        "label": "Hearing time",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "hearing_location",
+        "label": "Place of the hearing",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "hearing_method",
+        "label": "Method of hearing",
+        "type": "text",
+        "required": true
+      }
+    ],
+    "metadata": {
+      "schema": "court-template/v1",
+      "template_version": 1,
+      "document_type": "notice_of_motion",
+      "court_level": "onsc",
+      "form": {
+        "number": "37A",
+        "version_date": "2026-01-01",
+        "source_url": "https://example.invalid/synthetic-form"
+      },
+      "layout_parts": [
+        "court_heading",
+        "body",
+        "signature_block",
+        "backsheet"
+      ],
+      "review": {
+        "reviewer": "Synthetic Reviewer",
+        "date": "2026-12-23",
+        "template_version": 1,
+        "content_sha256": "780e3c03f34567ca28582102b5bcf0456ba75d910826c11872f5252511046068"
+      }
+    }
+  },
+  "clauses": [
+    {
+      "slug": "on-court-synthetic-notice-of-motion-hearing",
+      "label": "Hearing",
+      "content": "[SYNTHETIC] {{moving_party}} will make a motion on {{hearing_date}} at {{hearing_time}}, at {{hearing_location}}.",
+      "variables": [
+        {
+          "key": "moving_party",
+          "label": "Moving party",
+          "type": "text",
+          "required": true
+        },
+        {
+          "key": "hearing_date",
+          "label": "Hearing date",
+          "type": "date",
+          "required": false
+        },
+        {
+          "key": "hearing_time",
+          "label": "Hearing time",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "hearing_location",
+          "label": "Place of the hearing",
+          "type": "text",
+          "required": false
+        }
+      ],
+      "defined_terms": [],
+      "display_order": 10,
+      "required": true,
+      "default_included": true,
+      "provision_type": "court_content",
+      "tags": [
+        "court",
+        "notice_of_motion"
+      ],
+      "enrichments": {
+        "block": {
+          "kind": "fixed",
+          "edit": "locked",
+          "level": 0
+        },
+        "drafting_notes": []
+      }
+    },
+    {
+      "slug": "on-court-synthetic-notice-of-motion-method",
+      "label": "Method",
+      "content": "[SYNTHETIC] The motion will be heard {{hearing_method}}.",
+      "variables": [
+        {
+          "key": "hearing_method",
+          "label": "Method of hearing",
+          "type": "text",
+          "required": true
+        }
+      ],
+      "defined_terms": [],
+      "display_order": 20,
+      "required": true,
+      "default_included": true,
+      "provision_type": "court_content",
+      "tags": [
+        "court",
+        "notice_of_motion"
+      ],
+      "enrichments": {
+        "block": {
+          "kind": "fixed",
+          "edit": "locked",
+          "level": 0
+        },
+        "drafting_notes": []
+      }
+    },
+    {
+      "slug": "on-court-synthetic-notice-of-motion-relief-heading",
+      "label": "Relief heading",
+      "content": "THE MOTION IS FOR",
+      "variables": [],
+      "defined_terms": [],
+      "display_order": 30,
+      "required": false,
+      "default_included": true,
+      "provision_type": "court_content",
+      "tags": [
+        "court",
+        "notice_of_motion"
+      ],
+      "enrichments": {
+        "block": {
+          "kind": "heading",
+          "edit": "editable",
+          "level": 1
+        },
+        "drafting_notes": []
+      }
+    },
+    {
+      "slug": "on-court-synthetic-notice-of-motion-relief",
+      "label": "Relief",
+      "content": "[Write one item of relief.]",
+      "variables": [],
+      "defined_terms": [],
+      "display_order": 40,
+      "required": false,
+      "default_included": true,
+      "provision_type": "court_staff_text",
+      "tags": [
+        "court",
+        "notice_of_motion"
+      ],
+      "enrichments": {
+        "block": {
+          "kind": "staff_text",
+          "edit": "editable",
+          "numbering": "paragraph",
+          "level": 2
+        },
+        "drafting_notes": []
+      }
+    }
+  ]
+}

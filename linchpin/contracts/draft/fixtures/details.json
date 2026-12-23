@@ -1,0 +1,30 @@
+{
+  "statement_of_claim": {
+    "court_office_address": "9 Test Avenue\nToronto",
+    "trial_location": "Toronto"
+  },
+  "statement_of_defence": {},
+  "notice_of_motion": {
+    "moving_party": "The Defendant",
+    "hearing_date": "2027-01-05",
+    "hearing_time": "10:00",
+    "hearing_location": "9 Test Avenue\nToronto",
+    "hearing_method": "video"
+  },
+  "notice_of_application": {
+    "court_office_address": "9 Test Avenue\nToronto",
+    "hearing_date": "2027-01-05",
+    "hearing_time": "10:00",
+    "hearing_location": "9 Test Avenue\nToronto",
+    "hearing_method": "video"
+  },
+  "affidavit": {
+    "deponent_name": "Synthetic Deponent",
+    "deponent_location": "City of Toronto",
+    "deponent_capacity": "the Plaintiff",
+    "oath": "affirm"
+  },
+  "factum": {
+    "filing_party": "the Moving Party"
+  }
+}

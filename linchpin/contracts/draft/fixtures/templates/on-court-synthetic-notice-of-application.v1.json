@@ -1,0 +1,168 @@
+{
+  "template": {
+    "slug": "on-court-synthetic-notice-of-application",
+    "name": "Synthetic notice of application",
+    "description": "Synthetic test content. Not approved wording.",
+    "matter_type_code": "21",
+    "review_status": "reviewed",
+    "variables": [
+      {
+        "key": "hearing_method",
+        "label": "Method of hearing",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "hearing_date",
+        "label": "Hearing date",
+        "type": "date",
+        "required": false
+      },
+      {
+        "key": "hearing_time",
+        "label": "Hearing time",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "hearing_location",
+        "label": "Place of the hearing",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "court_office_address",
+        "label": "Address of the court office",
+        "type": "text",
+        "required": true
+      }
+    ],
+    "metadata": {
+      "schema": "court-template/v1",
+      "template_version": 1,
+      "document_type": "notice_of_application",
+      "court_level": "onsc",
+      "form": {
+        "number": "14E",
+        "version_date": "2026-01-01",
+        "source_url": "https://example.invalid/synthetic-form"
+      },
+      "layout_parts": [
+        "court_heading",
+        "body",
+        "signature_block",
+        "backsheet"
+      ],
+      "review": {
+        "reviewer": "Synthetic Reviewer",
+        "date": "2026-12-23",
+        "template_version": 1,
+        "content_sha256": "5da0ad66789eea4f2296256d85f21519844f6b2ad13e49449512520d4e2d75c6"
+      }
+    }
+  },
+  "clauses": [
+    {
+      "slug": "on-court-synthetic-notice-of-application-hearing",
+      "label": "Hearing",
+      "content": "[SYNTHETIC] The application will be heard {{hearing_method}} on {{hearing_date}} at {{hearing_time}}, at {{hearing_location}}.",
+      "variables": [
+        {
+          "key": "hearing_method",
+          "label": "Method of hearing",
+          "type": "text",
+          "required": true
+        },
+        {
+          "key": "hearing_date",
+          "label": "Hearing date",
+          "type": "date",
+          "required": false
+        },
+        {
+          "key": "hearing_time",
+          "label": "Hearing time",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "hearing_location",
+          "label": "Place of the hearing",
+          "type": "text",
+          "required": false
+        }
+      ],
+      "defined_terms": [],
+      "display_order": 10,
+      "required": true,
+      "default_included": true,
+      "provision_type": "court_content",
+      "tags": [
+        "court",
+        "notice_of_application"
+      ],
+      "enrichments": {
+        "block": {
+          "kind": "fixed",
+          "edit": "locked",
+          "level": 0
+        },
+        "drafting_notes": []
+      }
+    },
+    {
+      "slug": "on-court-synthetic-notice-of-application-office",
+      "label": "Office",
+      "content": "[SYNTHETIC] Address of the court office: {{court_office_address}}",
+      "variables": [
+        {
+          "key": "court_office_address",
+          "label": "Address of the court office",
+          "type": "text",
+          "required": true
+        }
+      ],
+      "defined_terms": [],
+      "display_order": 20,
+      "required": true,
+      "default_included": true,
+      "provision_type": "court_content",
+      "tags": [
+        "court",
+        "notice_of_application"
+      ],
+      "enrichments": {
+        "block": {
+          "kind": "fixed",
+          "edit": "locked",
+          "level": 0
+        },
+        "drafting_notes": []
+      }
+    },
+    {
+      "slug": "on-court-synthetic-notice-of-application-relief",
+      "label": "Relief",
+      "content": "[Write the relief.]",
+      "variables": [],
+      "defined_terms": [],
+      "display_order": 30,
+      "required": false,
+      "default_included": true,
+      "provision_type": "court_staff_text",
+      "tags": [
+        "court",
+        "notice_of_application"
+      ],
+      "enrichments": {
+        "block": {
+          "kind": "staff_text",
+          "edit": "editable",
+          "numbering": "paragraph",
+          "level": 1
+        },
+        "drafting_notes": []
+      }
+    }
+  ]
+}
