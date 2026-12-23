@@ -349,3 +349,13 @@ fn error_messages_never_echo_operator_input() {
     let malformed = Config::from_json(&format!("{{\"x\": \"{secret}\"}}")).unwrap_err();
     assert!(!malformed.to_string().contains(secret), "Display echoed operator input");
 }
+
+#[test]
+fn email_can_be_turned_off_only_with_the_exact_word() {
+    assert!(run_with(serde_json::json!({ "email_delivery": "disabled" }), false).is_ok());
+    // An omitted field is covered with the other required fields; a value that
+    // could come from a mistake must not turn mail off.
+    for value in [serde_json::json!(null), serde_json::json!(false), serde_json::json!(""), serde_json::json!("off"), serde_json::json!({})] {
+        expect_malformed(run_with(serde_json::json!({ "email_delivery": value }), false));
+    }
+}

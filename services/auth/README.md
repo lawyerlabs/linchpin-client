@@ -32,6 +32,15 @@ service enforces authorization. Auth and Admin remain distinct responsibilities.
 ## Sign-in and network access
 
 Staff use an emailed code or passkey and must be active members of the firm.
+
+The first administrator can also sign in without mail. The operator runs
+`auth-server bootstrap-link --config FILE` on the server. It prints a link that
+works once, for 15 minutes, until any sign-in has completed. The link registers
+a passkey and signs in the administrator that setup created. It needs
+`staff_bind_address`, because only the staff listener serves the page. The
+operator can also turn mail off with `"email_delivery": "disabled"`. See the
+[ADR 0012 amendment](../../docs/adr/linchpin/0012-staff-sign-in-and-private-network.md#amendment-first-administrator-link-2026-12-23).
+
 The staff PWA reuses Auth's browser session over the firm's private HTTPS
 origin. Linchpin browser application exchanges it for request-scoped delegated credentials on
 the server. Existing desktop clients use the separate browser-to-loopback

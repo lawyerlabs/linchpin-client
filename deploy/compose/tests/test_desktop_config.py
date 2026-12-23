@@ -43,6 +43,14 @@ class BuildConfigTests(unittest.TestCase):
         self.assertEqual(parsed["smtp"]["password"], "s3cr3t")
         self.assertEqual(parsed["admin_name"], "First Admin")
 
+    def test_email_off_needs_an_explicit_yes(self):
+        for answer, expected in (("y", "disabled"), ("", None)):
+            answers = iter(["node.ts.net", "Admin", "admin@example.invalid", "", answer])
+            with mock.patch.object(desktop_config, "prompt", side_effect=lambda _: next(answers)), \
+                 mock.patch.object(sys, "stdout", new_callable=io.StringIO) as out:
+                desktop_config.main()
+            self.assertEqual(json.loads(out.getvalue()).get("email"), expected)
+
     def test_main_requires_hostname(self):
         with mock.patch.object(desktop_config, "prompt", return_value=""):
             with self.assertRaises(SystemExit):

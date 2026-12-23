@@ -106,6 +106,23 @@ omit both `username` and `password_file`.
 }
 ```
 
+### Run without email
+
+If no mail relay is ready, set `"email_delivery": "disabled"` in place of the
+SMTP block. An omitted setting is an error; this must be a decision.
+
+With email off:
+
+- Auth sends no sign-in codes and no notices.
+- Only a person who has a passkey can sign in. New staff cannot sign in.
+- If the first administrator loses their passkey, there is no recovery until
+  email works.
+
+To turn email on later, replace `"disabled"` with the SMTP block and restart
+Auth. Queued sign-in notices are then sent.
+
+### Run setup
+
 Run the offline setup service with the `setup` profile. Export the confirmed
 first admin's name and email for this invocation. They are needed for fresh
 bootstrap and recovery before the installation ID is saved.
@@ -139,6 +156,29 @@ the same hostname used in Auth:
   "expected_hostname": "staff.example.ts.net"
 }
 ```
+
+## Sign in the first administrator
+
+If email works, the first administrator can sign in with an emailed code.
+If email is off or does not work, use a one-time link instead. The staff
+address must already be reachable, so do the next section first.
+
+**Warning:** the link is a credential. Run the command in your own terminal.
+Do not run it through an agent, a CI job or a tool that keeps the output.
+
+```sh
+docker compose -p "$PROJECT" exec auth \
+  /opt/linchpin/bin/auth-server bootstrap-link --config /instance/config/auth.json
+```
+
+1. Open the link in a browser on a staff device.
+2. Select **Create passkey and sign in**.
+3. Complete the passkey prompt. Settings opens.
+4. Open `/passkeys` and register a second passkey on another device.
+
+The link works once and expires after 15 minutes. A new link cancels the
+earlier one. If you cancel the passkey prompt, you can use the same link
+again. After any completed sign-in, the command makes no more links.
 
 ## Verify and switch staff access
 
