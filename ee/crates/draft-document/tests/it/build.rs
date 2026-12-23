@@ -91,14 +91,17 @@ fn a_prompt_is_a_placeholder_and_never_document_text() {
 fn word_writes_the_numbers_and_headings_have_styles() {
     for kind in TYPES {
         let case = Case::new(kind);
-        let doc = case.built();
+        let (doc, values) = (case.built(), case.values());
         for b in &case.document.template.blocks {
-            let words = |p: &Piece| matches!(p, Piece::Text(t) if !t.trim().is_empty());
-            let Some(Piece::Text(first)) = b.text.iter().find(|p| words(p)) else { panic!() };
             if b.kind == BlockKind::StaffText {
                 continue;
             }
-            let p = paragraphs(&doc.body).into_iter().find(|p| text(p).contains(first.as_str())).unwrap_or_else(|| panic!("{}", b.slug));
+            let words = |p: &Piece| match p {
+                Piece::Text(t) => t.clone(),
+                Piece::Field(k) => values.text[k].clone(),
+            };
+            let whole: String = b.text.iter().map(words).collect();
+            let p = paragraphs(&doc.body).into_iter().find(|p| text(p) == whole).unwrap_or_else(|| panic!("{}", b.slug));
             assert_eq!(p.props.numbering.is_some(), b.numbered, "{}", b.slug);
             if let Some(n) = p.props.numbering {
                 assert_eq!(n.level + 1, b.level, "{}", b.slug);
