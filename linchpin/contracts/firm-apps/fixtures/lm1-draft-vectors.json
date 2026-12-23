@@ -1,0 +1,201 @@
+{
+  "schema": 1,
+  "description": "Synthetic LM1 Ed25519 vectors for the draft module (ADR 0026 decision 3). Public keys and signed tokens only; the private keys were not kept. draft is bound to one installation, has no monthly_limit (its presence is invalid) and has the five-year maximum term.",
+  "envelope": "LM1.<key_id>.<base64url-payload>.<base64url-signature>",
+  "key_encoding": "base64url-unpadded",
+  "five_year_seconds": 158112000,
+  "status_values": [
+    "valid",
+    "expired",
+    "invalid"
+  ],
+  "keys": {
+    "lm1-draft-test": "8i35OK9jyHxJlyM83ZVUQKcYjzgVMQ85WraPySKw6gw",
+    "k1-draft": "XYo4sUJWju8HWbMPeDJJNA2myq1fnMH7sdqpWNENsmY"
+  },
+  "vectors": [
+    {
+      "name": "draft_valid",
+      "token": "LM1.lm1-draft-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJkcmFmdCIsInJldmlzaW9uIjoxLCJpc3N1ZWRfYXQiOjE4MDAwMDAwMDAsImV4cGlyZXNfYXQiOjE4MzE2MjI0MDB9.svyJDfqeNSvpVZLkkf79Xz-nGhqUpussmOGBL8sz5q953AzTUU3z8Eb52TcuWWR0GXb_wpV6oP7CGphIvWb4Cw",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "valid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "draft",
+        "revision": 1
+      }
+    },
+    {
+      "name": "draft_five_year_valid",
+      "token": "LM1.lm1-draft-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJkcmFmdCIsInJldmlzaW9uIjoyLCJpc3N1ZWRfYXQiOjE4MDAwMDAwMDAsImV4cGlyZXNfYXQiOjE5NTgxMTIwMDB9.ESNTPxvDoZYFoRg3ZOIZKfJYMOPHU3XDSmLzS7pOs8GHzG7y5bJ4V5baoedoprYrSKGijCf3DqN8fhvvhMH6AQ",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "valid",
+      "receipt": {
+        "expires_at": 1958112000,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "draft",
+        "revision": 2
+      }
+    },
+    {
+      "name": "expired",
+      "token": "LM1.lm1-draft-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJkcmFmdCIsInJldmlzaW9uIjoxLCJpc3N1ZWRfYXQiOjE3NjQ5MDAwMDAsImV4cGlyZXNfYXQiOjE3NjU1MDQ4MDB9.B6ybEAAYldpDSQ4ruW5CKIYc6e0Irun8BesBFQHZFh22AcQKJtbJNy_65pSuQATagCoaO31Jlh-dDhOYOepsDw",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1766000000,
+      "status": "expired",
+      "receipt": {
+        "expires_at": 1765504800,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1764900000,
+        "module": "draft",
+        "revision": 1
+      }
+    },
+    {
+      "name": "wrong_installation",
+      "token": "LM1.lm1-draft-test.eyJpbnN0YWxsYXRpb25faWQiOiI5Yzg1ODkwMS04YTU3LTQ3OTEtODFmZS00YzQ1NWIwOTliYzkiLCJtb2R1bGUiOiJkcmFmdCIsInJldmlzaW9uIjoxLCJpc3N1ZWRfYXQiOjE4MDAwMDAwMDAsImV4cGlyZXNfYXQiOjE4MzE2MjI0MDB9.N34mIpzfuK-RTXyfWcWuhkicp_I1Rv1fuM18D7HavYOCsPNbhnz2uKI3beSDjWBnhBWvy5tGTPGOnMxYsqM7DQ",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "9c858901-8a57-4791-81fe-4c455b099bc9",
+        "issued_at": 1800000000,
+        "module": "draft",
+        "revision": 1
+      }
+    },
+    {
+      "name": "wrong_key_prefix",
+      "token": "LM1.k1-draft.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJkcmFmdCIsInJldmlzaW9uIjoxLCJpc3N1ZWRfYXQiOjE4MDAwMDAwMDAsImV4cGlyZXNfYXQiOjE4MzE2MjI0MDB9.dRrH9GLaomOyOTW7IJnfuGGA_vfz4oHpKhZsw4kJ8ybMaRoTnrUNTG_x2Mr5XP2rMNzN-oF1Qe6Y8vqG9ly9DQ",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "draft",
+        "revision": 1
+      }
+    },
+    {
+      "name": "monthly_limit_present_invalid",
+      "token": "LM1.lm1-draft-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJkcmFmdCIsInJldmlzaW9uIjoxLCJpc3N1ZWRfYXQiOjE4MDAwMDAwMDAsImV4cGlyZXNfYXQiOjE4MzE2MjI0MDAsIm1vbnRobHlfbGltaXQiOjV9.nTX_gX5YX6I6mFnCjZqVhzdfa_NOTopn2i8iPwHhgNiylD4BuEpAHpgzRYwzWSz6Vv3FyMejgOGq1elgvJqaAA",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "draft",
+        "monthly_limit": 5,
+        "revision": 1
+      }
+    },
+    {
+      "name": "over_five_years_invalid",
+      "token": "LM1.lm1-draft-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJkcmFmdCIsInJldmlzaW9uIjoxLCJpc3N1ZWRfYXQiOjE4MDAwMDAwMDAsImV4cGlyZXNfYXQiOjE5NTgxMTIwMDF9.LQF2bPus7lqDKVZo-fLyQZNC7ZtWmfePEN6_4uTC_A81X4tTKO-EPPpW-DCQhNGBteU_JzhLaIq3PzT2E2AlBg",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1958112001,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "draft",
+        "revision": 1
+      }
+    },
+    {
+      "name": "revision_zero_invalid",
+      "token": "LM1.lm1-draft-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJkcmFmdCIsInJldmlzaW9uIjowLCJpc3N1ZWRfYXQiOjE4MDAwMDAwMDAsImV4cGlyZXNfYXQiOjE4MzE2MjI0MDB9.4ZYEqQq2uBfhUg5K8Fgt5KJr_wtHRELj6d5BYJO3L6W2ch3WCPlwJtuttgzGjUZqg0ffYZjsmH1KMTmN_aapBw",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "draft",
+        "revision": 0
+      }
+    },
+    {
+      "name": "issued_in_future_invalid",
+      "token": "LM1.lm1-draft-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJkcmFmdCIsInJldmlzaW9uIjoxLCJpc3N1ZWRfYXQiOjE4MDAwMDEwMDAsImV4cGlyZXNfYXQiOjE4MzE2MjI0MDB9.njAmIxTa4wGhRB7_fBEIfjfIDnyvHSUqA2ZR_IyOUpcdssiqir81eN_92POwJ-5V0PapX_-Fecw_ynjB2DUZCQ",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800001000,
+        "module": "draft",
+        "revision": 1
+      }
+    },
+    {
+      "name": "unknown_module_invalid",
+      "token": "LM1.lm1-draft-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJkcmFmdHMiLCJyZXZpc2lvbiI6MSwiaXNzdWVkX2F0IjoxODAwMDAwMDAwLCJleHBpcmVzX2F0IjoxODMxNjIyNDAwfQ.E2juBkHRlQXRufieA0uMl0JWNbpXXx16fmzgQQ3BEsiq4U7H-YlIC3ax5jgMSOrc1uXnx4FwnvZhSoygaeCbCw",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "drafts",
+        "revision": 1
+      }
+    },
+    {
+      "name": "unknown_field_invalid",
+      "token": "LM1.lm1-draft-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJkcmFmdCIsInJldmlzaW9uIjoxLCJpc3N1ZWRfYXQiOjE4MDAwMDAwMDAsImV4cGlyZXNfYXQiOjE4MzE2MjI0MDAsInNjb3BlIjoiaW5zdGFsbGF0aW9uIn0.aaAYkkt523wQMEolHmD6VHWtWmACXV2Z8qvgEVqU8kyfv7gBSo33GnOflhC89zpJK4zHh77BGIQsoUBY4JUmBw",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "draft",
+        "revision": 1
+      }
+    },
+    {
+      "name": "duplicate_field_invalid",
+      "token": "LM1.lm1-draft-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJkcmFmdCIsInJldmlzaW9uIjoxLCJyZXZpc2lvbiI6MSwiaXNzdWVkX2F0IjoxODAwMDAwMDAwLCJleHBpcmVzX2F0IjoxODMxNjIyNDAwfQ.ZUMo4a2kXpRZREZxF_HvCLNNLZuePK3MnAyqkPb1Rai4W2SlrI2CcGPsuCsMW8daphodCmkxJXC_GnUpOoA8DQ",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "draft",
+        "revision": 1
+      }
+    },
+    {
+      "name": "bad_signature_invalid",
+      "token": "LM1.lm1-draft-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJkcmFmdCIsInJldmlzaW9uIjoxLCJpc3N1ZWRfYXQiOjE4MDAwMDAwMDAsImV4cGlyZXNfYXQiOjE4MzE2MjI0MDB9.AvyJDfqeNSvpVZLkkf79Xz-nGhqUpussmOGBL8sz5q953AzTUU3z8Eb52TcuWWR0GXb_wpV6oP7CGphIvWb4Cw",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "draft",
+        "revision": 1
+      }
+    }
+  ]
+}
