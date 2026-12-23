@@ -8,8 +8,12 @@ publish = false
 description = "Canlii firm-app plugin: declarative manifest plus service-side REST adapter over api.canlii.org/v1. One admin-managed installation key, server-side only; metadata only, no search, no full text."
 
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+linchpin-plugin-contract = { workspace = true }
+subtle = "2.6"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+url = "2.5"
 chrono = { version = "0.4.46", default-features = false, features = ["std", "clock", "serde"] }
-serde = { workspace = true }
 serde_json = { workspace = true }
 ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier"] }
 

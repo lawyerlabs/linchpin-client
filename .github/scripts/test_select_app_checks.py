@@ -43,6 +43,7 @@ class SelectionTests(unittest.TestCase):
         graph["linchpin-web"] = ["linchpin-auth-client"]
         graph["linchpin-web-share-module"] = ["linchpin-share-workflow"]
         graph["linchpin-plugins-service"] = ["linchpin-auth-client"]
+        graph["linchpin-canlii-plugin"] = []
         graph["linchpin-mcp-admission"] = ["linchpin-mcp-http-transport"]
         self.metadata = {"packages": [
             {"name": name, "manifest_path": str(self.root / locations[name] / "Cargo.toml"),
@@ -105,7 +106,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.selected(["ee/services/plugins/src/lib.rs"]), ["plugins"])
 
     def test_mcp_crate_change_selects_mcp(self):
-        for crate in ["mcp-admission", "mcp-http-transport"]:
+        for crate in ["mcp-admission", "mcp-http-transport", "canlii-plugin"]:
             with self.subTest(crate=crate):
                 self.assertEqual(self.selected([f"crates/{crate}/src/lib.rs"]), ["mcp"])
 

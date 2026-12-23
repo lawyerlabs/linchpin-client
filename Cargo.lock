@@ -4866,10 +4866,14 @@ dependencies = [
 name = "linchpin-canlii-plugin"
 version = "0.21.0"
 dependencies = [
+ "axum",
  "chrono",
- "serde",
+ "linchpin-plugin-contract",
  "serde_json",
+ "subtle",
+ "tokio",
  "ureq",
+ "url",
 ]
 
 [[package]]
