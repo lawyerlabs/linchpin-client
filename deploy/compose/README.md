@@ -8,6 +8,9 @@ mount. This sample builds local images for the app shell and Auth.
 For Docker Desktop with a dedicated Tailscale device inside Compose, use
 the [desktop guide](DESKTOP.md) (shell/docker compose only, no PowerShell).
 
+To test the images built from `dev`, with External Plugins, use the
+[test stack](DEV.md).
+
 ## Check the host
 
 Use the [agent guide](../../docs/agent-install.md) for operator preflight.
