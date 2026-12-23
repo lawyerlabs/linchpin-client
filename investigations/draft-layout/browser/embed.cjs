@@ -24,6 +24,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     check(await until('SAMPLE RESPONDENT ONE'), 'the document opened inside the page');
     const boxes = await page.evaluate(() => ['nav', 'main', 'aside'].map((s) => { const r = document.querySelector(s).getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right)]; }));
     check(boxes[0][1] <= boxes[1][0] && boxes[1][1] <= boxes[2][0], 'three columns side by side: ' + JSON.stringify(boxes));
+    check(await page.locator('#apply').evaluate((button) => button.getBoundingClientRect().bottom <= innerHeight),
+      'Apply stays visible before scrolling the desktop field panel');
 
     // Real mouse and keyboard, first in the document and then in the panel.
     await run('select.text', { text: '[Write the facts here.]' });

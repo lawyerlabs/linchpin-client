@@ -2,8 +2,8 @@
 
 The standalone Draft demo serves the shared browser tokens from its local
 origin. Its workspace and field panel use the shared palette, type roles,
-control size, and focus colour. The desktop layout keeps three columns. Below
-60rem the editor and fields stack in normal page flow. Form rules apply only to
+control size, and focus colour. The desktop layout keeps three columns and keeps Apply visible while the field
+panel scrolls. Below 60rem the editor, fields, and Apply follow normal page flow. Form rules apply only to
 the field panel, and paint containment prevents the embedded editor's invisible
 caret input from widening the page after a resize.
 
