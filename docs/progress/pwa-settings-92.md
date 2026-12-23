@@ -20,20 +20,36 @@
 
 ## Synthetic browser proof (loopback only)
 
-Ephemeral harness in `/mnt/seagate/romeshh/tmp/opencode/pwa91-browser/`
-(`browser92.mjs`, stdout in `browser92.log`): pre-installed Playwright +
-Chrome 157, synthetic HTTPS Auth stub accepting one fake session, generated
-CA/config, loopback TLS proxy. Scope limit: the stub implements only the
-delegate endpoint, so it cannot emulate the real Auth login flow — the
-`next=/app/admin` destination itself is proven by the unit test above, not
-by a browser login. Verified in the browser (2026-12-22):
+Method: built the reviewed HEAD (`ea06a3f`) in the isolated target dir with
+`CARGO_TARGET_DIR=/mnt/seagate/romeshh/tmp/opencode/pwa-settings-verification
+scripts/cargo-local.sh build -p linchpin-app --locked`, then pointed the
+ephemeral harness (`/mnt/seagate/romeshh/tmp/opencode/pwa91-browser/browser92.mjs`)
+directly at that binary:
+`/mnt/seagate/romeshh/tmp/opencode/pwa-settings-verification/debug/linchpin-app`
+(built 2026-12-22, 47,614,472 bytes). The harness uses pre-installed
+Playwright + `/usr/bin/google-chrome` 157, a synthetic HTTPS Auth stub
+accepting one fake session (delegate endpoint only), a generated CA/config,
+and a loopback TLS proxy. Full stdout persisted in `browser92.log`;
+accessibility snapshots persisted as `admin.aria.txt` (3953 bytes) and
+`onboarding.aria.txt` (2542 bytes). Results (2026-12-22, exit 0):
 
-- Anonymous `GET /app/admin` → 401 (readiness-probe behaviour).
-- Authenticated (fake session) `/app/admin` rendered the directory with
-  exactly one `aria-current` on `/app/admin`.
-- Focus sequence: Tab → "Skip to content", Enter → focus `#main`.
+- Anonymous `GET /app/admin` → 401.
+- Authenticated (fake session) `/app/admin`: h1 "Settings", no `<form>`
+  elements, group headings Get started / Firm and access / Tools and
+  integrations / Plan and operations, exactly one `aria-current` on
+  `/app/admin`; snapshot shows "Linchpin apps" navigation, `main`, and
+  "Admin sections" navigation.
+- Keyboard: Tab → "Skip to content", Enter → focus `#main`.
 - Focusing the "Get started" link (href `/app/admin/onboarding`) and
   pressing Enter navigated to `/app/admin/onboarding`, h1 "Get started
   with Linchpin", with all seven checklist entries, each "Not verified":
   People & access, Signing setup, Secure sharing, Email delivery,
   Activity & audit, System & backups, Plan & usage.
+
+Still unverified: the real Auth login flow. The stub implements only the
+delegate endpoint, so it cannot emulate login; the `next=/app/admin`
+destination is proven by the `onboarding_url` unit test, not by a browser
+login. Advisory (not edited here): stale plans/ADR still describe the old
+first-admin URL — `docs/adr/linchpin/0023-single-admin-console.md:32,111`
+and `docs/plans/single-admin-console.md:23,129` reference
+`/app/admin/onboarding` as the handoff destination.
