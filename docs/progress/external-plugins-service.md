@@ -22,6 +22,7 @@ Pass the binary a JSON configuration file with these fields.
 | `management_credential_file`, `staff_credential_file` | Separate files for the two Auth service credentials |
 | `deployment_id`, `receipt_file`, `receipt_keys` | LM1 deployment ID, receipt file, and a key-ID to unpadded base64url public-key map |
 | `backends` | Package-ID to object map. Each object has the exact HTTPS `destination` and a dedicated `credential_file` |
+| `canlii_key_mount` | Optional directory for the projected `firm.canlii`/`api_key` file, bind-mounted read-only into the CanLII container at `CANLII_API_KEY_FILE` |
 
 For CanLII, set the destination to the complete HTTPS URL ending in
 `/v2/action`. The service checks `GET /healthz` on the same HTTPS origin
@@ -29,6 +30,10 @@ with the same dedicated bearer, and expects 204. Dispatch sends only the
 valid wire v2 action JSON and the backend bearer. The CanLII API key belongs
 in the separate backend mount. Keep the database, receipt and all bearer
 files in protected deployment state.
+
+Key routes (management only): `PUT /management/v1/packages/{id}/keys/{secret}` sets a key, `DELETE` removes it, and `GET /management/v1/packages/{id}/keys` reports only `configured`/`missing`. A required key that is missing makes staff calls return `503 setup_required`. The CanLII key is also projected to `canlii_key_mount` when configured.
+
+Operator rule for CanLII: start the CanLII container with the plugin service's user ID (`--user <uid>:<gid>`), because the projected key file is readable only by its owner; the image's default user 10001 gets `setup_required` while a key is set. Mount the backend token in a separate directory from the key mount.
 
 The management routes use Auth's `linchpin:plugins:management` audience.
 `POST /management/v1/packages` takes a raw manifest and returns the package

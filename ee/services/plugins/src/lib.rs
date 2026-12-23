@@ -4,8 +4,10 @@
 mod http;
 pub mod runtime;
 mod store;
+mod vault;
 
 pub use http::routes;
+use vault::FileKeyVault;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use linchpin_auth_client::admission::{Phase, PluginOperation};
@@ -31,6 +33,7 @@ pub enum Failure {
     Rejected,
     Unavailable,
     OutcomeUnknown,
+    SetupRequired,
 }
 
 pub type Outcome<T> = Result<T, Failure>;
@@ -52,11 +55,24 @@ pub trait Boundary: Send + Sync + 'static {
 pub struct Service {
     store: Store,
     boundary: Box<dyn Boundary>,
+    vault: FileKeyVault,
+    key_lock: std::sync::Mutex<()>,
 }
 
 impl Service {
     pub fn open(database: &Path, boundary: impl Boundary) -> Outcome<Self> {
-        Ok(Self { store: Store::open(database)?, boundary: Box::new(boundary) })
+        let root = database.parent().unwrap_or(Path::new(".")).join("plugin-keys");
+        Self::open_inner(database, boundary, FileKeyVault::new(root))
+    }
+
+    pub fn open_with_mount(database: &Path, boundary: impl Boundary, mount: &Path) -> Outcome<Self> {
+        let root = database.parent().unwrap_or(Path::new(".")).join("plugin-keys");
+        Self::open_inner(database, boundary, FileKeyVault::with_mount(root, mount.to_path_buf()))
+    }
+
+    fn open_inner(database: &Path, boundary: impl Boundary, vault: FileKeyVault) -> Outcome<Self> {
+        vault.project_existing()?;
+        Ok(Self { store: Store::open(database)?, boundary: Box::new(boundary), vault, key_lock: std::sync::Mutex::new(()) })
     }
 
     fn manage(&self, bearer: &str, active: bool) -> Outcome<String> {
@@ -110,8 +126,54 @@ impl Service {
     }
 
     fn stop(&self, bearer: &str, package: &str, remove: bool) -> Outcome<()> {
+        if !remove {
+            return self.store.stop(&self.manage(bearer, false)?, package, false);
+        }
         let actor = self.manage(bearer, false)?;
-        self.store.stop(&actor, package, remove)
+        let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
+        self.store.bump(&actor, package, "uninstall_requested")?;
+        // Remove keys (and unproject) before marking removed, so a vault
+        // failure leaves the install retryable rather than keyed-but-removed.
+        self.vault.delete_package(package)?;
+        self.store.stop(&actor, package, true)
+    }
+
+    fn set_key(&self, bearer: &str, package: &str, secret: &str, value: &str) -> Outcome<()> {
+        let actor = self.manage(bearer, true)?;
+        let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
+        if !self.declared(package, secret)? {
+            return Err(Failure::NotFound);
+        }
+        self.store.bump(&actor, package, "key_set_requested")?;
+        self.vault.set(package, secret, value)?;
+        self.store.bump(&actor, package, "key_set")
+    }
+
+    fn delete_key(&self, bearer: &str, package: &str, secret: &str) -> Outcome<()> {
+        // Management-only, and allowed after module expiry (like disable/uninstall).
+        let actor = self.manage(bearer, false)?;
+        let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
+        if !self.declared(package, secret)? {
+            return Err(Failure::NotFound);
+        }
+        self.store.bump(&actor, package, "key_delete_requested")?;
+        self.vault.delete(package, secret)?;
+        self.store.bump(&actor, package, "key_deleted")
+    }
+
+    fn key_status(&self, bearer: &str, package: &str) -> Outcome<Value> {
+        self.boundary.authenticate(bearer, PluginOperation::Inspect, Phase::Admission)?;
+        let manifest = Manifest::parse(&self.store.install_manifest(package)?).map_err(|_| Failure::NotFound)?;
+        let keys = vault::secret_ids(&manifest)
+            .into_iter()
+            .map(|(id, _)| json!({"id": id, "status": if self.vault.has(package, &id) { "configured" } else { "missing" }}))
+            .collect::<Vec<_>>();
+        Ok(json!({"package": package, "keys": keys}))
+    }
+
+    fn declared(&self, package: &str, secret: &str) -> Outcome<bool> {
+        let manifest = Manifest::parse(&self.store.install_manifest(package)?).map_err(|_| Failure::NotFound)?;
+        Ok(vault::secret_ids(&manifest).into_iter().any(|(id, _)| id == secret))
     }
 
     fn grant(&self, bearer: &str, package: &str, staff: &str, allow: bool) -> Outcome<()> {
@@ -141,12 +203,13 @@ impl Service {
 
     fn view(&self, bearer: &str, package: &str) -> Outcome<Value> {
         let actor = self.boundary.authenticate(bearer, PluginOperation::List, Phase::Admission)?;
-        let (install, _) = self.authorize_package(package, &actor)?;
+        let (install, manifest) = self.authorize_access(package, &actor)?;
         let raw = serde_json::from_slice::<Value>(&install.manifest).map_err(|_| Failure::Unavailable)?;
-        Ok(json!({"manifest": raw, "destination": self.boundary.destination(package)}))
+        let setup_required = vault::secret_ids(&manifest).into_iter().any(|(id, required)| required && !self.vault.has(package, &id));
+        Ok(json!({"manifest": raw, "destination": self.boundary.destination(package), "setup_required": setup_required}))
     }
 
-    fn authorize_package(&self, package: &str, actor: &str) -> Outcome<(ActiveInstall, Manifest)> {
+    fn authorize_access(&self, package: &str, actor: &str) -> Outcome<(ActiveInstall, Manifest)> {
         self.boundary.require_active_module()?;
         // Staff without access get the same result for unknown and unready packages.
         let deny_hidden = |error| match error {
@@ -157,6 +220,15 @@ impl Service {
         let manifest = self.approved(package, &install.manifest, &install.approval).map_err(deny_hidden)?;
         self.store.check_access(package, actor, install.epoch)?;
         Ok((install, manifest))
+    }
+
+    fn authorize_package(&self, package: &str, actor: &str) -> Outcome<(ActiveInstall, Manifest)> {
+        let context = self.authorize_access(package, actor)?;
+        // Presence only: the key itself never enters dispatch; delivery is a runner contract.
+        if vault::secret_ids(&context.1).into_iter().any(|(id, required)| required && !self.vault.has(package, &id)) {
+            return Err(Failure::SetupRequired);
+        }
+        Ok(context)
     }
 
     fn confirm(&self, bearer: &str, package: &str, action: &str, raw: &[u8]) -> Outcome<String> {

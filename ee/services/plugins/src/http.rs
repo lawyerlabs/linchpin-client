@@ -21,6 +21,8 @@ pub fn routes(service: Arc<Service>) -> Router {
         .route("/management/v1/packages/{package}/disable", post(disable))
         .route("/management/v1/packages/{package}/uninstall", post(uninstall))
         .route("/management/v1/packages/{package}/access/{staff}", put(access))
+        .route("/management/v1/packages/{package}/keys", get(key_status))
+        .route("/management/v1/packages/{package}/keys/{secret}", put(set_key).delete(delete_key))
         .route("/staff/v1/plugins", get(list))
         .route("/staff/v1/plugins/{package}", get(view))
         .route("/staff/v1/plugins/{package}/actions/{action}/confirm", post(confirm))
@@ -69,6 +71,7 @@ fn failure(error: Failure) -> Response {
         Failure::Rejected => (409, "rejected"),
         Failure::Unavailable => (503, "unavailable"),
         Failure::OutcomeUnknown => (503, "outcome_unknown"),
+        Failure::SetupRequired => (503, "setup_required"),
     };
     reply(status, json!({"version": 2, "error": {"code": code}}))
 }
@@ -130,6 +133,31 @@ async fn access(State(service): State<Arc<Service>>, Path((package, staff)): Pat
         service.grant(&actor, &package, &staff, access.allow).map(|()| change())
     })
     .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyValue {
+    value: String,
+}
+
+async fn key_status(State(service): State<Arc<Service>>, Path(package): Path<String>, headers: HeaderMap) -> Response {
+    response(move || service.key_status(&bearer(&headers)?, &package).map(|result| reply(200, result))).await
+}
+
+async fn set_key(State(service): State<Arc<Service>>, Path((package, secret)): Path<(String, String)>, req: Request) -> Response {
+    let (parts, stream) = req.into_parts();
+    let data = body(&parts.headers, stream).await;
+    response(move || {
+        let actor = bearer(&parts.headers)?;
+        let key: KeyValue = serde_json::from_slice(&data?).map_err(|_| Failure::Invalid)?;
+        service.set_key(&actor, &package, &secret, &key.value).map(|()| change())
+    })
+    .await
+}
+
+async fn delete_key(State(service): State<Arc<Service>>, Path((package, secret)): Path<(String, String)>, headers: HeaderMap) -> Response {
+    response(move || service.delete_key(&bearer(&headers)?, &package, &secret).map(|()| change())).await
 }
 
 async fn list(State(service): State<Arc<Service>>, headers: HeaderMap) -> Response {

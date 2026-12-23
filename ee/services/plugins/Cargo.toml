@@ -21,6 +21,7 @@ ureq = { version = "3.5", default-features = false, features = ["rustls", "platf
 url = "2.5"
 
 [dev-dependencies]
+linchpin-canlii-plugin = { path = "../../../crates/canlii-plugin" }
 tempfile = "3"
 tower = { version = "0.5", default-features = false, features = ["util"] }
 

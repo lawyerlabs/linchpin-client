@@ -21,8 +21,15 @@ async fn run(path: &Path) -> Result<(), ()> {
     let config = Config::read(path).map_err(|_| ())?;
     let addr = config.listen;
     let database = config.database.clone();
+    let mount = config.canlii_key_mount.clone();
     let runtime = Runtime::new(config).map_err(|_| ())?;
-    let service = Arc::new(Service::open(&database, runtime).map_err(|_| ())?);
+    let service = Arc::new(
+        match mount {
+            Some(mount) => Service::open_with_mount(&database, runtime, &mount),
+            None => Service::open(&database, runtime),
+        }
+        .map_err(|_| ())?,
+    );
     let listener = tokio::net::TcpListener::bind(addr).await.map_err(|_| ())?;
     axum::serve(listener, routes(service)).await.map_err(|_| ())
 }

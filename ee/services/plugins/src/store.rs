@@ -108,6 +108,18 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn bump(&self, actor: &str, package: &str, decision: &str) -> Outcome<()> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let digest: String = tx
+            .query_row("UPDATE installs SET epoch=epoch+1 WHERE package=?1 AND state!='removed' RETURNING digest", [package], |row| row.get(0))
+            .optional()?
+            .ok_or(Failure::NotFound)?;
+        audit(&tx, actor, package, Some(&digest), decision)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn grant(&self, actor: &str, package: &str, staff: &str, allow: bool) -> Outcome<()> {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -136,6 +148,17 @@ impl Store {
             )
             .optional()?
             .ok_or(Failure::NotReady)
+    }
+
+    pub(crate) fn install_manifest(&self, package: &str) -> Outcome<Vec<u8>> {
+        self.connection()?
+            .query_row(
+                "SELECT p.manifest FROM installs i JOIN packages p USING (package, digest) WHERE i.package=?1 AND i.state!='removed'",
+                [package],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(Failure::NotFound)
     }
 
     pub(crate) fn check_access(&self, package: &str, actor: &str, epoch: i64) -> Outcome<()> {
