@@ -66,9 +66,10 @@ impl ReceiptFile {
     }
 
     pub fn state(&self) -> ReceiptState {
-        let Some(raw) = self.read().ok().flatten() else {
-            // A read error is not a missing file.
-            return if self.read().is_err() { ReceiptState::Unverifiable } else { ReceiptState::Missing };
+        let raw = match self.read() {
+            Err(_) => return ReceiptState::Unverifiable,
+            Ok(None) => return ReceiptState::Missing,
+            Ok(Some(raw)) => raw,
         };
         let Ok(text) = std::str::from_utf8(&raw) else { return ReceiptState::Unverifiable };
         let Ok(grant) = self.verify(text.trim()) else { return ReceiptState::Unverifiable };
@@ -101,6 +102,9 @@ impl ReceiptFile {
             && let text = text.trim()
             && let Ok(old) = self.verify(text)
         {
+            if old.module != self.module {
+                return Err(Failure::Invalid);
+            }
             if grant.revision < old.revision || (grant.revision == old.revision && raw != text) {
                 return Err(Failure::Rejected);
             }

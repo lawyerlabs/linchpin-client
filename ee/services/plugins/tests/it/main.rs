@@ -53,6 +53,7 @@ struct Flags {
     /// Shipped draft manifest (raw, signature) injected by tests.
     draft_shipped: Mutex<Option<(Vec<u8>, [u8; 64])>>,
     draft_credential: Mutex<[u8; 32]>,
+    draft_available: AtomicBool,
     /// A change that occurs at the last sign-in check, after the service read the data.
     before_disclosure: Mutex<Option<BeforeDisclosure>>,
 }
@@ -85,8 +86,8 @@ impl Boundary for Synthetic {
         Ok(user.into())
     }
 
-    fn install_receipt(&self, _: ModuleId, _: &str) -> Outcome<()> {
-        Err(Failure::Unavailable)
+    fn install_receipt(&self, module: ModuleId, _: &str) -> Outcome<()> {
+        if module == ModuleId::Draft && self.0.draft_available.load(SeqCst) { Ok(()) } else { Err(Failure::Unavailable) }
     }
     fn require_active_module(&self, module: ModuleId) -> Outcome<()> {
         if module == ModuleId::Draft {
@@ -124,6 +125,9 @@ impl Boundary for Synthetic {
     }
     fn draft_configured(&self) -> bool {
         self.0.draft_shipped.lock().unwrap().is_some()
+    }
+    fn draft_available(&self) -> bool {
+        self.0.draft_available.load(SeqCst) && self.0.draft_shipped.lock().unwrap().is_some()
     }
     fn draft_receipt_state(&self) -> linchpin_plugins_service::receipt::ReceiptState {
         use linchpin_plugins_service::receipt::ReceiptState;
@@ -477,8 +481,8 @@ impl Boundary for CanliiBoundary {
     fn authenticate(&self, bearer: &str, operation: PluginOperation, phase: Phase) -> Outcome<String> {
         Synthetic(self.flags.clone()).authenticate(bearer, operation, phase)
     }
-    fn install_receipt(&self, _: ModuleId, _: &str) -> Outcome<()> {
-        Err(Failure::Unavailable)
+    fn install_receipt(&self, module: ModuleId, _: &str) -> Outcome<()> {
+        if module == ModuleId::Draft && self.flags.draft_available.load(SeqCst) { Ok(()) } else { Err(Failure::Unavailable) }
     }
     fn require_active_module(&self, module: ModuleId) -> Outcome<()> {
         Synthetic(self.flags.clone()).require_active_module(module)

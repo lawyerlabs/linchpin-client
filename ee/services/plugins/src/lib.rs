@@ -73,6 +73,9 @@ pub trait Boundary: Send + Sync + 'static {
     fn draft_configured(&self) -> bool {
         false
     }
+    fn draft_available(&self) -> bool {
+        false
+    }
     fn draft_receipt_state(&self) -> ReceiptState {
         ReceiptState::Missing
     }
@@ -130,8 +133,10 @@ impl Service {
             vault.unproject()?;
         }
         let service = Self { store, boundary: Box::new(boundary), vault, key_lock: std::sync::Mutex::new(()), app_keys };
-        if let Some((manifest, digest)) = service.verified_draft() {
-            let _ = service.store.record_shipped(DRAFT_PACKAGE, &digest, &manifest);
+        if let Some((_, raw, digest)) = service.verified_draft_manifest()
+            && let Err(error) = service.store.record_shipped(DRAFT_PACKAGE, &digest, &raw)
+        {
+            eprintln!("record_shipped failed for {DRAFT_PACKAGE}: {error:?}");
         }
         Ok(service)
     }
@@ -141,17 +146,6 @@ impl Service {
     }
     fn module_for(package: &str) -> ModuleId {
         if Self::is_draft(package) { ModuleId::Draft } else { ModuleId::ExternalPlugins }
-    }
-
-    /// Verified shipped app manifest, if any trusted key verifies it.
-    fn verified_draft(&self) -> Option<(Vec<u8>, String)> {
-        let (raw, signature) = self.boundary.draft_shipped()?;
-        if self.app_keys.iter().any(|key| AppManifest::verify(&raw, &signature, key).is_ok()) {
-            let digest = sha256_hex(&raw);
-            Some((raw, digest))
-        } else {
-            None
-        }
     }
 
     fn verified_draft_manifest(&self) -> Option<(AppManifest, Vec<u8>, String)> {
@@ -182,11 +176,15 @@ impl Service {
             Err(_) => "unavailable",
         };
         let apps = if self.boundary.draft_configured() {
-            let activation = match self.boundary.draft_receipt_state() {
-                ReceiptState::Current => "active",
-                ReceiptState::Missing => "not_activated",
-                ReceiptState::Expired => "expired",
-                ReceiptState::Unverifiable => "unavailable",
+            let activation = if !self.boundary.draft_available() {
+                "unavailable"
+            } else {
+                match self.boundary.draft_receipt_state() {
+                    ReceiptState::Current => "active",
+                    ReceiptState::Missing => "not_activated",
+                    ReceiptState::Expired => "expired",
+                    ReceiptState::Unverifiable => "unavailable",
+                }
             };
             json!([{"package": DRAFT_PACKAGE, "activation": activation}])
         } else {
@@ -244,6 +242,22 @@ impl Service {
     }
 
     /// Answers whether this administrator can install a receipt. The app asks before it spends a code.
+    pub fn receipt_access(&self, bearer: &str) -> Outcome<()> {
+        self.manage(bearer, false).map(|_| ())
+    }
+
+    fn draft_receipt_access(&self, bearer: &str) -> Outcome<()> {
+        self.manage(bearer, false)?;
+        if !self.boundary.draft_configured() || !self.boundary.draft_available() {
+            return Err(Failure::Unavailable);
+        }
+        Ok(())
+    }
+
+    /// Draft access for the Draft service. The caller must first check the
+    /// staff session with Auth; this only checks the service credential.
+    /// `access` is computed from install, shipped digest, approval and grant,
+    /// independently of `licence`, which the Draft service limits by.
     pub fn draft_access(&self, credential: &[u8; 32], staff: &str) -> Outcome<Value> {
         let expected = self.boundary.draft_access_credential().ok_or(Failure::Unavailable)?;
         let mut diff = 0u8;
@@ -251,7 +265,7 @@ impl Service {
             diff |= a ^ b;
         }
         if diff != 0 {
-            let _ = self.store.audit("unattributed", "draft", None, "access_refused");
+            let _ = self.store.audit("unattributed", DRAFT_PACKAGE, None, "access_refused");
             return Err(Failure::Denied);
         }
         let licence = match self.boundary.draft_receipt_state() {
@@ -260,16 +274,17 @@ impl Service {
             _ => "unverifiable",
         };
         let mut access = false;
-        if licence == "active"
+        if !self.store.changing(DRAFT_PACKAGE)?
             && let Some((manifest, raw, shipped)) = self.verified_draft_manifest()
         {
             match self.store.active(DRAFT_PACKAGE) {
                 Ok(install) if install.digest == shipped => match self.store.approval(DRAFT_PACKAGE, &install.digest) {
-                    Ok(approval)
-                        if check_app_approval(&manifest, &raw, &approval).is_ok()
-                            && self.store.check_access(DRAFT_PACKAGE, staff, install.epoch).is_ok() =>
-                    {
-                        access = true
+                    Ok(approval) if check_app_approval(&manifest, &raw, &approval).is_ok() => {
+                        match self.store.check_access(DRAFT_PACKAGE, staff, install.epoch) {
+                            Ok(()) => access = true,
+                            Err(Failure::Denied) => {}
+                            Err(error) => return Err(error),
+                        }
                     }
                     Ok(_) | Err(Failure::NotReady) => {}
                     Err(error) => return Err(error),
@@ -281,20 +296,19 @@ impl Service {
         Ok(json!({"access": access, "licence": licence}))
     }
 
-    fn receipt_access(&self, bearer: &str) -> Outcome<()> {
-        self.manage(bearer, false).map(|_| ())
-    }
-
     fn install_receipt(&self, bearer: &str, data: Outcome<Vec<u8>>) -> Outcome<()> {
         self.install_receipt_for(bearer, data, ModuleId::ExternalPlugins, "external_plugins")
     }
 
     fn install_draft_receipt(&self, bearer: &str, data: Outcome<Vec<u8>>) -> Outcome<()> {
-        self.install_receipt_for(bearer, data, ModuleId::Draft, "draft")
+        self.install_receipt_for(bearer, data, ModuleId::Draft, DRAFT_PACKAGE)
     }
 
     fn install_receipt_for(&self, bearer: &str, data: Outcome<Vec<u8>>, module: ModuleId, audit_name: &str) -> Outcome<()> {
         let actor = self.manage(bearer, false)?;
+        if module == ModuleId::Draft && (!self.boundary.draft_configured() || !self.boundary.draft_available()) {
+            return Err(Failure::Unavailable);
+        }
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Receipt {
@@ -326,9 +340,22 @@ impl Service {
         Ok(json!({"package": manifest.id(), "digest": digest}))
     }
 
+    /// Draft approve/enable need an active receipt, except an upgrade of an
+    /// already-active install may proceed on an expired or unverifiable receipt.
+    fn draft_receipt_gate(&self) -> Outcome<()> {
+        match self.boundary.draft_receipt_state() {
+            ReceiptState::Current => Ok(()),
+            ReceiptState::Expired | ReceiptState::Unverifiable if self.store.active(DRAFT_PACKAGE).is_ok() => Ok(()),
+            ReceiptState::Expired => Err(Failure::Inactive),
+            ReceiptState::Unverifiable => Err(Failure::Unavailable),
+            ReceiptState::Missing => Err(Failure::NotActivated),
+        }
+    }
+
     fn approve(&self, bearer: &str, package: &str, digest: &str, approval: &[u8]) -> Outcome<()> {
-        let actor = self.manage_module(bearer, Some(Self::module_for(package)))?;
         if Self::is_draft(package) {
+            let actor = self.manage(bearer, false)?;
+            self.draft_receipt_gate()?;
             let (manifest, raw, shipped) = self.verified_draft_manifest().ok_or(Failure::NotReady)?;
             if digest != shipped {
                 return Err(Failure::NotFound);
@@ -336,14 +363,16 @@ impl Service {
             check_app_approval(&manifest, &raw, approval).map_err(|_| Failure::NotReady)?;
             return self.store.approve(&actor, package, digest, approval);
         }
+        let actor = self.manage_module(bearer, Some(Self::module_for(package)))?;
         let manifest = self.store.manifest(package, digest)?;
         check_approval(&manifest, approval, self.boundary.destination(package)).map_err(|_| Failure::NotReady)?;
         self.store.approve(&actor, package, digest, approval)
     }
 
     fn enable(&self, bearer: &str, package: &str, digest: &str) -> Outcome<()> {
-        let actor = self.manage_module(bearer, Some(Self::module_for(package)))?;
+        let actor = if Self::is_draft(package) { self.manage(bearer, false)? } else { self.manage_module(bearer, Some(Self::module_for(package)))? };
         if Self::is_draft(package) {
+            self.draft_receipt_gate()?;
             let (manifest, raw, shipped) = self.verified_draft_manifest().ok_or(Failure::NotReady)?;
             if digest != shipped {
                 return Err(Failure::NotFound);
@@ -351,8 +380,11 @@ impl Service {
             let approval = self.store.approval(package, digest)?;
             check_app_approval(&manifest, &raw, &approval).map_err(|_| Failure::NotReady)?;
             let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
-            if actor != self.manage_module(bearer, Some(ModuleId::Draft))? {
+            if actor != self.manage(bearer, false)? {
                 return Err(Failure::Denied);
+            }
+            if self.store.changing(package)? {
+                return Err(Failure::Rejected);
             }
             return self.store.enable(&actor, package, digest, &approval);
         }
@@ -387,10 +419,10 @@ impl Service {
     }
 
     fn set_key(&self, bearer: &str, package: &str, secret: &str, value: &str) -> Outcome<()> {
+        let actor = self.manage(bearer, true)?;
         if Self::is_draft(package) {
             return Err(Failure::NotFound);
         }
-        let actor = self.manage(bearer, true)?;
         let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
         if actor != self.manage(bearer, true)? {
             return Err(Failure::Denied);

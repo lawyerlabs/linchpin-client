@@ -45,12 +45,22 @@ impl Store {
     pub(crate) fn record_shipped(&self, package: &str, digest: &str, manifest: &[u8]) -> Outcome<()> {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if tx.query_row("SELECT EXISTS(SELECT 1 FROM packages WHERE package=?1 AND digest=?2)", params![package, digest], |r| r.get::<_, bool>(0))? {
+        let first_shipped =
+            !tx.query_row("SELECT EXISTS(SELECT 1 FROM audit_events WHERE package=?1 AND decision='shipped')", [package], |r| r.get::<_, bool>(0))?;
+        tx.execute("INSERT OR IGNORE INTO packages VALUES (?1, ?2, ?3)", params![package, digest, manifest])?;
+        if !first_shipped {
             tx.commit()?;
             return Ok(());
         }
-        tx.execute("INSERT INTO packages VALUES (?1, ?2, ?3)", params![package, digest, manifest])?;
         audit(&tx, "release", package, Some(digest), "shipped")?;
+        if first_shipped {
+            let _ = tx.execute("DELETE FROM key_changes WHERE package=?1", [package]);
+            let grants = tx.execute("DELETE FROM access_grants WHERE package=?1", [package])?;
+            let installs = tx.execute("DELETE FROM installs WHERE package=?1", [package])?;
+            if grants + installs > 0 {
+                audit(&tx, "release", package, Some(digest), "shipped_cleared")?;
+            }
+        }
         tx.commit()?;
         Ok(())
     }

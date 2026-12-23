@@ -8,6 +8,7 @@ use linchpin_app::plugins::{PluginExchange, PluginForward, Upstream};
 use linchpin_app::router::PluginState;
 use linchpin_app::share::{ForwardError, Method, Reply};
 use linchpin_auth_client::admission::{Phase, PluginOperation};
+use linchpin_auth_client::entitlement::ModuleId;
 use linchpin_plugin_contract::sha256_hex;
 use linchpin_plugins_service::{Boundary, Failure, Outcome};
 use serde_json::{Value, json};
@@ -94,10 +95,10 @@ impl Boundary for Firm {
             _ => Err(Failure::Denied),
         }
     }
-    fn install_receipt(&self, raw: &str) -> Outcome<()> {
+    fn install_receipt(&self, _: ModuleId, raw: &str) -> Outcome<()> {
         self.1.as_ref().ok_or(Failure::Unavailable)?.install(raw)
     }
-    fn require_active_module(&self) -> Outcome<()> {
+    fn require_active_module(&self, _: ModuleId) -> Outcome<()> {
         if let Some(receipt) = &self.1 {
             return receipt.require_active();
         }

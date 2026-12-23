@@ -32,6 +32,7 @@ fn draft_fixture() -> DraftFixture {
     let flags = Arc::new(Flags::default());
     flags.healthy.store(true, SeqCst);
     flags.draft_receipt_mode.store(1, SeqCst);
+    flags.draft_available.store(true, SeqCst);
     let key = Ed25519KeyPair::from_seed_unchecked(&[99; 32]).unwrap();
     let raw = manifest("1.0.0");
     let digest = linchpin_plugin_contract::sha256_hex(&raw);
@@ -113,7 +114,7 @@ async fn draft_works_without_external_plugins_and_staff_routes_hide_it() {
     f.flags.draft_receipt_mode.store(2, SeqCst);
     assert_eq!(
         f.call("POST", "/service/v1/apps/draft/access", CRED_HEX, &json!({"staff": STAFF}).to_string()).await.1,
-        json!({"access": false, "licence": "expired"})
+        json!({"access": true, "licence": "expired"})
     );
     assert_eq!(f.call("POST", &format!("/management/v1/packages/{DRAFT}/disable"), ADMIN, "").await.0, 204);
     assert_eq!(f.call("POST", &format!("/management/v1/packages/{DRAFT}/uninstall"), ADMIN, "").await.0, 204);
@@ -156,4 +157,129 @@ fn draft_receipt_file_rejects_external_plugins_receipt_and_reverse() {
     let external = ReceiptFile::new(dir.path().join("external-receipt"), "33333333-3333-4333-8333-333333333333".into(), keys);
     assert!(external.install(&token("draft")).is_err());
     assert!(external.install(&token("external_plugins")).is_ok());
+}
+
+const ACCESS: &str = "/service/v1/apps/draft/access";
+async fn ask(f: &DraftFixture, staff: &str) -> Value {
+    f.call("POST", ACCESS, CRED_HEX, &json!({"staff": staff}).to_string()).await.1
+}
+
+#[tokio::test]
+async fn access_independent_of_licence_for_granted_and_ungranted() {
+    let f = draft_fixture();
+    f.install().await;
+    for (mode, licence) in [(1, "active"), (2, "expired"), (3, "unverifiable"), (0, "unverifiable")] {
+        f.flags.draft_receipt_mode.store(mode, SeqCst);
+        assert_eq!(ask(&f, STAFF).await, json!({"access": true, "licence": licence}), "mode {mode}");
+        assert_eq!(ask(&f, OTHER).await["access"], false, "mode {mode}");
+    }
+}
+
+#[tokio::test]
+async fn unfinished_uninstall_blocks_access_and_enable() {
+    let f = draft_fixture();
+    f.install().await;
+    rusqlite::Connection::open(&f.db)
+        .unwrap()
+        .execute_batch("CREATE TRIGGER t BEFORE INSERT ON audit_events WHEN NEW.decision='removed' BEGIN SELECT RAISE(ABORT,'x'); END;")
+        .unwrap();
+    assert_eq!(f.call("POST", &format!("/management/v1/packages/{DRAFT}/uninstall"), ADMIN, "").await.0, 503);
+    assert_eq!(ask(&f, STAFF).await["access"], false);
+    assert_eq!(f.call("POST", &format!("/management/v1/packages/{DRAFT}/{}/enable", f.digest), ADMIN, "").await.0, 409);
+    rusqlite::Connection::open(&f.db).unwrap().execute_batch("DROP TRIGGER t").unwrap();
+    assert_eq!(f.call("POST", &format!("/management/v1/packages/{DRAFT}/uninstall"), ADMIN, "").await.0, 204);
+    assert_eq!(ask(&f, STAFF).await["access"], false);
+}
+
+#[tokio::test]
+async fn access_false_after_disable_uninstall_and_grant_removal() {
+    let f = draft_fixture();
+    f.install().await;
+    assert_eq!(ask(&f, STAFF).await["access"], true);
+    assert_eq!(f.call("PUT", &format!("/management/v1/packages/{DRAFT}/access/{STAFF}"), ADMIN, r#"{"allow":false}"#).await.0, 204);
+    assert_eq!(ask(&f, STAFF).await["access"], false);
+    assert_eq!(f.call("PUT", &format!("/management/v1/packages/{DRAFT}/access/{STAFF}"), ADMIN, r#"{"allow":true}"#).await.0, 204);
+    assert_eq!(f.call("POST", &format!("/management/v1/packages/{DRAFT}/disable"), ADMIN, "").await.0, 204);
+    assert_eq!(ask(&f, STAFF).await["access"], false);
+    assert_eq!(f.call("POST", &format!("/management/v1/packages/{DRAFT}/{}/enable", f.digest), ADMIN, "").await.0, 204);
+    assert_eq!(ask(&f, STAFF).await["access"], true);
+    assert_eq!(f.call("POST", &format!("/management/v1/packages/{DRAFT}/uninstall"), ADMIN, "").await.0, 204);
+    assert_eq!(ask(&f, STAFF).await["access"], false);
+}
+
+#[tokio::test]
+async fn receipt_get_refused_when_unavailable() {
+    let f = draft_fixture();
+    assert_eq!(f.call("GET", "/management/v1/apps/draft/receipt", ADMIN, "").await.0, 204);
+    f.flags.draft_available.store(false, SeqCst);
+    assert_eq!(f.call("GET", "/management/v1/apps/draft/receipt", ADMIN, "").await.0, 503);
+    assert_eq!(f.call("GET", MANAGE, ADMIN, "").await.1["apps"], json!([{"package": DRAFT, "activation": "unavailable"}]));
+}
+
+#[tokio::test]
+async fn empty_app_keys_and_bad_signature_give_no_access() {
+    let f = draft_fixture();
+    f.install().await;
+    let empty = Service::open(&f.db, Synthetic(f.flags.clone())).unwrap();
+    let mut c = [0u8; 32];
+    for i in 0..32 {
+        c[i] = u8::from_str_radix(&CRED_HEX[i * 2..i * 2 + 2], 16).unwrap();
+    }
+    assert_eq!(empty.draft_access(&c, STAFF).unwrap()["access"], false);
+    let raw = manifest("1.0.0");
+    *f.flags.draft_shipped.lock().unwrap() = Some((raw, [7u8; 64]));
+    assert_eq!(ask(&f, STAFF).await["access"], false);
+}
+
+#[tokio::test]
+async fn expired_blocks_first_install_but_allows_upgrade_of_active_install() {
+    let f = draft_fixture();
+    f.flags.draft_receipt_mode.store(2, SeqCst);
+    assert_eq!(f.call("PUT", &format!("/management/v1/packages/{DRAFT}/{}/approval", f.digest), ADMIN, &f.approval()).await.0, 503);
+    f.flags.draft_receipt_mode.store(1, SeqCst);
+    f.install().await;
+    let raw2 = manifest("2.0.0");
+    let d2 = linchpin_plugin_contract::sha256_hex(&raw2);
+    *f.flags.draft_shipped.lock().unwrap() = Some((raw2.clone(), sign(&f.key, &raw2)));
+    let public: [u8; 32] = f.key.public_key().as_ref().try_into().unwrap();
+    drop(Service::open_with_app_keys(&f.db, Synthetic(f.flags.clone()), vec![public]).unwrap());
+    f.flags.draft_receipt_mode.store(2, SeqCst);
+    let a = json!({"schema":1,"type":"app","package_id":DRAFT,"manifest_sha256":d2}).to_string();
+    assert_eq!(f.call("PUT", &format!("/management/v1/packages/{DRAFT}/{d2}/approval"), ADMIN, &a).await.0, 204);
+    assert_eq!(f.call("POST", &format!("/management/v1/packages/{DRAFT}/{d2}/enable"), ADMIN, "").await.0, 204);
+}
+
+#[tokio::test]
+async fn first_shipped_record_clears_old_install_and_grants() {
+    // Seed a stale install/grant for the shipped digest before any shipped record exists.
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("plugins.sqlite");
+    let flags = Arc::new(Flags::default());
+    flags.healthy.store(true, SeqCst);
+    flags.draft_receipt_mode.store(1, SeqCst);
+    flags.draft_available.store(true, SeqCst);
+    let key = Ed25519KeyPair::from_seed_unchecked(&[99; 32]).unwrap();
+    let raw = manifest("1.0.0");
+    let digest = linchpin_plugin_contract::sha256_hex(&raw);
+    let mut cred = [0u8; 32];
+    for (i, b) in cred.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&CRED_HEX[i * 2..i * 2 + 2], 16).unwrap();
+    }
+    *flags.draft_credential.lock().unwrap() = cred;
+    *flags.draft_shipped.lock().unwrap() = Some((raw.clone(), sign(&key, &raw)));
+    // Open once with empty keys: shipped not recorded (unverifiable), then seed, then open with keys.
+    drop(Service::open(&db, Synthetic(flags.clone())).unwrap());
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO packages VALUES('{DRAFT}','{digest}',x'7b7d'); INSERT INTO approvals VALUES('{DRAFT}','{digest}',x'7b7d'); INSERT INTO installs VALUES('{DRAFT}','{digest}','ready',1); INSERT INTO access_grants VALUES('{DRAFT}','{STAFF}');"
+        ))
+        .unwrap();
+    let public: [u8; 32] = key.public_key().as_ref().try_into().unwrap();
+    let svc = Service::open_with_app_keys(&db, Synthetic(flags.clone()), vec![public]).unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    assert_eq!(conn.query_row("SELECT COUNT(*) FROM installs WHERE package=?1", [DRAFT], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(conn.query_row("SELECT COUNT(*) FROM access_grants WHERE package=?1", [DRAFT], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    drop(svc);
+    let _ = dir;
 }

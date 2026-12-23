@@ -63,6 +63,7 @@ pub struct Runtime {
     draft_receipt: Option<crate::receipt::ReceiptFile>,
     draft_shipped: Option<(Vec<u8>, [u8; 64])>,
     draft_credential: Option<[u8; 32]>,
+    draft_available: bool,
     backends: BTreeMap<String, BackendConfig>,
     http: ureq::Agent,
 }
@@ -101,26 +102,10 @@ impl Runtime {
         {
             return Err(Failure::Invalid);
         }
-        let (_draft_marker, draft_shipped, draft_credential) = match &config.draft {
-            None => (None, None, None),
-            Some(draft) => {
-                if draft.receipt_file == config.receipt_file {
-                    return Err(Failure::Invalid);
-                }
-                if let (Ok(a), Ok(b)) = (std::fs::canonicalize(&draft.receipt_file), std::fs::canonicalize(&config.receipt_file))
-                    && a == b
-                {
-                    return Err(Failure::Invalid);
-                }
-                let credential = read_hex_credential(&draft.access_credential_file)?;
-                if credential == read_hex_credential(&config.management_credential_file)?
-                    || credential == read_hex_credential(&config.staff_credential_file)?
-                {
-                    return Err(Failure::Invalid);
-                }
-                let shipped = load_shipped(&draft.manifest_file, &draft.signature_file);
-                (Some(()), shipped, Some(credential))
-            }
+        let draft_loaded = config.draft.as_ref().map(|draft| load_draft(draft, &config));
+        let (draft_shipped, draft_credential, draft_available) = match &draft_loaded {
+            Some(l) => (l.shipped.clone(), l.credential, l.available),
+            None => (None, None, false),
         };
         let trust = match config.auth_ca_file {
             Some(path) => Trust::private_roots(read_text(&path, WIRE_LIMIT)?.into_bytes()).map_err(|_| Failure::Invalid)?,
@@ -152,9 +137,9 @@ impl Runtime {
             .timeout_global(Some(Duration::from_secs(10)))
             .build()
             .into();
-        let draft_receipt = match &config.draft {
-            Some(draft) => Some(crate::receipt::ReceiptFile::with_module(
-                draft.receipt_file.clone(),
+        let draft_receipt = match draft_loaded {
+            Some(l) => Some(crate::receipt::ReceiptFile::with_module(
+                l.config.receipt_file.clone(),
                 config.deployment_id.clone(),
                 draft_keys_source
                     .iter()
@@ -167,13 +152,13 @@ impl Runtime {
             )),
             None => None,
         };
-        let _ = _draft_marker;
         Ok(Self {
             auth,
             receipt: crate::receipt::ReceiptFile::new(config.receipt_file, config.deployment_id, receipt_keys),
             draft_receipt,
             draft_shipped,
             draft_credential,
+            draft_available,
             backends: config.backends,
             http,
         })
@@ -211,6 +196,9 @@ impl Boundary for Runtime {
     }
     fn draft_configured(&self) -> bool {
         self.draft_receipt.is_some()
+    }
+    fn draft_available(&self) -> bool {
+        self.draft_receipt.is_some() && self.draft_available
     }
     fn draft_receipt_state(&self) -> crate::receipt::ReceiptState {
         self.draft_receipt.as_ref().map(|r| r.state()).unwrap_or(crate::receipt::ReceiptState::Missing)
@@ -305,10 +293,71 @@ fn read_hex_credential(path: &Path) -> Outcome<[u8; 32]> {
 
 /// Invalid shipped bytes mean Draft is unavailable, not a startup failure.
 fn load_shipped(manifest_file: &Path, signature_file: &Path) -> Option<(Vec<u8>, [u8; 64])> {
-    let manifest = std::fs::read(manifest_file).ok()?;
-    if manifest.len() > WIRE_LIMIT {
+    let mut manifest = Vec::new();
+    File::open(manifest_file).ok()?.take(32 * 1024 + 1).read_to_end(&mut manifest).ok()?;
+    if manifest.len() > 32 * 1024 {
         return None;
     }
     let signature = URL_SAFE_NO_PAD.decode(read_text(signature_file, 4096).ok()?).ok()?;
     Some((manifest, signature.try_into().ok()?))
+}
+
+struct DraftLoaded {
+    config: DraftConfig,
+    shipped: Option<(Vec<u8>, [u8; 64])>,
+    credential: Option<[u8; 32]>,
+    available: bool,
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    let key = |p: &Path| {
+        let parent = p.parent().and_then(|d| std::fs::canonicalize(d).ok()).unwrap_or_else(|| p.parent().map(Path::to_path_buf).unwrap_or_default());
+        (parent, p.file_name().map(|n| n.to_os_string()))
+    };
+    key(a) == key(b)
+}
+
+/// Draft faults make Draft configured-but-unavailable; they never fail startup.
+fn load_draft(draft: &DraftConfig, config: &Config) -> DraftLoaded {
+    let mut available = true;
+    let mut fail = || available = false;
+    if same_file(&draft.receipt_file, &config.receipt_file) {
+        fail();
+    }
+    let credential = match read_hex_credential(&draft.access_credential_file) {
+        Ok(c) => Some(c),
+        Err(_) => {
+            fail();
+            None
+        }
+    };
+    if let Some(c) = credential {
+        let mut others = vec![config.management_credential_file.clone(), config.staff_credential_file.clone()];
+        others.extend(config.backends.values().map(|b| b.credential_file.clone()));
+        if others.iter().filter_map(|p| read_hex_credential(p).ok()).any(|o| o == c) {
+            fail();
+        }
+    }
+    let shipped = load_shipped(&draft.manifest_file, &draft.signature_file);
+    if shipped.is_none() {
+        fail();
+    }
+    if !available {
+        eprintln!("draft unavailable: configuration fault (details withheld)");
+    }
+    // Clone via serde round-trip is unavailable; reconstruct from fields.
+    DraftLoaded {
+        config: DraftConfig {
+            receipt_file: draft.receipt_file.clone(),
+            manifest_file: draft.manifest_file.clone(),
+            signature_file: draft.signature_file.clone(),
+            access_credential_file: draft.access_credential_file.clone(),
+        },
+        shipped,
+        credential: if available { credential } else { None },
+        available,
+    }
 }
