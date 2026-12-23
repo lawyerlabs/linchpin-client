@@ -91,7 +91,7 @@
         },
         {"key": "lawyer_phone", "label": "Telephone", "type": "text", "required": true, "max_chars": 40, "format": "phone"},
         {"key": "lawyer_email", "label": "Email", "type": "text", "required": true, "max_chars": 254, "format": "email"},
-        {"key": "lawyer_for", "label": "Lawyer for the", "help": "For example: Plaintiffs.", "type": "text", "required": true, "max_chars": 300}
+        {"key": "lawyer_for", "label": "Lawyer for the", "help": "Choose a side, or one party on a side.", "type": "party", "required": true}
       ]
     },
     {
@@ -114,10 +114,9 @@
             {
               "key": "acts_for",
               "label": "Lawyer for the",
-              "help": "Leave empty for a party without a lawyer.",
-              "type": "text",
-              "required": false,
-              "max_chars": 300
+              "help": "Choose a side, or one party on a side. Leave empty for a party without a lawyer.",
+              "type": "party",
+              "required": false
             }
           ]
         }

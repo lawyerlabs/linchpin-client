@@ -44,7 +44,9 @@ the fixture documents.
 | `party`, whole side | `{"side": "first"}` | Plaintiffs |
 | `records` | List of rows | Layout parts only |
 
-A party that is not in the proceeding any more counts as missing.
+A party that is not in the proceeding any more counts as missing. `lawyer_for` and the `acts_for`
+column of `other_lawyers` are `party` fields: they print after "Lawyer for the", and a stale
+`acts_for` is missing at `other_lawyers.<row>.acts_for`. An absent `acts_for` is fine.
 
 The format checks find typing mistakes. They do not prove that an email address or LSO number exists.
 An LSO number is 4 to 8 digits and a capital letter (`12345A`), or `P` and 4 to 8 digits (`P12345`).
