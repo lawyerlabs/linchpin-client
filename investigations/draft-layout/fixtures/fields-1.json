@@ -1,0 +1,16 @@
+{
+  "court_name": "SUPERIOR COURT OF JUSTICE",
+  "court_file_number": "",
+  "applicants": [
+    "SAMPLE APPLICANT ONE",
+    "SAMPLE APPLICANT TWO"
+  ],
+  "respondents": [
+    "SAMPLE RESPONDENT ONE",
+    "SAMPLE RESPONDENT TWO"
+  ],
+  "deponent_name": "SAMPLE DEPONENT",
+  "deponent_location": "Sampletown",
+  "lawyer_name": "SAMPLE LAWYER",
+  "firm_name": "SAMPLE FIRM"
+}
