@@ -66,6 +66,8 @@ fn accepted() -> Value {
 }
 
 struct Backend {
+    /// Auth accepts the administrator for changes, not only for reads.
+    manage: AtomicBool,
     active: AtomicBool,
     destination: AtomicBool,
     /// `None` is a lost answer.
@@ -82,16 +84,23 @@ impl Backend {
     }
 }
 
-struct Firm(Arc<Backend>);
+struct Firm(Arc<Backend>, Option<Arc<linchpin_plugins_service::receipt::ReceiptFile>>);
 impl Boundary for Firm {
     fn authenticate(&self, bearer: &str, operation: PluginOperation, _: Phase) -> Outcome<String> {
         match (operation, bearer) {
+            (PluginOperation::Manage, DELEGATED) if !self.0.manage.load(SeqCst) => Err(Failure::Denied),
             (PluginOperation::Manage | PluginOperation::Inspect, DELEGATED) => Ok("administrator".into()),
             (PluginOperation::List | PluginOperation::Run, STAFF) => Ok(ADA.into()),
             _ => Err(Failure::Denied),
         }
     }
+    fn install_receipt(&self, raw: &str) -> Outcome<()> {
+        self.1.as_ref().ok_or(Failure::Unavailable)?.install(raw)
+    }
     fn require_active_module(&self) -> Outcome<()> {
+        if let Some(receipt) = &self.1 {
+            return receipt.require_active();
+        }
         if self.0.active.load(SeqCst) { Ok(()) } else { Err(Failure::Inactive) }
     }
     fn destination(&self, package: &str) -> Option<&str> {
@@ -160,18 +169,23 @@ impl Desk {
         let dir = tempfile::tempdir().unwrap();
         let backend = Arc::new(Backend {
             active: AtomicBool::new(true),
+            manage: AtomicBool::new(true),
             destination: AtomicBool::new(true),
             reply: Mutex::new(Some((200, card().to_string()))),
             requests: Mutex::default(),
         });
-        let service = linchpin_plugins_service::Service::open(&dir.path().join("plugins.sqlite"), Firm(backend.clone())).unwrap();
+        let service = linchpin_plugins_service::Service::open(&dir.path().join("plugins.sqlite"), Firm(backend.clone(), None)).unwrap();
         let service = InProcess(linchpin_plugins_service::routes(Arc::new(service)), tokio::runtime::Handle::current());
         Self { _dir: dir, backend, wire: Arc::new(Wire { service, calls: Mutex::default(), tamper: Mutex::default(), old_view: Mutex::default() }) }
     }
 
     fn state(&self, mut state: AppState) -> AppState {
-        state.plugins =
-            Some(Arc::new(PluginState { exchange: Arc::new(Exchange), staff: Some(Arc::new(StaffExchange)), forward: self.wire.clone() }));
+        state.plugins = Some(Arc::new(PluginState {
+            not_activated: Default::default(),
+            exchange: Arc::new(Exchange),
+            staff: Some(Arc::new(StaffExchange)),
+            forward: self.wire.clone(),
+        }));
         state.members = Some(Arc::new(Directory));
         state
     }
@@ -654,8 +668,12 @@ async fn submissions_need_a_session_and_the_exact_origin() {
 async fn navigation_shows_plugins_only_when_staff_pages_are_configured() {
     let desk = Desk::ready().await;
     let mut admin_only = desk.state(make_staff_state());
-    admin_only.plugins =
-        Some(Arc::new(PluginState { exchange: Arc::new(Exchange), staff: None, forward: desk.wire.clone() as Arc<dyn PluginForward> }));
+    admin_only.plugins = Some(Arc::new(PluginState {
+        not_activated: Default::default(),
+        exchange: Arc::new(Exchange),
+        staff: None,
+        forward: desk.wire.clone() as Arc<dyn PluginForward>,
+    }));
     for (state, links) in [(make_staff_state(), 0), (admin_only.clone(), 0), (desk.state(make_staff_state()), 2)] {
         for path in ["/app/", "/app/profile", "/app/settings"] {
             let seen = send(state.clone(), "GET", path, "", None).await;
@@ -667,3 +685,6 @@ async fn navigation_shows_plugins_only_when_staff_pages_are_configured() {
     }
     assert!(desk.get("/app/plugins").await.body.contains("href=\"/app/plugins\" aria-current=\"page\""));
 }
+
+#[path = "plugin_activation.rs"]
+mod activation;

@@ -1544,6 +1544,12 @@ impl StubLicence {
 }
 
 impl LicenceAuthority for StubLicence {
+    fn activate_external_plugins(&self, _: &str) -> Result<Receipt, LicenceError> {
+        Err(LicenceError::Unavailable)
+    }
+    fn fetch_external_plugins(&self) -> Result<Receipt, LicenceError> {
+        Err(LicenceError::Unavailable)
+    }
     fn activate_code(&self, _code: &str) -> Result<Receipt, LicenceError> {
         self.result.lock().unwrap().take().unwrap_or(Err(LicenceError::Unavailable))
     }
@@ -1664,6 +1670,12 @@ async fn licence_refusals_show_a_message_and_apply_nothing() {
 /// Counts authority calls, to prove a refused admission never reaches it.
 struct CountingLicence(Mutex<u32>);
 impl LicenceAuthority for CountingLicence {
+    fn activate_external_plugins(&self, _: &str) -> Result<Receipt, LicenceError> {
+        Err(LicenceError::Unavailable)
+    }
+    fn fetch_external_plugins(&self) -> Result<Receipt, LicenceError> {
+        Err(LicenceError::Unavailable)
+    }
     fn activate_code(&self, _code: &str) -> Result<Receipt, LicenceError> {
         *self.0.lock().unwrap() += 1;
         Err(LicenceError::Unavailable)

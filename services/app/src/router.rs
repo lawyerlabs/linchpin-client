@@ -1023,7 +1023,7 @@ impl Shell {
     }
 
     fn new(s: &AppState, firm: FirmName) -> Self {
-        Self { firm, plugins: s.plugins.as_ref().is_some_and(|plugins| plugins.staff.is_some()) }
+        Self { firm, plugins: s.plugins.as_ref().is_some_and(|plugins| plugins.staff_visible()) }
     }
 
     async fn read(s: &AppState) -> Self {

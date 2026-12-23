@@ -8,7 +8,7 @@ The pages are in `services/app/src/router/plugins.rs`, below `/app/admin/plugins
 Each route needs an administrator session. Each change also needs exactly one same-origin `Origin` header.
 The plugin service decides every change. The app shows its state and sends one request for each action.
 
-- **Installed:** version, digest and one specific status for each package.
+- **Installed:** version, digest and one specific status for each package. The activation code form activates or renews the module. Get the current receipt recovers a lost answer without adding time.
 - **Available:** uploaded versions that are not installed. There is no Linchpin catalogue yet.
 - **Upload:** a manifest of up to 32 KiB. The app changes CRLF to LF, because browsers change the line ends in a text area and that would change the digest.
 - **Review:** everything that an approval binds. The approval uses a single-use token for that package, digest and destination.
@@ -44,8 +44,8 @@ The section is optional. Without it, the pages say that External Plugins is not 
 
 - The service cannot run container plugins yet. The review shows a container package but does not offer approval.
 - An uninstalled version keeps its approval. An administrator can enable it again without a new approval. Its keys and staff access are deleted.
-- There is no activation or renewal field, although spec section 7 asks for one. The service reads the receipt from a file and has no route to install it. The deployment operator must install the receipt on the server.
-- The service reports the same state for a missing receipt and an expired receipt. The page names both causes.
+- Activation and renewal need licence delivery configuration and a reachable plugin service. Both forms stay available while active, expired or unavailable. See [external-plugins-activation.md](external-plugins-activation.md).
+- A missing receipt is Not activated. An expired receipt is Expired. An unreadable or invalid receipt is Unavailable.
 
 ## Tests
 

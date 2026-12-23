@@ -4,7 +4,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use linchpin_auth_client::{
     Secret, Server, Trust,
     admission::{AdmissionError, Phase, PluginAdmission, PluginOperation},
-    entitlement::{ModuleId, Validity, valid_installation_id, verify_module},
+    entitlement::valid_installation_id,
 };
 use serde::Deserialize;
 use std::{
@@ -48,9 +48,7 @@ struct BackendConfig {
 
 pub struct Runtime {
     auth: PluginAdmission,
-    deployment_id: String,
-    receipt_file: PathBuf,
-    receipt_keys: BTreeMap<String, [u8; 32]>,
+    receipt: crate::receipt::ReceiptFile,
     backends: BTreeMap<String, BackendConfig>,
     http: ureq::Agent,
 }
@@ -118,7 +116,12 @@ impl Runtime {
             .timeout_global(Some(Duration::from_secs(10)))
             .build()
             .into();
-        Ok(Self { auth, deployment_id: config.deployment_id, receipt_file: config.receipt_file, receipt_keys, backends: config.backends, http })
+        Ok(Self {
+            auth,
+            receipt: crate::receipt::ReceiptFile::new(config.receipt_file, config.deployment_id, receipt_keys),
+            backends: config.backends,
+            http,
+        })
     }
 
     fn backend(&self, package: &str) -> Outcome<&BackendConfig> {
@@ -135,10 +138,11 @@ impl Boundary for Runtime {
     }
 
     fn require_active_module(&self) -> Outcome<()> {
-        let raw = read_text(&self.receipt_file, WIRE_LIMIT)?;
-        let grant = verify_module(raw.trim(), &self.deployment_id, chrono::Utc::now().timestamp(), |key| self.receipt_keys.get(key).copied())
-            .map_err(|_| Failure::Unavailable)?;
-        if grant.module == ModuleId::ExternalPlugins && grant.validity == Validity::Current { Ok(()) } else { Err(Failure::Inactive) }
+        self.receipt.require_active()
+    }
+
+    fn install_receipt(&self, receipt: &str) -> Outcome<()> {
+        self.receipt.install(receipt)
     }
 
     fn destination(&self, package: &str) -> Option<&str> {
