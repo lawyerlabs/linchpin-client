@@ -1,6 +1,6 @@
 # Staff app and Auth. See README.md for image build and one-time initialization.
 x-service: &service
-  pull_policy: never
+  pull_policy: ${LINCHPIN_PULL_POLICY:-never}
   user: "${RUN_UID:?set RUN_UID}:${RUN_GID:?set RUN_GID}"
   read_only: true
   cap_drop: [ALL]

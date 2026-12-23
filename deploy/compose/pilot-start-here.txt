@@ -1,0 +1,45 @@
+LINCHPIN STAFF APP - PILOT @VERSION@
+
+This is a pilot. Use it only with test data. It has no backup or update tool yet.
+
+YOU NEED
+  - Docker Desktop, installed and running.
+  - A Tailscale account that can add devices to your firm's network.
+  - The Tailscale app, signed in, on the computer that you will use to sign in.
+  - The name and email of the first administrator.
+
+INSTALL
+  1. Open a terminal in this folder.
+     Windows: right-click the folder and select "Open in Terminal".
+     Mac: right-click the folder and select "New Terminal at Folder".
+
+  2. Start the setup and answer the questions:
+
+       "/home/romeshh/.local/bin/snip" run -- docker compose run --rm init
+
+     Setup shows a page where you add Linchpin to your Tailscale network.
+     At the end it prints a sign-in link. The link is like a password.
+     Do not share it.
+
+  3. Start Linchpin:
+
+       "/home/romeshh/.local/bin/snip" run -- docker compose up -d
+
+  4. Open the sign-in link and select "Create passkey and sign in".
+
+  5. Add a second passkey on another device, on the page /passkeys.
+
+IF THE LINK EXPIRED (after 15 minutes)
+
+       "/home/romeshh/.local/bin/snip" run -- docker compose run --rm admin-link
+
+STOP AND START
+
+       "/home/romeshh/.local/bin/snip" run -- docker compose stop
+       "/home/romeshh/.local/bin/snip" run -- docker compose up -d
+
+WARNING: "docker compose down -v" deletes all Linchpin data.
+
+CHECK THE DOWNLOAD (optional, needs the GitHub command line tool)
+
+       "/home/romeshh/.local/bin/snip" run -- gh attestation verify linchpin-staff-@VERSION@.zip --repo lawyerlabs/linchpin-client

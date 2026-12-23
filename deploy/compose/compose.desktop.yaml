@@ -32,9 +32,6 @@ services:
   # The guided setup. It asks its questions in the terminal and prints the first
   # administrator's link, so no log keeps its output.
   init:
-    build:
-      context: ../..
-      dockerfile: deploy/compose/Dockerfile.desktop
     depends_on: [edge]
     logging: {driver: none}
     user: "0:0"
