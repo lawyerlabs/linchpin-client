@@ -26,6 +26,7 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
+	browserassets "github.com/lawyerlabs/linchpin-client/assets"
 	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/adminui/internal/providerconn"
 )
 
@@ -320,7 +321,14 @@ func (c *Console) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			renderPage(w, "settings.html", struct{ ModelSettings bool }{c.modelHandler != nil})
 		case "/settings.css":
-			asset(w, "public/settings.css", "text/css; charset=utf-8")
+			css, err := assets.ReadFile("public/settings.css")
+			if err != nil {
+				reject(w, 500)
+				return
+			}
+			w.Header().Set("Content-Type", "text/css; charset=utf-8")
+			_, _ = io.WriteString(w, browserassets.BrowserTokens)
+			_, _ = w.Write(css)
 		case "/passkeys.js":
 			asset(w, "pages/passkeys.js", "text/javascript; charset=utf-8")
 		default:

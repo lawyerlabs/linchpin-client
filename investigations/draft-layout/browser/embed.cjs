@@ -1,10 +1,11 @@
 // The editor embedded between two app columns: type, change fields, Apply, and check both sides.
-// Usage: node embed.cjs <base-url> <screenshot.png>. Env: PLAYWRIGHT_MODULE.
+// Usage: node embed.cjs <base-url> <screenshot.png>. Env: PLAYWRIGHT_MODULE, CHROMIUM_PATH.
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
 (async () => {
   const [base, shot] = process.argv.slice(2);
   const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH,
     args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
   });
   let failed = false;
@@ -23,6 +24,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     check(await until('SAMPLE RESPONDENT ONE'), 'the document opened inside the page');
     const boxes = await page.evaluate(() => ['nav', 'main', 'aside'].map((s) => { const r = document.querySelector(s).getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right)]; }));
     check(boxes[0][1] <= boxes[1][0] && boxes[1][1] <= boxes[2][0], 'three columns side by side: ' + JSON.stringify(boxes));
+    check(await page.locator('#apply').evaluate((button) => button.getBoundingClientRect().bottom <= innerHeight),
+      'Apply stays visible before scrolling the desktop field panel');
 
     // Real mouse and keyboard, first in the document and then in the panel.
     await run('select.text', { text: '[Write the facts here.]' });
@@ -53,6 +56,22 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.click('#apply');
     await page.waitForFunction(() => document.getElementById('message').textContent !== '', null, { timeout: 20000 });
     check((await text()) === open, 'a refused Apply keeps the document: ' + (await page.textContent('#message')));
+    for (const width of [640, 390, 320]) {
+      await page.setViewportSize({ width, height: 700 });
+      const layout = await page.evaluate(() => {
+        const editor = document.querySelector('main').getBoundingClientRect();
+        const fields = document.querySelector('aside').getBoundingClientRect();
+        const form = document.querySelector('#fields');
+        return { editorWidth: editor.width, stacked: editor.bottom <= fields.top,
+          fieldsFit: form.scrollWidth === form.clientWidth, scrollWidth: document.documentElement.scrollWidth };
+      });
+      check(layout.editorWidth === width && layout.stacked && layout.fieldsFit && layout.scrollWidth === width,
+        'editor and fields stack without clipping at ' + width + 'px: ' + JSON.stringify(layout));
+      await page.locator('input[name=court_file_number]').focus();
+      await page.keyboard.press('Tab');
+      check(await page.locator('input[name=court_location]').evaluate((input) => input === document.activeElement),
+        'Tab reaches the next field at ' + width + 'px');
+    }
     check(problems.length === 0, 'no policy or page errors ' + problems.join(' | '));
     check(outside.length === 0, 'no request to another origin ' + outside.join(' '));
   } finally { await browser.close(); }

@@ -669,7 +669,7 @@ async fn admin_settings_directory_groups_all_destinations() {
         let end = groups.get(i + 1).and_then(|(next, _)| text[pos + 1..].find(next)).map(|off| pos + 1 + off).unwrap_or(text.len());
         let section = &text[pos..end];
         for href in *hrefs {
-            assert!(section.contains(&format!("href=\"{href}\"")), "group {heading} missing {href}");
+            assert!(section.contains(&format!("href=\"{href}\" data-settings-destination")), "group {heading} missing {href}");
             // Each target is reachable and admin-gated. People is the only
             // target that may be SERVICE_UNAVAILABLE (unconfigured members).
             let (s, _, _) = get(routes(make_state(true)), href, false, cookie()).await;
@@ -680,7 +680,9 @@ async fn admin_settings_directory_groups_all_destinations() {
         }
     }
     // Audit and External Plugins are distinct unavailable states, no fake link.
-    assert!(text.contains("<li><a href=\"/app/admin/audit\">Audit</a> <span class=\"status\">Not available yet</span></li>"));
+    assert!(
+        text.contains("<li><a href=\"/app/admin/audit\" data-settings-destination>Audit</a> <span class=\"status\">Not available yet</span></li>")
+    );
     assert!(text.contains("<li>External Plugins <span class=\"status\">Not available yet</span></li>"));
     assert!(text.contains("External Plugins") && !text.contains("href=\"/app/admin/plugins\""));
     assert!(text.contains("Not available yet"), "Audit/Plugins unavailable wording");
