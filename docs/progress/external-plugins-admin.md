@@ -13,6 +13,7 @@ The plugin service decides every change. The app shows its state and sends one r
 - **Upload:** a manifest of up to 32 KiB. The app changes CRLF to LF, because browsers change the line ends in a text area and that would change the digest.
 - **Review:** everything that an approval binds. The approval uses a single-use token for that package, digest and destination.
 - **Package:** enable, disable, uninstall, keys and staff access. Uninstall and key deletion need a single-use confirmation.
+- **Audit list:** a JSON download of the latest 500 events. It also works without an active module.
 - **Other integrations:** the rows from spec section 9. The app does not check their status.
 
 If the activation has expired or cannot be verified, the pages offer only disable, uninstall, key deletion and removal of access.
@@ -21,8 +22,9 @@ If the activation has expired or cannot be verified, the pages offer only disabl
 
 Both routes are read-only and also work without an active module.
 
-- `GET /management/v1/packages/{package}/{digest}` returns the manifest, the state, the configured destination and `approval_current`.
+- `GET /management/v1/packages/{package}/{digest}` returns the manifest, the state, the configured destination, `approval_current` and `uninstall_pending`.
   `approval_current` is false if the saved approval does not match the destination that is configured now.
+  `uninstall_pending` is true if an uninstall started and did not finish. The page then offers only a repeated uninstall.
 - `GET /management/v1/packages/{package}/access` returns the staff IDs that have access.
 
 ## Configuration
@@ -42,8 +44,8 @@ The section is optional. Without it, the pages say that External Plugins is not 
 
 - The service cannot run container plugins yet. The review shows a container package but does not offer approval.
 - An uninstalled version keeps its approval. An administrator can enable it again without a new approval. Its keys and staff access are deleted.
-- The spec asks for an activation field and an audit export for administrators. The service has no activation route, and these pages do not have either item.
-- The service reports the same state for "never activated" and "receipt not valid". The page says that the receipt is missing, cannot be read or is not valid.
+- There is no activation or renewal field, although spec section 7 asks for one. The service reads the receipt from a file and has no route to install it. The deployment operator must install the receipt on the server.
+- The service reports the same state for a missing receipt and an expired receipt. The page names both causes.
 
 ## Tests
 

@@ -11,7 +11,7 @@ use crate::share::{ForwardError, Method};
 use axum::{
     Form, Router,
     extract::{DefaultBodyLimit, Path, State, rejection::FormRejection},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -24,6 +24,7 @@ use std::sync::Arc;
 const HOME: &str = "/app/admin/plugins";
 const AVAILABLE: &str = "/app/admin/plugins/available";
 const UPLOAD: &str = "/app/admin/plugins/upload";
+const AUDIT: &str = "/app/admin/plugins/audit";
 /// Package pages have their own prefix, so no package ID can hide another page.
 const PACKAGES: &str = "/app/admin/plugins/packages";
 const SERVICE: &str = "/management/v1/packages";
@@ -45,6 +46,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route(HOME, get(installed))
         .route(AVAILABLE, get(available))
+        .route(AUDIT, get(audit))
         .route(UPLOAD, get(upload_form).post(upload).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/app/admin/plugins/packages/{package}", get(package_page))
         .route("/app/admin/plugins/packages/{package}/versions/{digest}", get(review))
@@ -189,7 +191,13 @@ impl Admin {
         if wire.package != package || wire.digest != digest || manifest.id() != package {
             return Err(Op::Read.unexpected());
         }
-        Ok(Detail { manifest, destination: wire.destination, state: wire.state, approval_current: wire.approval_current })
+        Ok(Detail {
+            manifest,
+            destination: wire.destination,
+            state: wire.state,
+            approval_current: wire.approval_current,
+            uninstall_pending: wire.uninstall_pending,
+        })
     }
 
     async fn keys(&self, package: &str) -> Result<Vec<Key>, Fail> {
@@ -313,7 +321,7 @@ impl Op {
             ),
             "module_inactive" => (
                 StatusCode::SERVICE_UNAVAILABLE,
-                "The External Plugins activation has expired. Nothing was changed. You can still disable, uninstall, delete keys and remove access.",
+                "External Plugins has no current activation. Nothing was changed. You can still disable, uninstall, delete keys and remove access.",
             ),
             "setup_required" => (StatusCode::SERVICE_UNAVAILABLE, "A required key is missing, or a key change is not finished."),
             "outcome_unknown" => (StatusCode::SERVICE_UNAVAILABLE, self.unknown()),
@@ -351,12 +359,12 @@ impl Activation {
     fn notice(self) -> String {
         let text = match self {
             Self::Active => return String::new(),
-            Self::Inactive => "Paused: activation expired. Plugins do not run.",
-            Self::Unavailable => "Unavailable: the activation receipt is missing, cannot be read or is not valid. Plugins do not run.",
+            Self::Inactive => "Paused: External Plugins is not activated, or its activation has expired. Plugins do not run.",
+            Self::Unavailable => "Unavailable: the activation receipt cannot be read or is not valid. Plugins do not run.",
         };
         format!(
             "<p role=\"status\">{text} Keys, approvals and access are kept. You can disable, uninstall, delete keys and remove access. \
-             Install, enable, key changes and new access are not offered.</p>"
+             Install, enable, key changes and new access are not offered. The deployment operator installs the activation receipt on the server.</p>"
         )
     }
 }
@@ -419,6 +427,7 @@ struct DetailWire {
     destination: Option<String>,
     state: InstallState,
     approval_current: bool,
+    uninstall_pending: bool,
 }
 
 struct Detail {
@@ -426,6 +435,8 @@ struct Detail {
     destination: Option<String>,
     state: InstallState,
     approval_current: bool,
+    /// An uninstall started and did not finish. The service blocks the package until it does.
+    uninstall_pending: bool,
 }
 
 impl Detail {
@@ -483,9 +494,12 @@ fn valid_staff(value: &str) -> bool {
 
 /// The status of an installed package. It names the first problem that stops the plugin.
 fn installed_status(activation: Activation, state: InstallState, detail: Option<&Detail>, keys: Option<&[Key]>) -> &'static str {
+    if detail.is_some_and(|detail| detail.uninstall_pending) {
+        return "Uninstall not finished";
+    }
     match (state, activation) {
         (InstallState::Ready, Activation::Active) => {}
-        (InstallState::Ready, Activation::Inactive) => return "Paused: activation expired",
+        (InstallState::Ready, Activation::Inactive) => return "Paused: activation expired or missing",
         (InstallState::Ready, Activation::Unavailable) => return "Unavailable",
         _ => return state.label(),
     }
@@ -522,10 +536,24 @@ async fn installed(State(s): State<AppState>, headers: HeaderMap) -> Page {
     }
     let list = if rows.is_empty() { "<p>No plugins are installed.</p>".to_owned() } else { format!("<ul>{rows}</ul>") };
     Ok(admin.show(&format!(
-        "{}<section class=\"card\" aria-labelledby=\"h-installed\"><h2 id=\"h-installed\">Installed</h2>{list}</section>{}",
+        "{}<section class=\"card\" aria-labelledby=\"h-installed\"><h2 id=\"h-installed\">Installed</h2>{list}</section>\
+         <p><a href=\"{AUDIT}\" download>Download the audit list</a> (JSON, latest 500 events)</p>{}",
         inventory.activation.notice(),
         integrations()
     )))
+}
+
+/// The audit list as a file. It stays available without an active module.
+async fn audit(State(s): State<AppState>, headers: HeaderMap) -> Page {
+    let admin = Admin::open(&s, headers, "Audit list", false).await?;
+    let events: Value = admin.read("/management/v1/audit".to_owned()).await.map_err(|fail| admin.fail(fail))?;
+    let file = [
+        (header::CONTENT_TYPE, "application/json"),
+        (header::CONTENT_DISPOSITION, "attachment; filename=\"external-plugins-audit.json\""),
+        (header::CACHE_CONTROL, "no-store"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ];
+    Ok((file, events.to_string()).into_response())
 }
 
 /// Status and link rows from the approved spec, section 9. The app cannot read a status for them.
@@ -619,7 +647,7 @@ async fn upload(State(s): State<AppState>, headers: HeaderMap, form: Submitted<U
         .filter(|uploaded| valid_id(&uploaded.package) && valid_digest(&uploaded.digest))
         .ok_or_else(|| admin.fail(Op::Upload.unexpected()))?;
     Ok(admin.show(&format!(
-        "<p role=\"status\">Uploaded {package}. It is not approved or installed.</p><p>Digest: <code>{digest}</code></p>\
+        "<p role=\"status\">Uploaded {package}. Uploading does not approve or install a version.</p><p>Digest: <code>{digest}</code></p>\
          <p><a href=\"{PACKAGES}/{package}/versions/{digest}\">Review this version</a></p>"
     )))
 }
@@ -701,7 +729,11 @@ fn review_body(admin: &Admin, package: &str, digest: &str, review: &Review) -> S
     let next = if review.activation != Activation::Active {
         String::new()
     } else if detail.approval_current {
-        if detail.state == InstallState::Ready { String::new() } else { enable_form(package, digest, review.installed.as_deref()) }
+        if detail.state == InstallState::Ready || detail.uninstall_pending {
+            String::new()
+        } else {
+            enable_form(package, digest, review.installed.as_deref())
+        }
     } else {
         match review.approvable() {
             Err(reason) => format!("<p role=\"status\">{reason}</p>"),
@@ -823,9 +855,11 @@ async fn package_page(State(s): State<AppState>, headers: HeaderMap, Path(packag
         let body = format!("{}<p><a href=\"{AVAILABLE}\">See the uploaded versions</a></p>", alert("That package is not installed."));
         return Ok(admin.respond(StatusCode::NOT_FOUND, admin.title, &body));
     };
-    let active = inventory.activation == Activation::Active;
     let digest = &entry.digest;
     let detail = admin.detail(&package, digest).await.ok();
+    let pending = detail.as_ref().is_some_and(|detail| detail.uninstall_pending);
+    // Only a repeated uninstall can finish an uninstall, so nothing new is offered.
+    let active = inventory.activation == Activation::Active && !pending;
     let keys = admin.keys(&package).await.ok();
     let access = admin.staff_with_access(&package).await.ok();
     let members = admin.member_list().await;
@@ -841,6 +875,9 @@ async fn package_page(State(s): State<AppState>, headers: HeaderMap, Path(packag
     let current = detail.as_ref().is_some_and(|detail| detail.approval_current);
     let review_link = format!("<p><a href=\"{PACKAGES}/{package}/versions/{digest}\">Review this version</a></p>");
     let mut actions = String::new();
+    if pending {
+        actions.push_str("<p>An uninstall started and did not finish. Staff cannot use this plugin. Uninstall it again to finish.</p>");
+    }
     if detail.is_some() && !current {
         actions.push_str("<p>This version is not approved for the current configuration. Staff cannot use it. Review this version again.</p>");
     }
@@ -863,7 +900,11 @@ async fn package_page(State(s): State<AppState>, headers: HeaderMap, Path(packag
          <section class=\"card\" aria-labelledby=\"h-access\"><h2 id=\"h-access\">Staff access</h2>{}</section>",
         inventory.activation.notice(),
         installed_status(inventory.activation, entry.state, detail.as_ref(), keys.as_deref()),
-        keys_section(&package, active, detail.as_ref(), keys.as_deref()),
+        if pending {
+            "<p>Uninstall the plugin again to delete its saved keys.</p>".to_owned()
+        } else {
+            keys_section(&package, active, detail.as_ref(), keys.as_deref())
+        },
         access_section(&package, active, access.as_deref(), members.as_deref()),
     );
     Ok(admin.respond(StatusCode::OK, heading, &body))

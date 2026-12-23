@@ -52,6 +52,7 @@ struct Fake {
     manifest: Value,
     destination: Option<&'static str>,
     approval_current: bool,
+    uninstall_pending: bool,
     key: &'static str,
     access: Vec<&'static str>,
     /// Reads whose path ends with one of these fail.
@@ -69,6 +70,7 @@ impl Default for Fake {
             manifest: manifest(),
             destination: Some(DESTINATION),
             approval_current: true,
+            uninstall_pending: false,
             key: "configured",
             access: vec![ADA],
             unreadable: vec![],
@@ -76,6 +78,27 @@ impl Default for Fake {
             lost: None,
         }
     }
+}
+
+/// Everything that this test process logs, at every level.
+fn logs() -> &'static Mutex<String> {
+    struct Capture;
+    static TEXT: Mutex<String> = Mutex::new(String::new());
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    impl log::Log for Capture {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record) {
+            TEXT.lock().unwrap().push_str(&format!("{}\n", record.args()));
+        }
+        fn flush(&self) {}
+    }
+    INSTALL.call_once(|| {
+        log::set_logger(&Capture).unwrap();
+        log::set_max_level(log::LevelFilter::Trace);
+    });
+    &TEXT
 }
 
 #[derive(Default)]
@@ -117,6 +140,9 @@ impl PluginForward for Service {
         if fake.unreadable.iter().any(|end| request.path.ends_with(end)) {
             return error(503, "unavailable");
         }
+        if request.path == "/management/v1/audit" {
+            return reply(200, json!({"events": [{"time": 1, "actor": ADA, "package": PACKAGE, "digest": low(), "decision": "ready"}]}));
+        }
         let rest = request.path.strip_prefix("/management/v1/packages").unwrap();
         match rest.strip_prefix("/firm.canlii/") {
             None if rest.is_empty() => {
@@ -129,7 +155,7 @@ impl PluginForward for Service {
                 Some((_, state)) => reply(
                     200,
                     json!({"package": PACKAGE, "digest": digest, "manifest": fake.manifest, "destination": fake.destination,
-                           "state": state, "approval_current": fake.approval_current}),
+                           "state": state, "approval_current": fake.approval_current, "uninstall_pending": fake.uninstall_pending}),
                 ),
                 None => error(404, "not_found"),
             },
@@ -251,6 +277,7 @@ fn every_route(package: &str, digest: &str, secret: &str) -> Vec<(&'static str, 
         ("GET", "/app/admin/plugins".into(), String::new()),
         ("GET", "/app/admin/plugins/available".into(), String::new()),
         ("GET", "/app/admin/plugins/upload".into(), String::new()),
+        ("GET", "/app/admin/plugins/audit".into(), String::new()),
         post("/app/admin/plugins/upload".into(), format!("manifest={}", encode(&raw("existing_read")))),
         ("GET", base.clone(), String::new()),
         ("GET", format!("{base}/versions/{digest}"), String::new()),
@@ -406,7 +433,7 @@ async fn approval_is_refused_when_the_configuration_changes_after_the_review() {
             "The destination changed after you opened the review.",
         ),
         (|fake| fake.destination = None, StatusCode::CONFLICT, "No destination is configured for this package."),
-        (|fake| fake.activation = "inactive", StatusCode::SERVICE_UNAVAILABLE, "Paused: activation expired"),
+        (|fake| fake.activation = "inactive", StatusCode::SERVICE_UNAVAILABLE, "is not activated, or its activation has expired"),
         (|fake| fake.activation = "unavailable", StatusCode::SERVICE_UNAVAILABLE, "Unavailable: the activation receipt"),
         (|fake| fake.versions.clear(), StatusCode::NOT_FOUND, "That package was not found."),
     ];
@@ -484,7 +511,9 @@ async fn installed_status_names_the_specific_problem() {
         (Fake { unreadable: vec!["1"], ..base() }, "Status not available"),
         (Fake { key: "surprise", ..base() }, "Status not available"),
         (Fake { versions: vec![(low(), "disabled")], ..base() }, "Disabled"),
-        (Fake { activation: "inactive", ..base() }, "Paused: activation expired"),
+        (Fake { activation: "inactive", ..base() }, "Paused: activation expired or missing"),
+        (Fake { uninstall_pending: true, ..base() }, "Uninstall not finished"),
+        (Fake { uninstall_pending: true, activation: "inactive", ..base() }, "Uninstall not finished"),
         (Fake { activation: "unavailable", ..base() }, "Unavailable"),
         (Fake { activation: "surprise", ..base() }, "Unavailable"),
     ] {
@@ -546,6 +575,16 @@ async fn package_page_offers_only_what_applies() {
     }
     let page = get_page(&Service::new(Fake { key: "incomplete", ..base() }), BASE).await.body;
     assert!(page.contains("Not finished") && page.contains("Save or delete the key again, or uninstall the plugin."), "{page}");
+}
+
+#[tokio::test]
+async fn the_audit_list_downloads_without_an_active_module() {
+    let service = Service::new(Fake { activation: "inactive", ..Fake::default() });
+    assert!(get_page(&service, "/app/admin/plugins").await.body.contains("href=\"/app/admin/plugins/audit\" download"));
+    let seen = get_page(&service, "/app/admin/plugins/audit").await;
+    assert_eq!(seen.status, StatusCode::OK);
+    assert!(seen.headers.contains("attachment; filename=") && seen.headers.contains("application/json") && seen.headers.contains("no-store"));
+    assert_eq!(serde_json::from_str::<Value>(&seen.body).unwrap()["events"][0]["decision"], "ready");
 }
 
 #[tokio::test]
@@ -623,6 +662,7 @@ async fn deletion_needs_a_confirmation_that_works_once_for_one_target() {
 
 #[tokio::test]
 async fn each_error_code_has_its_status_and_message_and_never_the_key() {
+    let logged = logs();
     let changes = [
         (format!("{BASE}/keys/api_key"), format!("value={KEY}")),
         (format!("{}/enable", version(&low())), String::new()),
@@ -637,7 +677,7 @@ async fn each_error_code_has_its_status_and_message_and_never_the_key() {
         (404, "not_found", 404, "That key was not found, or the package is not installed."),
         (404, "operation_unavailable", 404, "This operation is not available"),
         (409, "rejected", 409, "The plugin service rejected this change."),
-        (503, "module_inactive", 503, "The External Plugins activation has expired. Nothing was changed."),
+        (503, "module_inactive", 503, "External Plugins has no current activation. Nothing was changed."),
         (503, "setup_required", 503, "A required key is missing"),
         (503, "outcome_unknown", 503, "The result is not known. Check the key status"),
         (503, "unavailable", 503, "The key change did not finish. Check the key status"),
@@ -670,6 +710,17 @@ async fn each_error_code_has_its_status_and_message_and_never_the_key() {
     let service = Service::new(Fake { refuse: Some((409, "rejected")), ..Fake::default() });
     let seen = submit(&service, &changes[1].0, "").await;
     assert!(seen.body.contains("a saved key is not declared by this version"), "{}", seen.body);
+    // Confirmed deletions that stop after the first step.
+    let service = Service::new(Fake { refuse: Some((503, "unavailable")), ..Fake::default() });
+    for (path, message) in [("uninstall", "The uninstall did not finish."), ("keys/api_key/delete", "The key change did not finish.")] {
+        let asked = submit(&service, &format!("{BASE}/{path}"), "").await.body;
+        let seen = submit(&service, &format!("{BASE}/{path}/confirm"), &format!("confirm={}", encode(&hidden(&asked, "confirm")))).await;
+        assert_eq!(seen.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(seen.body.contains(message), "{path}: {}", seen.body);
+    }
+    log::info!("log capture works");
+    let text = logged.lock().unwrap().clone();
+    assert!(text.contains("log capture works") && !text.contains(KEY) && !text.contains(DELEGATED));
 }
 
 #[tokio::test]
@@ -737,13 +788,18 @@ mod real {
         }
     }
 
-    #[tokio::test]
-    async fn an_administrator_completes_the_whole_lifecycle() {
+    fn firm() -> (tempfile::TempDir, Arc<AtomicBool>, Arc<dyn PluginForward>) {
         let dir = tempfile::tempdir().unwrap();
         let active = Arc::new(AtomicBool::new(true));
         let service = linchpin_plugins_service::Service::open(&dir.path().join("plugins.sqlite"), Firm(active.clone())).unwrap();
-        let forward: Arc<dyn PluginForward> =
-            Arc::new(InProcess(linchpin_plugins_service::routes(Arc::new(service)), tokio::runtime::Handle::current()));
+        let router = linchpin_plugins_service::routes(Arc::new(service));
+        (dir, active, Arc::new(InProcess(router, tokio::runtime::Handle::current())))
+    }
+
+    #[tokio::test]
+    async fn an_administrator_completes_the_whole_lifecycle() {
+        let (dir, active, forward) = firm();
+        let logged = logs();
         let page = async |uri: &str| send(app(forward.clone()), "GET", uri, "", None).await;
         let post = async |uri: &str, body: &str| {
             let seen = send(app(forward.clone()), "POST", uri, body, Some(&format!("https://{HOST}"))).await;
@@ -777,6 +833,11 @@ mod real {
         let seen = page(BASE).await.body;
         assert!(seen.contains("<strong>Ready</strong>") && seen.contains("Remove access for Bo") && !seen.contains(KEY), "{seen}");
 
+        // Uploading the installed version again changes nothing and claims nothing.
+        let again = post("/app/admin/plugins/upload", &format!("manifest={}", encode(&raw))).await.body;
+        assert!(again.contains("Uploading does not approve or install a version."), "{again}");
+        assert!(page(BASE).await.body.contains("<strong>Ready</strong>"));
+
         // The next version replaces the first and keeps the key and access.
         assert_eq!(approve(&second).await.status, StatusCode::OK);
         assert_eq!(post(&format!("{}/enable", version(&second)), "").await.status, StatusCode::OK);
@@ -792,8 +853,28 @@ mod real {
         assert_eq!(post(&format!("{BASE}/access"), &format!("staff={BO}&allow=false")).await.status, StatusCode::OK);
         assert_eq!(confirm(&format!("{BASE}/keys/api_key/delete")).await.status, StatusCode::OK);
         assert_eq!(post(&format!("{BASE}/disable"), "").await.status, StatusCode::OK);
+        // An uninstall that stops after its first step says so and offers only a repeat.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            active.store(true, SeqCst);
+            assert_eq!(post(&format!("{BASE}/keys/api_key"), &format!("value={KEY}")).await.status, StatusCode::OK);
+            let vault = dir.path().join("plugin-keys");
+            std::fs::set_permissions(&vault, std::fs::Permissions::from_mode(0o500)).unwrap();
+            assert_eq!(confirm(&format!("{BASE}/uninstall")).await.status, StatusCode::SERVICE_UNAVAILABLE);
+            std::fs::set_permissions(&vault, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let seen = page(BASE).await.body;
+            assert!(seen.contains("<strong>Uninstall not finished</strong>") && seen.contains(&format!("{BASE}/uninstall\"")), "{seen}");
+            for absent in ["/keys/api_key", "/enable\"", "Give access to"] {
+                assert!(!seen.contains(absent), "{absent}: {seen}");
+            }
+        }
         assert_eq!(confirm(&format!("{BASE}/uninstall")).await.status, StatusCode::OK);
         assert_eq!(page(BASE).await.status, StatusCode::NOT_FOUND);
+        let audit = page("/app/admin/plugins/audit").await.body;
+        assert!(audit.contains("removed") && !audit.contains(KEY), "{audit}");
+        let logged = logged.lock().unwrap().clone();
+        assert!(!logged.contains(KEY) && !logged.contains(DELEGATED));
 
         // The approval of an uninstalled version stays, so it can be enabled again without its key.
         active.store(true, SeqCst);

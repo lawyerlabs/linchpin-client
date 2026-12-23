@@ -660,10 +660,11 @@ async fn enable_with_inactive_module_returns_503_and_stays_not_ready() {
 async fn failed_uninstall_key_deletion_is_retryable() {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
-    f.staged_ready(false).await;
+    let (digest, _) = f.staged_ready(false).await;
     let dir = f.db.parent().unwrap().join("plugin-keys");
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
     assert_eq!(f.call("POST", &format!("{MANAGE}/{PACKAGE}/uninstall"), ADMIN, "", None).await.0, 503);
+    assert_eq!(f.call("GET", &format!("{MANAGE}/{PACKAGE}/{digest}"), ADMIN, "", None).await.1["uninstall_pending"], true);
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(f.call("POST", &format!("{MANAGE}/{PACKAGE}/uninstall"), ADMIN, "", None).await.0, 204);
     assert!(key_files(&f.db).is_empty());
@@ -1429,6 +1430,7 @@ async fn package_detail_and_access_are_read_only_inspect_routes() {
     assert_eq!(detail["digest"], digest);
     assert_eq!(detail["state"], "ready");
     assert_eq!(detail["approval_current"], true);
+    assert_eq!(detail["uninstall_pending"], false);
     let (unapproved, _) = f.stage(false, true).await;
     let next = f.call("GET", &format!("{MANAGE}/{PACKAGE}/{unapproved}"), ADMIN, "", None).await.1;
     assert_eq!((next["state"].as_str(), next["approval_current"].as_bool()), (Some("uploaded"), Some(false)));

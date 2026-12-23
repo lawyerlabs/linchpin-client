@@ -128,6 +128,8 @@ impl Service {
         Ok(json!({
             "package": package, "digest": digest, "manifest": manifest, "state": state,
             "destination": self.boundary.destination(package), "approval_current": approval_current,
+            // An empty key ID marks an uninstall that started and did not finish.
+            "uninstall_pending": self.store.key_changing(package, "")?,
         }))
     }
 
