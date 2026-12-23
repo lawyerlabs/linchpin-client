@@ -76,10 +76,18 @@ jobs:
           TOKEN: ${{ github.token }}
         run: |
           printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          for role in $ROLES; do docker push "$REGISTRY/$role:sha-$GITHUB_SHA"; done
+          # The first push of a new package creates it, then GHCR can answer "denied" until the token has access.
+          push() {
+            for wait in 10 30 0; do
+              if docker push "$1"; then return 0; fi
+              sleep "$wait"
+            done
+            return 1
+          }
+          for role in $ROLES; do push "$REGISTRY/$role:sha-$GITHUB_SHA"; done
           # Move the dev tag only after all images of this commit are in the registry.
           for role in $ROLES; do
             docker tag "$REGISTRY/$role:sha-$GITHUB_SHA" "$REGISTRY/$role:dev"
-            docker push "$REGISTRY/$role:dev"
+            push "$REGISTRY/$role:dev"
           done
           docker logout ghcr.io
