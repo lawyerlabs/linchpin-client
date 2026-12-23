@@ -27,6 +27,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_v7.sql"),
     include_str!("schema_v8.sql"),
     include_str!("schema_v9.sql"),
+    include_str!("schema_v10.sql"),
 ];
 
 /// The email-code challenge, verification and session core (#183).
@@ -40,6 +41,9 @@ pub mod membership;
 
 /// Passkey registration, sign-in, removal and administrator recovery (#185).
 pub mod passkey;
+
+/// One-time sign-in link for the first administrator (ADR 0012 amendment).
+pub mod bootstrap_link;
 
 /// Desktop loopback authorization, device credentials and revocation (#186).
 pub mod native;
@@ -128,6 +132,14 @@ impl Store {
         let hmac_key = load_or_create_hmac_key(&mut conn, &dir, fresh)?;
         migrate(&mut conn)?;
         Ok(Self { conn, clock, hmac_key, registry: Arc::new(admission::Registry::builtin()), _data_lock: lock })
+    }
+
+    /// Opens a store that setup already created. A mistyped or empty directory
+    /// fails without creating anything, so it stays usable for `fresh-init`.
+    pub fn open_existing(data_dir: &Path, clock: Arc<dyn Clock>) -> Result<Self, AuthError> {
+        let dir = verify_existing_data_dir(data_dir)?;
+        verify_existing_database_file(&dir.join(DATABASE_FILE))?;
+        Self::open(&dir, clock)
     }
 
     /// Opens an empty directory and reserves it against other Auth store opens.

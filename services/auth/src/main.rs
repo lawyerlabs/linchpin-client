@@ -5,8 +5,8 @@
 mod private_tls;
 
 use linchpin_auth_server::clock::SystemClock;
-use linchpin_auth_server::config::{Config, Tls, ValidatedConfig};
-use linchpin_auth_server::mail::{MailTransport, SENDMAIL_TIMEOUT};
+use linchpin_auth_server::config::{Config, EmailSetting, Tls, ValidatedConfig};
+use linchpin_auth_server::mail::{MailOff, MailTransport, SENDMAIL_TIMEOUT};
 use linchpin_auth_server::router;
 use linchpin_auth_server::store::Store;
 use linchpin_auth_server::store::notice::NoticeWorker;
@@ -17,7 +17,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-const USAGE: &str = "usage: auth-server bootstrap --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server fresh-init --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server resume-init --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server serve --config FILE [--public-bind-override] [--admission]\n       auth-server check-config --config FILE\n       auth-server installation init --data-dir DIR\n       auth-server admission credential --data-dir DIR --audience NAME --product-installation-id ID --out FILE\n       auth-server admission revoke --data-dir DIR --credential-id ID";
+const USAGE: &str = "usage: auth-server bootstrap --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server fresh-init --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server resume-init --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server serve --config FILE [--public-bind-override] [--admission]\n       auth-server check-config --config FILE\n       auth-server bootstrap-link --config FILE\n       auth-server installation init --data-dir DIR\n       auth-server admission credential --data-dir DIR --audience NAME --product-installation-id ID --out FILE\n       auth-server admission revoke --data-dir DIR --credential-id ID";
 
 fn main() -> ExitCode {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
@@ -26,6 +26,7 @@ fn main() -> ExitCode {
         Some("fresh-init") => bootstrap(&args[1..], true),
         Some("resume-init") => resume_init(&args[1..]),
         Some("serve") => serve(&args[1..]),
+        Some("bootstrap-link") => bootstrap_link(&args[1..]),
         Some("check-config") => check_config(&args[1..]),
         Some("installation") if args.get(1).and_then(|a| a.to_str()) == Some("init") => installation_init(&args[2..]),
         Some("admission") => match args.get(1).and_then(|a| a.to_str()) {
@@ -245,6 +246,35 @@ fn admission_revoke(args: &[std::ffi::OsString]) -> ExitCode {
     }
 }
 
+/// Prints a one-time sign-in link for the first administrator. The link is a
+/// credential: it goes to standard output only, and the advice to standard error.
+fn bootstrap_link(args: &[std::ffi::OsString]) -> ExitCode {
+    let Some(parsed) = flags(args, &["config"]) else { return usage_error() };
+    let validated = match std::fs::read_to_string(flag(&parsed, "config"))
+        .map_err(|_| "cannot read the configuration file".to_owned())
+        .and_then(|text| Config::from_json(&text).and_then(|config| config.validate(false)).map_err(|error| error.to_string()))
+    {
+        Ok(validated) => validated,
+        Err(error) => return failure(&error),
+    };
+    // Only the staff listener serves the page, so a link would be dead without it.
+    if validated.staff_bind.is_none() {
+        return failure("the bootstrap link needs staff_bind_address in the configuration");
+    }
+    let token = match Store::open_existing(Path::new(&validated.config.data_directory), Arc::new(SystemClock))
+        .and_then(|mut store| store.create_bootstrap_link())
+    {
+        Ok(token) => token,
+        Err(error) => return failure(&error.to_string()),
+    };
+    let mut out = std::io::stdout();
+    if writeln!(out, "{}/bootstrap#{}", validated.config.server_address, token.as_str()).and_then(|()| out.flush()).is_err() {
+        return failure("the link was made but output failed; run the command again");
+    }
+    let _ = writeln!(std::io::stderr(), "This link signs in the first administrator. It works once, for 15 minutes. Do not share or log it.");
+    ExitCode::SUCCESS
+}
+
 fn failure(message: &str) -> ExitCode {
     let _ = writeln!(std::io::stderr(), "error: {message}");
     ExitCode::FAILURE
@@ -334,18 +364,25 @@ fn serve(args: &[std::ffi::OsString]) -> ExitCode {
         Err(error) => return failure(&error.to_string()),
     };
     // Reads the SMTP password file now, so a missing secret refuses the start.
-    let transport: Arc<dyn MailTransport> = match validated.config.email_delivery.transport(SENDMAIL_TIMEOUT) {
-        Ok(transport) => Arc::from(transport),
-        Err(error) => return failure(error.reason()),
+    let transport: Option<Arc<dyn MailTransport>> = match &validated.config.email_delivery {
+        EmailSetting::Off(_) => None,
+        EmailSetting::Delivery(delivery) => match delivery.transport(SENDMAIL_TIMEOUT) {
+            Ok(transport) => Some(Arc::from(transport)),
+            Err(error) => return failure(error.reason()),
+        },
     };
-    let browser = match router::Browser::new(store, validated.config.server_address.clone(), validated.config.rp_id.clone(), transport.clone()) {
+    if transport.is_none() {
+        let _ = writeln!(std::io::stderr(), "warning: email is off; sign-in codes and notices are not sent, and new staff cannot sign in");
+    }
+    let browser_transport = transport.clone().unwrap_or_else(|| Arc::new(MailOff));
+    let browser = match router::Browser::new(store, validated.config.server_address.clone(), validated.config.rp_id.clone(), browser_transport) {
         Ok(browser) => browser,
         Err(_) => return failure("cannot start the browser service"),
     };
     if admission && !matches!(browser_has_installation(&validated.config.data_directory), Ok(true)) {
         return failure("admission needs an installation identity; run `installation init` first");
     }
-    let browser = browser.with_admission(admission).with_private_tls(validated.config.tls == Tls::PrivateFirm);
+    let browser = browser.with_admission(admission).with_private_tls(validated.config.tls == Tls::PrivateFirm).with_email_off(transport.is_none());
     let listener = match std::net::TcpListener::bind(validated.bind) {
         Ok(listener) => listener,
         Err(_) => return failure("cannot bind the configured address"),
@@ -370,6 +407,12 @@ fn serve(args: &[std::ffi::OsString]) -> ExitCode {
         return failure("cannot start HTTP listener");
     }
     let notice_worker = std::thread::spawn(move || {
+        // Notices stay queued while mail is off and go out once it is configured.
+        let Some(transport) = transport else {
+            loop {
+                std::thread::park();
+            }
+        };
         let mut worker = NoticeWorker::new(worker_store, transport);
         loop {
             if worker.run_due().is_err() {

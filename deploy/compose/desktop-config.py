@@ -24,7 +24,7 @@ def read_password():
     return getpass.getpass("SMTP password: ", stream=sys.stderr)
 
 
-def build_config(hostname, admin_name, admin_email, smtp):
+def build_config(hostname, admin_name, admin_email, smtp, email_off=False):
     config = {"hostname": hostname}
     if admin_name:
         config["admin_name"] = admin_name
@@ -32,6 +32,8 @@ def build_config(hostname, admin_name, admin_email, smtp):
         config["admin_email"] = admin_email
     if smtp:
         config["smtp"] = smtp
+    if email_off:
+        config["email"] = "disabled"
     return config
 
 
@@ -42,7 +44,8 @@ def main():
     admin_name = prompt("First admin display name (blank to skip if already initialized): ")
     admin_email = prompt("First admin email (blank to skip if already initialized): ")
     smtp = None
-    host = prompt("SMTP relay host (blank if Auth is already configured): ")
+    email_off = False
+    host = prompt("SMTP relay host (blank if Auth is already configured, or to run with email off): ")
     if host:
         try:
             port = int(prompt("SMTP STARTTLS port [587]: ") or "587")
@@ -61,7 +64,9 @@ def main():
                 sys.exit("An SMTP password is required with an SMTP username.")
             smtp["username"] = username
             smtp["password"] = password
-    json.dump(build_config(hostname, admin_name, admin_email, smtp), sys.stdout)
+    else:
+        email_off = prompt("Set up Auth with email off? Codes and notices are not sent. [y/N]: ").lower() in ("y", "yes")
+    json.dump(build_config(hostname, admin_name, admin_email, smtp, email_off), sys.stdout)
     sys.stdout.write("\n")
 
 

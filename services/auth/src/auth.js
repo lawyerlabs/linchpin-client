@@ -114,21 +114,24 @@
     }
   }
 
+  // Runs the browser half of registration; null means a message is on screen.
+  async function createCredential(options) {
+    let credential;
+    try {
+      credential = await navigator.credentials.create(creationOptions(options));
+    } catch {
+      show('The passkey request was cancelled or failed. Try again.');
+      return null;
+    }
+    if (!credential) show('No passkey was created. Try again.');
+    return credential;
+  }
+
   async function passkeyRegister(form) {
     const started = await post(form.action, form.dataset.csrf);
     const body = await envelope(started);
-    if (!body) return;
-    let credential;
-    try {
-      credential = await navigator.credentials.create(creationOptions(body.options));
-    } catch {
-      show('The passkey request was cancelled or failed. Try again.');
-      return;
-    }
-    if (!credential) {
-      show('No passkey was created. Try again.');
-      return;
-    }
+    const credential = body && (await createCredential(body.options));
+    if (!credential) return;
     const finish = await post('/passkeys/register/finish', form.dataset.csrf, {
       ceremony: body.ceremony,
       credential: credentialJson(credential, true),
@@ -141,6 +144,43 @@
     }
   }
 
+  // The first administrator's link carries its token in the fragment, which is
+  // never sent to the server. Take it out of the address bar and history at once.
+  let bootstrapToken = '';
+  function takeBootstrapToken() {
+    const token = window.location.hash.slice(1);
+    if (!token) return;
+    bootstrapToken = token;
+    window.history.replaceState(null, '', window.location.pathname);
+    show('');
+  }
+
+  async function passkeyBootstrap(form) {
+    if (!bootstrapToken) {
+      show('Open the complete link that the server printed.');
+      return;
+    }
+    const started = await post(form.action, form.dataset.csrf, { token: bootstrapToken });
+    const csrf = started.headers.get('x-csrf-token');
+    const body = await envelope(started);
+    const credential = body && (await createCredential(body.options));
+    if (!credential) return;
+    const finish = await post('/bootstrap/finish', csrf, { credential: credentialJson(credential, true) });
+    const message = await finish.text();
+    if (finish.ok) {
+      window.location.assign(form.dataset.redirect);
+    } else {
+      show(message || 'Passkey registration failed. Try again.');
+    }
+  }
+
+  if (document.querySelector('form[data-passkey="bootstrap"]')) {
+    takeBootstrapToken();
+    if (!bootstrapToken) show('Open the complete link that the server printed.');
+    // A second link pasted into the same tab changes only the fragment.
+    window.addEventListener('hashchange', takeBootstrapToken);
+  }
+
   for (const form of document.querySelectorAll('form[data-csrf]')) {
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -149,6 +189,10 @@
       try {
         if (form.dataset.passkey === 'login') {
           await passkeyLogin(form);
+          return;
+        }
+        if (form.dataset.passkey === 'bootstrap') {
+          await passkeyBootstrap(form);
           return;
         }
         if (form.dataset.passkey === 'register') {

@@ -23,6 +23,10 @@
 //!                               "from": "auth@example.invalid" } }
 //! ```
 //!
+//! `"email_delivery": "disabled"` is the explicit choice to run without mail.
+//! Sign-in codes and notices are then off. It is never a default: an omitted
+//! field is still an error.
+//!
 //! Two concrete choices, per the draft and plan D4/D7:
 //!
 //! - `tls: "reverse_proxy"` preserves the legacy proxy-terminated setup.
@@ -127,6 +131,21 @@ pub struct PrivateTls {
 /// submission. One shape shared with linchpin-app `sign.mail`.
 pub use linchpin_sendmail::MailDelivery as EmailDelivery;
 
+/// The mail setting: a transport, or the explicit word `"disabled"`.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum EmailSetting {
+    Off(EmailOff),
+    Delivery(EmailDelivery),
+}
+
+/// The only accepted word in place of a transport.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmailOff {
+    Disabled,
+}
+
 /// The deployment-owned startup configuration. Field names and validation
 /// order follow the draft's Configuration section.
 #[derive(Debug, Deserialize)]
@@ -151,8 +170,8 @@ pub struct Config {
     pub staff_bind_address: Option<String>,
     /// Absolute path to the private service state directory.
     pub data_directory: String,
-    /// The mail transport; see [`EmailDelivery`].
-    pub email_delivery: EmailDelivery,
+    /// The mail transport, or mail explicitly off; see [`EmailSetting`].
+    pub email_delivery: EmailSetting,
 }
 
 /// A configuration that passed validation, ready for the parent to open the
@@ -244,12 +263,11 @@ impl Config {
         if !Path::new(&self.data_directory).is_absolute() {
             return Err(ConfigError::Invalid("data_directory must be an absolute path"));
         }
-        match self.email_delivery.validate() {
-            Ok(()) => {}
-            Err(linchpin_sendmail::MailConfigError::RelativeExecutable) => {
-                return Err(ConfigError::Invalid("email_delivery.executable must be an absolute path"));
-            }
-            Err(error) => return Err(ConfigError::Invalid(error.reason())),
+        if let EmailSetting::Delivery(delivery) = &self.email_delivery {
+            delivery.validate().map_err(|error| match error {
+                linchpin_sendmail::MailConfigError::RelativeExecutable => ConfigError::Invalid("email_delivery.executable must be an absolute path"),
+                error => ConfigError::Invalid(error.reason()),
+            })?;
         }
         Ok(ValidatedConfig {
             config: self,

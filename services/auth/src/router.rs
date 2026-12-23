@@ -40,8 +40,11 @@ const SESSION: &str = "__Host-auth-session";
 const PASSKEY_COOKIE_AGE: u32 = 300;
 const SESSION_COOKIE_AGE: u32 = 43_200;
 const GENERIC: &str = "If this address can sign in, a code will arrive. Enter the latest code below.";
+const EMAIL_OFF: &str = "Email is off on this server. Sign-in codes are not available.";
+/// One answer for every refused bootstrap request, whatever the cause.
+const BOOTSTRAP_REFUSED: &str = "This did not work. The link may be incomplete, expired, replaced or already used. Try again, or make a new link on the server. If you already created a passkey, use the sign-in page.";
 /// Real WebAuthn registration/assertion JSON is larger than an ordinary form;
-/// only the two finish routes get this bound.
+/// only the finish routes get this bound.
 const PASSKEY_BODY_LIMIT: usize = 64 * 1024;
 
 struct Delivery {
@@ -88,6 +91,11 @@ pub struct Browser {
     admission: bool,
     /// Reports `private_firm` on `/internal/v1/tls/mode`; set from startup config.
     private_tls: bool,
+    /// The operator turned mail off: no code can be sent.
+    email_off: bool,
+    /// Serves the first-administrator link. Only `staff_routes` turns it on, so
+    /// the private full listener never does.
+    bootstrap: bool,
 }
 
 impl Browser {
@@ -130,6 +138,8 @@ impl Browser {
             mail_outcomes: outcomes,
             admission: false,
             private_tls: false,
+            email_off: false,
+            bootstrap: false,
         })
     }
 
@@ -142,6 +152,12 @@ impl Browser {
     /// Records the startup TLS mode that `/internal/v1/tls/mode` reports.
     pub fn with_private_tls(mut self, on: bool) -> Self {
         self.private_tls = on;
+        self
+    }
+
+    /// Records that the operator turned mail off.
+    pub fn with_email_off(mut self, off: bool) -> Self {
+        self.email_off = off;
         self
     }
 
@@ -184,7 +200,8 @@ pub fn routes(browser: Browser) -> Router {
 
 /// Browser and native clients only; service-to-service endpoints remain private.
 /// This constructor does not itself configure a listener or network boundary.
-pub fn staff_routes(browser: Browser) -> Router {
+pub fn staff_routes(mut browser: Browser) -> Router {
+    browser.bootstrap = true;
     Router::new().fallback(any(staff_handle)).with_state(browser)
 }
 
@@ -201,7 +218,16 @@ fn staff_allowed(method: &Method, path: &str) -> bool {
     if method == Method::GET || method == Method::HEAD {
         matches!(
             path,
-            "/auth.js" | "/auth.css" | "/" | "/login" | "/native/authorize" | "/native/session" | "/native/admin/users" | "/passkeys" | "/admin"
+            "/auth.js"
+                | "/auth.css"
+                | "/"
+                | "/login"
+                | "/native/authorize"
+                | "/native/session"
+                | "/native/admin/users"
+                | "/passkeys"
+                | "/admin"
+                | "/bootstrap"
         )
     } else if method == Method::POST {
         browser_post(path) || matches!(path, "/native/delegate" | "/native/exchange" | "/native/refresh" | "/native/revoke")
@@ -231,6 +257,8 @@ fn browser_post(path: &str) -> bool {
             | "/passkeys/remove"
             | "/native/authorize"
             | "/devices/revoke"
+            | "/bootstrap/start"
+            | "/bootstrap/finish"
     )
 }
 
@@ -268,6 +296,7 @@ async fn page_for(browser: &Browser, path: &str, uri: &axum::http::Uri, headers:
         // Admin lives in linchpin-app now (#405). Anonymous and staff requests get the same redirect; the target enforces admin_gate.
         "/admin" | "/admin/links" => (StatusCode::SEE_OTHER, [(header::LOCATION, "/app/admin/people")]).into_response(),
         "/passkeys" => passkeys_page(browser, headers).await,
+        "/bootstrap" if browser.bootstrap => bootstrap_page(browser).await,
         _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -309,10 +338,13 @@ async fn browser_form_post(browser: &Browser, peer: SocketAddr, path: &str, head
     if !browser_post(path) {
         return StatusCode::NOT_FOUND.into_response();
     }
+    if browser.email_off && matches!(path, "/login" | "/login/resend" | "/login/verify") {
+        return (StatusCode::SERVICE_UNAVAILABLE, EMAIL_OFF).into_response();
+    }
     if single_header(headers, "content-type") != Some("application/x-www-form-urlencoded") {
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
     }
-    let limit = if path.starts_with("/passkeys/") && path.ends_with("/finish") { PASSKEY_BODY_LIMIT } else { 2048 };
+    let limit = if path.ends_with("/finish") { PASSKEY_BODY_LIMIT } else { 2048 };
     match tokio::time::timeout(Duration::from_secs(5), to_bytes(body, limit)).await {
         Ok(Ok(bytes)) => mutate(browser, peer, path, headers, &bytes).await,
         _ => StatusCode::BAD_REQUEST.into_response(),
@@ -444,12 +476,13 @@ async fn page(browser: &Browser, headers: &HeaderMap, continuation: Option<&str>
     if let Some(token) = cookie(headers, SESSION) {
         match browser.store(move |s| s.authorize_session(&token)).await {
             Ok(Some(session)) => {
+                let notices = account_notices(browser, &session).await;
                 let devices = device_list(browser, &session.user_id, &session.csrf_token, "/").await;
                 let sign_out = form_with("/sign-out", &session.csrf_token, "", "Sign out", " data-redirect=\"/login?signed_out=1\"");
                 return signed_in_document(
                     "Signed in",
                     &format!(
-                        "<p>Welcome, {}.</p><p><a href=\"/app/\">Back to Linchpin</a></p>{devices}<div class=\"account-sign-out\">{sign_out}</div>",
+                        "<p>Welcome, {}.</p><p><a href=\"/app/\">Back to Linchpin</a></p>{notices}{devices}<div class=\"account-sign-out\">{sign_out}</div>",
                         escape(&session.display_name),
                     ),
                     "/",
@@ -459,7 +492,8 @@ async fn page(browser: &Browser, headers: &HeaderMap, continuation: Option<&str>
             Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         }
     }
-    if let Some(binding) = cookie(headers, PREAUTH)
+    if !browser.email_off
+        && let Some(binding) = cookie(headers, PREAUTH)
         && let Some((id, csrf)) = binding.split_once('.')
         && id.len() == 32
         && csrf.len() == 64
@@ -486,6 +520,13 @@ async fn page(browser: &Browser, headers: &HeaderMap, continuation: Option<&str>
     let Ok(nonce) = ids::random_token() else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
     let copied = nonce.clone();
     let Ok(proof) = browser.store(move |s| s.mint_preauth_proof(&copied)).await else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
+    let passkey = form_with("/passkeys/login/start", &proof, "", "Sign in with passkey", &format!(" data-passkey=\"login\"{back}"));
+    if browser.email_off {
+        let mut response =
+            document("Staff sign-in", &format!("{notice}{passkey}<p>{EMAIL_OFF} If you do not have a passkey, ask your administrator.</p>"));
+        set_cookie(&mut response, PREAUTH, &nonce, 1800);
+        return response;
+    }
     let email = form_with(
         "/login",
         &proof,
@@ -493,9 +534,104 @@ async fn page(browser: &Browser, headers: &HeaderMap, continuation: Option<&str>
         "Send code",
         &format!(" class=\"secondary\"{back}"),
     );
-    let passkey = form_with("/passkeys/login/start", &proof, "", "Sign in with passkey", &format!(" data-passkey=\"login\"{back}"));
     let mut response = document("Staff sign-in", &format!("{notice}{passkey}<p>Or sign in with an email code sent to your address.</p>{email}"));
     set_cookie(&mut response, PREAUTH, &nonce, 1800);
+    response
+}
+
+/// What the signed-in member must know about mail: it is off, or their address
+/// was never confirmed by an emailed code.
+async fn account_notices(browser: &Browser, session: &crate::store::challenge::AuthorizedSession) -> String {
+    let user = session.user_id.clone();
+    let mut notices = String::new();
+    if browser.email_off && session.is_admin {
+        notices.push_str(
+            "<p><strong>Email is off on this server.</strong> New staff cannot sign in, and sign-in notices are not sent. \
+             Your passkey is the only way into your account. Ask the server operator to set up email.</p>",
+        );
+    }
+    // An unreadable answer shows nothing rather than a false claim.
+    if let Ok(false) = browser.store(move |s| s.email_confirmed(&user)).await {
+        notices.push_str("<p>Your email address is not confirmed. Sign in once with an email code to confirm it.</p>");
+    }
+    notices
+}
+
+/// The first administrator's page. The token is in the URL fragment, which the
+/// browser never sends; the script reads it, clears it from the address bar and
+/// posts it only when the button is used. The page is the same for every
+/// visitor and says nothing about whether a link exists.
+async fn bootstrap_page(browser: &Browser) -> Response {
+    let Ok(nonce) = ids::random_token() else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
+    let copied = nonce.clone();
+    let Ok(proof) = browser.store(move |s| s.mint_preauth_proof(&copied)).await else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
+    let warning = if browser.email_off {
+        "<p><strong>Email is off on this server.</strong> Until it is set up, this passkey is the only way into your account, and new staff cannot sign in.</p>"
+    } else {
+        ""
+    };
+    // Settings is the first administrator's landing page.
+    let form = form_with("/bootstrap/start", &proof, "", "Create passkey and sign in", " data-passkey=\"bootstrap\" data-redirect=\"/app/admin\"");
+    let mut response = document(
+        "Set up the first administrator",
+        &format!(
+            "<p>Create a passkey to sign in as the first administrator. This link works once and expires 15 minutes after it was made.</p>{warning}{form}"
+        ),
+    );
+    set_cookie(&mut response, PREAUTH, &nonce, 1800);
+    response
+}
+
+fn bootstrap_refused(error: &AuthError) -> Response {
+    match error {
+        AuthError::ChallengeRejected | AuthError::RateLimited | AuthError::PasskeyRejected => {
+            (StatusCode::BAD_REQUEST, BOOTSTRAP_REFUSED).into_response()
+        }
+        _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+async fn bootstrap_mutate(browser: &Browser, peer: SocketAddr, path: &str, headers: &HeaderMap, bytes: &[u8]) -> Response {
+    if !browser.bootstrap {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if path == "/bootstrap/start" { bootstrap_start(browser, peer, headers, bytes).await } else { bootstrap_finish(browser, headers, bytes).await }
+}
+
+async fn bootstrap_start(browser: &Browser, peer: SocketAddr, headers: &HeaderMap, bytes: &[u8]) -> Response {
+    let nonce = cookie(headers, PREAUTH).unwrap_or_default();
+    let proof = single_header(headers, "x-csrf-token").unwrap_or_default().to_owned();
+    let token = Zeroizing::new(field(bytes, "token").unwrap_or_default());
+    let webauthn = browser.webauthn.clone();
+    let started = browser
+        .store(move |s| {
+            s.validate_preauth_proof(&nonce, &proof)?;
+            s.start_bootstrap(&webauthn, &token, peer.ip())
+        })
+        .await;
+    match started {
+        Ok(started) => ceremony_response(started, true),
+        Err(error) => bootstrap_refused(&error),
+    }
+}
+
+async fn bootstrap_finish(browser: &Browser, headers: &HeaderMap, bytes: &[u8]) -> Response {
+    let binding = cookie(headers, PASSKEY).unwrap_or_default();
+    let ceremony = binding.split_once('.').map(|(id, _)| id.to_owned()).unwrap_or_default();
+    let csrf = single_header(headers, "x-csrf-token").unwrap_or_default().to_owned();
+    let credential = field(bytes, "credential").unwrap_or_default();
+    let webauthn = browser.webauthn.clone();
+    let rp_id = browser.rp_id.clone();
+    let mut response = match browser.store(move |s| s.finish_bootstrap(&webauthn, &rp_id, &ceremony, &csrf, &credential)).await {
+        Ok(session) => {
+            let mut response = "Passkey created. You are signed in.".into_response();
+            set_cookie(&mut response, SESSION, &session.token, SESSION_COOKIE_AGE);
+            set_cookie(&mut response, PREAUTH, "", 0);
+            response
+        }
+        Err(error) => bootstrap_refused(&error),
+    };
+    set_cookie(&mut response, PASSKEY, "", 0);
     response
 }
 
@@ -772,6 +908,9 @@ async fn mutate(browser: &Browser, peer: SocketAddr, path: &str, headers: &Heade
     }
     if path == "/passkeys/login/finish" {
         return passkey_login_finish(browser, headers, bytes).await;
+    }
+    if path.starts_with("/bootstrap/") {
+        return bootstrap_mutate(browser, peer, path, headers, bytes).await;
     }
     if path.starts_with("/admin/") {
         return admin_mutate(browser, path, headers, bytes).await;
@@ -1292,7 +1431,7 @@ async fn mail_status_handler(browser: &Browser, headers: &HeaderMap, body: Body)
     match browser.store(move |s| s.service_credential_bound(&service, &request.audience)).await {
         Ok(true) => {
             // Past outcomes say nothing about future sends once the worker has stopped.
-            let worker_running = browser.mail_healthy.load(Ordering::Acquire) && !browser.mail.is_closed();
+            let worker_running = !browser.email_off && browser.mail_healthy.load(Ordering::Acquire) && !browser.mail.is_closed();
             let outcomes = browser.mail_outcomes.lock().unwrap_or_else(|e| e.into_inner());
             let reply = serde_json::json!({
                 "worker_running": worker_running,

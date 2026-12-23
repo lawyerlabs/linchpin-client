@@ -1918,8 +1918,9 @@ struct LicenceOutcome {
 
 /// Grouped Settings directory for `/app/admin`. Status comes only from local
 /// configuration already read for this page; configured is not verified, and
-/// every link stays usable regardless of status. External Plugins has no
-/// functional link yet, so it is listed without one.
+/// every link stays usable regardless of status. External Plugins shows its
+/// activation and key states on its own pages, so this page never waits for
+/// the plugin service.
 fn settings_directory(s: &AppState, firm: &FirmName) -> String {
     let firm_status = match firm {
         FirmName::Set(_) => "Firm name set",

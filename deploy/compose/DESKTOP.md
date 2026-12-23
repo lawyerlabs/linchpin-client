@@ -10,7 +10,8 @@ polling, prompting and verification below replaces it. See
 Prerequisites: Docker Desktop with the Linux container backend, Docker
 Compose 2.24.4 or newer, and a Tailscale tailnet with MagicDNS and HTTPS
 enabled. Have the first admin's name and email ready, plus an SMTP STARTTLS
-submission relay and sender.
+submission relay and sender. Without a relay, you can set up Auth with email
+off and add the relay later.
 
 Pick a fresh project/device name, e.g. `linchpin-staff`, and a stack
 directory, e.g. `~/stacks/linchpin-staff`. The stack files and credentials
@@ -103,7 +104,11 @@ python3 deploy/compose/desktop-config.py \
 ```
 
 Leave the admin fields blank when re-running an already-initialized
-stack, and leave the SMTP host blank when Auth is already configured. If
+stack, and leave the SMTP host blank when Auth is already configured. For a
+new stack without a relay, leave the SMTP host blank and answer `y` to run
+with email off. See [Run without email](README.md#run-without-email) for the
+limits. To add the relay later, run the same command with the SMTP settings,
+then restart `auth`. If
 initialization committed but the installation ID was lost, re-run with
 the same first admin name and email.
 
@@ -137,6 +142,18 @@ The Serve output must show `/` proxied to `http://127.0.0.1:8080` and
 `/app/` to `http://127.0.0.1:7000/app/` on the recorded hostname, with no
 Funnel. Open `https://<hostname>/login` from a staff device and complete
 email-code sign-in before handing the stack to the firm.
+
+If email is off or does not work, sign in the first administrator with a
+one-time link. Read the
+[warning and steps](README.md#sign-in-the-first-administrator) first. Run this
+in your own terminal:
+
+```sh
+docker compose --project-directory "$STACK" --env-file "$STACK/.env" \
+  -p linchpin-staff \
+  -f "$STACK/compose.yaml" -f "$STACK/compose.desktop.yaml" \
+  exec auth /opt/linchpin/bin/auth-server bootstrap-link --config /instance/config/auth.json
+```
 
 ## Limitations
 
