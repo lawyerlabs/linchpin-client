@@ -14,7 +14,9 @@ a set key gives `unavailable` (key read, upstream unreachable); the SHA-256 of
 the file seen inside the container changes on replace and equals the host
 digest; delete returns `setup_required` on the same running container. A
 second container with the image default user 10001 gets `setup_required`
-while a key is set, recording the user-ID requirement; a peer container
+while a key is set, recording the rule that the container user ID must equal
+the owner of the key file (the default user cannot read it when the service
+runs with a different user ID); a peer container
 without the key mount has no key file; `docker logs` of every container
 contain no fake key. Containers are removed by a Drop guard, also on panic.
 

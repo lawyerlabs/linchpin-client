@@ -18,6 +18,11 @@ CREATE TABLE IF NOT EXISTS installs (
     epoch INTEGER NOT NULL CHECK (epoch > 0),
     FOREIGN KEY (package, digest) REFERENCES approvals
 );
+CREATE TABLE IF NOT EXISTS key_changes (
+    package TEXT NOT NULL REFERENCES installs (package),
+    secret TEXT NOT NULL, -- empty for an uninstall
+    PRIMARY KEY (package, secret)
+);
 CREATE TABLE IF NOT EXISTS access_grants (
     package TEXT NOT NULL REFERENCES installs (package),
     staff TEXT NOT NULL,

@@ -102,22 +102,61 @@ impl Store {
             .ok_or(Failure::NotFound)?;
         if remove {
             tx.execute("DELETE FROM access_grants WHERE package=?1", [package])?;
+            tx.execute("DELETE FROM key_changes WHERE package=?1", [package])?;
         }
         audit(&tx, actor, package, Some(&digest), state)?;
         tx.commit()?;
         Ok(())
     }
 
-    pub(crate) fn bump(&self, actor: &str, package: &str, decision: &str) -> Outcome<()> {
+    /// Records an administrator's request and blocks calls until `finish_key_change`
+    /// or `stop` completes it. An empty `secret` means the whole package.
+    pub(crate) fn begin_key_change(&self, actor: &str, package: &str, secret: &str, decision: &str) -> Outcome<()> {
+        self.key_change(actor, package, secret, decision, "INSERT OR IGNORE INTO key_changes VALUES (?1, ?2)")
+    }
+
+    pub(crate) fn finish_key_change(&self, actor: &str, package: &str, secret: &str, decision: &str) -> Outcome<()> {
+        self.key_change(actor, package, secret, decision, "DELETE FROM key_changes WHERE package=?1 AND secret=?2")
+    }
+
+    fn key_change(&self, actor: &str, package: &str, secret: &str, decision: &str, change: &str) -> Outcome<()> {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let digest: String = tx
             .query_row("UPDATE installs SET epoch=epoch+1 WHERE package=?1 AND state!='removed' RETURNING digest", [package], |row| row.get(0))
             .optional()?
             .ok_or(Failure::NotFound)?;
+        tx.execute(change, params![package, secret])?;
         audit(&tx, actor, package, Some(&digest), decision)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Any unfinished key change or uninstall for the package.
+    pub(crate) fn changing(&self, package: &str) -> Outcome<bool> {
+        changing(&*self.connection()?, package)
+    }
+
+    /// An unfinished change to this key, or an unfinished uninstall.
+    pub(crate) fn key_changing(&self, package: &str, secret: &str) -> Outcome<bool> {
+        Ok(self.connection()?.query_row(
+            "SELECT EXISTS (SELECT 1 FROM key_changes WHERE package=?1 AND secret IN (?2, ''))",
+            params![package, secret],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn installed(&self, package: &str) -> Outcome<bool> {
+        Ok(self
+            .connection()?
+            .query_row("SELECT EXISTS (SELECT 1 FROM installs WHERE package=?1 AND state!='removed')", [package], |row| row.get(0))?)
+    }
+
+    pub(crate) fn removed_packages(&self) -> Outcome<Vec<String>> {
+        let conn = self.connection()?;
+        let mut query = conn.prepare("SELECT package FROM installs WHERE state='removed'")?;
+        let rows = query.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        Ok(rows)
     }
 
     pub(crate) fn grant(&self, actor: &str, package: &str, staff: &str, allow: bool) -> Outcome<()> {
@@ -253,6 +292,9 @@ impl Store {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let digest = authorized_digest(&tx, confirmation.package, confirmation.actor, confirmation.epoch)?;
+        if changing(&tx, confirmation.package)? {
+            return Err(Failure::SetupRequired);
+        }
         if let Some(token) = token {
             let deleted = tx.execute(
                 "DELETE FROM confirmations WHERE token_hash=?1 AND staff=?2 AND package=?3 AND epoch=?4 AND action=?5
@@ -275,6 +317,10 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+fn changing(conn: &Connection, package: &str) -> Outcome<bool> {
+    Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM key_changes WHERE package=?1)", [package], |row| row.get(0))?)
 }
 
 fn authorized_digest(conn: &Connection, package: &str, actor: &str, epoch: i64) -> Outcome<String> {

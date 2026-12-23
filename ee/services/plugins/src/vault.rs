@@ -7,11 +7,45 @@
 //! Mount projection is a single, explicit exception: when configured, the
 //! `firm.canlii`/`api_key` entry is also projected into an operator-owned
 //! directory that only the operator-started CanLII container bind-mounts
-//! read-only at `CANLII_API_KEY_FILE`. No other package or secret is ever
+//! read-only at `/run/plugin-keys` with `CANLII_API_KEY_FILE=/run/plugin-keys/canlii`.
+//! The container user ID must equal the owner of the key file. No other package or secret is ever
 //! projected, and no generic host-volume feature exists.
 use crate::{Failure, Outcome};
 use linchpin_plugin_contract::sha256_hex;
-use std::{fs, io::Write, path::PathBuf};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+/// Makes a rename or removal in `dir` survive a power loss.
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    fs::File::open(dir)?.sync_all()
+}
+#[cfg(not(unix))]
+fn sync_dir(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+pub(crate) fn parent_of(path: &Path) -> &Path {
+    path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
+/// Removes a file if it exists. Syncs also when it is absent, because an earlier
+/// removal can have failed at the sync.
+fn remove_file(path: &Path) -> Outcome<()> {
+    let absent = |e: std::io::Error| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(Failure::Unavailable) };
+    fs::remove_file(path).or_else(absent)?;
+    sync_dir(parent_of(path)).or_else(absent)
+}
+
+pub(crate) fn create_dir(path: &Path) -> Outcome<()> {
+    if !path.is_dir() {
+        fs::create_dir_all(path).and_then(|()| sync_dir(parent_of(path))).map_err(|_| Failure::Unavailable)?;
+    }
+    Ok(())
+}
 
 pub const CANLII_PACKAGE: &str = "firm.canlii";
 pub const CANLII_SECRET: &str = "api_key";
@@ -32,7 +66,8 @@ fn write_atomic(path: &PathBuf, value: &str) -> Outcome<()> {
         }
         file.write_all(value.as_bytes())?;
         file.sync_all()?;
-        fs::rename(&tmp, path)
+        fs::rename(&tmp, path)?;
+        sync_dir(parent_of(path))
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -41,7 +76,7 @@ fn write_atomic(path: &PathBuf, value: &str) -> Outcome<()> {
 }
 
 fn ensure_dir(path: &PathBuf) -> Outcome<()> {
-    fs::create_dir_all(path).map_err(|_| Failure::Unavailable)?;
+    create_dir(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -82,16 +117,47 @@ impl FileKeyVault {
         }
         Ok(())
     }
-    fn unproject(&self) -> Outcome<()> {
+    pub(crate) fn unproject(&self) -> Outcome<()> {
         if let Some(path) = self.mount_file() {
-            match fs::remove_file(&path) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(_) => Err(Failure::Unavailable),
-            }
-        } else {
-            Ok(())
+            remove_file(&path)?;
+            remove_file(&path.with_extension("tmp"))?;
         }
+        Ok(())
+    }
+
+    pub(crate) fn cleanup_tmp(&self) -> Outcome<()> {
+        for path in self.entries()? {
+            if path.extension().is_some_and(|extension| extension == "tmp") {
+                remove_file(&path)?;
+            }
+        }
+        if let Some(path) = self.mount_file() {
+            remove_file(&path.with_extension("tmp"))?;
+        }
+        Ok(())
+    }
+
+    fn entries(&self) -> Outcome<Vec<PathBuf>> {
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err(Failure::Unavailable),
+        };
+        entries.map(|entry| entry.map(|entry| entry.path()).map_err(|_| Failure::Unavailable)).collect()
+    }
+
+    /// A saved key that this manifest does not declare.
+    pub(crate) fn has_undeclared(&self, package: &str, manifest: &linchpin_plugin_contract::Manifest) -> Outcome<bool> {
+        let declared: Vec<PathBuf> = secret_ids(manifest).iter().map(|(id, _)| self.file(package, id)).collect();
+        Ok(self.package_files(package)?.iter().any(|path| !declared.contains(&path.with_extension(""))))
+    }
+
+    /// Matches the package hash; package input is never followed as a path.
+    fn package_files(&self, package: &str) -> Outcome<Vec<PathBuf>> {
+        let prefix = format!("{}-", sha256_hex(package.as_bytes()));
+        let mut files = self.entries()?;
+        files.retain(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&prefix)));
+        Ok(files)
     }
 }
 
@@ -115,30 +181,18 @@ impl FileKeyVault {
         if is_canlii_mount(package, secret) {
             self.unproject()?;
         }
-        match fs::remove_file(self.file(package, secret)) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Failure::NotFound),
-            Err(_) => Err(Failure::Unavailable),
-        }
+        let path = self.file(package, secret);
+        remove_file(&path)?;
+        remove_file(&path.with_extension("tmp"))
     }
     pub(crate) fn delete_package(&self, package: &str) -> Outcome<()> {
         if package == CANLII_PACKAGE {
             self.unproject()?;
         }
-        // Only files whose package hash matches; scan directory, never follow package input as a path.
-        let prefix = format!("{}-", sha256_hex(package.as_bytes()));
-        let entries = match fs::read_dir(&self.root) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(_) => return Err(Failure::Unavailable),
-        };
-        for entry in entries {
-            let entry = entry.map_err(|_| Failure::Unavailable)?;
-            if entry.file_name().to_string_lossy().starts_with(&prefix) {
-                fs::remove_file(entry.path()).map_err(|_| Failure::Unavailable)?;
-            }
+        for path in self.package_files(package)? {
+            remove_file(&path)?;
         }
-        Ok(())
+        if self.root.is_dir() { sync_dir(&self.root).map_err(|_| Failure::Unavailable) } else { Ok(()) }
     }
     pub(crate) fn project_existing(&self) -> Outcome<()> {
         if self.mount.is_some() && !self.has(CANLII_PACKAGE, CANLII_SECRET) {

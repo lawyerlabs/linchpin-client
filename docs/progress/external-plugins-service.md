@@ -22,7 +22,7 @@ Pass the binary a JSON configuration file with these fields.
 | `management_credential_file`, `staff_credential_file` | Separate files for the two Auth service credentials |
 | `deployment_id`, `receipt_file`, `receipt_keys` | LM1 deployment ID, receipt file, and a key-ID to unpadded base64url public-key map |
 | `backends` | Package-ID to object map. Each object has the exact HTTPS `destination` and a dedicated `credential_file` |
-| `canlii_key_mount` | Optional directory for the projected `firm.canlii`/`api_key` file, bind-mounted read-only into the CanLII container at `CANLII_API_KEY_FILE` |
+| `canlii_key_mount` | Optional folder for the projected `firm.canlii`/`api_key` file, mounted read-only at `/run/plugin-keys` with `CANLII_API_KEY_FILE=/run/plugin-keys/canlii` |
 
 For CanLII, set the destination to the complete HTTPS URL ending in
 `/v2/action`. The service checks `GET /healthz` on the same HTTPS origin
@@ -31,9 +31,9 @@ valid wire v2 action JSON and the backend bearer. The CanLII API key belongs
 in the separate backend mount. Keep the database, receipt and all bearer
 files in protected deployment state.
 
-Key routes (management only): `PUT /management/v1/packages/{id}/keys/{secret}` sets a key, `DELETE` removes it, and `GET /management/v1/packages/{id}/keys` reports only `configured`/`missing`. A required key that is missing makes staff calls return `503 setup_required`. The CanLII key is also projected to `canlii_key_mount` when configured.
+Key routes (management only): `PUT /management/v1/packages/{id}/keys/{secret}` sets a key, `DELETE` removes it, and `GET /management/v1/packages/{id}/keys` reports `configured`, `missing`, or `incomplete`. `incomplete` means a set, delete, or uninstall change did not finish; staff calls return `503 setup_required` until an administrator repeats the change. For an unfinished set or delete, set or delete that key again, or uninstall. For an unfinished uninstall, uninstall again. A required key that is missing makes staff calls return `503 setup_required`. The CanLII key is also projected to `canlii_key_mount` when configured. Mount the `canlii_key_mount` folder read-only at `/run/plugin-keys` and set `CANLII_API_KEY_FILE=/run/plugin-keys/canlii`; the folder must be separate from service state, and the service refuses a mount that overlaps the vault or database folder. A version switch is refused (409) while an undeclared key is saved.
 
-Operator rule for CanLII: start the CanLII container with the plugin service's user ID (`--user <uid>:<gid>`), because the projected key file is readable only by its owner; the image's default user 10001 gets `setup_required` while a key is set. Mount the backend token in a separate directory from the key mount.
+Operator rule for CanLII: the container user ID must equal the owner of the key file. Start the CanLII container with the plugin service's user ID (`--user <uid>:<gid>`); the image default user 10001 cannot read the owner-only key file when the service runs with a different user ID and gets `setup_required` while a key is set. Mount the backend token in a separate directory from the key mount.
 
 The management routes use Auth's `linchpin:plugins:management` audience.
 `POST /management/v1/packages` takes a raw manifest and returns the package
