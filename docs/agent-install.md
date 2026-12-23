@@ -37,6 +37,10 @@ Agent, tell the operator before you start:
   provision a private file and provide its absolute path. The installer
   copies it into a mode-0600 file readable by the Auth service account. Keep
   password contents and sign-in codes out of chat, Git and logs.
+- If mail is not ready, a Compose install can run with email off, and the
+  first admin can sign in with a one-time link. The admin or operator must run
+  the link command in their own terminal. Never run it yourself: the output is
+  a credential. See [the Compose guide](../deploy/compose/README.md#sign-in-the-first-administrator).
 
 ## Choose the deployment path
 

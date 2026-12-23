@@ -972,7 +972,7 @@ mod cli {
     #[test]
     fn resume_init_refuses_other_schema_versions_without_migrating() {
         let dir = temp_root();
-        for (label, version) in [("older", 8), ("newer", 10)] {
+        for (label, version) in [("older", 8), ("newer", 99)] {
             let data = dir.path().join(label);
             fresh_init(&data, "owner@example.invalid", "Owner Name");
             sql(&data, &format!("PRAGMA user_version = {version};"));
@@ -984,4 +984,5 @@ mod cli {
     }
 }
 
+mod bootstrap_link;
 mod browser;

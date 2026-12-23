@@ -83,6 +83,9 @@ pub enum AuthError {
     SelfLink,
     /// A management audience was requested by a session whose user is not an administrator.
     AdminRequired,
+    /// A first-administrator link was requested after a sign-in completed, or
+    /// without an active first administrator.
+    BootstrapClosed,
 }
 
 impl fmt::Display for AuthError {
@@ -122,6 +125,7 @@ impl fmt::Display for AuthError {
             Self::CredentialNotFound => write!(f, "the service credential does not exist"),
             Self::SelfLink => write!(f, "a member cannot be linked to themselves"),
             Self::AdminRequired => write!(f, "a firm administrator is required for this audience"),
+            Self::BootstrapClosed => write!(f, "no link was made: a sign-in has already completed, or there is no active first administrator"),
         }
     }
 }
