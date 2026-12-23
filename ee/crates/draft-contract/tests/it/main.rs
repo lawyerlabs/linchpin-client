@@ -226,7 +226,7 @@ fn values_become_the_text_of_the_document() {
     assert_eq!(r.text["court_name"], "SUPERIOR COURT OF JUSTICE");
     assert_eq!(
         r.text["other_lawyers"],
-        "Other Synthetic Firm\n2 Test Street\nToronto, Ontario\nOther Lawyer\nLSO No. P00000\nTel: 416-555-0101 ext. 5\nEmail: other@example.invalid\nLawyer for the Defendant\n\n3 Test Street\nToronto, Ontario\nSynthetic Self-Represented Party"
+        "Other Synthetic Firm\n2 Test Street\nToronto, Ontario\nOther Lawyer\nLSO No. P00000\nTel: 416-555-0101 ext. 5\nEmail: other@example.invalid\nLawyer for the Defendant Synthetic Defendant Ltd.\n\n3 Test Street\nToronto, Ontario\nSynthetic Self-Represented Party"
     );
     for (time, text) in [("00:05", "12:05 a.m."), ("12:00", "12:00 p.m."), ("16:30", "4:30 p.m.")] {
         case.details.insert("hearing_time".into(), json!(time));
@@ -250,7 +250,8 @@ fn values_become_the_text_of_the_document() {
     let r = claim.resolve();
     assert!(r.text["second_parties"].starts_with("Party 1, Party 2, ") && r.text["second_parties"].contains("Party 49 and é"));
     assert_eq!((r.text["second_role"].as_str(), r.text["court_file_number"].as_str()), ("Defendants", ""));
-    assert_eq!(r.missing, [""; 0]);
+    // Replacing the second side makes the row's acts_for stale.
+    assert_eq!(r.missing, ["other_lawyers.0.acts_for"]);
     // The other two templates say that they need the number.
     case.proceeding.remove("court_file_number");
     assert_eq!(case.resolve().missing, ["court_file_number"]);
@@ -272,6 +273,42 @@ fn a_party_follows_the_proceeding() {
     assert_eq!((r.text["moving_party"].as_str(), r.missing), ("", vec!["moving_party".to_string()]));
     let claim = Case::new("statement_of_claim").set("against", json!({"side": "second", "name": "Old Name"}));
     assert_eq!(claim.resolve().missing, ["against"], "a wrong optional party is not a blank line");
+}
+
+#[test]
+fn lawyer_for_and_acts_for_follow_the_proceeding() {
+    let mut case = Case::new("notice_of_motion");
+    assert_eq!(case.resolve().text["lawyer_for"], "Plaintiffs");
+    case.proceeding.insert("lawyer_for".into(), json!({"side": "second", "name": "Synthetic Defendant Ltd."}));
+    assert_eq!(case.resolve().text["lawyer_for"], "Defendant Synthetic Defendant Ltd.");
+    // Removed later: missing, never stale text.
+    case.proceeding.insert("lawyer_for".into(), json!({"side": "second", "name": "Old Name"}));
+    let r = case.resolve();
+    assert_eq!((r.text["lawyer_for"].as_str(), r.missing), ("", vec!["lawyer_for".to_string()]));
+    // No proceeding type yet: missing, and saving still works.
+    case.proceeding.insert("lawyer_for".into(), json!({"side": "first"}));
+    case.proceeding.remove("proceeding_type");
+    assert!(case.resolve().missing.contains(&"lawyer_for".to_string()));
+    case.contract.check_proceeding(&case.proceeding).unwrap();
+    // Plain strings are refused.
+    case.proceeding.insert("lawyer_for".into(), json!("Plaintiffs"));
+    let problems = case.contract.resolve(&case.template, &case.proceeding, &case.details, &case.kept).unwrap_err();
+    assert_eq!((problems[0].field.as_str(), problems[0].code), ("lawyer_for", "party"));
+
+    // acts_for: named party, whole side, removed, absent.
+    let mut case = Case::new("notice_of_motion");
+    assert!(case.resolve().text["other_lawyers"].contains("Lawyer for the Defendant Synthetic Defendant Ltd."));
+    case.proceeding["other_lawyers"][0]["acts_for"] = json!({"side": "first"});
+    assert!(case.resolve().text["other_lawyers"].contains("Lawyer for the Plaintiffs"));
+    case.proceeding["other_lawyers"][0]["acts_for"] = json!({"side": "second", "name": "Old Name"});
+    let r = case.resolve();
+    assert!(!r.text["other_lawyers"].contains("Lawyer for the"));
+    assert_eq!(r.missing, ["other_lawyers.0.acts_for"]);
+    case.proceeding["other_lawyers"][0].as_object_mut().unwrap().remove("acts_for");
+    assert!(case.resolve().missing.is_empty());
+    case.proceeding["other_lawyers"][0]["acts_for"] = json!("Defendant");
+    let problems = case.contract.resolve(&case.template, &case.proceeding, &case.details, &case.kept).unwrap_err();
+    assert_eq!((problems[0].field.as_str(), problems[0].code), ("other_lawyers.0.acts_for", "party"));
 }
 
 #[test]

@@ -17,7 +17,7 @@
   "lawyer_lso_number": "00000A",
   "lawyer_phone": "416-555-0100",
   "lawyer_email": "lawyer@example.invalid",
-  "lawyer_for": "Plaintiffs",
+  "lawyer_for": {"side": "first"},
   "other_lawyers": [
     {
       "firm_name": "Other Synthetic Firm",
@@ -26,7 +26,7 @@
       "lso_number": "P00000",
       "phone": "416-555-0101 ext. 5",
       "email": "other@example.invalid",
-      "acts_for": "Defendant"
+      "acts_for": {"side": "second", "name": "Synthetic Defendant Ltd."}
     },
     {
       "name": "Synthetic Self-Represented Party",

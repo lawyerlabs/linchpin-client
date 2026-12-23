@@ -299,7 +299,7 @@ impl Field {
             && self.options.is_empty() != (self.kind == T::Choice)
             && self.columns.is_empty() != (self.kind == T::Records)
             && (self.format.is_none() || self.kind == T::Text)
-            && self.columns.iter().all(|c| matches!(c.kind, T::Text | T::Lines) && c.applies_when.is_empty() && c.is_sound())
+            && self.columns.iter().all(|c| matches!(c.kind, T::Text | T::Lines | T::Party) && c.applies_when.is_empty() && c.is_sound())
     }
 }
 
