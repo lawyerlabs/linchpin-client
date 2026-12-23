@@ -2,7 +2,9 @@
 
 import copy
 import importlib.util
+import json
 from pathlib import Path
+import tomllib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -104,6 +106,21 @@ class SelectionTests(unittest.TestCase):
 
     def test_plugin_service_edit_selects_plugins(self):
         self.assertEqual(self.selected(["ee/services/plugins/src/lib.rs"]), ["plugins"])
+
+    def test_workflow_starts_for_every_selectable_package(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/apps.yml").read_text(encoding="utf-8")
+        triggers = [json.loads(line.split(":", 1)[1]) for line in workflow.splitlines() if line.strip().startswith("paths:")]
+        self.assertEqual(len(triggers), 2, "push and pull_request")
+        selectable = set(package for group in selection.GROUPS.values() for package in group)
+        members = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["members"]
+        for member in members:
+            name = tomllib.loads((root / member / "Cargo.toml").read_text(encoding="utf-8"))["package"]["name"]
+            if name not in selectable:
+                continue
+            for paths in triggers:
+                with self.subTest(member=member):
+                    self.assertTrue(any(path.endswith("/**") and f"{member}/".startswith(path[:-2]) for path in paths))
 
     def test_mcp_crate_change_selects_mcp(self):
         for crate in ["mcp-admission", "mcp-http-transport", "canlii-plugin"]:
