@@ -149,6 +149,11 @@ impl Service {
         Ok(json!({"events": self.store.audit_list()?}))
     }
 
+    /// Answers whether this administrator can install a receipt. The app asks before it spends a code.
+    fn receipt_access(&self, bearer: &str) -> Outcome<()> {
+        self.manage(bearer, false).map(|_| ())
+    }
+
     fn install_receipt(&self, bearer: &str, data: Outcome<Vec<u8>>) -> Outcome<()> {
         let actor = self.manage(bearer, false)?;
         #[derive(serde::Deserialize)]

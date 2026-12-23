@@ -19,12 +19,10 @@ use linchpin_auth_client::{Error as AuthError, Secret, members::Member};
 use linchpin_plugin_contract::{Backend, Effect, Manifest};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 const HOME: &str = "/app/admin/plugins";
+const RECEIPT: &str = "/management/v1/receipt";
 const AVAILABLE: &str = "/app/admin/plugins/available";
 const UPLOAD: &str = "/app/admin/plugins/upload";
 const AUDIT: &str = "/app/admin/plugins/audit";
@@ -49,28 +47,63 @@ pub struct PluginState {
     pub staff: Option<Arc<dyn PluginExchange>>,
     pub forward: Arc<dyn PluginForward>,
     /// Unknown after restart shows navigation. Only a known missing receipt hides it.
-    pub not_activated: AtomicBool,
+    pub not_activated: NotActivated,
+}
+
+/// What the last reply said about a missing receipt, and the number of installs so far.
+/// A reply to a request from before an install says nothing about the state after it.
+#[derive(Default)]
+pub struct NotActivated(Mutex<(u64, bool)>);
+
+impl NotActivated {
+    fn state(&self) -> MutexGuard<'_, (u64, bool)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn known(&self) -> bool {
+        self.state().1
+    }
+
+    /// Read this before a request, and give it to `observe` with the reply.
+    pub(super) fn installs(&self) -> u64 {
+        self.state().0
+    }
+
+    fn learn(&self, installs: u64, missing: bool) {
+        let mut state = self.state();
+        if state.0 == installs {
+            state.1 = missing;
+        }
+    }
+
+    /// An install was sent. Without a confirmation, it can still have worked.
+    fn install_sent(&self, confirmed: bool) {
+        let mut state = self.state();
+        state.0 += 1;
+        state.1 &= !confirmed;
+    }
 }
 
 impl PluginState {
-    pub(super) fn observe(&self, path: &str, reply: &Reply) {
+    pub(super) fn observe(&self, installs: u64, path: &str, reply: &Reply) {
         let missing = if path == SERVICE && reply.status == 200 {
             serde_json::from_slice::<Inventory>(&reply.body).ok().map(|inventory| inventory.activation == Activation::NotActivated)
         } else {
             match (reply.status, error_code(&reply.body).as_deref()) {
                 (503, Some("module_not_activated")) => Some(true),
-                (503, Some("module_inactive" | "unavailable")) => Some(false),
-                _ if (200..300).contains(&reply.status) && (path.starts_with("/staff/") || path == "/management/v1/receipt") => Some(false),
+                // `unavailable` has other causes too, so it says nothing about the receipt.
+                (503, Some("module_inactive")) => Some(false),
+                _ if (200..300).contains(&reply.status) && path.starts_with("/staff/") => Some(false),
                 _ => None,
             }
         };
         if let Some(missing) = missing {
-            self.not_activated.store(missing, Ordering::Relaxed);
+            self.not_activated.learn(installs, missing);
         }
     }
 
     pub(super) fn staff_visible(&self) -> bool {
-        self.staff.is_some() && !self.not_activated.load(Ordering::Relaxed)
+        self.staff.is_some() && !self.not_activated.known()
     }
 }
 
@@ -186,6 +219,7 @@ impl Admin {
     async fn send(&self, op: Op, method: Method, path: String, body: Vec<u8>) -> Result<Vec<u8>, Fail> {
         let request =
             Upstream { method, path: path.clone(), content_type: "application/json", bearer: String::new(), headers: vec![], body: body.into() };
+        let installs = self.plugins.not_activated.installs();
         let reply = deliver(&self.plugins.exchange, &self.plugins.forward, &self.session, request).await.map_err(|error| {
             let status = StatusCode::SERVICE_UNAVAILABLE;
             match error {
@@ -200,7 +234,7 @@ impl Admin {
                 Undelivered::Forward(ForwardError::TooLarge) => op.unexpected(),
             }
         })?;
-        self.plugins.observe(&path, &reply);
+        self.plugins.observe(installs, &path, &reply);
         if (200..300).contains(&reply.status) { Ok(reply.body) } else { Err(op.refused(&reply.body)) }
     }
 
@@ -667,6 +701,8 @@ async fn module_action(s: AppState, headers: HeaderMap, submitted: Submitted<Vec
     {
         return Err(admin.stop(StatusCode::BAD_REQUEST, "Enter a valid activation code."));
     }
+    // The service must accept this administrator for the install itself before a code is spent.
+    admin.send(Op::Read, Method::Get, RECEIPT.to_owned(), vec![]).await.map_err(|fail| admin.fail(fail))?;
     let inventory = admin.inventory().await.map_err(|fail| admin.fail(fail))?;
     let authority = licence.authority.clone();
     let result = tokio::task::spawn_blocking(move || match code {
@@ -677,19 +713,16 @@ async fn module_action(s: AppState, headers: HeaderMap, submitted: Submitted<Vec
     .unwrap_or(Err(LicenceError::Unavailable));
     let (status, message) = match result {
         Ok(receipt) => {
-            let path = "/management/v1/receipt";
             let request = Upstream {
                 method: Method::Put,
-                path: path.to_owned(),
+                path: RECEIPT.to_owned(),
                 content_type: "application/json",
                 bearer: String::new(),
                 headers: vec![],
                 body: json!({"receipt": receipt.receipt}).to_string().into_bytes().into(),
             };
             let installed = deliver(&admin.plugins.exchange, &admin.plugins.forward, &admin.session, request).await;
-            if let Ok(reply) = &installed {
-                admin.plugins.observe(path, reply);
-            }
+            admin.plugins.not_activated.install_sent(matches!(&installed, Ok(reply) if reply.status == 204));
             match installed {
                 Ok(Reply { status: 204, ref body }) if body.is_empty() => {
                     (StatusCode::OK, "The current receipt was installed. External Plugins is active.")

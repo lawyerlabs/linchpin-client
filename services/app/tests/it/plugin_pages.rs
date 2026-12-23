@@ -66,6 +66,8 @@ fn accepted() -> Value {
 }
 
 struct Backend {
+    /// Auth accepts the administrator for changes, not only for reads.
+    manage: AtomicBool,
     active: AtomicBool,
     destination: AtomicBool,
     /// `None` is a lost answer.
@@ -86,6 +88,7 @@ struct Firm(Arc<Backend>, Option<Arc<linchpin_plugins_service::receipt::ReceiptF
 impl Boundary for Firm {
     fn authenticate(&self, bearer: &str, operation: PluginOperation, _: Phase) -> Outcome<String> {
         match (operation, bearer) {
+            (PluginOperation::Manage, DELEGATED) if !self.0.manage.load(SeqCst) => Err(Failure::Denied),
             (PluginOperation::Manage | PluginOperation::Inspect, DELEGATED) => Ok("administrator".into()),
             (PluginOperation::List | PluginOperation::Run, STAFF) => Ok(ADA.into()),
             _ => Err(Failure::Denied),
@@ -166,6 +169,7 @@ impl Desk {
         let dir = tempfile::tempdir().unwrap();
         let backend = Arc::new(Backend {
             active: AtomicBool::new(true),
+            manage: AtomicBool::new(true),
             destination: AtomicBool::new(true),
             reply: Mutex::new(Some((200, card().to_string()))),
             requests: Mutex::default(),

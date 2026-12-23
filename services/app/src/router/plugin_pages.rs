@@ -84,8 +84,9 @@ impl Staff {
 
     async fn send(&self, method: Method, path: String, body: String, headers: Vec<(&'static str, String)>) -> Result<Reply, Undelivered> {
         let request = Upstream { method, path: path.clone(), content_type: "application/json", bearer: String::new(), headers, body: body.into() };
+        let installs = self.plugins.not_activated.installs();
         let reply = deliver(&self.exchange, &self.forward, &self.session, request).await?;
-        self.plugins.observe(&path, &reply);
+        self.plugins.observe(installs, &path, &reply);
         Ok(reply)
     }
 
@@ -462,7 +463,7 @@ async fn submit(State(s): State<AppState>, headers: HeaderMap, Path(package): Pa
         },
         (_, Effect::Read) => return Err(refused()),
     };
-    if staff.plugins.not_activated.load(std::sync::atomic::Ordering::Relaxed) {
+    if staff.plugins.not_activated.known() {
         return Err(Stop(Box::new(missing(&staff.current_shell()))));
     }
     show(Some((action.id(), notice)), None)

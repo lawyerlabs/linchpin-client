@@ -14,6 +14,11 @@ struct Receipts {
     file: Arc<ReceiptFile>,
 }
 impl Receipts {
+    /// Another service process that is configured with the same receipt file.
+    fn other_process(&self) -> ReceiptFile {
+        let public = self.key.public_key().as_ref().try_into().unwrap();
+        ReceiptFile::new(self.path.clone(), DEPLOYMENT.into(), [("lm1-test".into(), public)].into())
+    }
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("module-receipt");
@@ -96,6 +101,27 @@ fn an_operator_file_with_a_final_newline_is_the_same_receipt() {
     assert_eq!(f.file.require_active(), Ok(()));
     f.file.install(&raw).unwrap();
     f.refused_unchanged(&f.current(1));
+}
+#[cfg(unix)]
+#[test]
+fn the_same_receipt_replaces_a_readable_file_or_a_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Receipts::new();
+    let raw = f.current(2);
+    let owner_only = || {
+        let file = std::fs::symlink_metadata(&f.path).unwrap();
+        file.is_file() && file.permissions().mode() & 0o777 == 0o600
+    };
+    std::fs::write(&f.path, &raw).unwrap();
+    std::fs::set_permissions(&f.path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    f.file.install(&raw).unwrap();
+    assert!(owner_only());
+    let target = f.dir.path().join("operator-file");
+    std::fs::rename(&f.path, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &f.path).unwrap();
+    f.file.install(&raw).unwrap();
+    assert!(owner_only());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), raw);
 }
 #[test]
 fn altered_signature_keeps_the_installed_bytes() {
@@ -190,7 +216,7 @@ fn concurrent_installs_never_roll_back_a_revision() {
     std::thread::scope(|scope| {
         for revision in 1..=12 {
             let raw = f.current(revision);
-            let file = f.file.clone();
+            let file = f.other_process();
             scope.spawn(move || {
                 let _ = file.install(&raw);
             });
@@ -211,6 +237,8 @@ async fn receipt_route_checks_manage_first_and_audits_each_result_without_secret
     let raw = receipts.current(1);
     let body = json!({"receipt": raw}).to_string();
     assert_eq!(f.call("PUT", ROUTE, STAFF_TOKEN, "not json", None).await.0, 403);
+    assert_eq!(f.call("GET", ROUTE, STAFF_TOKEN, "", None).await.0, 403);
+    assert_eq!(f.call("GET", ROUTE, ADMIN, "", None).await, (204, Value::Null));
     assert_eq!(f.call("GET", "/management/v1/audit", ADMIN, "", None).await.1["events"], json!([]));
     assert_eq!(f.call("GET", MANAGE, ADMIN, "", None).await.1["activation"], "not_activated");
     let missing = f.call("GET", DISCOVER, STAFF_TOKEN, "", None).await;

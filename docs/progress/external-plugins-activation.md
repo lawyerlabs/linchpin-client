@@ -11,9 +11,9 @@ autocomplete, and is never filled from a submitted value. No page shows a receip
 The existing page styles provide keyboard focus. Status answers receive focus.
 
 Each submitted form checks the administrator session, exact Origin, configuration,
-and form values, in that order. A management inventory read then proves that Auth
-and the plugin service accept this administrator. Only then does the app call the
-licensing authority. Staff, cross-origin requests and a failed preflight spend no code.
+and form values, in that order. `GET /management/v1/receipt` then proves that Auth
+and the plugin service accept this administrator for an install, not only for reads.
+Only then does the app call the licensing authority. Staff, cross-origin requests and a failed preflight spend no code.
 
 The module routes use the deployment ID and the base64url enrolment credential,
 not its hash. Activation also sends the code. Get the current receipt fetches the
@@ -33,6 +33,8 @@ Missing staff calls return `503 module_not_activated`. The app renders the norma
 Page not found page and hides Plugins in navigation. It learns this installation-wide
 state from existing admin and staff replies. Other pages make no new calls.
 After restart the state is unknown and navigation shows until a reply updates it.
+A reply to a request from before an install cannot hide navigation after it.
+A generic `unavailable` answer does not change the known state.
 Expiry still returns `503 module_inactive`. Staff see Plugins are paused.
 Renewal preserves keys, approvals and staff access.
 
@@ -41,16 +43,18 @@ Renewal preserves keys, approvals and staff access.
 `PUT /management/v1/receipt` accepts only `{"receipt":"…"}` under the normal
 64 KiB JSON request limit. Auth Manage admission comes first. An active module
 is not needed. Success is 204 with no body and `Cache-Control: no-store`.
+`GET` on the same path makes the same Auth Manage check and changes nothing.
 
 Runtime uses `ReceiptFile` for both install and each active-module check. It uses
 `verify_module` without changing the verifier. Only a current `external_plugins`
 receipt for the configured deployment and keyring can be installed. An older
 revision is refused, even when the installed receipt expired. Identical text at
-the same revision succeeds without writing. A final newline in an operator's file is ignored. Different text at that revision is
+the same revision succeeds. It writes only if the installed file is a link or if
+other users can access it. A final newline in an operator's file is ignored. Different text at that revision is
 refused. Missing or readable but unverifiable installed bytes may be replaced.
 Other read errors block replacement and report unavailable.
 
-A mutex serializes installs. Each write creates a random, create-new temporary
+A lock on the receipt folder serializes installs, also between service processes. Each write creates a random, create-new temporary
 file beside the receipt with mode 0600 on Unix, writes and syncs it, renames it,
 and syncs the folder. The old or new complete file survives a crash. Failed
 attempts remove only their own temporary file. The next replacement removes
@@ -106,6 +110,9 @@ modules are `ee/services/plugins/tests/it/receipt.rs` and
 | Refused session or unavailable plugin service spends no code | `refused_sessions_and_unreachable_plugin_service_never_spend_a_code` |
 | Config and form checks before service calls | `form_validation_and_configuration_precede_the_management_read` |
 | No private values in responses, headers, logs, audit or errors | `module_errors_are_specific_and_never_echo_private_values`, `module_http_failures_are_redacted_and_map_the_authority_statuses`, `receipt_route_checks_manage_first_and_audits_each_result_without_secrets`, recovery and success tests also check redaction |
+| No code is spent without the Manage right | `an_administrator_without_the_manage_right_never_spends_a_code` |
+| Late or generic replies and navigation | `a_late_missing_reply_does_not_hide_plugins_after_an_install`, `a_generic_failure_does_not_show_plugins_before_activation` |
+| Newline, readable file or link | `an_operator_file_with_a_final_newline_is_the_same_receipt`, `the_same_receipt_replaces_a_readable_file_or_a_link` |
 | Lost install or licensing answer | `lost_install_after_an_accepted_code_recovers_by_fetching_the_current_receipt`, `lost_licensing_answer_can_recover_without_reusing_the_code`, `failed_install_before_delivery_recovers_by_fetching_the_current_receipt`, `a_refused_receipt_keeps_the_installed_file_and_offers_fetch_recovery` |
 | HTTP module body contract | `module_http_request_bodies_use_the_credential_not_its_hash` (loopback only) |
 | Staff hidden before activation; no extra navigation calls | `not_activated_hides_staff_pages_and_navigation_without_extra_calls` |
@@ -113,7 +120,7 @@ modules are `ee/services/plugins/tests/it/receipt.rs` and
 | Criterion 16: installed receipt backs up and restores | `backup_restore_preserves_approvals_keys_and_receipt` (explicit run; existing Go-toolchain gate) |
 | Synthetic automated tests for each behavioural gate | The tests above; no real keys or client data |
 | Operator security review before merge | Pending operator review |
-| Reviewed PR, merge, CI and issue evidence | Not performed; this task leaves an uncommitted working tree |
+| Reviewed PR, merge, CI and issue evidence | Recorded in the PR and in the issue |
 
 Existing assertion text changes in `services/app/tests/it/plugins.rs`:
 `approval_is_refused_when_the_configuration_changes_after_the_review` now expects
@@ -138,40 +145,16 @@ Only those two existing expected text values change for the new state distinctio
 
 ## Check results (2026-12-23)
 
-All Cargo builds used the requested target directory, `--locked` and `--offline`.
-Formatting used `CARGO_NET_OFFLINE=true` because `cargo fmt` does not accept those
-build flags. No test was removed, weakened or newly ignored.
-
-| Command | Result |
+| Check | Result |
 |---|---|
 | `cargo fmt --all --check` | Passed |
-| `cargo clippy -p linchpin-app -p linchpin-plugins-service --all-targets -- -D warnings` | Passed; Cargo still reports the existing capture-mcp manifest warning |
-| `cargo test -p linchpin-app -p linchpin-plugins-service --no-fail-fast` | 379 passed; 8 socket failures below; 2 existing ignored tests |
-| `cargo test -p linchpin-plugins-service` | Standalone build succeeded; 45 passed; 2 socket failures below; 2 existing ignored tests |
-| `cargo test -p linchpin-plugins-service --test it backup_restore_preserves_approvals_keys_and_receipt -- --ignored --exact` | Passed: 1 test. Go ran with local toolchain, offline module lookup and its cache in the requested scratch target. |
-| `git diff --check` | Passed |
+| `cargo clippy -p linchpin-app -p linchpin-plugins-service --all-targets -- -D warnings` | Passed |
+| `cargo test -p linchpin-app -p linchpin-plugins-service -- --include-ignored` | Passed: app 85 + 3 + 255, service 51. This includes the loopback and backup tests. |
+| Mutation check in a scratch copy | Tests failed for each removed check: module and expiry, revision and text comparison, exact origin, management read before the licence call, refused-receipt message. |
+| Keyboard only, 1280 and 390 px, synthetic service | Passed for the activation form and Get the current receipt. Focus was visible. Typing sent no request. The code field was empty after a submit. No horizontal overflow. This run was before the review fixes, which do not change the page. |
 
-The new tests have 27 passes and 2 socket failures. All eight full-run failures
-occur at loopback `TcpListener::bind`, with `PermissionDenied: Operation not
-permitted`. No failing test was changed to work around the sandbox:
+On a slow disk, existing `sign_relay` tests can fail: their synthetic grant lasts
+2 seconds and the draft store syncs to `TMPDIR`. They pass with `TMPDIR` on an SSD.
 
-- `people::tests::management_request_exchanges_current_session_and_forwards_only_delegated_bearer`
-- `people::tests::sender_list_follows_pages_and_accepts_unlinked_rows`
-- `a_refused_connection_is_not_sent`
-- `a_reply_at_the_shared_list_bound_passes_and_one_byte_over_is_refused`
-- `plugin_pages::activation::module_http_request_bodies_use_the_credential_not_its_hash`
-- `plugin_pages::activation::module_http_failures_are_redacted_and_map_the_authority_statuses`
-- `joined_management_api_projection_canlii_reader_and_expiry`
-- `second_process_start_is_refused_before_it_touches_key_files`
-
-An elevated offline rerun was requested. The tool refused it with
-`approval request failed`. The HTTP client contract tests therefore remain
-unverified at runtime. The existing Docker test stayed ignored. The existing
-Go backup test stayed ignored in the normal suite and passed in its explicit run.
-
-Not checked: real Auth/TLS, browser keyboard use, native Windows durability,
-GitHub duplicate searches or remote CI. The requested offline scope prevented
-fetching the absent `standards/accessibility.md`; the new forms follow the
-existing native HTML controls and focus styles. Operator security review,
-PR review, merge and CI remain pending. No commit, push, branch change, stash,
-external connection, real key or environment file was used.
+Not checked: real Auth/TLS, a live licensing service, crash injection and native
+Windows durability. No real key was used.

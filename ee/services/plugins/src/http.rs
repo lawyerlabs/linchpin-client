@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 pub fn routes(service: Arc<Service>) -> Router {
     Router::new()
-        .route("/management/v1/receipt", put(install_receipt))
+        .route("/management/v1/receipt", get(receipt_access).put(install_receipt))
         .route("/management/v1/packages", get(inventory).post(upload))
         .route("/management/v1/packages/{package}/{digest}", get(package_detail))
         .route("/management/v1/packages/{package}/access", get(access_list))
@@ -94,6 +94,10 @@ fn reply(status: u16, value: Value) -> Response {
 
 fn change() -> Response {
     (StatusCode::NO_CONTENT, [(header::CACHE_CONTROL, "no-store")]).into_response()
+}
+
+async fn receipt_access(State(service): State<Arc<Service>>, headers: HeaderMap) -> Response {
+    response(move || service.receipt_access(&bearer(&headers)?).map(|()| change())).await
 }
 
 async fn install_receipt(State(service): State<Arc<Service>>, req: Request) -> Response {

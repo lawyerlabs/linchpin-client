@@ -66,6 +66,7 @@ impl Activation {
             ReceiptFile::new(path.clone(), data["deployment"].as_str().unwrap().into(), [(data["key_id"].as_str().unwrap().into(), public)].into());
         let backend = Arc::new(Backend {
             active: AtomicBool::new(true),
+            manage: AtomicBool::new(true),
             destination: AtomicBool::new(true),
             reply: Mutex::new(Some((200, card().to_string()))),
             requests: Mutex::default(),
@@ -258,6 +259,77 @@ async fn refused_sessions_and_unreachable_plugin_service_never_spend_a_code() {
 }
 
 #[tokio::test]
+async fn an_administrator_without_the_manage_right_never_spends_a_code() {
+    let f = Activation::new();
+    f.desk.backend.manage.store(false, SeqCst);
+    assert_eq!(send(f.state.clone(), "GET", HOME, "", None).await.status, StatusCode::OK, "reads still work");
+    assert_eq!(f.activate().await.status, StatusCode::FORBIDDEN);
+    assert_eq!(f.post("receipt", "").await.status, StatusCode::FORBIDDEN);
+    assert_eq!(f.authority.calls.load(SeqCst), 0);
+    assert!(!f.path.exists());
+}
+
+/// Holds one staff reply until the test releases it.
+struct LateReply(Arc<Wire>, std::sync::mpsc::SyncSender<()>, Mutex<Option<std::sync::mpsc::Receiver<()>>>);
+impl PluginForward for LateReply {
+    fn forward(&self, request: Upstream) -> Result<Reply, ForwardError> {
+        let staff = request.path == "/staff/v1/plugins";
+        let reply = self.0.forward(request);
+        if staff && let Some(release) = self.2.lock().unwrap().take() {
+            self.1.send(()).unwrap();
+            release.recv().unwrap();
+        }
+        reply
+    }
+}
+#[tokio::test]
+async fn a_late_missing_reply_does_not_hide_plugins_after_an_install() {
+    let mut f = Activation::new();
+    let ((held, is_held), (release, released)) = (std::sync::mpsc::sync_channel(1), std::sync::mpsc::channel());
+    let plugins = f.state.plugins.as_ref().unwrap();
+    f.state.plugins = Some(Arc::new(PluginState {
+        not_activated: Default::default(),
+        exchange: plugins.exchange.clone(),
+        staff: plugins.staff.clone(),
+        forward: Arc::new(LateReply(f.desk.wire.clone(), held, Mutex::new(Some(released)))),
+    }));
+    let mut state = f.state.clone();
+    state.bridge = Arc::new(StaffStub);
+    let late = tokio::spawn(async move { send(state, "GET", "/app/plugins", "", None).await });
+    tokio::task::spawn_blocking(move || is_held.recv().unwrap()).await.unwrap();
+    assert_eq!(f.activate().await.status, StatusCode::OK);
+    release.send(()).unwrap();
+    assert_eq!(late.await.unwrap().status, StatusCode::NOT_FOUND);
+    assert!(f.staff("/app/").await.body.contains("href=\"/app/plugins\""));
+}
+
+#[tokio::test]
+async fn a_generic_failure_does_not_show_plugins_before_activation() {
+    struct Fails(Arc<Wire>, AtomicBool);
+    impl PluginForward for Fails {
+        fn forward(&self, request: Upstream) -> Result<Reply, ForwardError> {
+            if self.1.load(SeqCst) {
+                return Ok(Reply { status: 503, body: br#"{"version":2,"error":{"code":"unavailable"}}"#.to_vec() });
+            }
+            self.0.forward(request)
+        }
+    }
+    let mut f = Activation::new();
+    let plugins = f.state.plugins.as_ref().unwrap();
+    let wire = Arc::new(Fails(f.desk.wire.clone(), AtomicBool::new(false)));
+    f.state.plugins = Some(Arc::new(PluginState {
+        not_activated: Default::default(),
+        exchange: plugins.exchange.clone(),
+        staff: plugins.staff.clone(),
+        forward: wire.clone(),
+    }));
+    assert_eq!(f.staff("/app/plugins").await.status, StatusCode::NOT_FOUND);
+    wire.1.store(true, SeqCst);
+    assert_eq!(f.staff("/app/plugins").await.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!f.staff("/app/").await.body.contains("href=\"/app/plugins\""));
+}
+
+#[tokio::test]
 async fn form_validation_and_configuration_precede_the_management_read() {
     let f = Activation::new();
     for (action, body, status) in [
@@ -306,7 +378,7 @@ async fn module_errors_are_specific_and_never_echo_private_values() {
 struct LostInstall(Arc<Wire>, AtomicBool);
 impl PluginForward for LostInstall {
     fn forward(&self, request: Upstream) -> Result<Reply, ForwardError> {
-        let install = request.path == "/management/v1/receipt";
+        let install = request.method == Method::Put && request.path == "/management/v1/receipt";
         let reply = self.0.forward(request)?;
         if install && self.1.swap(false, SeqCst) { Err(ForwardError::Unknown) } else { Ok(reply) }
     }
@@ -474,7 +546,11 @@ async fn failed_install_before_delivery_recovers_by_fetching_the_current_receipt
     struct FailedInstall(Arc<Wire>, AtomicBool);
     impl PluginForward for FailedInstall {
         fn forward(&self, request: Upstream) -> Result<Reply, ForwardError> {
-            if request.path == "/management/v1/receipt" && self.1.swap(false, SeqCst) { Err(ForwardError::NotSent) } else { self.0.forward(request) }
+            if request.method == Method::Put && request.path == "/management/v1/receipt" && self.1.swap(false, SeqCst) {
+                Err(ForwardError::NotSent)
+            } else {
+                self.0.forward(request)
+            }
         }
     }
     let mut f = Activation::new();

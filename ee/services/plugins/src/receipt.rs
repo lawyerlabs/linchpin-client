@@ -7,19 +7,33 @@ use std::{
     fs::{File, OpenOptions},
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
 };
 
 pub struct ReceiptFile {
     path: PathBuf,
     deployment: String,
     keys: BTreeMap<String, [u8; 32]>,
-    installs: Mutex<()>,
 }
 
 impl ReceiptFile {
     pub fn new(path: PathBuf, deployment: String, keys: BTreeMap<String, [u8; 32]>) -> Self {
-        Self { path, deployment, keys, installs: Mutex::new(()) }
+        Self { path, deployment, keys }
+    }
+
+    fn folder(&self) -> &Path {
+        self.path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+    }
+
+    /// Only this service's user can read the file, and it is not a link.
+    fn owner_only(&self) -> bool {
+        let Ok(file) = std::fs::symlink_metadata(&self.path) else { return false };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.is_file() && file.permissions().mode() & 0o077 == 0
+        }
+        #[cfg(not(unix))]
+        file.is_file()
     }
 
     fn verify(&self, raw: &str) -> Outcome<ModuleGrant> {
@@ -49,7 +63,9 @@ impl ReceiptFile {
     }
 
     pub fn install(&self, raw: &str) -> Outcome<()> {
-        let _guard = self.installs.lock().map_err(|_| Failure::Unavailable)?;
+        // Lock the folder, so that another service process that uses this file also waits.
+        let folder = File::open(self.folder()).map_err(|_| Failure::Unavailable)?;
+        folder.lock().map_err(|_| Failure::Unavailable)?;
         let grant = self.verify(raw)?;
         if grant.module != ModuleId::ExternalPlugins || grant.validity != Validity::Current {
             return Err(Failure::Invalid);
@@ -63,15 +79,15 @@ impl ReceiptFile {
             if grant.revision < old.revision || (grant.revision == old.revision && raw != text) {
                 return Err(Failure::Rejected);
             }
-            if grant.revision == old.revision {
+            if grant.revision == old.revision && self.owner_only() {
                 return Ok(());
             }
         }
-        self.replace(raw.as_bytes()).map_err(|_| Failure::Unavailable)
+        self.replace(raw.as_bytes(), &folder).map_err(|_| Failure::Unavailable)
     }
 
-    fn replace(&self, raw: &[u8]) -> std::io::Result<()> {
-        let parent = self.path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    fn replace(&self, raw: &[u8], folder: &File) -> std::io::Result<()> {
+        let parent = self.folder();
         let name = self.path.file_name().ok_or_else(|| std::io::Error::other("receipt path has no filename"))?;
         let mut prefix = name.to_os_string();
         prefix.push(".install-");
@@ -105,7 +121,7 @@ impl ReceiptFile {
         file.sync_all()?;
         drop(file);
         std::fs::rename(&temporary.0, &self.path)?;
-        File::open(parent)?.sync_all()
+        folder.sync_all()
     }
 }
 
