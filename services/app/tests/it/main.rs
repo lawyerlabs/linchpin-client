@@ -343,7 +343,7 @@ async fn staff_shell_routes_and_profile_plan_entry() {
         assert!(body.contains("<summary>Ask Assistant</summary>") && body.contains("Assistant is currently unavailable."));
         if path == "/app/profile" {
             // Staff profile page must NOT show the Plan & usage link.
-            assert!(!body.contains("href=\"/app/admin\">Plan &amp; usage"), "staff profile must not link to admin");
+            assert!(!body.contains("href=\"/app/admin\">Settings"), "staff profile must not link to admin");
             assert!(body.contains("href=\"/\">Manage your account"));
         }
         let (status, _) = req(false, path, Some(HOST), None).await;
@@ -395,12 +395,12 @@ async fn admin_profile_plan_link_shown_only_for_admin() {
     let request = Request::builder().uri("/app/profile").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
     let response = routes(make_state(true)).oneshot(request).await.unwrap();
     let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 65536).await.unwrap().to_vec()).unwrap();
-    assert!(body.contains("href=\"/app/admin\">Plan &amp; usage"), "admin profile must link to admin");
+    assert!(body.contains("href=\"/app/admin\">Settings"), "admin profile must link to admin");
     // Staff does not get link.
     let request = Request::builder().uri("/app/profile").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
     let response = routes(make_staff_state()).oneshot(request).await.unwrap();
     let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 65536).await.unwrap().to_vec()).unwrap();
-    assert!(!body.contains("href=\"/app/admin\">Plan &amp; usage"), "staff profile must not link to admin");
+    assert!(!body.contains("href=\"/app/admin\">Settings"), "staff profile must not link to admin");
 }
 
 // ── #276: profile, workspace frames, public assets ───────────────────────────
@@ -586,9 +586,15 @@ async fn onboarding_requires_an_admin_session_and_lists_setup_destinations() {
     let body = std::str::from_utf8(&body).unwrap();
     let (_, checklist) = body.split_once("<ol aria-label=\"Firm setup checklist\">").expect("named firm setup checklist");
     let (checklist, _) = checklist.split_once("</ol>").expect("closed checklist");
-    for href in
-        ["/app/admin/people", "/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/audit", "/app/admin/system", "/app/admin"]
-    {
+    for href in [
+        "/app/admin/people",
+        "/app/admin/signing",
+        "/app/admin/sharing",
+        "/app/admin/email",
+        "/app/admin/audit",
+        "/app/admin/system",
+        "/app/admin/plan",
+    ] {
         assert!(
             checklist
                 .split("</li>")
@@ -615,7 +621,7 @@ async fn admin_unconfigured_shows_unavailable() {
 async fn admin_plan_read_ok() {
     let cookie = format!("__Host-auth-session={SESSION}");
     let state = make_state_with_plan(true, Arc::new(StubPlan));
-    let b = Request::builder().uri("/app/admin").header(header::HOST, HOST).header(header::COOKIE, &cookie);
+    let b = Request::builder().uri("/app/admin/plan").header(header::HOST, HOST).header(header::COOKIE, &cookie);
     let r = routes(state).oneshot(b.body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     let body = axum::body::to_bytes(r.into_body(), 65536).await.unwrap();
@@ -623,9 +629,83 @@ async fn admin_plan_read_ok() {
     assert!(text.contains("Sign"), "Sign section missing");
     assert!(text.contains("Share"), "Share section missing");
     assert!(text.contains("Free"), "plan kind missing");
-    assert!(text.contains("<h1>Admin</h1>"), "admin home heading missing");
-    assert!(text.contains("href=\"/app/admin/people\""), "People link missing from admin home");
-    assert!(text.contains("<h2 id=\"h-firm\">Firm</h2>"), "Firm section missing");
+    assert!(text.contains("<h1>Plan and usage</h1>"), "plan heading missing");
+    assert!(
+        text.contains("href=\"/app/admin/plan\" aria-current=\"page\"") || text.contains("href=\"/app/admin/plan\" aria-current"),
+        "plan nav current missing"
+    );
+    assert!(text.contains("<h2 id=\"h-licence\">Licence</h2>"), "Licence section missing");
+}
+
+#[tokio::test]
+async fn admin_settings_directory_groups_all_destinations() {
+    let cookie = || format!("__Host-auth-session={SESSION}");
+    let get = |state: axum::Router, path: &'static str, nav: bool, cookie: String| async move {
+        let mut req = Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie);
+        if nav {
+            req = req.header("x-linchpin-navigation", "1");
+        }
+        let r = state.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        (r.status(), r.headers().clone(), String::from_utf8(axum::body::to_bytes(r.into_body(), 65536).await.unwrap().to_vec()).unwrap())
+    };
+    let (status, _, text) = get(routes(make_state(true)), "/app/admin", false, cookie()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(text.contains("<h1>Settings</h1>"));
+    assert!(!text.contains("<form"), "directory landing must have no inline editable forms");
+    // Links grouped under their headings, in order.
+    let groups: [(&str, &[&str]); 4] = [
+        ("<h2 id=\"h-get-started\">Get started</h2>", &["/app/admin/onboarding"]),
+        ("<h2 id=\"h-settings-firm\">Firm and access</h2>", &["/app/admin/firm", "/app/admin/people"]),
+        ("<h2 id=\"h-settings-tools\">Tools and integrations</h2>", &["/app/admin/signing", "/app/admin/sharing", "/app/admin/email"]),
+        ("<h2 id=\"h-settings-plan\">Plan and operations</h2>", &["/app/admin/plan", "/app/admin/audit", "/app/admin/system"]),
+    ];
+    let mut last = 0;
+    for (i, (heading, hrefs)) in groups.iter().enumerate() {
+        let pos = text.find(heading).unwrap_or_else(|| panic!("missing heading {heading}"));
+        assert!(pos > last, "heading order wrong for {heading}");
+        last = pos;
+        // Bound to the next group heading (or end of body for the last group)
+        // so a link in the wrong group fails.
+        let end = groups.get(i + 1).and_then(|(next, _)| text[pos + 1..].find(next)).map(|off| pos + 1 + off).unwrap_or(text.len());
+        let section = &text[pos..end];
+        for href in *hrefs {
+            assert!(section.contains(&format!("href=\"{href}\"")), "group {heading} missing {href}");
+            // Each target is reachable and admin-gated. People is the only
+            // target that may be SERVICE_UNAVAILABLE (unconfigured members).
+            let (s, _, _) = get(routes(make_state(true)), href, false, cookie()).await;
+            let expected = if href == &"/app/admin/people" { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };
+            assert_eq!(s, expected, "admin target {href}");
+            let (s, _, _) = get(routes(make_staff_state()), href, false, cookie()).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "staff target {href}");
+        }
+    }
+    // Audit and External Plugins are distinct unavailable states, no fake link.
+    assert!(text.contains("<li><a href=\"/app/admin/audit\">Audit</a> <span class=\"status\">Not available yet</span></li>"));
+    assert!(text.contains("<li>External Plugins <span class=\"status\">Not available yet</span></li>"));
+    assert!(text.contains("External Plugins") && !text.contains("href=\"/app/admin/plugins\""));
+    assert!(text.contains("Not available yet"), "Audit/Plugins unavailable wording");
+    assert!(text.contains("Plan not configured"), "local-config status (s.plan) expected");
+    // Firm/plan owning sections keep their forms; nav marks the real Plan route.
+    let (_, _, firm) = get(routes(make_state(true)), "/app/admin/firm", false, cookie()).await;
+    assert!(firm.contains("<form method=\"post\" action=\"/app/admin/firm/name\""));
+    let (_, _, plan) = get(routes(make_state(true)), "/app/admin/plan", false, cookie()).await;
+    assert!(plan.contains("<h1>Plan and usage</h1>"));
+    assert!(plan.contains("href=\"/app/admin/plan\" aria-current=\"page\""));
+    // /app/settings renders the same directory for admins under shell navigation
+    // (fetch redirect:error), with the session-tag header; staff stay placeholder.
+    let (status, headers, settings) = get(routes(make_state(true)), "/app/settings", true, cookie()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(settings.contains("<h1>Settings</h1>") && settings.contains("Firm and access"));
+    assert!(headers.contains_key("x-linchpin-session-tag"), "navigation request must get session tag");
+    assert_eq!(settings.matches("aria-current").count(), 1, "/app/settings must mark exactly one current link");
+    assert!(settings.contains("href=\"/app/settings\" aria-current=\"page\""), "rail Settings is current on the alias");
+    let (_, _, admin_page) = get(routes(make_state(true)), "/app/admin", false, cookie()).await;
+    assert_eq!(admin_page.matches("aria-current").count(), 1, "/app/admin must mark exactly one current link");
+    assert!(admin_page.contains("href=\"/app/admin\" aria-current=\"page\""));
+    assert!(!admin_page.contains("href=\"/app/settings\" aria-current"));
+    let (status, _, staff) = get(routes(make_staff_state()), "/app/settings", true, cookie()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(staff.contains("Workspace settings are not available yet."));
 }
 
 #[tokio::test]
@@ -719,6 +799,64 @@ fn counting_state(is_admin: bool, tls_calls: Arc<std::sync::atomic::AtomicUsize>
         assistant: None,
         capture: None,
     }
+}
+
+/// Counts identity exchanges so a double gate is visible.
+struct CountingIdentityBridge {
+    is_admin: bool,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+impl Exchange for CountingIdentityBridge {
+    fn exchange(&self, _t: Secret) -> AuthResult<()> {
+        Ok(())
+    }
+    fn exchange_identity(&self, _t: Secret) -> AuthResult<(String, bool)> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok((ADMIN_ID.to_owned(), self.is_admin))
+    }
+}
+fn counting_identity_state(is_admin: bool, calls: Arc<std::sync::atomic::AtomicUsize>) -> AppState {
+    AppState {
+        bridge: Arc::new(CountingIdentityBridge { is_admin, calls }),
+        expected_hostname: Arc::from(HOST),
+        plan: None,
+        share: None,
+        sign: None,
+        licence: None,
+        firm_settings: None,
+        firm_reviews: Arc::default(),
+        credential_checks: Default::default(),
+        deployment_id: None,
+        auth_installation_id: "lpa_test".into(),
+        sign_installation_id: None,
+        members: None,
+        share_management: None,
+        assistant: None,
+        capture: None,
+    }
+}
+#[tokio::test]
+async fn settings_and_admin_each_exchange_once_and_cancel_links_own_sections() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    for (path, is_admin) in [("/app/settings", true), ("/app/admin", true), ("/app/settings", false)] {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let r = routes(counting_identity_state(is_admin, calls.clone()))
+            .oneshot(Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "{path}");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "{path} must exchange exactly once");
+    }
+    // Cancel/back links return to the owning section, not the directory.
+    let firm = routes(make_state(true))
+        .oneshot(Request::builder().uri("/app/admin/firm").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let firm = String::from_utf8(axum::body::to_bytes(firm.into_body(), 65536).await.unwrap().to_vec()).unwrap();
+    assert!(firm.contains("action=\"/app/admin/firm/name\""));
+    // Invitation Cancel links are asserted on the POST review pages in the
+    // firm_name / invitation suites (the invite form only renders when Sign
+    // is configured).
 }
 
 #[tokio::test]
@@ -1573,7 +1711,7 @@ async fn licence_routes_need_session_and_same_origin() {
 #[tokio::test]
 async fn licence_admin_page_has_labelled_controls_and_fingerprint() {
     let cookie = format!("__Host-auth-session={SESSION}");
-    let r = Request::builder().uri("/app/admin").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    let r = Request::builder().uri("/app/admin/plan").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
     let (_, body) = send(lic_state(StubLicence::ok(), StubPlanLicence::new(false)), r).await;
     assert!(body.contains("aabbccdd11223344"));
     assert!(body.contains("<label for=\"licence-code\">Licence code</label>") && body.contains("id=\"licence-code\""));
@@ -1679,7 +1817,16 @@ mod firm_name {
 
     fn admin_get() -> Request<Body> {
         Request::builder()
-            .uri("/app/admin")
+            .uri("/app/admin/firm")
+            .header(header::HOST, HOST)
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn section_get(path: &'static str) -> Request<Body> {
+        Request::builder()
+            .uri(path)
             .header(header::HOST, HOST)
             .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
             .body(Body::empty())
@@ -1696,10 +1843,12 @@ mod firm_name {
         let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
         let (status, body) = send_on(app.clone(), set_name("name=Acme+Law+LLP", Some(&origin()))).await;
         assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("href=\"/app/admin/firm\">Cancel"), "firm confirm Cancel returns to Firm details");
         let token = review_token(&body);
         let (status, saved) = send_on(app.clone(), confirm_req("Acme Law LLP", &token, SESSION)).await;
         assert_eq!(status, StatusCode::OK);
         assert!(saved.contains("id=\"firm-name-saved\""), "success must be announced");
+        assert!(saved.contains("href=\"/app/admin/firm\">Back to Firm details"), "saved page returns to Firm details");
         let stored = store.read().unwrap();
         assert_eq!(stored.firm_name.as_deref(), Some("Acme Law LLP"));
         assert_eq!(stored.firm_name_actor.as_deref(), Some(ADMIN_ID));
@@ -1768,6 +1917,7 @@ mod firm_name {
         let saved = "subject=Please+sign+%7Bdocument_title%7D&message=Line+one%0D%0ALine+two+from+%7Bsender_name%7D";
         let (status, review) = send_on(app.clone(), post_to("/app/admin/sign/invitation/review", saved)).await;
         assert_eq!(status, StatusCode::OK);
+        assert!(review.contains("href=\"/app/admin/signing\">Cancel"), "invitation confirm Cancel returns to Signing");
         assert!(store.read().unwrap().invite_subject.is_none(), "review step must not write");
         let token = review_token(&review);
         let confirm = format!("subject=Please+sign+%7Bdocument_title%7D&message=Line+one%0D%0ALine+two+from+%7Bsender_name%7D&review={token}");
@@ -1777,12 +1927,13 @@ mod firm_name {
         assert_eq!(stored.invite_subject.as_deref(), Some("Please sign {document_title}"));
         assert_eq!(stored.invite_message.as_deref(), Some("Line one\nLine two from {sender_name}"));
         assert_eq!(stored.invite_actor.as_deref(), Some(ADMIN_ID));
-        let (_, page) = send_on(app.clone(), admin_get()).await;
+        let (_, page) = send_on(app.clone(), section_get("/app/admin/signing")).await;
         assert!(page.contains("value=\"Please sign {document_title}\""));
         assert!(page.contains("Subject: Please sign Engagement letter"), "preview fills synthetic values");
         assert!(page.contains("https://sign.example.invalid/"));
 
         let (status, review) = send_on(app.clone(), post_to("/app/admin/sign/invitation/reset", "")).await;
+        assert!(review.contains("href=\"/app/admin/signing\">Cancel"), "reset confirm Cancel returns to Signing");
         assert_eq!(status, StatusCode::OK);
         assert!(store.read().unwrap().invite_subject.is_some(), "reset review must not write");
         let token = review_token(&review);
@@ -1790,7 +1941,7 @@ mod firm_name {
         assert_eq!(status, StatusCode::OK);
         let stored = store.read().unwrap();
         assert!(stored.invite_subject.is_none() && stored.invite_message.is_none());
-        let (_, page) = send_on(app, admin_get()).await;
+        let (_, page) = send_on(app, section_get("/app/admin/signing")).await;
         assert!(page.contains(&format!("value=\"{}\"", linchpin_app::invite_template::DEFAULT_SUBJECT)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1939,7 +2090,7 @@ mod firm_name {
         let last = record.len() - 1;
         record[last] ^= 0xff;
         std::fs::write(&path, &record).unwrap();
-        let (status, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
+        let (status, body) = send(state(Arc::new(Stub(true)), Some(store)), section_get("/app/admin/signing")).await;
         assert_eq!(status, StatusCode::OK);
         assert!(!body.contains("Subject: Please sign"), "built-in preview must not replace an unreadable store");
         assert!(!body.contains("name=\"subject\" type=\"text\" required maxlength"), "no editable form over unknown saved text");
@@ -2099,9 +2250,10 @@ mod firm_name {
         let (store, dir) = store();
         let mut app_state = state(Arc::new(Stub(true)), Some(store));
         app_state.plan = None;
-        let (status, body) = send(app_state, admin_get()).await;
+        let (status, body) = send(app_state.clone(), admin_get()).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("id=\"h-firm\""), "firm section must render without Plan");
+        let (_, body) = send(app_state, section_get("/app/admin/system")).await;
         assert!(body.contains("id=\"h-security\""), "security section must render without Plan");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2133,7 +2285,7 @@ mod firm_name {
     #[tokio::test]
     async fn tls_mode_is_shown_only_when_auth_reports_it() {
         let (store, dir) = store();
-        let (_, body) = send(state(Arc::new(TlsStub("reverse_proxy")), Some(store)), admin_get()).await;
+        let (_, body) = send(state(Arc::new(TlsStub("reverse_proxy")), Some(store)), section_get("/app/admin/system")).await;
         assert!(body.contains("id=\"h-tls\""));
         assert!(body.contains("reverse_proxy"));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2142,7 +2294,7 @@ mod firm_name {
     #[tokio::test]
     async fn tls_mode_is_unavailable_when_auth_cannot_report_it() {
         let (store, dir) = store();
-        let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
+        let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), section_get("/app/admin/system")).await;
         assert!(body.contains("Auth TLS mode (Shown)</dt><dd>Unavailable"));
         assert!(!body.contains("private_firm"));
         assert!(!body.contains("reverse_proxy"));
@@ -2152,7 +2304,7 @@ mod firm_name {
     #[tokio::test]
     async fn credential_rows_say_not_checked_without_a_successful_read() {
         let (store, dir) = store();
-        let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
+        let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), section_get("/app/admin/system")).await;
         assert!(body.contains("Licensing credential (Status)</dt><dd>Not checked"));
         assert!(!body.contains("Licensing credential (Status)</dt><dd>Set"));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2622,7 +2774,7 @@ mod destination_shell {
     }
 
     fn admin_get() -> Request<Body> {
-        sign_get("/app/admin")
+        sign_get("/app/admin/signing")
     }
 
     fn sign_get(path: &str) -> Request<Body> {
@@ -2700,12 +2852,14 @@ mod destination_shell {
     async fn admin_sign_section_names_hosted_sign_as_destination_owner() {
         let dir = sign_drafts::Dir::new();
         let (app, _, _) = sign_app(None, &dir);
-        let (_, body) = send(app, admin_get()).await;
+        let (_, body) = send(app.clone(), admin_get()).await;
         assert!(body.contains("changes the filing destination in the hosted Sign service"), "{body}");
         assert!(!body.contains("outside this page"), "{body}");
-        assert!(body.contains("<code>expected_hostname</code>"), "{body}");
-        assert!(body.contains("<code>licence.deployment_id</code>"), "{body}");
-        assert!(body.contains("<code>tls</code>"), "{body}");
+        let (_, firm) = send(app.clone(), sign_get("/app/admin/firm")).await;
+        assert!(firm.contains("<code>expected_hostname</code>"), "{firm}");
+        assert!(firm.contains("<code>licence.deployment_id</code>"), "{firm}");
+        let (_, system) = send(app, sign_get("/app/admin/system")).await;
+        assert!(system.contains("<code>tls</code>"), "{system}");
     }
 
     #[tokio::test]
@@ -2744,18 +2898,19 @@ mod destination_shell {
         let (store, dir) = store();
         let mut app = state(Arc::new(Stub(true)), Some(store));
         app.plan = None;
-        let (status, body) = send(app, admin_get()).await;
+        let (status, body) = send(app.clone(), sign_get("/app/admin/firm")).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("id=\"h-firm\""));
-        assert!(body.contains("id=\"h-sign\""));
         assert!(body.contains("id=\"h-firm-info\""));
+        let (_, body) = send(app, admin_get()).await;
+        assert!(body.contains("id=\"h-sign\""));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
     async fn identifiers_show_hostname_once() {
         let (store, dir) = store();
-        let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
+        let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), sign_get("/app/admin/firm")).await;
         assert_eq!(body.matches("<dt>Firm hostname (Shown)</dt>").count(), 1, "hostname row must appear once");
         std::fs::remove_dir_all(&dir).unwrap();
     }

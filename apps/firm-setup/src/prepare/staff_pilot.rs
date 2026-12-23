@@ -18,6 +18,16 @@ use super::{
 };
 
 pub const ADMIN_EMAIL: &str = "admin@example.invalid";
+
+/// Post-login destination for the pilot admin: the Settings directory
+/// (`/app/admin`), which links onward to the Get started checklist.
+pub fn onboarding_url(hostname: &str) -> String {
+    format!("https://{hostname}/login?next=/app/admin")
+}
+
+/// Unauthenticated readiness probes after the stack starts: the login page
+/// must serve, and the admin directory must refuse anonymous access.
+pub const READINESS_PROBES: [(&str, u16); 2] = [("/login", 200), ("/app/admin", 401)];
 const ROLES: [&str; 3] = ["auth", "app", "share"];
 
 pub struct RunningPilot {
@@ -529,17 +539,13 @@ pub fn start(
     once(&wslc, health_name, helper, &network, &[&fixture_read], &["check", &device.hostname])?;
     serve(&wslc, device)?;
     let origin = format!("https://{}", device.hostname);
-    for (path, expected) in [("/login", 200), ("/app/admin/onboarding", 401)] {
+    for (path, expected) in READINESS_PROBES {
         let (url, client) = crate::enrolment::https::trusted_https(&origin, path).map_err(|_| PullError)?;
         if client.get(url).call().map_err(|_| PullError)?.status().as_u16() != expected {
             return Err(PullError.into());
         }
     }
-    Ok(RunningPilot {
-        onboarding_url: format!("https://{}/login?next=/app/admin/onboarding", device.hostname),
-        helper: helper.to_owned(),
-        auth_mount: auth_init,
-    })
+    Ok(RunningPilot { onboarding_url: onboarding_url(&device.hostname), helper: helper.to_owned(), auth_mount: auth_init })
 }
 
 impl RunningPilot {
@@ -590,5 +596,22 @@ impl RunningPilot {
             return Err(PullError);
         }
         Ok(Zeroizing::new(code.to_owned()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handoff_lands_on_settings_directory_not_onboarding() {
+        let url = onboarding_url("firm.example.ts.net");
+        assert_eq!(url, "https://firm.example.ts.net/login?next=/app/admin");
+        assert!(!url.contains("onboarding"));
+    }
+
+    #[test]
+    fn readiness_probes_cover_login_and_admin_directory() {
+        assert_eq!(READINESS_PROBES, [("/login", 200), ("/app/admin", 401)]);
     }
 }
