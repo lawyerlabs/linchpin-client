@@ -220,7 +220,8 @@ impl Members for Directory {
 
 fn app(forward: Arc<dyn PluginForward>) -> AppState {
     let mut state = make_state(true);
-    state.plugins = Some(Arc::new(PluginState { not_activated: Default::default(), exchange: Arc::new(Exchange), staff: None, forward }));
+    state.plugins =
+        Some(Arc::new(PluginState { catalogue: None, not_activated: Default::default(), exchange: Arc::new(Exchange), staff: None, forward }));
     state.members = Some(Arc::new(Directory));
     state
 }
@@ -281,6 +282,7 @@ fn every_route(package: &str, digest: &str, secret: &str) -> Vec<(&'static str, 
         post("/app/admin/plugins/activate".into(), "code=synthetic".into()),
         post("/app/admin/plugins/receipt".into(), String::new()),
         post("/app/admin/plugins/upload".into(), format!("manifest={}", encode(&raw("existing_read")))),
+        post("/app/admin/plugins/catalogue/add".into(), format!("digest={}", low())),
         ("GET", base.clone(), String::new()),
         ("GET", format!("{base}/versions/{digest}"), String::new()),
         post(format!("{base}/versions/{digest}/approve"), format!("confirm=x&destination={}", encode(DESTINATION))),
@@ -936,3 +938,6 @@ pub mod real {
         assert!(seen.contains("<strong>Key missing</strong>") && !seen.contains("Remove access for Bo"), "{seen}");
     }
 }
+
+#[path = "catalogue.rs"]
+mod catalogue;

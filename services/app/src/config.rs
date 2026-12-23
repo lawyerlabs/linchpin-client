@@ -66,6 +66,17 @@ pub struct PluginsConfig {
     /// Path to the service credential for `linchpin:plugins:staff`. Without it, staff do not see Plugins.
     #[serde(default)]
     pub staff_credential_file: Option<PathBuf>,
+    /// The signed Linchpin plugin catalogue. Without it, administrators can upload plugins only.
+    #[serde(default)]
+    pub catalogue: Option<PluginCatalogueConfig>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginCatalogueConfig {
+    pub url: String,
+    /// Trusted public keys: key ID to the standard base64 of a 32-byte Ed25519 key.
+    pub keys: std::collections::BTreeMap<String, String>,
 }
 
 /// Staff assistant configuration. `mock` serves the B2 contract mock
