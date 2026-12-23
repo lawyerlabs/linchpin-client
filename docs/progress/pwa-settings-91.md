@@ -30,3 +30,25 @@
   single-exchange regression, and owning-section Cancel links); `fmt --all`
   and `clippy -p linchpin-app --all-targets --locked -- -D warnings` passed.
 - Browser evidence: see the browser-proof section added after this commit.
+
+## Browser proof (synthetic, loopback only)
+
+Harness (ephemeral, under `/mnt/seagate/romeshh/tmp/opencode/pwa91-browser/`,
+no repo files, no real Auth/user data, no `.env`): a Node script using the
+pre-installed Playwright (`/home/romeshh/stacks/hermes-workspace/node_modules`)
+and `/usr/bin/google-chrome` 157, plus a synthetic HTTPS Auth stub that only
+accepts one fake 64-hex session token/audience and rejects everything else.
+`linchpin-app` ran with a generated config (loopback listen, synthetic CA,
+`lpa_synthetic91` installation id) behind a loopback TLS proxy so the
+`__Host-` cookie could be set. Steps/results (2026-12-22):
+
+- `/app/settings` rendered (not redirected): title "Settings — Linchpin",
+  h1 "Settings", groups Get started / Firm and access / Tools and
+  integrations / Plan and operations; no `<form` on the landing.
+- Keyboard: first Tab focused "Skip to content"; Enter moved focus to `#main`;
+  subsequent Tab order reached the rail links in order; exactly one
+  `aria-current`, on `/app/settings`.
+- Focusing the "Plan and usage" link and pressing Enter navigated to
+  `/app/admin/plan` with h1 "Plan and usage".
+- Accessibility snapshot (`settings.aria.txt`, 3951 bytes) shows the
+  "Linchpin apps" navigation, `main`, and grouped headings/links.
