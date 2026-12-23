@@ -585,6 +585,17 @@ async fn forced_audit_failure_blocks_key_changes_without_writing() {
 }
 
 #[tokio::test]
+async fn disable_and_uninstall_work_after_expiry() {
+    let f = Fixture::new();
+    f.staged_ready(false).await;
+    f.flags.active.store(false, SeqCst);
+    assert_eq!(f.call("POST", &format!("{MANAGE}/{PACKAGE}/disable"), ADMIN, "", None).await.0, 204);
+    assert_eq!(key_files(&f.db).len(), 1);
+    assert_eq!(f.call("POST", &format!("{MANAGE}/{PACKAGE}/uninstall"), ADMIN, "", None).await.0, 204);
+    assert!(key_files(&f.db).is_empty());
+}
+
+#[tokio::test]
 async fn enable_with_inactive_module_returns_503_and_stays_not_ready() {
     let f = Fixture::new();
     f.flags.active.store(true, SeqCst);
