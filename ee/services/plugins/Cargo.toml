@@ -21,6 +21,10 @@ ureq = { version = "3.5", default-features = false, features = ["rustls", "platf
 url = "2.5"
 
 [dev-dependencies]
+# ring and rusqlite are already in the lockfile (auth-client / main deps);
+# reused here only to mint a synthetic LM1 receipt and checkpoint the WAL.
+ring = "0.17"
+rusqlite = { version = "0.37", features = ["bundled"] }
 linchpin-canlii-plugin = { path = "../../../crates/canlii-plugin" }
 tempfile = "3"
 tower = { version = "0.5", default-features = false, features = ["util"] }

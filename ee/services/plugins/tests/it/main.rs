@@ -1206,3 +1206,208 @@ async fn canlii_container_reads_service_written_key() {
 fn libc_uid() -> u32 {
     String::from_utf8_lossy(&std::process::Command::new("id").arg("-u").output().unwrap().stdout).trim().parse().unwrap()
 }
+
+// --- Backup / restore end-to-end (ignored: needs Go) ---
+// Drives the real in-process service, checkpoints the WAL, stages the state
+// (database, receipt, plugin-keys without service.lock), captures and
+// restores it through the Go library helper, then reopens the service in a
+// new folder with a new projection mount. Synthetic keys only.
+#[tokio::test]
+#[ignore = "needs Go toolchain"]
+async fn backup_restore_preserves_approvals_keys_and_receipt() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use linchpin_auth_client::entitlement::verify_module;
+    use linchpin_plugin_contract::sha256_hex;
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use std::process::Command;
+
+    const DEPLOYMENT: &str = "33333333-3333-4333-8333-333333333333";
+    const CANLII_KEY: &str = "backup-fake-canlii-key";
+    const OTHER_KEY: &str = "backup-fake-other-key";
+
+    let backup_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../deploy/firm/backup");
+    let run_helper = |cfg: &Value| -> std::process::Output {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("cfg.json");
+        std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+        Command::new("go")
+            .args(["test", "-count=1", "-run", "^TestBackupHelper$", ".", "--", "-helper-config"])
+            .arg(&cfg_path)
+            .current_dir(&backup_dir)
+            .output()
+            .unwrap()
+    };
+    // Every row of every table, so nothing the service stores can change unseen.
+    let dump = |path: &std::path::Path| -> Vec<String> {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        let mut tables = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").unwrap();
+        let tables = tables.query_map([], |row| row.get::<_, String>(0)).unwrap().map(Result::unwrap).collect::<Vec<_>>();
+        let mut out = Vec::new();
+        for table in tables {
+            let mut statement = conn.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
+            let columns = statement.column_count();
+            let mut rows = statement.query([]).unwrap();
+            while let Some(row) = rows.next().unwrap() {
+                let values = (0..columns).map(|i| row.get::<_, rusqlite::types::Value>(i).unwrap()).collect::<Vec<_>>();
+                out.push(format!("{table}: {values:?}"));
+            }
+        }
+        out.sort();
+        out
+    };
+
+    // Synthetic LM1 receipt for external_plugins.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let material = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+    let key_pair = Ed25519KeyPair::from_pkcs8(material.as_ref()).unwrap();
+    let public_key: [u8; 32] = key_pair.public_key().as_ref().try_into().unwrap();
+    let payload =
+        json!({"installation_id": DEPLOYMENT, "module": "external_plugins", "revision": 1, "issued_at": now, "expires_at": now + 31_536_000});
+    let body = format!("LM1.lm1-test-1.{}", URL_SAFE_NO_PAD.encode(payload.to_string()));
+    let receipt = format!("{body}.{}", URL_SAFE_NO_PAD.encode(key_pair.sign(body.as_bytes())));
+
+    // First service: upload, approve, enable, grant, save two fake keys.
+    // `live` outlives `drop(f)`, which closes the service (Fixture owns only a dummy dir).
+    let live = tempfile::tempdir().unwrap();
+    let db = live.path().join("plugins.sqlite");
+    let mount = live.path().join("canlii-mount");
+    let flags = Arc::new(Flags::default());
+    flags.healthy.store(true, SeqCst);
+    let f = Fixture {
+        app: routes(Arc::new(Service::open_with_mount(&db, Synthetic(flags.clone()), &mount).unwrap())),
+        flags,
+        db: db.clone(),
+        _dir: tempfile::tempdir().unwrap(),
+    };
+    f.flags.active.store(true, SeqCst);
+    let (digest, _approval) = f.staged_ready(false).await;
+    assert_eq!(f.set_key(ADMIN, "api_key", CANLII_KEY).await.0, 204);
+    // Second package with its own key.
+    let fixtures: Value = serde_json::from_str(APPROVALS).unwrap();
+    let mut other_manifest: Value = serde_json::from_str(fixtures["manifests"]["existing_read"].as_str().unwrap()).unwrap();
+    other_manifest["id"] = json!("firm.other");
+    let mut other_approval = fixtures["reference_approvals"]["existing_read"].clone();
+    other_approval["package_id"] = json!("firm.other");
+    let (status, uploaded) = f.call("POST", MANAGE, ADMIN, &other_manifest.to_string(), None).await;
+    assert_eq!(status, 201, "{uploaded}");
+    let other_digest = uploaded["digest"].as_str().unwrap().to_owned();
+    other_approval["manifest_sha256"] = json!(other_digest);
+    other_approval["backend"]["destination"] = json!(Synthetic(f.flags.clone()).destination("firm.other"));
+    assert_eq!(f.call("PUT", &format!("{MANAGE}/firm.other/{other_digest}/approval"), ADMIN, &other_approval.to_string(), None).await.0, 204);
+    assert_eq!(f.call("POST", &format!("{MANAGE}/firm.other/{other_digest}/enable"), ADMIN, "", None).await.0, 204);
+    assert_eq!(f.call("PUT", &format!("{MANAGE}/firm.other/keys/api_key"), ADMIN, &json!({"value": OTHER_KEY}).to_string(), None).await.0, 204);
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 200);
+    let before_inventory = f.call("GET", MANAGE, ADMIN, "", None).await.1;
+    assert!(before_inventory.to_string().contains(&digest));
+    drop(f);
+
+    // Checkpoint the WAL, then stage exactly the state the library captures.
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0)).unwrap();
+        assert_eq!(busy, 0, "the checkpoint did not complete");
+    }
+    let before = dump(&db);
+    let stage = tempfile::tempdir().unwrap();
+    std::fs::copy(&db, stage.path().join("plugins.sqlite")).unwrap();
+    std::fs::create_dir(stage.path().join("plugin-keys")).unwrap();
+    let mut entries: Vec<Value> = Vec::new();
+    let mut add = |name: &str, path: &PathBuf| {
+        entries.push(json!({"name": name, "sha256": sha256_hex(&std::fs::read(path).unwrap())}));
+    };
+    add("plugins.sqlite", &stage.path().join("plugins.sqlite"));
+    let receipt_path = stage.path().join("module-receipt");
+    std::fs::write(&receipt_path, &receipt).unwrap();
+    add("module-receipt", &receipt_path);
+    for file in std::fs::read_dir(db.parent().unwrap().join("plugin-keys")).unwrap() {
+        let file = file.unwrap();
+        if file.file_name() == "service.lock" {
+            continue;
+        }
+        let name = format!("plugin-keys/{}", file.file_name().to_string_lossy());
+        std::fs::copy(file.path(), stage.path().join(&name)).unwrap();
+        add(&name, &stage.path().join(&name));
+    }
+    assert_eq!(entries.len(), 4, "expected db, receipt and two key files");
+
+    // Generate the age identity in a 0600 file via the helper, then capture.
+    let identity = tempfile::tempdir().unwrap();
+    let identity_file = identity.path().join("identity");
+    let out = run_helper(&json!({"mode": "generate", "identity_file": identity_file.to_string_lossy()}));
+    assert!(out.status.success(), "generate failed: {}", String::from_utf8_lossy(&out.stderr));
+    let dst = tempfile::tempdir().unwrap();
+    let out = run_helper(
+        &json!({"mode": "capture", "src": stage.path().to_string_lossy(), "dst": dst.path().to_string_lossy(), "identity_file": identity_file.to_string_lossy(), "entries": entries}),
+    );
+    assert!(out.status.success(), "capture failed: {}", String::from_utf8_lossy(&out.stderr));
+    let archive = std::fs::read(dst.path().join("backup.age")).unwrap();
+    assert!(!archive.windows(CANLII_KEY.len()).any(|w| w == CANLII_KEY.as_bytes()));
+    assert!(!archive.windows(OTHER_KEY.len()).any(|w| w == OTHER_KEY.as_bytes()));
+    let identity_bytes = std::fs::read(&identity_file).unwrap();
+    assert!(!archive.windows(identity_bytes.len()).any(|w| w == identity_bytes));
+
+    // Restore into a NEW folder, then reopen the service there.
+    let restored = tempfile::tempdir().unwrap();
+    let out = run_helper(
+        &json!({"mode": "restore", "target": restored.path().to_string_lossy(), "archive": dst.path().join("backup.age").to_string_lossy(), "identity_file": identity_file.to_string_lossy(), "entries": entries}),
+    );
+    assert!(out.status.success(), "restore failed: {}", String::from_utf8_lossy(&out.stderr));
+    let new_mount = restored.path().join("new-canlii-mount");
+    let flags2 = Arc::new(Flags::default());
+    flags2.healthy.store(true, SeqCst);
+    let f2 = Fixture {
+        app: routes(Arc::new(Service::open_with_mount(&restored.path().join("plugins.sqlite"), Synthetic(flags2.clone()), &new_mount).unwrap())),
+        flags: flags2,
+        db: restored.path().join("plugins.sqlite"),
+        _dir: restored,
+    };
+    assert_eq!(dump(&f2.db), before);
+    f2.flags.active.store(true, SeqCst);
+    assert_eq!(f2.call("GET", MANAGE, ADMIN, "", None).await.1, before_inventory);
+    assert_eq!(f2.key_status().await["keys"][0]["status"], "configured");
+    let other_keys = f2.call("GET", &format!("{MANAGE}/firm.other/keys"), ADMIN, "", None).await;
+    assert_eq!((other_keys.0, &other_keys.1["keys"][0]["status"]), (200, &json!("configured")));
+    assert_eq!(f2.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 200);
+    assert_eq!(std::fs::read_to_string(new_mount.join("canlii")).unwrap(), CANLII_KEY);
+
+    // The restored receipt verifies with the real verify_module; tampering
+    // or another deployment ID does not.
+    let receipt = std::fs::read_to_string(f2.db.with_file_name("module-receipt")).unwrap();
+    let trusted = |key: &str| (key == "lm1-test-1").then_some(public_key);
+    assert!(verify_module(&receipt, DEPLOYMENT, now + 60, trusted).is_ok());
+    let tampered = format!("{}.{}", &receipt[..receipt.len() - 2], "AA");
+    assert!(verify_module(&tampered, DEPLOYMENT, now + 60, trusted).is_err());
+    assert!(verify_module(&receipt, "44444444-4444-4444-8444-444444444444", now + 60, trusted).is_err());
+
+    // Negatives: wrong identity, damaged archive, missing key file.
+    let wrong_identity = tempfile::tempdir().unwrap();
+    let wrong_file = wrong_identity.path().join("identity");
+    assert!(run_helper(&json!({"mode": "generate", "identity_file": wrong_file.to_string_lossy()})).status.success());
+    let target = tempfile::tempdir().unwrap();
+    std::fs::write(target.path().join("sentinel"), "live").unwrap();
+    let out = run_helper(
+        &json!({"mode": "restore", "target": target.path().to_string_lossy(), "archive": dst.path().join("backup.age").to_string_lossy(), "identity_file": wrong_file.to_string_lossy(), "entries": entries}),
+    );
+    assert!(!out.status.success());
+    assert_eq!(std::fs::read_to_string(target.path().join("sentinel")).unwrap(), "live");
+    let damaged = tempfile::tempdir().unwrap();
+    let mut bytes = archive.clone();
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 1;
+    std::fs::write(damaged.path().join("backup.age"), &bytes).unwrap();
+    let target2 = tempfile::tempdir().unwrap();
+    let out = run_helper(
+        &json!({"mode": "restore", "target": target2.path().to_string_lossy(), "archive": damaged.path().join("backup.age").to_string_lossy(), "identity_file": identity_file.to_string_lossy(), "entries": entries}),
+    );
+    assert!(!out.status.success());
+    assert_eq!(std::fs::read_dir(target2.path()).unwrap().count(), 0);
+    let mut short_entries = entries.clone();
+    short_entries.pop();
+    let target3 = tempfile::tempdir().unwrap();
+    let out = run_helper(
+        &json!({"mode": "restore", "target": target3.path().to_string_lossy(), "archive": dst.path().join("backup.age").to_string_lossy(), "identity_file": identity_file.to_string_lossy(), "entries": short_entries}),
+    );
+    assert!(!out.status.success());
+    assert_eq!(std::fs::read_dir(target3.path()).unwrap().count(), 0);
+}

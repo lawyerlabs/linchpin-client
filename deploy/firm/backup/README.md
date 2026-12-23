@@ -9,9 +9,12 @@ that production implementation.
 
 ## Implemented and tested vs fixture-only
 
-- **Format and typed API:** a versioned, authenticated v1 payload whose header,
+- **Format and typed API:** a versioned, authenticated payload whose header,
   fixed role names and order, lengths and values a test pins independently of
-  `Seal`. `Seal` and `Restore` accept only X25519 recipient and identity types;
+  `Seal`. Flat manifests keep the v1 header; a manifest with any nested name
+  uses a v2 header, and restore requires the header to match the manifest's
+  nestedness, so existing v1 archives still restore. A release without v2
+  support cannot restore a v2 archive. `Seal` and `Restore` accept only X25519 recipient and identity types;
   they provide no general `age` recipient API or operator key-string parser.
 - **Tested rejection:** a scrypt archive presented with an X25519 identity,
   missing recipient or identity, wrong key, tampered, truncated, oversize,
@@ -44,8 +47,9 @@ that production implementation.
 ## Consistent capture path (T06a)
 
 `Capture` in `capture.go` closes only the *consistent capture* part of the gate.
-It takes a caller-named `snapshot.Manifest` (flat entry names plus the SHA-256
-each entry must have), seals those entries from an injectable source root,
+It takes a caller-named `snapshot.Manifest` (entry names plus the SHA-256
+each entry must have; names may be nested, e.g. `plugin-keys/<hash>-<hash>`),
+seals those entries from an injectable source root,
 verifies an offline scratch restore, and publishes the archive atomically under
 an injectable destination root. The source root must contain exactly the
 manifest's entries, and source and destination must not overlap (the caller
@@ -80,8 +84,15 @@ Remaining gaps, deliberately out of scope here:
   displaced entries, but there is no restore-to-hardware flow, no clone/identity
   handling and no live-service coordination; `Capture` still only verifies an
   offline scratch restore.
-- **Nested trees:** manifest names are flat, so nested state (for example Share
-  `blobs/`) is not captured; a recursive manifest is future work.
+- **Nested trees (supported):** manifest names may be clean relative nested
+  paths. Capture requires the source to contain exactly the named entries at
+  every level and refuses absolute paths, `..`, `.`, empty parts, backslashes,
+  NUL, duplicates, a name that is a folder of another, reserved names in any
+  part, empty folders, and links, hard links or special files at every level. Restore creates
+  parent folders 0700 and files 0600, syncs files and folders, and rolls back nested
+  installs on failure. The caller still stages the state (for example, the
+  External Plugins service's `service.lock` is excluded and its projection
+  folder is recreated at startup, not archived).
 - **Windows durability:** the link-count and directory-sync checks fail closed
   where the platform exposes no support.
 

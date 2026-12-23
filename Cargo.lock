@@ -5214,6 +5214,7 @@ dependencies = [
  "linchpin-auth-client",
  "linchpin-canlii-plugin",
  "linchpin-plugin-contract",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

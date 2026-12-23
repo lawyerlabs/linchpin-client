@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"reflect"
 	"strings"
 
@@ -23,6 +24,7 @@ const maxContent = 16 << 20
 // MaxCiphertext bounds an archive; larger input is refused before decryption.
 const MaxCiphertext = 32 << 20
 const header = "LINCHPIN-SCRATCH-SNAPSHOT-V1\x00"
+const headerV2 = "LINCHPIN-SCRATCH-SNAPSHOT-V2\x00"
 
 var roleNames = [...]string{"auth", "share", "stack"}
 
@@ -32,10 +34,13 @@ var roleNames = [...]string{"auth", "share", "stack"}
 type Digests [3][sha256.Size]byte
 
 // Manifest names the source entries to capture, in order, with the SHA-256
-// digest each entry's bytes must have. Names are flat file names, not paths:
-// a name with a path separator or NUL is rejected by seal and restore, so
-// neither can traverse. The source root must contain exactly these entries. The
-// caller must obtain the digests from its controlled, quiesced source.
+// digest each entry's bytes must have. Names are clean relative paths using
+// '/' between non-empty parts (flat names are the one-part case): absolute
+// paths, "..", ".", empty parts, backslashes and NUL are
+// rejected by seal and restore; seal also rejects reserved parts. The source root must contain exactly these
+// entries at every level. The caller must obtain the digests from its
+// controlled, quiesced source. Flat manifests keep the v1 payload; any
+// nested name uses the v2 payload, and v1 archives still restore.
 type Manifest struct {
 	Names   []string
 	Digests [][sha256.Size]byte
@@ -89,19 +94,101 @@ func SealManifest(root *os.Root, recipient *age.X25519Recipient, m Manifest) ([]
 	return seal(root, recipient, m.Names, m.Digests, nil)
 }
 
-// validateNames enforces flat, unique, non-empty entry names for seal and restore.
+// reservedPart reports whether a single path part is owned by the restore
+// machinery, at any depth.
+func reservedPart(part string) bool {
+	return strings.HasPrefix(part, ".previous-") || strings.HasPrefix(part, ".scratch-") || part == ".restore-pending"
+}
+
+// headerFor returns the v2 header if any name is nested, otherwise v1.
+func headerFor(names []string) string {
+	for _, n := range names {
+		if strings.Contains(n, "/") {
+			return headerV2
+		}
+	}
+	return header
+}
+
+// validateNames enforces clean relative nested names for seal and restore:
+// no absolute paths, "..", ".", empty parts, backslashes, NUL, duplicates, or a
+// name that is also a folder of another name. Seal also refuses reserved parts;
+// restore does not, so an older v1 archive that holds one still verifies.
 func validateNames(names []string) error {
 	seen := make(map[string]struct{}, len(names))
 	for _, name := range names {
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
+		if name == "" || strings.HasPrefix(name, "/") || strings.ContainsAny(name, "\\\x00") {
 			return errors.New("invalid entry name")
+		}
+		for _, part := range strings.Split(name, "/") {
+			if part == "" || part == "." || part == ".." {
+				return errors.New("invalid entry name")
+			}
 		}
 		if _, dup := seen[name]; dup {
 			return errors.New("duplicate entry name")
 		}
 		seen[name] = struct{}{}
 	}
+	for _, name := range names {
+		for i := range name {
+			if name[i] != '/' {
+				continue
+			}
+			if _, file := seen[name[:i]]; file {
+				return errors.New("entry name is a folder of another name")
+			}
+		}
+	}
 	return nil
+}
+
+// listFiles returns the regular-file paths under dir ("" = root), rejecting
+// links, hard links, special files and empty folders at every level.
+func listFiles(root *os.Root, dir string) ([]string, error) {
+	var out []string
+	entries, err := readDirAt(root, dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if dir != "" {
+			name = dir + "/" + name
+		}
+		info, err := root.Lstat(name)
+		if err != nil {
+			return nil, err
+		}
+		if info.IsDir() {
+			sub, err := listFiles(root, name)
+			if err != nil {
+				return nil, err
+			}
+			if len(sub) == 0 {
+				return nil, errors.New("empty source folder")
+			}
+			out = append(out, sub...)
+		} else if info.Mode().IsRegular() && singleLink(info) {
+			out = append(out, name)
+		} else {
+			return nil, errors.New("invalid source entry")
+		}
+	}
+	return out, nil
+}
+
+func readDirAt(root *os.Root, dir string) ([]os.DirEntry, error) {
+	name := dir
+	if name == "" {
+		name = "."
+	}
+	d, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	entries, readErr := d.ReadDir(-1)
+	return entries, errors.Join(readErr, d.Close())
 }
 
 func seal(root *os.Root, recipient *age.X25519Recipient, names []string, expected [][sha256.Size]byte, afterRead func(string) error) ([]byte, error) {
@@ -111,20 +198,31 @@ func seal(root *os.Root, recipient *age.X25519Recipient, names []string, expecte
 	if err := validateNames(names); err != nil {
 		return nil, err
 	}
-	d, err := root.Open(".")
+	for _, name := range names {
+		for _, part := range strings.Split(name, "/") {
+			if reservedPart(part) {
+				return nil, errors.New("reserved entry name")
+			}
+		}
+	}
+	found, err := listFiles(root, "")
 	if err != nil {
 		return nil, err
 	}
-	entries, err := d.ReadDir(-1)
-	closeErr := d.Close()
-	if err = errors.Join(err, closeErr); err != nil {
-		return nil, err
-	}
-	if len(entries) != len(names) {
+	if len(found) != len(names) {
 		return nil, errors.New("unexpected source entries")
 	}
+	want := make(map[string]struct{}, len(names))
+	for _, n := range names {
+		want[n] = struct{}{}
+	}
+	for _, f := range found {
+		if _, ok := want[f]; !ok {
+			return nil, errors.New("unexpected source entries")
+		}
+	}
 	var payload bytes.Buffer
-	payload.WriteString(header)
+	payload.WriteString(headerFor(names))
 	total := 0
 	read := make([]os.FileInfo, len(names))
 	for i, name := range names {
@@ -219,7 +317,7 @@ func VerifyManifest(root *os.Root, ciphertext []byte, identity *age.X25519Identi
 	if err != nil {
 		return err
 	}
-	return removeRestore(root, dir, m.Names)
+	return root.RemoveAll(dir)
 }
 
 func restore(root *os.Root, ciphertext []byte, identity *age.X25519Identity, names []string, expected [][sha256.Size]byte) (dir string, result error) {
@@ -234,7 +332,10 @@ func restore(root *os.Root, ciphertext []byte, identity *age.X25519Identity, nam
 		return "", errors.New("authentication failed")
 	}
 	// Header, names, terminators and lengths are strictly bounded overhead.
-	overhead := len(header)
+	// Nested manifests require the v2 header; flat manifests require v1, so
+	// a v1 archive never gains a nested interpretation.
+	hdr := headerFor(names)
+	overhead := len(hdr)
 	for _, name := range names {
 		overhead += len(name) + 5
 	}
@@ -242,10 +343,10 @@ func restore(root *os.Root, ciphertext []byte, identity *age.X25519Identity, nam
 	if err != nil || len(plain) > maxContent+overhead {
 		return "", errors.New("invalid authenticated payload")
 	}
-	if !bytes.HasPrefix(plain, []byte(header)) {
+	if !bytes.HasPrefix(plain, []byte(hdr)) {
 		return "", errors.New("invalid header")
 	}
-	remaining := plain[len(header):]
+	remaining := plain[len(hdr):]
 	values := make([][]byte, len(names))
 	total := 0
 	for i, name := range names {
@@ -283,17 +384,22 @@ func restore(root *os.Root, ciphertext []byte, identity *age.X25519Identity, nam
 	scratch := dir
 	defer func() {
 		if result != nil {
-			result = errors.Join(result, removeRestore(root, scratch, names))
+			result = errors.Join(result, root.RemoveAll(scratch))
 			dir = ""
 		}
 	}()
 	for i, name := range names {
+		if err := root.MkdirAll(path.Dir(dir+"/"+name), 0700); err != nil {
+			return "", err
+		}
 		f, err := root.OpenFile(dir+"/"+name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			return "", err
 		}
 		n, writeErr := f.Write(values[i])
-		closeErr := f.Close()
+		// Restore renames these files into place, so their bytes must be
+		// durable first.
+		closeErr := errors.Join(f.Sync(), f.Close())
 		if writeErr == nil && n != len(values[i]) {
 			writeErr = io.ErrShortWrite
 		}
@@ -302,13 +408,4 @@ func restore(root *os.Root, ciphertext []byte, identity *age.X25519Identity, nam
 		}
 	}
 	return dir, nil
-}
-
-func removeRestore(root *os.Root, dir string, names []string) (result error) {
-	for _, name := range names {
-		if err := root.Remove(dir + "/" + name); err != nil && !errors.Is(err, os.ErrNotExist) {
-			result = errors.Join(result, err)
-		}
-	}
-	return errors.Join(result, root.Remove(dir))
 }
