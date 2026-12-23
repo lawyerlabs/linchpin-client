@@ -312,6 +312,29 @@ async fn every_route_needs_an_administrator() {
     assert_eq!(service.calls(), 0);
 }
 
+/// The directory shows local configuration only: no service call and no key value.
+#[tokio::test]
+async fn the_settings_directory_links_external_plugins_for_administrators_only() {
+    for path in ["/app/admin", "/app/settings"] {
+        let service = Service::new(Fake::default());
+        let seen = send(app(service.clone()), "GET", path, "", None).await;
+        assert_eq!(seen.status, StatusCode::OK, "{path}");
+        assert!(
+            seen.body.contains(
+                "<li><a href=\"/app/admin/plugins\" data-settings-destination>External Plugins</a> <span class=\"status\">Configured</span></li>"
+            ),
+            "{path}"
+        );
+        assert!(!seen.body.contains(KEY), "{path}");
+
+        let mut staff = make_staff_state();
+        staff.plugins = app(service.clone()).plugins;
+        let seen = send(staff, "GET", path, "", None).await;
+        assert!(!seen.body.contains("/app/admin/plugins"), "staff on {path}");
+        assert_eq!(service.calls(), 0, "{path}");
+    }
+}
+
 #[tokio::test]
 async fn every_change_needs_the_exact_origin() {
     let service = Service::new(Fake::default());
