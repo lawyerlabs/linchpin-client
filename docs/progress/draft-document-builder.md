@@ -10,7 +10,9 @@ field values to a file that staff edited (ADR 0026, decisions 7 and 8). It uses
   a comment, picture or tracked change in a part, or content that the Word reader left out.
 - A field that staff copied to a header, a note or a text box is refused, not updated.
 
-Checks: 20 tests with synthetic content, `cargo fmt --check` and `cargo clippy -D warnings`.
+Checks: 21 tests with synthetic content, `cargo fmt --check` and `cargo clippy -D warnings`.
 
-Not done: a check of the files in Microsoft Word and in the browser editor, approval by a lawyer,
+The six synthetic files open in the browser editor. Each has one landscape backsheet page.
+
+Not done: a check of the files in Microsoft Word, a lock test of these files, approval by a lawyer,
 and the size limit that the caller must apply before `apply`.

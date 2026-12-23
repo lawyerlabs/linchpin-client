@@ -169,6 +169,14 @@ fn signature_blocks(input: &Input, values: &Resolved, ids: &mut Ids) -> Result<B
         p.props.space_after = Some(0.0);
         blocks.push(para_block(p));
     }
+    // The date, the signature line and the lawyer's details stay on one page.
+    let last = blocks.len() - 1;
+    for (i, b) in blocks.iter_mut().enumerate() {
+        if let Block::Para(p) = Arc::make_mut(b) {
+            p.props.keep_next = Some(i < last);
+            p.props.keep_lines = Some(true);
+        }
+    }
     let others = values.text.get("other_lawyers").ok_or_else(|| Refused::new("missing_value", "other_lawyers"))?;
     if !others.is_empty() {
         blocks.push(para_block(line("TO:", Align::Left, CharProps::default())));

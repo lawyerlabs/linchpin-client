@@ -215,3 +215,14 @@ fn the_same_input_gives_the_same_file() {
     let values = case.values();
     assert!(build(&case.input(&values)).unwrap() == build(&case.input(&values)).unwrap());
 }
+
+#[test]
+fn the_signature_block_stays_on_one_page() {
+    let doc = Case::new("statement_of_claim").built();
+    let all = paragraphs(&doc.body);
+    let first = all.iter().position(|p| text(p).starts_with("Date: ")).unwrap();
+    let last = first + all[first..].iter().position(|p| text(p).starts_with("Lawyer for the ")).unwrap();
+    assert!(last > first + 5);
+    assert!(all[first..last].iter().all(|p| p.props.keep_next == Some(true)));
+    assert_ne!(all[last].props.keep_next, Some(true), "the list of other lawyers can go to the next page");
+}
