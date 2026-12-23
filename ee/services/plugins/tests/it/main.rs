@@ -780,7 +780,21 @@ async fn version_switch_is_refused_while_an_undeclared_key_is_saved() {
     approval["manifest_sha256"] = json!(next);
     approval["backend"]["destination"] = json!(Synthetic(f.flags.clone()).destination(PACKAGE));
     assert_eq!(f.approve(&next, &approval).await, 204);
-    assert_ne!(f.enable(&next).await, 204);
+    assert_eq!(f.enable(&next).await, 409);
+    // The folder lists its files but does not let the service inspect them.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let vault = f.db.parent().unwrap().join("plugin-keys");
+        std::fs::set_permissions(&vault, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let switched = f.enable(&next).await;
+        let deleted = f.call("DELETE", &format!("{MANAGE}/{PACKAGE}/keys/api_key"), ADMIN, "", None).await.0;
+        let status = f.call("GET", &format!("{MANAGE}/{PACKAGE}/keys"), ADMIN, "", None).await.0;
+        let run = f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0;
+        std::fs::set_permissions(&vault, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!((switched, deleted, status, run), (503, 503, 503, 503));
+        assert_eq!(f.flags.calls.load(SeqCst), 0);
+    }
     assert_eq!(f.call("DELETE", &format!("{MANAGE}/{PACKAGE}/keys/api_key"), ADMIN, "", None).await.0, 204);
     assert_eq!(f.enable(&next).await, 204);
     assert!(key_files(&f.db).is_empty());

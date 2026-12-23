@@ -193,7 +193,7 @@ impl Service {
             return Err(Failure::NotFound);
         }
         // Repeating an unfinished change succeeds even when the file is already gone.
-        if !self.vault.has(package, secret) && !self.store.key_changing(package, secret)? {
+        if !self.vault.has(package, secret)? && !self.store.key_changing(package, secret)? {
             return Err(Failure::NotFound);
         }
         self.store.begin_key_change(&actor, package, secret, "key_delete_requested")?;
@@ -209,7 +209,7 @@ impl Service {
             .map(|(id, _)| {
                 let status = if self.store.key_changing(package, &id)? {
                     "incomplete"
-                } else if self.vault.has(package, &id) {
+                } else if self.vault.has(package, &id)? {
                     "configured"
                 } else {
                     "missing"
@@ -254,8 +254,7 @@ impl Service {
         let actor = self.boundary.authenticate(bearer, PluginOperation::List, Phase::Admission)?;
         let (install, manifest) = self.authorize_access(package, &actor)?;
         let raw = serde_json::from_slice::<Value>(&install.manifest).map_err(|_| Failure::Unavailable)?;
-        let setup_required =
-            self.store.changing(package)? || vault::secret_ids(&manifest).into_iter().any(|(id, required)| required && !self.vault.has(package, &id));
+        let setup_required = !self.keys_ready(package, &manifest)?;
         Ok(json!({"manifest": raw, "destination": self.boundary.destination(package), "setup_required": setup_required}))
     }
 
@@ -274,14 +273,24 @@ impl Service {
 
     fn authorize_package(&self, package: &str, actor: &str) -> Outcome<(ActiveInstall, Manifest)> {
         let context = self.authorize_access(package, actor)?;
-        if self.store.changing(package)? {
-            return Err(Failure::SetupRequired);
-        }
-        // Presence only: the key itself never enters dispatch; delivery is a runner contract.
-        if vault::secret_ids(&context.1).into_iter().any(|(id, required)| required && !self.vault.has(package, &id)) {
+        if !self.keys_ready(package, &context.1)? {
             return Err(Failure::SetupRequired);
         }
         Ok(context)
+    }
+
+    /// Every required key is saved and no key change is unfinished.
+    /// Presence only: the key itself never enters dispatch; delivery is a runner contract.
+    fn keys_ready(&self, package: &str, manifest: &Manifest) -> Outcome<bool> {
+        if self.store.changing(package)? {
+            return Ok(false);
+        }
+        for (id, required) in vault::secret_ids(manifest) {
+            if required && !self.vault.has(package, &id)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn confirm(&self, bearer: &str, package: &str, action: &str, raw: &[u8]) -> Outcome<String> {

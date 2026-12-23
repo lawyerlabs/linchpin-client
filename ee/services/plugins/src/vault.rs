@@ -41,8 +41,13 @@ pub(crate) fn root_for(database: &Path) -> Outcome<PathBuf> {
     Ok(parent_of(database).join("plugin-keys"))
 }
 
-fn has_content(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() > 0)
+/// Only an absent or empty file counts as no key. Other errors stay errors.
+fn has_content(path: &Path) -> Outcome<bool> {
+    match fs::metadata(path) {
+        Ok(file) => Ok(file.len() > 0),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(Failure::Unavailable),
+    }
 }
 
 /// Removes a file if it exists. Empties it first: if a power loss restores the
@@ -164,7 +169,12 @@ impl FileKeyVault {
     /// A saved key that this manifest does not declare.
     pub(crate) fn has_undeclared(&self, package: &str, manifest: &linchpin_plugin_contract::Manifest) -> Outcome<bool> {
         let declared: Vec<PathBuf> = secret_ids(manifest).iter().map(|(id, _)| self.file(package, id)).collect();
-        Ok(self.package_files(package)?.iter().any(|path| has_content(path) && !declared.contains(&path.with_extension(""))))
+        for path in self.package_files(package)? {
+            if !declared.contains(&path.with_extension("")) && has_content(&path)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Matches the package hash; package input is never followed as a path.
@@ -187,7 +197,7 @@ impl FileKeyVault {
         ensure_dir(&self.root)?;
         write_atomic(&self.file(package, secret), value)
     }
-    pub(crate) fn has(&self, package: &str, secret: &str) -> bool {
+    pub(crate) fn has(&self, package: &str, secret: &str) -> Outcome<bool> {
         has_content(&self.file(package, secret))
     }
     pub(crate) fn delete(&self, package: &str, secret: &str) -> Outcome<()> {
@@ -210,15 +220,16 @@ impl FileKeyVault {
         if self.root.is_dir() { sync_dir(&self.root).map_err(|_| Failure::Unavailable) } else { Ok(()) }
     }
     pub(crate) fn project_existing(&self) -> Outcome<()> {
-        if self.mount.is_some() && !self.has(CANLII_PACKAGE, CANLII_SECRET) {
+        if self.mount.is_none() {
+            return Ok(());
+        }
+        if !self.has(CANLII_PACKAGE, CANLII_SECRET)? {
             return self.unproject();
         }
-        if self.mount.is_some() && self.has(CANLII_PACKAGE, CANLII_SECRET) {
-            let value = fs::read_to_string(self.file(CANLII_PACKAGE, CANLII_SECRET)).map_err(|_| Failure::Unavailable)?;
-            validate_value(value.trim_end_matches(['\r', '\n']))?;
-            self.project(value.trim_end_matches(['\r', '\n']))?;
-        }
-        Ok(())
+        let value = fs::read_to_string(self.file(CANLII_PACKAGE, CANLII_SECRET)).map_err(|_| Failure::Unavailable)?;
+        let value = value.trim_end_matches(['\r', '\n']);
+        validate_value(value)?;
+        self.project(value)
     }
 }
 
