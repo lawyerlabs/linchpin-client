@@ -5,6 +5,10 @@ approved decisions 5 and 6 on the same date. Not implemented. This record
 authorizes no implementation merge, licence issuance, payment, deployment or use
 of real client data.
 
+**Amended:** 2026-12-22, on the operator's instruction. Decisions 1, 7, 8 and 9
+now separate the document layout from its content. The operator accepts the
+amendment by approving its PR.
+
 **Date:** 2026-12-22
 
 **Issue:** lawyerlabs/linchpin-ops#80, part of lawyerlabs/linchpin-ops#79
@@ -44,7 +48,7 @@ Current records do not allow Draft:
 
 ### 1. Scope of the first release
 
-Draft prepares Ontario civil court documents. The first set is:
+Draft prepares Ontario civil court documents. The first release needs these six:
 
 1. statement of claim
 2. statement of defence
@@ -52,6 +56,9 @@ Draft prepares Ontario civil court documents. The first set is:
 4. notice of application
 5. affidavit
 6. factum
+
+A release can include more court documents from the LegalX library, if each one is
+approved under decision 8 and uses the existing layout parts.
 
 Draft fills in the shared details, standard wording, signature block and
 backsheet, where the document needs them. Staff write the facts, claims and
@@ -68,7 +75,7 @@ matter, court e-filing, live co-editing and mobile editing.
   with the signed-in person's access.
 - An administrator manages Draft in **Admin, External Plugins**: activation,
   approval, staff access, disable, uninstall and audit.
-- Draft's pages, service, editor and templates are part of the signed Linchpin
+- Draft's pages, service, editor, layout and content are part of the signed Linchpin
   release. Installation turns them on. It downloads no code and does not use the
   plugin runner.
 - The app plugin signature uses its own key and signature domain. It does not
@@ -157,7 +164,16 @@ administrator confirms a link. Access by matter needs a later decision.
 
 ### 7. Documents, versions and limits
 
-- The DOCX is the only editable copy of the text after the editor saves it.
+- After the editor saves a document, its DOCX is the only source of the text that
+  staff write.
+- The saved field values are the source of the layout parts and the named fields.
+  These are locked in the editor. Staff change them in the right panel.
+- **Apply** saves the document, then the Draft service rebuilds the layout parts
+  and updates the named fields. It does not change other text. The result is a
+  new revision, and the earlier version stays recoverable.
+- Apply needs the current revision. If a layout part or a named field is missing
+  or damaged, Apply refuses, names the problem and changes nothing.
+- Apply uses the `draft.document.save` operation. It adds no new permission.
 - Keep the last 20 versions of each draft. Automatic saves do not count.
 - Keep drafts until staff delete them. A deleted draft or proceeding can be
   recovered for 30 days. Then the service deletes it permanently. A copy can
@@ -170,19 +186,44 @@ administrator confirms a link. Access by matter needs a later decision.
 - Audit events hold the person, time, action, draft or proceeding ID, and result.
   They never hold document text, party names or file names.
 
-### 8. Templates
+### 8. Layout and content
 
-- LegalX holds the master templates. Each Linchpin release includes a fixed copy
-  of the approved versions. Draft does not contact LegalX to create a document,
-  so staff need no LegalX sign-in.
-- A release includes a template only if an Ontario lawyer approved that exact
-  version against the current official form and rules. The record holds the
-  template ID, version, form version, reviewer, approval date and SHA-256 digest.
-- Remove client data and hidden file data before review.
-- Each document records its template ID and version. A template change does not
-  change existing documents.
-- A template correction needs a new Linchpin release. Draft must let staff see
-  the date of the form version that a template uses.
+A court document has two sources:
+
+| Part | Source |
+|---|---|
+| **Layout:** court heading, parties, signature block, jurat and backsheet | Shared layout parts in Linchpin, filled from the field values |
+| **Content:** headings, prescribed wording, starting paragraphs and prompts | Approved JSON from LegalX |
+
+- LegalX is the master library for content only. It holds no layout, finished
+  document or client data. The JSON format is `court-template/v1`.
+- The content names the layout parts that it needs. Draft refuses content that
+  names an unknown part, block type or field.
+- The Draft service builds the DOCX with the shared `craft-docx` library, at the
+  same version as the editor. Do not write a second DOCX writer.
+- Each layout part and named field is a locked content control with a fixed tag.
+  Prescribed wording is also locked.
+- Each Linchpin release includes a fixed copy of the approved content. Draft does
+  not contact LegalX to create a document, so staff need no LegalX sign-in.
+- A release includes a document type only if an Ontario lawyer approved the exact
+  content, the layout parts that it uses and one finished example. The check is
+  against the current official form and rules.
+- The record holds the template ID, version, form version, layout version,
+  reviewer, approval date and SHA-256 digests.
+- Content must hold no client data and no stored field values.
+- Each document records its template ID, version and layout version. A later
+  change to the content or layout does not change existing documents. Apply uses
+  the recorded layout version, so a release must keep earlier layout versions.
+- A correction needs a new Linchpin release. Draft must let staff see the date of
+  the form version that a document uses.
+
+**Known limit:** the locks apply in the editor. Staff can remove them in Microsoft
+Word after a download.
+
+**First gate:** before other work uses this design, a test must build an affidavit
+with a court heading, jurat and backsheet, and several parties. Apply must change
+the parties and keep the staff text. The file must open in the editor and in
+Microsoft Word without a repair message. If the test fails, review this decision.
 
 ### 9. The editor page
 
@@ -191,8 +232,8 @@ This narrows ADR 0014 decision 5 for one page.
 - Only the Draft editor page can load the editor module. All other Draft pages
   are server-rendered HTML.
 - The only added JavaScript is the generated module loader and a small, reviewed
-  bridge for open, save, status and errors. It comes from the same origin, and it
-  has no framework.
+  bridge for open, save, Apply, status and errors. It comes from the same
+  origin, and it has no framework.
 - Editor files have content-hashed names and are compressed. The browser's normal
   cache can keep them. The service worker does not cache them, or any Draft page
   or response.
@@ -205,6 +246,9 @@ This narrows ADR 0014 decision 5 for one page.
   accepted this for now. All tasks outside the canvas must work with only a
   keyboard.
 - If the editor cannot start, the page says so and still offers the Word file.
+- The right panel is server-rendered HTML with the document's fields. After Apply,
+  the editor opens the new revision. **Known limit:** this clears the Undo history
+  and the cursor position. Updates while staff type are not in the first release.
 
 ### 10. What the browser can store
 
@@ -258,6 +302,7 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 | Stolen server disk | Data is encrypted at rest. | The key is on the same server. Full control of the server gives access. |
 | False app plugin | A Linchpin signature is required, and upload of an app plugin is refused. | Theft of the signing key. Keep it separate and rotate it. |
 | Too much access through a link | A separate Draft link, a warning and an audit event. | The known risk in decision 5. |
+| Apply damages staff text | Apply changes only tagged parts, refuses a damaged document and keeps the earlier version. | A library defect is possible. |
 | Wrong or old court form | Lawyer approval, a version record and a visible form date. | Rules can change between releases. |
 
 ## Alternatives rejected
@@ -271,6 +316,12 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
   the firm's stack.
 - **Read templates live from LegalX.** Deferred. It needs staff sign-in, and a
   LegalX outage would stop new documents. Its benefit is faster corrections.
+- **Keep one master Word file for each document.** Rejected. Each file repeats the
+  heading and backsheet, so one correction needs many edits and many reviews.
+- **Store layout in LegalX.** Rejected. LegalX holds text, and its other users do
+  not need court layout.
+- **Update fields while staff type.** Deferred. The editor has no command to set
+  ordinary text in every field with the same tag.
 - **Access by matter.** Deferred by the operator to a later release.
 - **Use only Word on the desktop.** Rejected. It leaves copies of client files on
   staff computers and does not reuse case details.
@@ -284,7 +335,10 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 - The licensing service must issue `draft` receipts. This needs separate approval.
 - Existing `external_plugins` receipts and all other plugins do not change.
 - The first visit downloads about 40 MB.
-- A lawyer must review every template again when a form or rule changes.
+- A lawyer must review the affected content or layout again when a form or rule
+  changes. One layout correction applies to every document type.
+- LegalX must store court content as ordered blocks. The current corpus must be
+  extracted again from Word.
 
 ## Verification
 
@@ -307,8 +361,11 @@ Draft can receive real client data only after all of these pass:
 9. An uploaded, altered or unsigned app plugin is refused.
 10. Drafts, versions, proceedings and the key survive a restore on other
     hardware.
-11. Every included template has a recorded lawyer approval and a matching digest.
-12. The full flow passes in Microsoft Edge on Windows with synthetic data.
+11. Every included content file and layout part has a recorded lawyer approval and
+    a matching digest.
+12. Apply changes only the layout parts and named fields. All staff text and its
+    formatting stay the same. A damaged document is refused and not changed.
+13. The full flow passes in Microsoft Edge on Windows with synthetic data.
 
 lawyerlabs/linchpin-ops#79 holds the detailed criteria. If the two differ, this
 record governs until #79 is updated.
