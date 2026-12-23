@@ -9,8 +9,8 @@ wording. A lawyer approved the shared field list on 2026-12-23 (lawyerlabs/linch
 | File | Purpose |
 |---|---|
 | `contract-v1.json` | The only list of shared fields and layout parts |
-| `release/release.json` | The approved content in this Linchpin release |
-| `release/templates/` | Exact copies of approved LegalX files, when there are any |
+| `release/release.json` | The content in this Linchpin release |
+| `release/templates/` | Exact copies of LegalX files, when there are any |
 | `fixtures/` | Synthetic content, one proceeding, and values that must be refused |
 | `ee/crates/draft-contract` | Reads these files and applies every rule below |
 
@@ -135,7 +135,7 @@ The JSON shape is `court-template/v1`, which LegalX defines. The first shape of 
 printed text. Draft adds these rules:
 
 1. The court level is `onsc`.
-2. An approved file has a form version date and an `https` source, also when the document has no form
+2. A file in a release has a form version date and an `https` source, also when the document has no form
    number.
 3. No number in the file has a fraction, because the two digest writers can differ.
 
@@ -157,10 +157,15 @@ and matter type code can change without a new approval.
 }
 ```
 
-To add approved content:
+`approval` is absent until a lawyer approves the layout and one finished example. The file itself has
+`review_status` `unreviewed` and no `review` until a lawyer approves the content. A file or entry that
+claims an approval must have a complete one that matches.
 
-1. Copy the reviewed LegalX file to `release/templates/<slug>.v<version>.json`. Do not format it again.
-2. Build one finished example with synthetic values. A lawyer approves that exact file.
+To add content:
+
+1. Copy the LegalX file to `release/templates/<slug>.v<version>.json`. Do not format it again.
+2. Build one finished example with synthetic values and examine it. If a lawyer approves that exact
+   file, record the approval.
 3. Add the entry. Set `offered` to `false` on the earlier version, and keep its file.
 4. Run `cargo test -p linchpin-draft-contract --locked`.
 

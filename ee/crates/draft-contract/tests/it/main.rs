@@ -132,7 +132,7 @@ fn approved_fixtures_pass_with_the_digest_that_legalx_computed() {
     for kind in TYPES {
         let t = Template::read(&c, &template_bytes(kind)).unwrap();
         assert_eq!(t.document_type, kind);
-        assert_eq!(t.approved().unwrap().content_sha256, t.content_sha256, "{kind}");
+        assert_eq!(t.approved().unwrap().unwrap().content_sha256, t.content_sha256, "{kind}");
     }
 }
 
@@ -158,7 +158,7 @@ fn library_text_can_change_without_a_new_approval_and_limits_hold() {
     for key in ["name", "description", "matter_type_code"] {
         file["template"][key] = json!("22");
     }
-    Template::read(&c, file.to_string().as_bytes()).unwrap().approved().unwrap();
+    assert!(Template::read(&c, file.to_string().as_bytes()).unwrap().approved().unwrap().is_some());
 
     let block = file["blocks"][2].clone();
     let add = |file: &mut Value, n: usize| {
@@ -186,9 +186,9 @@ fn each_invalid_template_fails_for_its_own_reason() {
         v["patch"].as_array().unwrap().iter().for_each(|p| patch(&mut file, p));
         let read = Template::read(&c, file.to_string().as_bytes());
         let result = if v["approval"] == true {
-            read.unwrap_or_else(|e| panic!("{}: {e}", v["name"])).approved().cloned()
+            read.unwrap_or_else(|e| panic!("{}: {e}", v["name"])).approved().map(|a| a.cloned())
         } else {
-            read.map(|_| unreachable!("{} was accepted", v["name"]))
+            read.map(|_| -> Option<_> { unreachable!("{} was accepted", v["name"]) })
         };
         assert_eq!(result.unwrap_err().code, v["code"], "{}", v["name"]);
     }
@@ -389,7 +389,7 @@ fn fixtures(path: &str) -> Option<Vec<u8>> {
 }
 
 #[test]
-fn a_release_holds_only_approved_unchanged_content() {
+fn a_release_holds_only_unchanged_content_and_valid_approvals() {
     let release = read(&[entry()], fixtures).unwrap();
     assert_eq!(release.offered().count(), 1);
     assert_eq!(release.document(&slug("affidavit"), 1).unwrap().layout["jurat"], 1);
@@ -413,7 +413,7 @@ fn a_release_holds_only_approved_unchanged_content() {
     assert_eq!(read(&[entry(), entry()], fixtures).unwrap_err(), "duplicate_version");
     assert_eq!(Release::read(&Contract::load().unwrap(), br#"{"schema":"draft-release/v2","documents":[]}"#, fixtures).unwrap_err().code, "schema");
 
-    // The digest in the list is right, but the file is for another version or has no approval.
+    // The digest in the list is right, but the file is for another version or its approval does not match.
     let changed = |path: &str, value: Value, version: u32| {
         let mut file: Value = serde_json::from_slice(&template_bytes("affidavit")).unwrap();
         patch(&mut file, &json!({"set": path, "value": value}));
@@ -426,6 +426,32 @@ fn a_release_holds_only_approved_unchanged_content() {
     assert_eq!(changed("/template/review_status", json!("reviewed"), 2), "wrong_file");
     assert_eq!(changed("/template/review_status", json!("unreviewed"), 1), "not_reviewed");
     assert_eq!(changed("/template/metadata/title", json!("CHANGED"), 1), "changed_after_review");
+}
+
+#[test]
+fn content_without_a_review_can_ship_but_must_name_its_source() {
+    let mut file: Value = serde_json::from_slice(&template_bytes("affidavit")).unwrap();
+    file["template"]["review_status"] = json!("unreviewed");
+    file["template"]["metadata"].as_object_mut().unwrap().remove("review");
+    let ship = |file: &Value| {
+        let bytes = file.to_string().into_bytes();
+        let mut e = entry();
+        e["file_sha256"] = json!(hex(&bytes));
+        e.as_object_mut().unwrap().remove("approval");
+        read(&[e], |_| Some(bytes.clone()))
+    };
+    let release = ship(&file).unwrap();
+    let document = release.offered().next().unwrap();
+    assert!(document.approval.is_none() && document.template.approved().unwrap().is_none(), "the record claims no review");
+
+    let mut claims = file.clone();
+    claims["template"]["review_status"] = json!("reviewed");
+    assert_eq!(ship(&claims).unwrap_err(), "not_reviewed");
+    for (key, code) in [("version_date", "form_version"), ("source_url", "form_source")] {
+        let mut file = file.clone();
+        file["template"]["metadata"]["form"].as_object_mut().unwrap().remove(key);
+        assert_eq!(ship(&file).unwrap_err(), code);
+    }
 }
 
 #[test]
@@ -448,7 +474,7 @@ fn an_earlier_version_stays_readable_but_only_one_is_offered() {
     assert_eq!(release.offered().map(|d| d.template.version).collect::<Vec<_>>(), [2]);
 }
 
-/// The content that ships. It has no documents until a lawyer approves the first ones.
+/// The content that ships.
 #[test]
 fn the_shipped_release_is_complete_and_has_no_synthetic_content() {
     let root = dir().join("release");
