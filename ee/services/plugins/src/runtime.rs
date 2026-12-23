@@ -32,6 +32,11 @@ pub struct Config {
     receipt_file: PathBuf,
     receipt_keys: BTreeMap<String, String>,
     backends: BTreeMap<String, BackendConfig>,
+    /// Operator-owned directory bind-mounted read-only into only the
+    /// operator-started CanLII container. The plugin service projects
+    /// `firm.canlii`/`api_key` there; nothing else is projected.
+    #[serde(default)]
+    pub canlii_key_mount: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
