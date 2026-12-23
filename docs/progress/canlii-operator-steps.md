@@ -142,7 +142,9 @@ An administrator does these steps in the app, in Settings, External Plugins.
 
 ## 9. First lookup
 
-> **Warning:** A lookup sends a request to CanLII. Do this step only after the approval of a live CanLII call.
+> **Warning:** A lookup sends a request to CanLII. Do this step only after the approval of a live CanLII call and of a real key.
+
+Save the real key first, as in step 8. With a synthetic key, CanLII gives no usable answer and the page shows "No result".
 
 1. The staff member opens Plugins, then CanLII research. This sends nothing to CanLII.
 2. The staff member enters a database ID and a case ID, and runs the case lookup.

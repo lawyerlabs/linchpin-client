@@ -159,6 +159,22 @@ struct FullRun {
     path: std::path::PathBuf,
     upstream: FakeCanlii,
     secrets: Vec<String>,
+    /// Each receipt that was installed during the run.
+    receipts: Mutex<Vec<String>>,
+}
+
+/// Removes the fake key from the query of each `http://127.0.0.1:<port>/v1/…` address, and nothing else.
+fn without_address_key(log: &str) -> String {
+    let mut parts = log.split("http://127.0.0.1:");
+    let mut kept = parts.next().unwrap_or("").to_owned();
+    for part in parts {
+        let end = part.find(|c: char| c.is_whitespace() || c == '"').unwrap_or(part.len());
+        let (address, rest) = part.split_at(end);
+        let address = if address.contains("/v1/") { address.replace(&format!("?api_key={FAKE_KEY}"), "?api_key=") } else { address.into() };
+        kept.push_str(&address);
+        kept.push_str(rest);
+    }
+    kept
 }
 
 impl FullRun {
@@ -186,7 +202,7 @@ impl FullRun {
         }));
         state.members = Some(Arc::new(super::plugins::Directory));
         state.licence = Some(Arc::new(LicenceState { authority, fingerprint: CREDENTIAL.into() }));
-        Self { _dir: dir, _wire: wire, state, path, upstream, secrets }
+        Self { _dir: dir, _wire: wire, state, path, upstream, secrets, receipts: Mutex::default() }
     }
 
     fn synthetic() -> Self {
@@ -205,16 +221,14 @@ impl FullRun {
         // The CanLII backend is a separate program without a logger. Here it shares this process, and `ureq`
         // writes a full request address at trace level. Remove only the key in an address of a fake server.
         // The two tests share this log, so the address can be from the other one.
-        let address = |line: &str| {
-            if line.contains("http://127.0.0.1:") && line.contains("/v1/") {
-                line.replace(&format!("api_key={FAKE_KEY}"), "api_key=")
-            } else {
-                line.into()
-            }
-        };
-        let logged = logs().lock().unwrap().lines().map(address).collect::<Vec<String>>().join("\n");
-        let installed = std::fs::read_to_string(&self.path).ok();
-        for secret in self.secrets.iter().map(String::as_str).chain([FAKE_KEY, DELEGATED, STAFF]).chain(installed.as_deref()) {
+        let logged = without_address_key(&logs().lock().unwrap());
+        let mut receipts = self.receipts.lock().unwrap();
+        if let Ok(installed) = std::fs::read_to_string(&self.path)
+            && !receipts.contains(&installed)
+        {
+            receipts.push(installed);
+        }
+        for secret in self.secrets.iter().map(String::as_str).chain([FAKE_KEY, DELEGATED, STAFF]).chain(receipts.iter().map(String::as_str)) {
             let places = [("body", &seen.body), ("headers", &seen.headers), ("logs", &logged)];
             for (place, text) in places {
                 // Names the synthetic value by its start only, because the receipt can be a real test receipt.
@@ -413,6 +427,17 @@ async fn full_run_from_activation_to_a_canlii_lookup() {
     let run = FullRun::synthetic();
     full_run(&run, &[CODE.into(), CODE.into()], Some(token("expired"))).await;
     run.stop();
+}
+
+#[test]
+fn the_log_check_permits_the_key_only_in_a_fake_server_address() {
+    let address = format!("http://127.0.0.1:9/v1/caseBrowse/en/onsc/1/?api_key={FAKE_KEY}");
+    assert!(!without_address_key(&format!("GET {address} sent")).contains(FAKE_KEY));
+    for leak in
+        [format!("GET {address} body api_key={FAKE_KEY}"), format!("?api_key={FAKE_KEY}"), format!("http://127.0.0.1:9/other?api_key={FAKE_KEY}")]
+    {
+        assert!(without_address_key(&leak).contains(FAKE_KEY), "{leak}");
+    }
 }
 
 #[tokio::test]
