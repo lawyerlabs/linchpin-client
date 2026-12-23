@@ -26,6 +26,8 @@ media-element checks against the mounted routes.
 |---|---|
 | Chrome 157.0.8103.38, Linux | Recorded for over 30 seconds. Before opening, the centre stayed unchanged. After Stop and explicit opening, the native player advanced, sought to 1.5 seconds, and selected the second WAV at the 0:30 offset. |
 | Edge 142.0.3595.94, Linux | Recorded, stopped, searched, explicitly opened the transcript, played the audio, and sought to 1.5 seconds. |
+| Chrome 113.0.5672.136, Android 14 emulator | Searched for the transcript recorded in desktop Chrome, opened it explicitly, played it, and sought to 1.5 seconds. The browser requested WAV byte ranges. The player fit the mobile pane and Close restored the centre. |
+
 
 Both desktop browsers restored the prior centre content on Close, surfaced
 microphone denial, and handled a failed upload without completing a
@@ -39,6 +41,8 @@ preprocessing adds padding beyond the encoder window. The shared backend
 now caps padded mel frames at the configured encoder window and refuses
 audio longer than one input window. The Chrome recording and second
 timestamp above passed with this fix.
+
+Android verification used the Chrome app bundled in the Google Play emulator image. The device build reported Android 14. The check covered playback of existing audio.
 
 Local browser driver, evidence JSON, and screenshots are under
 `/mnt/seagate/romeshh/tmp/capture-browsers.p6THCl`. The mounted test provides
