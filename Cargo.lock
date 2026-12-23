@@ -4939,6 +4939,7 @@ dependencies = [
  "linchpin-assistant",
  "linchpin-auth-client",
  "linchpin-canlii-plugin",
+ "linchpin-draft-contract",
  "linchpin-guard",
  "linchpin-llm",
  "linchpin-llm-openai",

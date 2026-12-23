@@ -37,6 +37,10 @@ pub enum SettingsError {
     Io(String),
     /// Input refused before any write (bad name or actor).
     Invalid(&'static str),
+    /// Input refused before any write; message names the field, never a value.
+    InvalidMsg(String),
+    /// Lawyer was removed or changed since the page was shown.
+    Stale,
     /// The new record would exceed `MAX_RECORD`. Refused before any write; the stored record is unchanged.
     TooLarge,
 }
@@ -48,6 +52,8 @@ impl std::fmt::Display for SettingsError {
             Self::Corrupt => f.write_str("firm settings record is corrupt"),
             Self::Io(e) => write!(f, "firm settings I/O: {e}"),
             Self::Invalid(why) => f.write_str(why),
+            Self::InvalidMsg(m) => f.write_str(m),
+            Self::Stale => f.write_str("that lawyer has changed or been removed"),
             Self::TooLarge => f.write_str("firm settings record would exceed the storage cap"),
         }
     }
@@ -80,6 +86,53 @@ pub struct FirmSettings {
     /// Append-only audit of invitation-text changes and resets. Text is not stored here.
     #[serde(default)]
     pub invite_history: Vec<InviteChange>,
+    /// Firm address (lines). Validated with the Draft contract's `lawyer_address`.
+    #[serde(default)]
+    pub firm_address: Option<String>,
+    /// Lawyers on the firm roster.
+    #[serde(default)]
+    pub lawyers: Vec<Lawyer>,
+    /// Append-only audit of firm-details changes. Values are not stored here.
+    #[serde(default)]
+    pub details_history: Vec<FirmDetailsChange>,
+}
+
+/// Maximum number of lawyers on the roster.
+pub const MAX_LAWYERS: usize = 50;
+
+/// One lawyer on the firm roster.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Lawyer {
+    pub id: String,
+    pub name: String,
+    pub lso_number: String,
+    pub phone: String,
+    pub email: String,
+}
+
+/// Lawyer values without an id, as submitted and as expected at review time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LawyerDraft {
+    pub name: String,
+    pub lso_number: String,
+    pub phone: String,
+    pub email: String,
+}
+
+impl LawyerDraft {
+    pub fn from_lawyer(l: &Lawyer) -> Self {
+        Self { name: l.name.clone(), lso_number: l.lso_number.clone(), phone: l.phone.clone(), email: l.email.clone() }
+    }
+    pub fn to_lawyer(&self, id: String) -> Lawyer {
+        Lawyer { id, name: self.name.clone(), lso_number: self.lso_number.clone(), phone: self.phone.clone(), email: self.email.clone() }
+    }
+}
+
+/// One firm-details change. Values are not kept; only who and when.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FirmDetailsChange {
+    pub actor: String,
+    pub changed_at: chrono::DateTime<chrono::Utc>,
 }
 
 /// One firm-name change. The name itself is not kept; only who and when.
@@ -183,6 +236,88 @@ impl FirmSettingsStore {
         self.commit(next)
     }
 
+    /// Sets the firm address (contract `lawyer_address`), appending history. Refuses before any write.
+    pub fn set_firm_address(&self, address: &str, actor: &str) -> Result<FirmSettings, SettingsError> {
+        let address = normalize_address(address);
+        validate_contract(&[("lawyer_address", address.clone())])?;
+        validate_actor(actor).map_err(SettingsError::Invalid)?;
+        let _guard = self.write.lock().map_err(|_| SettingsError::Io("settings lock poisoned".to_owned()))?;
+        let mut next = self.read()?;
+        next.firm_address = Some(address);
+        next.details_history.push(FirmDetailsChange { actor: actor.to_owned(), changed_at: system_now()? });
+        self.commit(next)
+    }
+
+    /// Adds a lawyer, returning the new settings and the opaque id. Refuses before any write.
+    pub fn add_lawyer(&self, name: &str, lso_number: &str, phone: &str, email: &str, actor: &str) -> Result<(FirmSettings, String), SettingsError> {
+        let values = lawyer_values(name, lso_number, phone, email);
+        validate_contract(&values)?;
+        validate_actor(actor).map_err(SettingsError::Invalid)?;
+        let _guard = self.write.lock().map_err(|_| SettingsError::Io("settings lock poisoned".to_owned()))?;
+        let mut next = self.read()?;
+        if next.lawyers.len() >= MAX_LAWYERS {
+            return Err(SettingsError::InvalidMsg("The lawyer list is full.".to_owned()));
+        }
+        let mut raw = [0u8; 16];
+        getrandom::fill(&mut raw).map_err(|e| SettingsError::Io(format!("getrandom: {e}")))?;
+        let id: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        next.lawyers.push(Lawyer {
+            id: id.clone(),
+            name: values[0].1.to_owned(),
+            lso_number: values[1].1.to_owned(),
+            phone: values[2].1.to_owned(),
+            email: values[3].1.to_owned(),
+        });
+        next.details_history.push(FirmDetailsChange { actor: actor.to_owned(), changed_at: system_now()? });
+        Ok((self.commit(next)?, id))
+    }
+
+    /// Replaces one lawyer only if its stored values still equal `expected`. `Stale` on mismatch.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_lawyer(
+        &self,
+        id: &str,
+        expected: &Lawyer,
+        name: &str,
+        lso_number: &str,
+        phone: &str,
+        email: &str,
+        actor: &str,
+    ) -> Result<FirmSettings, SettingsError> {
+        let values = lawyer_values(name, lso_number, phone, email);
+        validate_contract(&values)?;
+        validate_actor(actor).map_err(SettingsError::Invalid)?;
+        let _guard = self.write.lock().map_err(|_| SettingsError::Io("settings lock poisoned".to_owned()))?;
+        let mut next = self.read()?;
+        let Some(current) = next.lawyers.iter_mut().find(|l| l.id == id) else { return Err(SettingsError::Stale) };
+        if current != expected {
+            return Err(SettingsError::Stale);
+        }
+        *current = Lawyer {
+            id: id.to_owned(),
+            name: values[0].1.to_owned(),
+            lso_number: values[1].1.to_owned(),
+            phone: values[2].1.to_owned(),
+            email: values[3].1.to_owned(),
+        };
+        next.details_history.push(FirmDetailsChange { actor: actor.to_owned(), changed_at: system_now()? });
+        self.commit(next)
+    }
+
+    /// Removes one lawyer only if its stored values still equal `expected`. `Stale` on mismatch.
+    pub fn remove_lawyer(&self, id: &str, expected: &Lawyer, actor: &str) -> Result<FirmSettings, SettingsError> {
+        validate_actor(actor).map_err(SettingsError::Invalid)?;
+        let _guard = self.write.lock().map_err(|_| SettingsError::Io("settings lock poisoned".to_owned()))?;
+        let mut next = self.read()?;
+        let Some(pos) = next.lawyers.iter().position(|l| l.id == id) else { return Err(SettingsError::Stale) };
+        if next.lawyers[pos] != *expected {
+            return Err(SettingsError::Stale);
+        }
+        next.lawyers.remove(pos);
+        next.details_history.push(FirmDetailsChange { actor: actor.to_owned(), changed_at: system_now()? });
+        self.commit(next)
+    }
+
     /// Encrypts and atomically replaces the record. Caller holds `write`.
     fn commit(&self, next: FirmSettings) -> Result<FirmSettings, SettingsError> {
         let json = to_capped_json(&next)?;
@@ -272,6 +407,43 @@ pub fn validate_actor(s: &str) -> Result<(), &'static str> {
 pub fn validate_invitation(subject: &str, message: &str) -> Result<(), &'static str> {
     crate::invite_template::validate_subject(subject)?;
     crate::invite_template::validate_message(message)
+}
+
+fn normalize_address(s: &str) -> String {
+    s.replace("\r\n", "\n").trim().to_owned()
+}
+
+fn lawyer_values(name: &str, lso_number: &str, phone: &str, email: &str) -> [(&'static str, String); 4] {
+    [
+        ("lawyer_name", name.trim().to_owned()),
+        ("lawyer_lso_number", lso_number.trim().to_owned()),
+        ("lawyer_phone", phone.trim().to_owned()),
+        ("lawyer_email", email.trim().to_owned()),
+    ]
+}
+
+/// Validates required values with the shared Draft contract. Messages name the field only.
+fn validate_contract(values: &[(&str, String)]) -> Result<(), SettingsError> {
+    use linchpin_draft_contract::{Contract, Values};
+    use std::sync::OnceLock;
+    static CONTRACT: OnceLock<Contract> = OnceLock::new();
+    let contract = CONTRACT.get_or_init(|| Contract::load().expect("draft contract is embedded"));
+    let mut map = Values::new();
+    for (key, value) in values {
+        let value = value.as_str();
+        if value.trim().is_empty() {
+            let label = contract.shared(key).map(|f| f.label.as_str()).unwrap_or(key);
+            return Err(SettingsError::InvalidMsg(format!("{label} is required.")));
+        }
+        map.insert((*key).to_owned(), serde_json::Value::String(value.to_owned()));
+    }
+    if let Err(problems) = contract.check_proceeding(&map)
+        && let Some(p) = problems.first()
+    {
+        let label = contract.shared(&p.field).map(|f| f.label.as_str()).unwrap_or("Field");
+        return Err(SettingsError::InvalidMsg(format!("{label} is not valid.")));
+    }
+    Ok(())
 }
 
 fn io(e: std::io::Error) -> SettingsError {
@@ -640,6 +812,56 @@ mod tests {
         let d = store.read().unwrap();
         assert_eq!(d.invite_history.len(), n);
         assert_eq!(d.invite_history.first().map(|h| h.actor.as_str()), Some(actor(0).as_str()));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn legacy_record_without_details_fields_decodes() {
+        let dir = tmpdir();
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        fs::write(&store.path, store.seal(br#"{"firm_name":"Old LLP"}"#).unwrap()).unwrap();
+        let d = store.read().unwrap();
+        assert!(d.firm_address.is_none() && d.lawyers.is_empty() && d.details_history.is_empty());
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn address_and_lawyers_round_trip_and_isolate_edits() {
+        let dir = tmpdir();
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        store.set_firm_address("1 Main St\r\nToronto, ON", "actor-a").unwrap();
+        let (_, id1) = store.add_lawyer("Ada Lovelace", "12345A", "416-555-0100", "ada@example.com", "actor-a").unwrap();
+        let (_, id2) = store.add_lawyer("Grace Hopper", "P67890", "+1 416 555 0101", "grace@example.com", "actor-a").unwrap();
+        let d = FirmSettingsStore::open(&dir).unwrap().read().unwrap();
+        assert_eq!(d.firm_address.as_deref(), Some("1 Main St\nToronto, ON"));
+        assert_eq!(d.lawyers.len(), 2);
+        let first = d.lawyers[0].clone();
+        store.update_lawyer(&id1, &first, "Ada L.", "12345A", "416-555-0100", "ada@example.com", "actor-b").unwrap();
+        let d = store.read().unwrap();
+        assert_eq!(d.lawyers[0].name, "Ada L.");
+        assert_eq!(d.lawyers[1].name, "Grace Hopper");
+        // Stale expected values refuse; removal of the other leaves this one.
+        let current = d.lawyers[0].clone();
+        assert!(matches!(store.update_lawyer(&id1, &first, "X", "12345A", "416-555-0100", "ada@example.com", "actor-b"), Err(SettingsError::Stale)));
+        assert_eq!(store.remove_lawyer(&id2, &d.lawyers[1].clone(), "actor-b").unwrap().lawyers.len(), 1);
+        assert_eq!(store.read().unwrap().lawyers[0], current);
+        assert_eq!(store.read().unwrap().details_history.len(), 5);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn invalid_details_refused_without_write() {
+        let dir = tmpdir();
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        store.set_firm_address("1 Main St", "actor-a").unwrap();
+        let before = fs::read(&store.path).unwrap();
+        assert!(matches!(store.set_firm_address("", "actor-a"), Err(SettingsError::InvalidMsg(_))));
+        assert!(matches!(store.set_firm_address("x".repeat(401).as_str(), "actor-a"), Err(SettingsError::InvalidMsg(_))));
+        assert!(matches!(store.add_lawyer("", "12345A", "416-555-0100", "a@example.com", "actor-a"), Err(SettingsError::InvalidMsg(_))));
+        assert!(matches!(store.add_lawyer("Ada", "bad", "416-555-0100", "a@example.com", "actor-a"), Err(SettingsError::InvalidMsg(_))));
+        assert!(matches!(store.add_lawyer("Ada", "12345A", "123", "a@example.com", "actor-a"), Err(SettingsError::InvalidMsg(_))));
+        assert!(matches!(store.add_lawyer("Ada", "12345A", "416-555-0100", "not-an-email", "actor-a"), Err(SettingsError::InvalidMsg(_))));
+        assert_eq!(fs::read(&store.path).unwrap(), before);
         fs::remove_dir_all(dir).ok();
     }
 
