@@ -11,7 +11,10 @@
 //! | `GET /app/{manifest.webmanifest,sw.js,shell.js,shell.css,offline,icon-*.png}` | — | Public PWA assets |
 //! | `GET /app/` | session | Home |
 //! | `GET /app/profile` | session | Signed-in profile |
-//! | `GET /app/admin` | admin | Admin home: Get started, People, plan and usage, Firm, Mail placeholder |
+//! | `GET /app/admin` | admin | Settings directory only (no forms) |
+//! | `GET /app/settings` | session | Admin: same Settings directory; staff: placeholder |
+//! | `GET /app/admin/firm` | admin | Firm details (firm-name form) |
+//! | `GET /app/admin/plan` | admin | Plan and usage + licence controls |
 //! | `GET /app/admin/onboarding` | admin | Setup guidance |
 //! | `POST /app/admin/{sign,share}/activate` | session | Receipt activation |
 //! | `POST /app/admin/sign/invitation[/reset]` | admin | Firm default invitation subject and message (#384) |
@@ -519,7 +522,9 @@ async fn settings(State(s): State<AppState>, headers: HeaderMap) -> Response {
     // shell navigation fetches with redirect:error). Staff keep the ordinary
     // placeholder and gain no administrator access.
     if is_admin {
-        return admin_directory(State(s), headers).await;
+        // Already gated above with the verified is_admin flag; render directly
+        // so the session exchange runs exactly once.
+        return render_admin_directory(&s, &headers, token, "/app/settings").await;
     }
     let shell = Shell { firm: read_firm_name(&s).await };
     let response = page(StatusCode::OK, "Settings", "settings", &shell, "<h1>Settings</h1><p>Workspace settings are not available yet.</p>");
@@ -913,14 +918,24 @@ type Observation = Result<PlanSnapshot, PlanBridgeError>;
 
 /// Settings directory only: no editable forms and no downstream service
 /// fanout beyond the local firm-name read.
+/// Render the Settings directory after auth has already been resolved.
+/// `current` is the request path; for the `/app/settings` alias no nav link
+/// matches, so no link is marked current for a different URL.
+async fn render_admin_directory(s: &AppState, headers: &HeaderMap, token: String, current: &str) -> Response {
+    let firm = read_firm_name(s).await;
+    let main = format!("<h1>Settings</h1>{}{}", admin_nav(current), settings_directory(s, &firm));
+    // Exactly one current marker, for the actual URL: the rail Settings link
+    // on /app/settings, the admin-nav Settings link on /app/admin.
+    let rail_current = if current == "/app/settings" { "settings" } else { "admin" };
+    navigation(page(StatusCode::OK, "Settings", rail_current, &Shell { firm }, &main), headers, &session_tag(&token))
+}
+
 async fn admin_directory(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let (token, _) = match admin_gate(&s, &headers).await {
         Ok(t) => t,
         Err(r) => return *r,
     };
-    let firm = read_firm_name(&s).await;
-    let main = format!("<h1>Settings</h1>{}{}", admin_nav("/app/admin"), settings_directory(&s, &firm));
-    navigation(page(StatusCode::OK, "Settings", "settings", &Shell { firm }, &main), &headers, &session_tag(&token))
+    render_admin_directory(&s, &headers, token, "/app/admin").await
 }
 
 async fn admin(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -1043,7 +1058,7 @@ const ONBOARDING_SECTIONS: [(&str, &str); 7] = [
     ("/app/admin/email", "Email delivery"),
     ("/app/admin/audit", "Activity & audit"),
     ("/app/admin/system", "System & backups"),
-    ("/app/admin", "Plan & usage"),
+    ("/app/admin/plan", "Plan & usage"),
 ];
 
 fn onboarding_checklist_html() -> String {
@@ -1385,7 +1400,7 @@ async fn firm_name(State(s): State<AppState>, headers: HeaderMap, Form(form): Fo
          <form method=\"post\" action=\"/app/admin/firm/name/confirm\" data-guard>\
          <input type=\"hidden\" name=\"name\" value=\"{}\">\
          <input type=\"hidden\" name=\"review\" value=\"{review}\">\
-         <p><button type=\"submit\">Confirm firm name</button> <a href=\"/app/admin\">Cancel</a></p></form></section>",
+         <p><button type=\"submit\">Confirm firm name</button> <a href=\"/app/admin/firm\">Cancel</a></p></form></section>",
         html_escape(&name),
         html_escape(&name),
     );
@@ -1483,7 +1498,7 @@ async fn invite_review(State(s): State<AppState>, headers: HeaderMap, Form(form)
          <input type=\"hidden\" name=\"subject\" value=\"{}\">\
          <input type=\"hidden\" name=\"message\" value=\"{}\">\
          <input type=\"hidden\" name=\"review\" value=\"{review}\">\
-         <p><button type=\"submit\">Confirm invitation text</button> <a href=\"/app/admin\">Cancel</a></p></form></section>",
+         <p><button type=\"submit\">Confirm invitation text</button> <a href=\"/app/admin/signing\">Cancel</a></p></form></section>",
         html_escape(&subject),
         html_escape(&message),
         html_escape(&subject),
@@ -1539,7 +1554,7 @@ async fn invite_reset(State(s): State<AppState>, headers: HeaderMap) -> Response
          <p>Restore the built-in invitation text as the firm default? The change is recorded in the invitation history.</p>\
          <form method=\"post\" action=\"/app/admin/sign/invitation/reset/confirm\" data-guard>\
          <input type=\"hidden\" name=\"review\" value=\"{review}\">\
-         <p><button type=\"submit\">Confirm reset</button> <a href=\"/app/admin\">Cancel</a></p></form></section>"
+         <p><button type=\"submit\">Confirm reset</button> <a href=\"/app/admin/signing\">Cancel</a></p></form></section>"
     );
     let firm = read_firm_name(&s).await;
     page(StatusCode::OK, "Admin", "admin", &Shell { firm }, &body)
@@ -1633,7 +1648,7 @@ fn firm_name_saved(name: &str) -> Response {
     let firm = FirmName::Set(name.to_owned());
     let body = format!(
         "<h1>Admin</h1><p id=\"firm-name-saved\" role=\"status\">Firm name saved.</p>\
-         <p><a href=\"/app/admin\">Open the full admin page</a></p>{}",
+         <p><a href=\"/app/admin/firm\">Back to Firm details</a></p>{}",
         firm_settings_section_html(&firm, None, "")
     );
     page(StatusCode::OK, "Admin", "admin", &Shell { firm }, &body)
@@ -1929,7 +1944,7 @@ fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Opt
 
     let Some(results) = results else {
         body.push_str("<p>Plan and usage are not configured for this deployment.</p>");
-        return page(status, "Admin", "admin", &view.shell(), &body);
+        return page(status, "Plan and usage", "admin", &view.shell(), &body);
     };
     for (product, result) in PRODUCTS.into_iter().zip(results) {
         let name = product_name(product);
