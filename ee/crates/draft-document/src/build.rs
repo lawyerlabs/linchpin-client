@@ -114,6 +114,8 @@ pub fn build(input: &Input) -> Result<Vec<u8>, Refused> {
         let base = &mut Arc::make_mut(&mut doc.styles).default_chr;
         (base.font, base.size) = (Some("Times New Roman".into()), Some(12.0));
         (base.font_ascii_theme, base.font_hansi_theme) = (None, None);
+        // Word and the editor check the spelling in this language until a person changes it.
+        base.lang = Some("en-CA".into());
     }
     heading_styles(&mut doc);
 
