@@ -9,6 +9,10 @@ of real client data.
 now separate the document layout from its content. The operator accepts the
 amendment by approving its PR.
 
+**Amended again:** 2026-12-22, after the first test in lawyerlabs/linchpin-ops#101.
+Decision 7 now says how Apply finds damage and which fields staff can delete. The
+operator accepts this amendment by approving its PR.
+
 **Date:** 2026-12-22
 
 **Issue:** lawyerlabs/linchpin-ops#80, part of lawyerlabs/linchpin-ops#79
@@ -171,8 +175,13 @@ administrator confirms a link. Access by matter needs a later decision.
 - **Apply** saves the document, then the Draft service rebuilds the layout parts
   and updates the named fields. It does not change other text. The result is a
   new revision, and the earlier version stays recoverable.
-- Apply needs the current revision. If a layout part or a named field is missing
-  or damaged, Apply refuses, names the problem and changes nothing.
+- Apply needs the current revision. It compares each layout part and named field
+  with the saved field values. If one does not match, or a layout part is missing,
+  Apply refuses, names the problem and changes nothing. Reason: text typed beside
+  a locked part can move into it when the editor saves. The file alone does not
+  show this, and a rebuild would delete that text.
+- Staff can delete their own paragraph with a named field in it. Apply accepts
+  that. A named field in locked text cannot be deleted.
 - Apply uses the `draft.document.save` operation. It adds no new permission.
 - Keep the last 20 versions of each draft. Automatic saves do not count.
 - Keep drafts until staff delete them. A deleted draft or proceeding can be
