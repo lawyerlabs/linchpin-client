@@ -28,6 +28,41 @@ async fn request(app: &Router, method: Method, path: &str, token: Option<&str>, 
 const SESSIONS: &str = "/app/capture/api/sessions";
 
 #[tokio::test]
+async fn configured_capture_shares_the_tools_panel_without_replacing_home() {
+    let mut state = make_staff_state();
+    let disabled = app_page(&routes(state.clone()), "/app/").await;
+    assert!(!disabled.contains("Record a meeting"));
+
+    let dir = tempfile::tempdir().unwrap();
+    for file in ["config.json", "tokenizer.json", "model.safetensors"] {
+        std::fs::File::create(dir.path().join(file)).unwrap();
+    }
+    state.capture = Some(Capture::open(CaptureConfig { data_dir: dir.path().join("data"), model_dir: dir.path().into() }).unwrap());
+    let app = routes(state);
+    let home = app_page(&app, "/app/").await;
+    let (workspace, tools) = home.split_once("aria-label=\"Tools\"").unwrap();
+    assert!(workspace.contains("What do you want to do?"));
+    assert!(tools.contains("Ask Assistant") && tools.contains("Record a meeting") && tools.contains("<summary>Capture</summary>"));
+    assert!(tools.contains("Recording in the browser is not available yet."));
+    assert!(tools.contains("data-panel-id=\"capture\"") && tools.contains("data-panel-tab=\"tools-capture-tab\""));
+    assert!(!home.contains("tools-view-1-tab"));
+    assert!(!home.contains("capture-retention.js"));
+
+    let capture = app_page(&app, "/app/capture").await;
+    let (workspace, tools) = capture.split_once("aria-label=\"Tools\"").unwrap();
+    assert!(workspace.contains("<h1>Capture</h1>") && !workspace.contains("id=\"capture-retention\""));
+    assert!(tools.contains("id=\"capture-retention\""));
+    assert!(tools.contains("data-panel-id=\"capture\"") && tools.contains("data-panel-tab=\"tools-capture-tab\""));
+    assert!(!capture.contains("tools-view-1-tab"));
+}
+
+async fn app_page(app: &Router, path: &str) -> String {
+    let response = request(app, Method::GET, path, Some(SESSION), None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    String::from_utf8(to_bytes(response.into_body(), 128 * 1024).await.unwrap().to_vec()).unwrap()
+}
+
+#[tokio::test]
 async fn capture_mount_enforces_session_origin_and_staff_ownership() {
     let mut state = make_staff_state();
     let disabled = routes(state.clone());

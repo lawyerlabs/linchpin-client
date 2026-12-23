@@ -36,9 +36,12 @@
       strip.setAttribute('role', 'tablist');
       strip.setAttribute('aria-label', group.dataset.productTabs.includes('tools') ? 'Tools views' : 'Workspace views');
       group.insertBefore(strip, sections[0]);
+      var initial = sections.findIndex(function (section) { return section.open; });
       var panels = [];
       var buttons = sections.map(function (section, i) {
-        var id = group.dataset.productTabs + '-view-' + i;
+        // A section may pin a stable slug with data-panel-id (e.g. Capture);
+        // sections without one keep their positional view-N id.
+        var id = group.dataset.productTabs + '-' + (section.dataset.panelId || 'view-' + i);
         var summary = section.querySelector('summary');
         var button = document.createElement('button');
         var panel = document.createElement('div');
@@ -78,7 +81,7 @@
         });
         if (focus) { buttons[index].focus(); }
       }
-      select(0, false);
+      select(initial < 0 ? 0 : initial, false);
     });
   }
   // First-party glyph geometry from the approved workspace prototype.
@@ -92,6 +95,7 @@
     Review: 'M9 5h9v16H6V5h3m0-2h6v4H9zM9 14l2 2 4-4',
     'Link settings': 'M10 13.5a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 4.8l-1.7 1.7m2.7 4a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.7-1.7',
     'Ask Assistant': 'M5 5h14v11H9l-4 4zM9 10h6M9 13h3',
+    Capture: 'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6',
     'Share setup': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
     Sent: 'M22 2 11 13M22 2l-7 20-4-9-9-4z',
     'Start a task': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
@@ -210,7 +214,8 @@
           if (focus) { (open ? tabs[selected] : buttons[selected]).focus(); }
         }
         setters[index] = setOpen;
-        setOpen(!narrow.matches && index === 0, false, true);
+        var preferred = grid.querySelector('[data-panel-open]');
+        setOpen(panel === preferred || (index === 0 && !narrow.matches && (!preferred || !compact.matches)), false, true);
         toggle.addEventListener('click', function () { setOpen(body.hidden, true); });
       });
       grid.querySelectorAll('[data-panel-tab]').forEach(function (action) {

@@ -1,4 +1,4 @@
-use super::{AppState, NOSNIFF, Shell, exact_origin, gate, identity, navigation, page, read_firm_name, session_tag};
+use super::{AppState, NOSNIFF, Shell, exact_origin, gate, identity, navigation, page, product_grid, read_firm_name, session_tag};
 use axum::{
     Router,
     extract::State,
@@ -19,11 +19,32 @@ async fn frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
     };
     let shell = Shell { firm: read_firm_name(&s).await };
     let main = if s.capture.is_some() {
-        include_str!("../../assets/capture-retention.html")
+        product_grid("Go to", "<h1>Capture</h1><p>Manage audio retention in the Capture tool.</p>", &shell.firm, Some(Tool::Workspace))
     } else {
-        "<h1>Capture</h1><p>Capture is not available yet.</p>"
+        "<h1>Capture</h1><p>Capture is not available yet.</p>".into()
     };
-    navigation(page(StatusCode::OK, "Capture", "capture", &shell, main), &headers, &session_tag(&token))
+    navigation(page(StatusCode::OK, "Capture", "capture", &shell, &main), &headers, &session_tag(&token))
+}
+
+pub(super) enum Tool {
+    Shortcut,
+    Workspace,
+}
+
+impl Tool {
+    pub(super) fn render(self) -> (&'static str, &'static str, &'static str) {
+        let action = "<button type=\"button\" data-panel-tab=\"tools-capture-tab\" hidden>Record a meeting</button>";
+        match self {
+            Self::Shortcut => (
+                action,
+                "<details data-product-tab data-panel-id=\"capture\"><summary>Capture</summary>\
+                 <p>Recording in the browser is not available yet.</p>\
+                 <p><a href=\"/app/capture\">Manage audio retention</a></p></details>",
+                "",
+            ),
+            Self::Workspace => (action, include_str!("../../assets/capture-retention.html"), " data-panel-open"),
+        }
+    }
 }
 
 async fn authorize(State(s): State<AppState>, mut request: axum::extract::Request, next: axum::middleware::Next) -> Response {
