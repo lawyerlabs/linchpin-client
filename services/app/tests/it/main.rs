@@ -586,22 +586,28 @@ async fn onboarding_requires_an_admin_session_and_lists_setup_destinations() {
     let body = std::str::from_utf8(&body).unwrap();
     let (_, checklist) = body.split_once("<ol aria-label=\"Firm setup checklist\">").expect("named firm setup checklist");
     let (checklist, _) = checklist.split_once("</ol>").expect("closed checklist");
-    for href in [
-        "/app/admin/people",
-        "/app/admin/signing",
-        "/app/admin/sharing",
-        "/app/admin/email",
-        "/app/admin/audit",
-        "/app/admin/system",
-        "/app/admin/plan",
+    for (href, guidance) in [
+        ("/app/admin/people", "Add people"),
+        ("/app/admin/signing", "signing service"),
+        ("/app/admin/sharing", "secure link"),
+        ("/app/admin/email", "delivery is not verified"),
+        ("/app/admin/audit", "not available"),
+        ("/app/admin/system", "backups are not verified"),
+        ("/app/admin/plan", "licence"),
     ] {
         assert!(
-            checklist
-                .split("</li>")
-                .any(|item| item.contains(&format!("href=\"{href}\"")) && item.contains("<span class=\"status\">Not verified</span>")),
-            "missing unverified checklist item for {href}"
+            checklist.split("</li>").any(|item| item.contains(&format!("href=\"{href}\""))
+                && item.contains("<span class=\"status\">Not verified</span>")
+                && item.contains(guidance)),
+            "missing unverified guided checklist item for {href}"
         );
     }
+    assert!(body.contains("does not mean the section is incomplete"), "unverified must not imply incomplete");
+    assert!(body.contains("<a href=\"/app/admin\">Back to Settings</a>"), "missing Back to Settings");
+    assert!(
+        body.contains("<details class=\"admin-sections\"><summary>Settings sections — Get started</summary>"),
+        "current section must remain visible when navigation is collapsed"
+    );
     let admin = routes(make_state(true))
         .oneshot(Request::builder().uri("/app/admin").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
         .await
@@ -680,8 +686,11 @@ async fn admin_settings_directory_groups_all_destinations() {
         }
     }
     // Audit and External Plugins are distinct unavailable states, no fake link.
-    assert!(text.contains("<li><a href=\"/app/admin/audit\">Audit</a> <span class=\"status\">Not available yet</span></li>"));
-    assert!(text.contains("<li>External Plugins <span class=\"status\">Not available yet</span></li>"));
+    assert!(text.contains("<a href=\"/app/admin/audit\">Audit</a> <span class=\"status\">Not available yet</span>"));
+    assert!(text.contains("<span>External Plugins</span> <span class=\"status\">Not available yet</span>"));
+    assert!(text.contains("<details class=\"admin-sections\">"), "directory nav must be a closed disclosure, not a competing nav");
+    assert!(text.contains("class=\"settings-row\""), "structured settings rows expected");
+    assert!(text.contains("<a class=\"settings-feature-link\" href=\"/app/admin/onboarding\">Get started</a>"));
     assert!(text.contains("External Plugins") && !text.contains("href=\"/app/admin/plugins\""));
     assert!(text.contains("Not available yet"), "Audit/Plugins unavailable wording");
     assert!(text.contains("Plan not configured"), "local-config status (s.plan) expected");

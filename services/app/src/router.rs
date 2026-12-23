@@ -924,6 +924,7 @@ type Observation = Result<PlanSnapshot, PlanBridgeError>;
 /// `/app/admin`), so the two aliases never mark each other's link current.
 async fn render_admin_directory(s: &AppState, headers: &HeaderMap, token: String, current: &str) -> Response {
     let firm = read_firm_name(s).await;
+    // The directory lists destinations; the disclosure keeps section links available.
     let main = format!("<h1>Settings</h1>{}{}", admin_nav(current), settings_directory(s, &firm));
     // Exactly one current marker, for the actual URL: the rail Settings link
     // on /app/settings, the admin-nav Settings link on /app/admin.
@@ -1052,14 +1053,14 @@ async fn page_state(s: &AppState, _headers: &HeaderMap) -> PageState {
     PageState { firm: read_firm_name(s).await }
 }
 
-const ONBOARDING_SECTIONS: [(&str, &str); 7] = [
-    ("/app/admin/people", "People & access"),
-    ("/app/admin/signing", "Signing setup"),
-    ("/app/admin/sharing", "Secure sharing"),
-    ("/app/admin/email", "Email delivery"),
-    ("/app/admin/audit", "Activity & audit"),
-    ("/app/admin/system", "System & backups"),
-    ("/app/admin/plan", "Plan & usage"),
+const ONBOARDING_SECTIONS: [(&str, &str, &str); 7] = [
+    ("/app/admin/people", "People & access", "Add people, check their roles, and confirm who can sign in."),
+    ("/app/admin/signing", "Signing setup", "Check the signing service and the default message sent to signers."),
+    ("/app/admin/sharing", "Secure sharing", "Confirm sharing is set up before sending a first secure link."),
+    ("/app/admin/email", "Email delivery", "See whether firm mail is configured; delivery is not verified here."),
+    ("/app/admin/audit", "Activity & audit", "Audit records are not available on this page yet."),
+    ("/app/admin/system", "System & backups", "Review connection details and identifiers; backups are not verified here."),
+    ("/app/admin/plan", "Plan & usage", "Review the current plan, usage, and licence before relying on limits."),
 ];
 
 fn onboarding_checklist_html() -> String {
@@ -1067,10 +1068,18 @@ fn onboarding_checklist_html() -> String {
     // service supplies explicit verification evidence, every item is unverified.
     let items = ONBOARDING_SECTIONS
         .iter()
-        .map(|(href, label)| format!("<li><a href=\"{href}\">{}</a> <span class=\"status\">Not verified</span></li>", html_escape(label)))
+        .map(|(href, label, guidance)| {
+            format!(
+                "<li class=\"checklist-row\"><a href=\"{href}\">{}</a> <span class=\"status\">Not verified</span><p>{}</p></li>",
+                html_escape(label),
+                html_escape(guidance)
+            )
+        })
         .collect::<String>();
     format!(
-        "<h1>Get started with Linchpin</h1><p>This is the firm setup checklist. Each section is verified only by its owning service.</p><ol aria-label=\"Firm setup checklist\">{items}</ol>"
+        "<h1>Get started with Linchpin</h1><p>This is the firm setup checklist. Each section is verified only by its owning service.</p>\
+         <p>Not verified means no owning service has confirmed this section yet; it does not mean the section is incomplete or misconfigured.</p>\
+         <ol aria-label=\"Firm setup checklist\">{items}</ol><p><a href=\"/app/admin\">Back to Settings</a></p>"
     )
 }
 
@@ -1080,7 +1089,8 @@ async fn admin_onboarding(State(s): State<AppState>, headers: HeaderMap) -> Resp
         Ok(token) => token,
         Err(response) => return *response,
     };
-    let response = page(StatusCode::OK, "Get started", "", &Shell { firm: read_firm_name(&s).await }, &onboarding_checklist_html());
+    let main = format!("{}{}", admin_nav("/app/admin/onboarding"), onboarding_checklist_html());
+    let response = page(StatusCode::OK, "Get started", "", &Shell { firm: read_firm_name(&s).await }, &main);
     navigation(response, &headers, &session_tag(&token))
 }
 
@@ -1089,8 +1099,21 @@ fn admin_nav(current: &str) -> String {
         let here = if href == current { " aria-current=\"page\"" } else { "" };
         format!("<li><a href=\"{href}\"{here}>{label}</a></li>")
     };
+    let location = match current {
+        "/app/admin" | "/app/settings" => "Settings",
+        "/app/admin/onboarding" => "Get started",
+        "/app/admin/firm" => "Firm details",
+        "/app/admin/people" => "People",
+        "/app/admin/signing" => "Signing",
+        "/app/admin/sharing" => "Sharing",
+        "/app/admin/email" => "Email",
+        "/app/admin/plan" => "Plan and usage",
+        "/app/admin/audit" => "Audit",
+        "/app/admin/system" => "System",
+        _ => "Settings",
+    };
     format!(
-        "<nav aria-label=\"Admin sections\"><ul>{}{}{}{}{}{}{}{}{}{}</ul></nav>",
+        "<details class=\"admin-sections\"><summary>Settings sections — {location}</summary><nav aria-label=\"Admin sections\"><ul>{}{}{}{}{}{}{}{}{}{}</ul></nav></details>",
         link("/app/admin", "Settings"),
         link("/app/admin/onboarding", "Get started"),
         link("/app/admin/firm", "Firm details"),
@@ -1871,32 +1894,48 @@ fn settings_directory(s: &AppState, firm: &FirmName) -> String {
         FirmName::NotConfigured => "Not configured",
         FirmName::Unavailable => "Unavailable",
     };
-    let item = |href: &str, label: &str, status: &str| format!("<li><a href=\"{href}\">{label}</a> <span class=\"status\">{status}</span></li>");
+    let row = |href: &str, label: &str, description: &str, status: Option<&str>| {
+        let status = status.map(|s| format!(" <span class=\"status\">{s}</span>")).unwrap_or_default();
+        format!("<li class=\"settings-row\"><a href=\"{href}\">{label}</a>{status}<p>{description}</p></li>")
+    };
     format!(
-        "<section class=\"card\" aria-labelledby=\"h-get-started\"><h2 id=\"h-get-started\">Get started</h2>\
-         <p><a href=\"/app/admin/onboarding\">Get started</a> — the firm setup checklist.</p></section>\
-         <section class=\"card\" aria-labelledby=\"h-settings-firm\"><h2 id=\"h-settings-firm\">Firm and access</h2><ul>\
+        "<section class=\"card settings-feature\" aria-labelledby=\"h-get-started\"><h2 id=\"h-get-started\">Get started</h2>\
+         <p><a class=\"settings-feature-link\" href=\"/app/admin/onboarding\">Get started</a></p>\
+         <p>Work through the firm setup checklist, section by section.</p></section>\
+         <section class=\"card\" aria-labelledby=\"h-settings-firm\"><h2 id=\"h-settings-firm\">Firm and access</h2><ul class=\"settings-list\">\
          {}{}</ul></section>\
-         <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2><ul>\
-         {}{}{}<li>External Plugins <span class=\"status\">Not available yet</span></li></ul></section>\
-         <section class=\"card\" aria-labelledby=\"h-settings-plan\"><h2 id=\"h-settings-plan\">Plan and operations</h2><ul>\
+         <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2><ul class=\"settings-list\">\
+         {}{}{}<li class=\"settings-row\"><span>External Plugins</span> <span class=\"status\">Not available yet</span><p>External plugins are not available yet.</p></li></ul></section>\
+         <section class=\"card\" aria-labelledby=\"h-settings-plan\"><h2 id=\"h-settings-plan\">Plan and operations</h2><ul class=\"settings-list\">\
          {}{}{}</ul></section>",
-        item("/app/admin/firm", "Firm details", firm_status),
-        item("/app/admin/people", "People", "Manage people and access"),
-        item("/app/admin/signing", "Signing", if s.sign.is_some() { "Sign configured" } else { "Sign not configured" }),
-        item(
+        row("/app/admin/firm", "Firm details", "Firm name and firm information.", Some(firm_status)),
+        row("/app/admin/people", "People", "Manage people and access.", None),
+        row(
+            "/app/admin/signing",
+            "Signing",
+            "Signing service and invitation defaults.",
+            if s.sign.is_some() { Some("Sign configured") } else { Some("Sign not configured") }
+        ),
+        row(
             "/app/admin/sharing",
             "Sharing",
-            if s.share_management.is_some() { "Share management configured" } else { "Share management not configured" }
+            "Secure sharing setup and sender management.",
+            if s.share_management.is_some() { Some("Share management configured") } else { Some("Share management not configured") }
         ),
-        item(
+        row(
             "/app/admin/email",
             "Email",
-            if matches!(&s.sign, Some(sign) if sign.mail.is_some()) { "Firm mail configured" } else { "Firm mail not configured" }
+            "Firm mail for invitations and notices.",
+            if matches!(&s.sign, Some(sign) if sign.mail.is_some()) { Some("Firm mail configured") } else { Some("Firm mail not configured") }
         ),
-        item("/app/admin/plan", "Plan and usage", if s.plan.is_some() { "Plan configured" } else { "Plan not configured" }),
-        item("/app/admin/audit", "Audit", "Not available yet"),
-        item("/app/admin/system", "System", "Connection and identifiers"),
+        row(
+            "/app/admin/plan",
+            "Plan and usage",
+            "Plan, usage, and licence.",
+            if s.plan.is_some() { Some("Plan configured") } else { Some("Plan not configured") }
+        ),
+        row("/app/admin/audit", "Audit", "Activity and audit records.", Some("Not available yet")),
+        row("/app/admin/system", "System", "Connection and identifiers.", None),
     )
 }
 
