@@ -1,0 +1,480 @@
+//! Applies changed field values to a Word file that staff edited.
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+
+use craft_wordmodel::control::walk_controls;
+use craft_wordmodel::{Block, Blocks, InlineObject, Paragraph, SectionProps};
+use linchpin_draft_contract::{Piece, Resolved};
+
+use crate::layout::{Ids, part_blocks};
+use crate::{Input, Refused};
+
+const MARKER: usize = '\u{fffc}'.len_utf8();
+
+/// One control, as walked in document order. `start_block`/`end_block` are top-level block
+/// indices; `*_top` says whether the paragraph itself was top-level, not in a table cell.
+#[derive(Debug)]
+struct Rec {
+    tag: String,
+    text: String,
+    start_block: usize,
+    end_block: Option<usize>,
+    start_top: bool,
+    end_top: bool,
+    depth_at_start: usize,
+    inside_part: bool,
+    contains_control: bool,
+    /// The control continues after the end of a paragraph.
+    split: bool,
+}
+
+fn unbalanced() -> Refused {
+    Refused::new("unbalanced", "file")
+}
+
+/// Walk paragraphs and tables in document order, tracking open controls. A control that
+/// contains another start is flagged, so a field hiding other text can be refused.
+fn walk_blocks(blocks: &[Arc<Block>], top: bool, top_index: usize, stack: &mut Vec<Rec>, out: &mut Vec<Rec>) -> Result<(), Refused> {
+    for b in blocks {
+        match &**b {
+            Block::Para(p) => walk_para(p, top, top_index, stack, out)?,
+            Block::Table(t) => {
+                for row in &t.rows {
+                    for cell in &row.cells {
+                        walk_blocks(&cell.blocks, false, top_index, stack, out)?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn walk_para(p: &Paragraph, top: bool, top_index: usize, stack: &mut Vec<Rec>, out: &mut Vec<Rec>) -> Result<(), Refused> {
+    let mut objects = p.objects.iter();
+    for ch in p.text.chars() {
+        if ch != '\u{fffc}' {
+            for rec in stack.iter_mut() {
+                rec.text.push(ch);
+            }
+            continue;
+        }
+        let Some(obj) = objects.next() else { return Err(unbalanced()) };
+        match obj {
+            InlineObject::ControlStart { control } => {
+                if !stack.is_empty() {
+                    for rec in stack.iter_mut() {
+                        rec.contains_control = true;
+                    }
+                }
+                let rec = Rec {
+                    tag: control.tag.clone(),
+                    text: String::new(),
+                    start_block: top_index,
+                    end_block: None,
+                    start_top: top,
+                    end_top: false,
+                    depth_at_start: stack.len(),
+                    inside_part: stack.iter().any(|r| r.tag.starts_with("part:")),
+                    contains_control: false,
+                    split: false,
+                };
+                stack.push(rec);
+            }
+            InlineObject::ControlEnd => {
+                let Some(mut rec) = stack.pop() else { return Err(unbalanced()) };
+                rec.end_block = Some(top_index);
+                rec.end_top = top;
+                out.push(rec);
+            }
+            _ => {}
+        }
+    }
+    // A paragraph end is a line break in the text of every control still open.
+    for rec in stack.iter_mut() {
+        rec.text.push('\n');
+        rec.split = true;
+    }
+    Ok(())
+}
+
+/// The visible text of blocks, with row and cell boundaries, so a table edit in a part is seen.
+fn layout_text(blocks: &[Arc<Block>], out: &mut String) {
+    for b in blocks {
+        match &**b {
+            Block::Para(p) => {
+                out.extend(p.text.chars().filter(|c| *c != '\u{fffc}'));
+                out.push('\n');
+            }
+            Block::Table(t) => {
+                for row in &t.rows {
+                    out.push_str("[row]");
+                    for cell in &row.cells {
+                        out.push_str("[cell]");
+                        layout_text(&cell.blocks, out);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Word puts this hidden bookmark where a person last worked. It holds nothing.
+fn last_position(o: &InlineObject) -> bool {
+    matches!(o, InlineObject::BookmarkStart { name } | InlineObject::BookmarkEnd { name } if name == "_GoBack")
+}
+
+/// Whether the range has an insertion or deletion that nobody accepted or refused yet.
+fn tracked(p: &Paragraph, start: usize, end: usize) -> bool {
+    p.run_ranges().any(|(r, props)| r.start < end && r.end > start && (props.ins.is_some() || props.del.is_some()))
+}
+
+fn tracked_paragraph(p: &Paragraph) -> bool {
+    p.mark.ins.is_some() || p.mark.del.is_some() || tracked(p, 0, p.len())
+}
+
+/// Whether blocks hold something that their text does not show, such as a comment, a note, a
+/// picture or a tracked change. Building a part again would lose it.
+fn has_more_than_text(blocks: &[Arc<Block>]) -> bool {
+    blocks.iter().any(|b| match &**b {
+        Block::Para(p) => {
+            tracked_paragraph(p)
+                || p.objects.iter().any(|o| !matches!(o, InlineObject::ControlStart { .. } | InlineObject::ControlEnd) && !last_position(o))
+        }
+        Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).any(|c| has_more_than_text(&c.blocks)),
+    })
+}
+
+fn draft_tag(tag: &str) -> bool {
+    ["part:", "fixed:", "prompt:", "field:"].iter().any(|p| tag.starts_with(p))
+}
+
+/// The text a template block renders with the saved values.
+fn block_text(block: &linchpin_draft_contract::Block, saved: &Resolved) -> Result<String, Refused> {
+    let mut out = String::new();
+    for piece in &block.text {
+        match piece {
+            Piece::Text(text) => out.push_str(text),
+            Piece::Field(key) => {
+                let Some(value) = saved.text.get(key) else { return Err(Refused::new("missing_value", key.clone())) };
+                out.push_str(value);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Set the text of every `field:` control wholly inside one paragraph, back to front so
+/// offsets stay valid. A paragraph whose fields are already right is left untouched.
+fn set_fields_in_para(p: &mut Paragraph, values: &Resolved) -> Result<(), Refused> {
+    let mut open: Vec<(usize, String)> = Vec::new();
+    let mut found: Vec<(usize, usize, String, String)> = Vec::new();
+    for (off, obj) in p.objects_with_offsets() {
+        match obj {
+            InlineObject::ControlStart { control } => open.push((off + MARKER, control.tag.clone())),
+            InlineObject::ControlEnd => {
+                if let Some((start, tag)) = open.pop()
+                    && let Some(key) = tag.strip_prefix("field:")
+                {
+                    let Some(value) = values.text.get(key) else { return Err(Refused::new("missing_value", key)) };
+                    found.push((start, off, key.to_string(), value.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut changed = Vec::new();
+    for (start, end, key, value) in found {
+        if start <= end && p.text.get(start..end).is_some_and(|t| t == value) {
+            continue;
+        }
+        // Writing the value would remove a comment mark, or put new text in a tracked change.
+        if tracked(p, start, end) || p.objects_with_offsets().any(|(off, o)| off >= start && off < end && !last_position(o)) {
+            return Err(Refused::new("field_changed", key));
+        }
+        changed.push((start, end, value));
+    }
+    for (start, end, value) in changed.into_iter().rev() {
+        if end < start || !p.text.is_char_boundary(start) || !p.text.is_char_boundary(end) {
+            return Err(Refused::new("write", "file"));
+        }
+        let props = if start < end { p.props_of_char(start).clone() } else { p.props_of_char(start.saturating_sub(MARKER)).clone() };
+        p.delete(start, end).map_err(|_| Refused::new("write", "file"))?;
+        p.insert_text(start, &value, &props).map_err(|_| Refused::new("write", "file"))?;
+    }
+    Ok(())
+}
+
+fn set_fields_in_block(block: &mut Block, values: &Resolved) -> Result<(), Refused> {
+    match block {
+        Block::Para(p) => set_fields_in_para(p, values),
+        Block::Table(t) => {
+            for row in &mut t.rows {
+                for cell in &mut row.cells {
+                    for blk in &mut cell.blocks {
+                        set_fields_in_block(Arc::make_mut(blk), values)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Build the new part blocks, with ids that no kept block uses. Retrying with a higher seed
+/// covers ids staff left repeated or near the top of the range.
+fn build_parts(
+    parts: &[String],
+    saved: &Input,
+    values: &Resolved,
+    used_ids: &HashSet<i64>,
+    max_id: Option<i64>,
+) -> Result<Vec<(String, Blocks)>, Refused> {
+    let mut seed = max_id.filter(|m| *m < i64::MAX - 100_000).unwrap_or(0);
+    for _ in 0..10 {
+        let mut ids = Ids(seed);
+        let mut built = Vec::new();
+        for part in parts {
+            built.push((part.clone(), part_blocks(part, saved, values, &mut ids)?));
+        }
+        let mut generated = HashSet::new();
+        for (_, blocks) in &built {
+            walk_controls(blocks, &mut |c| {
+                if let Some(id) = c.id {
+                    generated.insert(id);
+                }
+            });
+        }
+        if generated.is_disjoint(used_ids) {
+            return Ok(built);
+        }
+        seed = seed.checked_add(100_000).unwrap_or(0);
+    }
+    Err(Refused::new("write", "file"))
+}
+
+/// Rebuild the layout parts and update the named fields. `saved` holds the values that the file was
+/// last written with. All other content stays as it is. A file that does not match `saved` is refused.
+///
+/// The refusal codes are `not_docx`, `unreadable_content`, `layout_version`, `unbalanced`,
+/// `unknown_tag`, `field_moved`, `part_missing`, `part_repeated`, `part_moved`, `part_changed`,
+/// `block_missing`, `block_repeated`, `block_changed`, `field_changed`, `missing_value` and `write`.
+pub fn apply(docx: &[u8], saved: &Input, values: &Resolved) -> Result<Vec<u8>, Refused> {
+    let mut doc = craft_docx::read(docx).map_err(|_| Refused::new("not_docx", "file"))?;
+    // The reader left something out, so writing the file would lose it.
+    if !doc.skipped_parts.is_empty() || !doc.missing_pictures.list.is_empty() || doc.missing_pictures.truncated {
+        return Err(Refused::new("unreadable_content", "file"));
+    }
+    let Some(doc_type) = saved.contract.document_type(&saved.document.template.document_type) else {
+        return Err(Refused::new("layout_version", saved.document.template.document_type.clone()));
+    };
+    let parts: Vec<String> = doc_type.layout_parts.iter().filter(|p| *p != "body").cloned().collect();
+
+    let mut stack: Vec<Rec> = Vec::new();
+    let mut recs: Vec<Rec> = Vec::new();
+    for (i, block) in doc.body.iter().enumerate() {
+        walk_blocks(std::slice::from_ref(block), true, i, &mut stack, &mut recs)?;
+    }
+    if !stack.is_empty() {
+        return Err(unbalanced());
+    }
+
+    // The walk above sees each control inside the paragraphs of the body. Apply does not write
+    // to a header, a note, a text box, or a control around a table, row or cell.
+    let mut tags = 0usize;
+    walk_controls(&doc.body, &mut |c| tags += usize::from(draft_tag(&c.tag)));
+    let seen = recs.iter().filter(|r| draft_tag(&r.tag)).count();
+    let mut elsewhere = 0usize;
+    for story in doc.parts.values() {
+        walk_controls(&story.blocks, &mut |c| elsewhere += usize::from(draft_tag(&c.tag)));
+    }
+    if tags != seen || elsewhere != 0 {
+        return Err(Refused::new("field_moved", "file"));
+    }
+
+    // Known tags: parts of this document type, template block tags, and fields that are in
+    // the saved values and belong to the content or to one of its parts.
+    let mut known_fields: HashSet<&str> = HashSet::new();
+    for key in saved.values.text.keys() {
+        if saved.document.template.fields().contains(key.as_str()) {
+            known_fields.insert(key.as_str());
+            continue;
+        }
+        let in_part = parts.iter().any(|part| {
+            saved
+                .contract
+                .part(part)
+                .and_then(|p| saved.document.layout.get(part.as_str()).and_then(|v| p.version(*v)).map(|v| v.fields.iter().any(|f| f == key)))
+                .unwrap_or(false)
+        });
+        if in_part {
+            known_fields.insert(key.as_str());
+        }
+    }
+    let known_block_tags: HashSet<&str> = saved.document.template.blocks.iter().filter_map(|b| b.tag.as_deref()).collect();
+    for rec in &recs {
+        let known = if let Some(name) = rec.tag.strip_prefix("part:") {
+            parts.iter().any(|p| p == name)
+        } else if let Some(key) = rec.tag.strip_prefix("field:") {
+            known_fields.contains(key)
+        } else if rec.tag.starts_with("fixed:") || rec.tag.starts_with("prompt:") {
+            known_block_tags.contains(rec.tag.as_str())
+        } else {
+            true
+        };
+        if draft_tag(&rec.tag) && !known {
+            return Err(Refused::new("unknown_tag", "file"));
+        }
+    }
+
+    // Parts: missing and repeated for all parts first, then order and nesting.
+    let mut ranges: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for part in &parts {
+        let tag = format!("part:{part}");
+        let found: Vec<&Rec> = recs.iter().filter(|r| r.tag == tag).collect();
+        if found.is_empty() {
+            return Err(Refused::new("part_missing", part.clone()));
+        }
+        if found.len() > 1 {
+            return Err(Refused::new("part_repeated", part.clone()));
+        }
+        let rec = found[0];
+        let (Some(end), end_top) = (rec.end_block, rec.end_top) else { return Err(unbalanced()) };
+        if rec.start_block > end || !rec.start_top || !end_top || rec.depth_at_start != 0 {
+            return Err(Refused::new("part_moved", part.clone()));
+        }
+        ranges.insert(part.clone(), (rec.start_block, end));
+    }
+    let mut prev_end: Option<usize> = None;
+    for part in &parts {
+        let Some((start, end)) = ranges.get(part) else { continue };
+        if prev_end.is_some_and(|prev| *start <= prev) {
+            return Err(Refused::new("part_moved", part.clone()));
+        }
+        prev_end = Some(*end);
+    }
+
+    // Each part must still hold exactly what the saved values built.
+    for part in &parts {
+        let Some((start, end)) = ranges.get(part) else { continue };
+        let mut found = String::new();
+        layout_text(&doc.body[*start..=*end], &mut found);
+        let expected = part_blocks(part, saved, saved.values, &mut Ids(0))?;
+        let mut want = String::new();
+        layout_text(&expected, &mut want);
+        if found != want || has_more_than_text(&doc.body[*start..=*end]) {
+            return Err(Refused::new("part_changed", part.clone()));
+        }
+    }
+
+    // Prescribed wording: present once, with its whole paragraph unchanged.
+    for block in &saved.document.template.blocks {
+        let Some(tag) = block.tag.as_deref() else { continue };
+        if !tag.starts_with("fixed:") {
+            continue;
+        }
+        let found: Vec<&Rec> = recs.iter().filter(|r| r.tag == tag).collect();
+        if !saved.blocks.contains(&block.slug) {
+            if !found.is_empty() {
+                return Err(Refused::new("block_repeated", block.slug.clone()));
+            }
+            continue;
+        }
+        if found.is_empty() {
+            return Err(Refused::new("block_missing", block.slug.clone()));
+        }
+        if found.len() > 1 {
+            return Err(Refused::new("block_repeated", block.slug.clone()));
+        }
+        let rec = found[0];
+        let expected = block_text(block, saved.values)?;
+        let actual = match (rec.start_top, rec.end_block, rec.end_top) {
+            (true, Some(end), true) if end == rec.start_block => match doc.body.get(rec.start_block).map(|b| &**b) {
+                Some(Block::Para(p)) if !tracked_paragraph(p) => p.text.chars().filter(|c| *c != '\u{fffc}').collect::<String>(),
+                _ => return Err(Refused::new("block_changed", block.slug.clone())),
+            },
+            _ => return Err(Refused::new("block_changed", block.slug.clone())),
+        };
+        if actual != expected {
+            return Err(Refused::new("block_changed", block.slug.clone()));
+        }
+    }
+
+    // Fields outside parts must still hold the saved values. Inside a part they are
+    // already covered by the part comparison.
+    let in_part_range = |rec: &Rec| ranges.values().any(|(s, e)| rec.start_block >= *s && rec.start_block <= *e);
+    for rec in &recs {
+        let Some(key) = rec.tag.strip_prefix("field:") else { continue };
+        if rec.inside_part || in_part_range(rec) {
+            continue;
+        }
+        let Some(want) = saved.values.text.get(key) else { return Err(Refused::new("missing_value", key)) };
+        if rec.contains_control || rec.split || rec.text != *want {
+            return Err(Refused::new("field_changed", key));
+        }
+    }
+
+    // New values for every field that will be rewritten in kept blocks.
+    for rec in &recs {
+        let Some(key) = rec.tag.strip_prefix("field:") else { continue };
+        if rec.inside_part || in_part_range(rec) {
+            continue;
+        }
+        if !values.text.contains_key(key) {
+            return Err(Refused::new("missing_value", key));
+        }
+    }
+
+    // Ids: above the largest in the file, and never one a kept block uses.
+    let mut max_id: Option<i64> = None;
+    walk_controls(&doc.body, &mut |c| {
+        if let Some(id) = c.id {
+            max_id = Some(max_id.map_or(id, |m| m.max(id)));
+        }
+    });
+    let is_part_block = |i: usize| ranges.values().any(|(s, e)| i >= *s && i <= *e);
+    let mut used_ids: HashSet<i64> = HashSet::new();
+    for (i, block) in doc.body.iter().enumerate() {
+        if !is_part_block(i) {
+            let one = vec![block.clone()];
+            walk_controls(&one, &mut |c| {
+                if let Some(id) = c.id {
+                    used_ids.insert(id);
+                }
+            });
+        }
+    }
+    let built = build_parts(&parts, saved, values, &used_ids, max_id)?;
+
+    // Reassemble: kept blocks with their fields updated, parts rebuilt in layout order.
+    let mut new_body: Blocks = Vec::new();
+    let mut next_part = 0usize;
+    for (i, block) in doc.body.iter().enumerate() {
+        let at_start = parts.get(next_part).and_then(|p| ranges.get(p)).filter(|(s, _)| *s == i).map(|(_, e)| *e);
+        if let Some(end) = at_start {
+            let (_, mut blocks) = built.get(next_part).cloned().unwrap_or_default();
+            // Keep the file's section on the paragraph before the backsheet when staff
+            // changed it away from the default.
+            if let Some(Block::Para(last)) = blocks.last_mut().map(Arc::make_mut)
+                && last.section.is_some()
+                && let Some(Block::Para(old)) = doc.body.get(end).map(|b| &**b)
+                && let Some(section) = &old.section
+                && **section != SectionProps::default()
+            {
+                last.section = Some(section.clone());
+            }
+            new_body.extend(blocks);
+            next_part += 1;
+            continue;
+        }
+        if is_part_block(i) {
+            continue;
+        }
+        let mut block = block.clone();
+        set_fields_in_block(Arc::make_mut(&mut block), values)?;
+        new_body.push(block);
+    }
+    doc.body = new_body;
+    craft_docx::write(&doc).map_err(|_| Refused::new("write", "file"))
+}
