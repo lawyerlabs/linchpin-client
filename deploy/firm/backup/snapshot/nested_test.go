@@ -73,23 +73,79 @@ func TestNestedSealRestoreRoundTripAndModes(t *testing.T) {
 	}
 }
 
-func TestNestedRejectsBadNames(t *testing.T) {
-	_, m, _ := nestedSource(t)
-	id, _ := age.GenerateX25519Identity()
-	for _, bad := range []string{"/abs", "a//b", "a/./b", "a/../b", `a\b`, "a\x00b", ".scratch-x/y", "plugin-keys/.restore-pending", "plugin-keys", "plugin-keys/aaa-bbb"} {
-		// "plugin-keys" alone is a file/folder conflict with nested names;
-		// the last duplicates an existing entry.
-		names := append([]string{bad}, m.Names...)
-		mm := Manifest{Names: names, Digests: append([][sha256.Size]byte{m.Digests[0]}, m.Digests...)}
-		if _, err := SealManifest(nil, id.Recipient(), mm); err == nil {
-			t.Fatalf("SealManifest accepted %q", bad)
+func TestValidateNames(t *testing.T) {
+	for _, good := range [][]string{{"a"}, {"a", "b/c", "b/d/e"}, {"a", "ab/c"}, {"a.b/c", "a"}, {"b/a", "a"}} {
+		if err := validateNames(good); err != nil {
+			t.Errorf("refused %q: %v", good, err)
 		}
-		root, _ := os.OpenRoot(t.TempDir())
-		if _, err := RestoreManifest(root, []byte("x"), id, mm); err == nil {
-			t.Fatalf("RestoreManifest accepted %q", bad)
-		}
-		root.Close()
 	}
+	for _, bad := range [][]string{
+		{""}, {"/abs"}, {"a/"}, {"a//b"}, {"a/./b"}, {"a/../b"}, {".."}, {`a\b`}, {"a\x00b"},
+		{"a", "a"}, {"a", "a/b"}, {"a/b/c", "a"}, {"a/b/c", "a/b"},
+	} {
+		if err := validateNames(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+// Every other input is valid here, so only the name check can refuse.
+func TestRestoreRejectsAuthenticatedBadName(t *testing.T) {
+	id, _ := age.GenerateX25519Identity()
+	for name, ok := range map[string]bool{"d/k": true, "d/../k": false, "d//k": false, "/d/k": false} {
+		if _, err := restoreOne(t, id, headerV2, name); (err == nil) != ok {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+}
+
+// New captures refuse reserved names. An older v1 archive that holds one still verifies.
+func TestReservedNames(t *testing.T) {
+	id, _ := age.GenerateX25519Identity()
+	for name, ok := range map[string]bool{
+		"plain": true, "d/plain": true, ".scratch-x": false, "d/.restore-pending": false, ".previous-x/k": false,
+	} {
+		src, err := os.OpenRoot(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := src.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := src.WriteFile(name, []byte("v"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		m := Manifest{Names: []string{name}, Digests: [][sha256.Size]byte{sha256.Sum256([]byte("v"))}}
+		if _, err := SealManifest(src, id.Recipient(), m); (err == nil) != ok {
+			t.Errorf("%q: %v", name, err)
+		}
+		src.Close()
+	}
+	if _, err := restoreOne(t, id, header, ".scratch-config"); err != nil {
+		t.Errorf("older v1 archive refused: %v", err)
+	}
+}
+
+// restoreOne restores an authenticated archive that holds one entry with value "v".
+func restoreOne(t *testing.T, id *age.X25519Identity, header, name string) (string, error) {
+	t.Helper()
+	var ct bytes.Buffer
+	w, err := age.Encrypt(&ct, id.Recipient())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(header + name + "\x00\x00\x00\x00\x01v")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	return RestoreManifest(out, ct.Bytes(), id, Manifest{Names: []string{name}, Digests: [][sha256.Size]byte{sha256.Sum256([]byte("v"))}})
 }
 
 func TestNestedSealRejectsExtraNestedEntry(t *testing.T) {
@@ -191,25 +247,8 @@ func TestHeaderVersionMustMatchManifest(t *testing.T) {
 		name, header string
 		ok           bool
 	}{{"k", header, true}, {"k", headerV2, false}, {"d/k", headerV2, true}, {"d/k", header, false}} {
-		var ct bytes.Buffer
-		w, err := age.Encrypt(&ct, id.Recipient())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.Write([]byte(tc.header + tc.name + "\x00\x00\x00\x00\x01v")); err != nil {
-			t.Fatal(err)
-		}
-		if err := w.Close(); err != nil {
-			t.Fatal(err)
-		}
-		out, err := os.OpenRoot(t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		m := Manifest{Names: []string{tc.name}, Digests: [][sha256.Size]byte{sha256.Sum256([]byte("v"))}}
-		if _, err := RestoreManifest(out, ct.Bytes(), id, m); (err == nil) != tc.ok {
+		if _, err := restoreOne(t, id, tc.header, tc.name); (err == nil) != tc.ok {
 			t.Fatalf("%q with %q: %v", tc.name, tc.header, err)
 		}
-		out.Close()
 	}
 }

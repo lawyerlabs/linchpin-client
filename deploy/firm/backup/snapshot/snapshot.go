@@ -36,8 +36,8 @@ type Digests [3][sha256.Size]byte
 // Manifest names the source entries to capture, in order, with the SHA-256
 // digest each entry's bytes must have. Names are clean relative paths using
 // '/' between non-empty parts (flat names are the one-part case): absolute
-// paths, "..", ".", empty parts, backslashes, NUL and reserved parts are
-// rejected by seal and restore. The source root must contain exactly these
+// paths, "..", ".", empty parts, backslashes and NUL are
+// rejected by seal and restore; seal also rejects reserved parts. The source root must contain exactly these
 // entries at every level. The caller must obtain the digests from its
 // controlled, quiesced source. Flat manifests keep the v1 payload; any
 // nested name uses the v2 payload, and v1 archives still restore.
@@ -111,8 +111,9 @@ func headerFor(names []string) string {
 }
 
 // validateNames enforces clean relative nested names for seal and restore:
-// no absolute paths, "..", ".", empty parts, backslashes, NUL, duplicates,
-// reserved parts, or a name that is also a folder of another name.
+// no absolute paths, "..", ".", empty parts, backslashes, NUL, duplicates, or a
+// name that is also a folder of another name. Seal also refuses reserved parts;
+// restore does not, so an older v1 archive that holds one still verifies.
 func validateNames(names []string) error {
 	seen := make(map[string]struct{}, len(names))
 	for _, name := range names {
@@ -120,7 +121,7 @@ func validateNames(names []string) error {
 			return errors.New("invalid entry name")
 		}
 		for _, part := range strings.Split(name, "/") {
-			if part == "" || part == "." || part == ".." || reservedPart(part) {
+			if part == "" || part == "." || part == ".." {
 				return errors.New("invalid entry name")
 			}
 		}
@@ -130,8 +131,11 @@ func validateNames(names []string) error {
 		seen[name] = struct{}{}
 	}
 	for _, name := range names {
-		for _, other := range names {
-			if other != name && strings.HasPrefix(other, name+"/") {
+		for i := range name {
+			if name[i] != '/' {
+				continue
+			}
+			if _, file := seen[name[:i]]; file {
 				return errors.New("entry name is a folder of another name")
 			}
 		}
@@ -193,6 +197,13 @@ func seal(root *os.Root, recipient *age.X25519Recipient, names []string, expecte
 	}
 	if err := validateNames(names); err != nil {
 		return nil, err
+	}
+	for _, name := range names {
+		for _, part := range strings.Split(name, "/") {
+			if reservedPart(part) {
+				return nil, errors.New("reserved entry name")
+			}
+		}
 	}
 	found, err := listFiles(root, "")
 	if err != nil {
