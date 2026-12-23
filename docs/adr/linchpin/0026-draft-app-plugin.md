@@ -18,6 +18,10 @@ operator accepts this amendment by approving its PR.
 or settings for one kind of document. The operator accepts this amendment by
 approving its PR.
 
+**Amended a fourth time:** 2026-12-23, on the operator's instruction. Decision 11
+now leaves the hand-off to Sign out of the first release. The operator accepts this
+amendment by approving its PR.
+
 **Date:** 2026-12-22
 
 **Issue:** lawyerlabs/linchpin-ops#80, part of lawyerlabs/linchpin-ops#79
@@ -75,8 +79,8 @@ backsheet, where the document needs them. Staff write the facts, claims and
 arguments. Staff can download Word or PDF, or start a Share draft.
 
 Contracts are planned for the second release. These items are not in the first
-release: AI-written content, a live LegalX connection, access or grouping by
-matter, court e-filing, live co-editing and mobile editing.
+release: a hand-off to Sign, AI-written content, a live LegalX connection, access
+or grouping by matter, court e-filing, live co-editing and mobile editing.
 
 ### 2. Draft is an `app` plugin
 
@@ -298,11 +302,12 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 
 ### 11. Sign and Share
 
-- Share and Sign receive an unsent draft only. Their own review steps apply.
-- Sign refuses an affidavit from Draft in the first release. The Draft service
-  refuses each document whose recorded layout has a jurat.
-- This block cannot detect an affidavit that staff download and upload to Sign
-  themselves.
+- Share receives an unsent draft only. Its own review step applies.
+- The first release has no hand-off to Sign. Staff can download the PDF and upload
+  it to Sign themselves, where the Sign review step applies.
+- Draft does not check what staff upload to Sign. This includes an affidavit.
+- A later release can add the hand-off. It must refuse each document whose recorded
+  layout has a jurat.
 
 ### 12. Research
 
