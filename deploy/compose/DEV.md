@@ -35,14 +35,14 @@ All ports are on `127.0.0.1`. To test one commit, add `--tag sha-<full commit>`.
 2. Add the two paths:
 
    ```sh
-   tailscale serve --bg --https=8460 --set-path / http://127.0.0.1:18460
-   tailscale serve --bg --https=8460 --set-path /app/ http://127.0.0.1:18461/app/
+   sudo tailscale serve --bg --https=8460 --set-path / http://127.0.0.1:18460
+   sudo tailscale serve --bg --https=8460 --set-path /app/ http://127.0.0.1:18461/app/
    ```
 
 3. Open `https://<server>.<tailnet>.ts.net:8460/login`. Sign in as `admin@example.invalid`.
 4. Read the code in the mail catcher: `http://127.0.0.1:18462`. All mail stays there.
 
-To remove the address: `tailscale serve --https=8460 off`.
+To remove the address: `sudo tailscale serve --https=8460 off`.
 
 ## 3. Add the certificate for the CanLII backend
 
@@ -52,10 +52,11 @@ A container cannot open a Tailscale address of its own computer. Thus this stack
 
 > **Warning:** The key file is the TLS key of this server's tailnet name. Keep it owner-only. Delete it with the stack.
 
-1. In the stack folder, get the certificate as the owner of the folder:
+1. In the stack folder, get the certificate. The owner of the folder must own the files:
 
    ```sh
-   tailscale cert --cert-file canlii-tls/cert.pem --key-file canlii-tls/key.pem <server>.<tailnet>.ts.net
+   sudo tailscale cert --cert-file canlii-tls/cert.pem --key-file canlii-tls/key.pem <server>.<tailnet>.ts.net
+   sudo chown "$(id -u):$(id -g)" canlii-tls/cert.pem canlii-tls/key.pem
    ```
 
 2. Load it: `docker compose exec edge nginx -c /etc/linchpin-edge.conf -s reload`
