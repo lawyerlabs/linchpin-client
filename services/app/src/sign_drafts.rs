@@ -14,25 +14,20 @@
 //!
 //! Drafts are not part of the backup (operator decision, ADR 0017 consequences).
 
-use aes_gcm::Aes256Gcm;
-use aes_gcm::aead::{Aead, KeyInit, Nonce, Payload};
+use linchpin_sealed_store::{
+    Cipher, StateLock, StoreError, acquire_state_lock, atomic_write, check_id, ensure_private_dir, load_or_create_key, new_id, read_capped,
+    remove_leftovers, sync_dir,
+};
 use sha2::{Digest as _, Sha256};
 use std::fmt;
-use std::fs::File;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use zeroize::{Zeroize as _, Zeroizing};
 
-const VERSION: u8 = 1;
-const NONCE_LEN: usize = 12;
-pub(crate) const KEY_LEN: usize = 32;
-const GCM_TAG_LEN: usize = 16;
 const PDF_LIMIT: usize = 10 * 1024 * 1024;
 const PACKAGE_LIMIT: usize = 16 * 1024 * 1024;
 const RETENTION_SECS: i64 = 30 * 24 * 60 * 60;
 const KEY_FILE: &str = "draft.key";
-const LOCK_FILE: &str = "lock";
 const DRAFTS_DIR: &str = "drafts";
 
 // MAX_RECORD: version(1) + nonce(12) + GCM-tag(16) + base64-of-10MiB-PDF + 16MiB-package + small JSON.
@@ -93,6 +88,20 @@ impl fmt::Display for DraftError {
 }
 
 impl std::error::Error for DraftError {}
+
+impl From<StoreError> for DraftError {
+    fn from(e: StoreError) -> Self {
+        match e {
+            StoreError::InvalidId => Self::InvalidId,
+            StoreError::NotFound => Self::NotFound,
+            StoreError::BadKey(why) => Self::BadKey(why),
+            StoreError::Corrupt => Self::Corrupt,
+            StoreError::TooLarge => Self::RecordTooLarge,
+            StoreError::InUse => Self::StateDirInUse,
+            StoreError::Io(e) => Self::Io(e),
+        }
+    }
+}
 
 /// Full draft, including the PDF. Only returned by `read`.
 // No Clone: Draft includes the PDF and must not be duplicated accidentally.
@@ -300,10 +309,10 @@ pub struct DraftSummary {
 pub struct DraftStore {
     dir: PathBuf,
     state_dir: PathBuf,
-    cipher: Aes256Gcm,
+    cipher: Cipher,
     clock: fn() -> chrono::DateTime<chrono::Utc>,
     /// Exclusive advisory lock on `<state_dir>/lock`. Held for store lifetime.
-    _lock_file: File,
+    _lock: StateLock,
     /// Serialises mutations: create, save, delete, sweep check-then-remove.
     mu: Mutex<()>,
 }
@@ -329,16 +338,17 @@ impl DraftStore {
         ensure_private_dir(&drafts_dir)?;
 
         // Acquire exclusive advisory lock (non-blocking). Held for store lifetime.
-        let lock_file = acquire_state_lock(state_dir)?;
+        let lock = acquire_state_lock(state_dir)?;
 
         // Key: load or create under the state-dir file lock.
         let key = load_or_create_key(&state_dir.join(KEY_FILE), state_dir)?;
-        let cipher = Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| DraftError::BadKey("length"))?;
+        let cipher = Cipher::new(&key);
 
-        let store = Self { dir: drafts_dir, state_dir: state_dir.to_owned(), cipher, clock, _lock_file: lock_file, mu: Mutex::new(()) };
+        let store = Self { dir: drafts_dir, state_dir: state_dir.to_owned(), cipher, clock, _lock: lock, mu: Mutex::new(()) };
 
         // Clean up leftover temp files from previous crashed writes.
-        store.clean_leftovers()?;
+        remove_leftovers(&store.state_dir, ".tmp-key-")?;
+        remove_leftovers(&store.dir, ".tmp-")?;
         store.sweep_expired()?;
         Ok(store)
     }
@@ -405,7 +415,7 @@ impl DraftStore {
 
     /// Allocate a submission ID before asking Auth to admit the operation. No record is written.
     pub fn new_submission_id() -> Result<String, DraftError> {
-        new_id()
+        Ok(new_id()?)
     }
 
     /// Reserve one explicit send of a specific revision. The builder must only
@@ -618,27 +628,12 @@ impl DraftStore {
     /// Encrypts `plain` with `aad` using this store's key.
     /// Format: `version(1) ‖ nonce(12) ‖ AES-256-GCM(plain)`.
     pub fn encrypt_record(&self, plain: &[u8], aad: &[u8]) -> Result<Vec<u8>, DraftError> {
-        let mut nonce = [0u8; NONCE_LEN];
-        getrandom::fill(&mut nonce).map_err(|e| DraftError::Io(format!("getrandom: {e}")))?;
-        let sealed = self
-            .cipher
-            .encrypt(&Nonce::<Aes256Gcm>::from(nonce), Payload { msg: plain, aad })
-            .map_err(|_| DraftError::Io("encrypt failed".to_owned()))?;
-        let mut record = Vec::with_capacity(1 + NONCE_LEN + sealed.len());
-        record.push(VERSION);
-        record.extend_from_slice(&nonce);
-        record.extend_from_slice(&sealed);
-        Ok(record)
+        Ok(self.cipher.seal(plain, aad)?)
     }
 
     /// Decrypts a record file (`version ‖ nonce ‖ ciphertext`) with `aad`.
     pub fn decrypt_record(&self, blob: &[u8], aad: &[u8]) -> Result<Vec<u8>, DraftError> {
-        let (&version, rest) = blob.split_first().ok_or(DraftError::Corrupt)?;
-        if version != VERSION || rest.len() < NONCE_LEN + GCM_TAG_LEN {
-            return Err(DraftError::Corrupt);
-        }
-        let (nonce, sealed) = rest.split_at(NONCE_LEN);
-        self.cipher.decrypt(&Nonce::<Aes256Gcm>::from(nonce_arr(nonce)?), Payload { msg: sealed, aad }).map_err(|_| DraftError::Corrupt)
+        Ok(std::mem::take(&mut *self.cipher.open(blob, aad)?))
     }
 
     /// IDs with an active submission: OutcomeUnknown, Accepted, InProgress or Completed.
@@ -878,25 +873,7 @@ impl DraftStore {
 
     /// Open, size-check, read, and decrypt one record from `path`.
     fn open_file_checked(&self, path: &Path, id: &str) -> Result<Draft, DraftError> {
-        let mut f = match File::open(path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(DraftError::NotFound);
-            }
-            Err(e) => return Err(io(e)),
-        };
-        // Size-check the opened handle before reading.
-        let len = f.metadata().map_err(io)?.len();
-        if len > MAX_RECORD as u64 {
-            return Err(DraftError::RecordTooLarge);
-        }
-        // Read with a cap: reject if we got more bytes than the limit.
-        let mut buf = Vec::with_capacity(len.min(MAX_RECORD as u64 + 1) as usize);
-        f.by_ref().take(MAX_RECORD as u64 + 1).read_to_end(&mut buf).map_err(io)?;
-        if buf.len() > MAX_RECORD {
-            return Err(DraftError::RecordTooLarge);
-        }
-        let blob = Zeroizing::new(buf);
+        let blob = read_capped(path, MAX_RECORD)?;
         let draft = self.open_record(id, &blob)?;
         // Post-decrypt size check on decoded fields.
         if draft.pdf.len() > PDF_LIMIT {
@@ -913,35 +890,16 @@ impl DraftStore {
         let plain = Zeroizing::new(serde_json::to_vec(draft).map_err(|_| DraftError::Corrupt)?);
         // Reject records the normal read path cannot deserialize (for example, excessively nested packages).
         let _: Draft = serde_json::from_slice(&plain).map_err(|_| DraftError::Corrupt)?;
-        let mut nonce = [0u8; NONCE_LEN];
-        getrandom::fill(&mut nonce).map_err(|e| DraftError::Io(format!("getrandom: {e}")))?;
-        let sealed = self
-            .cipher
-            .encrypt(&Nonce::<Aes256Gcm>::from(nonce), Payload { msg: &plain, aad: draft.id.as_bytes() })
-            .map_err(|_| DraftError::Io("encrypt failed".to_owned()))?;
-        let record_len = 1 + NONCE_LEN + sealed.len();
-        if record_len > MAX_RECORD {
+        let record = self.cipher.seal(&plain, draft.id.as_bytes())?;
+        if record.len() > MAX_RECORD {
             // Refuse to write: a record this large would be unreadable on the next read.
             return Err(DraftError::RecordTooLarge);
         }
-        let mut record = Zeroizing::new(Vec::with_capacity(record_len));
-        record.push(VERSION);
-        record.extend_from_slice(&nonce);
-        record.extend_from_slice(&sealed);
-        atomic_write(&self.dir, &self.path(&draft.id), &record)
+        Ok(atomic_write(&self.dir, &self.path(&draft.id), &record)?)
     }
 
     fn open_record(&self, id: &str, blob: &[u8]) -> Result<Draft, DraftError> {
-        let (&version, rest) = blob.split_first().ok_or(DraftError::Corrupt)?;
-        if version != VERSION || rest.len() < NONCE_LEN + GCM_TAG_LEN {
-            return Err(DraftError::Corrupt);
-        }
-        let (nonce, sealed) = rest.split_at(NONCE_LEN);
-        let plain = Zeroizing::new(
-            self.cipher
-                .decrypt(&Nonce::<Aes256Gcm>::from(nonce_arr(nonce)?), Payload { msg: sealed, aad: id.as_bytes() })
-                .map_err(|_| DraftError::Corrupt)?,
-        );
+        let plain = self.cipher.open(blob, id.as_bytes())?;
         let mut draft: Draft = serde_json::from_slice(&plain).map_err(|_| DraftError::Corrupt)?;
         if let Some(sub) = &mut draft.submission {
             migrate_ledger(sub);
@@ -950,28 +908,6 @@ impl DraftStore {
             return Err(DraftError::Corrupt);
         }
         Ok(draft)
-    }
-
-    /// Removes leftover temp key files and temp draft files from crashed writes.
-    /// Existing good data is left untouched.
-    fn clean_leftovers(&self) -> Result<(), DraftError> {
-        // Temp key files in state_dir.
-        for entry in std::fs::read_dir(&self.state_dir).map_err(io)? {
-            let entry = entry.map_err(io)?;
-            let name = entry.file_name();
-            if name.to_str().is_some_and(|n| n.starts_with(".tmp-key-")) {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-        // Temp draft files in drafts/.
-        for entry in std::fs::read_dir(&self.dir).map_err(io)? {
-            let entry = entry.map_err(io)?;
-            let name = entry.file_name();
-            if name.to_str().is_some_and(|n| n.starts_with(".tmp-")) {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-        Ok(())
     }
 }
 
@@ -1042,10 +978,6 @@ fn ensure_editable(draft: &Draft) -> Result<(), DraftError> {
     }
 }
 
-fn nonce_arr(n: &[u8]) -> Result<[u8; NONCE_LEN], DraftError> {
-    n.try_into().map_err(|_| DraftError::Corrupt)
-}
-
 fn check_limits(pdf: &[u8], package: &serde_json::Value) -> Result<(), DraftError> {
     if pdf.len() > PDF_LIMIT {
         return Err(DraftError::PdfTooLarge);
@@ -1055,11 +987,6 @@ fn check_limits(pdf: &[u8], package: &serde_json::Value) -> Result<(), DraftErro
         return Err(DraftError::PackageTooLarge);
     }
     Ok(())
-}
-
-/// Accepts only 32 lowercase hex characters, so an ID can never escape `drafts/`.
-fn check_id(id: &str) -> Result<(), DraftError> {
-    if id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) { Ok(()) } else { Err(DraftError::InvalidId) }
 }
 
 /// Validates an `owner` or `actor` field: non-empty, ≤ 64 bytes, and only the
@@ -1074,194 +1001,8 @@ fn validate_principal(s: &str) -> Result<(), DraftError> {
     Ok(())
 }
 
-fn new_id() -> Result<String, DraftError> {
-    let mut raw = [0u8; 16];
-    getrandom::fill(&mut raw).map_err(|e| DraftError::Io(format!("getrandom: {e}")))?;
-    Ok(raw.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-/// Acquires exclusive advisory lock on `<state_dir>/lock` (non-blocking).
-/// Returns the open `File` whose drop releases the lock.
-fn acquire_state_lock(state_dir: &Path) -> Result<File, DraftError> {
-    let lock_path = state_dir.join(LOCK_FILE);
-    #[cfg(unix)]
-    let f = {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        std::fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(&lock_path).map_err(io)?
-    };
-    #[cfg(not(unix))]
-    let f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&lock_path).map_err(io)?;
-
-    match f.try_lock() {
-        Ok(()) => Ok(f),
-        Err(std::fs::TryLockError::WouldBlock) => Err(DraftError::StateDirInUse),
-        Err(std::fs::TryLockError::Error(e)) => Err(io(e)),
-    }
-}
-
-/// Creates `dir` at mode 0700 (Unix) if it does not exist, then verifies
-/// no group or other bits are set. Refuses if any g/o permission bits are set.
-pub(crate) fn ensure_private_dir(dir: &Path) -> Result<(), DraftError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt as _;
-        // Create the directory with mode 0700 if it does not exist.
-        let mut builder = std::fs::DirBuilder::new();
-        builder.mode(0o700);
-        match builder.create(dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(io(e)),
-        }
-        // Check the existing directory has no g/o bits.
-        use std::os::unix::fs::MetadataExt as _;
-        let meta = std::fs::metadata(dir).map_err(io)?;
-        if meta.mode() & 0o077 != 0 {
-            return Err(DraftError::Io(format!("{} has group or other permissions; refusing", dir.display())));
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        match std::fs::create_dir(dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(io(e)),
-        }
-    }
-    Ok(())
-}
-
-/// Writes `data` to a temp file (0600) in `dir`, fsyncs it, renames over `dest`,
-/// then fsyncs `dir`. The temp file is removed on error.
-pub(crate) fn atomic_write(dir: &Path, dest: &Path, data: &[u8]) -> Result<(), DraftError> {
-    use std::io::Write as _;
-    let tmp = dir.join(format!(".tmp-{}", new_id()?));
-    let result = (|| -> std::io::Result<()> {
-        #[cfg(unix)]
-        let mut f = {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?
-        };
-        #[cfg(not(unix))]
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, dest)
-    })();
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(io(e));
-    }
-    sync_dir(dir)
-}
-
-/// Loads or atomically creates the key file. Must be called while holding the
-/// state-dir file lock so only one process runs this at a time.
-pub(crate) fn load_or_create_key(path: &Path, state_dir: &Path) -> Result<Zeroizing<[u8; KEY_LEN]>, DraftError> {
-    // Check if key already exists (using symlink_metadata to refuse symlinks).
-    let meta = match std::fs::symlink_metadata(path) {
-        Ok(m) => Some(m),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(io(e)),
-    };
-    if meta.is_some() {
-        return read_key(path);
-    }
-    // Key absent: generate and write atomically via temp file, then fsync dir.
-    let mut raw = Zeroizing::new([0u8; KEY_LEN]);
-    getrandom::fill(raw.as_mut()).map_err(|e| DraftError::Io(format!("getrandom: {e}")))?;
-    // Write to a temp file with 0600, fsync, rename to draft.key, fsync state_dir.
-    let tmp = state_dir.join(format!(".tmp-key-{}", new_id()?));
-    let result = (|| -> std::io::Result<()> {
-        #[cfg(unix)]
-        {
-            use std::io::Write as _;
-            use std::os::unix::fs::OpenOptionsExt as _;
-            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-            f.write_all(raw.as_ref())?;
-            f.sync_all()?;
-        }
-        #[cfg(not(unix))]
-        {
-            use std::io::Write as _;
-            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-            f.write_all(raw.as_ref())?;
-            f.sync_all()?;
-        }
-        std::fs::rename(&tmp, path)
-    })();
-    match result {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            // Another opener won the race (shouldn't happen under state-dir lock,
-            // but handle gracefully).
-            let _ = std::fs::remove_file(&tmp);
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(io(e));
-        }
-    }
-    sync_dir(state_dir)?;
-    // Now load from the canonical path to verify what was written.
-    read_key(path)
-}
-
-/// Reads the key file. Uses `symlink_metadata` to refuse symlinks, opens the
-/// file, re-checks dev+ino to prevent TOCTOU, verifies regular file and 0600
-/// permissions, then reads exactly 32 bytes.
-fn read_key(path: &Path) -> Result<Zeroizing<[u8; KEY_LEN]>, DraftError> {
-    // symlink_metadata does not follow symlinks.
-    let pre_meta = std::fs::symlink_metadata(path).map_err(io)?;
-    if !pre_meta.is_file() {
-        return Err(DraftError::BadKey("not a regular file (symlink or other)"));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        if pre_meta.mode() & 0o077 != 0 {
-            return Err(DraftError::BadKey("permissions wider than 0600"));
-        }
-    }
-    // Open the file, then re-check dev+ino to defeat TOCTOU.
-    let f = File::open(path).map_err(io)?;
-    let post_meta = f.metadata().map_err(io)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        if pre_meta.dev() != post_meta.dev() || pre_meta.ino() != post_meta.ino() {
-            return Err(DraftError::BadKey("key file replaced between stat and open"));
-        }
-        if !post_meta.is_file() || post_meta.mode() & 0o077 != 0 {
-            return Err(DraftError::BadKey("not a regular file or permissions wider than 0600"));
-        }
-    }
-    if post_meta.len() != KEY_LEN as u64 {
-        return Err(DraftError::BadKey("must be 32 bytes"));
-    }
-    // Read from the opened handle (not the path again).
-    let mut data = Zeroizing::new([0u8; KEY_LEN]);
-    {
-        let mut f = f;
-        f.read_exact(data.as_mut()).map_err(io)?;
-    }
-    Ok(data)
-}
-
 fn io(e: std::io::Error) -> DraftError {
     DraftError::Io(e.to_string())
-}
-
-#[cfg(unix)]
-fn sync_dir(dir: &Path) -> Result<(), DraftError> {
-    let d = File::open(dir).map_err(io)?;
-    d.sync_all().map_err(io)
-}
-
-#[cfg(not(unix))]
-fn sync_dir(_dir: &Path) -> Result<(), DraftError> {
-    Ok(())
 }
 
 fn system_now() -> chrono::DateTime<chrono::Utc> {

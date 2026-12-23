@@ -26,6 +26,7 @@ linchpin-sendmail = { path = "../../crates/sendmail" }
 linchpin-share-workflow = { path = "../../crates/share-workflow" }
 linchpin-assistant = { path = "../../ee/crates/assistant" }
 linchpin-guard = { workspace = true }
+linchpin-sealed-store = { workspace = true }
 # The one manifest parser: the review page reads a manifest with the rules the plugin service uses.
 linchpin-plugin-contract = { workspace = true }
 linchpin-llm = { workspace = true }

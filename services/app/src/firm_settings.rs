@@ -7,9 +7,9 @@
 //!
 //! This file is not part of the operator backup (ADR 0017 decision 1).
 
-use crate::sign_drafts::{DraftError, atomic_write, ensure_private_dir, load_or_create_key};
 use aes_gcm::Aes256Gcm;
 use aes_gcm::aead::{Aead, KeyInit, Nonce, Payload};
+use linchpin_sealed_store::{StoreError, atomic_write, ensure_private_dir, load_or_create_key};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -319,11 +319,11 @@ fn utc_from_system_time(t: std::time::SystemTime) -> Result<chrono::DateTime<chr
 }
 
 /// The key and file helpers are shared with the draft store; keep this store's own error type.
-impl From<DraftError> for SettingsError {
-    fn from(e: DraftError) -> Self {
+impl From<StoreError> for SettingsError {
+    fn from(e: StoreError) -> Self {
         match e {
-            DraftError::BadKey(why) => Self::BadKey(why),
-            DraftError::Corrupt => Self::Corrupt,
+            StoreError::BadKey(why) => Self::BadKey(why),
+            StoreError::Corrupt => Self::Corrupt,
             other => Self::Io(other.to_string()),
         }
     }

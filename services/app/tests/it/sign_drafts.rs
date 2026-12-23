@@ -735,3 +735,24 @@ fn leftover_temps_removed_at_open_existing_data_intact() {
     assert_eq!(listed.len(), 1, "existing draft must survive cleanup");
     assert_eq!(s2.read(&listed[0].id).unwrap().pdf.as_slice(), PDF);
 }
+
+/// Records already on a firm's server must stay readable. Key bytes 0..=31, nonce bytes 0..=11; made with Python `cryptography`.
+#[cfg(unix)]
+#[test]
+fn opens_a_stored_record_with_a_stored_key() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = Dir::new();
+    std::fs::create_dir(&d.0).unwrap();
+    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let key = d.0.join("draft.key");
+    std::fs::write(&key, (0u8..32).collect::<Vec<_>>()).unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut record = vec![1u8];
+    record.extend(0u8..12);
+    record.extend([
+        0x34, 0x7b, 0xb8, 0x6f, 0xad, 0x80, 0xb6, 0x72, 0xee, 0x61, 0xe5, 0xee, 0xd2, 0x86, 0x0a, 0x09, 0x5b, 0x77, 0x69, 0x20, 0xd9, 0x13, 0xaa,
+        0x0c, 0x98, 0xbb, 0x48, 0xa4, 0x74, 0xb2, 0x99, 0xc2,
+    ]);
+    let store = DraftStore::open(&d.0).unwrap();
+    assert_eq!(store.decrypt_record(&record, b"0123456789abcdef0123456789abcdef").unwrap(), b"synthetic record");
+}

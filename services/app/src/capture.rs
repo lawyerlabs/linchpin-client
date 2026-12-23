@@ -138,7 +138,7 @@ impl Store {
         {
             return Ok(false);
         }
-        crate::sign_drafts::atomic_write(&self.audio_dir, &path, bytes).map_err(|e| e.to_string())?;
+        linchpin_sealed_store::atomic_write(&self.audio_dir, &path, bytes).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(true)
     }
@@ -783,8 +783,8 @@ impl Capture {
             }
         }
         let data_dir = config.data_dir.join("staff");
-        crate::sign_drafts::ensure_private_dir(&config.data_dir).map_err(|e| e.to_string())?;
-        crate::sign_drafts::ensure_private_dir(&data_dir).map_err(|e| e.to_string())?;
+        linchpin_sealed_store::ensure_private_dir(&config.data_dir).map_err(|e| e.to_string())?;
+        linchpin_sealed_store::ensure_private_dir(&data_dir).map_err(|e| e.to_string())?;
         Ok(Self { data_dir, stt: Arc::new(linchpin_stt::candle_whisper::CandleTranscriber::new(config.model_dir)) })
     }
 
