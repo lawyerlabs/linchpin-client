@@ -11,3 +11,6 @@ description = "Capture read-only MCP entry point (stdio, admission-gated)"
 linchpin-mcp-access = { workspace = true }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
