@@ -1,17 +1,22 @@
-//! Field values: what staff may enter, what is missing, and the text each field shows.
+//! Field values: what staff may enter, what applies, what is missing, and the text each field shows.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{NaiveDate, NaiveTime, Timelike};
 use serde_json::{Map, Value};
 
-use crate::{Contract, DocumentType, Field, FieldType, Format, Refused};
+use crate::{Condition, Contract, Field, FieldType, Format, Include, Refused, Template};
 
 /// Field values by key, as the form sends them and the draft stores them.
 pub type Values = Map<String, Value>;
 
 /// The fields [`Contract::resolve`] works out, in the order the contract lists them.
 pub(crate) const DERIVED: [&str; 2] = ["first_role", "second_role"];
+/// The party lists that the derived roles name.
+const SIDES: [(&str, &str); 2] = [("first", "first_parties"), ("second", "second_parties")];
+
+/// What an optional field of the content shows without a value, to complete by hand.
+pub const BLANK_LINE: &str = "____________________";
 
 /// A value that is refused. It names the field and never quotes the value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,10 +29,23 @@ pub struct Problem {
 /// The values of one document, checked.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Resolved {
-    /// The text each field shows. A field without a value has empty text, never a sample.
+    /// The text of each field that applies. A required field without a value has empty text, never a
+    /// sample. A field that does not apply is not here, so its value cannot reach the document.
     pub text: BTreeMap<String, String>,
-    /// Required fields without a value, in form order. The draft is incomplete until this is empty.
+    /// The option of each choice that applies and has an answer.
+    pub choices: BTreeMap<String, String>,
+    /// The slugs of the blocks in the document.
+    pub blocks: BTreeSet<String>,
+    /// Required fields that apply and have no value, in form order. The draft is incomplete until
+    /// this is empty.
     pub missing: Vec<String>,
+}
+
+impl Resolved {
+    /// Whether the form shows the field and the document counts it.
+    pub fn applies(&self, key: &str) -> bool {
+        self.text.contains_key(key)
+    }
 }
 
 /// Text that a DOCX, the editor and the page can all hold: no control characters, and no
@@ -41,41 +59,80 @@ pub fn text_is_safe(text: &str, lines: bool) -> bool {
 }
 
 impl Contract {
-    /// Check the values of a document and work out the text of each field. The values are the
-    /// document's own copy: a later change to a saved proceeding does not reach them.
-    pub fn resolve(&self, doc: &DocumentType, proceeding: &Values, details: &Values) -> Result<Resolved, Vec<Problem>> {
+    /// Check the values of a document, and work out what applies and the text of each field. This is
+    /// the only place that decides what applies.
+    ///
+    /// The values are the document's own copy: a later change to a saved proceeding does not reach
+    /// them. `kept` holds the suggested and optional blocks that staff have in the document.
+    pub fn resolve(&self, template: &Template, proceeding: &Values, details: &Values, kept: &BTreeSet<String>) -> Result<Resolved, Vec<Problem>> {
         let mut problems = unknown(proceeding, self.proceeding_fields());
-        problems.extend(unknown(details, doc.fields.iter()));
-        let mut out = Resolved::default();
-        let value = |f: &Field| if doc.fields.iter().any(|d| d.key == f.key) { details.get(&f.key) } else { proceeding.get(&f.key) };
+        problems.extend(unknown(details, template.own_fields()));
+        let staff_choose =
+            |slug: &String| template.blocks.iter().any(|b| b.slug == *slug && matches!(b.include, Include::Suggested | Include::Optional));
+        problems.extend(kept.iter().filter(|k| !staff_choose(k)).map(|_| Problem { field: String::new(), code: "unknown_block" }));
 
-        // The document decides the kind of proceeding, if it belongs to one kind only.
-        let kind = doc.proceeding_type.as_deref().or_else(|| proceeding.get("proceeding_type").and_then(Value::as_str)).unwrap_or("");
-        let is = |key: &str, id: &str| {
-            if key == "proceeding_type" { kind == id } else { proceeding.get(key).or_else(|| details.get(key)).and_then(Value::as_str) == Some(id) }
+        let mut texts = BTreeMap::new();
+        for f in self.proceeding_fields() {
+            texts.insert(f.key.as_str(), check(f, proceeding.get(&f.key), &f.key, &mut problems));
+        }
+        for f in template.own_fields() {
+            texts.insert(f.key.as_str(), check(f, details.get(&f.key), &f.key, &mut problems));
+        }
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+
+        // Each value is valid from here.
+        let answer = |f: &Field| -> Option<String> {
+            let value = if self.shared(&f.key).is_some() { proceeding.get(&f.key) } else { details.get(&f.key) };
+            let id = template.shared.fixed.get(&f.key).map(String::as_str).or_else(|| value.and_then(Value::as_str));
+            id.map(str::trim).filter(|id| !id.is_empty()).map(String::from)
         };
+        let rules = Rules { contract: self, template, kept };
+        let answers: Answers =
+            self.fields(template).filter(|f| f.kind == FieldType::Choice).filter_map(|f| Some((f.key.as_str(), answer(f)?))).collect();
+        let shown = rules.shown(&answers);
 
-        for f in self.fields(doc) {
-            let applies = f.required_when.iter().all(|(k, id)| is(k, id));
-            let mut text = check(f, value(f), &f.key, &mut problems);
+        let mut out = Resolved { blocks: rules.blocks(&answers).map(|b| b.slug.clone()).collect(), ..Default::default() };
+        let kind = answers.get("proceeding_type").map_or("", String::as_str);
+        let names = |list: &str| proceeding.get(list).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        for f in self.fields(template) {
+            let own = self.shared(&f.key).is_none();
+            let applies = if own { shown.contains(f.key.as_str()) } else { rules.met(&f.applies_when, &answers) };
             if !applies {
-                text = String::new();
+                // A layout part can ask for a field of the proceeding, so it is empty and not absent.
+                if !own {
+                    out.text.insert(f.key.clone(), String::new());
+                }
+                continue;
             }
-            let required = f.required || (!f.required_when.is_empty() && applies);
-            if required && text.is_empty() {
+            let answered = answers.get(f.key.as_str());
+            if let Some(id) = answered {
+                out.choices.insert(f.key.clone(), id.clone());
+            }
+            let (text, empty) = match f.kind {
+                FieldType::Choice => (answered.and_then(|id| f.option(id)).and_then(|o| o.text.clone()).unwrap_or_default(), answered.is_none()),
+                FieldType::Party => {
+                    let text = details.get(&f.key).map(|v| party(v, kind, names)).unwrap_or_default();
+                    (text.clone(), text.is_empty())
+                }
+                _ => {
+                    let text = texts.remove(f.key.as_str()).unwrap_or_default();
+                    (text.clone(), text.is_empty())
+                }
+            };
+            // A party that is not in the proceeding any more is a mistake, not an empty blank.
+            let stale = f.kind == FieldType::Party && empty && details.get(&f.key).is_some_and(|v| !v.is_null());
+            let required = f.required || template.shared.requires.contains(&f.key) || stale;
+            if required && empty {
                 out.missing.push(f.key.clone());
             }
-            out.text.insert(f.key.clone(), text);
+            out.text.insert(f.key.clone(), if own && empty && !required { BLANK_LINE.into() } else { text });
         }
-        if let Some(own) = self.proceeding_fields().find(|f| f.key == "proceeding_type").and_then(|f| f.options.iter().find(|o| o.id == kind)) {
-            out.text.insert("proceeding_type".into(), own.text.clone());
-            out.missing.retain(|m| m != "proceeding_type");
+        for (role, (_, list)) in DERIVED.iter().zip(SIDES) {
+            out.text.insert((*role).into(), role_name(kind, role, names(list).len() > 1).into());
         }
-        for (role, list) in DERIVED.iter().zip(["first_parties", "second_parties"]) {
-            let many = proceeding.get(list).and_then(Value::as_array).is_some_and(|n| n.len() > 1);
-            out.text.insert((*role).into(), role_name(kind, role, many).into());
-        }
-        if problems.is_empty() { Ok(out) } else { Err(problems) }
+        Ok(out)
     }
 
     /// Check the values of a saved proceeding. It can be incomplete.
@@ -90,6 +147,68 @@ impl Contract {
     /// Read stored or submitted values: one JSON object.
     pub fn read_values(json: &[u8]) -> Result<Values, Refused> {
         serde_json::from_slice(json).map_err(|_| Refused::new("shape", "values"))
+    }
+}
+
+type Answers<'a> = BTreeMap<&'a str, String>;
+
+/// What applies, for one template and the blocks that staff keep.
+struct Rules<'a> {
+    contract: &'a Contract,
+    template: &'a Template,
+    kept: &'a BTreeSet<String>,
+}
+
+impl<'a> Rules<'a> {
+    /// A choice that does not apply has no effect, also when it still has an answer.
+    fn met(&self, condition: &Condition, answers: &Answers) -> bool {
+        condition.iter().all(|(key, ids)| {
+            answers.get(key.as_str()).is_some_and(|id| ids.contains(id))
+                && self.contract.fields(self.template).find(|f| f.key == *key).is_some_and(|f| self.met(&f.applies_when, answers))
+        })
+    }
+
+    fn blocks(&self, answers: &Answers) -> impl Iterator<Item = &'a crate::Block> {
+        self.template.blocks.iter().filter(|b| match &b.include {
+            Include::Always => true,
+            Include::Suggested | Include::Optional => self.kept.contains(&b.slug),
+            Include::When(condition) => self.met(condition, answers),
+        })
+    }
+
+    fn printed(&self, answers: &Answers) -> BTreeSet<&'a str> {
+        self.blocks(answers).flat_map(|b| b.fields()).collect()
+    }
+
+    /// The fields of the template that apply.
+    fn shown(&self, answers: &Answers<'a>) -> BTreeSet<&'a str> {
+        let mut out = self.printed(answers);
+        let choices = || self.template.own_fields().filter(|f| f.kind == FieldType::Choice && self.met(&f.applies_when, answers));
+        // Before staff answer a choice, show each field that every answer needs.
+        for f in choices().filter(|f| !answers.contains_key(f.key.as_str())) {
+            let with = |id: &String| {
+                let mut answers = answers.clone();
+                answers.insert(&f.key, id.clone());
+                self.printed(&answers)
+            };
+            out.extend(f.options.iter().map(|o| with(&o.id)).reduce(|a, b| a.intersection(&b).copied().collect()).unwrap_or_default());
+        }
+        out.extend(choices().map(|f| f.key.as_str()));
+        out
+    }
+}
+
+/// "Defendant Rowan Ellery" for one party, or "Defendants" for the side. Empty if the party is not in
+/// the proceeding, or the type of proceeding is not known.
+fn party<'a>(value: &Value, kind: &str, names: impl Fn(&str) -> &'a [Value]) -> String {
+    let Some(at) = SIDES.iter().position(|(side, _)| value["side"].as_str() == Some(side)) else { return String::new() };
+    let list = names(SIDES[at].1);
+    let role = |many| role_name(kind, DERIVED[at], many);
+    match value["name"].as_str().map(str::trim) {
+        _ if role(false).is_empty() || list.is_empty() => String::new(),
+        Some(name) if list.iter().any(|n| n.as_str().map(str::trim) == Some(name)) => format!("{} {name}", role(false)),
+        Some(_) => String::new(),
+        None => role(list.len() > 1).into(),
     }
 }
 
@@ -168,6 +287,16 @@ fn check(f: &Field, value: Option<&Value>, at: &str, problems: &mut Vec<Problem>
             }
             out.join("\n\n")
         }
+        // The text needs the proceeding, so `resolve` writes it.
+        FieldType::Party => {
+            let known = value.as_object().is_some_and(|o| o.keys().all(|k| k == "side" || k == "name"));
+            let side = SIDES.iter().any(|(side, _)| value["side"].as_str() == Some(side));
+            let name = value.get("name").is_none_or(|n| n.as_str().is_some_and(|n| text_is_safe(n, false) && !n.trim().is_empty()));
+            if !known || !side || !name {
+                refuse(at.into(), "party");
+            }
+            String::new()
+        }
         _ => match value.as_str().ok_or("type").and_then(|t| one_text(f, t)) {
             Ok(t) => t,
             Err(code) => {
@@ -225,10 +354,36 @@ fn one_text(f: &Field, raw: &str) -> Result<String, &'static str> {
             Ok(t) if t.format("%H:%M").to_string() == text => Ok(format!("{} {}", t.format("%-I:%M"), if t.hour() < 12 { "a.m." } else { "p.m." })),
             _ => Err("time"),
         },
-        FieldType::Choice => f.options.iter().find(|o| o.id == text).map(|o| o.text.clone()).ok_or("choice"),
+        FieldType::Choice => f.option(text).map(|o| o.text.clone().unwrap_or_default()).ok_or("choice"),
+        FieldType::Number => decimal(text).map(|_| text.to_string()).ok_or("number"),
+        FieldType::Money => match decimal(text) {
+            Some((dollars, None)) => Ok(format!("${}", grouped(dollars))),
+            Some((dollars, Some(cents))) if cents.len() == 2 => Ok(format!("${}.{cents}", grouped(dollars))),
+            _ => Err("money"),
+        },
         _ if f.format.is_some_and(|format| !matches(format, text)) => Err("format"),
         _ => Ok(text.to_string()),
     }
+}
+
+/// The digits before and after the decimal point. No sign, separator or extra zero in front.
+fn decimal(text: &str) -> Option<(&str, Option<&str>)> {
+    let digits = |t: &str, max| (1..=max).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit());
+    let (whole, part) = text.split_once('.').map_or((text, None), |(w, p)| (w, Some(p)));
+    let sound = digits(whole, 12) && (whole.len() == 1 || !whole.starts_with('0')) && part.is_none_or(|p| digits(p, 6));
+    sound.then_some((whole, part))
+}
+
+/// "1,250,000"
+fn grouped(digits: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Finds typing mistakes only. It does not prove that an address or number exists.

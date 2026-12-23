@@ -1,13 +1,15 @@
 //! Applies changed field values to a Word file that staff edited.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use craft_wordmodel::control::walk_controls;
-use craft_wordmodel::{Block, Blocks, InlineObject, Paragraph, SectionProps};
-use linchpin_draft_contract::{Piece, Resolved};
+use craft_wordmodel::{Block, Blocks, Document as Word, InlineObject, Paragraph, SectionProps};
+use linchpin_draft_contract::{BODY, Block as ContentBlock, BlockKind, Numbering, Piece, Resolved};
 
-use crate::layout::{Ids, part_blocks};
+use crate::build::{block_paragraph, check_layout, formats, make_list};
+use crate::layout::{Ids, para_block, part_blocks};
 use crate::{Input, Refused};
 
 const MARKER: usize = '\u{fffc}'.len_utf8();
@@ -151,7 +153,7 @@ fn draft_tag(tag: &str) -> bool {
 }
 
 /// The text a template block renders with the saved values.
-fn block_text(block: &linchpin_draft_contract::Block, saved: &Resolved) -> Result<String, Refused> {
+fn block_text(block: &ContentBlock, saved: &Resolved) -> Result<String, Refused> {
     let mut out = String::new();
     for piece in &block.text {
         match piece {
@@ -222,24 +224,37 @@ fn set_fields_in_block(block: &mut Block, values: &Resolved) -> Result<(), Refus
     }
 }
 
-/// Build the new part blocks, with ids that no kept block uses. Retrying with a higher seed
-/// covers ids staff left repeated or near the top of the range.
-fn build_parts(
+/// Content blocks to add before a block of the file, each with the list that numbers it.
+type Added<'a> = BTreeMap<usize, Vec<(&'a ContentBlock, Option<u32>)>>;
+
+/// What Apply writes: the blocks of each part, and the added content blocks by place.
+type Written = (Vec<Blocks>, BTreeMap<usize, Blocks>);
+
+/// Build the parts and the added blocks, with ids that no kept block uses. Retrying with a higher
+/// seed covers ids staff left repeated or near the top of the range.
+fn write_blocks(
     parts: &[String],
+    added: &Added,
     saved: &Input,
     values: &Resolved,
     used_ids: &HashSet<i64>,
     max_id: Option<i64>,
-) -> Result<Vec<(String, Blocks)>, Refused> {
+) -> Result<Written, Refused> {
     let mut seed = max_id.filter(|m| *m < i64::MAX - 100_000).unwrap_or(0);
     for _ in 0..10 {
         let mut ids = Ids(seed);
         let mut built = Vec::new();
         for part in parts {
-            built.push((part.clone(), part_blocks(part, saved, values, &mut ids)?));
+            built.push(part_blocks(part, saved, values, &mut ids)?);
+        }
+        let mut content: BTreeMap<usize, Blocks> = BTreeMap::new();
+        for (at, blocks) in added {
+            for (block, list) in blocks {
+                content.entry(*at).or_default().push(para_block(block_paragraph(block, *list, saved, values, &mut ids)?));
+            }
         }
         let mut generated = HashSet::new();
-        for (_, blocks) in &built {
+        for blocks in built.iter().chain(content.values()) {
             walk_controls(blocks, &mut |c| {
                 if let Some(id) = c.id {
                     generated.insert(id);
@@ -247,29 +262,131 @@ fn build_parts(
             });
         }
         if generated.is_disjoint(used_ids) {
-            return Ok(built);
+            return Ok((built, content));
         }
         seed = seed.checked_add(100_000).unwrap_or(0);
     }
     Err(Refused::new("write", "file"))
 }
 
-/// Rebuild the layout parts and update the named fields. `saved` holds the values that the file was
-/// last written with. All other content stays as it is. A file that does not match `saved` is refused.
+fn visible(p: &Paragraph) -> String {
+    p.text.chars().filter(|c| *c != '\u{fffc}').collect()
+}
+
+/// The place of a content block in the file: its own paragraph, with the text that Draft wrote. A
+/// block without a tag counts only if exactly one paragraph has its text.
+fn locate(block: &ContentBlock, body: &[Arc<Block>], content: &Range<usize>, recs: &[Rec], saved: &Resolved) -> Option<usize> {
+    let text = block_text(block, saved).ok()?;
+    let mut found = content.clone().filter(|i| {
+        let tag = recs.iter().find(|r| r.start_block == *i && (r.tag.starts_with("fixed:") || r.tag.starts_with("prompt:"))).map(|r| r.tag.as_str());
+        tag == block.tag.as_deref() && matches!(&*body[*i], Block::Para(p) if visible(p) == text)
+    });
+    found.next().filter(|_| found.next().is_none())
+}
+
+/// Where to add the block at `n` of the template: beside its closest neighbour in the template that
+/// is in the file. The ends of the content are neighbours too.
+fn place(n: usize, located: &[Option<usize>], content: &Range<usize>) -> usize {
+    let before = (0..n).rev().find_map(|i| Some((n - i, located[i]? + 1))).unwrap_or((n + 1, content.start));
+    let after = (n + 1..located.len()).find_map(|i| Some((i - n, located[i]?))).unwrap_or((located.len() - n, content.end));
+    if after.0 < before.0 { after.1 } else { before.1 }
+}
+
+/// The list that numbers the paragraphs around a place, if it is one that Draft made.
+fn list_at(doc: &Word, at: usize, content: &Range<usize>, numbering: Numbering) -> Option<u32> {
+    let [(format, label), ..] = formats(numbering);
+    let ours = |b: &Arc<Block>| match &**b {
+        Block::Para(p) => {
+            p.props.numbering.map(|n| n.num).filter(|num| doc.numbering.level(*num, 0).is_some_and(|l| l.format == format && l.text == label))
+        }
+        Block::Table(_) => None,
+    };
+    let heading = |b: &Arc<Block>| matches!(&**b, Block::Para(p) if p.props.style.as_deref().is_some_and(|s| s.starts_with("Heading")));
+    let same_list = |b: &&Arc<Block>| numbering == Numbering::Document || !heading(b);
+    let before = doc.body[content.start..at].iter().rev().take_while(same_list).find_map(ours);
+    before.or_else(|| doc.body[at..content.end].iter().take_while(same_list).find_map(ours))
+}
+
+/// The blocks of the file to remove, and the content blocks to add.
+fn block_changes<'a>(
+    doc: &mut Word,
+    content: &Range<usize>,
+    recs: &[Rec],
+    saved: &Input<'a>,
+    values: &Resolved,
+) -> Result<(BTreeSet<usize>, Added<'a>), Refused> {
+    let template = &saved.document.template;
+    let find = |b: &ContentBlock| if saved.values.blocks.contains(&b.slug) { locate(b, &doc.body, content, recs, saved.values) } else { None };
+    let located: Vec<Option<usize>> = template.blocks.iter().map(find).collect();
+    let mut removed: BTreeSet<usize> = BTreeSet::new();
+    let mut added: Added = BTreeMap::new();
+    let mut new_list: Option<u32> = None;
+    for (n, block) in template.blocks.iter().enumerate() {
+        match (saved.values.blocks.contains(&block.slug), values.blocks.contains(&block.slug)) {
+            (true, false) => {
+                let Some(at) = located[n] else { continue };
+                // A comment, a tracked change or the end of a section would go with the block.
+                let section = matches!(&*doc.body[at], Block::Para(p) if p.section.is_some());
+                if section || has_more_than_text(&doc.body[at..=at]) {
+                    return Err(Refused::new("block_changed", block.slug.clone()));
+                }
+                removed.insert(at);
+            }
+            (false, true) => {
+                let at = place(n, &located, content);
+                let here = added.entry(at).or_default();
+                let mut list = None;
+                if block.numbered {
+                    let whole = template.numbering == Numbering::Document;
+                    // A heading that is added here starts its own list.
+                    let heading = if whole { None } else { here.iter().rposition(|(b, _)| b.kind == BlockKind::Heading) };
+                    list = here[heading.unwrap_or(0)..].iter().find_map(|(_, list)| *list);
+                    if list.is_none() && heading.is_none() {
+                        list = list_at(doc, at, content, template.numbering).or(new_list.filter(|_| whole));
+                    }
+                    if list.is_none() {
+                        list = Some(make_list(doc, template.numbering)?);
+                        new_list = list;
+                    }
+                }
+                here.push((block, list));
+            }
+            _ => {}
+        }
+    }
+    Ok((removed, added))
+}
+
+/// The largest control id in the file, and the ids that kept blocks use.
+fn control_ids(body: &Blocks, is_part_block: impl Fn(usize) -> bool) -> (Option<i64>, HashSet<i64>) {
+    let (mut max, mut used) = (None, HashSet::new());
+    walk_controls(body, &mut |c| max = max.max(c.id));
+    for (_, block) in body.iter().enumerate().filter(|(i, _)| !is_part_block(*i)) {
+        walk_controls(&vec![block.clone()], &mut |c| used.extend(c.id));
+    }
+    (max, used)
+}
+
+/// Rebuild the layout parts, update the named fields, and add or remove the content blocks that the
+/// new values decide. `saved` holds the values that the file was last written with. All other
+/// content stays as it is. A file that does not match `saved` is refused.
+///
+/// A paragraph that staff changed is never removed. If it still has a field that does not apply any
+/// more, the file is refused, because that value must not stay in it.
 ///
 /// The refusal codes are `not_docx`, `unreadable_content`, `layout_version`, `unbalanced`,
 /// `unknown_tag`, `field_moved`, `part_missing`, `part_repeated`, `part_moved`, `part_changed`,
-/// `block_missing`, `block_repeated`, `block_changed`, `field_changed`, `missing_value` and `write`.
+/// `block_missing`, `block_repeated`, `block_changed`, `field_changed`, `field_not_used`,
+/// `missing_value`, `numbering` and `write`.
 pub fn apply(docx: &[u8], saved: &Input, values: &Resolved) -> Result<Vec<u8>, Refused> {
     let mut doc = craft_docx::read(docx).map_err(|_| Refused::new("not_docx", "file"))?;
     // The reader left something out, so writing the file would lose it.
     if !doc.skipped_parts.is_empty() || !doc.missing_pictures.list.is_empty() || doc.missing_pictures.truncated {
         return Err(Refused::new("unreadable_content", "file"));
     }
-    let Some(doc_type) = saved.contract.document_type(&saved.document.template.document_type) else {
-        return Err(Refused::new("layout_version", saved.document.template.document_type.clone()));
-    };
-    let parts: Vec<String> = doc_type.layout_parts.iter().filter(|p| *p != "body").cloned().collect();
+    check_layout(saved)?;
+    let template = &saved.document.template;
+    let parts: Vec<String> = template.built_parts().cloned().collect();
 
     let mut stack: Vec<Rec> = Vec::new();
     let mut recs: Vec<Rec> = Vec::new();
@@ -293,11 +410,12 @@ pub fn apply(docx: &[u8], saved: &Input, values: &Resolved) -> Result<Vec<u8>, R
         return Err(Refused::new("field_moved", "file"));
     }
 
-    // Known tags: parts of this document type, template block tags, and fields that are in
-    // the saved values and belong to the content or to one of its parts.
+    // Known tags: parts of this template, its block tags, and fields that are in the saved values
+    // and belong to the content or to one of its parts.
+    let printed = template.printed();
     let mut known_fields: HashSet<&str> = HashSet::new();
     for key in saved.values.text.keys() {
-        if saved.document.template.fields().contains(key.as_str()) {
+        if printed.contains(key.as_str()) {
             known_fields.insert(key.as_str());
             continue;
         }
@@ -305,14 +423,14 @@ pub fn apply(docx: &[u8], saved: &Input, values: &Resolved) -> Result<Vec<u8>, R
             saved
                 .contract
                 .part(part)
-                .and_then(|p| saved.document.layout.get(part.as_str()).and_then(|v| p.version(*v)).map(|v| v.fields.iter().any(|f| f == key)))
+                .and_then(|p| saved.document.layout.get(part).and_then(|v| p.version(*v)).map(|v| v.fields.iter().any(|f| f == key)))
                 .unwrap_or(false)
         });
         if in_part {
             known_fields.insert(key.as_str());
         }
     }
-    let known_block_tags: HashSet<&str> = saved.document.template.blocks.iter().filter_map(|b| b.tag.as_deref()).collect();
+    let known_block_tags: HashSet<&str> = template.blocks.iter().filter_map(|b| b.tag.as_deref()).collect();
     for rec in &recs {
         let known = if let Some(name) = rec.tag.strip_prefix("part:") {
             parts.iter().any(|p| p == name)
@@ -369,13 +487,13 @@ pub fn apply(docx: &[u8], saved: &Input, values: &Resolved) -> Result<Vec<u8>, R
     }
 
     // Prescribed wording: present once, with its whole paragraph unchanged.
-    for block in &saved.document.template.blocks {
+    for block in &template.blocks {
         let Some(tag) = block.tag.as_deref() else { continue };
         if !tag.starts_with("fixed:") {
             continue;
         }
         let found: Vec<&Rec> = recs.iter().filter(|r| r.tag == tag).collect();
-        if !saved.blocks.contains(&block.slug) {
+        if !saved.values.blocks.contains(&block.slug) {
             if !found.is_empty() {
                 return Err(Refused::new("block_repeated", block.slug.clone()));
             }
@@ -391,7 +509,7 @@ pub fn apply(docx: &[u8], saved: &Input, values: &Resolved) -> Result<Vec<u8>, R
         let expected = block_text(block, saved.values)?;
         let actual = match (rec.start_top, rec.end_block, rec.end_top) {
             (true, Some(end), true) if end == rec.start_block => match doc.body.get(rec.start_block).map(|b| &**b) {
-                Some(Block::Para(p)) if !tracked_paragraph(p) => p.text.chars().filter(|c| *c != '\u{fffc}').collect::<String>(),
+                Some(Block::Para(p)) if !tracked_paragraph(p) => visible(p),
                 _ => return Err(Refused::new("block_changed", block.slug.clone())),
             },
             _ => return Err(Refused::new("block_changed", block.slug.clone())),
@@ -415,45 +533,39 @@ pub fn apply(docx: &[u8], saved: &Input, values: &Resolved) -> Result<Vec<u8>, R
         }
     }
 
+    // The content is between the parts around it.
+    let body_at = template.layout_parts.iter().position(|p| p == BODY).unwrap_or(0);
+    let start = body_at.checked_sub(1).and_then(|i| ranges.get(&template.layout_parts[i])).map_or(0, |(_, e)| e + 1);
+    let end = template.layout_parts.get(body_at + 1).and_then(|p| ranges.get(p)).map_or(doc.body.len(), |(s, _)| *s);
+    let content = start..end;
+    let (removed, added) = block_changes(&mut doc, &content, &recs, saved, values)?;
+
     // New values for every field that will be rewritten in kept blocks.
     for rec in &recs {
         let Some(key) = rec.tag.strip_prefix("field:") else { continue };
-        if rec.inside_part || in_part_range(rec) {
+        if rec.inside_part || in_part_range(rec) || removed.contains(&rec.start_block) {
             continue;
         }
         if !values.text.contains_key(key) {
-            return Err(Refused::new("missing_value", key));
+            return Err(Refused::new("field_not_used", key));
         }
     }
 
-    // Ids: above the largest in the file, and never one a kept block uses.
-    let mut max_id: Option<i64> = None;
-    walk_controls(&doc.body, &mut |c| {
-        if let Some(id) = c.id {
-            max_id = Some(max_id.map_or(id, |m| m.max(id)));
-        }
-    });
     let is_part_block = |i: usize| ranges.values().any(|(s, e)| i >= *s && i <= *e);
-    let mut used_ids: HashSet<i64> = HashSet::new();
-    for (i, block) in doc.body.iter().enumerate() {
-        if !is_part_block(i) {
-            let one = vec![block.clone()];
-            walk_controls(&one, &mut |c| {
-                if let Some(id) = c.id {
-                    used_ids.insert(id);
-                }
-            });
-        }
-    }
-    let built = build_parts(&parts, saved, values, &used_ids, max_id)?;
+    let (max_id, used_ids) = control_ids(&doc.body, is_part_block);
+    let (built, mut content_blocks) = write_blocks(&parts, &added, saved, values, &used_ids, max_id)?;
 
     // Reassemble: kept blocks with their fields updated, parts rebuilt in layout order.
     let mut new_body: Blocks = Vec::new();
     let mut next_part = 0usize;
     for (i, block) in doc.body.iter().enumerate() {
+        new_body.extend(content_blocks.remove(&i).unwrap_or_default());
+        if removed.contains(&i) {
+            continue;
+        }
         let at_start = parts.get(next_part).and_then(|p| ranges.get(p)).filter(|(s, _)| *s == i).map(|(_, e)| *e);
         if let Some(end) = at_start {
-            let (_, mut blocks) = built.get(next_part).cloned().unwrap_or_default();
+            let mut blocks = built.get(next_part).cloned().unwrap_or_default();
             // Keep the file's section on the paragraph before the backsheet when staff
             // changed it away from the default.
             if let Some(Block::Para(last)) = blocks.last_mut().map(Arc::make_mut)
@@ -475,6 +587,8 @@ pub fn apply(docx: &[u8], saved: &Input, values: &Resolved) -> Result<Vec<u8>, R
         set_fields_in_block(Arc::make_mut(&mut block), values)?;
         new_body.push(block);
     }
+    // A place after the last block of the file.
+    new_body.extend(content_blocks.into_values().flatten());
     doc.body = new_body;
     craft_docx::write(&doc).map_err(|_| Refused::new("write", "file"))
 }

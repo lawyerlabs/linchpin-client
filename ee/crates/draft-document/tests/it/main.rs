@@ -1,4 +1,4 @@
-//! Builds and changes all six document types with the synthetic fixtures of the Draft contract.
+//! Builds and changes three different documents with the synthetic fixtures of the Draft contract.
 
 mod apply;
 mod build;
@@ -7,12 +7,13 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use craft_wordmodel::numbering::Counters;
 use craft_wordmodel::{Block, Blocks, ContentControl, Document as Word, InlineObject, Paragraph};
 use linchpin_draft_contract::{Approval, Contract, Document, Resolved, Template, Values};
 use linchpin_draft_document::{Input, build, default_blocks};
 use serde_json::Value;
 
-pub const TYPES: [&str; 6] = ["statement_of_claim", "statement_of_defence", "notice_of_motion", "notice_of_application", "affidavit", "factum"];
+pub const TYPES: [&str; 3] = ["statement_of_claim", "notice_of_motion", "affidavit"];
 
 fn fixture(name: &str) -> Vec<u8> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../linchpin/contracts/draft/fixtures");
@@ -29,7 +30,8 @@ pub struct Case {
     pub document: Document,
     pub proceeding: Values,
     pub details: Values,
-    pub blocks: BTreeSet<String>,
+    /// The suggested and optional blocks that staff keep.
+    pub kept: BTreeSet<String>,
 }
 
 impl Case {
@@ -37,22 +39,25 @@ impl Case {
         let contract = Contract::load().unwrap();
         let slug = format!("on-court-synthetic-{}", kind.replace('_', "-"));
         let template = Template::read(&contract, &fixture(&format!("templates/{slug}.v1.json"))).unwrap();
-        let parts = &contract.document_type(kind).unwrap().layout_parts;
-        let layout = parts.iter().filter(|p| *p != "body").map(|p| (p.clone(), 1)).collect();
+        let layout = template.built_parts().map(|p| (p.clone(), 1)).collect();
         let approval = Approval { reviewer: "Synthetic Reviewer".into(), date: "2026-12-23".into(), example_sha256: "0".repeat(64) };
         let document = Document { template, layout, offered: true, approval };
-        let blocks = default_blocks(&document);
+        let kept = default_blocks(&document);
         let object = |v: Value| v.as_object().unwrap().clone();
-        Case { contract, document, proceeding: object(json("proceeding.json")), details: object(json("details.json")[kind].clone()), blocks }
+        Case { contract, document, proceeding: object(json("proceeding.json")), details: object(json("details.json")[kind].clone()), kept }
     }
 
     pub fn values(&self) -> Resolved {
-        let kind = self.contract.document_type(&self.document.template.document_type).unwrap();
-        self.contract.resolve(kind, &self.proceeding, &self.details).unwrap()
+        self.contract.resolve(&self.document.template, &self.proceeding, &self.details, &self.kept).unwrap()
     }
 
     pub fn input<'a>(&'a self, values: &'a Resolved) -> Input<'a> {
-        Input { contract: &self.contract, document: &self.document, values, blocks: &self.blocks }
+        Input { contract: &self.contract, document: &self.document, values }
+    }
+
+    /// The whole slug of a block.
+    pub fn slug(&self, name: &str) -> String {
+        format!("{}-{name}", self.document.template.slug)
     }
 
     pub fn built(&self) -> Word {
@@ -121,4 +126,11 @@ pub fn para(doc: &mut Word, i: usize) -> &mut Paragraph {
         Block::Para(p) => p,
         Block::Table(_) => panic!("block {i} is a table"),
     }
+}
+
+/// The number that Word shows before each numbered paragraph, with the paragraph's text.
+pub fn labels(doc: &Word) -> Vec<(String, String)> {
+    let mut counters = Counters::default();
+    let numbered = paragraphs(&doc.body).into_iter().filter_map(|p| p.props.numbering.map(|n| (n, text(&p))));
+    numbered.map(|(n, t)| (counters.next_label(&doc.numbering, n.num, n.level).unwrap().0, t)).collect()
 }

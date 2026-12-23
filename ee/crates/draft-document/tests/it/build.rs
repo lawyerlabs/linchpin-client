@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use craft_wordmodel::control::ControlLock;
-use linchpin_draft_contract::{BlockKind, Edit, Piece};
+use linchpin_draft_contract::{BLANK_LINE, BlockKind, Include, Piece};
 use linchpin_draft_document::build;
 use serde_json::json;
 
-use crate::{Case, TYPES, controls, paragraphs, read, tagged, text};
+use crate::{Case, TYPES, controls, labels, paragraphs, read, tagged, text};
 
 #[test]
 fn each_document_has_its_parts_blocks_and_fields_in_order() {
@@ -16,11 +16,12 @@ fn each_document_has_its_parts_blocks_and_fields_in_order() {
         let all = controls(&doc);
 
         let parts: Vec<&str> = all.iter().filter_map(|(c, _)| c.tag.strip_prefix("part:")).collect();
-        let expected: Vec<&String> = case.contract.document_type(kind).unwrap().layout_parts.iter().filter(|p| *p != "body").collect();
+        let expected: Vec<&String> = case.document.template.built_parts().collect();
         assert_eq!(parts, expected, "{kind}");
 
         let blocks: Vec<&str> = all.iter().map(|(c, _)| c.tag.as_str()).filter(|t| t.starts_with("fixed:") || t.starts_with("prompt:")).collect();
-        let tags: Vec<&str> = case.document.template.blocks.iter().filter_map(|b| b.tag.as_deref()).collect();
+        let present = || case.document.template.blocks.iter().filter(|b| values.blocks.contains(&b.slug));
+        let tags: Vec<&str> = present().filter_map(|b| b.tag.as_deref()).collect();
         assert_eq!(blocks, tags, "{kind}");
 
         let mut shown = BTreeSet::new();
@@ -33,7 +34,7 @@ fn each_document_has_its_parts_blocks_and_fields_in_order() {
             }
         }
         // Each field of the content and of each part is a field in the file.
-        let mut required: BTreeSet<String> = case.document.template.fields().into_iter().map(String::from).collect();
+        let mut required: BTreeSet<String> = present().flat_map(|b| b.fields()).map(String::from).collect();
         for part in expected {
             required.extend(case.contract.part(part).unwrap().version(1).unwrap().fields.iter().cloned());
         }
@@ -76,9 +77,12 @@ fn locks_follow_the_contract() {
 #[test]
 fn a_prompt_is_a_placeholder_and_never_document_text() {
     for kind in TYPES {
-        let case = Case::new(kind);
+        let mut case = Case::new(kind);
+        case.kept.extend(
+            case.document.template.blocks.iter().filter(|b| b.kind == BlockKind::Prompt && b.include == Include::Optional).map(|b| b.slug.clone()),
+        );
         let doc = case.built();
-        for b in case.document.template.blocks.iter().filter(|b| b.kind == BlockKind::StaffText) {
+        for b in case.document.template.blocks.iter().filter(|b| b.kind == BlockKind::Prompt) {
             let [Piece::Text(words)] = &b.text[..] else { panic!() };
             let (c, _) = controls(&doc).into_iter().find(|(c, _)| Some(&c.tag) == b.tag.as_ref()).unwrap();
             assert!(c.showing_placeholder && c.temporary && !c.block, "{}", b.slug);
@@ -92,31 +96,33 @@ fn word_writes_the_numbers_and_headings_have_styles() {
     for kind in TYPES {
         let case = Case::new(kind);
         let (doc, values) = (case.built(), case.values());
-        for b in &case.document.template.blocks {
-            if b.kind == BlockKind::StaffText {
-                continue;
-            }
+        for b in case.document.template.blocks.iter().filter(|b| b.kind != BlockKind::Prompt && values.blocks.contains(&b.slug)) {
             let words = |p: &Piece| match p {
                 Piece::Text(t) => t.clone(),
                 Piece::Field(k) => values.text[k].clone(),
             };
             let whole: String = b.text.iter().map(words).collect();
             let p = paragraphs(&doc.body).into_iter().find(|p| text(p) == whole).unwrap_or_else(|| panic!("{}", b.slug));
-            assert_eq!(p.props.numbering.is_some(), b.numbered, "{}", b.slug);
-            if let Some(n) = p.props.numbering {
-                assert_eq!(n.level + 1, b.level, "{}", b.slug);
-                let labels: Vec<String> = (0..3).map(|l| doc.numbering.level(n.num, l).unwrap().text.clone()).collect();
-                assert_eq!(labels, ["%1.", "(%2)", "(%3)"]);
-            }
+            assert_eq!(p.props.numbering.map(|n| n.level + 1), b.numbered.then_some(b.level), "{}", b.slug);
             if b.kind == BlockKind::Heading {
                 assert_eq!(p.props.style, Some(format!("Heading{}", b.level)), "{}", b.slug);
             }
-            assert_eq!(controls(&doc).iter().any(|(c, _)| b.tag.as_ref() == Some(&c.tag)), b.edit == Edit::Locked);
+            assert_eq!(controls(&doc).iter().any(|(c, _)| b.tag.as_ref() == Some(&c.tag)), b.locked);
         }
-        // One list, so numbers continue through the whole document.
-        let lists: BTreeSet<u32> = paragraphs(&doc.body).iter().filter_map(|p| p.props.numbering).map(|n| n.num).collect();
-        assert!(lists.len() <= 1, "{kind}");
     }
+    let numbers = |kind| labels(&Case::new(kind).built()).into_iter().map(|(label, _)| label).collect::<Vec<_>>();
+    assert_eq!(numbers("statement_of_claim"), ["1.", "(a)", "(b)", "2."], "one list for the whole document");
+    assert_eq!(numbers("notice_of_motion"), ["(a)", "(b)", "(a)"], "a list for each heading");
+}
+
+/// A document can end without a backsheet, and then has no landscape page.
+#[test]
+fn only_the_backsheet_turns_the_page() {
+    let mut case = Case::new("notice_of_motion");
+    case.document.template.layout_parts.pop();
+    case.document.layout.remove("backsheet");
+    let doc = case.built();
+    assert!(!doc.last_section.landscape && paragraphs(&doc.body).iter().all(|p| p.section.is_none()));
 }
 
 #[test]
@@ -131,7 +137,7 @@ fn the_backsheet_is_the_only_landscape_section_and_has_three_columns() {
         let cells: Vec<String> = third.rows[0].cells.iter().map(|c| paragraphs(&c.blocks).iter().map(text).collect::<Vec<_>>().join("\n")).collect();
         assert_eq!((cells.len(), cells[0].trim(), cells[1].trim()), (3, "", ""), "{kind}");
         let values = case.values();
-        let title = &case.contract.document_type(kind).unwrap().title;
+        let title = &case.document.template.title;
         let order: Vec<usize> = ["court_name", "firm_name", "lawyer_name", "lawyer_email", "lawyer_for"]
             .iter()
             .map(|k| cells[2].find(&values.text[*k]).unwrap())
@@ -155,7 +161,7 @@ fn the_jurat_follows_the_oath_and_people_complete_the_rest() {
     case.details.remove("oath");
     let jurat = tagged(&case.built(), "part:jurat").remove(0);
     assert!(jurat.contains("SWORN") && jurat.contains("AFFIRMED"));
-    let signature = tagged(&Case::new("factum").built(), "part:signature_block").remove(0);
+    let signature = tagged(&Case::new("notice_of_motion").built(), "part:signature_block").remove(0);
     assert!(signature.matches("______").count() >= 2, "date and signature are blank lines: {signature}");
 }
 
@@ -190,23 +196,33 @@ fn typed_characters_and_long_lists_stay_exact() {
 }
 
 #[test]
-fn staff_choose_only_the_optional_blocks() {
+fn a_value_that_does_not_apply_is_not_in_the_file() {
+    let mut case = Case::new("notice_of_motion");
+    case.details.insert("hearing_method".into(), json!("in_person"));
+    let file = build(&case.input(&case.values())).unwrap();
+    let doc = read(&file);
+    assert_eq!(tagged(&doc, "field:courthouse_address"), ["9 Test Avenue\nToronto"]);
+    let whole = format!("{doc:?}");
+    assert!(!whole.contains("video.example") && !whole.contains("video_details") && !whole.contains("consent"));
+
+    // An optional field without a value is a line to complete by hand.
+    case.details.remove("courthouse_address");
+    assert_eq!(tagged(&case.built(), "field:courthouse_address"), [BLANK_LINE]);
+}
+
+#[test]
+fn the_recorded_layout_must_fit_the_template() {
     let mut case = Case::new("affidavit");
     let values = case.values();
-    case.blocks.remove("on-court-synthetic-affidavit-capacity");
-    assert!(tagged(&read(&build(&case.input(&values)).unwrap()), "field:deponent_capacity").is_empty());
-
-    case.blocks.remove("on-court-synthetic-affidavit-opening");
-    let refused = build(&case.input(&values)).unwrap_err();
-    assert_eq!((refused.code, refused.at.as_str()), ("required_block", "on-court-synthetic-affidavit-opening"));
-
-    let mut case = Case::new("affidavit");
-    case.blocks.insert("on-court-other".into());
-    assert_eq!(build(&case.input(&values)).unwrap_err().code, "unknown_block");
-    let mut case = Case::new("affidavit");
-    case.document.layout = BTreeMap::from([("court_heading".into(), 1), ("jurat".into(), 2), ("backsheet".into(), 1)]);
-    let refused = build(&case.input(&values)).unwrap_err();
-    assert_eq!((refused.code, refused.at.as_str()), ("layout_version", "jurat"));
+    for (layout, at) in [
+        (vec![("court_heading", 1), ("jurat", 2), ("backsheet", 1)], "jurat"),
+        (vec![("court_heading", 1), ("jurat", 1)], "backsheet"),
+        (vec![("court_heading", 1), ("jurat", 1), ("signature_block", 1), ("backsheet", 1)], "signature_block"),
+    ] {
+        case.document.layout = layout.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        let refused = build(&case.input(&values)).unwrap_err();
+        assert_eq!((refused.code, refused.at.as_str()), ("layout_version", at));
+    }
 }
 
 #[test]

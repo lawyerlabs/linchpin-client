@@ -5,42 +5,11 @@
     "description": "Synthetic test content. Not approved wording.",
     "matter_type_code": "21",
     "review_status": "reviewed",
-    "variables": [
-      {
-        "key": "moving_party",
-        "label": "Moving party",
-        "type": "text",
-        "required": true
-      },
-      {
-        "key": "hearing_date",
-        "label": "Hearing date",
-        "type": "date",
-        "required": false
-      },
-      {
-        "key": "hearing_time",
-        "label": "Hearing time",
-        "type": "text",
-        "required": false
-      },
-      {
-        "key": "hearing_location",
-        "label": "Place of the hearing",
-        "type": "text",
-        "required": false
-      },
-      {
-        "key": "hearing_method",
-        "label": "Method of hearing",
-        "type": "text",
-        "required": true
-      }
-    ],
     "metadata": {
       "schema": "court-template/v1",
       "template_version": 1,
       "document_type": "notice_of_motion",
+      "title": "NOTICE OF MOTION",
       "court_level": "onsc",
       "form": {
         "number": "37A",
@@ -53,139 +22,249 @@
         "signature_block",
         "backsheet"
       ],
-      "review": {
-        "reviewer": "Synthetic Reviewer",
-        "date": "2026-12-23",
-        "template_version": 1,
-        "content_sha256": "780e3c03f34567ca28582102b5bcf0456ba75d910826c11872f5252511046068"
-      }
-    }
-  },
-  "clauses": [
-    {
-      "slug": "on-court-synthetic-notice-of-motion-hearing",
-      "label": "Hearing",
-      "content": "[SYNTHETIC] {{moving_party}} will make a motion on {{hearing_date}} at {{hearing_time}}, at {{hearing_location}}.",
-      "variables": [
+      "numbering": "section",
+      "shared": {
+        "uses": [],
+        "requires": [
+          "court_file_number"
+        ]
+      },
+      "inputs": [
         {
           "key": "moving_party",
-          "label": "Moving party",
-          "type": "text",
+          "type": "party",
+          "label": "Who makes the motion?",
+          "group": "Moving party",
           "required": true
         },
         {
           "key": "hearing_date",
-          "label": "Hearing date",
           "type": "date",
+          "label": "Date",
+          "group": "Hearing",
           "required": false
         },
         {
           "key": "hearing_time",
-          "label": "Hearing time",
-          "type": "text",
+          "type": "time",
+          "label": "Time",
+          "group": "Hearing",
           "required": false
         },
-        {
-          "key": "hearing_location",
-          "label": "Place of the hearing",
-          "type": "text",
-          "required": false
-        }
-      ],
-      "defined_terms": [],
-      "display_order": 10,
-      "required": true,
-      "default_included": true,
-      "provision_type": "court_content",
-      "tags": [
-        "court",
-        "notice_of_motion"
-      ],
-      "enrichments": {
-        "block": {
-          "kind": "fixed",
-          "edit": "locked",
-          "level": 0
-        },
-        "drafting_notes": []
-      }
-    },
-    {
-      "slug": "on-court-synthetic-notice-of-motion-method",
-      "label": "Method",
-      "content": "[SYNTHETIC] The motion will be heard {{hearing_method}}.",
-      "variables": [
         {
           "key": "hearing_method",
-          "label": "Method of hearing",
+          "type": "choice",
+          "label": "How will the motion be heard?",
+          "group": "Hearing",
+          "required": true,
+          "options": [
+            {
+              "id": "in_person",
+              "label": "In person"
+            },
+            {
+              "id": "video",
+              "label": "By video conference"
+            },
+            {
+              "id": "writing",
+              "label": "In writing"
+            }
+          ]
+        },
+        {
+          "key": "writing_reason",
+          "type": "choice",
+          "label": "Why is it in writing?",
+          "group": "Hearing",
+          "required": true,
+          "applies_when": {
+            "hearing_method": [
+              "writing"
+            ]
+          },
+          "options": [
+            {
+              "id": "consent",
+              "label": "All parties consent"
+            },
+            {
+              "id": "unopposed",
+              "label": "No one opposes it"
+            }
+          ]
+        },
+        {
+          "key": "courthouse_address",
+          "type": "lines",
+          "label": "Courthouse address",
+          "group": "Hearing",
+          "required": false
+        },
+        {
+          "key": "video_details",
+          "type": "lines",
+          "label": "Video link and access code",
+          "group": "Hearing",
+          "required": true
+        },
+        {
+          "key": "affidavit_deponent",
           "type": "text",
+          "label": "Who makes the affidavit?",
+          "group": "Affidavit in support",
           "required": true
         }
       ],
-      "defined_terms": [],
-      "display_order": 20,
-      "required": true,
-      "default_included": true,
-      "provision_type": "court_content",
-      "tags": [
-        "court",
-        "notice_of_motion"
-      ],
-      "enrichments": {
-        "block": {
-          "kind": "fixed",
-          "edit": "locked",
-          "level": 0
-        },
-        "drafting_notes": []
+      "review": {
+        "reviewer": "Synthetic Reviewer",
+        "date": "2026-12-23",
+        "template_version": 1,
+        "content_sha256": "66794dd7cc963b45dbf13a71ebd5809d25dfd9ae12fc9311831cbbd793e4ed61"
+      }
+    }
+  },
+  "blocks": [
+    {
+      "slug": "on-court-synthetic-notice-of-motion-opening",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] The {{moving_party}} will make a motion on {{hearing_date}} at {{hearing_time}}.",
+      "locked": true,
+      "numbered": false,
+      "include": "always"
+    },
+    {
+      "slug": "on-court-synthetic-notice-of-motion-method",
+      "kind": "heading",
+      "text": "[SYNTHETIC] METHOD OF HEARING",
+      "locked": true,
+      "level": 1,
+      "label": "Method of hearing",
+      "include": "always"
+    },
+    {
+      "slug": "on-court-synthetic-notice-of-motion-consent",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] In writing, on consent.",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "writing_reason": [
+            "consent"
+          ]
+        }
       }
     },
     {
-      "slug": "on-court-synthetic-notice-of-motion-relief-heading",
-      "label": "Relief heading",
-      "content": "THE MOTION IS FOR",
-      "variables": [],
-      "defined_terms": [],
-      "display_order": 30,
-      "required": false,
-      "default_included": true,
-      "provision_type": "court_content",
-      "tags": [
-        "court",
-        "notice_of_motion"
-      ],
-      "enrichments": {
-        "block": {
-          "kind": "heading",
-          "edit": "editable",
-          "level": 1
-        },
-        "drafting_notes": []
+      "slug": "on-court-synthetic-notice-of-motion-unopposed",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] In writing, unopposed.",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "writing_reason": [
+            "unopposed"
+          ]
+        }
+      }
+    },
+    {
+      "slug": "on-court-synthetic-notice-of-motion-in-person",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] In person, at {{courthouse_address}}",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "hearing_method": [
+            "in_person"
+          ]
+        }
+      }
+    },
+    {
+      "slug": "on-court-synthetic-notice-of-motion-video",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] By video conference, at {{video_details}}",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "hearing_method": [
+            "video"
+          ]
+        }
       }
     },
     {
       "slug": "on-court-synthetic-notice-of-motion-relief",
-      "label": "Relief",
-      "content": "[Write one item of relief.]",
-      "variables": [],
-      "defined_terms": [],
-      "display_order": 40,
-      "required": false,
-      "default_included": true,
-      "provision_type": "court_staff_text",
-      "tags": [
-        "court",
-        "notice_of_motion"
-      ],
-      "enrichments": {
-        "block": {
-          "kind": "staff_text",
-          "edit": "editable",
-          "numbering": "paragraph",
-          "level": 2
-        },
-        "drafting_notes": []
+      "kind": "heading",
+      "text": "[SYNTHETIC] THE MOTION IS FOR",
+      "locked": true,
+      "level": 1,
+      "label": "Relief sought",
+      "include": "always"
+    },
+    {
+      "slug": "on-court-synthetic-notice-of-motion-relief-prompt",
+      "kind": "prompt",
+      "text": "State the relief sought.",
+      "numbered": true,
+      "level": 1,
+      "include": "always"
+    },
+    {
+      "slug": "on-court-synthetic-notice-of-motion-costs",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] The costs of this motion;",
+      "locked": false,
+      "numbered": true,
+      "level": 1,
+      "include": "suggested"
+    },
+    {
+      "slug": "on-court-synthetic-notice-of-motion-costs-writing",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] A decision in writing;",
+      "locked": true,
+      "numbered": true,
+      "level": 1,
+      "include": {
+        "when": {
+          "hearing_method": [
+            "writing"
+          ]
+        }
       }
+    },
+    {
+      "slug": "on-court-synthetic-notice-of-motion-evidence",
+      "kind": "heading",
+      "text": "[SYNTHETIC] THE EVIDENCE IS",
+      "locked": true,
+      "level": 1,
+      "label": "Evidence",
+      "include": "always"
+    },
+    {
+      "slug": "on-court-synthetic-notice-of-motion-affidavit",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] The affidavit of {{affidavit_deponent}};",
+      "locked": false,
+      "numbered": true,
+      "level": 1,
+      "include": "suggested"
+    },
+    {
+      "slug": "on-court-synthetic-notice-of-motion-pleadings",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] The pleadings;",
+      "locked": false,
+      "numbered": true,
+      "level": 1,
+      "include": "optional"
     }
   ]
 }

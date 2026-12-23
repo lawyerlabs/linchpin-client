@@ -13,6 +13,11 @@ amendment by approving its PR.
 Decision 7 now says how Apply finds damage and which fields staff can delete. The
 operator accepts this amendment by approving its PR.
 
+**Amended a third time:** 2026-12-23, on the operator's instruction. Decisions 1, 7,
+8 and 11 now let each LegalX file define its own fields and rules. Draft has no code
+or settings for one kind of document. The operator accepts this amendment by
+approving its PR.
+
 **Date:** 2026-12-22
 
 **Issue:** lawyerlabs/linchpin-ops#80, part of lawyerlabs/linchpin-ops#79
@@ -62,7 +67,8 @@ Draft prepares Ontario civil court documents. The first release needs these six:
 6. factum
 
 A release can include more court documents from the LegalX library, if each one is
-approved under decision 8 and uses the existing layout parts.
+approved under decision 8 and uses the existing layout parts. A new document is a
+new data file. It needs no new code.
 
 Draft fills in the shared details, standard wording, signature block and
 backsheet, where the document needs them. Staff write the facts, claims and
@@ -170,11 +176,20 @@ administrator confirms a link. Access by matter needs a later decision.
 
 - After the editor saves a document, its DOCX is the only source of the text that
   staff write.
-- The saved field values are the source of the layout parts and the named fields.
-  These are locked in the editor. Staff change them in the right panel.
-- **Apply** saves the document, then the Draft service rebuilds the layout parts
-  and updates the named fields. It does not change other text. The result is a
-  new revision, and the earlier version stays recoverable.
+- The saved field values are the source of the layout parts, the named fields and
+  the locked paragraphs that depend on an answer. These are locked in the editor.
+  Staff change them in the side panels.
+- **Apply** saves the document, then the Draft service rebuilds the layout parts,
+  updates the named fields, and adds or removes the paragraphs that the answers
+  decide. It does not change other text. The result is a new revision, and the
+  earlier version stays recoverable.
+- Only a locked paragraph can depend on an answer. Reason: a changed answer must
+  not delete text that staff wrote.
+- Staff can also add or take out a suggested paragraph. Apply never removes a
+  paragraph that staff changed.
+- Draft keeps the value of a field that does not apply any more, so that staff can
+  change an answer back. **That value must not be in the Word file or an export,
+  including in hidden data.** Apply refuses a file where it would stay.
 - Apply needs the current revision. It compares each layout part and named field
   with the saved field values. If one does not match, or a layout part is missing,
   Apply refuses, names the problem and changes nothing. Reason: text typed beside
@@ -206,15 +221,23 @@ A court document has two sources:
 
 - LegalX is the master library for content only. It holds no layout, finished
   document or client data. The JSON format is `court-template/v1`.
-- The content names the layout parts that it needs. Draft refuses content that
-  names an unknown part, block type or field.
+- One content file is one document. It holds the title, wording, prompts, its own
+  fields with their labels, and the rules for when each paragraph applies. It names
+  the layout parts that it needs.
+- Draft holds what documents share: the proceeding fields, the layout parts, how
+  each type of field prints, and what stops an export.
+- **No code, contract or setting in Draft can name one kind of document.** A test
+  checks this.
+- The file that defines a field also defines when it applies. Draft calculates this
+  in one place. The form, the document and the export use that result.
+- Draft refuses content that names an unknown part, field, option or rule.
 - The Draft service builds the DOCX with the shared `craft-docx` library, at the
   same version as the editor. Do not write a second DOCX writer.
 - Each layout part and named field is a locked content control with a fixed tag.
   Prescribed wording is also locked.
 - Each Linchpin release includes a fixed copy of the approved content. Draft does
   not contact LegalX to create a document, so staff need no LegalX sign-in.
-- A release includes a document type only if an Ontario lawyer approved the exact
+- A release includes a document only if an Ontario lawyer approved the exact
   content, the layout parts that it uses and one finished example. The check is
   against the current official form and rules.
 - The record holds the template ID, version, form version, layout version,
@@ -277,7 +300,7 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 
 - Share and Sign receive an unsent draft only. Their own review steps apply.
 - Sign refuses an affidavit from Draft in the first release. The Draft service
-  decides from the template type that it recorded when the document was created.
+  refuses each document whose recorded layout has a jurat.
 - This block cannot detect an affidavit that staff download and upload to Sign
   themselves.
 
@@ -345,7 +368,7 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 - Existing `external_plugins` receipts and all other plugins do not change.
 - The first visit downloads about 40 MB.
 - A lawyer must review the affected content or layout again when a form or rule
-  changes. One layout correction applies to every document type.
+  changes. One layout correction applies to every document.
 - LegalX must store court content as ordered blocks. The current corpus must be
   extracted again from Word.
 
@@ -361,7 +384,7 @@ Draft can receive real client data only after all of these pass:
 4. A marker-text test finds no client data in browser storage, caches, URLs,
    logs, errors or audit events.
 5. Opening and editing cause no request to another origin.
-6. One saved proceeding fills all six document types. A later change to it does
+6. One saved proceeding fills every document. A later change to it does
    not change them.
 7. Downloaded Word files open in Microsoft Word without a repair message, and
    the content matches.
@@ -372,8 +395,9 @@ Draft can receive real client data only after all of these pass:
     hardware.
 11. Every included content file and layout part has a recorded lawyer approval and
     a matching digest.
-12. Apply changes only the layout parts and named fields. All staff text and its
-    formatting stay the same. A damaged document is refused and not changed.
+12. Apply changes only the layout parts, the named fields and the paragraphs that an
+    answer or a staff choice decides. All staff text and its formatting stay the
+    same. A damaged document is refused and not changed.
 13. The full flow passes in Microsoft Edge on Windows with synthetic data.
 
 lawyerlabs/linchpin-ops#79 holds the detailed criteria. If the two differ, this
