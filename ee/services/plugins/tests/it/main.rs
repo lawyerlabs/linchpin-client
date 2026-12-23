@@ -958,13 +958,13 @@ fn linked_database_is_refused_and_databases_that_share_a_vault_share_the_lock() 
     assert!(Service::open(&link, service()).is_err());
     assert!(!mount.join("real.sqlite").exists());
 
-    let lock = lock_state(&state.join("one.sqlite")).unwrap();
-    assert!(lock_state(&state.join("two.sqlite")).is_err());
+    let lock = lock_state(&state.join("one.sqlite"), None).unwrap();
+    assert!(lock_state(&state.join("two.sqlite"), None).is_err());
     let alias = dir.path().join("alias");
     std::os::unix::fs::symlink(&state, &alias).unwrap();
-    assert!(lock_state(&alias.join("one.sqlite")).is_err());
+    assert!(lock_state(&alias.join("one.sqlite"), None).is_err());
     drop(lock);
-    lock_state(&state.join("two.sqlite")).unwrap();
+    lock_state(&state.join("two.sqlite"), None).unwrap();
 }
 
 #[tokio::test]
@@ -987,6 +987,23 @@ async fn emptied_key_file_that_returns_after_deletion_counts_as_missing() {
     assert_eq!(f.key_status().await["keys"][0]["status"], "missing");
     let (status, body) = f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await;
     assert_eq!((status, body["error"]["code"].as_str()), (503, Some("setup_required")));
+}
+
+#[cfg(unix)]
+#[test]
+fn startup_cleanup_removes_a_link_but_keeps_its_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, mount, source) = (dir.path().join("state"), dir.path().join("mount"), dir.path().join("operator-key"));
+    let vault = state.join("plugin-keys");
+    std::fs::create_dir_all(&vault).unwrap();
+    std::fs::create_dir(&mount).unwrap();
+    std::fs::write(&source, "operator-fake").unwrap();
+    for link in [mount.join("canlii"), mount.join("canlii.tmp"), vault.join("left.tmp")] {
+        std::os::unix::fs::symlink(&source, link).unwrap();
+    }
+    drop(Service::open_with_mount(&state.join("plugins.sqlite"), Synthetic(Arc::new(Flags::default())), &mount).unwrap());
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), "operator-fake");
+    assert_eq!(std::fs::read_dir(&mount).unwrap().count() + std::fs::read_dir(&vault).unwrap().count(), 0);
 }
 
 #[test]
@@ -1013,10 +1030,16 @@ fn second_process_start_is_refused_before_it_touches_key_files() {
     std::fs::write(path("config.json"), config.to_string()).unwrap();
     let start = || Command::new(env!("CARGO_BIN_EXE_linchpin-plugins-service")).arg(path("config.json")).output().unwrap();
 
-    let lock = linchpin_plugins_service::runtime::lock_state(&db).unwrap();
+    let lock = linchpin_plugins_service::runtime::lock_state(&db, None).unwrap();
     assert!(!start().status.success());
     assert_eq!(std::fs::read_to_string(mount.join("canlii")).unwrap(), "current-fake");
     assert!(!db.exists());
+    drop(lock);
+    // A restored copy of the service state that still names the mount in use.
+    std::fs::create_dir(path("restored")).unwrap();
+    let lock = linchpin_plugins_service::runtime::lock_state(&path("restored").join("plugins.sqlite"), Some(&mount)).unwrap();
+    assert!(!start().status.success());
+    assert_eq!(std::fs::read_to_string(mount.join("canlii")).unwrap(), "current-fake");
     drop(lock);
     // Without the lock the same configuration reaches startup, which removes the unowned copy.
     assert!(!start().status.success());

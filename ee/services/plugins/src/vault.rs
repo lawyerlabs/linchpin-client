@@ -55,7 +55,10 @@ fn has_content(path: &Path) -> Outcome<bool> {
 /// removal can have failed at the sync.
 fn remove_file(path: &Path) -> Outcome<()> {
     let absent = |e: std::io::Error| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(Failure::Unavailable) };
-    fs::File::options().write(true).truncate(true).open(path).and_then(|file| file.sync_all()).or_else(absent)?;
+    // A link is only unlinked: its source belongs to the operator.
+    if fs::symlink_metadata(path).is_ok_and(|file| file.is_file()) {
+        fs::File::options().write(true).truncate(true).open(path).and_then(|file| file.sync_all()).or_else(absent)?;
+    }
     fs::remove_file(path).or_else(absent)?;
     sync_dir(parent_of(path)).or_else(absent)
 }

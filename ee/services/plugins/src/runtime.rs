@@ -57,14 +57,21 @@ pub struct Runtime {
 
 /// Lets one process at a time use the key files and their database. Take it before
 /// opening the service: startup copies a key, and a second process could copy an old one.
-/// The lock ends when the returned file closes.
-pub fn lock_state(database: &Path) -> Outcome<File> {
-    // The lock is in the vault folder, so every path to the same vault finds it.
+/// The locks are in the vault and mount folders, so every path to them finds the same lock.
+/// They end when the returned files close.
+pub fn lock_state(database: &Path, mount: Option<&Path>) -> Outcome<Vec<File>> {
     let vault = crate::vault::root_for(database)?;
-    crate::vault::create_dir(&vault)?;
-    let file = File::options().create(true).write(true).truncate(false).open(vault.join("service.lock")).map_err(|_| Failure::Unavailable)?;
-    file.try_lock().map_err(|_| Failure::Unavailable)?;
-    Ok(file)
+    [Some(vault.as_path()), mount]
+        .into_iter()
+        .flatten()
+        .map(|folder| {
+            crate::vault::create_dir(folder)?;
+            let file =
+                File::options().create(true).write(true).truncate(false).open(folder.join("service.lock")).map_err(|_| Failure::Unavailable)?;
+            file.try_lock().map_err(|_| Failure::Unavailable)?;
+            Ok(file)
+        })
+        .collect()
 }
 
 impl Config {
