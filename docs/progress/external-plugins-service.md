@@ -31,7 +31,9 @@ valid wire v2 action JSON and the backend bearer. The CanLII API key belongs
 in the separate backend mount. Keep the database, receipt and all bearer
 files in protected deployment state. Only one service process can use a
 database folder or a `canlii_key_mount` folder; a second process stops at
-startup. The empty `service.lock` file in each folder is the lock. The database path must
+startup. The locks are the empty files
+`plugin-keys/service.lock`, beside the database, and `service.lock` in the
+`canlii_key_mount` folder. The database path must
 not be a link.
 
 Key routes (management only): `PUT /management/v1/packages/{id}/keys/{secret}` sets a key, `DELETE` removes it, and `GET /management/v1/packages/{id}/keys` reports `configured`, `missing`, or `incomplete`. `incomplete` means a set, delete, or uninstall change did not finish; staff calls return `503 setup_required` until an administrator repeats the change. For an unfinished set or delete, set or delete that key again, or uninstall. For an unfinished uninstall, uninstall again. A required key that is missing makes staff calls return `503 setup_required`. The CanLII key is also projected to `canlii_key_mount` when configured. Mount the `canlii_key_mount` folder read-only at `/run/plugin-keys` and set `CANLII_API_KEY_FILE=/run/plugin-keys/canlii`; the folder must be separate from service state, and the service refuses a mount that overlaps the vault or database folder. A version switch is refused (409) while an undeclared key is saved.
