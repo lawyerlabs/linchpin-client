@@ -118,6 +118,11 @@ async fn capture_mount_enforces_session_origin_and_staff_ownership() {
     assert_eq!(request(&app, Method::POST, SESSIONS, Some(SESSION), Some("https://other.example")).await.status(), StatusCode::FORBIDDEN);
 
     let origin = format!("https://{HOST}");
+    #[cfg(not(feature = "capture-webm-trial"))]
+    assert_eq!(
+        request(&app, Method::POST, &format!("{SESSIONS}?webm=true"), Some(SESSION), Some(&origin)).await.status(),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
     let created = request(&app, Method::POST, SESSIONS, Some(SESSION), Some(&origin)).await;
     assert_eq!(created.status(), StatusCode::CREATED);
     assert_eq!(created.headers()[header::CACHE_CONTROL], "no-store");
@@ -235,4 +240,88 @@ async fn stored_wav_plays_and_seeks_only_for_its_staff() {
         send(&app, Method::GET, &format!("{SESSIONS}/{id}/chunks/-1"), Some(SESSION), None, None, vec![]).await.status(),
         StatusCode::NOT_FOUND
     );
+}
+
+#[cfg(feature = "capture-webm-trial")]
+#[tokio::test]
+#[ignore = "requires local Chrome synthetic chunks and checked Candle model files"]
+async fn chrome_webm_stop_saves_searchable_candle_transcript() {
+    let fixture_dir = std::path::PathBuf::from(std::env::var_os("CAPTURE_CHROME_FIXTURES").unwrap());
+    let model_dir = std::path::PathBuf::from(std::env::var_os("CAPTURE_CANDLE_MODEL").unwrap());
+    let mut chunk_paths: Vec<_> = std::fs::read_dir(fixture_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with("chunk-"))
+        .collect();
+    chunk_paths.sort();
+    assert!(chunk_paths.len() > 1);
+    let chunks: Vec<_> = chunk_paths.into_iter().map(|path| std::fs::read(path).unwrap()).collect();
+
+    let data = tempfile::tempdir().unwrap();
+    let mut state = make_staff_state();
+    state.capture = Some(Capture::open(CaptureConfig { data_dir: data.path().join("capture"), model_dir }).unwrap());
+    state.bridge = Arc::new(StaffIdentities);
+    let app = routes(state);
+    let origin = format!("https://{HOST}");
+    let created = request(&app, Method::POST, &format!("{SESSIONS}?webm=true"), Some(SESSION), Some(&origin)).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created: serde_json::Value = serde_json::from_slice(&to_bytes(created.into_body(), 4096).await.unwrap()).unwrap();
+    let id = created["id"].as_str().unwrap();
+    let session = format!("{SESSIONS}/{id}");
+    assert_eq!(request(&app, Method::POST, &format!("{session}/consent"), Some(SESSION), Some(&origin)).await.status(), StatusCode::OK);
+
+    let post = |path: String| {
+        let (app, origin) = (&app, origin.as_str());
+        async move { request(app, Method::POST, &path, Some(SESSION), Some(origin)).await }
+    };
+    let complete = format!("{session}/uploads/complete?chunk_count={}", chunks.len());
+    let stop = format!("{session}/stop");
+    let search = "/app/capture/api/search?q=%22lazy%20dog%22";
+    for (seq, bytes) in chunks.iter().enumerate() {
+        if seq == chunks.len() - 1 {
+            assert_eq!(post(complete.clone()).await.status(), StatusCode::CONFLICT);
+            assert_eq!(post(stop.clone()).await.status(), StatusCode::CONFLICT);
+            let response = request(&app, Method::GET, search, Some(SESSION), None).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(to_bytes(response.into_body(), 4096).await.unwrap(), "[]");
+            let response = request(&app, Method::GET, &format!("{session}/transcript"), Some(SESSION), None).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+
+        let upload = Request::builder()
+            .method(Method::POST)
+            .uri(format!("{session}/chunks?seq={seq}&duration_ms=0"))
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, &origin)
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+            .header(header::CONTENT_TYPE, "audio/webm;codecs=opus")
+            .body(Body::from(bytes.clone()))
+            .unwrap();
+        let response = app.clone().oneshot(upload).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED, "receipt for sequence {seq}");
+        let receipt: serde_json::Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(receipt["seq"], seq);
+    }
+    let response = post(complete).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let receipt: serde_json::Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(receipt["chunk_count"], chunks.len());
+
+    let stopped = post(stop).await;
+    let status = stopped.status();
+    let body = to_bytes(stopped.into_body(), 4096).await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let stopped: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let transcript = stopped["transcript"].as_str().unwrap();
+    assert!(transcript.to_lowercase().contains("lazy dog"), "{transcript}");
+    println!("Acknowledged {} Chrome chunks. Candle transcript: {transcript}", chunks.len());
+
+    let stored = request(&app, Method::GET, &format!("{session}/transcript"), Some(SESSION), None).await;
+    assert_eq!(stored.status(), StatusCode::OK);
+    let stored: serde_json::Value = serde_json::from_slice(&to_bytes(stored.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(stored, stopped);
+    let hits = request(&app, Method::GET, search, Some(SESSION), None).await;
+    assert_eq!(hits.status(), StatusCode::OK);
+    let hits: Vec<(String, String)> = serde_json::from_slice(&to_bytes(hits.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(hits, [(id.to_owned(), transcript.to_owned())]);
 }

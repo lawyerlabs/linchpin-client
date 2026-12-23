@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS upload_completion (
     session_id TEXT PRIMARY KEY, chunk_count INTEGER
 );
+CREATE TABLE IF NOT EXISTS webm_uploads (
+    session_id TEXT PRIMARY KEY, size_bytes INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS chunks (
     id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
     seq INTEGER NOT NULL, path TEXT NOT NULL, duration_ms INTEGER NOT NULL
@@ -63,12 +66,15 @@ impl Store {
         self.db.lock().unwrap()
     }
 
-    fn start_session(&self, id: &str, now: &str, require_complete_upload: bool) -> Result<(), String> {
+    fn start_session(&self, id: &str, now: &str, require_complete_upload: bool, webm: bool) -> Result<(), String> {
         let mut conn = self.conn();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         tx.execute("INSERT INTO sessions (id, started_at, status) VALUES (?1, ?2, 'recording')", params![id, now]).map_err(|e| e.to_string())?;
-        if require_complete_upload {
+        if require_complete_upload || webm {
             tx.execute("INSERT INTO upload_completion (session_id) VALUES (?1)", [id]).map_err(|e| e.to_string())?;
+        }
+        if webm {
+            tx.execute("INSERT INTO webm_uploads (session_id) VALUES (?1)", [id]).map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())
     }
@@ -84,13 +90,17 @@ impl Store {
     fn add_chunk(&self, session_id: &str, seq: i64, bytes: &[u8], duration_ms: i64) -> Result<bool, String> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
-        let path = self.audio_dir.join(format!("{session_id}-{seq}.wav"));
+        // WAV duration is validated as positive. Zero marks a WebM continuation.
+        let webm = duration_ms == 0;
+        let extension = if webm { "webm" } else { "wav" };
+        let path = self.audio_dir.join(format!("{session_id}-{seq}.{extension}"));
         let inserted = tx
             .execute(
                 "INSERT INTO chunks (session_id, seq, path, duration_ms)
              SELECT id, ?2, ?3, ?4 FROM sessions WHERE id = ?1 AND status = 'recording' AND consent_shown_at IS NOT NULL
              AND NOT EXISTS (SELECT 1 FROM chunks WHERE session_id = ?1 AND seq = ?2)
-             AND NOT EXISTS (SELECT 1 FROM upload_completion WHERE session_id = ?1 AND chunk_count IS NOT NULL)",
+             AND NOT EXISTS (SELECT 1 FROM upload_completion WHERE session_id = ?1 AND chunk_count IS NOT NULL)
+             AND (EXISTS (SELECT 1 FROM webm_uploads WHERE session_id = ?1)) = (?4 = 0)",
                 params![session_id, seq, path.to_string_lossy(), duration_ms],
             )
             .map_err(|e| e.to_string())?;
@@ -110,6 +120,18 @@ impl Store {
                 Some(path) => fs::read(path).map(|stored| stored == bytes).map_err(|e| e.to_string()),
                 None => Ok(false),
             };
+        }
+        if webm
+            && tx
+                .execute(
+                    "UPDATE webm_uploads SET size_bytes = size_bytes + ?2
+             WHERE session_id = ?1 AND size_bytes + ?2 <= ?3",
+                    params![session_id, bytes.len() as i64, MAX_WEBM_BYTES as i64],
+                )
+                .map_err(|e| e.to_string())?
+                == 0
+        {
+            return Ok(false);
         }
         crate::sign_drafts::atomic_write(&self.audio_dir, &path, bytes).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
@@ -164,7 +186,9 @@ impl Store {
                 .map(|path| fs::read(path.map_err(|e| e.to_string())?).map_err(|e| e.to_string()))
                 .collect::<Result<Vec<_>, _>>()?
         };
-        let result = match stt.transcribe(&chunks) {
+        let webm: bool =
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM webm_uploads WHERE session_id = ?1)", [id], |row| row.get(0)).map_err(|e| e.to_string())?;
+        let result = match if webm { transcribe_webm(chunks, stt) } else { stt.transcribe(&chunks) } {
             Ok(text) => {
                 tx.execute("INSERT INTO transcripts (session_id, text, created_at) VALUES (?1, ?2, ?3)", params![id, text, now])
                     .map_err(|e| e.to_string())?;
@@ -318,9 +342,35 @@ impl Store {
         }
         tx.execute("DELETE FROM chunks WHERE session_id = ?1", params![session_id]).map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM transcripts WHERE session_id = ?1", params![session_id]).map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM webm_uploads WHERE session_id = ?1", params![session_id]).map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM upload_completion WHERE session_id = ?1", params![session_id]).map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM sessions WHERE id = ?1", params![session_id]).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())
+    }
+}
+
+const MAX_WEBM_BYTES: usize = 64 * 1024 * 1024;
+
+fn transcribe_webm(chunks: Vec<Vec<u8>>, stt: &dyn Transcriber) -> Result<String, TranscribeError> {
+    #[cfg(feature = "capture-webm-trial")]
+    {
+        use linchpin_stt_opus_trial::webm::{DecodeLimits, decode_webm_opus};
+        let total: usize = chunks.iter().map(Vec::len).sum();
+        if total > MAX_WEBM_BYTES {
+            return Err(TranscribeError("WebM input exceeds limit".into()));
+        }
+        let mut webm = Vec::with_capacity(total);
+        for chunk in chunks {
+            webm.extend(chunk);
+        }
+        let decoded = decode_webm_opus(&webm, &DecodeLimits::default()).map_err(|e| TranscribeError(e.to_string()))?;
+        let segments: Vec<_> = decoded.segments.into_iter().map(|segment| segment.wav).collect();
+        stt.transcribe(&segments)
+    }
+    #[cfg(not(feature = "capture-webm-trial"))]
+    {
+        let _ = (chunks, stt);
+        Err(TranscribeError("WebM trial is disabled".into()))
     }
 }
 
@@ -350,16 +400,21 @@ pub(crate) struct CaptureSession {
 struct StartQuery {
     #[serde(default)]
     require_complete_upload: bool,
+    #[serde(default)]
+    webm: bool,
 }
 
 async fn start(Extension(s): Extension<CaptureSession>, Query(query): Query<StartQuery>) -> axum::response::Response {
+    if query.webm && !cfg!(feature = "capture-webm-trial") {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
     let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
     let mut raw = [0_u8; 16];
     if getrandom::fill(&mut raw).is_err() {
         return storage_error();
     }
     let id = format!("{:032x}", u128::from_be_bytes(raw));
-    on_storage_thread(move || match s.store.start_session(&id, &now, query.require_complete_upload) {
+    on_storage_thread(move || match s.store.start_session(&id, &now, query.require_complete_upload, query.webm) {
         Ok(()) => (StatusCode::CREATED, axum::Json(serde_json::json!({"id": id, "status": "recording"}))).into_response(),
         Err(_) => storage_error(),
     })
@@ -389,16 +444,26 @@ async fn chunk(
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    if headers.get(axum::http::header::CONTENT_TYPE).and_then(|value| value.to_str().ok()) != Some("audio/wav") {
-        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
-    }
-    let Some(duration_ms) = wav_duration_ms(&body) else {
-        return err("expected mono 16 kHz PCM16 WAV");
+    let mime = headers.get(axum::http::header::CONTENT_TYPE).and_then(|value| value.to_str().ok());
+    let duration_ms = match mime {
+        Some("audio/wav") => {
+            let Some(ms) = wav_duration_ms(&body) else {
+                return err("expected mono 16 kHz PCM16 WAV");
+            };
+            ms
+        }
+        Some("audio/webm" | "audio/webm;codecs=opus") if cfg!(feature = "capture-webm-trial") => {
+            if body.is_empty() || chunk.seq >= 1_200 {
+                return err("invalid WebM chunk");
+            }
+            0
+        }
+        _ => return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response(),
     };
     if chunk.seq < 0 || chunk.duration_ms != duration_ms {
         return err("invalid chunk metadata");
     }
-    on_storage_thread(move || match s.store.add_chunk(&id, chunk.seq, &body, chunk.duration_ms) {
+    on_storage_thread(move || match s.store.add_chunk(&id, chunk.seq, &body, duration_ms) {
         Ok(true) => (StatusCode::CREATED, axum::Json(serde_json::json!({"seq": chunk.seq}))).into_response(),
         Ok(false) => (StatusCode::CONFLICT, "chunk requires a recording with consent and an unused sequence").into_response(),
         Err(_) => storage_error(),
@@ -672,7 +737,7 @@ mod tests {
         let (dir, store) = tmp_store();
         let peer = Store::open(&dir.path().join("db.sqlite"), &dir.path().join("audio")).unwrap();
         let now = "2026-12-21T00:00:00Z";
-        store.start_session("s1", now, true).unwrap();
+        store.start_session("s1", now, true, false).unwrap();
         store.mark_consent("s1", now).unwrap();
         assert!(store.add_chunk("s1", 0, b"hello", 100).unwrap());
         assert!(!peer.complete_upload("s1", 3).unwrap());
@@ -711,7 +776,7 @@ mod tests {
     #[test]
     fn fts5_search_finds_transcript() {
         let (_dir, store) = tmp_store();
-        store.start_session("s1", "2026-12-21T00:00:00Z", false).unwrap();
+        store.start_session("s1", "2026-12-21T00:00:00Z", false, false).unwrap();
         store.mark_consent("s1", "2026-12-21T00:00:01Z").unwrap();
         store.add_chunk("s1", 0, b"hello", 100).unwrap();
         store.stop_and_transcribe("s1", "2026-12-21T00:01:00Z", &TestTranscriber).unwrap();
@@ -722,7 +787,7 @@ mod tests {
     #[test]
     fn restart_preserves_recording_and_purge_removes_audio_and_rows() {
         let (dir, store) = tmp_store();
-        store.start_session("s1", "2026-12-21T00:00:00Z", false).unwrap();
+        store.start_session("s1", "2026-12-21T00:00:00Z", false, false).unwrap();
         store.mark_consent("s1", "2026-12-21T00:00:01Z").unwrap();
         assert!(store.add_chunk("s1", 0, b"abc", 100).unwrap());
         drop(store);
@@ -742,7 +807,7 @@ mod tests {
         let (dir, store) = tmp_store();
         assert_eq!(store.retention_days().unwrap(), 90);
         for (id, date) in [("old", "2026-11-01T00:00:00Z"), ("new", "2026-12-20T00:00:00Z")] {
-            store.start_session(id, date, false).unwrap();
+            store.start_session(id, date, false, false).unwrap();
             store.mark_consent(id, date).unwrap();
             assert!(store.add_chunk(id, 0, b"abc", 100).unwrap());
             store.stop_and_transcribe(id, date, &TestTranscriber).unwrap();
@@ -784,7 +849,7 @@ mod tests {
     #[test]
     fn stored_audio_readable_until_retention_expiry_without_listing() {
         let (_dir, store) = tmp_store();
-        store.start_session("s1", "2026-12-21T00:00:00Z", false).unwrap();
+        store.start_session("s1", "2026-12-21T00:00:00Z", false, false).unwrap();
         store.mark_consent("s1", "2026-12-21T00:00:01Z").unwrap();
         let wav = synthetic_wav(&[7; 64]);
         assert!(store.add_chunk("s1", 0, &wav, 2).unwrap());
@@ -803,7 +868,7 @@ mod tests {
     #[test]
     fn huge_retention_setting_does_not_expire_or_panic() {
         let (_dir, store) = tmp_store();
-        store.start_session("s1", "2026-12-21T00:00:00Z", false).unwrap();
+        store.start_session("s1", "2026-12-21T00:00:00Z", false, false).unwrap();
         store.mark_consent("s1", "2026-12-21T00:00:01Z").unwrap();
         let wav = synthetic_wav(&[7; 64]);
         assert!(store.add_chunk("s1", 0, &wav, 2).unwrap());
@@ -815,7 +880,7 @@ mod tests {
     #[test]
     fn consent_required_before_chunk() {
         let (_dir, store) = tmp_store();
-        store.start_session("s1", "2026-12-21T00:00:00Z", false).unwrap();
+        store.start_session("s1", "2026-12-21T00:00:00Z", false, false).unwrap();
         assert!(!store.add_chunk("s1", 0, b"abc", 100).unwrap());
         store.mark_consent("s1", "2026-12-21T00:00:01Z").unwrap();
         assert!(store.add_chunk("s1", 0, b"abc", 100).unwrap());
