@@ -217,6 +217,7 @@ pub fn module_name(module: ModuleId) -> &'static str {
         ModuleId::Chat => "Chat",
         ModuleId::Extraction => "Extraction",
         ModuleId::ExternalPlugins => "External plugins",
+        ModuleId::Draft => "Draft",
     }
 }
 
