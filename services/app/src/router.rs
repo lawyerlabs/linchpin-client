@@ -919,8 +919,9 @@ type Observation = Result<PlanSnapshot, PlanBridgeError>;
 /// Settings directory only: no editable forms and no downstream service
 /// fanout beyond the local firm-name read.
 /// Render the Settings directory after auth has already been resolved.
-/// `current` is the request path; for the `/app/settings` alias no nav link
-/// matches, so no link is marked current for a different URL.
+/// `current` is the request path; exactly one current marker is emitted for
+/// that URL (rail Settings on `/app/settings`, admin-nav Settings on
+/// `/app/admin`), so the two aliases never mark each other's link current.
 async fn render_admin_directory(s: &AppState, headers: &HeaderMap, token: String, current: &str) -> Response {
     let firm = read_firm_name(s).await;
     let main = format!("<h1>Settings</h1>{}{}", admin_nav(current), settings_directory(s, &firm));

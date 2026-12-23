@@ -5,7 +5,7 @@
   routes hold the controls: `/app/admin/firm` (firm details) and
   `/app/admin/plan` (plan/usage + licence, via the existing `plan_page`).
   Signing keeps `/app/admin/signing`; all existing POST URLs and confirmation
-  flows are unchanged, and POST responses still render `plan_page`.
+  flows are unchanged; only licence and activation POST responses render `plan_page`.
   Confirm Cancel links return to their owning section (`/app/admin/firm` for
   firm name, `/app/admin/signing` for invitation/reset).
 - `/app/settings` renders the same admin directory for admins through a shared
@@ -46,9 +46,9 @@ accepts one fake 64-hex session token/audience and rejects everything else.
   h1 "Settings", groups Get started / Firm and access / Tools and
   integrations / Plan and operations; no `<form` on the landing.
 - Keyboard: first Tab focused "Skip to content"; Enter moved focus to `#main`;
-  subsequent Tab order reached the rail links in order; exactly one
-  `aria-current`, on `/app/settings`.
+  exactly one `aria-current`, on `/app/settings`. (The recorded Tab sequence
+  after that was not asserted as evidence.)
 - Focusing the "Plan and usage" link and pressing Enter navigated to
   `/app/admin/plan` with h1 "Plan and usage".
-- Accessibility snapshot (`settings.aria.txt`, 3951 bytes) shows the
+- Accessibility snapshot (`settings.aria.txt`, 3951 chars / 3953 bytes) shows the
   "Linchpin apps" navigation, `main`, and grouped headings/links.
