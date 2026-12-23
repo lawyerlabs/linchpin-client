@@ -1,9 +1,9 @@
 # ADR 0026: Draft, a Linchpin app plugin for court documents
 
-**Status:** Proposed. The operator confirmed the intent on 2026-12-22. The
-operator accepts this record by approving its PR. The Auth owner must review
-decisions 5 and 6. This record authorizes no implementation merge, licence
-issuance, payment, deployment or use of real client data.
+**Status:** Accepted by the operator on 2026-12-22. The operator, as Auth owner,
+approved decisions 5 and 6 on the same date. Not implemented. This record
+authorizes no implementation merge, licence issuance, payment, deployment or use
+of real client data.
 
 **Date:** 2026-12-22
 

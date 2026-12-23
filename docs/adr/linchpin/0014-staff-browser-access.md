@@ -14,7 +14,7 @@ and [ADR 0013](0013-auth-service-admission.md). Departs from Craft rule 11
 
 **Current reading:** The context below records the original baseline. [ADR 0015](0015-firm-container-stack.md) refines the network topology and moves the Sign staff check to staff-web in firm mode. For current operation policy, see the [staff operation contract](../../../linchpin/contracts/firm-apps/staff-operations.md) and [ADR index](INDEX.md).
 
-**Draft amendment (lawyerlabs/linchpin-ops#80):** Proposed on 2026-12-22. See [ADR 0026](0026-draft-app-plugin.md) decision 9 for the editor page exception to decision 5, and decision 10 for the browser storage rule.
+**Draft amendment (lawyerlabs/linchpin-ops#80):** Accepted by the operator on 2026-12-22. See [ADR 0026](0026-draft-app-plugin.md) decision 9 for the editor page exception to decision 5, and decision 10 for the browser storage rule.
 
 ## Context
 

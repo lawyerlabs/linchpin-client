@@ -94,7 +94,7 @@ Use an ordinary firm-built app to prove installation into an existing build. If 
 
 ## Amendment for lawyerlabs/linchpin-ops#80: Linchpin `app` plugins
 
-**Status:** Proposed on 2026-12-22.
+**Status:** Accepted by the operator on 2026-12-22.
 
 [ADR 0026](0026-draft-app-plugin.md) decision 2 adds the plugin type `app` for plugins that Linchpin makes and signs. A firm cannot upload one. The rules below stay unchanged for all other plugins.
 
