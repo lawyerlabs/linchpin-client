@@ -30,7 +30,7 @@ docker build --tag local/linchpin-staff \
 ```sh
 STACK="$HOME/stacks/linchpin-staff"
 mkdir -p "$STACK"
-cp deploy/compose/{compose.yaml,compose.desktop.yaml,serve.json,bootstrap.sh,desktop-setup.py} "$STACK/"
+cp deploy/compose/{compose.yaml,compose.desktop.yaml,serve.json,bootstrap.sh,desktop-setup.py,desktop-config.py} "$STACK/"
 printf '%s\n' \
   'TS_HOSTNAME=linchpin-staff' \
   'LINCHPIN_IMAGE=local/linchpin-staff' \
@@ -88,22 +88,24 @@ docker compose --project-directory "$STACK" --env-file "$STACK/.env" \
   --profile setup run --rm -T init --status
 ```
 
-It prints `configured` and `initialized` booleans. Send the setup JSON on
-stdin only — never put the SMTP password in a file, chat or log. For a
-first setup, include the hostname, first admin and SMTP relay:
+It prints `configured` and `initialized` booleans. Collect the setup
+settings with `desktop-config.py`, which prompts on the terminal and
+reads the SMTP password without echo. The password never appears in
+command arguments, shell history or a host file; the JSON goes only to
+stdout, piped into the setup container:
 
 ```sh
-printf '%s' '{"hostname":"staff-node.tailXXXX.ts.net","admin_name":"First Admin","admin_email":"admin@example.invalid","smtp":{"host":"smtp.example.invalid","port":587,"tls":"starttls","from":"auth@example.invalid","username":"auth","password":"REPLACE_WITH_SMTP_PASSWORD"}}' \
+python3 deploy/compose/desktop-config.py \
   | docker compose --project-directory "$STACK" --env-file "$STACK/.env" \
       -p linchpin-staff \
       -f "$STACK/compose.yaml" -f "$STACK/compose.desktop.yaml" \
       --profile setup run --rm -T init
 ```
 
-Omit `username`/`password` for a relay without authentication. Omit the
-admin fields when re-running an already-initialized stack. If
-initialization committed but the installation ID was lost, re-run with the
-same first admin name and email.
+Leave the admin fields blank when re-running an already-initialized
+stack, and leave the SMTP host blank when Auth is already configured. If
+initialization committed but the installation ID was lost, re-run with
+the same first admin name and email.
 
 ## Start and verify
 
@@ -142,8 +144,10 @@ email-code sign-in before handing the stack to the firm.
   Serve verification the PowerShell script performed; the steps above are
   manual and must be re-run after interruptions with the same project name
   and stack directory.
-- The SMTP password travels in the setup JSON on stdin. There is no
-  SecureString equivalent; keep it out of shell history, chat and logs.
+- The SMTP password is entered interactively via `desktop-config.py`
+  (terminal prompt, no echo) and piped to the setup container on stdin.
+  It is never placed in command arguments, shell history or a host file;
+  do not substitute a hand-written `printf` or shell variable for it.
 - The private Auth API stays on container loopback and the stack publishes
   no host ports. Auth and the app share the Tailscale sidecar's network
   namespace, with state in Docker-managed volumes.

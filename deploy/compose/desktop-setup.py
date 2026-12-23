@@ -27,6 +27,16 @@ def write_json(path, value):
 
 
 def prepare_tls():
+    # Never overwrite existing TLS material: a retry after partial setup
+    # (e.g. TLS written but auth.json not yet published) must preserve the
+    # existing CA and certificate for diagnosis instead of replacing them.
+    for path in (AUTH / "ca.pem", AUTH / "auth-key.pem", AUTH / "auth-cert.pem", APP / "ca.pem"):
+        if path.exists():
+            sys.exit(
+                f"Existing TLS file {path} found. Preserve the existing "
+                "TLS material and diagnose the partial setup instead of "
+                "regenerating the CA."
+            )
     with tempfile.TemporaryDirectory(dir=SETUP) as directory:
         paths = Path(directory)
 

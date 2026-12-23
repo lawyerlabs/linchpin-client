@@ -19,3 +19,11 @@ SMTP delivery, and reboot recovery require a Windows pilot.
 The cold Docker release build resolved its pinned bases and prepared the
 runtime layer. The bounded rehearsal timed out while Cargo was fetching
 Git dependencies, before compiling the release binaries.
+
+Setup settings are now collected by `desktop-config.py`, which prompts on
+the terminal and reads the SMTP password without echo, piping JSON to the
+setup container — no password appears in command arguments, shell history
+or a host file. `prepare_tls` refuses when any existing TLS file is
+present instead of regenerating the CA over partial setup state.
+`python3 -m unittest discover -s deploy/compose/tests` covers JSON
+escaping, prompt handling and the TLS guard.
