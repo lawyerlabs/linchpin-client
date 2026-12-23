@@ -25,6 +25,7 @@
     {"name": "one part twice", "base": "affidavit", "patch": [{"set": "/template/metadata/layout_parts", "value": ["court_heading", "body", "jurat", "jurat"]}], "code": "parts_order"},
     {"name": "jurat without an oath choice", "base": "notice_of_motion", "patch": [{"set": "/template/metadata/layout_parts", "value": ["court_heading", "body", "jurat", "backsheet"]}], "code": "part_needs_choice"},
     {"name": "oath with another option", "base": "affidavit", "patch": [{"set": "/template/metadata/inputs/4/options/1/id", "value": "promise"}], "code": "part_needs_choice"},
+    {"name": "jurat without a method choice", "base": "affidavit", "patch": [{"remove": "/template/metadata/inputs/5"}], "code": "part_needs_choice"},
     {"name": "no blocks", "base": "affidavit", "patch": [{"set": "/blocks", "value": []}], "code": "no_blocks"},
     {"name": "same block slug twice", "base": "affidavit", "patch": [{"set": "/blocks/3/slug", "value": "on-court-synthetic-affidavit-knowledge"}], "code": "duplicate_slug"},
     {"name": "line break in one paragraph", "base": "affidavit", "patch": [{"set": "/blocks/2/text", "value": "one\ntwo"}], "code": "characters"},
@@ -73,8 +74,8 @@
     {"name": "label changed after the review", "base": "affidavit", "patch": [{"set": "/template/metadata/inputs/0/label", "value": "Name"}], "approval": true, "code": "changed_after_review"},
     {"name": "version changed after the review", "base": "affidavit", "patch": [{"set": "/template/metadata/template_version", "value": 2}], "approval": true, "code": "changed_after_review"},
     {"name": "impossible review date", "base": "affidavit", "patch": [{"set": "/template/metadata/review/date", "value": "2026-02-30"}], "approval": true, "code": "date"},
-    {"name": "no form version", "base": "affidavit", "patch": [{"set": "/template/metadata/form/version_date", "value": null}, {"set": "/template/metadata/review/content_sha256", "value": "bc8e447b36b24a1fbff778f7ef5d68b76547db42c2b16955dcffb2e8aa263b62"}], "approval": true, "code": "form_version"},
-    {"name": "no form source", "base": "affidavit", "patch": [{"set": "/template/metadata/form/source_url", "value": null}, {"set": "/template/metadata/review/content_sha256", "value": "fb5921ccfd14873ac3dc60ddace558f2b8fc1cec5aca1f171683e8a24146c57b"}], "approval": true, "code": "form_source"}
+    {"name": "no form version", "base": "affidavit", "patch": [{"set": "/template/metadata/form/version_date", "value": null}, {"set": "/template/metadata/review/content_sha256", "value": "4b690a0e7dcf7aa57cbab3bfb0217762c998aef7a0fcdc060fd128bbd9c8c3b2"}], "approval": true, "code": "form_version"},
+    {"name": "no form source", "base": "affidavit", "patch": [{"set": "/template/metadata/form/source_url", "value": null}, {"set": "/template/metadata/review/content_sha256", "value": "13baaad9abf338948c7b5343bf4db919182aba44293d75fc50c89b22251695e5"}], "approval": true, "code": "form_source"}
   ],
   "values": [
     {"name": "unknown field", "document_type": "affidavit", "where": "proceeding", "key": "client_number", "value": "1", "field": "", "code": "unknown_field"},

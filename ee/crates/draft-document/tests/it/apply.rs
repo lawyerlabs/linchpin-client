@@ -379,7 +379,7 @@ fn a_changed_answer_changes_the_blocks_and_keeps_staff_text() {
     assert_eq!(
         words(&after),
         [
-            "[SYNTHETIC] The Defendant Synthetic Defendant Ltd. will make a motion on January 5, 2027 at 10:00 a.m..",
+            "[SYNTHETIC] The Defendant Synthetic Defendant Ltd. will make a motion at 10:00 a.m. on January 5, 2027.",
             "[SYNTHETIC] METHOD OF HEARING",
             "[SYNTHETIC] In writing, on consent.",
             "[SYNTHETIC] THE MOTION IS FOR",

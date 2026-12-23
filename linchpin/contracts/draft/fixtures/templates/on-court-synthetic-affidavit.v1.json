@@ -89,6 +89,27 @@
           ]
         },
         {
+          "key": "oath_method",
+          "type": "choice",
+          "label": "How the deponent takes the oath or affirmation",
+          "group": "Deponent",
+          "required": true,
+          "options": [
+            {
+              "id": "in_person",
+              "label": "In person"
+            },
+            {
+              "id": "video_same_place",
+              "label": "By video conference, in the same city or town"
+            },
+            {
+              "id": "video_other_place",
+              "label": "By video conference, in different cities or towns"
+            }
+          ]
+        },
+        {
           "key": "source_name",
           "type": "text",
           "label": "Source of information",
@@ -100,7 +121,7 @@
         "reviewer": "Synthetic Reviewer",
         "date": "2026-12-23",
         "template_version": 1,
-        "content_sha256": "0ce7ff08763fa0a7dc3415aee1a7daad2516826b3dd1949da11439c869144b0e"
+        "content_sha256": "940920c032e8f7d1095e2fb33c857e67bf9cf6d62483c8523b322a36087522c7"
       }
     }
   },

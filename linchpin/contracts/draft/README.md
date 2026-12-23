@@ -86,10 +86,11 @@ The closed list is `court_heading`, `body`, `signature_block`, `jurat` and `back
 place for the content blocks. A template names its parts in document order. The backsheet is last, and
 another part comes before it.
 
-- `wording` is text of a part that follows a choice, such as SWORN or AFFIRMED. A template that names
-  the part must define that choice with the same options.
-- `by_hand` lists what people complete on paper: the document date, the jurat place and date, and all
-  signatures. **Draft must leave these blank.**
+- `wording` is text of a part that follows a choice. The jurat has two: `oath` (SWORN or AFFIRMED) and
+  `oath_method` (in person, or one of the two video conference texts of Form 4D). A template that names
+  the part must define each choice with the same options.
+- `by_hand` lists what people complete on paper: the document date, the names, places and date in the
+  jurat, and all signatures. **Draft must leave these blank.**
 - Do not change a published version of a part. Add a version. Existing drafts keep their own version.
 
 ## Blocks

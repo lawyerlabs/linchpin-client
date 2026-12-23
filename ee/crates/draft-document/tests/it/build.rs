@@ -166,6 +166,28 @@ fn the_jurat_follows_the_oath_and_people_complete_the_rest() {
 }
 
 #[test]
+fn the_jurat_follows_the_way_the_oath_is_taken() {
+    let mut case = Case::new("affidavit");
+    let mut jurat = |method: Option<&str>| {
+        match method {
+            Some(m) => case.details.insert("oath_method".into(), json!(m)),
+            None => case.details.remove("oath_method"),
+        };
+        tagged(&case.built(), "part:jurat").remove(0)
+    };
+    let person = jurat(Some("in_person"));
+    let (same, other) = (jurat(Some("video_same_place")), jurat(Some("video_other_place")));
+    assert_eq!(jurat(None), person);
+    assert!(person.contains("in the Province of Ontario,") && !person.contains("O. Reg. 431/20"));
+    for video in [&same, &other] {
+        assert!(video.contains("AFFIRMED by ____") && video.contains("in accordance with O. Reg. 431/20,"), "{video}");
+    }
+    // In different places, the jurat has the place of each person.
+    assert_eq!((same.matches("at the ____").count(), same.matches("of the ____").count()), (1, 0));
+    assert_eq!((other.matches("at the ____").count(), other.matches("of the ____").count()), (1, 1));
+}
+
+#[test]
 fn an_empty_draft_builds_with_empty_fields() {
     for kind in TYPES {
         let mut case = Case::new(kind);
