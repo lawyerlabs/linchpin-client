@@ -121,20 +121,25 @@ async fn install_draft_receipt(State(service): State<Arc<Service>>, req: Request
 
 async fn draft_access(State(service): State<Arc<Service>>, req: Request) -> Response {
     let (parts, stream) = req.into_parts();
-    let credential = single_header(&parts.headers, header::AUTHORIZATION)
+    // Authenticate the credential shape before the body is parsed.
+    let credential = match single_header(&parts.headers, header::AUTHORIZATION)
         .and_then(|v| v.strip_prefix("Bearer "))
         .filter(|t| t.len() == 64 && t.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
-        .map(|raw| {
+    {
+        Some(raw) => {
             let mut credential = [0u8; 32];
             for (i, byte) in credential.iter_mut().enumerate() {
-                *byte = u8::from_str_radix(&raw[i * 2..i * 2 + 2], 16).map_err(|_| Failure::Denied)?;
+                match u8::from_str_radix(&raw[i * 2..i * 2 + 2], 16) {
+                    Ok(b) => *byte = b,
+                    Err(_) => return failure(Failure::Denied),
+                }
             }
-            Ok::<[u8; 32], Failure>(credential)
-        })
-        .transpose();
+            credential
+        }
+        None => return failure(Failure::Denied),
+    };
     let data = body(&parts.headers, stream).await;
     response(move || {
-        let credential = credential.transpose().ok_or(Failure::Denied)??;
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Access {

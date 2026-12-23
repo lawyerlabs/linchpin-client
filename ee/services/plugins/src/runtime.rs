@@ -120,7 +120,6 @@ impl Runtime {
             config.product_installation_id,
         )
         .map_err(|_| Failure::Invalid)?;
-        let draft_keys_source: BTreeMap<String, String> = config.receipt_keys.clone();
         let receipt_keys = config
             .receipt_keys
             .into_iter()
@@ -128,7 +127,7 @@ impl Runtime {
                 let key = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| Failure::Invalid)?;
                 Ok((id, key.try_into().map_err(|_| Failure::Invalid)?))
             })
-            .collect::<Outcome<_>>()?;
+            .collect::<Outcome<BTreeMap<String, [u8; 32]>>>()?;
         let http = ureq::Agent::config_builder()
             .proxy(None)
             .max_redirects(0)
@@ -138,18 +137,9 @@ impl Runtime {
             .build()
             .into();
         let draft_receipt = match draft_loaded {
-            Some(l) => Some(crate::receipt::ReceiptFile::with_module(
-                l.config.receipt_file.clone(),
-                config.deployment_id.clone(),
-                draft_keys_source
-                    .iter()
-                    .map(|(id, encoded)| {
-                        let key = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| Failure::Invalid)?;
-                        Ok((id.clone(), key.try_into().map_err(|_| Failure::Invalid)?))
-                    })
-                    .collect::<Outcome<_>>()?,
-                ModuleId::Draft,
-            )),
+            Some(l) => {
+                Some(crate::receipt::ReceiptFile::with_module(l.receipt_file, config.deployment_id.clone(), receipt_keys.clone(), ModuleId::Draft))
+            }
             None => None,
         };
         Ok(Self {
@@ -303,7 +293,7 @@ fn load_shipped(manifest_file: &Path, signature_file: &Path) -> Option<(Vec<u8>,
 }
 
 struct DraftLoaded {
-    config: DraftConfig,
+    receipt_file: PathBuf,
     shipped: Option<(Vec<u8>, [u8; 64])>,
     credential: Option<[u8; 32]>,
     available: bool,
@@ -314,50 +304,48 @@ fn same_file(a: &Path, b: &Path) -> bool {
         return true;
     }
     let key = |p: &Path| {
-        let parent = p.parent().and_then(|d| std::fs::canonicalize(d).ok()).unwrap_or_else(|| p.parent().map(Path::to_path_buf).unwrap_or_default());
-        (parent, p.file_name().map(|n| n.to_os_string()))
+        // Follows a link to the file itself; a file that does not exist yet is compared by folder and name.
+        if let Ok(file) = std::fs::canonicalize(p) {
+            return file;
+        }
+        // An empty parent means the current directory, as ReceiptFile::folder does.
+        let parent = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let parent = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        parent.join(p.file_name().unwrap_or_default())
     };
     key(a) == key(b)
 }
 
 /// Draft faults make Draft configured-but-unavailable; they never fail startup.
+/// Each fault logs one fixed phrase: no paths, contents or secrets.
 fn load_draft(draft: &DraftConfig, config: &Config) -> DraftLoaded {
     let mut available = true;
-    let mut fail = || available = false;
     if same_file(&draft.receipt_file, &config.receipt_file) {
-        fail();
+        available = false;
+        eprintln!("draft unavailable: receipt path is also used by External Plugins");
     }
     let credential = match read_hex_credential(&draft.access_credential_file) {
         Ok(c) => Some(c),
         Err(_) => {
-            fail();
+            available = false;
+            eprintln!("draft unavailable: access credential file missing or malformed");
             None
         }
     };
     if let Some(c) = credential {
         let mut others = vec![config.management_credential_file.clone(), config.staff_credential_file.clone()];
         others.extend(config.backends.values().map(|b| b.credential_file.clone()));
-        if others.iter().filter_map(|p| read_hex_credential(p).ok()).any(|o| o == c) {
-            fail();
+        if others.iter().any(|p| same_file(p, &draft.access_credential_file))
+            || others.iter().filter_map(|p| read_hex_credential(p).ok()).any(|o| o == c)
+        {
+            available = false;
+            eprintln!("draft unavailable: access credential is also used elsewhere");
         }
     }
     let shipped = load_shipped(&draft.manifest_file, &draft.signature_file);
     if shipped.is_none() {
-        fail();
+        available = false;
+        eprintln!("draft unavailable: manifest or signature not valid");
     }
-    if !available {
-        eprintln!("draft unavailable: configuration fault (details withheld)");
-    }
-    // Clone via serde round-trip is unavailable; reconstruct from fields.
-    DraftLoaded {
-        config: DraftConfig {
-            receipt_file: draft.receipt_file.clone(),
-            manifest_file: draft.manifest_file.clone(),
-            signature_file: draft.signature_file.clone(),
-            access_credential_file: draft.access_credential_file.clone(),
-        },
-        shipped,
-        credential: if available { credential } else { None },
-        available,
-    }
+    DraftLoaded { receipt_file: draft.receipt_file.clone(), shipped, credential: if available { credential } else { None }, available }
 }

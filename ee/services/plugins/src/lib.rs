@@ -55,9 +55,16 @@ impl From<rusqlite::Error> for Failure {
 }
 
 pub const DRAFT_PACKAGE: &str = "linchpin.draft";
-/// Trusted app-plugin public keys, compiled in. EMPTY now: the operator must
-/// approve and supply the first key before Draft can be verified or used.
-pub const APP_PLUGIN_KEYS: &[(&str, [u8; 32])] = &[];
+/// Trusted app-plugin public keys, compiled in. The operator key was created
+/// 2026-12-23; no signed manifest exists yet, so Draft stays unavailable
+/// until one ships and verifies against it.
+pub const APP_PLUGIN_KEYS: &[(&str, [u8; 32])] = &[(
+    "app-plugin-20261223-f1f677a0",
+    [
+        0x3b, 0x70, 0xb3, 0x89, 0x91, 0x0b, 0xcf, 0xed, 0x14, 0x65, 0x03, 0x17, 0x36, 0x25, 0xfe, 0xed, 0x64, 0xe4, 0x2f, 0xd2, 0xb9, 0x20, 0xb7,
+        0x22, 0x36, 0xb0, 0xc4, 0x49, 0xe9, 0x08, 0xad, 0x86,
+    ],
+)];
 
 pub trait Boundary: Send + Sync + 'static {
     fn authenticate(&self, bearer: &str, operation: PluginOperation, phase: Phase) -> Outcome<String>;
@@ -133,10 +140,14 @@ impl Service {
             vault.unproject()?;
         }
         let service = Self { store, boundary: Box::new(boundary), vault, key_lock: std::sync::Mutex::new(()), app_keys };
-        if let Some((_, raw, digest)) = service.verified_draft_manifest()
-            && let Err(error) = service.store.record_shipped(DRAFT_PACKAGE, &digest, &raw)
-        {
-            eprintln!("record_shipped failed for {DRAFT_PACKAGE}: {error:?}");
+        if let Some((_, raw, digest)) = service.verified_draft_manifest() {
+            // Draft has no keys. Deleting on every start retries a delete that failed before.
+            let recorded = service.store.record_shipped(DRAFT_PACKAGE, &digest, &raw).and_then(|()| service.vault.delete_package(DRAFT_PACKAGE));
+            if let Err(error) = recorded {
+                eprintln!("record_shipped failed for {DRAFT_PACKAGE}: {error:?}");
+            }
+        } else if service.boundary.draft_shipped().is_some() {
+            eprintln!("draft unavailable: no trusted key verifies the manifest");
         }
         Ok(service)
     }
@@ -153,6 +164,12 @@ impl Service {
         let manifest = self.app_keys.iter().find_map(|key| AppManifest::verify(&raw, &signature, key).ok())?;
         let digest = sha256_hex(&raw);
         Some((manifest, raw, digest))
+    }
+
+    /// Draft is usable only when configured, available, and a trusted key
+    /// verifies the shipped manifest. Otherwise receipt routes stay refused.
+    fn draft_usable(&self) -> bool {
+        self.boundary.draft_available() && self.verified_draft_manifest().is_some()
     }
 
     fn manage(&self, bearer: &str, active: bool) -> Outcome<String> {
@@ -176,7 +193,7 @@ impl Service {
             Err(_) => "unavailable",
         };
         let apps = if self.boundary.draft_configured() {
-            let activation = if !self.boundary.draft_available() {
+            let activation = if !self.draft_usable() {
                 "unavailable"
             } else {
                 match self.boundary.draft_receipt_state() {
@@ -242,13 +259,13 @@ impl Service {
     }
 
     /// Answers whether this administrator can install a receipt. The app asks before it spends a code.
-    pub fn receipt_access(&self, bearer: &str) -> Outcome<()> {
+    fn receipt_access(&self, bearer: &str) -> Outcome<()> {
         self.manage(bearer, false).map(|_| ())
     }
 
     fn draft_receipt_access(&self, bearer: &str) -> Outcome<()> {
         self.manage(bearer, false)?;
-        if !self.boundary.draft_configured() || !self.boundary.draft_available() {
+        if !self.boundary.draft_configured() || !self.draft_usable() {
             return Err(Failure::Unavailable);
         }
         Ok(())
@@ -306,7 +323,7 @@ impl Service {
 
     fn install_receipt_for(&self, bearer: &str, data: Outcome<Vec<u8>>, module: ModuleId, audit_name: &str) -> Outcome<()> {
         let actor = self.manage(bearer, false)?;
-        if module == ModuleId::Draft && (!self.boundary.draft_configured() || !self.boundary.draft_available()) {
+        if module == ModuleId::Draft && (!self.boundary.draft_configured() || !self.draft_usable()) {
             return Err(Failure::Unavailable);
         }
         #[derive(serde::Deserialize)]
@@ -341,11 +358,12 @@ impl Service {
     }
 
     /// Draft approve/enable need an active receipt, except an upgrade of an
-    /// already-active install may proceed on an expired or unverifiable receipt.
+    /// already-active install may proceed on an expired, unverifiable or
+    /// missing receipt. A first install always needs a current receipt.
     fn draft_receipt_gate(&self) -> Outcome<()> {
         match self.boundary.draft_receipt_state() {
             ReceiptState::Current => Ok(()),
-            ReceiptState::Expired | ReceiptState::Unverifiable if self.store.active(DRAFT_PACKAGE).is_ok() => Ok(()),
+            ReceiptState::Expired | ReceiptState::Unverifiable | ReceiptState::Missing if self.store.active(DRAFT_PACKAGE).is_ok() => Ok(()),
             ReceiptState::Expired => Err(Failure::Inactive),
             ReceiptState::Unverifiable => Err(Failure::Unavailable),
             ReceiptState::Missing => Err(Failure::NotActivated),
@@ -355,6 +373,10 @@ impl Service {
     fn approve(&self, bearer: &str, package: &str, digest: &str, approval: &[u8]) -> Outcome<()> {
         if Self::is_draft(package) {
             let actor = self.manage(bearer, false)?;
+            let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
+            if actor != self.manage(bearer, false)? {
+                return Err(Failure::Denied);
+            }
             self.draft_receipt_gate()?;
             let (manifest, raw, shipped) = self.verified_draft_manifest().ok_or(Failure::NotReady)?;
             if digest != shipped {
@@ -372,6 +394,12 @@ impl Service {
     fn enable(&self, bearer: &str, package: &str, digest: &str) -> Outcome<()> {
         let actor = if Self::is_draft(package) { self.manage(bearer, false)? } else { self.manage_module(bearer, Some(Self::module_for(package)))? };
         if Self::is_draft(package) {
+            let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
+            if actor != self.manage(bearer, false)? {
+                return Err(Failure::Denied);
+            }
+            // Gate and install-state checks run under the lock, so a disable
+            // or uninstall cannot slip in between them.
             self.draft_receipt_gate()?;
             let (manifest, raw, shipped) = self.verified_draft_manifest().ok_or(Failure::NotReady)?;
             if digest != shipped {
@@ -379,10 +407,6 @@ impl Service {
             }
             let approval = self.store.approval(package, digest)?;
             check_app_approval(&manifest, &raw, &approval).map_err(|_| Failure::NotReady)?;
-            let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
-            if actor != self.manage(bearer, false)? {
-                return Err(Failure::Denied);
-            }
             if self.store.changing(package)? {
                 return Err(Failure::Rejected);
             }
@@ -403,13 +427,18 @@ impl Service {
     }
 
     fn stop(&self, bearer: &str, package: &str, remove: bool) -> Outcome<()> {
-        if !remove {
+        if !remove && !Self::is_draft(package) {
             return self.store.stop(&self.manage(bearer, false)?, package, false);
         }
         let actor = self.manage(bearer, false)?;
+        // Draft disable takes the same lock as enable/approve, so the gate
+        // and the install-state check cannot race a disable.
         let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
         if actor != self.manage(bearer, false)? {
             return Err(Failure::Denied);
+        }
+        if !remove {
+            return self.store.stop(&actor, package, false);
         }
         self.store.begin_key_change(&actor, package, "", "uninstall_requested")?;
         // Remove keys (and unproject) before marking removed, so a vault
