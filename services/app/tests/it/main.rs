@@ -15,6 +15,7 @@ use tower::ServiceExt;
 
 mod assistant;
 mod capture;
+mod plugin_pages;
 mod plugins;
 mod sign_drafts;
 mod sign_poller;
@@ -1471,6 +1472,7 @@ fn upstream_request() -> Upstream {
         path: "/staff/v1/shares".into(),
         content_type: "application/json",
         bearer: TOKEN.into(),
+        headers: vec![],
         body: axum::body::Bytes::from_static(b"{}"),
     }
 }

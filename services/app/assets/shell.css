@@ -279,3 +279,5 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
    The mark is inlined so it renders with no network and no service-worker cache entry. */
 .offline { max-width: 32rem; margin: 0 auto; padding: 48px 24px; }
 .offline .brand { display: block; width: var(--size-rail-width); height: var(--size-rail-width); margin-bottom: 16px; }
+.plugin-value { white-space: pre-wrap; overflow-wrap: anywhere; }
+.plugin-result { overflow-wrap: anywhere; }

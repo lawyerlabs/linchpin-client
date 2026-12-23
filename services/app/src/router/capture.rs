@@ -1,4 +1,4 @@
-use super::{AppState, NOSNIFF, Shell, exact_origin, gate, identity, navigation, page, product_grid, read_firm_name, session_tag};
+use super::{AppState, NOSNIFF, Shell, exact_origin, gate, identity, navigation, page, product_grid, session_tag};
 use axum::{
     Router,
     extract::State,
@@ -22,9 +22,9 @@ async fn frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
-    let shell = Shell { firm: read_firm_name(&s).await };
+    let shell = Shell::read(&s).await;
     let main = if s.capture.is_some() {
-        product_grid("Go to", "<h1>Capture</h1><p>Manage audio retention in the Capture tool.</p>", &shell.firm, Some(Tool::Workspace))
+        product_grid("Go to", "<h1>Capture</h1><p>Manage audio retention in the Capture tool.</p>", &shell, Some(Tool::Workspace))
     } else {
         "<h1>Capture</h1><p>Capture is not available yet.</p>".into()
     };

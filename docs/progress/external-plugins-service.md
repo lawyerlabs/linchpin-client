@@ -57,8 +57,9 @@ session for a delegated token; the browser and backend never receive that
 token. The private service routes take no agent ID supplied by a caller.
 There is no autonomous agent route in this slice.
 List or view permitted plugins at `GET /staff/v1/plugins` and
-`GET /staff/v1/plugins/{id}`. Post the exact wire v2 action to
-`/staff/v1/plugins/{id}/actions/{action}`. For an explicitly confirmed
+`GET /staff/v1/plugins/{id}`. The list has the package ID and label of each plugin. Post the exact wire v2 action to
+`/staff/v1/plugins/{id}/actions/{action}`, with the `revision` from the
+plugin view in the `Linchpin-Plugin-Revision` header. For an explicitly confirmed
 write, post the same JSON to that action's `/confirm` route first, then
 include the returned token in the `Linchpin-Plugin-Confirmation` header for
 one dispatch. Do not automatically retry a write with an unknown outcome.

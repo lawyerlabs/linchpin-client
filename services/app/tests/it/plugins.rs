@@ -12,12 +12,12 @@ use serde_json::{Value, json};
 use std::sync::Mutex;
 
 const VECTORS: &str = include_str!("../../../../linchpin/contracts/firm-apps/fixtures/external-plugins/approval-vectors.json");
-const KEY: &str = "FAKE-KEY-12345";
+pub const KEY: &str = "FAKE-KEY-12345";
 /// The plugin service accepts only 64 lowercase hex characters.
-const DELEGATED: &str = "abababababababababababababababababababababababababababababababab";
+pub const DELEGATED: &str = "abababababababababababababababababababababababababababababababab";
 const PACKAGE: &str = "firm.canlii";
 const DESTINATION: &str = "https://canlii.internal.example/v1/action";
-const ADA: &str = "11111111111111111111111111111111";
+pub const ADA: &str = "11111111111111111111111111111111";
 const BO: &str = "22222222222222222222222222222222";
 const GONE: &str = "33333333333333333333333333333333";
 const BASE: &str = "/app/admin/plugins/packages/firm.canlii";
@@ -36,7 +36,7 @@ fn manifest() -> Value {
     serde_json::from_str(&raw("existing_read")).unwrap()
 }
 
-struct Exchange;
+pub struct Exchange;
 impl PluginExchange for Exchange {
     fn delegate(&self, session: Secret) -> AuthResult<Secret> {
         assert_eq!(session.expose(), SESSION);
@@ -81,7 +81,7 @@ impl Default for Fake {
 }
 
 /// Everything that this test process logs, at every level.
-fn logs() -> &'static Mutex<String> {
+pub fn logs() -> &'static Mutex<String> {
     struct Capture;
     static TEXT: Mutex<String> = Mutex::new(String::new());
     static INSTALL: std::sync::Once = std::sync::Once::new();
@@ -164,7 +164,7 @@ impl PluginForward for Service {
     }
 }
 
-struct Directory;
+pub struct Directory;
 impl Members for Directory {
     fn list(&self, _: &Secret) -> AuthResult<Vec<Member>> {
         let member = |id: &str, name: &str| Member {
@@ -220,18 +220,18 @@ impl Members for Directory {
 
 fn app(forward: Arc<dyn PluginForward>) -> AppState {
     let mut state = make_state(true);
-    state.plugins = Some(Arc::new(PluginState { exchange: Arc::new(Exchange), forward }));
+    state.plugins = Some(Arc::new(PluginState { exchange: Arc::new(Exchange), staff: None, forward }));
     state.members = Some(Arc::new(Directory));
     state
 }
 
-struct Seen {
-    status: StatusCode,
-    body: String,
-    headers: String,
+pub struct Seen {
+    pub status: StatusCode,
+    pub body: String,
+    pub headers: String,
 }
 
-async fn send(state: AppState, method: &str, uri: &str, body: &str, origin: Option<&str>) -> Seen {
+pub async fn send(state: AppState, method: &str, uri: &str, body: &str, origin: Option<&str>) -> Seen {
     let mut request = Request::builder()
         .method(method)
         .uri(uri)
@@ -255,11 +255,11 @@ async fn submit(service: &Arc<Service>, uri: &str, body: &str) -> Seen {
     send(app(service.clone()), "POST", uri, body, Some(&format!("https://{HOST}"))).await
 }
 
-fn encode(value: &str) -> String {
+pub fn encode(value: &str) -> String {
     value.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-fn hidden(body: &str, name: &str) -> String {
+pub fn hidden(body: &str, name: &str) -> String {
     let start = format!("name=\"{name}\" value=\"");
     let rest = &body[body.find(&start).unwrap_or_else(|| panic!("no {name} in {body}")) + start.len()..];
     rest[..rest.find('"').unwrap()].to_owned()
@@ -756,7 +756,7 @@ async fn a_maximum_length_key_is_accepted_and_never_returned() {
 
 // ── the real plugin service ──────────────────────────────────────────────────
 
-mod real {
+pub mod real {
     use super::*;
     use linchpin_auth_client::admission::{Phase, PluginOperation};
     use linchpin_plugins_service::{Boundary, Failure, Outcome};
@@ -785,7 +785,7 @@ mod real {
     }
 
     /// Sends the app's requests to the service's own router.
-    struct InProcess(axum::Router, tokio::runtime::Handle);
+    pub struct InProcess(pub axum::Router, pub tokio::runtime::Handle);
     impl PluginForward for InProcess {
         fn forward(&self, request: Upstream) -> Result<Reply, ForwardError> {
             let method = match request.method {
@@ -794,13 +794,15 @@ mod real {
                 Method::Put => "PUT",
                 Method::Delete => "DELETE",
             };
-            let built = Request::builder()
+            let mut built = Request::builder()
                 .method(method)
                 .uri(&request.path)
                 .header("authorization", format!("Bearer {}", request.bearer))
-                .header("content-type", request.content_type)
-                .body(Body::from(request.body))
-                .unwrap();
+                .header("content-type", request.content_type);
+            for (name, value) in request.headers {
+                built = built.header(name, value);
+            }
+            let built = built.body(Body::from(request.body)).unwrap();
             self.1.block_on(async {
                 let response = self.0.clone().oneshot(built).await.unwrap();
                 let status = response.status().as_u16();

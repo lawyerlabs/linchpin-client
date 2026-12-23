@@ -38,6 +38,11 @@ fn single_header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     values.next().is_none().then_some(value)
 }
 
+/// The revision that the caller showed. A missing, repeated or unreadable header matches no revision.
+fn shown_revision(headers: &HeaderMap) -> &str {
+    single_header(headers, HeaderName::from_static("linchpin-plugin-revision")).unwrap_or("")
+}
+
 fn bearer(headers: &HeaderMap) -> Outcome<String> {
     let token = single_header(headers, header::AUTHORIZATION)
         .and_then(|raw| raw.strip_prefix("Bearer "))
@@ -71,6 +76,7 @@ fn failure(error: Failure) -> Response {
         Failure::NotReady => (404, "operation_unavailable"),
         Failure::Inactive => (503, "module_inactive"),
         Failure::Rejected => (409, "rejected"),
+        Failure::Changed => (409, "plugin_changed"),
         Failure::Unavailable => (503, "unavailable"),
         Failure::OutcomeUnknown => (503, "outcome_unknown"),
         Failure::SetupRequired => (503, "setup_required"),
@@ -182,7 +188,9 @@ async fn confirm(State(service): State<Arc<Service>>, Path((package, action)): P
     let (parts, stream) = req.into_parts();
     let data = body(&parts.headers, stream).await;
     response(move || {
-        service.confirm(&bearer(&parts.headers)?, &package, &action, &data?).map(|confirmation| reply(200, json!({"confirmation": confirmation})))
+        service
+            .confirm(&bearer(&parts.headers)?, &package, &action, &data?, shown_revision(&parts.headers))
+            .map(|confirmation| reply(200, json!({"confirmation": confirmation})))
     })
     .await
 }
@@ -192,7 +200,7 @@ async fn run(State(service): State<Arc<Service>>, Path((package, action)): Path<
     let data = body(&parts.headers, stream).await;
     response(move || {
         let confirmation = single_header(&parts.headers, HeaderName::from_static("linchpin-plugin-confirmation"));
-        let (status, result) = service.run(&bearer(&parts.headers)?, &package, &action, &data?, confirmation)?;
+        let (status, result) = service.run(&bearer(&parts.headers)?, &package, &action, &data?, confirmation, shown_revision(&parts.headers))?;
         Ok(reply(status, wire_result(result)))
     })
     .await

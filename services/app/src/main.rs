@@ -328,10 +328,19 @@ fn build_plugins(
 ) -> Result<std::sync::Arc<router::PluginState>, String> {
     use linchpin_app::plugins;
     plugins::check_origin(&pc.origin).map_err(str::to_owned)?;
-    let cred = read_cred(&pc.credential_file).map_err(|e| format!("cannot read plugins.credential_file: {e}"))?;
-    let bridge = plugins::bridge(server.clone(), cred, installation, trust).map_err(|_| "cannot build plugins session bridge".to_owned())?;
+    let bridge = |field: &str, path: &std::path::Path, audience: &str| {
+        let cred = read_cred(path).map_err(|e| format!("cannot read plugins.{field}: {e}"))?;
+        plugins::bridge(server.clone(), cred, audience, installation, trust).map_err(|_| "cannot build plugins session bridge".to_owned())
+    };
+    let staff = match &pc.staff_credential_file {
+        Some(path) => {
+            Some(std::sync::Arc::new(bridge("staff_credential_file", path, plugins::STAFF_AUDIENCE)?) as std::sync::Arc<dyn plugins::PluginExchange>)
+        }
+        None => None,
+    };
     Ok(std::sync::Arc::new(router::PluginState {
-        exchange: std::sync::Arc::new(bridge),
+        exchange: std::sync::Arc::new(bridge("credential_file", &pc.credential_file, plugins::AUDIENCE)?),
+        staff,
         forward: std::sync::Arc::new(linchpin_app::share::HttpForward::with_limit(&pc.origin, plugins::MAX_REPLY)),
     }))
 }

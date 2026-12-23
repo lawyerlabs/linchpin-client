@@ -123,10 +123,21 @@ impl Fixture {
         if let Some(token) = confirm {
             req = req.header("linchpin-plugin-confirmation", token);
         }
+        if let Some((view, _)) = path.split_once("/actions/") {
+            req = req.header("linchpin-plugin-revision", self.revision(view, token).await);
+        }
         let reply = self.app.clone().oneshot(req.body(Body::from(data.to_owned())).unwrap()).await.unwrap();
         let status = reply.status().as_u16();
         let data = to_bytes(reply.into_body(), 2 * 1024 * 1024).await.unwrap();
         (status, if data.is_empty() { Value::Null } else { serde_json::from_slice(&data).unwrap() })
+    }
+
+    /// The revision that a staff member sees now, or one that matches nothing.
+    async fn revision(&self, view: &str, token: &str) -> String {
+        let request = Request::builder().uri(view).header("authorization", format!("Bearer {token}")).body(Body::empty()).unwrap();
+        let reply = self.app.clone().oneshot(request).await.unwrap();
+        let data = to_bytes(reply.into_body(), 2 * 1024 * 1024).await.unwrap();
+        serde_json::from_slice::<Value>(&data).unwrap()["revision"].as_str().unwrap_or("none").to_owned()
     }
 
     async fn stage(&self, write: bool, whitespace: bool) -> (String, Value) {
@@ -239,7 +250,7 @@ async fn switches_only_to_exact_approved_healthy_versions_and_persists_state() {
         .oneshot(Request::builder().uri(DISCOVER).header("authorization", format!("Bearer {STAFF_TOKEN}")).body(Body::empty()).unwrap())
         .await
         .unwrap();
-    assert_eq!(to_bytes(reply.into_body(), 1024).await.unwrap(), br#"{"packages":["firm.canlii"]}"#[..]);
+    assert_eq!(to_bytes(reply.into_body(), 1024).await.unwrap(), br#"{"packages":[{"label":"CanLII research","package":"firm.canlii"}]}"#[..]);
 }
 
 #[tokio::test]
