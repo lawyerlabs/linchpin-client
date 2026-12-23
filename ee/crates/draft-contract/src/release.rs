@@ -88,14 +88,14 @@ impl Release {
             if template.slug != e.slug || template.version != e.template_version {
                 return refuse("wrong_file");
             }
-            template.approved()?;
+            let content_approved = template.approved()?.is_some();
             let built: BTreeSet<&String> = template.built_parts().collect();
             if !e.layout.keys().eq(built) || e.layout.iter().any(|(p, v)| contract.part(p).is_none_or(|p| p.version(*v).is_none())) {
                 return refuse("layout_version");
             }
             if let Some(a) = &e.approval {
                 let digest = a.example_sha256.len() == 64 && a.example_sha256.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-                if a.reviewer.trim().is_empty() || !is_date(&a.date) || !digest {
+                if !content_approved || a.reviewer.trim().is_empty() || !is_date(&a.date) || !digest {
                     return refuse("example_not_approved");
                 }
             }

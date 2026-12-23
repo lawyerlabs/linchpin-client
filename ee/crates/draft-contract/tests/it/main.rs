@@ -444,9 +444,20 @@ fn content_without_a_review_can_ship_but_must_name_its_source() {
     let document = release.offered().next().unwrap();
     assert!(document.approval.is_none() && document.template.approved().unwrap().is_none(), "the record claims no review");
 
-    let mut claims = file.clone();
-    claims["template"]["review_status"] = json!("reviewed");
-    assert_eq!(ship(&claims).unwrap_err(), "not_reviewed");
+    file["template"]["metadata"]["review"] = Value::Null;
+    assert!(ship(&file).is_ok(), "LegalX writes an absent review as null");
+
+    for (status, code) in [("reviewed", "not_reviewed"), ("pending", "review_status")] {
+        let mut file = file.clone();
+        file["template"]["review_status"] = json!(status);
+        assert_eq!(ship(&file).unwrap_err(), code);
+    }
+    let bytes = file.to_string().into_bytes();
+    let mut claims = entry();
+    claims["file_sha256"] = json!(hex(&bytes));
+    assert_eq!(read(&[claims], |_| Some(bytes.clone())).unwrap_err(), "example_not_approved");
+    assert!(ship(&serde_json::from_slice(&template_bytes("affidavit")).unwrap()).is_ok(), "the content can be approved before the example");
+
     for (key, code) in [("version_date", "form_version"), ("source_url", "form_source")] {
         let mut file = file.clone();
         file["template"]["metadata"]["form"].as_object_mut().unwrap().remove(key);

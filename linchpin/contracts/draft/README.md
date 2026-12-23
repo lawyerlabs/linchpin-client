@@ -144,7 +144,7 @@ and matter type code can change without a new approval.
 
 ## Release
 
-`Release::read` refuses the whole release if one entry fails. Each entry is:
+`Release::read` refuses the whole release if one entry fails. Each entry is as follows, here with an approval:
 
 ```json
 {
@@ -159,7 +159,8 @@ and matter type code can change without a new approval.
 
 `approval` is absent until a lawyer approves the layout and one finished example. The file itself has
 `review_status` `unreviewed` and no `review` until a lawyer approves the content. A file or entry that
-claims an approval must have a complete one that matches.
+claims an approval must have a complete one. The approval in the file must match its version and
+content. An entry can have `approval` only if its file is approved.
 
 To add content:
 

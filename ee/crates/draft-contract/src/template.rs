@@ -242,6 +242,11 @@ impl Template {
         if meta.court_level != "onsc" {
             return Err(Refused::new("court_level", "template.metadata.court_level"));
         }
+        let reviewed = match head.review_status.as_str() {
+            "reviewed" => true,
+            "unreviewed" => false,
+            _ => return Err(Refused::new("review_status", "template.review_status")),
+        };
         check_parts(contract, &meta.layout_parts)?;
         let fields = groups(contract, meta.inputs)?;
         let blocks = read_blocks(contract, &head.slug, blocks)?;
@@ -259,7 +264,7 @@ impl Template {
             fields,
             blocks,
             content_sha256,
-            reviewed: head.review_status == "reviewed",
+            reviewed,
             review: meta.review,
         };
         template.check_references(contract)?;
