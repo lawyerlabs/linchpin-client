@@ -113,15 +113,12 @@ The hash must match the line for that file in the same release's
 
 ## Install with your AI agent
 
-Point your AI coding agent at this repository. It will build and run Linchpin
-Share and Sign locally with synthetic data, following
-[docs/agent-install.md](docs/agent-install.md).
-
-```
-Read https://github.com/lawyerlabs/linchpin-client/blob/main/docs/agent-install.md
-and follow it to build and run Linchpin Share and Sign locally with synthetic
-data. Ask me before installing system packages or using any credentials.
-```
+Paste the GitHub link to the [agent install guide](docs/agent-install.md)
+into your agent and ask it to set up Auth and the Linchpin web app on the
+target Linux host. For Docker, follow the
+[Compose setup guide](deploy/compose/README.md). Its one-time `setup` profile
+creates the first admin and the app credential. Normal Compose startup
+opens the existing installation.
 
 ## Components
 
