@@ -59,7 +59,7 @@ Two code facts constrain rollout:
    receipt, following `layer-licence`'s existing
    `Scope{Installation, Workspace, Module}` model. A receipt carries one
    module `id` from the closed list `sign`, `share`, `redaction`,
-   `batch_conversion`, `mcp_gateway` and `chat`; `extraction` and `capture`
+   `batch_conversion`, `mcp_gateway`, `chat` and `draft` (ADR 0026 decision 3); `extraction` and `capture`
    are deferred until separately approved. `chat` is receipt-gated with no
    Free allowance until pricing is decided. The new `LM1` envelope uses
    `lm1-` key IDs and the same Ed25519 envelope convention as `LP2`. Its

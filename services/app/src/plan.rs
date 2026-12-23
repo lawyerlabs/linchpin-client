@@ -202,6 +202,7 @@ fn module_name(module: linchpin_auth_client::entitlement::ModuleId) -> &'static 
         ModuleId::Chat => "Chat",
         ModuleId::Extraction => "Extraction",
         ModuleId::ExternalPlugins => "External plugins",
+        ModuleId::Draft => "Draft",
     }
 }
 

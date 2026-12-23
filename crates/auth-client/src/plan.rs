@@ -144,8 +144,9 @@ mod tests {
             ModuleId::Chat,
             ModuleId::Extraction,
             ModuleId::ExternalPlugins,
+            ModuleId::Draft,
         ];
-        let names = ["sign", "share", "redaction", "batch_conversion", "mcp_gateway", "chat", "extraction", "external_plugins"];
+        let names = ["sign", "share", "redaction", "batch_conversion", "mcp_gateway", "chat", "extraction", "external_plugins", "draft"];
         for vector in fixture.vectors {
             let parsed: Result<PlanSnapshot, _> = serde_json::from_value(vector.response);
             match vector.expected.as_str() {
@@ -184,6 +185,7 @@ mod tests {
         assert!(!snapshot.has_module(ModuleId::Share));
         assert!(!snapshot.has_module(ModuleId::Extraction));
         assert!(!snapshot.has_module(ModuleId::ExternalPlugins));
+        assert!(!snapshot.has_module(ModuleId::Draft));
 
         let active_legacy = PlanSnapshot {
             plan: PlanKind::Active,
@@ -198,5 +200,6 @@ mod tests {
         assert!(active_legacy.has_module(ModuleId::Sign));
         assert!(active_legacy.has_module(ModuleId::Share));
         assert!(!active_legacy.has_module(ModuleId::ExternalPlugins), "LP2 does not grant external_plugins");
+        assert!(!active_legacy.has_module(ModuleId::Draft), "LP2 does not grant draft");
     }
 }

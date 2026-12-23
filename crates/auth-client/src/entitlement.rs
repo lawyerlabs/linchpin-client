@@ -22,6 +22,14 @@ pub enum ModuleId {
     Chat,
     Extraction,
     ExternalPlugins,
+    Draft,
+}
+
+impl ModuleId {
+    /// Unmetered modules never carry a monthly limit or a usage row.
+    pub fn is_unmetered(self) -> bool {
+        matches!(self, Self::ExternalPlugins | Self::Draft)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, serde::Serialize)]
@@ -89,7 +97,7 @@ pub struct ModuleRow {
 
 impl ModuleRow {
     pub fn validate(&self, observed_at: i64) -> bool {
-        if self.module == ModuleId::ExternalPlugins && matches!(self.state, ModuleState::Free | ModuleState::AllowanceUsed) {
+        if self.module.is_unmetered() && matches!(self.state, ModuleState::Free | ModuleState::AllowanceUsed) {
             return false;
         }
         let usage = (self.used, self.limit, self.remaining, self.resets_at);
@@ -118,7 +126,7 @@ impl ModuleRow {
 /// Validate a module row list against `observed_at`: no duplicates, every row
 /// internally consistent.
 pub fn validate_modules(rows: &[ModuleRow], observed_at: i64) -> bool {
-    let mut seen = [false; 8];
+    let mut seen = [false; 9];
     for row in rows {
         let index = match row.module {
             ModuleId::Sign => 0,
@@ -129,6 +137,7 @@ pub fn validate_modules(rows: &[ModuleRow], observed_at: i64) -> bool {
             ModuleId::Chat => 5,
             ModuleId::Extraction => 6,
             ModuleId::ExternalPlugins => 7,
+            ModuleId::Draft => 8,
         };
         if seen[index] || !row.validate(observed_at) {
             return false;
@@ -304,7 +313,7 @@ pub fn verify_module(
     if !check_common(payload.revision, payload.issued_at, payload.expires_at, now, MAX_GRANT_LIFETIME_SECONDS)
         || payload.installation_id != installation_id
         || payload.monthly_limit.is_some_and(|limit| limit == 0)
-        || (payload.module == ModuleId::ExternalPlugins && payload.monthly_limit.is_some())
+        || (payload.module.is_unmetered() && payload.monthly_limit.is_some())
     {
         return Err(InvalidReceipt);
     }
@@ -379,8 +388,7 @@ mod tests {
         assert!(!metered_plugins.validate(observed));
     }
 
-    #[test]
-    fn external_plugins_g0_lm1_vectors() {
+    fn lm1_unmetered_vectors(json: &str, module: ModuleId, wire_name: &str) {
         #[derive(Deserialize)]
         struct Fixture {
             keys: std::collections::BTreeMap<String, String>,
@@ -402,9 +410,7 @@ mod tests {
             expires_at: i64,
         }
 
-        let fixture: Fixture =
-            serde_json::from_str(include_str!("../../../linchpin/contracts/firm-apps/fixtures/external-plugins/lm1-external-plugins-vectors.json"))
-                .unwrap();
+        let fixture: Fixture = serde_json::from_str(json).unwrap();
         let keys: std::collections::BTreeMap<_, [u8; 32]> = fixture
             .keys
             .into_iter()
@@ -419,8 +425,8 @@ mod tests {
                 "invalid" => assert!(actual.is_err(), "{}", vector.name),
                 status @ ("valid" | "expired") => {
                     let grant = actual.unwrap_or_else(|_| panic!("{}: expected success", vector.name));
-                    assert_eq!(vector.receipt.module, "external_plugins", "{}", vector.name);
-                    assert_eq!(grant.module, ModuleId::ExternalPlugins, "{}", vector.name);
+                    assert_eq!(vector.receipt.module, wire_name, "{}", vector.name);
+                    assert_eq!(grant.module, module, "{}", vector.name);
                     assert_eq!(grant.validity, if status == "valid" { Validity::Current } else { Validity::Expired }, "{}", vector.name);
                     assert_eq!(grant.revision, vector.receipt.revision, "{}", vector.name);
                     assert_eq!(grant.expires_at, vector.receipt.expires_at, "{}", vector.name);
@@ -430,7 +436,21 @@ mod tests {
                 other => panic!("invalid status {other}: {}", vector.name),
             }
         }
-        assert_eq!(serde_json::from_str::<ModuleId>("\"external_plugins\"").unwrap(), ModuleId::ExternalPlugins);
-        assert_eq!(serde_json::to_string(&ModuleId::ExternalPlugins).unwrap(), "\"external_plugins\"");
+        assert_eq!(serde_json::from_str::<ModuleId>(&format!("\"{wire_name}\"")).unwrap(), module);
+        assert_eq!(serde_json::to_string(&module).unwrap(), format!("\"{wire_name}\""));
+    }
+
+    #[test]
+    fn external_plugins_g0_lm1_vectors() {
+        lm1_unmetered_vectors(
+            include_str!("../../../linchpin/contracts/firm-apps/fixtures/external-plugins/lm1-external-plugins-vectors.json"),
+            ModuleId::ExternalPlugins,
+            "external_plugins",
+        );
+    }
+
+    #[test]
+    fn draft_lm1_vectors() {
+        lm1_unmetered_vectors(include_str!("../../../linchpin/contracts/firm-apps/fixtures/lm1-draft-vectors.json"), ModuleId::Draft, "draft");
     }
 }
