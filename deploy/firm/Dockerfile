@@ -39,6 +39,18 @@ COPY --from=rust-build /out/bin/auth-server /opt/linchpin/bin/auth-server
 USER 10001:10001
 ENTRYPOINT ["/opt/linchpin/bin/auth-server"]
 
+# Reuses the dependencies that rust-build compiled.
+FROM rust-build AS plugins-build
+RUN cargo build --locked --release -p linchpin-plugins-service
+
+FROM ${RUNTIME_IMAGE} AS plugins
+COPY LICENSE-MIT LICENSE-APACHE NOTICE /opt/linchpin/notices/
+COPY ee/LICENSE /opt/linchpin/notices/EE-LICENSE
+COPY --from=rust-build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=plugins-build /target/release/linchpin-plugins-service /opt/linchpin/bin/linchpin-plugins-service
+USER 10001:10001
+ENTRYPOINT ["/opt/linchpin/bin/linchpin-plugins-service"]
+
 FROM build-tools AS share-build
 RUN cargo build --locked --release -p linchpin-share-server \
     && sh scripts/build-share-viewer.sh /out/share-viewer

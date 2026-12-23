@@ -1,0 +1,85 @@
+name: Dev images
+
+# Unsigned images for testing, built from dev. They are not release images: the release roles use
+# ghcr.io/lawyerlabs/linchpin/<role> and need a signed manifest. See docs/operations/dev-images.md.
+# Pull requests that change the build only build. Nothing is published from a pull request.
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "apps/**"
+      - "crates/**"
+      - "ee/crates/**"
+      - "ee/services/plugins/**"
+      - "ee/services/share/**"
+      - "services/**"
+      - "assets/**"
+      - "scripts/**"
+      - "deploy/firm/Dockerfile*"
+      - ".github/workflows/dev-images.yml"
+  pull_request:
+    branches: [dev]
+    paths:
+      - "crates/canlii-plugin/Dockerfile*"
+      - "deploy/firm/Dockerfile*"
+      - ".github/workflows/dev-images.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-images-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REGISTRY: ghcr.io/lawyerlabs/linchpin-dev
+      ROLES: app auth plugins canlii
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        shell: bash
+        run: |
+          labels=(--label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
+                  --label "org.opencontainers.image.revision=$GITHUB_SHA")
+          for role in $ROLES; do
+            file=(-f deploy/firm/Dockerfile --target "$role")
+            if [ "$role" = canlii ]; then file=(-f crates/canlii-plugin/Dockerfile); fi
+            docker build "${file[@]}" "${labels[@]}" -t "$REGISTRY/$role:sha-$GITHUB_SHA" .
+          done
+      - name: Check that each program can load
+        shell: bash
+        run: |
+          for role in $ROLES; do
+            image="$REGISTRY/$role:sha-$GITHUB_SHA"
+            program="$(docker image inspect --format '{{index .Config.Entrypoint 0}}' "$image")"
+            out="$(docker run --rm --network none --read-only --entrypoint ldd "$image" "$program" 2>&1)"
+            printf '%s\n%s\n' "$role: $program" "$out"
+            if grep -q 'not found\|No such file' <<< "$out"; then exit 1; fi
+          done
+      - name: Publish
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/dev'
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for role in $ROLES; do docker push "$REGISTRY/$role:sha-$GITHUB_SHA"; done
+          # Move the dev tag only after all images of this commit are in the registry.
+          for role in $ROLES; do
+            docker tag "$REGISTRY/$role:sha-$GITHUB_SHA" "$REGISTRY/$role:dev"
+            docker push "$REGISTRY/$role:dev"
+          done
+          docker logout ghcr.io

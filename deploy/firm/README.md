@@ -1,7 +1,7 @@
 # First-party firm image build targets
 
 **Draft, unqualified; image builds and runtime have not been verified.** These
-are three first-party image targets, not a deployable firm stack or release
+are four first-party image targets, not a deployable firm stack or release
 artifact. They replace neither the host-binary runbook nor the unqualified
 single-image draft in Git (`feat/firm-image-draft`). The draft omitted the Sign
 module and Auth's mail adapter and used mutable builder inputs.
@@ -29,7 +29,7 @@ References must be `name@sha256:<64 lowercase hex digits>`. The builder checks
 this format and fails on a tag or missing input; the digest and the identity,
 provenance and suitability of the referenced images still need independent
 verification. Image resolution can happen before that check. There is no
-mutable fallback. All three targets use numeric UID/GID `10001:10001`; arrange
+mutable fallback. All four targets use numeric UID/GID `10001:10001`; arrange
 mount ownership and permissions accordingly, without baking secrets into an
 image. Example syntax, with placeholders replaced locally by approved digest
 references and a clean source context:
@@ -66,6 +66,8 @@ provide network isolation, initialization or recovery.
   generated JS and WASM are built using the repository scripts. Its Sign mail
   transport is separate from Auth's mail adapter and still requires a suitable
   configured transport.
+- `plugins`: pass the path of the JSON configuration file. This role is for dev
+  images only; it is not in the release contract.
 - `auth`: pass `serve --config FILE` and any required admission options.
   Configure `email_delivery.smtp` for an SMTP relay. Mount its password as a
   runtime file when authentication is required. Auth also supports a
