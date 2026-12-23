@@ -18,6 +18,11 @@ operator accepts this amendment by approving its PR.
 or settings for one kind of document. The operator accepts this amendment by
 approving its PR.
 
+**Amended a fourth time:** 2026-12-23, on the operator's instruction. Decision 11
+now leaves the hand-off to Sign out of the first release. Decision 8 now lets a
+release include content before a lawyer reviews it. The operator accepts this
+amendment by approving its PR.
+
 **Date:** 2026-12-22
 
 **Issue:** lawyerlabs/linchpin-ops#80, part of lawyerlabs/linchpin-ops#79
@@ -66,8 +71,8 @@ Draft prepares Ontario civil court documents. The first release needs these six:
 5. affidavit
 6. factum
 
-A release can include more court documents from the LegalX library, if each one is
-approved under decision 8 and uses the existing layout parts. A new document is a
+A release can include more court documents from the LegalX library, if each one
+meets decision 8 and uses the existing layout parts. A new document is a
 new data file. It needs no new code.
 
 Draft fills in the shared details, standard wording, signature block and
@@ -75,8 +80,8 @@ backsheet, where the document needs them. Staff write the facts, claims and
 arguments. Staff can download Word or PDF, or start a Share draft.
 
 Contracts are planned for the second release. These items are not in the first
-release: AI-written content, a live LegalX connection, access or grouping by
-matter, court e-filing, live co-editing and mobile editing.
+release: a hand-off to Sign, AI-written content, a live LegalX connection, access
+or grouping by matter, court e-filing, live co-editing and mobile editing.
 
 ### 2. Draft is an `app` plugin
 
@@ -217,7 +222,7 @@ A court document has two sources:
 | Part | Source |
 |---|---|
 | **Layout:** court heading, parties, signature block, jurat and backsheet | Shared layout parts in Linchpin, filled from the field values |
-| **Content:** headings, prescribed wording, starting paragraphs and prompts | Approved JSON from LegalX |
+| **Content:** headings, prescribed wording, starting paragraphs and prompts | JSON from LegalX |
 
 - LegalX is the master library for content only. It holds no layout, finished
   document or client data. The JSON format is `court-template/v1`.
@@ -235,13 +240,19 @@ A court document has two sources:
   same version as the editor. Do not write a second DOCX writer.
 - Each layout part and named field is a locked content control with a fixed tag.
   Prescribed wording is also locked.
-- Each Linchpin release includes a fixed copy of the approved content. Draft does
+- Each Linchpin release includes a fixed copy of the content. Draft does
   not contact LegalX to create a document, so staff need no LegalX sign-in.
-- A release includes a document only if an Ontario lawyer approved the exact
-  content, the layout parts that it uses and one finished example. The check is
-  against the current official form and rules.
-- The record holds the template ID, version, form version, layout version,
-  reviewer, approval date and SHA-256 digests.
+- A release can include a document before a lawyer reviews it. Staff can use that
+  document for real client work, and Draft shows no warning. The lawyer who uses a
+  document is responsible for it. Linchpin gives no legal advice.
+- The operator does the legal review after production is reached. An Ontario lawyer
+  then approves the exact content, the layout parts that it uses and one finished
+  example, against the current official form and rules.
+- Each document in a release must name its official source and form version date.
+- The record holds the template ID, version, form version, layout version and
+  SHA-256 digests. It also holds the reviewer and approval date, if there is an
+  approval. **The record must not claim a review that did not occur.** Draft refuses
+  an approval that is incomplete or does not match the content.
 - Content must hold no client data and no stored field values.
 - Each document records its template ID, version and layout version. A later
   change to the content or layout does not change existing documents. Apply uses
@@ -298,11 +309,12 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 
 ### 11. Sign and Share
 
-- Share and Sign receive an unsent draft only. Their own review steps apply.
-- Sign refuses an affidavit from Draft in the first release. The Draft service
-  refuses each document whose recorded layout has a jurat.
-- This block cannot detect an affidavit that staff download and upload to Sign
-  themselves.
+- Share receives an unsent draft only. Its own review step applies.
+- The first release has no hand-off to Sign. Staff can download the PDF and upload
+  it to Sign themselves, where the Sign review step applies.
+- Draft does not check what staff upload to Sign. This includes an affidavit.
+- A later release can add the hand-off. It must refuse each document whose recorded
+  layout has a jurat.
 
 ### 12. Research
 
@@ -335,7 +347,7 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 | False app plugin | A Linchpin signature is required, and upload of an app plugin is refused. | Theft of the signing key. Keep it separate and rotate it. |
 | Too much access through a link | A separate Draft link, a warning and an audit event. | The known risk in decision 5. |
 | Apply damages staff text | Apply changes only tagged parts, refuses a damaged document and keeps the earlier version. | A library defect is possible. |
-| Wrong or old court form | Lawyer approval, a version record and a visible form date. | Rules can change between releases. |
+| Wrong or old court form | A named official source, a version record and a visible form date. | Content can ship before a lawyer reviews it, and staff see no warning. Rules can change between releases. |
 
 ## Alternatives rejected
 
@@ -393,8 +405,8 @@ Draft can receive real client data only after all of these pass:
 9. An uploaded, altered or unsigned app plugin is refused.
 10. Drafts, versions, proceedings and the key survive a restore on other
     hardware.
-11. Every included content file and layout part has a recorded lawyer approval and
-    a matching digest.
+11. Every included content file has a matching digest, a named source and a form
+    version date. Each recorded approval matches the exact content.
 12. Apply changes only the layout parts, the named fields and the paragraphs that an
     answer or a staff choice decides. All staff text and its formatting stay the
     same. A damaged document is refused and not changed.

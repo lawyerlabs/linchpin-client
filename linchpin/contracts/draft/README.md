@@ -9,8 +9,8 @@ wording. A lawyer approved the shared field list on 2026-12-23 (lawyerlabs/linch
 | File | Purpose |
 |---|---|
 | `contract-v1.json` | The only list of shared fields and layout parts |
-| `release/release.json` | The approved content in this Linchpin release |
-| `release/templates/` | Exact copies of approved LegalX files, when there are any |
+| `release/release.json` | The content in this Linchpin release |
+| `release/templates/` | Exact copies of LegalX files, when there are any |
 | `fixtures/` | Synthetic content, one proceeding, and values that must be refused |
 | `ee/crates/draft-contract` | Reads these files and applies every rule below |
 
@@ -44,7 +44,9 @@ the fixture documents.
 | `party`, whole side | `{"side": "first"}` | Plaintiffs |
 | `records` | List of rows | Layout parts only |
 
-A party that is not in the proceeding any more counts as missing.
+A party that is not in the proceeding any more counts as missing. `lawyer_for` and the `acts_for`
+column of `other_lawyers` are `party` fields: they print after "Lawyer for the", and a stale
+`acts_for` is missing at `other_lawyers.<row>.acts_for`. An absent `acts_for` is fine.
 
 The format checks find typing mistakes. They do not prove that an email address or LSO number exists.
 An LSO number is 4 to 8 digits and a capital letter (`12345A`), or `P` and 4 to 8 digits (`P12345`).
@@ -135,7 +137,7 @@ The JSON shape is `court-template/v1`, which LegalX defines. The first shape of 
 printed text. Draft adds these rules:
 
 1. The court level is `onsc`.
-2. An approved file has a form version date and an `https` source, also when the document has no form
+2. A file in a release has a form version date and an `https` source, also when the document has no form
    number.
 3. No number in the file has a fraction, because the two digest writers can differ.
 
@@ -144,7 +146,7 @@ and matter type code can change without a new approval.
 
 ## Release
 
-`Release::read` refuses the whole release if one entry fails. Each entry is:
+`Release::read` refuses the whole release if one entry fails. Each entry is as follows, here with an approval:
 
 ```json
 {
@@ -157,10 +159,16 @@ and matter type code can change without a new approval.
 }
 ```
 
-To add approved content:
+`approval` is absent until a lawyer approves the layout and one finished example. The file itself has
+`review_status` `unreviewed` and no `review` until a lawyer approves the content. A file or entry that
+claims an approval must have a complete one. The approval in the file must match its version and
+content. An entry can have `approval` only if its file is approved.
 
-1. Copy the reviewed LegalX file to `release/templates/<slug>.v<version>.json`. Do not format it again.
-2. Build one finished example with synthetic values. A lawyer approves that exact file.
+To add content:
+
+1. Copy the LegalX file to `release/templates/<slug>.v<version>.json`. Do not format it again.
+2. Build one finished example with synthetic values and examine it. If a lawyer approves that exact
+   file, record the approval.
 3. Add the entry. Set `offered` to `false` on the earlier version, and keep its file.
 4. Run `cargo test -p linchpin-draft-contract --locked`.
 

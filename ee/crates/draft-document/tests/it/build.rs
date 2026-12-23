@@ -125,6 +125,14 @@ fn word_writes_the_numbers_and_headings_have_styles() {
     assert_eq!(numbers("notice_of_motion"), ["(a)", "(b)", "(a)"], "a list for each heading");
 }
 
+#[test]
+fn lawyer_for_prints_as_a_party() {
+    let doc = Case::new("notice_of_motion").built();
+    let all: String = paragraphs(&doc.body).iter().map(text).collect::<Vec<_>>().join("\n");
+    assert!(all.contains("Lawyer for the Plaintiffs"), "{all}");
+    assert!(all.contains("Lawyer for the Defendant Synthetic Defendant Ltd."), "{all}");
+}
+
 /// A document can end without a backsheet, and then has no landscape page.
 #[test]
 fn only_the_backsheet_turns_the_page() {

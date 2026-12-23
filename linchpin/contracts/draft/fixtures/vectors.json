@@ -102,6 +102,8 @@
     {"name": "impossible time", "document_type": "notice_of_motion", "where": "details", "key": "hearing_time", "value": "25:00", "field": "hearing_time", "code": "time"},
     {"name": "field of another template", "document_type": "affidavit", "where": "details", "key": "amount_claimed", "value": "1", "field": "", "code": "unknown_field"},
     {"name": "text for a party", "document_type": "notice_of_motion", "where": "details", "key": "moving_party", "value": "Defendant", "field": "moving_party", "code": "party"},
+    {"name": "text for lawyer_for", "document_type": "notice_of_motion", "where": "proceeding", "key": "lawyer_for", "value": "Plaintiffs", "field": "lawyer_for", "code": "party"},
+    {"name": "text for acts_for", "document_type": "notice_of_motion", "where": "proceeding", "key": "other_lawyers", "value": [{"name": "A", "address": "B", "acts_for": "Defendant"}], "field": "other_lawyers.0.acts_for", "code": "party"},
     {"name": "unknown side", "document_type": "notice_of_motion", "where": "details", "key": "moving_party", "value": {"side": "third"}, "field": "moving_party", "code": "party"},
     {"name": "unknown key in a party", "document_type": "notice_of_motion", "where": "details", "key": "moving_party", "value": {"side": "first", "role": "x"}, "field": "moving_party", "code": "party"},
     {"name": "dollar sign", "document_type": "statement_of_claim", "where": "details", "key": "amount_claimed", "value": "$5", "field": "amount_claimed", "code": "money"},
