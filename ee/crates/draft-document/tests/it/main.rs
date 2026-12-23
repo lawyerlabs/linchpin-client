@@ -2,6 +2,7 @@
 
 mod apply;
 mod build;
+mod shipped;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;

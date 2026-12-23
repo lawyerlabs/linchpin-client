@@ -1,0 +1,124 @@
+{
+  "template": {
+    "slug": "on-court-statement-of-defence",
+    "name": "Statement of Defence",
+    "description": "Ontario court document: Statement of Defence.",
+    "matter_type_code": "21",
+    "review_status": "unreviewed",
+    "metadata": {
+      "schema": "court-template/v1",
+      "template_version": 1,
+      "document_type": "statement_of_defence",
+      "title": "STATEMENT OF DEFENCE",
+      "court_level": "onsc",
+      "form": {
+        "number": "18A",
+        "version_date": "2007-07-01",
+        "source_url": "https://ontariocourtforms.on.ca/static/media/uploads/courtforms/civil/18a/rcp_e_18a_0707.docx"
+      },
+      "layout_parts": [
+        "court_heading",
+        "body",
+        "signature_block",
+        "backsheet"
+      ],
+      "numbering": "document",
+      "shared": {
+        "uses": [],
+        "requires": [
+          "court_file_number"
+        ],
+        "fixed": {
+          "proceeding_type": "action"
+        }
+      },
+      "inputs": [
+        {
+          "key": "admitted_paragraphs",
+          "type": "text",
+          "label": "Paragraphs admitted",
+          "group": "Response to the claim",
+          "required": true,
+          "help": "Paragraph numbers of the statement of claim, such as 1, 4 and 6."
+        },
+        {
+          "key": "denied_paragraphs",
+          "type": "text",
+          "label": "Paragraphs denied",
+          "group": "Response to the claim",
+          "required": true,
+          "help": "Paragraph numbers of the statement of claim, such as 1, 4 and 6."
+        },
+        {
+          "key": "no_knowledge_paragraphs",
+          "type": "text",
+          "label": "Paragraphs with no knowledge",
+          "group": "Response to the claim",
+          "required": true,
+          "help": "Paragraph numbers of the statement of claim, such as 1, 4 and 6."
+        }
+      ],
+      "review": null
+    }
+  },
+  "blocks": [
+    {
+      "slug": "on-court-statement-of-defence-admitted",
+      "kind": "paragraph",
+      "text": "The Defendant admits the allegations contained in paragraphs {{admitted_paragraphs}} of the Statement of Claim.",
+      "include": "suggested",
+      "numbered": true,
+      "level": 1,
+      "locked": false,
+      "label": "Allegations admitted"
+    },
+    {
+      "slug": "on-court-statement-of-defence-denied",
+      "kind": "paragraph",
+      "text": "The Defendant denies the allegations contained in paragraphs {{denied_paragraphs}} of the Statement of Claim.",
+      "include": "suggested",
+      "numbered": true,
+      "level": 1,
+      "locked": false,
+      "label": "Allegations denied"
+    },
+    {
+      "slug": "on-court-statement-of-defence-no-knowledge",
+      "kind": "paragraph",
+      "text": "The Defendant has no knowledge in respect of the allegations contained in paragraphs {{no_knowledge_paragraphs}} of the Statement of Claim.",
+      "include": "suggested",
+      "numbered": true,
+      "level": 1,
+      "locked": false,
+      "label": "No knowledge"
+    },
+    {
+      "slug": "on-court-statement-of-defence-facts-prompt",
+      "kind": "prompt",
+      "text": "Set out in separate, consecutively numbered paragraphs each allegation of material fact relied on by way of defence.",
+      "include": "always",
+      "numbered": true,
+      "level": 1,
+      "label": "Material facts"
+    },
+    {
+      "slug": "on-court-statement-of-defence-defences-prompt",
+      "kind": "prompt",
+      "text": "Plead each matter relied on to defeat the claim that could take the plaintiff by surprise, such as a limitation period, a release or payment.",
+      "include": "suggested",
+      "numbered": true,
+      "level": 1,
+      "label": "Specific defences"
+    },
+    {
+      "slug": "on-court-statement-of-defence-dismissal",
+      "kind": "paragraph",
+      "text": "The Defendant asks that this action be dismissed with costs.",
+      "include": "suggested",
+      "numbered": true,
+      "level": 1,
+      "locked": false,
+      "label": "Order requested"
+    }
+  ]
+}
