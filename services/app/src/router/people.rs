@@ -1,6 +1,7 @@
 //! People pages: member list, record, role, state, devices, recovery, sign links (#385, phase A).
 //! No translation system; English only.
 
+use super::confirm::{confirm_form, mint_confirm, spend_confirm};
 use super::{AppState, Shell, admin_gate, html_escape, origin_ok, page, read_firm_name};
 use axum::{
     Form, Router,
@@ -9,18 +10,12 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use linchpin_auth_client::{
     Error as AuthError, Secret,
     members::{Member, MemberDevice, MemberLink, MemberPasskey},
 };
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, OnceLock},
-    time::{Duration, Instant},
-};
+use std::sync::Arc;
 
 use crate::people::{Members, ShareAdd, ShareDevice, ShareManagement, ShareManagementError, ShareSender};
 
@@ -32,59 +27,6 @@ fn valid_id(s: &str) -> bool {
 fn valid_share_id(s: &str, prefix: &str) -> bool {
     s.strip_prefix(prefix)
         .is_some_and(|rest| !rest.is_empty() && rest.len() <= 128 && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
-}
-
-/// Lifetime of a confirm token; long enough to read the page, short enough to limit replay.
-const CONFIRM_TTL: Duration = Duration::from_secs(300);
-const MAX_PENDING_CONFIRMS: usize = 1024;
-
-struct PendingConfirm {
-    binding: [u8; 32],
-    expires: Instant,
-}
-
-/// Process-wide store: one web process serves every request, and `AppState` is not
-/// the place for it. Tokens are random and held only in memory.
-fn confirms() -> &'static Mutex<HashMap<String, PendingConfirm>> {
-    static STORE: OnceLock<Mutex<HashMap<String, PendingConfirm>>> = OnceLock::new();
-    STORE.get_or_init(Default::default)
-}
-
-/// Binds a token to one action, one member, one target and one admin session.
-/// Length prefixes keep distinct field tuples from hashing alike.
-fn confirm_binding(action: &str, user_id: &str, target: &str, session: &str) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    for part in [action, user_id, target, session] {
-        hash.update((part.len() as u64).to_be_bytes());
-        hash.update(part.as_bytes());
-    }
-    hash.finalize().into()
-}
-
-/// Mints a token for a confirm page form. `None` when randomness is unavailable or the store is full.
-fn mint_confirm(action: &str, user_id: &str, target: &str, session: &str) -> Option<String> {
-    let mut raw = [0u8; 32];
-    getrandom::fill(&mut raw).ok()?;
-    let token = URL_SAFE_NO_PAD.encode(raw);
-    let now = Instant::now();
-    let pending = PendingConfirm { binding: confirm_binding(action, user_id, target, session), expires: now + CONFIRM_TTL };
-    let mut store = confirms().lock().unwrap_or_else(|e| e.into_inner());
-    if store.len() >= MAX_PENDING_CONFIRMS {
-        store.retain(|_, p| p.expires > now);
-        if store.len() >= MAX_PENDING_CONFIRMS {
-            return None;
-        }
-    }
-    store.insert(token.clone(), pending);
-    Some(token)
-}
-
-/// Spends a token. Removal happens on every use, so a wrong or repeated POST burns it.
-/// Check and removal share one lock, so two concurrent POSTs cannot both succeed.
-fn spend_confirm(token: &str, action: &str, user_id: &str, target: &str, session: &str) -> bool {
-    let now = Instant::now();
-    let mut store = confirms().lock().unwrap_or_else(|e| e.into_inner());
-    store.remove(token).is_some_and(|p| p.expires > now && p.binding == confirm_binding(action, user_id, target, session))
 }
 
 fn confirm_refused(shell: &Shell) -> Response {
@@ -99,13 +41,6 @@ fn confirm_refused(shell: &Shell) -> Response {
 
 fn member_identity(label: &str, member: &Member) -> String {
     format!("<p>{label}: <strong>{}</strong> ({})</p>", html_escape(&member.display_name), html_escape(&member.email))
-}
-
-fn confirm_form(action: &str, fields: &str, token: &str, button: &str, cancel: &str) -> String {
-    format!(
-        "<form method=\"post\" action=\"{action}\" data-guard>{fields}<input type=\"hidden\" name=\"confirm\" value=\"{}\"><p><button type=\"submit\">{button}</button> <a href=\"{cancel}\">Cancel</a></p></form>",
-        html_escape(token)
-    )
 }
 
 /// Signed-in admin shell with the saved firm name. Read off the async thread by `read_firm_name`.

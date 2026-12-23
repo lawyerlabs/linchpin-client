@@ -242,6 +242,10 @@ fn main() -> ExitCode {
         Ok(capture) => capture,
         Err(e) => return fail(&format!("capture configuration: {e}")),
     };
+    let plugins = match config.plugins.as_ref().map(|pc| build_plugins(pc, &server, &config.auth_installation_id, &auth_trust)).transpose() {
+        Ok(plugins) => plugins,
+        Err(e) => return fail(&e),
+    };
     let state = router::AppState {
         capture,
         bridge,
@@ -259,6 +263,7 @@ fn main() -> ExitCode {
         members: Some(members),
         share_management,
         assistant,
+        plugins,
     };
 
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime").block_on(async move {
@@ -312,6 +317,23 @@ fn main() -> ExitCode {
 
 async fn shutdown() {
     let _ = tokio::signal::ctrl_c().await;
+}
+
+/// Validates the `plugins` block. Errors name the field, never a secret.
+fn build_plugins(
+    pc: &linchpin_app::config::PluginsConfig,
+    server: &Server,
+    installation: &str,
+    trust: &Trust,
+) -> Result<std::sync::Arc<router::PluginState>, String> {
+    use linchpin_app::plugins;
+    plugins::check_origin(&pc.origin).map_err(str::to_owned)?;
+    let cred = read_cred(&pc.credential_file).map_err(|e| format!("cannot read plugins.credential_file: {e}"))?;
+    let bridge = plugins::bridge(server.clone(), cred, installation, trust).map_err(|_| "cannot build plugins session bridge".to_owned())?;
+    Ok(std::sync::Arc::new(router::PluginState {
+        exchange: std::sync::Arc::new(bridge),
+        forward: std::sync::Arc::new(linchpin_app::share::HttpForward::with_limit(&pc.origin, plugins::MAX_REPLY)),
+    }))
 }
 
 /// Validates the `share` block and loads its files. Errors name the field, never a secret.

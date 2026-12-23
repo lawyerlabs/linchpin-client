@@ -72,10 +72,16 @@ pub trait ShareForward: Send + Sync + 'static {
 pub struct HttpForward {
     agent: ureq::Agent,
     origin: String,
+    limit: u64,
 }
 
 impl HttpForward {
     pub fn new(origin: &str) -> Self {
+        Self::with_limit(origin, MAX_UPSTREAM)
+    }
+
+    /// As `new`, for another loopback service with its own reply bound.
+    pub fn with_limit(origin: &str, limit: u64) -> Self {
         let config = ureq::Agent::config_builder()
             // Loopback only: ignore HTTP_PROXY/ALL_PROXY from the environment.
             .proxy(None)
@@ -84,7 +90,7 @@ impl HttpForward {
             .timeout_connect(Some(Duration::from_secs(5)))
             .timeout_global(Some(Duration::from_secs(120)))
             .build();
-        Self { agent: config.into(), origin: origin.trim_end_matches('/').to_owned() }
+        Self { agent: config.into(), origin: origin.trim_end_matches('/').to_owned(), limit }
     }
 }
 
@@ -98,7 +104,7 @@ impl ShareForward for HttpForward {
             Method::Get => self.agent.get(&uri).header("authorization", &auth).call(),
             Method::Delete => self.agent.delete(&uri).header("authorization", &auth).call(),
         };
-        read_reply(sent.map_err(send_error)?)
+        read_reply_within(sent.map_err(send_error)?, self.limit)
     }
 }
 
@@ -113,23 +119,21 @@ pub(crate) fn send_error(e: ureq::Error) -> ForwardError {
 }
 
 /// Reads a reply body up to `MAX_UPSTREAM`. Shared with `firm_sign`.
-pub(crate) fn read_reply(mut response: ureq::http::Response<ureq::Body>) -> Result<Reply, ForwardError> {
+pub(crate) fn read_reply(response: ureq::http::Response<ureq::Body>) -> Result<Reply, ForwardError> {
+    read_reply_within(response, MAX_UPSTREAM)
+}
+
+fn read_reply_within(mut response: ureq::http::Response<ureq::Body>, limit: u64) -> Result<Reply, ForwardError> {
     let status = response.status().as_u16();
-    if response
-        .headers()
-        .get("content-length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok())
-        .is_some_and(|len| len > MAX_UPSTREAM)
-    {
+    if response.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).is_some_and(|len| len > limit) {
         return Err(ForwardError::TooLarge);
     }
     // ureq refuses a body that reaches its limit, so allow one byte more and check here.
-    let body = response.body_mut().with_config().limit(MAX_UPSTREAM + 1).read_to_vec().map_err(|e| match e {
+    let body = response.body_mut().with_config().limit(limit + 1).read_to_vec().map_err(|e| match e {
         ureq::Error::BodyExceedsLimit(_) => ForwardError::TooLarge,
         _ => ForwardError::Unknown,
     })?;
-    if body.len() as u64 > MAX_UPSTREAM {
+    if body.len() as u64 > limit {
         return Err(ForwardError::TooLarge);
     }
     Ok(Reply { status, body })
@@ -146,12 +150,17 @@ pub fn bridge_with_trust(server: Server, credential: Secret, installation: &str,
 
 /// Validates `staff_origin`: `http://` plus a literal loopback IP and port, root path only.
 pub fn check_staff_origin(origin: &str) -> Result<(), &'static str> {
-    let msg = "share.staff_origin must be an http:// loopback IP address and port";
-    let authority = origin.strip_prefix("http://").ok_or(msg)?;
-    let authority = authority.strip_suffix('/').unwrap_or(authority);
+    if is_loopback_origin(origin) { Ok(()) } else { Err("share.staff_origin must be an http:// loopback IP address and port") }
+}
+
+/// `http://` plus a literal loopback IP and port, root path only.
+pub(crate) fn is_loopback_origin(origin: &str) -> bool {
     // `SocketAddr` parses only literal IPs, so a hostname is refused here.
-    let sock: std::net::SocketAddr = authority.parse().map_err(|_| msg)?;
-    if sock.ip().is_loopback() { Ok(()) } else { Err(msg) }
+    origin
+        .strip_prefix("http://")
+        .map(|authority| authority.strip_suffix('/').unwrap_or(authority))
+        .and_then(|authority| authority.parse::<std::net::SocketAddr>().ok())
+        .is_some_and(|address| address.ip().is_loopback())
 }
 
 /// Validates `public_origin`: `https://` host with no path, or loopback http.

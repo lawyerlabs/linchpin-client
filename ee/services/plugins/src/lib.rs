@@ -115,6 +115,29 @@ impl Service {
         Ok(json!({"activation": activation, "packages": self.store.inventory()?}))
     }
 
+    fn package_detail(&self, bearer: &str, package: &str, digest: &str) -> Outcome<Value> {
+        self.boundary.authenticate(bearer, PluginOperation::Inspect, Phase::Admission)?;
+        let (raw, state) = self.store.package_detail(package, digest)?;
+        let manifest: Value = serde_json::from_slice(&raw).map_err(|_| Failure::Unavailable)?;
+        // An approval stays saved when the destination changes, but it no longer applies.
+        let approval_current = match self.store.approval(package, digest) {
+            Ok(approval) => self.approved(package, &raw, &approval).is_ok(),
+            Err(Failure::NotReady) => false,
+            Err(error) => return Err(error),
+        };
+        Ok(json!({
+            "package": package, "digest": digest, "manifest": manifest, "state": state,
+            "destination": self.boundary.destination(package), "approval_current": approval_current,
+            // An empty key ID marks an uninstall that started and did not finish.
+            "uninstall_pending": self.store.key_changing(package, "")?,
+        }))
+    }
+
+    fn access_list(&self, bearer: &str, package: &str) -> Outcome<Value> {
+        self.boundary.authenticate(bearer, PluginOperation::Inspect, Phase::Admission)?;
+        Ok(json!({"package": package, "staff": self.store.access_list(package)?}))
+    }
+
     fn audit_list(&self, bearer: &str) -> Outcome<Value> {
         self.boundary.authenticate(bearer, PluginOperation::Inspect, Phase::Admission)?;
         Ok(json!({"events": self.store.audit_list()?}))

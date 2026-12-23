@@ -234,6 +234,34 @@ impl Store {
         Ok(rows)
     }
 
+    pub(crate) fn package_detail(&self, package: &str, digest: &str) -> Outcome<(Vec<u8>, String)> {
+        let conn = self.connection()?;
+        let manifest: Vec<u8> = conn
+            .query_row("SELECT manifest FROM packages WHERE package=?1 AND digest=?2", params![package, digest], |row| row.get(0))
+            .optional()?
+            .ok_or(Failure::NotFound)?;
+        let state: Option<String> =
+            conn.query_row("SELECT state FROM installs WHERE package=?1 AND digest=?2", params![package, digest], |row| row.get(0)).optional()?;
+        let approved: bool =
+            conn.query_row("SELECT EXISTS (SELECT 1 FROM approvals WHERE package=?1 AND digest=?2)", params![package, digest], |row| row.get(0))?;
+        let state = match state {
+            Some(state) => state,
+            None if approved => "approved".to_owned(),
+            None => "uploaded".to_owned(),
+        };
+        Ok((manifest, state))
+    }
+
+    pub(crate) fn access_list(&self, package: &str) -> Outcome<Vec<String>> {
+        if !self.installed(package)? {
+            return Err(Failure::NotFound);
+        }
+        let conn = self.connection()?;
+        let mut query = conn.prepare("SELECT staff FROM access_grants WHERE package=?1 ORDER BY staff")?;
+        let rows = query.query_map([package], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
     pub(crate) fn audit_list(&self) -> Outcome<Vec<serde_json::Value>> {
         let conn = self.connection()?;
         let mut query = conn.prepare("SELECT at,actor,package,digest,decision FROM audit_events ORDER BY id DESC LIMIT 500")?;

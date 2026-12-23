@@ -15,6 +15,8 @@ use std::sync::Arc;
 pub fn routes(service: Arc<Service>) -> Router {
     Router::new()
         .route("/management/v1/packages", get(inventory).post(upload))
+        .route("/management/v1/packages/{package}/{digest}", get(package_detail))
+        .route("/management/v1/packages/{package}/access", get(access_list))
         .route("/management/v1/audit", get(audit_list))
         .route("/management/v1/packages/{package}/{digest}/approval", put(approve))
         .route("/management/v1/packages/{package}/{digest}/enable", post(enable))
@@ -88,6 +90,14 @@ fn change() -> Response {
 
 async fn inventory(State(service): State<Arc<Service>>, headers: HeaderMap) -> Response {
     response(move || service.inventory(&bearer(&headers)?).map(|result| reply(200, result))).await
+}
+
+async fn package_detail(State(service): State<Arc<Service>>, Path((package, digest)): Path<(String, String)>, headers: HeaderMap) -> Response {
+    response(move || service.package_detail(&bearer(&headers)?, &package, &digest).map(|result| reply(200, result))).await
+}
+
+async fn access_list(State(service): State<Arc<Service>>, Path(package): Path<String>, headers: HeaderMap) -> Response {
+    response(move || service.access_list(&bearer(&headers)?, &package).map(|result| reply(200, result))).await
 }
 
 async fn audit_list(State(service): State<Arc<Service>>, headers: HeaderMap) -> Response {
