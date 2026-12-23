@@ -16,34 +16,63 @@
 #   SMTP_PORT       default 587
 #   SMTP_FROM       envelope sender, e.g. auth@firm.example
 #   SMTP_USER       optional; if set, password is read from SMTP_PASS_FILE
-#   SMTP_PASS_FILE  absolute path to a 0600 file holding only the password
+#   SMTP_PASS_FILE  absolute path to a private file holding only the password
 #   SENDMAIL        absolute path to a sendmail-compatible executable (instead
 #                   of SMTP)
-#   PREFIX          default /opt/linchpin   DATA default /var/lib/linchpin
-#   CONF            default /etc/linchpin
-#   SKIP_SERVE=1    do not touch `tailscale serve` (do the mounts by hand)
+#   SKIP_SERVE=1    leave Tailscale Serve configuration alone
 #
-# The script is idempotent for re-runs: existing data, configs and credential
-# files are kept, not overwritten. It never prints secrets.
+# The layout is fixed: PREFIX=/opt/linchpin, DATA=/var/lib/linchpin,
+# CONF=/etc/linchpin. Non-default values for those variables are rejected
+# before any change is made; the systemd units use the same fixed paths.
+# Existing configs and Auth state are preserved on repeat runs.
 set -euo pipefail
+umask 077
+
+die() { echo "install: $*" >&2; exit 1; }
+
+# Reject non-default layout overrides before sudo, builds or state changes,
+# so an existing install is never silently written to a different location.
+for override in PREFIX DATA CONF; do
+  case "$override" in
+    PREFIX) default=/opt/linchpin ;;
+    DATA) default=/var/lib/linchpin ;;
+    CONF) default=/etc/linchpin ;;
+  esac
+  if [ -n "${!override+x}" ] && [ "${!override}" != "$default" ]; then
+    die "$override=${!override} is not supported: this installer only supports the default $override=$default layout (systemd units and paths are fixed). Unset $override or set it to $default and re-run; no changes were made."
+  fi
+done
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-PREFIX="${PREFIX:-/opt/linchpin}"
-DATA="${DATA:-/var/lib/linchpin}"
-CONF="${CONF:-/etc/linchpin}"
-BIN="$PREFIX/bin"
+cd "$ROOT"
+BIN=/opt/linchpin/bin
+DATA=/var/lib/linchpin
+CONF=/etc/linchpin
 TLS_DIR="$CONF/tls"
 AUTH_PORT=8443
 STAFF_PORT=8080
 APP_PORT=7000
 SERVICE_USER=linchpin
+AUTH_ID_FILE="$CONF/auth-installation-id"
+CRED_FILE="$DATA/auth/linchpin-app-credential.hex"
+LEGACY_CRED_FILE="$CONF/linchpin-app-credential.hex"
 
-die() { echo "install: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"; }
+
+for cmd in git openssl python3 sudo curl cc flock systemctl; do need "$cmd"; done
+if [ "${SKIP_SERVE:-0}" != 1 ]; then need tailscale; fi
+sudo -v
+sudo install -d -m 0755 -o root -g root /run/linchpin-install
+sudo touch /run/linchpin-install/lock
+sudo chmod 0644 /run/linchpin-install/lock
+exec {lock_fd}</run/linchpin-install/lock
+flock -n "$lock_fd" || die "another Linchpin installer is running"
+run_as() { sudo -u "$SERVICE_USER" "$@"; }
 
 # --- inputs -----------------------------------------------------------------
 ask() { # ask VAR prompt
-  local var="$1" prompt="$2" val="${!var:-}"
+  local var="$1" prompt="$2"
+  local val="${!var:-}"
   if [ -z "$val" ]; then
     printf '%s: ' "$prompt" >&2
     read -r val
@@ -55,19 +84,27 @@ if [ -z "${FIRM_HOST:-}" ] && command -v tailscale >/dev/null 2>&1; then
   FIRM_HOST="$(tailscale status --json 2>/dev/null | python3 -c \
     'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)"
 fi
-ask FIRM_HOST "Firm tailnet hostname"
-ask ADMIN_NAME "Admin display name"
-ask ADMIN_EMAIL "Admin email"
-if [ -z "${SENDMAIL:-}" ]; then
-  ask SMTP_HOST "SMTP submission host"
-  SMTP_PORT="${SMTP_PORT:-587}"
-  ask SMTP_FROM "SMTP envelope sender"
+if sudo test -f "$CONF/auth.json"; then
+  existing_host="$(sudo python3 -c 'import json, sys; from urllib.parse import urlsplit; print(urlsplit(json.load(open(sys.argv[1]))["server_address"]).hostname)' "$CONF/auth.json")"
+  [ -z "${FIRM_HOST:-}" ] || [ "$FIRM_HOST" = "$existing_host" ] || die "hostname differs from the installed Auth config"
+  FIRM_HOST="$existing_host"
 fi
-case "$FIRM_HOST" in *.*.*) ;; *) die "FIRM_HOST must be a dotted hostname";; esac
-RP_ID="${FIRM_HOST#*.}"   # registrable parent; Auth validates it
+ask FIRM_HOST "Firm tailnet hostname"
+[[ "$FIRM_HOST" =~ ^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+){2,}$ ]] || die "FIRM_HOST must be a dotted hostname"
+RP_ID="${FIRM_HOST#*.}"
+if ! sudo test -s "$AUTH_ID_FILE" && ! sudo test -f "$DATA/auth/.bootstrapped"; then
+  ask ADMIN_NAME "Admin display name"
+  ask ADMIN_EMAIL "Admin email"
+fi
+if ! sudo test -f "$CONF/auth.json" && [ -z "${SENDMAIL:-}" ]; then
+  ask SMTP_HOST "SMTP submission host"
+  ask SMTP_FROM "SMTP envelope sender"
+  if [ -n "${SMTP_USER:-}" ]; then
+    [ -n "${SMTP_PASS_FILE:-}" ] || die "SMTP_USER set but SMTP_PASS_FILE is empty"
+  fi
+fi
 
 # --- toolchain --------------------------------------------------------------
-need git; need openssl; need python3; need sudo
 export PATH="$HOME/.cargo/bin:$PATH"   # rustup shims are not on non-login PATH
 if ! command -v cargo >/dev/null 2>&1; then
   echo "install: installing rustup (pinned 1.95)..."
@@ -79,93 +116,128 @@ command -v cargo >/dev/null 2>&1 || die "cargo still unavailable after rustup in
 
 # --- build ------------------------------------------------------------------
 echo "install: building auth-server and linchpin-app (release)..."
-"$ROOT/scripts/cargo-local.sh" build --release --locked \
-  -p linchpin-auth-server -p linchpin-app
-sudo install -d -m 0755 "$BIN" "$DATA" "$CONF" "$TLS_DIR"
-sudo install -m 0755 "$ROOT/target/release/auth-server" "$BIN/auth-server"
-sudo install -m 0755 "$ROOT/target/release/linchpin-app" "$BIN/linchpin-app"
+source "$ROOT/scripts/cargo-cache-env.sh"
+cargo build --release --locked -p linchpin-auth-server -p linchpin-app
 
-# --- local TLS for Auth <-> app --------------------------------------------
-# Auth serves TLS on loopback; the app trusts this private CA. Browsers never
-# see it: Tailscale terminates TLS and forwards to the staff HTTP listener.
-if [ ! -f "$TLS_DIR/ca.pem" ]; then
-  echo "install: generating private CA and Auth certificate..."
-  sudo openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
-    -out "$TLS_DIR/ca-key.pem" 2>/dev/null
-  sudo openssl req -x509 -new -key "$TLS_DIR/ca-key.pem" -days 3650 \
-    -subj "/CN=linchpin-local-ca" -out "$TLS_DIR/ca.pem" 2>/dev/null
-  sudo openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
-    -out "$TLS_DIR/auth-key.pem" 2>/dev/null
-  sudo openssl req -new -key "$TLS_DIR/auth-key.pem" \
-    -subj "/CN=$FIRM_HOST" -out "$TLS_DIR/auth.csr" 2>/dev/null
-  printf 'subjectAltName=IP:127.0.0.1,DNS:%s\n' "$FIRM_HOST" \
-    > "$TLS_DIR/auth.ext"
-  sudo openssl x509 -req -in "$TLS_DIR/auth.csr" -CA "$TLS_DIR/ca.pem" \
-    -CAkey "$TLS_DIR/ca-key.pem" -CAcreateserial -days 825 \
-    -extfile "$TLS_DIR/auth.ext" -out "$TLS_DIR/auth-cert.pem" 2>/dev/null
-  sudo chmod 0600 "$TLS_DIR/"*-key.pem 2>/dev/null || true
-  sudo chmod 0644 "$TLS_DIR/ca.pem" "$TLS_DIR/auth-cert.pem"
-  sudo rm -f "$TLS_DIR/auth.csr" "$TLS_DIR/auth.ext" "$TLS_DIR/ca.srl"
+if ! id "$SERVICE_USER" >/dev/null 2>&1; then
+  sudo useradd --system --user-group --home-dir "$DATA" --shell /usr/sbin/nologin "$SERVICE_USER"
 fi
-
-# --- Auth state -------------------------------------------------------------
+sudo install -d -m 0755 -o root -g root "$BIN" "$DATA" "$CONF" "$TLS_DIR"
 sudo install -d -m 0700 -o "$SERVICE_USER" "$DATA/auth"
-run_as() { sudo -u "$SERVICE_USER" "$@"; }
-if [ ! -f "$DATA/auth/.bootstrapped" ]; then
-  run_as "$BIN/auth-server" bootstrap --data-dir "$DATA/auth" \
-    --admin-email "$ADMIN_EMAIL" --admin-name "$ADMIN_NAME"
-  sudo touch "$DATA/auth/.bootstrapped"
+sudo install -m 0755 "$CARGO_TARGET_DIR/release/auth-server" "$BIN/auth-server"
+sudo install -m 0755 "$CARGO_TARGET_DIR/release/linchpin-app" "$BIN/linchpin-app"
+stage="$(mktemp -d)"
+trap 'rm -rf -- "$stage"' EXIT
+
+# Auth's TLS certificate is the last file published. Partial or unreadable
+# TLS state is an error, never a reason to regenerate: overwriting would
+# replace the existing CA while configs still trust it.
+tls_present=0; tls_complete=1
+for tls_file in ca.pem ca-key.pem auth-cert.pem auth-key.pem; do
+  if sudo test -e "$TLS_DIR/$tls_file"; then tls_present=1; fi
+  sudo test -s "$TLS_DIR/$tls_file" && sudo test -r "$TLS_DIR/$tls_file" || tls_complete=0
+done
+if [ "$tls_present" = 1 ] && [ "$tls_complete" != 1 ]; then
+  die "partial or unreadable TLS state in $TLS_DIR: expected non-empty readable ca.pem, ca-key.pem, auth-cert.pem and auth-key.pem. The existing CA was left untouched; restore or remove the partial files manually and re-run."
 fi
-AUTH_ID_FILE="$CONF/auth-installation-id"
-if [ ! -f "$AUTH_ID_FILE" ]; then
-  run_as "$BIN/auth-server" installation init --data-dir "$DATA/auth" \
-    | sed -n 's/^auth installation id: //p' > "$AUTH_ID_FILE.tmp"
-  [ -s "$AUTH_ID_FILE.tmp" ] || die "installation init produced no id"
-  sudo chmod 0644 "$AUTH_ID_FILE.tmp"; sudo mv "$AUTH_ID_FILE.tmp" "$AUTH_ID_FILE"
+if [ "$tls_present" = 0 ]; then
+  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=linchpin-local-ca \
+    -keyout "$stage/ca-key.pem" -out "$stage/ca.pem"
+  openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$FIRM_HOST" \
+    -keyout "$stage/auth-key.pem" -out "$stage/auth.csr"
+  printf 'subjectAltName=IP:127.0.0.1,DNS:%s\n' "$FIRM_HOST" > "$stage/auth.ext"
+  openssl x509 -req -in "$stage/auth.csr" -CA "$stage/ca.pem" -CAkey "$stage/ca-key.pem" \
+    -CAcreateserial -days 825 -extfile "$stage/auth.ext" -out "$stage/auth-cert.pem"
+  sudo install -m 0600 "$stage/ca-key.pem" "$TLS_DIR/ca-key.pem"
+  sudo install -m 0600 -o "$SERVICE_USER" "$stage/auth-key.pem" "$TLS_DIR/auth-key.pem"
+  sudo install -m 0644 "$stage/ca.pem" "$TLS_DIR/ca.pem"
+  sudo install -m 0644 "$stage/auth-cert.pem" "$TLS_DIR/auth-cert.pem.tmp"
+  sudo mv -T "$TLS_DIR/auth-cert.pem.tmp" "$TLS_DIR/auth-cert.pem"
 fi
-AUTH_ID="$(cat "$AUTH_ID_FILE")"
-CRED_FILE="$CONF/linchpin-app-credential.hex"
-if [ ! -f "$CRED_FILE" ]; then
-  # admission credential creates the file itself (0600, create_new).
+
+# Fresh init commits both Auth identities together. Resume recovers the ID
+# when the database was committed before the ID file was installed.
+if ! sudo test -s "$AUTH_ID_FILE"; then
+  if sudo test -f "$DATA/auth/.bootstrapped"; then
+    result="$(run_as "$BIN/auth-server" installation init --data-dir "$DATA/auth")"
+  else
+    init_args=(--data-dir "$DATA/auth" --admin-email "$ADMIN_EMAIL" --admin-name "$ADMIN_NAME")
+    if ! result="$(run_as "$BIN/auth-server" resume-init "${init_args[@]}" 2>/dev/null)"; then
+      result="$(run_as "$BIN/auth-server" fresh-init "${init_args[@]}")"
+    fi
+  fi
+  printf '%s\n' "$result" | sed -n 's/^auth installation id: //p' > "$stage/auth-id"
+  [ -s "$stage/auth-id" ] || die "initialization produced no installation ID"
+  sudo install -m 0644 "$stage/auth-id" "$AUTH_ID_FILE.tmp"
+  sudo mv -T "$AUTH_ID_FILE.tmp" "$AUTH_ID_FILE"
+fi
+AUTH_ID="$(sudo cat "$AUTH_ID_FILE")"
+# An app config is missing but a credential from the previous layout
+# survives: minting a new one would silently orphan the old credential.
+# Refuse instead and let the operator restore the config or move the file.
+if ! sudo test -f "$CONF/linchpin-app.json" && ! sudo test -s "$CRED_FILE" && sudo test -s "$LEGACY_CRED_FILE"; then
+  die "found a legacy app credential at $LEGACY_CRED_FILE but no $CONF/linchpin-app.json and no current credential at $CRED_FILE. Restore linchpin-app.json, or move the legacy credential to $CRED_FILE, then re-run; no new credential was minted, so the existing one was not orphaned."
+fi
+if ! sudo test -f "$CONF/linchpin-app.json" && ! sudo test -s "$CRED_FILE"; then
+  credential_stage="$(run_as mktemp -d "$DATA/auth/credential.XXXXXXXX")"
   run_as "$BIN/auth-server" admission credential --data-dir "$DATA/auth" \
-    --audience linchpin:app:session --product-installation-id "$AUTH_ID" \
-    --out "$CRED_FILE"
+    --audience linchpin:app:session --product-installation-id "$AUTH_ID" --out "$credential_stage/app.hex"
+  run_as mv -T "$credential_stage/app.hex" "$CRED_FILE"
+  run_as rmdir "$credential_stage"
 fi
 
 # --- configs ----------------------------------------------------------------
-if [ ! -f "$CONF/auth.json" ]; then
-  if [ -n "${SENDMAIL:-}" ]; then
-    MAIL_JSON="{\"executable\": \"$SENDMAIL\"}"
-  else
-    SMTP_USER_JSON=""; SMTP_PASS_JSON=""
-    if [ -n "${SMTP_USER:-}" ]; then
-      [ -n "${SMTP_PASS_FILE:-}" ] || die "SMTP_USER set but SMTP_PASS_FILE is empty"
-      SMTP_USER_JSON=", \"username\": \"$SMTP_USER\""
-      SMTP_PASS_JSON=", \"password_file\": \"$SMTP_PASS_FILE\""
-    fi
-    MAIL_JSON="{\"smtp\": {\"host\": \"$SMTP_HOST\", \"port\": $SMTP_PORT, \"tls\": \"starttls\"$SMTP_USER_JSON$SMTP_PASS_JSON, \"from\": \"$SMTP_FROM\"}}"
+write_config() {
+  sudo install -m 0644 "$stage/$1" "$CONF/$1.tmp"
+  if [ "$1" = auth.json ]; then
+    run_as "$BIN/auth-server" check-config --config "$CONF/$1.tmp"
   fi
-  cat > "$CONF/auth.json.tmp" <<EOF
-{
-  "server_address": "https://$FIRM_HOST",
-  "rp_id": "$RP_ID",
-  "allowed_origins": ["https://$FIRM_HOST"],
-  "tls": "private_firm",
-  "private_tls": {
-    "certificate": "$TLS_DIR/auth-cert.pem",
-    "ca": "$TLS_DIR/ca.pem",
-    "key": "$TLS_DIR/auth-key.pem"
-  },
-  "bind_address": "127.0.0.1:$AUTH_PORT",
-  "staff_bind_address": "127.0.0.1:$STAFF_PORT",
-  "data_directory": "$DATA/auth",
-  "email_delivery": $MAIL_JSON
+  sudo mv -T "$CONF/$1.tmp" "$CONF/$1"
 }
-EOF
-  sudo chmod 0644 "$CONF/auth.json.tmp"; sudo mv "$CONF/auth.json.tmp" "$CONF/auth.json"
+
+if ! sudo test -f "$CONF/auth.json"; then
+  if [ -z "${SENDMAIL:-}" ] && [ -n "${SMTP_USER:-}" ]; then
+    [[ "$SMTP_PASS_FILE" = /* ]] && sudo test -f "$SMTP_PASS_FILE" ||
+      die "SMTP_PASS_FILE must be an absolute path to a regular file"
+    sudo install -m 0600 -o "$SERVICE_USER" "$SMTP_PASS_FILE" "$CONF/smtp-password.tmp"
+    sudo mv -T "$CONF/smtp-password.tmp" "$CONF/smtp-password"
+    SMTP_PASS_FILE="$CONF/smtp-password"
+  fi
+  python3 - "$FIRM_HOST" "$RP_ID" "$TLS_DIR" "$DATA/auth" "$AUTH_PORT" "$STAFF_PORT" \
+    "${SENDMAIL:-}" "${SMTP_HOST:-}" "${SMTP_PORT:-587}" "${SMTP_FROM:-}" \
+    "${SMTP_USER:-}" "${SMTP_PASS_FILE:-}" > "$stage/auth.json" <<'PYCONFIG'
+import json
+import sys
+
+host, rp_id, tls, data, auth_port, staff_port, sendmail, relay, port, sender, user, password_file = sys.argv[1:]
+if sendmail:
+    delivery = {"executable": sendmail}
+else:
+    smtp = {"host": relay, "port": int(port), "tls": "starttls", "from": sender}
+    if user:
+        smtp.update(username=user, password_file=password_file)
+    delivery = {"smtp": smtp}
+
+print(json.dumps({
+    "server_address": f"https://{host}",
+    "rp_id": rp_id,
+    "allowed_origins": [f"https://{host}"],
+    "tls": "private_firm",
+    "private_tls": {
+        "certificate": f"{tls}/auth-cert.pem",
+        "ca": f"{tls}/ca.pem",
+        "key": f"{tls}/auth-key.pem",
+    },
+    "bind_address": f"127.0.0.1:{auth_port}",
+    "staff_bind_address": f"127.0.0.1:{staff_port}",
+    "data_directory": data,
+    "email_delivery": delivery,
+}, indent=2))
+PYCONFIG
+  write_config auth.json
 fi
-if [ ! -f "$CONF/linchpin-app.json" ]; then
-  cat > "$CONF/linchpin-app.json.tmp" <<EOF
+if ! sudo test -f "$CONF/linchpin-app.json"; then
+  cat > "$stage/linchpin-app.json" <<EOF
 {
   "listen": "127.0.0.1:$APP_PORT",
   "auth_origin": "https://127.0.0.1:$AUTH_PORT",
@@ -176,29 +248,34 @@ if [ ! -f "$CONF/linchpin-app.json" ]; then
   "expected_hostname": "$FIRM_HOST"
 }
 EOF
-  sudo chmod 0644 "$CONF/linchpin-app.json.tmp"; sudo mv "$CONF/linchpin-app.json.tmp" "$CONF/linchpin-app.json"
+  write_config linchpin-app.json
 fi
 run_as "$BIN/auth-server" check-config --config "$CONF/auth.json"
 
 # --- services ---------------------------------------------------------------
-if ! id "$SERVICE_USER" >/dev/null 2>&1; then
-  sudo useradd --system --home-dir "$DATA" --shell /usr/sbin/nologin "$SERVICE_USER"
-fi
-sudo chown -R "$SERVICE_USER" "$DATA" "$CONF"
 sudo install -m 0644 "$ROOT/deploy/linux/linchpin-auth.service" /etc/systemd/system/
 sudo install -m 0644 "$ROOT/deploy/linux/linchpin-app.service" /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now linchpin-auth linchpin-app
+sudo systemctl enable linchpin-auth linchpin-app
+sudo systemctl restart linchpin-auth linchpin-app
 
-# --- front door -------------------------------------------------------------
-if [ -z "${SKIP_SERVE:-}" ] && command -v tailscale >/dev/null 2>&1; then
-  tailscale serve --bg --set-path / "http://127.0.0.1:$STAFF_PORT" \
-    || echo "install: WARNING: root mount failed; run tailscale serve manually"
-  tailscale serve --bg --set-path /app/ "http://127.0.0.1:$APP_PORT/app/" \
-    || echo "install: WARNING: /app/ mount failed; run tailscale serve manually"
+probe() {
+  curl --fail --silent --show-error --output /dev/null --max-time 10 \
+    --retry 5 --retry-connrefused --retry-delay 1 "$@"
+}
+probe "http://127.0.0.1:$APP_PORT/health"
+probe "http://127.0.0.1:$STAFF_PORT/login"
+probe --cacert "$TLS_DIR/ca.pem" "https://127.0.0.1:$AUTH_PORT/login"
+systemctl is-active linchpin-auth linchpin-app
+
+if [ "${SKIP_SERVE:-0}" = 1 ]; then
+  echo "Local services verified. Browser routing still needs verification."
+else
+  sudo env LINCHPIN_APP_PORT="$APP_PORT" AUTH_PORT="$STAFF_PORT" sh "$ROOT/deploy/app/tailscale-serve.sh"
+  sudo tailscale serve status
+  probe "https://$FIRM_HOST/login"
+  app_status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+    --max-time 10 "https://$FIRM_HOST/app/")"
+  [ "$app_status" = 401 ] || die "expected the signed-out app at /app/, got HTTP $app_status"
+  echo "Staff routes verified at https://$FIRM_HOST. Verify email delivery and sign-in in the browser."
 fi
-
-echo "install: done. Verify:"
-echo "  curl -si http://127.0.0.1:$APP_PORT/health"
-echo "  tailscale serve status"
-echo "  Open https://$FIRM_HOST and sign in with $ADMIN_EMAIL (email code)."

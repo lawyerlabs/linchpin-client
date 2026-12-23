@@ -1,0 +1,51 @@
+# Staff app and Auth. See README.md for image build and one-time initialization.
+x-service: &service
+  pull_policy: never
+  user: "${RUN_UID:?set RUN_UID}:${RUN_GID:?set RUN_GID}"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp]
+  restart: unless-stopped
+
+services:
+  edge:
+    <<: *service
+    image: nginx@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+    entrypoint: [nginx, -c, /etc/linchpin-edge.conf, -g, "daemon off;"]
+    ports:
+      - "127.0.0.1:${AUTH_HOST_PORT:?set AUTH_HOST_PORT}:18080"
+      - "127.0.0.1:${APP_HOST_PORT:?set APP_HOST_PORT}:17000"
+    volumes:
+      - ./edge.conf:/etc/linchpin-edge.conf:ro
+
+  auth:
+    <<: *service
+    image: ${LINCHPIN_IMAGE:?set LINCHPIN_IMAGE}
+    network_mode: service:edge
+    entrypoint: [/opt/linchpin/bin/auth-server]
+    command: [serve, --config, /instance/config/auth.json, --admission]
+    volumes:
+      - ./auth-config:/instance/config:ro
+      - ./auth-state:/instance/state
+
+  app:
+    <<: *service
+    image: ${LINCHPIN_IMAGE:?set LINCHPIN_IMAGE}
+    network_mode: service:edge
+    entrypoint: [/opt/linchpin/bin/linchpin-app]
+    command: [--config, /instance/config/app.json]
+    volumes:
+      - ./app-config:/instance/config:ro
+
+  init:
+    <<: *service
+    profiles: [setup]
+    restart: "no"
+    network_mode: none
+    image: ${LINCHPIN_IMAGE:?set LINCHPIN_IMAGE}
+    entrypoint: [/bin/sh, /instance/bootstrap.sh]
+    volumes:
+      - ./bootstrap.sh:/instance/bootstrap.sh:ro
+      - ./auth-state:/instance/state
+      - ./app-config:/instance/app

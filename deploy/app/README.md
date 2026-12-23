@@ -1,9 +1,14 @@
 # linchpin-app front door — setup and qualification
 
-This is the host-binary qualification setup. The target [firm container stack](../../docs/adr/linchpin/0015-firm-container-stack.md) has its own setup and recovery requirements. Auth must register the session-only linchpin-app audience before this setup can start against it.
+This runbook covers host-binary qualification. For the Linux staff app and
+Auth with Docker, use the [Compose setup guide](../compose/README.md) and
+its one-time `setup` profile. The
+[full firm container stack](../../docs/adr/linchpin/0015-firm-container-stack.md)
+has separate setup and recovery requirements.
 
 This directory contains the deployment artefacts for the Linchpin staff PWA
-front door (issue #274, ADR 0014).
+front door (issue #274, ADR 0014). Auth must register the session-only
+linchpin-app audience before this setup can start against it.
 
 ---
 
