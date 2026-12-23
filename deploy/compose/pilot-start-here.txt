@@ -3,7 +3,9 @@ LINCHPIN STAFF APP - PILOT @VERSION@
 This is a pilot. Use it only with test data. It has no backup or update tool yet.
 
 YOU NEED
-  - Docker Desktop, installed and running.
+  - Windows or Mac: Docker Desktop, installed and running.
+    Linux: Docker Engine with Docker Compose 2.24.4 or newer. If Docker asks
+    for permission, put "sudo" before each command.
   - A Tailscale account that can add devices to your firm's network.
   - The Tailscale app, signed in, on the computer that you will use to sign in.
   - The name and email of the first administrator.
@@ -12,6 +14,7 @@ INSTALL
   1. Open a terminal in this folder.
      Windows: right-click the folder and select "Open in Terminal".
      Mac: right-click the folder and select "New Terminal at Folder".
+     Linux: use "cd" to go to this folder.
 
   2. Start the setup and answer the questions:
 

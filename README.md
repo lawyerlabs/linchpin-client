@@ -79,10 +79,10 @@ confirm the ref before installing.
 - **Dedicated Linux host:** follow
 [docs/agent-install.md](docs/agent-install.md), then run
 `bash deploy/linux/install.sh` from a full checkout.
-- **Docker:** follow [deploy/compose/README.md](deploy/compose/README.md);
-on Docker Desktop use
+- **Docker on Windows, Mac or Linux:** follow
 [deploy/compose/DESKTOP.md](deploy/compose/DESKTOP.md) (one guided
-setup command).
+setup command). To use a Linux host's own Tailscale instead, follow
+[deploy/compose/README.md](deploy/compose/README.md).
 
 The systemd installer and the Compose sample both set up Auth and
 the staff web app over Tailscale Serve. Re-running them is not

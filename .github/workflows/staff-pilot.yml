@@ -125,7 +125,7 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" "linchpin-staff-$VERSION.zip" --draft --prerelease --verify-tag \
             --title "Linchpin staff app pilot $VERSION" \
-            --notes "Pilot for Docker Desktop. Test data only. Unzip the download and open START-HERE.txt."
+            --notes "Pilot for Windows, Mac and Linux with Docker. Test data only. Unzip the download and open START-HERE.txt."
       - name: Sign out of the registry
         if: always()
         run: docker logout ghcr.io

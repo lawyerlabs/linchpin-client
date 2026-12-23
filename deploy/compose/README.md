@@ -5,8 +5,9 @@ Tailscale Serve. The private Auth admission listener stays inside the
 shared container network namespace. The app and edge have no Auth state
 mount. This sample builds local images for the app shell and Auth.
 
-For Docker Desktop with a dedicated Tailscale device inside Compose, use
-the [desktop guide](DESKTOP.md). It has one guided setup command.
+For most firms, the [guided setup](DESKTOP.md) is simpler. It runs on Windows,
+Mac and Linux, and has its own Tailscale device inside Compose. Use this sample
+if the Linux host already runs Tailscale and you want to use its address.
 
 To test the images built from `dev`, with External Plugins, use the
 [test stack](DEV.md).

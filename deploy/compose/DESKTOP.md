@@ -1,12 +1,14 @@
-# Install the staff app on Docker Desktop
+# Install the staff app with the guided setup
 
-This runs Auth and the web app in Docker Desktop. A Tailscale container in the
-stack is the staff device. One guided command does the setup and gives the
+This runs Auth and the web app in Docker on Windows, Mac or Linux. A Tailscale
+container in the stack is the staff device, so the computer itself does not need
+Tailscale. One guided command does the setup and gives the
 first administrator a sign-in link.
 
 You need:
 
-- Docker Desktop with Linux containers, and Docker Compose 2.24.4 or newer.
+- Windows or Mac: Docker Desktop with Linux containers. Linux: Docker Engine.
+- Docker Compose 2.24.4 or newer.
 - Git.
 - A Tailscale account that can add devices to the firm's tailnet.
 - The first administrator's name and email.
@@ -90,6 +92,6 @@ ports on this computer.
 - There is no released image. The first setup builds one from source.
 - One checkout runs one stack. For a second stack, use a second checkout with
   other names in `.env`.
-- Windows Docker Desktop, a completed Tailscale enrolment, real mail delivery
+- Docker Desktop on Windows or Mac, a completed Tailscale enrolment, real mail delivery
   and recovery after a restart are not tested on this path. Test them on a pilot
   before you rely on it.

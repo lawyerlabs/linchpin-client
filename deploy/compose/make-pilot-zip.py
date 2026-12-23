@@ -16,7 +16,7 @@ FILES += [ROOT / name for name in ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE")]
 def environment(image):
     """desktop.env, but with a fixed image that Docker downloads."""
     text = (HERE / "desktop.env").read_text()
-    text = text.replace("# Docker Desktop settings. Copy this file to .env. It holds no secrets.",
+    text = text.replace("# Guided setup settings. Copy this file to .env. It holds no secrets.",
                         "# Linchpin settings. This file holds no secrets.")
     text = text.replace(":compose.build.yaml", "")
     return re.sub(r"^LINCHPIN_IMAGE=.*$", f"LINCHPIN_IMAGE={image}\nLINCHPIN_PULL_POLICY=missing", text, flags=re.M)

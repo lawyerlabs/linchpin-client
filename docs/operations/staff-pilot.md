@@ -1,6 +1,6 @@
 # Publish the staff pilot
 
-The workflow `.github/workflows/staff-pilot.yml` makes the pilot for Docker Desktop:
+The workflow `.github/workflows/staff-pilot.yml` makes the pilot for Docker on Windows, Mac and Linux:
 
 - One image for Intel/AMD and ARM: `ghcr.io/lawyerlabs/linchpin-pilot/staff`.
 - One download, `linchpin-staff-<version>.zip`. It names the exact Linchpin image and the exact official Tailscale image. A firm needs no Git and builds nothing.
