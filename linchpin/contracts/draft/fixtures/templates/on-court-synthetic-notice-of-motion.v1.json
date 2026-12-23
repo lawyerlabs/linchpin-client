@@ -120,7 +120,7 @@
         "reviewer": "Synthetic Reviewer",
         "date": "2026-12-23",
         "template_version": 1,
-        "content_sha256": "66794dd7cc963b45dbf13a71ebd5809d25dfd9ae12fc9311831cbbd793e4ed61"
+        "content_sha256": "a83900bdca37f7c227e5eb82b93754f868d3d96d3a56f97edfc8e43054698fce"
       }
     }
   },
@@ -128,7 +128,7 @@
     {
       "slug": "on-court-synthetic-notice-of-motion-opening",
       "kind": "paragraph",
-      "text": "[SYNTHETIC] The {{moving_party}} will make a motion on {{hearing_date}} at {{hearing_time}}.",
+      "text": "[SYNTHETIC] The {{moving_party}} will make a motion at {{hearing_time}} on {{hearing_date}}.",
       "locked": true,
       "numbered": false,
       "include": "always"

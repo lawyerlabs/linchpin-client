@@ -187,31 +187,20 @@ fn signature_blocks(input: &Input, values: &Resolved, ids: &mut Ids) -> Result<B
 }
 
 fn jurat_blocks(input: &Input, values: &Resolved, ids: &mut Ids) -> Result<Blocks, Refused> {
-    // The first word follows the oath choice; with no choice both words are offered.
-    let wording = input.contract.part("jurat").and_then(|p| p.version(1)).and_then(|v| v.wording.get("oath"));
-    let word = values.choices.get("oath").and_then(|id| wording?.get(id)).map_or("SWORN/AFFIRMED", String::as_str);
+    let version = input.contract.part("jurat").and_then(|p| p.version(1)).ok_or_else(|| Refused::new("layout_version", "jurat"))?;
+    let words = |key: &str, id: &str| version.wording.get(key).and_then(|w| w.get(id)).map(String::as_str);
+    let chosen = |key: &str| values.choices.get(key).and_then(|id| words(key, id));
+    // With no oath choice both words are offered. With no method choice the jurat is for a meeting in person.
+    let word = chosen("oath").unwrap_or("SWORN/AFFIRMED");
+    let statement = chosen("oath_method").or_else(|| words("oath_method", "in_person")).unwrap_or_default();
     let l = |s: &str| line(s, Align::Left, CharProps::default());
-    let blocks = vec![
-        para_block(l("")),
-        table(
-            vec![vec![
-                cell(vec![
-                    l(&format!("{word} before me at the ______________")),
-                    l("of ______________________________,"),
-                    l("in the Province of Ontario,"),
-                    l("on ______________________________."),
-                    l(""),
-                    l("__________________________________"),
-                    l("Commissioner for Taking Affidavits"),
-                    l("(or as may be)"),
-                ]),
-                cell(vec![l(""), l(""), l(""), l(""), l("__________________________________"), l("(Signature of deponent)")]),
-            ]],
-            vec![234.0, 234.0],
-            no_lines(),
-        ),
-        para_block(l("")),
-    ];
+    let mut commissioner: Vec<Paragraph> = format!("{word} {statement}").lines().map(l).collect();
+    commissioner.push(l(""));
+    // The two signature lines are beside each other.
+    let mut deponent: Vec<Paragraph> = commissioner.iter().map(|_| l("")).collect();
+    commissioner.extend(["__________________________________", "Commissioner for Taking Affidavits", "(or as may be)"].map(l));
+    deponent.extend(["__________________________________", "(Signature of deponent)"].map(l));
+    let blocks = vec![para_block(l("")), table(vec![vec![cell(commissioner), cell(deponent)]], vec![234.0, 234.0], no_lines()), para_block(l(""))];
     Ok(part("jurat", blocks, ids))
 }
 

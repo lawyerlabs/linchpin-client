@@ -322,7 +322,7 @@ mod tests {
             ("\"key\": \"court_location\"", "\"key\": \"first_role\"", "first_role"),
             ("{\"proceeding_type\": [\"application\"]}", "{\"proceeding_type\": [\"appeal\"]}", "application_under"),
             ("{\"proceeding_type\": [\"application\"]}", "{\"lawyer_for\": [\"application\"]}", "application_under"),
-            ("{\"oath\": {\"swear\"", "{\"court_name\": {\"swear\"", "jurat.wording.court_name"),
+            ("\"oath\": {\"swear\"", "\"court_name\": {\"swear\"", "jurat.wording.court_name"),
             ("\"key\": \"lawyer_for\"", "\"key\": \"client\"", "signature_block.lawyer_for"),
         ] {
             assert!(CONTRACT.contains(from), "{from}");

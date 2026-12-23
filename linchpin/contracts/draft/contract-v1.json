@@ -155,8 +155,15 @@
         {
           "version": 1,
           "fields": [],
-          "by_hand": ["place", "date", "commissioner_signature", "deponent_signature"],
-          "wording": {"oath": {"swear": "SWORN", "affirm": "AFFIRMED"}}
+          "by_hand": ["name", "place", "date", "commissioner_signature", "deponent_signature"],
+          "wording": {
+            "oath": {"swear": "SWORN", "affirm": "AFFIRMED"},
+            "oath_method": {
+              "in_person": "before me\nat the ____________________________\nof _______________________________,\nin the Province of Ontario,\non _______________________________.",
+              "video_same_place": "by ______________\n(name of deponent)\nat the ____________________________\nof _______________________________,\nin the ____________________________\nof _______________________________,\nbefore me on ______________________\nin accordance with O. Reg. 431/20,\nAdministering Oath or Declaration\nRemotely.",
+              "video_other_place": "by ______________\n(name of deponent)\nof the ____________________________\nof _______________________________,\nin the ____________________________\nof _______________________________,\nbefore me\nat the ____________________________\nof _______________________________,\nin the ____________________________\nof _______________________________,\non _______________________________\nin accordance with O. Reg. 431/20,\nAdministering Oath or Declaration\nRemotely."
+            }
+          }
         }
       ]
     },

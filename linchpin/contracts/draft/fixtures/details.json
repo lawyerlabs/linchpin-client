@@ -5,6 +5,7 @@
     "deponent_connection": "connected",
     "deponent_capacity": "the Plaintiff",
     "oath": "affirm",
+    "oath_method": "in_person",
     "source_name": "Synthetic Source"
   },
   "notice_of_motion": {

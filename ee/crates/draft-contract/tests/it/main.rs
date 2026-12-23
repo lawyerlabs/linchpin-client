@@ -122,7 +122,7 @@ fn the_code_and_the_contract_name_no_document() {
 #[test]
 fn layout_parts_list_what_people_complete_on_paper() {
     let c = Contract::load().unwrap();
-    assert_eq!(c.part("jurat").unwrap().version(1).unwrap().by_hand, ["place", "date", "commissioner_signature", "deponent_signature"]);
+    assert_eq!(c.part("jurat").unwrap().version(1).unwrap().by_hand, ["name", "place", "date", "commissioner_signature", "deponent_signature"]);
     assert!(c.part("signature_block").unwrap().version(1).unwrap().by_hand.contains(&"lawyer_signature".to_string()));
 }
 
