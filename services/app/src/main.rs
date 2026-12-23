@@ -197,8 +197,8 @@ fn main() -> ExitCode {
     let licence = match config.licence {
         None => None,
         Some(ref lc) => {
-            if config.plan.as_ref().is_none_or(|p| p.admission.is_none()) {
-                return fail("licence requires plan.admission to also be configured");
+            if config.plan.as_ref().is_none_or(|p| p.admission.is_none()) && config.plugins.is_none() {
+                return fail("licence requires plan.admission or plugins to also be configured");
             }
             if !lc.origin.starts_with("https://") {
                 return fail("licence.origin must be an https:// URL");
@@ -342,6 +342,7 @@ fn build_plugins(
         exchange: std::sync::Arc::new(bridge("credential_file", &pc.credential_file, plugins::AUDIENCE)?),
         staff,
         forward: std::sync::Arc::new(linchpin_app::share::HttpForward::with_limit(&pc.origin, plugins::MAX_REPLY)),
+        not_activated: Default::default(),
     }))
 }
 

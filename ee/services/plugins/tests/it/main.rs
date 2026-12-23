@@ -1,3 +1,5 @@
+mod receipt;
+
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -61,6 +63,9 @@ impl Boundary for Synthetic {
         Ok(user.into())
     }
 
+    fn install_receipt(&self, _: &str) -> Outcome<()> {
+        Err(Failure::Unavailable)
+    }
     fn require_active_module(&self) -> Outcome<()> {
         if !self.0.active.load(SeqCst) {
             return Err(Failure::Inactive);
@@ -421,6 +426,9 @@ struct CanliiBoundary {
 impl Boundary for CanliiBoundary {
     fn authenticate(&self, bearer: &str, operation: PluginOperation, phase: Phase) -> Outcome<String> {
         Synthetic(self.flags.clone()).authenticate(bearer, operation, phase)
+    }
+    fn install_receipt(&self, _: &str) -> Outcome<()> {
+        Err(Failure::Unavailable)
     }
     fn require_active_module(&self) -> Outcome<()> {
         Synthetic(self.flags.clone()).require_active_module()
@@ -1330,7 +1338,9 @@ async fn backup_restore_preserves_approvals_keys_and_receipt() {
     };
     add("plugins.sqlite", &stage.path().join("plugins.sqlite"));
     let receipt_path = stage.path().join("module-receipt");
-    std::fs::write(&receipt_path, &receipt).unwrap();
+    linchpin_plugins_service::receipt::ReceiptFile::new(receipt_path.clone(), DEPLOYMENT.into(), [("lm1-test-1".into(), public_key)].into())
+        .install(&receipt)
+        .unwrap();
     add("module-receipt", &receipt_path);
     for file in std::fs::read_dir(db.parent().unwrap().join("plugin-keys")).unwrap() {
         let file = file.unwrap();

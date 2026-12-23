@@ -1,0 +1,116 @@
+//! The Runtime's on-disk LM1 receipt. No grant or verification result is cached.
+use crate::{Failure, Outcome, WIRE_LIMIT};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use linchpin_auth_client::entitlement::{ModuleGrant, ModuleId, Validity, verify_module};
+use std::{
+    collections::BTreeMap,
+    fs::{File, OpenOptions},
+    io::{ErrorKind, Read, Write},
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+pub struct ReceiptFile {
+    path: PathBuf,
+    deployment: String,
+    keys: BTreeMap<String, [u8; 32]>,
+    installs: Mutex<()>,
+}
+
+impl ReceiptFile {
+    pub fn new(path: PathBuf, deployment: String, keys: BTreeMap<String, [u8; 32]>) -> Self {
+        Self { path, deployment, keys, installs: Mutex::new(()) }
+    }
+
+    fn verify(&self, raw: &str) -> Outcome<ModuleGrant> {
+        verify_module(raw, &self.deployment, chrono::Utc::now().timestamp(), |id| self.keys.get(id).copied()).map_err(|_| Failure::Invalid)
+    }
+
+    /// Only an absent file is missing. Other I/O errors block replacement too.
+    fn read(&self) -> Outcome<Option<Vec<u8>>> {
+        let file = match File::open(&self.path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(Failure::Unavailable),
+        };
+        let mut raw = Vec::new();
+        file.take(WIRE_LIMIT as u64 + 1).read_to_end(&mut raw).map_err(|_| Failure::Unavailable)?;
+        Ok(Some(raw))
+    }
+
+    pub fn require_active(&self) -> Outcome<()> {
+        let raw = self.read()?.ok_or(Failure::NotActivated)?;
+        let raw = std::str::from_utf8(&raw).map_err(|_| Failure::Unavailable)?;
+        let grant = self.verify(raw.trim()).map_err(|_| Failure::Unavailable)?;
+        if grant.module != ModuleId::ExternalPlugins {
+            return Err(Failure::Unavailable);
+        }
+        if grant.validity == Validity::Current { Ok(()) } else { Err(Failure::Inactive) }
+    }
+
+    pub fn install(&self, raw: &str) -> Outcome<()> {
+        let _guard = self.installs.lock().map_err(|_| Failure::Unavailable)?;
+        let grant = self.verify(raw)?;
+        if grant.module != ModuleId::ExternalPlugins || grant.validity != Validity::Current {
+            return Err(Failure::Invalid);
+        }
+        if let Some(installed) = self.read()?
+            && let Ok(text) = std::str::from_utf8(&installed)
+            && let Ok(old) = self.verify(text.trim())
+        {
+            if grant.revision < old.revision || (grant.revision == old.revision && raw != text) {
+                return Err(Failure::Rejected);
+            }
+            if grant.revision == old.revision {
+                return Ok(());
+            }
+        }
+        self.replace(raw.as_bytes()).map_err(|_| Failure::Unavailable)
+    }
+
+    fn replace(&self, raw: &[u8]) -> std::io::Result<()> {
+        let parent = self.path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let name = self.path.file_name().ok_or_else(|| std::io::Error::other("receipt path has no filename"))?;
+        let mut prefix = name.to_os_string();
+        prefix.push(".install-");
+        // Only our reserved, random file names are leftovers. Never follow a link.
+        for entry in std::fs::read_dir(parent)? {
+            let entry = entry?;
+            if let Some(suffix) = entry.file_name().as_encoded_bytes().strip_prefix(prefix.as_encoded_bytes())
+                && suffix.len() == 32
+                && suffix.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                && !entry.file_type()?.is_dir()
+            {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+        // Random, create-new names cannot be blocked by a file left by a crash.
+        let mut random = [0; 24];
+        getrandom::fill(&mut random).map_err(|_| std::io::Error::other("random source unavailable"))?;
+        let mut name = prefix;
+        name.push(URL_SAFE_NO_PAD.encode(random));
+        let temporary = parent.join(name);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        let temporary = Temporary(temporary);
+        file.write_all(raw)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary.0, &self.path)?;
+        File::open(parent)?.sync_all()
+    }
+}
+
+/// Remove only the file created by this attempt, including on a write failure.
+struct Temporary(PathBuf);
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}

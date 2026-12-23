@@ -19,7 +19,10 @@ use linchpin_auth_client::{Error as AuthError, Secret, members::Member};
 use linchpin_plugin_contract::{Backend, Effect, Manifest};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 const HOME: &str = "/app/admin/plugins";
 const AVAILABLE: &str = "/app/admin/plugins/available";
@@ -45,12 +48,38 @@ pub struct PluginState {
     /// Session exchange for the staff audience. Without it, there are no staff plugin pages.
     pub staff: Option<Arc<dyn PluginExchange>>,
     pub forward: Arc<dyn PluginForward>,
+    /// Unknown after restart shows navigation. Only a known missing receipt hides it.
+    pub not_activated: AtomicBool,
+}
+
+impl PluginState {
+    pub(super) fn observe(&self, path: &str, reply: &Reply) {
+        let missing = if path == SERVICE && reply.status == 200 {
+            serde_json::from_slice::<Inventory>(&reply.body).ok().map(|inventory| inventory.activation == Activation::NotActivated)
+        } else {
+            match (reply.status, error_code(&reply.body).as_deref()) {
+                (503, Some("module_not_activated")) => Some(true),
+                (503, Some("module_inactive" | "unavailable")) => Some(false),
+                _ if (200..300).contains(&reply.status) && (path.starts_with("/staff/") || path == "/management/v1/receipt") => Some(false),
+                _ => None,
+            }
+        };
+        if let Some(missing) = missing {
+            self.not_activated.store(missing, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn staff_visible(&self) -> bool {
+        self.staff.is_some() && !self.not_activated.load(Ordering::Relaxed)
+    }
 }
 
 pub fn routes() -> Router<AppState> {
     let small = || DefaultBodyLimit::max(SMALL_LIMIT);
     Router::new()
         .route(HOME, get(installed))
+        .route("/app/admin/plugins/activate", post(activate_module).layer(small()))
+        .route("/app/admin/plugins/receipt", post(fetch_module).layer(small()))
         .route(AVAILABLE, get(available))
         .route(AUDIT, get(audit))
         .route(UPLOAD, get(upload_form).post(upload).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
@@ -111,7 +140,9 @@ impl Admin {
     }
 
     fn respond(&self, status: StatusCode, heading: &str, body: &str) -> Response {
-        framed(status, self.title, heading, &self.shell, body, &self.headers, &self.session)
+        let mut shell = self.shell.clone();
+        shell.plugins = self.plugins.staff_visible();
+        framed(status, self.title, heading, &shell, body, &self.headers, &self.session)
     }
 
     fn show(&self, body: &str) -> Response {
@@ -153,7 +184,8 @@ impl Admin {
     }
 
     async fn send(&self, op: Op, method: Method, path: String, body: Vec<u8>) -> Result<Vec<u8>, Fail> {
-        let request = Upstream { method, path, content_type: "application/json", bearer: String::new(), headers: vec![], body: body.into() };
+        let request =
+            Upstream { method, path: path.clone(), content_type: "application/json", bearer: String::new(), headers: vec![], body: body.into() };
         let reply = deliver(&self.plugins.exchange, &self.plugins.forward, &self.session, request).await.map_err(|error| {
             let status = StatusCode::SERVICE_UNAVAILABLE;
             match error {
@@ -168,6 +200,7 @@ impl Admin {
                 Undelivered::Forward(ForwardError::TooLarge) => op.unexpected(),
             }
         })?;
+        self.plugins.observe(&path, &reply);
         if (200..300).contains(&reply.status) { Ok(reply.body) } else { Err(op.refused(&reply.body)) }
     }
 
@@ -350,7 +383,7 @@ impl Op {
                     _ => "The plugin service rejected this change. Check the package state before you try again.",
                 },
             ),
-            "module_inactive" => (
+            "module_not_activated" | "module_inactive" => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "External Plugins has no current activation. Nothing was changed. You can still disable, uninstall, delete keys and remove access.",
             ),
@@ -378,10 +411,12 @@ impl Op {
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 enum Activation {
     Active,
-    Inactive,
+    NotActivated,
+    #[serde(alias = "inactive")]
+    Expired,
     #[serde(other)]
     Unavailable,
 }
@@ -390,12 +425,13 @@ impl Activation {
     fn notice(self) -> String {
         let text = match self {
             Self::Active => return String::new(),
-            Self::Inactive => "Paused: External Plugins is not activated, or its activation has expired. Plugins do not run.",
+            Self::NotActivated => "Not activated: enter an activation code to use External Plugins.",
+            Self::Expired => "Expired: External Plugins activation has expired. Plugins do not run.",
             Self::Unavailable => "Unavailable: the activation receipt cannot be read or is not valid. Plugins do not run.",
         };
         format!(
             "<p role=\"status\">{text} Keys, approvals and access are kept. You can disable, uninstall, delete keys and remove access. \
-             Install, enable, key changes and new access are not offered. The deployment operator installs the activation receipt on the server.</p>"
+             Install, enable, key changes and new access are not offered. Use the activation controls on the Installed page.</p>"
         )
     }
 }
@@ -530,7 +566,8 @@ fn installed_status(activation: Activation, state: InstallState, detail: Option<
     }
     match (state, activation) {
         (InstallState::Ready, Activation::Active) => {}
-        (InstallState::Ready, Activation::Inactive) => return "Paused: activation expired or missing",
+        (InstallState::Ready, Activation::NotActivated) => return "Not activated",
+        (InstallState::Ready, Activation::Expired) => return "Paused: activation expired",
         (InstallState::Ready, Activation::Unavailable) => return "Unavailable",
         _ => return state.label(),
     }
@@ -550,7 +587,16 @@ fn installed_status(activation: Activation, state: InstallState, detail: Option<
 
 async fn installed(State(s): State<AppState>, headers: HeaderMap) -> Page {
     let admin = Admin::open(&s, headers, "External Plugins", false).await?;
-    let inventory = admin.inventory().await.map_err(|fail| admin.fail(fail))?;
+    let inventory = match admin.inventory().await {
+        Ok(inventory) => inventory,
+        Err(fail) => {
+            return Ok(admin.respond(fail.status, admin.title, &format!("{}{}", alert(fail.message), activation_controls(s.licence.is_some()))));
+        }
+    };
+    installed_page(&admin, &inventory, s.licence.is_some(), StatusCode::OK, "").await
+}
+
+async fn installed_page(admin: &Admin, inventory: &Inventory, configured: bool, status: StatusCode, notice: &str) -> Page {
     let mut rows = String::new();
     for entry in inventory.packages.iter().filter(|entry| entry.state.installed()) {
         let detail = admin.detail(&entry.package, &entry.digest).await.ok();
@@ -566,12 +612,122 @@ async fn installed(State(s): State<AppState>, headers: HeaderMap) -> Page {
         ));
     }
     let list = if rows.is_empty() { "<p>No plugins are installed.</p>".to_owned() } else { format!("<ul>{rows}</ul>") };
-    Ok(admin.show(&format!(
-        "{}<section class=\"card\" aria-labelledby=\"h-installed\"><h2 id=\"h-installed\">Installed</h2>{list}</section>\
+    Ok(admin.respond(
+        status,
+        admin.title,
+        &format!(
+            "{notice}{}{}<section class=\"card\" aria-labelledby=\"h-installed\"><h2 id=\"h-installed\">Installed</h2>{list}</section>\
          <p><a href=\"{AUDIT}\" download>Download the audit list</a> (JSON, latest 500 events)</p>{}",
-        inventory.activation.notice(),
-        integrations()
-    )))
+            inventory.activation.notice(),
+            activation_controls(configured),
+            integrations()
+        ),
+    ))
+}
+
+// Both controls stay available in every activation state, including active.
+fn activation_controls(configured: bool) -> String {
+    if !configured {
+        return "<p role=\"status\">The deployment operator must configure licence delivery before you can activate or renew External Plugins.</p>"
+            .to_owned();
+    }
+    format!(
+        "<section class=\"card\" aria-labelledby=\"h-activation\"><h2 id=\"h-activation\">Activate or renew External Plugins</h2>\
+         <form method=\"post\" action=\"{HOME}/activate\"><p><label for=\"activation-code\">Activation code</label></p>\
+         <p><input id=\"activation-code\" name=\"code\" type=\"text\" required maxlength=\"256\" autocomplete=\"off\" spellcheck=\"false\"></p>\
+         <p><button type=\"submit\">Activate or renew</button></p></form>\
+         <form method=\"post\" action=\"{HOME}/receipt\"><p><button type=\"submit\">Get the current receipt</button></p></form>\
+         <p>Get the current receipt after a lost answer. It does not renew the term. Retrying the same code also returns the current receipt without adding time.</p></section>"
+    )
+}
+
+async fn activate_module(State(s): State<AppState>, headers: HeaderMap, form: Submitted<Vec<(String, String)>>) -> Page {
+    module_action(s, headers, form, false).await
+}
+
+async fn fetch_module(State(s): State<AppState>, headers: HeaderMap, form: Submitted<Vec<(String, String)>>) -> Page {
+    module_action(s, headers, form, true).await
+}
+
+async fn module_action(s: AppState, headers: HeaderMap, submitted: Submitted<Vec<(String, String)>>, fetch: bool) -> Page {
+    use crate::licence::LicenceError;
+    let admin = Admin::open(&s, headers, "External Plugins", true).await?;
+    let Some(licence) = s.licence.as_ref() else {
+        return Ok(admin.respond(StatusCode::SERVICE_UNAVAILABLE, admin.title, &activation_controls(false)));
+    };
+    let values = admin.form(submitted)?;
+    let code = match (fetch, values.as_slice()) {
+        (true, []) => None,
+        (false, [(name, code)]) if name == "code" => Some(code.trim().to_owned()),
+        _ => return Err(admin.stop(StatusCode::BAD_REQUEST, "The form was not accepted.")),
+    };
+    if code
+        .as_ref()
+        .is_some_and(|code| code.is_empty() || code.len() > 256 || !code.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-')))
+    {
+        return Err(admin.stop(StatusCode::BAD_REQUEST, "Enter a valid activation code."));
+    }
+    let inventory = admin.inventory().await.map_err(|fail| admin.fail(fail))?;
+    let authority = licence.authority.clone();
+    let result = tokio::task::spawn_blocking(move || match code {
+        Some(code) => authority.activate_external_plugins(&code),
+        None => authority.fetch_external_plugins(),
+    })
+    .await
+    .unwrap_or(Err(LicenceError::Unavailable));
+    let (status, message) = match result {
+        Ok(receipt) => {
+            let path = "/management/v1/receipt";
+            let request = Upstream {
+                method: Method::Put,
+                path: path.to_owned(),
+                content_type: "application/json",
+                bearer: String::new(),
+                headers: vec![],
+                body: json!({"receipt": receipt.receipt}).to_string().into_bytes().into(),
+            };
+            let installed = deliver(&admin.plugins.exchange, &admin.plugins.forward, &admin.session, request).await;
+            if let Ok(reply) = &installed {
+                admin.plugins.observe(path, reply);
+            }
+            match installed {
+                Ok(Reply { status: 204, ref body }) if body.is_empty() => {
+                    (StatusCode::OK, "The current receipt was installed. External Plugins is active.")
+                }
+                _ => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    if fetch {
+                        "The licensing service returned a receipt. Its install is not confirmed. Use Get the current receipt to try the install again."
+                    } else {
+                        "The licensing service accepted the code and returned a receipt. Its install is not confirmed. Use Get the current receipt to finish."
+                    },
+                ),
+            }
+        }
+        Err(LicenceError::CodeRefused) => (
+            StatusCode::FORBIDDEN,
+            "The activation code or the deployment credential was refused. Check the code, or ask the deployment operator to check the linked credential.",
+        ),
+        Err(LicenceError::NotLinked | LicenceError::CredentialMismatch) => (
+            StatusCode::FORBIDDEN,
+            "This deployment has no linked receipt, or its credential was refused. Ask the deployment operator to check its enrolment.",
+        ),
+        Err(LicenceError::NotRenewable) => {
+            (StatusCode::CONFLICT, "Renewal would exceed the five-year term limit. Use Get the current receipt, or contact support.")
+        }
+        Err(LicenceError::RateLimited) => (StatusCode::TOO_MANY_REQUESTS, "Too many requests. Wait a moment, then try again."),
+        Err(LicenceError::Unavailable) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            if fetch {
+                "The licensing service is unavailable, or its answer was lost. Use Get the current receipt to try again."
+            } else {
+                "The licensing service did not return a usable answer. The code may already be used. Use Get the current receipt before you try a new code."
+            },
+        ),
+    };
+    let current = admin.inventory().await.unwrap_or(Inventory { activation: Activation::Unavailable, packages: inventory.packages });
+    let notice = format!("<p role=\"status\" tabindex=\"-1\" autofocus>{}</p>", html_escape(message));
+    installed_page(&admin, &current, true, status, &notice).await
 }
 
 /// The audit list as a file. It stays available without an active module.

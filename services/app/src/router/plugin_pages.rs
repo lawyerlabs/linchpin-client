@@ -48,6 +48,7 @@ struct Staff {
     shell: Shell,
     exchange: Arc<dyn PluginExchange>,
     forward: Arc<dyn PluginForward>,
+    plugins: Arc<super::plugins::PluginState>,
 }
 
 impl Staff {
@@ -59,14 +60,21 @@ impl Staff {
             let body = format!("<h1>Plugins</h1>{}", alert("Request refused. Cross-origin requests are not accepted."));
             return Err(Stop(Box::new(page(StatusCode::FORBIDDEN, "Plugins", "plugins", &shell, &body))));
         }
-        let configured = s.plugins.as_ref().and_then(|plugins| Some((plugins.staff.clone()?, plugins.forward.clone())));
-        let Some((exchange, forward)) = configured else { return Err(Stop(Box::new(missing(&shell)))) };
-        Ok(Self { headers, session, shell, exchange, forward })
+        let Some(plugins) = s.plugins.clone() else { return Err(Stop(Box::new(missing(&shell)))) };
+        let Some(exchange) = plugins.staff.clone() else { return Err(Stop(Box::new(missing(&shell)))) };
+        let forward = plugins.forward.clone();
+        Ok(Self { headers, session, shell, exchange, forward, plugins })
     }
 
     fn respond(&self, status: StatusCode, heading: &str, body: &str) -> axum::response::Response {
         let main = format!("<h1>{}</h1>{body}", html_escape(heading));
-        navigation(page(status, "Plugins", "plugins", &self.shell, &main), &self.headers, &session_tag(&self.session))
+        navigation(page(status, "Plugins", "plugins", &self.current_shell(), &main), &self.headers, &session_tag(&self.session))
+    }
+
+    fn current_shell(&self) -> Shell {
+        let mut shell = self.shell.clone();
+        shell.plugins = self.plugins.staff_visible();
+        shell
     }
 
     fn stop(&self, status: StatusCode, message: &str) -> Stop {
@@ -75,8 +83,10 @@ impl Staff {
     }
 
     async fn send(&self, method: Method, path: String, body: String, headers: Vec<(&'static str, String)>) -> Result<Reply, Undelivered> {
-        let request = Upstream { method, path, content_type: "application/json", bearer: String::new(), headers, body: body.into() };
-        deliver(&self.exchange, &self.forward, &self.session, request).await
+        let request = Upstream { method, path: path.clone(), content_type: "application/json", bearer: String::new(), headers, body: body.into() };
+        let reply = deliver(&self.exchange, &self.forward, &self.session, request).await?;
+        self.plugins.observe(&path, &reply);
+        Ok(reply)
     }
 
     /// Reads a list or a manifest. This never reaches a plugin backend.
@@ -93,6 +103,7 @@ impl Staff {
             return serde_json::from_slice(&reply.body).map_err(|_| unexpected());
         }
         Err(match error_code(&reply) {
+            Some("module_not_activated") => Stop(Box::new(missing(&self.current_shell()))),
             // The service answers `unavailable` when it cannot verify the activation.
             Some("module_inactive" | "unavailable") => self.stop(unavailable, PAUSED),
             // The same answer for an unknown plugin and for one without access.
@@ -451,6 +462,9 @@ async fn submit(State(s): State<AppState>, headers: HeaderMap, Path(package): Pa
         },
         (_, Effect::Read) => return Err(refused()),
     };
+    if staff.plugins.not_activated.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(Stop(Box::new(missing(&staff.current_shell()))));
+    }
     show(Some((action.id(), notice)), None)
 }
 
@@ -549,7 +563,7 @@ fn error_code(reply: &Reply) -> Option<&'static str> {
     struct Code {
         code: String,
     }
-    const CODES: [(u16, &str); 11] = [
+    const CODES: [(u16, &str); 12] = [
         (400, "invalid_input"),
         (401, "not_authorized"),
         (403, "not_authorized"),
@@ -557,6 +571,7 @@ fn error_code(reply: &Reply) -> Option<&'static str> {
         (404, "operation_unavailable"),
         (409, "rejected"),
         (409, "plugin_changed"),
+        (503, "module_not_activated"),
         (503, "module_inactive"),
         (503, "setup_required"),
         (503, "unavailable"),

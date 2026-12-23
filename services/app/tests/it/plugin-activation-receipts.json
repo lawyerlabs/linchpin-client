@@ -1,0 +1,9 @@
+{
+  "provenance": "Synthetic Ed25519 receipts generated for lawyerlabs/linchpin-ops#103. Public key and signed test tokens only. Current tokens expire 2031-01-01. No production material.",
+  "deployment": "33333333-3333-4333-8333-333333333333",
+  "key_id": "lm1-activation-test",
+  "public_key": "XzPLwCDnz-IZRpviCVX417iMlnNs68w60nyhp-8pmA8",
+  "first": "LM1.lm1-activation-test.eyJpbnN0YWxsYXRpb25faWQiOiIzMzMzMzMzMy0zMzMzLTQzMzMtODMzMy0zMzMzMzMzMzMzMzMiLCJtb2R1bGUiOiJleHRlcm5hbF9wbHVnaW5zIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTc2NzIyNTYwMCwiZXhwaXJlc19hdCI6MTkyNDk5MjAwMH0.oEopgmdiozzoTYeK2BJY7V7sBvXYy8wMIaTy7_0v5gei5uN3yXdiLEb_zkM0xbklPsXPR4f9072wX8sX9AoaDQ",
+  "expired": "LM1.lm1-activation-test.eyJpbnN0YWxsYXRpb25faWQiOiIzMzMzMzMzMy0zMzMzLTQzMzMtODMzMy0zMzMzMzMzMzMzMzMiLCJtb2R1bGUiOiJleHRlcm5hbF9wbHVnaW5zIiwicmV2aXNpb24iOjIsImlzc3VlZF9hdCI6MTczNTY4OTYwMCwiZXhwaXJlc19hdCI6MTc2NzIyNTYwMH0.tU83la8A0f8idFqVJuly1OMAv0ynQ9mv-5nyuF5X425kJ73FgOIsi7JtYacfPuZtqZMkIfhY1MvUIQgaS_IJDw",
+  "renewed": "LM1.lm1-activation-test.eyJpbnN0YWxsYXRpb25faWQiOiIzMzMzMzMzMy0zMzMzLTQzMzMtODMzMy0zMzMzMzMzMzMzMzMiLCJtb2R1bGUiOiJleHRlcm5hbF9wbHVnaW5zIiwicmV2aXNpb24iOjMsImlzc3VlZF9hdCI6MTc2NzIyNTYwMCwiZXhwaXJlc19hdCI6MTkyNDk5MjAwMH0.gFtWQS1Uicv7LVkptMt9WJ_iCftVi6z2ZWgGCbCugSpRAQ5NqtS_OXpys5Pm_aR0Q9TeDg5AREn-G-YDN6bZCA"
+}

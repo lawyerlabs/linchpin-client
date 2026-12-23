@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 pub fn routes(service: Arc<Service>) -> Router {
     Router::new()
+        .route("/management/v1/receipt", put(install_receipt))
         .route("/management/v1/packages", get(inventory).post(upload))
         .route("/management/v1/packages/{package}/{digest}", get(package_detail))
         .route("/management/v1/packages/{package}/access", get(access_list))
@@ -74,6 +75,7 @@ fn failure(error: Failure) -> Response {
         Failure::Denied => (403, "not_authorized"),
         Failure::NotFound => (404, "not_found"),
         Failure::NotReady => (404, "operation_unavailable"),
+        Failure::NotActivated => (503, "module_not_activated"),
         Failure::Inactive => (503, "module_inactive"),
         Failure::Rejected => (409, "rejected"),
         Failure::Changed => (409, "plugin_changed"),
@@ -92,6 +94,12 @@ fn reply(status: u16, value: Value) -> Response {
 
 fn change() -> Response {
     (StatusCode::NO_CONTENT, [(header::CACHE_CONTROL, "no-store")]).into_response()
+}
+
+async fn install_receipt(State(service): State<Arc<Service>>, req: Request) -> Response {
+    let (parts, stream) = req.into_parts();
+    let data = body(&parts.headers, stream).await;
+    response(move || service.install_receipt(&bearer(&parts.headers)?, data).map(|()| change())).await
 }
 
 async fn inventory(State(service): State<Arc<Service>>, headers: HeaderMap) -> Response {

@@ -220,7 +220,7 @@ impl Members for Directory {
 
 fn app(forward: Arc<dyn PluginForward>) -> AppState {
     let mut state = make_state(true);
-    state.plugins = Some(Arc::new(PluginState { exchange: Arc::new(Exchange), staff: None, forward }));
+    state.plugins = Some(Arc::new(PluginState { not_activated: Default::default(), exchange: Arc::new(Exchange), staff: None, forward }));
     state.members = Some(Arc::new(Directory));
     state
 }
@@ -278,6 +278,8 @@ fn every_route(package: &str, digest: &str, secret: &str) -> Vec<(&'static str, 
         ("GET", "/app/admin/plugins/available".into(), String::new()),
         ("GET", "/app/admin/plugins/upload".into(), String::new()),
         ("GET", "/app/admin/plugins/audit".into(), String::new()),
+        post("/app/admin/plugins/activate".into(), "code=synthetic".into()),
+        post("/app/admin/plugins/receipt".into(), String::new()),
         post("/app/admin/plugins/upload".into(), format!("manifest={}", encode(&raw("existing_read")))),
         ("GET", base.clone(), String::new()),
         ("GET", format!("{base}/versions/{digest}"), String::new()),
@@ -433,7 +435,7 @@ async fn approval_is_refused_when_the_configuration_changes_after_the_review() {
             "The destination changed after you opened the review.",
         ),
         (|fake| fake.destination = None, StatusCode::CONFLICT, "No destination is configured for this package."),
-        (|fake| fake.activation = "inactive", StatusCode::SERVICE_UNAVAILABLE, "is not activated, or its activation has expired"),
+        (|fake| fake.activation = "inactive", StatusCode::SERVICE_UNAVAILABLE, "External Plugins activation has expired"),
         (|fake| fake.activation = "unavailable", StatusCode::SERVICE_UNAVAILABLE, "Unavailable: the activation receipt"),
         (|fake| fake.versions.clear(), StatusCode::NOT_FOUND, "That package was not found."),
     ];
@@ -532,7 +534,7 @@ async fn installed_status_names_the_specific_problem() {
         (Fake { unreadable: vec!["1"], ..base() }, "Status not available"),
         (Fake { key: "surprise", ..base() }, "Status not available"),
         (Fake { versions: vec![(low(), "disabled")], ..base() }, "Disabled"),
-        (Fake { activation: "inactive", ..base() }, "Paused: activation expired or missing"),
+        (Fake { activation: "inactive", ..base() }, "Paused: activation expired"),
         (Fake { uninstall_pending: true, ..base() }, "Uninstall not finished"),
         (Fake { uninstall_pending: true, activation: "inactive", ..base() }, "Uninstall not finished"),
         (Fake { activation: "unavailable", ..base() }, "Unavailable"),
@@ -769,6 +771,9 @@ pub mod real {
                 PluginOperation::Manage | PluginOperation::Inspect if bearer == DELEGATED => Ok("administrator".into()),
                 _ => Err(Failure::Denied),
             }
+        }
+        fn install_receipt(&self, _: &str) -> Outcome<()> {
+            Err(Failure::Unavailable)
         }
         fn require_active_module(&self) -> Outcome<()> {
             if self.0.load(SeqCst) { Ok(()) } else { Err(Failure::Inactive) }

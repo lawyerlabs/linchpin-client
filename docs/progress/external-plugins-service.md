@@ -40,6 +40,13 @@ Key routes (management only): `PUT /management/v1/packages/{id}/keys/{secret}` s
 
 Operator rule for CanLII: the container user ID must equal the owner of the key file. Start the CanLII container with the plugin service's user ID (`--user <uid>:<gid>`); the image default user 10001 cannot read the owner-only key file when the service runs with a different user ID and gets `setup_required` while a key is set. Mount the backend token in a separate directory from the key mount.
 
+`PUT /management/v1/receipt` takes `{"receipt":"…"}`. It checks management
+admission before it validates or installs the receipt. It also works before activation
+and after expiry. The service verifies LM1 against its configured deployment and
+keys, refuses older revisions, and replaces the owner-only file atomically.
+The folder of `receipt_file` must be writable by the service.
+See [activation and recovery](external-plugins-activation.md).
+
 The management routes use Auth's `linchpin:plugins:management` audience.
 `POST /management/v1/packages` takes a raw manifest and returns the package
 ID and digest. Submit the approval to

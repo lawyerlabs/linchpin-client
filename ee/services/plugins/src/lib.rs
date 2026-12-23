@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod http;
+pub mod receipt;
 pub mod runtime;
 mod store;
 mod vault;
@@ -30,6 +31,7 @@ pub enum Failure {
     NotFound,
     NotReady,
     Inactive,
+    NotActivated,
     Rejected,
     /// The caller showed another version or destination than the current one.
     Changed,
@@ -49,6 +51,7 @@ impl From<rusqlite::Error> for Failure {
 pub trait Boundary: Send + Sync + 'static {
     fn authenticate(&self, bearer: &str, operation: PluginOperation, phase: Phase) -> Outcome<String>;
     fn require_active_module(&self) -> Outcome<()>;
+    fn install_receipt(&self, receipt: &str) -> Outcome<()>;
     fn destination(&self, package: &str) -> Option<&str>;
     fn healthy(&self, package: &str) -> Outcome<()>;
     fn post(&self, package: &str, raw: &[u8]) -> Outcome<(u16, Vec<u8>)>;
@@ -111,7 +114,8 @@ impl Service {
         self.boundary.authenticate(bearer, PluginOperation::Inspect, Phase::Admission)?;
         let activation = match self.boundary.require_active_module() {
             Ok(()) => "active",
-            Err(Failure::Inactive) => "inactive",
+            Err(Failure::NotActivated) => "not_activated",
+            Err(Failure::Inactive) => "expired",
             Err(_) => "unavailable",
         };
         Ok(json!({"activation": activation, "packages": self.store.inventory()?}))
@@ -143,6 +147,23 @@ impl Service {
     fn audit_list(&self, bearer: &str) -> Outcome<Value> {
         self.boundary.authenticate(bearer, PluginOperation::Inspect, Phase::Admission)?;
         Ok(json!({"events": self.store.audit_list()?}))
+    }
+
+    fn install_receipt(&self, bearer: &str, data: Outcome<Vec<u8>>) -> Outcome<()> {
+        let actor = self.manage(bearer, false)?;
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Receipt {
+            receipt: String,
+        }
+        // Persist intent before touching the file; a crash can lose the final event.
+        self.store.audit(&actor, "external_plugins", None, "receipt_install_requested")?;
+        let result = (|| {
+            let input: Receipt = serde_json::from_slice(&data?).map_err(|_| Failure::Invalid)?;
+            self.boundary.install_receipt(&input.receipt)
+        })();
+        self.store.audit(&actor, "external_plugins", None, if result.is_ok() { "receipt_installed" } else { "receipt_install_refused" })?;
+        result
     }
 
     fn upload(&self, bearer: &str, raw: &[u8]) -> Outcome<Value> {
