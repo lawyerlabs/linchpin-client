@@ -29,6 +29,9 @@ const AUDIT: &str = "/app/admin/plugins/audit";
 const PACKAGES: &str = "/app/admin/plugins/packages";
 const SERVICE: &str = "/management/v1/packages";
 
+const UNINSTALL_PENDING: &str =
+    "An uninstall of this package started and did not finish. Uninstall the installed version again before you approve or enable a version.";
+
 const MAX_MANIFEST: usize = 32 * 1024;
 /// A browser sends each line end as `%0D%0A`, six bytes for one.
 const UPLOAD_LIMIT: usize = 6 * MAX_MANIFEST + 1024;
@@ -705,6 +708,7 @@ fn review_body(admin: &Admin, package: &str, digest: &str, review: &Review) -> S
         (false, _) => "Not approved for the current configuration.",
     };
     let state = match detail.state {
+        InstallState::Ready | InstallState::Disabled if detail.uninstall_pending => "Uninstall not finished.",
         InstallState::Ready => "Installed and enabled.",
         InstallState::Disabled => "Installed and disabled.",
         InstallState::Removed => "Uninstalled.",
@@ -726,14 +730,12 @@ fn review_body(admin: &Admin, package: &str, digest: &str, review: &Review) -> S
     let keys =
         detail.secrets().iter().map(|secret| format!("{} ({}), {}", secret.label, secret.id, if secret.required { "required" } else { "optional" }));
 
-    let next = if review.activation != Activation::Active {
+    let next = if detail.uninstall_pending {
+        format!("<p role=\"status\">{UNINSTALL_PENDING}</p><p><a href=\"{PACKAGES}/{package}\">Open the installed package</a></p>")
+    } else if review.activation != Activation::Active {
         String::new()
     } else if detail.approval_current {
-        if detail.state == InstallState::Ready || detail.uninstall_pending {
-            String::new()
-        } else {
-            enable_form(package, digest, review.installed.as_deref())
-        }
+        if detail.state == InstallState::Ready { String::new() } else { enable_form(package, digest, review.installed.as_deref()) }
     } else {
         match review.approvable() {
             Err(reason) => format!("<p role=\"status\">{reason}</p>"),
@@ -749,8 +751,11 @@ fn review_body(admin: &Admin, package: &str, digest: &str, review: &Review) -> S
             },
         }
     };
-    let package_link =
-        if detail.state.installed() { format!("<p><a href=\"{PACKAGES}/{package}\">Open the installed package</a></p>") } else { String::new() };
+    let package_link = if detail.state.installed() && !detail.uninstall_pending {
+        format!("<p><a href=\"{PACKAGES}/{package}\">Open the installed package</a></p>")
+    } else {
+        String::new()
+    };
     format!(
         "{}<section class=\"card\" aria-labelledby=\"h-review\"><h2 id=\"h-review\">{}</h2>\
          <p>Publisher: private upload. Not reviewed by Linchpin.</p>\
@@ -813,6 +818,9 @@ async fn approve(
     let review = read_review(&admin, &package, &digest).await?;
     if review.activation != Activation::Active {
         return Ok(admin.respond(StatusCode::SERVICE_UNAVAILABLE, admin.title, &review.activation.notice()));
+    }
+    if review.detail.uninstall_pending {
+        return Err(admin.stop(StatusCode::CONFLICT, UNINSTALL_PENDING));
     }
     if review.approvable() != Ok(form.destination.as_str()) {
         let body = format!(

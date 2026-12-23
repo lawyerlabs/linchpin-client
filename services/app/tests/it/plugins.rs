@@ -474,6 +474,27 @@ async fn review_does_not_offer_what_cannot_work() {
 }
 
 #[tokio::test]
+async fn an_unfinished_uninstall_blocks_approval_of_every_version() {
+    for (next, approval_current) in [("uploaded", false), ("approved", true)] {
+        let versions = vec![(low(), "ready"), (high(), next)];
+        let service = Service::new(Fake { versions, approval_current, uninstall_pending: true, ..Fake::default() });
+        for digest in [low(), high()] {
+            let page = get_page(&service, &version(&digest)).await.body;
+            assert!(page.contains("An uninstall of this package started and did not finish."), "{page}");
+            assert!(page.contains(&format!("href=\"{BASE}\"")) && !page.contains("Installed and enabled"), "{page}");
+            assert!(!page.contains("/approve\"") && !page.contains("/enable\""), "{page}");
+        }
+    }
+    // The uninstall can also start after the review page was opened.
+    let service = Service::new(Fake { versions: vec![(low(), "ready"), (high(), "uploaded")], approval_current: false, ..Fake::default() });
+    let page = get_page(&service, &version(&high())).await.body;
+    let form = format!("confirm={}&destination={}", encode(&hidden(&page, "confirm")), encode(DESTINATION));
+    service.fake.lock().unwrap().uninstall_pending = true;
+    assert_eq!(submit(&service, &format!("{}/approve", version(&high())), &form).await.status, StatusCode::CONFLICT);
+    assert!(service.changes().is_empty());
+}
+
+#[tokio::test]
 async fn the_installed_version_is_used_in_either_digest_order() {
     for (installed, next) in [(low(), high()), (high(), low())] {
         let mut versions = vec![(installed.clone(), "ready"), (next.clone(), "approved")];
