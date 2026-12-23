@@ -33,12 +33,25 @@ struct Flags {
     healthy: AtomicBool,
     calls: AtomicUsize,
     expire_during_call: AtomicBool,
+    /// Module checks that still succeed before the module expires (0 = no limit).
+    module_checks_left: AtomicUsize,
+    /// Manage checks that still succeed before the administrator is revoked (0 = no limit).
+    manage_checks_left: AtomicUsize,
+    manage_revoked: AtomicBool,
 }
 
 struct Synthetic(Arc<Flags>);
 
 impl Boundary for Synthetic {
     fn authenticate(&self, bearer: &str, operation: PluginOperation, _: Phase) -> Outcome<String> {
+        if matches!(operation, PluginOperation::Manage) {
+            if self.0.manage_revoked.load(SeqCst) {
+                return Err(Failure::Denied);
+            }
+            if self.0.manage_checks_left.load(SeqCst) > 0 && self.0.manage_checks_left.fetch_sub(1, SeqCst) == 1 {
+                self.0.manage_revoked.store(true, SeqCst);
+            }
+        }
         let user = match (bearer, operation) {
             (ADMIN, PluginOperation::Manage | PluginOperation::Inspect) => "administrator",
             (STAFF_TOKEN, PluginOperation::List | PluginOperation::Run) => STAFF,
@@ -49,11 +62,21 @@ impl Boundary for Synthetic {
     }
 
     fn require_active_module(&self) -> Outcome<()> {
-        if self.0.active.load(SeqCst) { Ok(()) } else { Err(Failure::Inactive) }
+        if !self.0.active.load(SeqCst) {
+            return Err(Failure::Inactive);
+        }
+        if self.0.module_checks_left.load(SeqCst) > 0 && self.0.module_checks_left.fetch_sub(1, SeqCst) == 1 {
+            self.0.active.store(false, SeqCst);
+        }
+        Ok(())
     }
 
     fn destination(&self, package: &str) -> Option<&str> {
-        (package == PACKAGE).then_some("https://canlii.internal.example/v1/action")
+        match package {
+            PACKAGE => Some("https://canlii.internal.example/v1/action"),
+            "firm.other" => Some("https://other.internal.example/v1/action"),
+            _ => None,
+        }
     }
 
     fn healthy(&self, _: &str) -> Outcome<()> {
@@ -302,6 +325,31 @@ async fn canlii_key_mount_projects_atomically_and_is_isolated_to_canlii() {
     assert_eq!(f.set_key(ADMIN, "api_key", "mount-fake-three").await.0, 204);
     assert_eq!(read_mount().as_deref(), Some("mount-fake-three"));
     assert_eq!(f.call("DELETE", &format!("{MANAGE}/{PACKAGE}/keys/api_key"), ADMIN, "", None).await.0, 204);
+    // Second package, same secret name, own destination: mount stays untouched.
+    let fixtures: Value = serde_json::from_str(APPROVALS).unwrap();
+    let mut other_manifest: Value = serde_json::from_str(fixtures["manifests"]["existing_read"].as_str().unwrap()).unwrap();
+    other_manifest["id"] = json!("firm.other");
+    let mut other_approval = fixtures["reference_approvals"]["existing_read"].clone();
+    other_approval["package_id"] = json!("firm.other");
+    let (status, uploaded) = f.call("POST", MANAGE, ADMIN, &other_manifest.to_string(), None).await;
+    assert_eq!(status, 201, "{uploaded}");
+    let other_digest = uploaded["digest"].as_str().unwrap().to_owned();
+    other_approval["manifest_sha256"] = json!(other_digest);
+    other_approval["backend"]["destination"] = json!(Synthetic(f.flags.clone()).destination("firm.other"));
+    assert_eq!(f.call("PUT", &format!("{MANAGE}/firm.other/{other_digest}/approval"), ADMIN, &other_approval.to_string(), None).await.0, 204);
+    assert_eq!(f.call("POST", &format!("{MANAGE}/firm.other/{other_digest}/enable"), ADMIN, "", None).await.0, 204);
+    // Mount unchanged while no CanLII key is saved.
+    assert_eq!(f.call("PUT", &format!("{MANAGE}/firm.other/keys/api_key"), ADMIN, &json!({"value": "other-fake"}).to_string(), None).await.0, 204);
+    assert_eq!(read_mount(), None);
+    // And unchanged (same bytes, one file) while a CanLII key is saved.
+    assert_eq!(f.set_key(ADMIN, "api_key", "mount-fake-four").await.0, 204);
+    assert_eq!(read_mount().as_deref(), Some("mount-fake-four"));
+    assert_eq!(
+        f.call("PUT", &format!("{MANAGE}/firm.other/keys/api_key"), ADMIN, &json!({"value": "other-fake-two"}).to_string(), None).await.0,
+        204
+    );
+    assert_eq!(read_mount().as_deref(), Some("mount-fake-four"));
+    assert_eq!(std::fs::read_dir(&mount).unwrap().count(), 1);
     // Mount dir holds only the single CanLII file, never other secrets.
     assert!(std::fs::read_dir(&mount).unwrap().all(|e| e.unwrap().file_name() == "canlii"));
     let audit = f.call("GET", "/management/v1/audit", ADMIN, "", None).await.1;
@@ -640,8 +688,368 @@ async fn failed_mounted_copy_deletion_is_retryable() {
     assert!(!mount.join("canlii").exists());
 }
 
+fn mounted() -> (Fixture, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("plugins.sqlite");
+    let mount = dir.path().join("canlii-mount");
+    let flags = Arc::new(Flags::default());
+    flags.healthy.store(true, SeqCst);
+    let app = routes(Arc::new(Service::open_with_mount(&db, Synthetic(flags.clone()), &mount).unwrap()));
+    (Fixture { app, flags, db, _dir: dir }, mount)
+}
+
+#[tokio::test]
+async fn failed_key_replacement_blocks_calls_until_an_administrator_retries() {
+    let (mut f, mount) = mounted();
+    f.staged_ready(false).await;
+    // A folder at the temporary file name makes the vault write fail after projection.
+    let blocker = key_files(&f.db)[0].0.with_extension("tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    assert_eq!(f.set_key(ADMIN, "api_key", "replacement-fake").await.0, 503);
+    std::fs::remove_dir(&blocker).unwrap();
+    assert_ne!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 200);
+    // A restart must not hide the unfinished change.
+    f.app = routes(Arc::new(Service::open_with_mount(&f.db, Synthetic(f.flags.clone()), &mount).unwrap()));
+    assert_ne!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 200);
+    assert_eq!(f.flags.calls.load(SeqCst), 0);
+    assert_eq!(f.set_key(ADMIN, "api_key", "replacement-fake").await.0, 204);
+    assert_eq!(std::fs::read_to_string(mount.join("canlii")).unwrap(), "replacement-fake");
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 200);
+}
+
+#[tokio::test]
+async fn failed_completion_audit_blocks_calls_and_both_changes_can_be_retried() {
+    let f = Fixture::new();
+    f.staged_ready(false).await;
+    let sql = |text: &str| rusqlite::Connection::open(&f.db).unwrap().execute_batch(text).unwrap();
+    sql("CREATE TRIGGER block_done BEFORE INSERT ON audit_events WHEN NEW.decision IN ('key_set','key_deleted') BEGIN SELECT RAISE(ABORT,'x'); END");
+    assert_eq!(f.set_key(ADMIN, "api_key", "completion-fake").await.0, 503);
+    assert_ne!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 200);
+    let delete = format!("{MANAGE}/{PACKAGE}/keys/api_key");
+    assert_eq!(f.call("DELETE", &delete, ADMIN, "", None).await.0, 503);
+    sql("DROP TRIGGER block_done");
+    // The file is already gone; the retry still completes and records the deletion.
+    assert_eq!(f.call("DELETE", &delete, ADMIN, "", None).await.0, 204);
+    assert_eq!(f.call("DELETE", &delete, ADMIN, "", None).await.0, 404);
+    assert_eq!(f.set_key(ADMIN, "api_key", "completion-fake").await.0, 204);
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 200);
+}
+
+#[tokio::test]
+async fn mount_that_overlaps_service_state_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let vault = state.join("plugin-keys");
+    std::fs::create_dir_all(&vault).unwrap();
+    let db = state.join("plugins.sqlite");
+    let refused = |mount: &std::path::Path| Service::open_with_mount(&db, Synthetic(Arc::new(Flags::default())), mount).is_err();
+    assert!(refused(&vault), "vault root");
+    assert!(refused(&vault.join("inside")), "inside the vault");
+    assert!(refused(&state), "database directory");
+    assert!(refused(dir.path()), "parent of the database directory");
+    #[cfg(unix)]
+    {
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&vault, &alias).unwrap();
+        assert!(refused(&alias), "symlink to the vault");
+    }
+    assert!(!refused(&state.join("canlii-mount")), "separate directory");
+    #[cfg(unix)]
+    {
+        // The vault itself can be a link to storage outside the database directory.
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(outside.join("keys")).unwrap();
+        std::fs::remove_dir_all(&vault).unwrap();
+        std::os::unix::fs::symlink(outside.join("keys"), &vault).unwrap();
+        assert!(refused(&outside), "parent of the linked vault");
+    }
+}
+
+#[tokio::test]
+async fn version_switch_is_refused_while_an_undeclared_key_is_saved() {
+    let f = Fixture::new();
+    f.staged_ready(false).await;
+    let fixtures: Value = serde_json::from_str(APPROVALS).unwrap();
+    let mut manifest: Value = serde_json::from_str(fixtures["manifests"]["existing_read"].as_str().unwrap()).unwrap();
+    let mut approval = fixtures["reference_approvals"]["existing_read"].clone();
+    manifest["backend"]["secrets"] = json!([]);
+    approval["key_ids"] = json!([]);
+    let (status, uploaded) = f.call("POST", MANAGE, ADMIN, &manifest.to_string(), None).await;
+    assert_eq!(status, 201, "{uploaded}");
+    let next = uploaded["digest"].as_str().unwrap().to_owned();
+    approval["manifest_sha256"] = json!(next);
+    approval["backend"]["destination"] = json!(Synthetic(f.flags.clone()).destination(PACKAGE));
+    assert_eq!(f.approve(&next, &approval).await, 204);
+    assert_eq!(f.enable(&next).await, 409);
+    // The folder lists its files but does not let the service inspect them.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let vault = f.db.parent().unwrap().join("plugin-keys");
+        std::fs::set_permissions(&vault, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let switched = f.enable(&next).await;
+        let deleted = f.call("DELETE", &format!("{MANAGE}/{PACKAGE}/keys/api_key"), ADMIN, "", None).await.0;
+        let status = f.call("GET", &format!("{MANAGE}/{PACKAGE}/keys"), ADMIN, "", None).await.0;
+        let run = f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0;
+        std::fs::set_permissions(&vault, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!((switched, deleted, status, run), (503, 503, 503, 503));
+        assert_eq!(f.flags.calls.load(SeqCst), 0);
+    }
+    assert_eq!(f.call("DELETE", &format!("{MANAGE}/{PACKAGE}/keys/api_key"), ADMIN, "", None).await.0, 204);
+    assert_eq!(f.enable(&next).await, 204);
+    assert!(key_files(&f.db).is_empty());
+}
+
+#[tokio::test]
+async fn interrupted_write_files_are_removed_at_startup_and_uninstall() {
+    let (f, mount) = mounted();
+    f.staged_ready(false).await;
+    std::fs::write(mount.join("canlii.tmp"), "interrupted-fake").unwrap();
+    let vault_tmp = key_files(&f.db)[0].0.with_extension("tmp");
+    std::fs::write(&vault_tmp, "interrupted-fake").unwrap();
+    drop(Service::open_with_mount(&f.db, Synthetic(f.flags.clone()), &mount).unwrap());
+    assert!(!mount.join("canlii.tmp").exists());
+    assert!(!vault_tmp.exists());
+    // The same interruption during the first save, when no complete key exists.
+    assert_eq!(f.call("DELETE", &format!("{MANAGE}/{PACKAGE}/keys/api_key"), ADMIN, "", None).await.0, 204);
+    std::fs::write(mount.join("canlii.tmp"), "interrupted-fake").unwrap();
+    drop(Service::open_with_mount(&f.db, Synthetic(f.flags.clone()), &mount).unwrap());
+    assert!(!mount.join("canlii.tmp").exists());
+    std::fs::write(mount.join("canlii.tmp"), "interrupted-fake").unwrap();
+    assert_eq!(f.call("POST", &format!("{MANAGE}/{PACKAGE}/uninstall"), ADMIN, "", None).await.0, 204);
+    assert_eq!(std::fs::read_dir(&mount).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn key_changes_recheck_administrator_and_module_after_waiting() {
+    let f = Fixture::new();
+    f.staged_ready(false).await;
+    let before = key_files(&f.db);
+    f.flags.module_checks_left.store(1, SeqCst);
+    assert_eq!(f.set_key(ADMIN, "api_key", "expired-fake").await.0, 503);
+    assert_eq!(key_files(&f.db), before);
+    f.flags.active.store(true, SeqCst);
+    for (method, path) in [("DELETE", "keys/api_key"), ("POST", "uninstall")] {
+        f.flags.manage_revoked.store(false, SeqCst);
+        f.flags.manage_checks_left.store(1, SeqCst);
+        assert_eq!(f.call(method, &format!("{MANAGE}/{PACKAGE}/{path}"), ADMIN, "", None).await.0, 403, "{path}");
+        assert_eq!(key_files(&f.db), before);
+    }
+}
+
+#[tokio::test]
+async fn startup_does_not_project_a_key_for_a_removed_install() {
+    let (f, mount) = mounted();
+    f.staged_ready(false).await;
+    let saved = key_files(&f.db);
+    assert_eq!(f.call("POST", &format!("{MANAGE}/{PACKAGE}/uninstall"), ADMIN, "", None).await.0, 204);
+    // Simulates a deletion that the file system lost at power failure.
+    std::fs::write(&saved[0].0, &saved[0].1).unwrap();
+    drop(Service::open_with_mount(&f.db, Synthetic(f.flags.clone()), &mount).unwrap());
+    assert!(!mount.join("canlii").exists());
+    assert!(key_files(&f.db).is_empty());
+}
+
+#[tokio::test]
+async fn uninstall_retry_after_failed_removed_audit_and_reinstall() {
+    let f = Fixture::new();
+    f.staged_ready(false).await;
+    rusqlite::Connection::open(&f.db)
+        .unwrap()
+        .execute_batch("CREATE TRIGGER block_removed BEFORE INSERT ON audit_events WHEN NEW.decision='removed' BEGIN SELECT RAISE(ABORT,'x'); END")
+        .unwrap();
+    assert_eq!(f.call("POST", &format!("{MANAGE}/{PACKAGE}/uninstall"), ADMIN, "", None).await.0, 503);
+    // Install still usable (not removed): a staff call still works.
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 503); // pending change blocks dispatch
+    rusqlite::Connection::open(&f.db).unwrap().execute_batch("DROP TRIGGER block_removed").unwrap();
+    assert_eq!(f.call("POST", &format!("{MANAGE}/{PACKAGE}/uninstall"), ADMIN, "", None).await.0, 204);
+    assert!(key_files(&f.db).is_empty());
+    // Reinstall after uninstall works.
+    let (digest, approval) = f.stage(false, false).await;
+    assert_eq!(f.approve(&digest, &approval).await, 204);
+    assert_eq!(f.enable(&digest).await, 204);
+    assert_eq!(f.grant(true).await, 204);
+    assert_eq!(f.set_key(ADMIN, "api_key", "synthetic-key-value").await.0, 204);
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 200);
+}
+
+#[tokio::test]
+async fn delete_absent_key_is_404_and_leaves_calls_usable() {
+    let f = Fixture::new();
+    f.flags.active.store(true, SeqCst);
+    let (digest, approval) = f.stage(false, false).await;
+    assert_eq!(f.approve(&digest, &approval).await, 204);
+    assert_eq!(f.enable(&digest).await, 204);
+    assert_eq!(f.grant(true).await, 204);
+    assert_eq!(f.call("DELETE", &format!("{MANAGE}/{PACKAGE}/keys/api_key"), ADMIN, "", None).await.0, 404);
+    assert_eq!(f.key_status().await["keys"][0]["status"], "missing");
+    assert_eq!(f.set_key(ADMIN, "api_key", "synthetic-key-value").await.0, 204);
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 200);
+}
+
+#[tokio::test]
+async fn key_status_reports_incomplete_while_change_unfinished() {
+    let f = Fixture::new();
+    f.staged_ready(false).await;
+    rusqlite::Connection::open(&f.db)
+        .unwrap()
+        .execute_batch("CREATE TRIGGER block_done BEFORE INSERT ON audit_events WHEN NEW.decision='key_set' BEGIN SELECT RAISE(ABORT,'x'); END")
+        .unwrap();
+    assert_eq!(f.set_key(ADMIN, "api_key", "incomplete-fake").await.0, 503);
+    assert_eq!(f.key_status().await["keys"][0]["status"], "incomplete");
+    rusqlite::Connection::open(&f.db).unwrap().execute_batch("DROP TRIGGER block_done").unwrap();
+    assert_eq!(f.set_key(ADMIN, "api_key", "incomplete-fake").await.0, 204);
+    assert_eq!(f.key_status().await["keys"][0]["status"], "configured");
+}
+
+#[tokio::test]
+async fn finishing_one_key_does_not_clear_another_unfinished_key() {
+    let f = Fixture::new();
+    f.flags.active.store(true, SeqCst);
+    let fixtures: Value = serde_json::from_str(APPROVALS).unwrap();
+    let mut manifest: Value = serde_json::from_str(fixtures["manifests"]["existing_read"].as_str().unwrap()).unwrap();
+    let mut approval = fixtures["reference_approvals"]["existing_read"].clone();
+    manifest["backend"]["secrets"].as_array_mut().unwrap().push(json!({"id":"second","label":"Second key","required":true}));
+    approval["key_ids"] = json!(["api_key", "second"]);
+    let digest = f.call("POST", MANAGE, ADMIN, &manifest.to_string(), None).await.1["digest"].as_str().unwrap().to_owned();
+    approval["manifest_sha256"] = json!(digest);
+    approval["backend"]["destination"] = json!(Synthetic(f.flags.clone()).destination(PACKAGE));
+    assert_eq!(f.approve(&digest, &approval).await, 204);
+    assert_eq!(f.enable(&digest).await, 204);
+    assert_eq!(f.grant(true).await, 204);
+    assert_eq!(f.set_key(ADMIN, "api_key", "first-fake").await.0, 204);
+    let blocker = key_files(&f.db)[0].0.with_extension("tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    assert_eq!(f.set_key(ADMIN, "api_key", "first-fake-two").await.0, 503);
+    std::fs::remove_dir(&blocker).unwrap();
+    assert_eq!(f.set_key(ADMIN, "second", "second-fake").await.0, 204);
+    let status = f.key_status().await;
+    assert_eq!((&status["keys"][0]["status"], &status["keys"][1]["status"]), (&json!("incomplete"), &json!("configured")));
+    let (status, body) = f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (503, Some("setup_required")));
+    assert_eq!(f.set_key(ADMIN, "api_key", "first-fake-two").await.0, 204);
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 200);
+}
+
+#[tokio::test]
+async fn startup_deletes_returned_keys_of_removed_installs_without_a_mount() {
+    let f = Fixture::new();
+    f.staged_ready(false).await;
+    let saved = key_files(&f.db);
+    assert_eq!(f.call("POST", &format!("{MANAGE}/{PACKAGE}/uninstall"), ADMIN, "", None).await.0, 204);
+    std::fs::write(&saved[0].0, &saved[0].1).unwrap();
+    drop(Service::open(&f.db, Synthetic(f.flags.clone())).unwrap());
+    assert!(key_files(&f.db).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_database_is_refused_and_databases_that_share_a_vault_share_the_lock() {
+    use linchpin_plugins_service::runtime::lock_state;
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let mount = state.join("canlii-mount");
+    std::fs::create_dir_all(&mount).unwrap();
+    // The link hides that the real database is in the mounted folder.
+    let link = state.join("linked.sqlite");
+    std::os::unix::fs::symlink(mount.join("real.sqlite"), &link).unwrap();
+    let service = || Synthetic(Arc::new(Flags::default()));
+    assert!(Service::open_with_mount(&link, service(), &mount).is_err());
+    assert!(Service::open(&link, service()).is_err());
+    assert!(!mount.join("real.sqlite").exists());
+
+    let lock = lock_state(&state.join("one.sqlite"), None).unwrap();
+    assert!(lock_state(&state.join("two.sqlite"), None).is_err());
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&state, &alias).unwrap();
+    assert!(lock_state(&alias.join("one.sqlite"), None).is_err());
+    drop(lock);
+    lock_state(&state.join("two.sqlite"), None).unwrap();
+}
+
+#[tokio::test]
+async fn emptied_key_file_that_returns_after_deletion_counts_as_missing() {
+    let (f, mount) = mounted();
+    f.staged_ready(false).await;
+    // A second name for the same file shows what deletion leaves on the disk.
+    let saved = key_files(&f.db)[0].0.clone();
+    let copies = [(saved.clone(), f.db.with_extension("vault-copy")), (mount.join("canlii"), f.db.with_extension("mount-copy"))];
+    for (file, copy) in &copies {
+        std::fs::hard_link(file, copy).unwrap();
+    }
+    assert_eq!(f.call("DELETE", &format!("{MANAGE}/{PACKAGE}/keys/api_key"), ADMIN, "", None).await.0, 204);
+    for (file, copy) in &copies {
+        assert!(std::fs::read(copy).unwrap().is_empty());
+        std::fs::rename(copy, file).unwrap();
+    }
+    drop(Service::open_with_mount(&f.db, Synthetic(f.flags.clone()), &mount).unwrap());
+    assert!(!mount.join("canlii").exists());
+    assert_eq!(f.key_status().await["keys"][0]["status"], "missing");
+    let (status, body) = f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (503, Some("setup_required")));
+}
+
+#[cfg(unix)]
+#[test]
+fn startup_cleanup_removes_a_link_but_keeps_its_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, mount, source) = (dir.path().join("state"), dir.path().join("mount"), dir.path().join("operator-key"));
+    let vault = state.join("plugin-keys");
+    std::fs::create_dir_all(&vault).unwrap();
+    std::fs::create_dir(&mount).unwrap();
+    std::fs::write(&source, "operator-fake").unwrap();
+    for link in [mount.join("canlii"), mount.join("canlii.tmp"), vault.join("left.tmp")] {
+        std::os::unix::fs::symlink(&source, link).unwrap();
+    }
+    drop(Service::open_with_mount(&state.join("plugins.sqlite"), Synthetic(Arc::new(Flags::default())), &mount).unwrap());
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), "operator-fake");
+    assert_eq!(std::fs::read_dir(&mount).unwrap().count() + std::fs::read_dir(&vault).unwrap().count(), 0);
+}
+
+#[test]
+fn second_process_start_is_refused_before_it_touches_key_files() {
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    let db = path("plugins.sqlite");
+    let mount = path("canlii-mount");
+    std::fs::create_dir(&mount).unwrap();
+    std::fs::write(mount.join("canlii"), "current-fake").unwrap();
+    std::fs::write(path("management"), "a".repeat(64)).unwrap();
+    std::fs::write(path("staff"), "b".repeat(64)).unwrap();
+    // Port 0 would let the process listen, so the port is one that this test holds.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = json!({
+        "listen": port.local_addr().unwrap(), "database": db, "auth_origin": "https://auth.example",
+        "auth_installation_id": format!("lpa_{}", "1".repeat(32)),
+        "product_installation_id": format!("lps_{}", "2".repeat(32)),
+        "management_credential_file": path("management"), "staff_credential_file": path("staff"),
+        "deployment_id": "33333333-3333-4333-8333-333333333333", "receipt_file": path("receipt"),
+        "receipt_keys": {"test": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}, "backends": {}, "canlii_key_mount": mount,
+    });
+    std::fs::write(path("config.json"), config.to_string()).unwrap();
+    let start = || Command::new(env!("CARGO_BIN_EXE_linchpin-plugins-service")).arg(path("config.json")).output().unwrap();
+
+    let lock = linchpin_plugins_service::runtime::lock_state(&db, None).unwrap();
+    assert!(!start().status.success());
+    assert_eq!(std::fs::read_to_string(mount.join("canlii")).unwrap(), "current-fake");
+    assert!(!db.exists());
+    drop(lock);
+    // A restored copy of the service state that still names the mount in use.
+    std::fs::create_dir(path("restored")).unwrap();
+    let lock = linchpin_plugins_service::runtime::lock_state(&path("restored").join("plugins.sqlite"), Some(&mount)).unwrap();
+    assert!(!start().status.success());
+    assert_eq!(std::fs::read_to_string(mount.join("canlii")).unwrap(), "current-fake");
+    drop(lock);
+    // Without the lock the same configuration reaches startup, which removes the unowned copy.
+    assert!(!start().status.success());
+    assert!(!mount.join("canlii").exists());
+}
+
 // --- Container test (ignored: needs Docker + linchpin-canlii:local) ---
+#[cfg(unix)]
 struct ContainerGuard(Vec<String>);
+#[cfg(unix)]
 impl Drop for ContainerGuard {
     fn drop(&mut self) {
         for id in &self.0 {
@@ -649,14 +1057,17 @@ impl Drop for ContainerGuard {
         }
     }
 }
+#[cfg(unix)]
 fn docker(args: &[&str]) -> std::process::Output {
     std::process::Command::new("docker").args(args).output().expect("docker")
 }
+#[cfg(unix)]
 fn docker_ok(args: &[&str]) -> String {
     let out = docker(args);
     assert!(out.status.success(), "docker {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
+#[cfg(unix)]
 fn container_call(id: &str, token: &str) -> String {
     // Same request shape as probe_canlii_container.sh: POST /v2/action via perl in-container.
     let script = "my ($body)=@ARGV; my $s=IO::Socket::INET->new(PeerAddr=>\"127.0.0.1:8443\",Proto=>\"tcp\",Timeout=>5) or exit 1; print $s \"POST /v2/action HTTP/1.1\\r\\nHost: x\\r\\nAuthorization: Bearer $TOKEN\\r\\nContent-Type: application/json\\r\\nContent-Length: \".length($body).\"\\r\\nConnection: close\\r\\n\\r\\n$body\"; my $r=do{local $/;<$s>}; print $r=~/\"code\":\"(\\w+)\"/?$1:\"no-code\";";
@@ -671,6 +1082,7 @@ fn container_call(id: &str, token: &str) -> String {
         r#"{"version":2,"operation":"canlii.research_statute","inputs":{"database_id":"ons","statute_id":"fixture"}}"#,
     ])
 }
+#[cfg(unix)]
 fn wait_listening(id: &str) {
     for _ in 0..20 {
         if docker(&[
@@ -691,6 +1103,7 @@ fn wait_listening(id: &str) {
     let out = docker(&["logs", id]);
     panic!("container {id} never listened; logs: {} {}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
 }
+#[cfg(unix)]
 fn run_container(keydir: &std::path::Path, tokdir: &std::path::Path, user: Option<String>, mount_key: bool) -> String {
     let mut args: Vec<String> = vec![
         "run".into(),
@@ -724,11 +1137,13 @@ fn run_container(keydir: &std::path::Path, tokdir: &std::path::Path, user: Optio
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     docker_ok(&refs)
 }
+#[cfg(unix)]
 fn host_digest(path: &std::path::Path) -> String {
     let out = std::process::Command::new("sha256sum").arg(path).output().unwrap();
     String::from_utf8_lossy(&out.stdout).split_whitespace().next().unwrap().to_owned()
 }
 
+#[cfg(unix)]
 #[tokio::test]
 #[ignore = "needs Docker and the linchpin-canlii:local image"]
 async fn canlii_container_reads_service_written_key() {
@@ -787,6 +1202,7 @@ async fn canlii_container_reads_service_written_key() {
         assert!(!logs.contains("container-fake") && !logs2.contains("container-fake"), "key in logs");
     }
 }
+#[cfg(unix)]
 fn libc_uid() -> u32 {
     String::from_utf8_lossy(&std::process::Command::new("id").arg("-u").output().unwrap().stdout).trim().parse().unwrap()
 }

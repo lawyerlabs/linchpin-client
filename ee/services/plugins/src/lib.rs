@@ -61,18 +61,40 @@ pub struct Service {
 
 impl Service {
     pub fn open(database: &Path, boundary: impl Boundary) -> Outcome<Self> {
-        let root = database.parent().unwrap_or(Path::new(".")).join("plugin-keys");
+        let root = vault::root_for(database)?;
         Self::open_inner(database, boundary, FileKeyVault::new(root))
     }
 
     pub fn open_with_mount(database: &Path, boundary: impl Boundary, mount: &Path) -> Outcome<Self> {
-        let root = database.parent().unwrap_or(Path::new(".")).join("plugin-keys");
-        Self::open_inner(database, boundary, FileKeyVault::with_mount(root, mount.to_path_buf()))
+        let db_dir = vault::parent_of(database);
+        let root = vault::root_for(database)?;
+        vault::create_dir(&root)?;
+        vault::create_dir(mount)?;
+        let (vault_c, db_c, mount_c) = (
+            std::fs::canonicalize(&root).map_err(|_| Failure::Unavailable)?,
+            std::fs::canonicalize(db_dir).map_err(|_| Failure::Unavailable)?,
+            std::fs::canonicalize(mount).map_err(|_| Failure::Unavailable)?,
+        );
+        // The mounted folder must not expose the vault or the database.
+        if mount_c.starts_with(&vault_c) || vault_c.starts_with(&mount_c) || db_c.starts_with(&mount_c) {
+            return Err(Failure::Invalid);
+        }
+        Self::open_inner(database, boundary, FileKeyVault::with_mount(vault_c, mount_c))
     }
 
     fn open_inner(database: &Path, boundary: impl Boundary, vault: FileKeyVault) -> Outcome<Self> {
-        vault.project_existing()?;
-        Ok(Self { store: Store::open(database)?, boundary: Box::new(boundary), vault, key_lock: std::sync::Mutex::new(()) })
+        let store = Store::open(database)?;
+        vault.cleanup_tmp()?;
+        // A power loss can restore a deleted file; the install state decides.
+        for package in store.removed_packages()? {
+            vault.delete_package(&package)?;
+        }
+        if store.installed(vault::CANLII_PACKAGE)? && !store.key_changing(vault::CANLII_PACKAGE, vault::CANLII_SECRET)? {
+            vault.project_existing()?;
+        } else {
+            vault.unproject()?;
+        }
+        Ok(Self { store, boundary: Box::new(boundary), vault, key_lock: std::sync::Mutex::new(()) })
     }
 
     fn manage(&self, bearer: &str, active: bool) -> Outcome<String> {
@@ -117,10 +139,14 @@ impl Service {
         let actor = self.manage(bearer, true)?;
         let raw = self.store.manifest(package, digest)?;
         let approval = self.store.approval(package, digest)?;
-        self.approved(package, &raw, &approval)?;
+        let manifest = self.approved(package, &raw, &approval)?;
         self.boundary.healthy(package)?;
+        let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
         if actor != self.manage(bearer, true)? {
             return Err(Failure::Denied);
+        }
+        if self.store.changing(package)? || self.vault.has_undeclared(package, &manifest)? {
+            return Err(Failure::Rejected);
         }
         self.store.enable(&actor, package, digest, &approval)
     }
@@ -131,7 +157,10 @@ impl Service {
         }
         let actor = self.manage(bearer, false)?;
         let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
-        self.store.bump(&actor, package, "uninstall_requested")?;
+        if actor != self.manage(bearer, false)? {
+            return Err(Failure::Denied);
+        }
+        self.store.begin_key_change(&actor, package, "", "uninstall_requested")?;
         // Remove keys (and unproject) before marking removed, so a vault
         // failure leaves the install retryable rather than keyed-but-removed.
         self.vault.delete_package(package)?;
@@ -141,24 +170,35 @@ impl Service {
     fn set_key(&self, bearer: &str, package: &str, secret: &str, value: &str) -> Outcome<()> {
         let actor = self.manage(bearer, true)?;
         let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
+        if actor != self.manage(bearer, true)? {
+            return Err(Failure::Denied);
+        }
         if !self.declared(package, secret)? {
             return Err(Failure::NotFound);
         }
-        self.store.bump(&actor, package, "key_set_requested")?;
+        vault::validate_value(value)?;
+        self.store.begin_key_change(&actor, package, secret, "key_set_requested")?;
         self.vault.set(package, secret, value)?;
-        self.store.bump(&actor, package, "key_set")
+        self.store.finish_key_change(&actor, package, secret, "key_set")
     }
 
     fn delete_key(&self, bearer: &str, package: &str, secret: &str) -> Outcome<()> {
         // Management-only, and allowed after module expiry (like disable/uninstall).
         let actor = self.manage(bearer, false)?;
         let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
+        if actor != self.manage(bearer, false)? {
+            return Err(Failure::Denied);
+        }
         if !self.declared(package, secret)? {
             return Err(Failure::NotFound);
         }
-        self.store.bump(&actor, package, "key_delete_requested")?;
+        // Repeating an unfinished change succeeds even when the file is already gone.
+        if !self.vault.has(package, secret)? && !self.store.key_changing(package, secret)? {
+            return Err(Failure::NotFound);
+        }
+        self.store.begin_key_change(&actor, package, secret, "key_delete_requested")?;
         self.vault.delete(package, secret)?;
-        self.store.bump(&actor, package, "key_deleted")
+        self.store.finish_key_change(&actor, package, secret, "key_deleted")
     }
 
     fn key_status(&self, bearer: &str, package: &str) -> Outcome<Value> {
@@ -166,8 +206,17 @@ impl Service {
         let manifest = Manifest::parse(&self.store.install_manifest(package)?).map_err(|_| Failure::NotFound)?;
         let keys = vault::secret_ids(&manifest)
             .into_iter()
-            .map(|(id, _)| json!({"id": id, "status": if self.vault.has(package, &id) { "configured" } else { "missing" }}))
-            .collect::<Vec<_>>();
+            .map(|(id, _)| {
+                let status = if self.store.key_changing(package, &id)? {
+                    "incomplete"
+                } else if self.vault.has(package, &id)? {
+                    "configured"
+                } else {
+                    "missing"
+                };
+                Ok(json!({"id": id, "status": status}))
+            })
+            .collect::<Outcome<Vec<_>>>()?;
         Ok(json!({"package": package, "keys": keys}))
     }
 
@@ -205,7 +254,7 @@ impl Service {
         let actor = self.boundary.authenticate(bearer, PluginOperation::List, Phase::Admission)?;
         let (install, manifest) = self.authorize_access(package, &actor)?;
         let raw = serde_json::from_slice::<Value>(&install.manifest).map_err(|_| Failure::Unavailable)?;
-        let setup_required = vault::secret_ids(&manifest).into_iter().any(|(id, required)| required && !self.vault.has(package, &id));
+        let setup_required = !self.keys_ready(package, &manifest)?;
         Ok(json!({"manifest": raw, "destination": self.boundary.destination(package), "setup_required": setup_required}))
     }
 
@@ -224,11 +273,24 @@ impl Service {
 
     fn authorize_package(&self, package: &str, actor: &str) -> Outcome<(ActiveInstall, Manifest)> {
         let context = self.authorize_access(package, actor)?;
-        // Presence only: the key itself never enters dispatch; delivery is a runner contract.
-        if vault::secret_ids(&context.1).into_iter().any(|(id, required)| required && !self.vault.has(package, &id)) {
+        if !self.keys_ready(package, &context.1)? {
             return Err(Failure::SetupRequired);
         }
         Ok(context)
+    }
+
+    /// Every required key is saved and no key change is unfinished.
+    /// Presence only: the key itself never enters dispatch; delivery is a runner contract.
+    fn keys_ready(&self, package: &str, manifest: &Manifest) -> Outcome<bool> {
+        if self.store.changing(package)? {
+            return Ok(false);
+        }
+        for (id, required) in vault::secret_ids(manifest) {
+            if required && !self.vault.has(package, &id)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn confirm(&self, bearer: &str, package: &str, action: &str, raw: &[u8]) -> Outcome<String> {

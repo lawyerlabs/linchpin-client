@@ -55,6 +55,25 @@ pub struct Runtime {
     http: ureq::Agent,
 }
 
+/// Lets one process at a time use the key files and their database. Take it before
+/// opening the service: startup copies a key, and a second process could copy an old one.
+/// The locks are in the vault and mount folders, so every path to them finds the same lock.
+/// They end when the returned files close.
+pub fn lock_state(database: &Path, mount: Option<&Path>) -> Outcome<Vec<File>> {
+    let vault = crate::vault::root_for(database)?;
+    [Some(vault.as_path()), mount]
+        .into_iter()
+        .flatten()
+        .map(|folder| {
+            crate::vault::create_dir(folder)?;
+            let file =
+                File::options().create(true).write(true).truncate(false).open(folder.join("service.lock")).map_err(|_| Failure::Unavailable)?;
+            file.try_lock().map_err(|_| Failure::Unavailable)?;
+            Ok(file)
+        })
+        .collect()
+}
+
 impl Config {
     pub fn read(path: &Path) -> Outcome<Self> {
         serde_json::from_str(&read_text(path, WIRE_LIMIT)?).map_err(|_| Failure::Invalid)
