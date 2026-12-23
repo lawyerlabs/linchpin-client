@@ -16,6 +16,9 @@ use std::{
     sync::Arc,
 };
 
+/// Axum's default request-body limit: the largest WAV an upload can commit.
+const MAX_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY, started_at TEXT NOT NULL, stopped_at TEXT,
@@ -125,6 +128,67 @@ impl Store {
         };
         tx.commit().map_err(|e| e.to_string())?;
         result
+    }
+
+    /// Committed segment bytes for one session/sequence, or `None` when the
+    /// segment is absent, not yet committed, expired, purged, or not a
+    /// canonical WAV in this store. Expiry is checked here, not only when
+    /// sessions are listed, so an expired segment stays unreadable.
+    pub fn read_chunk(&self, session_id: &str, seq: i64, now: &str) -> Result<Option<Vec<u8>>, String> {
+        if seq < 0 {
+            return Ok(None);
+        }
+        let found: Option<(String, String, Option<String>)> = self
+            .conn()
+            .query_row(
+                "SELECT c.path, s.status, s.stopped_at FROM chunks c JOIN sessions s ON s.id = c.session_id WHERE c.session_id = ?1 AND c.seq = ?2",
+                params![session_id, seq],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some((path, status, stopped_at)) = found else { return Ok(None) };
+        // Only a stopped session is committed for playback: audio retained
+        // after a failed transcription is served, in-flight recording audio
+        // is not. A stopped status without a valid stop time is corrupt
+        // state, reported without ever exposing audio.
+        if status == "recording" {
+            return Ok(None);
+        }
+        if !matches!(status.as_str(), "done" | "failed") {
+            return Err("corrupt session state".into());
+        }
+        let Some(stopped_at) = stopped_at.as_deref() else { return Err("corrupt session state".into()) };
+        let Ok(stopped) = chrono::DateTime::parse_from_rfc3339(stopped_at) else { return Err("corrupt session state".into()) };
+        let Ok(now) = chrono::DateTime::parse_from_rfc3339(now) else { return Err("invalid timestamp".into()) };
+        let days = self.retention_days().map_err(|e| e.to_string())?;
+        // Same threshold as purge_expired_audio (julianday(now) - julianday
+        // (stopped_at) >= days), computed in seconds with checked arithmetic
+        // so a huge stored setting cannot overflow or panic.
+        if days > 0
+            && let Some(threshold) = days.checked_mul(86_400)
+            && now.timestamp().saturating_sub(stopped.timestamp()) >= threshold
+        {
+            return Ok(None);
+        }
+        // Only the canonical path this store itself would have written.
+        let expected = self.audio_dir.join(format!("{session_id}-{seq}.wav"));
+        if path != expected.to_string_lossy() {
+            return Ok(None);
+        }
+        let Ok(mut file) = fs::File::open(&expected) else { return Ok(None) };
+        let Ok(meta) = file.metadata() else { return Ok(None) };
+        if !meta.file_type().is_file() {
+            return Ok(None);
+        }
+        // Bound allocation before reading: at most one byte past the cap.
+        use std::io::Read as _;
+        let mut bytes = Vec::new();
+        std::io::Read::take(&mut file, MAX_CHUNK_BYTES + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_CHUNK_BYTES || wav_duration_ms(&bytes).is_none() {
+            return Ok(None);
+        }
+        Ok(Some(bytes))
     }
 
     pub fn search(&self, phrase: &str) -> Result<Vec<(String, String)>, String> {
@@ -311,6 +375,90 @@ async fn stop(Extension(s): Extension<CaptureSession>, Path(id): Path<String>) -
     }
 }
 
+enum RangeOutcome {
+    Full,
+    Range(u64, u64),
+    Unsatisfiable,
+}
+
+/// Parse a single `bytes` Range. Other units are ignored (full response);
+/// a present but malformed or out-of-bounds range is unsatisfiable.
+fn parse_range(value: &str, len: u64) -> RangeOutcome {
+    let Some(spec) = value.strip_prefix("bytes=") else { return RangeOutcome::Full };
+    if spec.contains(',') {
+        return RangeOutcome::Unsatisfiable;
+    }
+    let spec = spec.trim();
+    if let Some(suffix) = spec.strip_prefix('-') {
+        return match suffix.parse::<u64>() {
+            Ok(n) if n > 0 && len > 0 => RangeOutcome::Range(len.saturating_sub(n), len - 1),
+            _ => RangeOutcome::Unsatisfiable,
+        };
+    }
+    let Some((start, end)) = spec.split_once('-') else { return RangeOutcome::Unsatisfiable };
+    let Ok(start) = start.trim().parse::<u64>() else { return RangeOutcome::Unsatisfiable };
+    if start >= len {
+        return RangeOutcome::Unsatisfiable;
+    }
+    let end = if end.trim().is_empty() {
+        len - 1
+    } else {
+        match end.trim().parse::<u64>() {
+            Ok(end) if end >= start => end.min(len - 1),
+            _ => return RangeOutcome::Unsatisfiable,
+        }
+    };
+    RangeOutcome::Range(start, end)
+}
+
+async fn get_chunk(
+    Extension(s): Extension<CaptureSession>,
+    Path((id, seq)): Path<(String, i64)>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    chunk_audio(s, id, seq, headers, false).await
+}
+
+async fn head_chunk(
+    Extension(s): Extension<CaptureSession>,
+    Path((id, seq)): Path<(String, i64)>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    chunk_audio(s, id, seq, headers, true).await
+}
+
+async fn chunk_audio(s: CaptureSession, id: String, seq: i64, headers: axum::http::HeaderMap, head: bool) -> axum::response::Response {
+    let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
+    let range_header = headers.get(axum::http::header::RANGE).and_then(|value| value.to_str().ok()).map(str::to_owned);
+    let found = tokio::task::spawn_blocking(move || s.store.read_chunk(&id, seq, &now)).await;
+    let Ok(Ok(Some(bytes))) = found else {
+        return if matches!(found, Ok(Ok(None))) { StatusCode::NOT_FOUND.into_response() } else { storage_error() };
+    };
+    let len = bytes.len() as u64;
+    let response = axum::response::Response::builder().header(axum::http::header::CONTENT_TYPE, "audio/wav").header("Accept-Ranges", "bytes");
+    let (status, slice, content_range) = match range_header.as_deref().map(|value| parse_range(value, len)) {
+        Some(RangeOutcome::Range(start, end)) => {
+            (StatusCode::PARTIAL_CONTENT, &bytes[start as usize..=end as usize], Some(format!("bytes {start}-{end}/{len}")))
+        }
+        Some(RangeOutcome::Unsatisfiable) => {
+            return axum::response::Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(axum::http::header::CONTENT_TYPE, "audio/wav")
+                .header("Accept-Ranges", "bytes")
+                .header("Content-Range", format!("bytes */{len}"))
+                .header(axum::http::header::CONTENT_LENGTH, 0)
+                .body(axum::body::Body::empty())
+                .unwrap_or_else(|_| storage_error());
+        }
+        _ => (StatusCode::OK, &bytes[..], None),
+    };
+    let mut response = response.status(status).header(axum::http::header::CONTENT_LENGTH, slice.len());
+    if let Some(range) = content_range {
+        response = response.header("Content-Range", range);
+    }
+    response.body(if head { axum::body::Body::empty() } else { axum::body::Body::from(slice.to_vec()) }).unwrap_or_else(|_| storage_error())
+}
+
 async fn transcript(Extension(s): Extension<CaptureSession>, Path(id): Path<String>) -> axum::response::Response {
     on_storage_thread(move || match s.store.get_transcript(&id) {
         Ok(Some(t)) => (StatusCode::OK, axum::Json(serde_json::json!({"transcript": t}))).into_response(),
@@ -386,6 +534,7 @@ pub(crate) fn api<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/sessions", post(start).get(sessions))
         .route("/sessions/{id}/consent", post(consent))
         .route("/sessions/{id}/chunks", post(chunk))
+        .route("/sessions/{id}/chunks/{seq}", get(get_chunk).head(head_chunk))
         .route("/sessions/{id}/stop", post(stop))
         .route("/sessions/{id}/transcript", get(transcript))
         .route("/sessions/{id}", delete(purge))
@@ -496,6 +645,61 @@ mod tests {
         store.set_retention_days(0).unwrap();
         store.purge_expired_audio("2027-12-22T00:00:00Z").unwrap();
         assert!(dir.path().join("audio/new-0.wav").exists());
+    }
+
+    #[test]
+    fn range_parsing_bounds_seeks() {
+        assert!(matches!(parse_range("bytes=0-9", 100), RangeOutcome::Range(0, 9)));
+        assert!(matches!(parse_range("bytes=90-", 100), RangeOutcome::Range(90, 99)));
+        assert!(matches!(parse_range("bytes=-10", 100), RangeOutcome::Range(90, 99)));
+        assert!(matches!(parse_range("bytes=-200", 100), RangeOutcome::Range(0, 99)));
+        assert!(matches!(parse_range("bytes=0-200", 100), RangeOutcome::Range(0, 99)));
+        assert!(matches!(parse_range("bytes=100-", 100), RangeOutcome::Unsatisfiable));
+        assert!(matches!(parse_range("bytes=9-5", 100), RangeOutcome::Unsatisfiable));
+        assert!(matches!(parse_range("bytes=-0", 100), RangeOutcome::Unsatisfiable));
+        assert!(matches!(parse_range("bytes=0-1,5-6", 100), RangeOutcome::Unsatisfiable));
+        assert!(matches!(parse_range("items=0-9", 100), RangeOutcome::Full));
+        assert!(matches!(parse_range("bytes=abc", 100), RangeOutcome::Unsatisfiable));
+    }
+
+    fn synthetic_wav(data: &[u8]) -> Vec<u8> {
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\x00\x7d\0\0\x02\0\x10\0data");
+        wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        wav.extend_from_slice(data);
+        wav
+    }
+
+    #[test]
+    fn stored_audio_readable_until_retention_expiry_without_listing() {
+        let (_dir, store) = tmp_store();
+        store.start_session("s1", "2026-12-21T00:00:00Z").unwrap();
+        store.mark_consent("s1", "2026-12-21T00:00:01Z").unwrap();
+        let wav = synthetic_wav(&[7; 64]);
+        assert!(store.add_chunk("s1", 0, &wav, 2).unwrap());
+        // In-flight recording audio is not committed for playback.
+        assert!(store.read_chunk("s1", 0, "2026-12-21T00:00:02Z").unwrap().is_none());
+        assert!(store.read_chunk("s1", 1, "2026-12-21T00:00:02Z").unwrap().is_none());
+        assert!(store.read_chunk("missing", 0, "2026-12-21T00:00:02Z").unwrap().is_none());
+        store.stop_and_transcribe("s1", "2026-12-21T00:01:00Z", &TestTranscriber).unwrap();
+        assert_eq!(store.read_chunk("s1", 0, "2026-12-21T00:01:01Z").unwrap().as_deref(), Some(wav.as_slice()));
+        store.set_retention_days(1).unwrap();
+        // Past retention, but no listing/purge has run: read is still refused.
+        assert!(store.read_chunk("s1", 0, "2026-12-23T00:01:00Z").unwrap().is_none());
+        assert_eq!(store.search("108").unwrap().len(), 1, "transcript stays searchable");
+    }
+
+    #[test]
+    fn huge_retention_setting_does_not_expire_or_panic() {
+        let (_dir, store) = tmp_store();
+        store.start_session("s1", "2026-12-21T00:00:00Z").unwrap();
+        store.mark_consent("s1", "2026-12-21T00:00:01Z").unwrap();
+        let wav = synthetic_wav(&[7; 64]);
+        assert!(store.add_chunk("s1", 0, &wav, 2).unwrap());
+        store.stop_and_transcribe("s1", "2026-12-21T00:01:00Z", &TestTranscriber).unwrap();
+        store.set_retention_days(i64::MAX).unwrap();
+        assert_eq!(store.read_chunk("s1", 0, "9999-12-31T00:00:00Z").unwrap().as_deref(), Some(wav.as_slice()));
     }
 
     #[test]
