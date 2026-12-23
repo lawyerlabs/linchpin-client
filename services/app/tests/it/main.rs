@@ -1472,7 +1472,7 @@ fn upstream_request() -> Upstream {
         path: "/staff/v1/shares".into(),
         content_type: "application/json",
         bearer: TOKEN.into(),
-        header: None,
+        headers: vec![],
         body: axum::body::Bytes::from_static(b"{}"),
     }
 }

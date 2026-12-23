@@ -799,7 +799,7 @@ pub mod real {
                 .uri(&request.path)
                 .header("authorization", format!("Bearer {}", request.bearer))
                 .header("content-type", request.content_type);
-            if let Some((name, value)) = request.header {
+            for (name, value) in request.headers {
                 built = built.header(name, value);
             }
             let built = built.body(Body::from(request.body)).unwrap();

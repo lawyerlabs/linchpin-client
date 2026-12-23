@@ -122,11 +122,16 @@ struct Wire {
     service: InProcess,
     calls: Mutex<Vec<(Method, String)>>,
     tamper: Mutex<Option<Tamper>>,
+    /// The page's manifest request gets this old answer.
+    old_view: Mutex<Option<Vec<u8>>>,
 }
 impl PluginForward for Wire {
     fn forward(&self, request: Upstream) -> Result<Reply, ForwardError> {
         self.calls.lock().unwrap().push((request.method, request.path.clone()));
         let action = request.path.contains("/actions/");
+        if let Some(body) = self.old_view.lock().unwrap().clone().filter(|_| request.path == "/staff/v1/plugins/firm.demo") {
+            return Ok(Reply { status: 200, body });
+        }
         let reply = self.service.forward(request)?;
         match *self.tamper.lock().unwrap() {
             Some(tamper) if action => tamper(reply),
@@ -161,7 +166,7 @@ impl Desk {
         });
         let service = linchpin_plugins_service::Service::open(&dir.path().join("plugins.sqlite"), Firm(backend.clone())).unwrap();
         let service = InProcess(linchpin_plugins_service::routes(Arc::new(service)), tokio::runtime::Handle::current());
-        Self { _dir: dir, backend, wire: Arc::new(Wire { service, calls: Mutex::default(), tamper: Mutex::default() }) }
+        Self { _dir: dir, backend, wire: Arc::new(Wire { service, calls: Mutex::default(), tamper: Mutex::default(), old_view: Mutex::default() }) }
     }
 
     fn state(&self, mut state: AppState) -> AppState {
@@ -195,8 +200,8 @@ impl Desk {
 
     /// Submits the form of the open plugin page with these fields.
     async fn submit(&self, fields: &[(&str, &str)]) -> Seen {
-        let seal = hidden(&self.get(PAGE).await.body, "seal");
-        self.post(&form(&[&[("seal", seal.as_str())], fields].concat())).await
+        let revision = hidden(&self.get(PAGE).await.body, "revision");
+        self.post(&form(&[&[("revision", revision.as_str())], fields].concat())).await
     }
 
     fn tamper(&self, tamper: Tamper) {
@@ -432,6 +437,11 @@ async fn a_lost_write_is_an_unknown_outcome_and_is_never_repeated() {
         |_| Err(ForwardError::TooLarge),
         |_| Ok(Reply { status: 200, body: vec![] }),
         |_| Ok(Reply { status: 502, body: vec![] }),
+        |_| Ok(Reply { status: 502, body: br#"{"version":1,"error":{"code":"unavailable"}}"#.to_vec() }),
+        |_| Ok(Reply { status: 503, body: br#"{"version":1,"error":{"code":"unavailable"}}"#.to_vec() }),
+        |_| Ok(Reply { status: 502, body: br#"{"version":2,"error":{"code":"unavailable"}}"#.to_vec() }),
+        |_| Ok(Reply { status: 503, body: br#"{"version":2,"error":{"code":"unavailable","x":1}}"#.to_vec() }),
+        |_| Ok(Reply { status: 503, body: br#"{"version":2,"error":{"code":"new_code"}}"#.to_vec() }),
     ] {
         *desk.wire.tamper.lock().unwrap() = None;
         let body = confirmed(&desk).await;
@@ -495,18 +505,18 @@ async fn invalid_values_stop_before_the_service() {
         assert!(seen.body.contains(message) && seen.body.contains("Nothing was sent."), "{message}: {}", seen.body);
         assert!(seen.body.contains("value=\"Ada\""), "values stay in the form");
     }
-    let seal = hidden(&desk.get(PAGE).await.body, "seal");
-    let seal = format!("seal={seal}");
+    let revision = hidden(&desk.get(PAGE).await.body, "revision");
+    let revision = format!("revision={revision}");
     for (body, status) in [
         (String::new(), StatusCode::BAD_REQUEST),
-        (seal.clone(), StatusCode::BAD_REQUEST),
-        (format!("{seal}&run=other"), StatusCode::BAD_REQUEST),
-        (format!("{seal}&run=find&add=parties"), StatusCode::BAD_REQUEST),
-        (format!("{seal}&add=query"), StatusCode::BAD_REQUEST),
-        (format!("{seal}&confirm=find"), StatusCode::BAD_REQUEST),
-        (format!("{seal}&run=find&f%3Aquery=a&f%3Aquery=b"), StatusCode::BAD_REQUEST),
-        (format!("{seal}&run=find&f%3Aquery={}", "a".repeat(256 * 1024)), StatusCode::PAYLOAD_TOO_LARGE),
-        ("seal=old&run=find&f%3Aquery=a".to_owned(), StatusCode::CONFLICT),
+        (revision.clone(), StatusCode::BAD_REQUEST),
+        (format!("{revision}&run=other"), StatusCode::BAD_REQUEST),
+        (format!("{revision}&run=find&add=parties"), StatusCode::BAD_REQUEST),
+        (format!("{revision}&add=query"), StatusCode::BAD_REQUEST),
+        (format!("{revision}&confirm=find"), StatusCode::BAD_REQUEST),
+        (format!("{revision}&run=find&f%3Aquery=a&f%3Aquery=b"), StatusCode::BAD_REQUEST),
+        (format!("{revision}&run=find&f%3Aquery={}", "a".repeat(256 * 1024)), StatusCode::PAYLOAD_TOO_LARGE),
+        ("revision=old&run=find&f%3Aquery=a".to_owned(), StatusCode::CONFLICT),
     ] {
         assert_eq!(desk.post(&body).await.status, status, "{}", &body[..body.len().min(120)]);
     }
@@ -532,15 +542,57 @@ async fn rows_grow_to_their_maximum_without_a_script_and_keep_values() {
 #[tokio::test]
 async fn a_changed_version_needs_a_new_look() {
     let desk = Desk::ready().await;
-    let seal = hidden(&desk.get(PAGE).await.body, "seal");
+    let revision = hidden(&desk.get(PAGE).await.body, "revision");
     let asked = hidden_fields(desk.submit(&write_fields()).await.body.split_once("<main").unwrap().1);
     let mut next = manifest();
     next["version"] = "1.0.1".into();
     desk.install(&next).await;
-    for body in [form(&[("seal", &seal), ("f:query", PRIVATE), ("run", "find")]), submit_body(&asked, ("confirm", "file"))] {
+    for body in [form(&[("revision", &revision), ("f:query", PRIVATE), ("run", "find")]), submit_body(&asked, ("confirm", "file"))] {
         let seen = desk.post(&body).await;
         assert_eq!(seen.status, StatusCode::CONFLICT);
         assert!(seen.body.contains("The plugin or its destination changed") && seen.body.contains("version 1.0.1"), "{}", seen.body);
+    }
+    assert!(desk.backend.requests().is_empty());
+}
+
+/// The version changes after the app reads the page and before it sends the action.
+#[tokio::test]
+async fn a_version_that_changes_during_the_submission_gets_nothing() {
+    let desk = Desk::ready().await;
+    let request = |path: &str, headers| Upstream {
+        method: if path.contains("/actions/") { Method::Post } else { Method::Get },
+        path: path.into(),
+        content_type: "application/json",
+        bearer: STAFF.into(),
+        headers,
+        body: json!({"version": 2, "operation": "demo.find", "inputs": {"query": "a"}}).to_string().into(),
+    };
+    let wire = desk.wire.clone();
+    let forward = async |request: Upstream| {
+        let wire = wire.clone();
+        tokio::task::spawn_blocking(move || wire.forward(request)).await.unwrap().unwrap()
+    };
+    let old = forward(request("/staff/v1/plugins/firm.demo", vec![])).await.body;
+    let revision = serde_json::from_slice::<Value>(&old).unwrap()["revision"].as_str().unwrap().to_owned();
+    let asked = hidden_fields(desk.submit(&write_fields()).await.body.split_once("<main").unwrap().1);
+    let mut next = manifest();
+    next["version"] = "1.0.1".into();
+    desk.install(&next).await;
+    *desk.wire.old_view.lock().unwrap() = Some(old);
+    for body in [
+        form(&[("revision", &revision), ("f:query", PRIVATE), ("run", "find")]),
+        form(&[&[("revision", revision.as_str())], &write_fields()[..]].concat()),
+        submit_body(&asked, ("confirm", "file")),
+    ] {
+        let seen = desk.post(&body).await;
+        assert_eq!(seen.status, StatusCode::CONFLICT, "{}", seen.body);
+        assert!(seen.body.contains("The plugin or its destination changed after you opened this page. Nothing was sent."), "{}", seen.body);
+    }
+    // A repeated or unreadable revision matches nothing.
+    let find = "/staff/v1/plugins/firm.demo/actions/find";
+    for headers in [vec![""], vec![revision.as_str(), revision.as_str()]] {
+        let headers = headers.into_iter().map(|value| ("linchpin-plugin-revision", value.to_owned())).collect();
+        assert_eq!(forward(request(find, headers)).await.status, 409);
     }
     assert!(desk.backend.requests().is_empty());
 }

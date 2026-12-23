@@ -31,6 +31,8 @@ pub enum Failure {
     NotReady,
     Inactive,
     Rejected,
+    /// The caller showed another version or destination than the current one.
+    Changed,
     Unavailable,
     OutcomeUnknown,
     SetupRequired,
@@ -282,7 +284,18 @@ impl Service {
         let (install, manifest) = self.authorize_access(package, &actor)?;
         let raw = serde_json::from_slice::<Value>(&install.manifest).map_err(|_| Failure::Unavailable)?;
         let setup_required = !self.keys_ready(package, &manifest)?;
-        Ok(json!({"manifest": raw, "destination": self.boundary.destination(package), "setup_required": setup_required}))
+        let revision = self.revision(package, &install);
+        Ok(json!({"manifest": raw, "destination": self.boundary.destination(package), "setup_required": setup_required, "revision": revision}))
+    }
+
+    /// Identifies the installed manifest and the destination that a staff member sees.
+    fn revision(&self, package: &str, install: &ActiveInstall) -> String {
+        sha256_hex(json!([install.digest, self.boundary.destination(package)]).to_string().as_bytes())
+    }
+
+    /// A caller that names the revision it showed gets no action on another one.
+    fn check_revision(&self, package: &str, install: &ActiveInstall, shown: Option<&str>) -> Outcome<()> {
+        if shown.is_none_or(|shown| shown == self.revision(package, install)) { Ok(()) } else { Err(Failure::Changed) }
     }
 
     fn authorize_access(&self, package: &str, actor: &str) -> Outcome<(ActiveInstall, Manifest)> {
@@ -320,9 +333,10 @@ impl Service {
         Ok(true)
     }
 
-    fn confirm(&self, bearer: &str, package: &str, action: &str, raw: &[u8]) -> Outcome<String> {
+    fn confirm(&self, bearer: &str, package: &str, action: &str, raw: &[u8], shown: Option<&str>) -> Outcome<String> {
         let actor = self.boundary.authenticate(bearer, PluginOperation::Run, Phase::Admission)?;
         let (install, manifest) = self.authorize_package(package, &actor)?;
+        self.check_revision(package, &install, shown)?;
         parse_request(raw, &manifest, action).map_err(|_| Failure::Invalid)?;
         if manifest.action(action).is_none_or(|action| action.effect() != Effect::Write) {
             return Err(Failure::Invalid);
@@ -338,7 +352,15 @@ impl Service {
         Ok(token)
     }
 
-    fn run(&self, bearer: &str, package: &str, action: &str, raw: &[u8], confirmation: Option<&str>) -> Outcome<(u16, Response)> {
+    fn run(
+        &self,
+        bearer: &str,
+        package: &str,
+        action: &str,
+        raw: &[u8],
+        confirmation: Option<&str>,
+        shown: Option<&str>,
+    ) -> Outcome<(u16, Response)> {
         let actor = match self.boundary.authenticate(bearer, PluginOperation::Run, Phase::Admission) {
             Ok(actor) => actor,
             Err(error) => {
@@ -353,7 +375,8 @@ impl Service {
                 return Err(error);
             }
         };
-        let result = self.dispatch(&Dispatch { bearer, package, action, raw, confirmation, actor: &actor, install: &install, manifest: &manifest });
+        let result =
+            self.dispatch(&Dispatch { bearer, package, action, raw, confirmation, shown, actor: &actor, install: &install, manifest: &manifest });
         let decision = match &result {
             Ok((_, Response::Success(_))) => "result",
             Ok((_, Response::Failure(_))) => "backend_error",
@@ -375,6 +398,7 @@ impl Service {
     }
 
     fn dispatch(&self, ctx: &Dispatch<'_>) -> Outcome<(u16, Response)> {
+        self.check_revision(ctx.package, ctx.install, ctx.shown)?;
         parse_request(ctx.raw, ctx.manifest, ctx.action).map_err(|_| Failure::Invalid)?;
         let action = ctx.manifest.action(ctx.action).ok_or(Failure::Invalid)?;
         if ctx.actor != self.boundary.authenticate(ctx.bearer, PluginOperation::Run, Phase::Effect)? {
@@ -420,6 +444,7 @@ struct Dispatch<'a> {
     action: &'a str,
     raw: &'a [u8],
     confirmation: Option<&'a str>,
+    shown: Option<&'a str>,
     actor: &'a str,
     install: &'a ActiveInstall,
     manifest: &'a Manifest,

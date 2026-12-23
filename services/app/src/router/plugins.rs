@@ -153,7 +153,7 @@ impl Admin {
     }
 
     async fn send(&self, op: Op, method: Method, path: String, body: Vec<u8>) -> Result<Vec<u8>, Fail> {
-        let request = Upstream { method, path, content_type: "application/json", bearer: String::new(), header: None, body: body.into() };
+        let request = Upstream { method, path, content_type: "application/json", bearer: String::new(), headers: vec![], body: body.into() };
         let reply = deliver(&self.plugins.exchange, &self.plugins.forward, &self.session, request).await.map_err(|error| {
             let status = StatusCode::SERVICE_UNAVAILABLE;
             match error {
@@ -261,7 +261,7 @@ pub(super) async fn deliver(
 }
 
 /// The error code in a service reply, if it has one.
-pub(super) fn error_code(body: &[u8]) -> Option<String> {
+fn error_code(body: &[u8]) -> Option<String> {
     #[derive(Deserialize)]
     struct Refusal {
         error: Code,
@@ -513,7 +513,7 @@ fn lower_hex(value: &str, len: usize) -> bool {
     value.len() == len && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn valid_digest(value: &str) -> bool {
+pub(super) fn valid_digest(value: &str) -> bool {
     lower_hex(value, 64)
 }
 

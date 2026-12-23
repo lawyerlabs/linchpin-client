@@ -829,7 +829,7 @@ async fn share_create(State(s): State<AppState>, headers: HeaderMap, body: Body)
                     path: "/staff/v1/shares".into(),
                     content_type: "application/json",
                     bearer: token,
-                    header: None,
+                    headers: vec![],
                     body,
                 },
             )
@@ -857,7 +857,8 @@ async fn share_part(State(s): State<AppState>, Path((id, o, p)): Path<(String, S
                 Err(r) => return *r,
             };
             let path = format!("/staff/v1/shares/{id}/objects/{o}/parts/{p}");
-            forward(share, Upstream { method: Method::Put, path, content_type: "application/octet-stream", bearer: token, header: None, body }).await
+            forward(share, Upstream { method: Method::Put, path, content_type: "application/octet-stream", bearer: token, headers: vec![], body })
+                .await
         }
     }
 }
@@ -881,7 +882,7 @@ async fn share_commit(State(s): State<AppState>, Path(id): Path<String>, headers
                 Err(r) => return *r,
             };
             let path = format!("/staff/v1/shares/{id}/commit");
-            forward(share, Upstream { method: Method::Post, path, content_type: "application/json", bearer: token, header: None, body }).await
+            forward(share, Upstream { method: Method::Post, path, content_type: "application/json", bearer: token, headers: vec![], body }).await
         }
     }
 }
@@ -897,7 +898,14 @@ async fn share_list(State(s): State<AppState>, headers: HeaderMap) -> Response {
             };
             forward(
                 share,
-                Upstream { method: Method::Get, path: "/staff/v1/shares".into(), content_type: "", bearer: token, header: None, body: Bytes::new() },
+                Upstream {
+                    method: Method::Get,
+                    path: "/staff/v1/shares".into(),
+                    content_type: "",
+                    bearer: token,
+                    headers: vec![],
+                    body: Bytes::new(),
+                },
             )
             .await
         }
@@ -916,7 +924,7 @@ async fn share_delete(State(s): State<AppState>, Path(id): Path<String>, headers
                 Err(r) => return *r,
             };
             let path = format!("/staff/v1/shares/{id}");
-            forward(share, Upstream { method: Method::Delete, path, content_type: "", bearer: token, header: None, body: Bytes::new() }).await
+            forward(share, Upstream { method: Method::Delete, path, content_type: "", bearer: token, headers: vec![], body: Bytes::new() }).await
         }
     }
 }

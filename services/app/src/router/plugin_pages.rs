@@ -5,7 +5,7 @@
 //! and destination, and then uses the plugin service's single-use confirmation
 //! for exactly those request bytes. Plugin text is always shown as plain text.
 
-use super::plugins::{Page, Stop, Submitted, Undelivered, alert, deliver, error_code, valid_id};
+use super::plugins::{Page, Stop, Submitted, Undelivered, alert, deliver, valid_digest, valid_id};
 use super::{AppState, Shell, exact_origin, gate, html_escape, missing, navigation, page, session_tag};
 use crate::plugins::{PluginExchange, PluginForward, Upstream};
 use crate::share::{ForwardError, Method, Reply};
@@ -18,7 +18,6 @@ use axum::{
 use linchpin_plugin_contract::{
     Effect, Manifest,
     manifest::{Action, ChoiceOption, Control, RowField},
-    sha256_hex,
     wire::{Response as WireResponse, WireError, WireResult, parse_request, parse_response},
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -28,6 +27,8 @@ use std::{collections::BTreeMap, sync::Arc};
 const HOME: &str = "/app/plugins";
 const SERVICE: &str = "/staff/v1/plugins";
 const CONFIRMATION: &str = "linchpin-plugin-confirmation";
+const REVISION: &str = "linchpin-plugin-revision";
+const CHANGED: &str = "The plugin or its destination changed after you opened this page. Nothing was sent. Open the plugin again, check the page, and then start again.";
 const PAUSED: &str = "Plugins are paused. Contact your administrator.";
 /// The wire limit for one text value.
 const MAX_TEXT: usize = 4096;
@@ -73,15 +74,8 @@ impl Staff {
         Stop(Box::new(self.respond(status, "Plugins", &back)))
     }
 
-    async fn send(&self, method: Method, path: String, body: String, confirmation: Option<String>) -> Result<Reply, Undelivered> {
-        let request = Upstream {
-            method,
-            path,
-            content_type: "application/json",
-            bearer: String::new(),
-            header: confirmation.map(|token| (CONFIRMATION, token)),
-            body: body.into(),
-        };
+    async fn send(&self, method: Method, path: String, body: String, headers: Vec<(&'static str, String)>) -> Result<Reply, Undelivered> {
+        let request = Upstream { method, path, content_type: "application/json", bearer: String::new(), headers, body: body.into() };
         deliver(&self.exchange, &self.forward, &self.session, request).await
     }
 
@@ -89,7 +83,7 @@ impl Staff {
     async fn read<T: DeserializeOwned>(&self, path: String) -> Result<T, Stop> {
         let unavailable = StatusCode::SERVICE_UNAVAILABLE;
         let unexpected = || self.stop(StatusCode::BAD_GATEWAY, "The plugin service returned an unexpected response.");
-        let reply = self.send(Method::Get, path, String::new(), None).await.map_err(|error| match error {
+        let reply = self.send(Method::Get, path, String::new(), vec![]).await.map_err(|error| match error {
             Undelivered::SessionRefused => self.stop(StatusCode::FORBIDDEN, "Auth refused this session. Sign in again."),
             Undelivered::AuthUnreachable => self.stop(unavailable, "Auth cannot be reached. Try again later."),
             Undelivered::Forward(ForwardError::TooLarge) => unexpected(),
@@ -98,7 +92,7 @@ impl Staff {
         if reply.status == 200 {
             return serde_json::from_slice(&reply.body).map_err(|_| unexpected());
         }
-        Err(match error_code(&reply.body).as_deref() {
+        Err(match error_code(&reply) {
             // The service answers `unavailable` when it cannot verify the activation.
             Some("module_inactive" | "unavailable") => self.stop(unavailable, PAUSED),
             // The same answer for an unknown plugin and for one without access.
@@ -115,18 +109,17 @@ impl Staff {
             manifest: Value,
             destination: String,
             setup_required: bool,
+            revision: String,
         }
         if !valid_id(package) {
             return Err(self.stop(StatusCode::NOT_FOUND, "That plugin was not found."));
         }
         let wire: Wire = self.read(format!("{SERVICE}/{package}")).await?;
-        let raw = wire.manifest.to_string();
-        let manifest = Manifest::parse(raw.as_bytes())
+        let manifest = Manifest::parse(wire.manifest.to_string().as_bytes())
             .ok()
-            .filter(|manifest| manifest.id() == package)
+            .filter(|manifest| manifest.id() == package && valid_digest(&wire.revision))
             .ok_or_else(|| self.stop(StatusCode::BAD_GATEWAY, "The plugin service returned an unexpected response."))?;
-        let seal = sha256_hex(json!([raw, wire.destination]).to_string().as_bytes());
-        Ok(View { manifest, destination: wire.destination, setup_required: wire.setup_required, seal })
+        Ok(View { manifest, destination: wire.destination, setup_required: wire.setup_required, revision: wire.revision })
     }
 }
 
@@ -134,8 +127,8 @@ struct View {
     manifest: Manifest,
     destination: String,
     setup_required: bool,
-    /// Identifies the manifest and destination that the page shows.
-    seal: String,
+    /// The service's ID for the manifest and destination that the page shows. Each action names it.
+    revision: String,
 }
 
 // ── list ─────────────────────────────────────────────────────────────────────
@@ -383,12 +376,12 @@ fn plugin_page(staff: &Staff, view: &View, state: PageState<'_>) -> axum::respon
     };
     let body = format!(
         "<p>{} version {}. Nothing is sent to the plugin until you press an action button.</p>{setup}{result}\
-         <form method=\"post\" action=\"{HOME}/{}\" data-guard><input type=\"hidden\" name=\"seal\" value=\"{}\">{pane}</form>\
+         <form method=\"post\" action=\"{HOME}/{}\" data-guard><input type=\"hidden\" name=\"revision\" value=\"{}\">{pane}</form>\
          <p><a href=\"{HOME}\">Back to Plugins</a></p>",
         html_escape(manifest.id()),
         html_escape(manifest.version()),
         manifest.id(),
-        view.seal,
+        view.revision,
     );
     staff.respond(status, manifest.label(), &body)
 }
@@ -418,15 +411,14 @@ async fn submit(State(s): State<AppState>, headers: HeaderMap, Path(package): Pa
     if values.len() != count {
         return Err(refused());
     }
-    let (seal, token) = (values.remove("seal").unwrap_or_default(), values.remove("confirmation"));
+    let (shown, token) = (values.remove("revision").unwrap_or_default(), values.remove("confirmation"));
     let mut steps = ["run", "add", "confirm", "change"].into_iter().filter_map(|name| Some((name, values.remove(name)?))).collect::<Vec<_>>();
     let (Some((step, target)), true) = (steps.pop(), steps.is_empty()) else { return Err(refused()) };
 
     let view = staff.view(&package).await?;
     let show = |notice, added| Ok(plugin_page(&staff, &view, PageState { values: &values, notice, added }));
-    if seal != view.seal {
-        let changed = "The plugin or its destination changed after you opened this page. Nothing was sent. Check the page, and then start again.";
-        return show(Some(("", Notice::problem(StatusCode::CONFLICT, changed))), None);
+    if shown != view.revision {
+        return show(Some(("", Notice::problem(StatusCode::CONFLICT, CHANGED))), None);
     }
     match step {
         "change" => return show(None, None),
@@ -476,7 +468,7 @@ impl Staff {
         }
         let path = format!("{SERVICE}/{}/actions/{}/confirm", view.manifest.id(), action.id());
         let unavailable = || Notice::problem(StatusCode::SERVICE_UNAVAILABLE, "The confirmation cannot start now. Nothing was sent. Try again.");
-        let reply = match self.send(Method::Post, path, request.to_owned(), None).await {
+        let reply = match self.send(Method::Post, path, request.to_owned(), vec![(REVISION, view.revision.clone())]).await {
             Ok(reply) => reply,
             Err(Undelivered::Forward(ForwardError::Unknown | ForwardError::TooLarge)) => return Err(unavailable()),
             Err(error) => return Err(undelivered(action.effect(), &error)),
@@ -488,7 +480,7 @@ impl Staff {
                 .filter(|token| valid_confirmation(token))
                 .ok_or_else(unavailable);
         }
-        Err(match error_code(&reply.body).as_deref() {
+        Err(match error_code(&reply) {
             Some("rejected") => Notice::problem(
                 StatusCode::CONFLICT,
                 "You have too many open confirmations. Nothing was sent. Wait five minutes, and then start the action again.",
@@ -500,12 +492,14 @@ impl Staff {
 
     async fn run(&self, view: &View, action: &Action, request: String, confirmation: Option<String>) -> Notice {
         let path = format!("{SERVICE}/{}/actions/{}", view.manifest.id(), action.id());
-        let reply = match self.send(Method::Post, path, request, confirmation).await {
+        let mut headers = vec![(REVISION, view.revision.clone())];
+        headers.extend(confirmation.map(|token| (CONFIRMATION, token)));
+        let reply = match self.send(Method::Post, path, request, headers).await {
             Ok(reply) => reply,
             Err(error) => return undelivered(action.effect(), &error),
         };
         if reply.status != 200 {
-            return error_code(&reply.body).map_or_else(|| incomplete(action.effect()), |code| refusal(action.effect(), &code));
+            return error_code(&reply).map_or_else(|| incomplete(action.effect()), |code| refusal(action.effect(), code));
         }
         // Checks the result again here: links, source and time do not depend on the service alone.
         match parse_response(200, &reply.body, action.result(), action.operation(), view.manifest.link_hosts()) {
@@ -542,6 +536,36 @@ fn undelivered(effect: Effect, error: &Undelivered) -> Notice {
     Notice::problem(status, message)
 }
 
+/// The code of a well-formed error reply. Any other reply says nothing about the action's outcome.
+fn error_code(reply: &Reply) -> Option<&'static str> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Refusal {
+        version: u32,
+        error: Code,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Code {
+        code: String,
+    }
+    const CODES: [(u16, &str); 11] = [
+        (400, "invalid_input"),
+        (401, "not_authorized"),
+        (403, "not_authorized"),
+        (404, "not_found"),
+        (404, "operation_unavailable"),
+        (409, "rejected"),
+        (409, "plugin_changed"),
+        (503, "module_inactive"),
+        (503, "setup_required"),
+        (503, "unavailable"),
+        (503, "outcome_unknown"),
+    ];
+    let refusal = serde_json::from_slice::<Refusal>(&reply.body).ok().filter(|refusal| refusal.version == 2)?;
+    CODES.into_iter().find(|(status, code)| *status == reply.status && *code == refusal.error.code).map(|(_, code)| code)
+}
+
 /// Maps the service's error code. The reply text itself is never shown.
 fn refusal(effect: Effect, code: &str) -> Notice {
     let (status, message) = match (code, effect) {
@@ -555,6 +579,7 @@ fn refusal(effect: Effect, code: &str) -> Notice {
             "This request was not accepted. The confirmation was already used, has expired or does not match, or the plugin rejected the action. \
              If you pressed the button more than one time, the first request can be complete. Check the result in the destination system before you start again.",
         ),
+        ("plugin_changed", _) => (StatusCode::CONFLICT, CHANGED),
         ("module_inactive", _) => (StatusCode::SERVICE_UNAVAILABLE, PAUSED),
         ("setup_required", _) => {
             (StatusCode::SERVICE_UNAVAILABLE, "Key missing. A required key is missing, or a key change is not finished. Contact your administrator.")
@@ -661,7 +686,7 @@ fn confirm_page(staff: &Staff, view: &View, action: &Action, values: &Values, to
     let label = html_escape(button_label(manifest, action.id()));
     let hidden = values
         .iter()
-        .chain([(&"seal".to_owned(), &view.seal), (&"confirmation".to_owned(), &token.to_owned())])
+        .chain([(&"revision".to_owned(), &view.revision), (&"confirmation".to_owned(), &token.to_owned())])
         .map(|(name, value)| format!("<input type=\"hidden\" name=\"{}\" value=\"{}\">", html_escape(name), html_escape(value)))
         .collect::<String>();
     let body = format!(

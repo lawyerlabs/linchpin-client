@@ -14,7 +14,7 @@ Only a pressed action button sends values to a plugin. When a page opens, the ap
 
 - **Read action:** runs when the staff member presses its button.
 - **Write action:** first shows the exact values and the destination. The plugin service gives a single-use confirmation for exactly those request bytes. If a value changes, the confirmation does not work.
-- **Changed plugin:** each form has a hash of the manifest and destination that the page showed. If one of them changed, the app sends nothing and shows the new page.
+- **Changed plugin:** each form has the `revision` of the manifest and destination that the page showed. The app checks it, and the plugin service checks it again before it contacts the backend. If the plugin changed, the backend gets nothing.
 
 ## Results
 
@@ -39,9 +39,12 @@ Add `staff_credential_file` to the `plugins` section. It contains the service cr
 
 Without this field, staff do not see Plugins and the pages answer "Page not found".
 
-## Service change
+## Service changes
 
 `GET /staff/v1/plugins` now returns `{"packages":[{"package":"…","label":"…"}]}`. Before, it returned only the IDs.
+
+`GET /staff/v1/plugins/{package}` also returns `revision`, a hash of the installed manifest digest and the destination.
+The action and `/confirm` routes accept it in the `Linchpin-Plugin-Revision` header. If it does not match, the service answers 409 `plugin_changed`. The app always sends it.
 
 ## Limits
 
