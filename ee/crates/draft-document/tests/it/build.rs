@@ -8,6 +8,16 @@ use serde_json::json;
 use crate::{Case, TYPES, controls, labels, paragraphs, read, tagged, text};
 
 #[test]
+fn each_document_is_in_canadian_english() {
+    for kind in TYPES {
+        let doc = Case::new(kind).built();
+        assert_eq!(doc.styles.default_chr.lang.as_deref(), Some("en-CA"), "{kind}");
+        let own: Vec<String> = paragraphs(&doc.body).iter().flat_map(|p| p.runs.iter().filter_map(|r| r.props.lang.clone())).collect();
+        assert!(own.is_empty(), "{kind}: no text has its own language: {own:?}");
+    }
+}
+
+#[test]
 fn each_document_has_its_parts_blocks_and_fields_in_order() {
     for kind in TYPES {
         let case = Case::new(kind);
