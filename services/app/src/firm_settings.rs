@@ -314,7 +314,7 @@ impl FirmSettingsStore {
         if next.lawyers.iter().any(|l| l.id != id && l.lso_number.eq_ignore_ascii_case(&new.lso_number)) {
             return Err(SettingsError::DuplicateLso);
         }
-        let pos = next.lawyers.iter().position(|l| l.id == id).unwrap();
+        let Some(pos) = next.lawyers.iter().position(|l| l.id == id) else { return Err(SettingsError::Stale) };
         next.lawyers[pos] = new.to_lawyer(id.to_owned());
         next.details_history.push(FirmDetailsChange {
             action: "lawyer_changed".into(),
@@ -451,17 +451,18 @@ pub fn field_meta(key: &str) -> (String, String, Option<usize>, Option<usize>) {
 }
 
 fn problem_message(key: &str, code: &str) -> String {
-    let (label, _, max_chars, max_lines) = field_meta(key);
+    let (label, _, _, _) = field_meta(key);
     match code {
         "empty" => format!("{label} is required."),
-        "too_long" if max_lines.is_some() => format!("{label} must be {} lines or fewer.", max_lines.unwrap()),
-        "too_long" => format!("{label} must be {} characters or fewer.", max_chars.unwrap_or(200)),
+        "too_long" => format!("{label} is too long."),
         "characters" => format!("{label} contains characters that are not allowed."),
         "lso_number" | "format" if key == "lawyer_lso_number" => {
-            format!("{label} must be 4 to 8 digits, optionally with a leading P or a final capital letter, for example 12345A.")
+            format!("{label} must be 4 to 8 digits with a leading P or a final capital letter, for example 12345A or P12345.")
         }
         "phone" | "format" if key == "lawyer_phone" => {
-            format!("{label} must have 7 to 15 digits and only digits, spaces, +, parentheses and hyphens.")
+            format!(
+                "{label} must have 7 to 15 digits before an optional e or x extension, using only digits, spaces, +, parentheses, hyphens and dots."
+            )
         }
         "email" | "format" if key == "lawyer_email" => format!("{label} must look like name@example.com."),
         _ => format!("{label} is not valid."),
@@ -478,6 +479,18 @@ fn validate_one(key: &str, field: &'static str, raw: &str) -> Result<String, Set
     let Some(c) = contract() else {
         return Err(SettingsError::Io("draft contract unavailable".into()));
     };
+    if let Some(f) = c.shared(key) {
+        if let Some(max) = f.max_lines
+            && value.lines().count() > max
+        {
+            return Err(SettingsError::InvalidField(ValidationError { field, message: format!("{} must be {} lines or fewer.", f.label, max) }));
+        }
+        if let Some(max) = f.max_chars
+            && value.chars().count() > max
+        {
+            return Err(SettingsError::InvalidField(ValidationError { field, message: format!("{} must be {} characters or fewer.", f.label, max) }));
+        }
+    }
     let mut map = Values::new();
     map.insert(key.to_owned(), serde_json::Value::String(value.clone()));
     if let Err(problems) = c.check_proceeding(&map)
@@ -973,12 +986,12 @@ mod tests {
         expect_field(
             store.add_lawyer(&draft("Ada", "bad", "416-555-0100", "a@example.com"), "actor-a"),
             "lso_number",
-            "LSO number must be 4 to 8 digits, optionally with a leading P or a final capital letter, for example 12345A.",
+            "LSO number must be 4 to 8 digits with a leading P or a final capital letter, for example 12345A or P12345.",
         );
         expect_field(
             store.add_lawyer(&draft("Ada", "12345A", "123", "a@example.com"), "actor-a"),
             "phone",
-            "Telephone must have 7 to 15 digits and only digits, spaces, +, parentheses and hyphens.",
+            "Telephone must have 7 to 15 digits before an optional e or x extension, using only digits, spaces, +, parentheses, hyphens and dots.",
         );
         expect_field(
             store.add_lawyer(&draft("Ada", "12345A", "416-555-0100", "not-an-email"), "actor-a"),
