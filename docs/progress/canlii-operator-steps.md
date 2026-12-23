@@ -87,9 +87,9 @@ A Tailscale certificate for a `.ts.net` name comes from Let's Encrypt, which is 
 
 1. Make sure that MagicDNS and HTTPS certificates are on for the tailnet.
 2. Look at the current configuration: `tailscale serve status`. Choose an HTTPS port that is not in use.
-3. Add the backend: `tailscale serve --bg --https=8444 http://127.0.0.1:18443`
-4. Look at the configuration again. The earlier addresses must still be there.
-5. In the Tailscale access rules, let only this server use port 8444. A rule that permits all devices and ports also opens this port. The token still protects the backend, but do not depend on the token alone.
+3. In the Tailscale access rules, let only this server use port 8444. A rule that permits all devices and ports also opens this port. The token still protects the backend, but do not depend on the token alone.
+4. Add the backend: `tailscale serve --bg --https=8444 http://127.0.0.1:18443`
+5. Look at the configuration again. The earlier addresses must still be there.
 
 ## 5. Check the backend
 
@@ -166,7 +166,14 @@ The backend reads the token only when it starts. The plugin service reads it for
 
 ## Change the address
 
-The approval includes the destination. A new server name, tailnet name or port changes the destination. All calls then stop until an administrator approves the version again and enables it.
+The approval includes the destination. A new server name, tailnet name or port changes the destination. Staff calls then stop.
+
+> **Warning:** If the plugin is still enabled, a new approval alone starts staff calls again, without a health check. Disable the plugin first.
+
+1. The administrator disables the plugin.
+2. Change the address as in steps 4 and 6. Do the check in step 5.
+3. The administrator opens the review, compares the new destination and approves the version again.
+4. The administrator enables the version.
 
 ## Stop and go back
 
@@ -179,6 +186,6 @@ The approval includes the destination. A new server name, tailnet name or port c
 ## Checked and not proven
 
 - No one did all these steps on a server. For the automated tests, see [external-plugins-full-run.md](external-plugins-full-run.md).
-- The container command, the health check and the token change were run on one computer on 2026-12-23, over local HTTP and with a synthetic token.
+- The image build, the container command, the health check and the token change were run on one computer on 2026-12-23, over local HTTP and with a synthetic token.
 - No request went from the plugin service through a Tailscale address.
 - No request went to CanLII.

@@ -203,8 +203,16 @@ impl FullRun {
 
     fn no_secrets(&self, seen: &Seen) {
         // The CanLII backend is a separate program without a logger. Here it shares this process, and `ureq`
-        // writes a full request address at trace level. Skip only those lines: its requests to the fake server.
-        let logged = logs().lock().unwrap().lines().filter(|line| !line.contains(&self.upstream.base)).collect::<Vec<_>>().join("\n");
+        // writes a full request address at trace level. Remove only the key in an address of a fake server.
+        // The two tests share this log, so the address can be from the other one.
+        let address = |line: &str| {
+            if line.contains("http://127.0.0.1:") && line.contains("/v1/") {
+                line.replace(&format!("api_key={FAKE_KEY}"), "api_key=")
+            } else {
+                line.into()
+            }
+        };
+        let logged = logs().lock().unwrap().lines().map(address).collect::<Vec<String>>().join("\n");
         let installed = std::fs::read_to_string(&self.path).ok();
         for secret in self.secrets.iter().map(String::as_str).chain([FAKE_KEY, DELEGATED, STAFF]).chain(installed.as_deref()) {
             let places = [("body", &seen.body), ("headers", &seen.headers), ("logs", &logged)];
@@ -252,8 +260,8 @@ impl FullRun {
             sha256_hex(MANIFEST.as_bytes()).as_str(),
             DESTINATION,
             "research_case: reads data. Operation: canlii.research_case. Inputs: database_id, case_id.",
-            "graph_case: reads data. Operation: canlii.graph_case.",
-            "research_statute: reads data. Operation: canlii.research_statute.",
+            "graph_case: reads data. Operation: canlii.graph_case. Inputs: database_id, case_id.",
+            "research_statute: reads data. Operation: canlii.research_statute. Inputs: database_id, statute_id.",
             "www.canlii.org",
             "canlii.ca",
             "CanLII API key (api_key), required",
@@ -331,11 +339,25 @@ async fn look_up_everything(run: &FullRun) {
     for shown in ["Source: CanLII. Operation: canlii.graph_case.", "Cited cases", "2020 ONSC 9", "Citing cases", "2025 ONSC 2", "Cited legislation"] {
         assert!(seen.body.contains(shown), "{shown}: {}", seen.body);
     }
-    assert_eq!(run.requests().len(), 6);
+    let graph = [
+        "caseBrowse/en/onsc/2024onsc1/",
+        "caseCitator/en/onsc/2024onsc1/citedCases",
+        "caseCitator/en/onsc/2024onsc1/citingCases",
+        "caseCitator/en/onsc/2024onsc1/citedLegislations",
+    ];
+    assert_eq!(run.requests()[2..], graph.map(canlii_request));
 }
 
 async fn expire(run: &FullRun, expired: String) {
+    // The staff member opened the page before the module expired.
+    let open = hidden(&run.staff_get(PAGE).await.body, "revision");
+    let before = run.requests();
     std::fs::write(&run.path, expired).unwrap();
+    let late = [("revision", open.as_str()), ("f:database_id", "onsc"), ("f:case_id", CASE), ("run", "research_case")];
+    let refused = run.staff_post(&form(&late)).await;
+    assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!refused.body.contains("Synthetic Case"));
+    assert_eq!(run.requests(), before, "a call after the expiry");
     let paused = run.staff_get(PAGE).await;
     assert_eq!(paused.status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(paused.body.contains("Plugins are paused. Contact your administrator."));
@@ -347,17 +369,23 @@ async fn renew(run: &FullRun, code: &str) {
     let before = std::fs::read(&run.path).unwrap();
     assert_eq!(run.activate(code).await.status, StatusCode::OK);
     assert_ne!(std::fs::read(&run.path).unwrap(), before, "the renewal installs a new receipt");
+    let earlier = run.requests().len();
     look_up_case(run).await;
-    assert_eq!(run.requests().len(), 7);
+    assert_eq!(run.requests()[earlier..], [canlii_request("caseBrowse/en/onsc/2024onsc1/")]);
 }
 
 /// `admin_get` checks for secrets.
 async fn audit_has_steps_without_input(run: &FullRun) {
     let audit = run.admin_get("/app/admin/plugins/audit").await;
     assert_eq!(audit.status, StatusCode::OK);
-    for decision in ["receipt_installed", "approved", "ready", "access_granted", "key_set", "result"] {
-        assert!(audit.body.contains(&format!("\"{decision}\"")), "{decision}: {}", audit.body);
-    }
+    let list: Value = serde_json::from_str(&audit.body).unwrap();
+    let mut events = list["events"].as_array().unwrap().iter().map(|event| event["decision"].as_str().unwrap()).collect::<Vec<_>>();
+    events.reverse();
+    let mut expected = vec!["receipt_install_requested", "receipt_installed", "uploaded", "approved", "ready", "access_granted"];
+    expected.extend(["key_set_requested", "key_set"]);
+    expected.extend(["dispatching", "result"].repeat(3));
+    expected.extend(["receipt_install_requested", "receipt_installed", "dispatching", "result"]);
+    assert_eq!(events, expected);
     for input in [CASE, "rso-1990-c-a1"] {
         assert!(!audit.body.contains(input));
     }

@@ -4,7 +4,7 @@ Issue: lawyerlabs/linchpin-ops#72. Operator steps: [canlii-operator-steps.md](ca
 
 ## What the run does
 
-The tests are in `services/app/tests/it/plugin_full_run.rs`. All steps use the app's browser routes. The run uses the real plugin service, the real receipt file, the real CanLII backend code and the shipped CanLII manifest. A local server takes the place of CanLII. All keys and cases are synthetic.
+The tests are in `services/app/tests/it/plugin_full_run.rs`. All steps use the app's browser routes, except step 9. The run uses the real plugin service, the real receipt file, the real CanLII backend code and the shipped CanLII manifest. A local server takes the place of CanLII. All keys and cases are synthetic.
 
 1. Without a receipt, the admin page shows "Not activated" and staff get "Page not found".
 2. The administrator enters an activation code.
@@ -14,9 +14,9 @@ The tests are in `services/app/tests/it/plugin_full_run.rs`. All steps use the a
 6. The administrator gives access and saves a key.
 7. The staff member opens the plugin. The CanLII server gets no request.
 8. The staff member runs the case, statute and citation lookups. The CanLII server gets only the expected requests, with the saved key.
-9. The receipt expires. Staff calls stop.
+9. The test replaces the receipt file with an expired receipt. The plugin page shows a pause. A form that was open before is refused, and the CanLII server gets no request.
 10. The administrator renews. The same key, approval and access work again.
-11. The audit list has each step, and does not have the staff input.
+11. The audit list has exactly the expected decisions, in order. It does not have the case ID or the statute ID.
 
 Each response, the app log and the audit list are checked for the key, the code, the licence credential and the receipt.
 
@@ -56,4 +56,4 @@ Result on 2026-12-23: 1 passed. The database, the seeds and the codes were delet
 - The app, the plugin service and the CanLII backend run in one test process. They were not run together as separate processes.
 - The plugin service did not call the backend through Tailscale.
 - There was no live CanLII call and no real key. Both need separate approval.
-- The test skips one kind of log line: requests to the local CanLII server. The CanLII backend is a separate program and has no logger. In the test it shares the process, and the HTTP library writes the full address at trace level.
+- The log check permits the key in one place: the address of a request to the local CanLII server. The CanLII backend is a separate program and has no logger. In the test it shares the process, and the HTTP library writes the full address at trace level.
