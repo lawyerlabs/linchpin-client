@@ -17,8 +17,8 @@ Matroska's signed discard padding directly, with no local Symphonia patch.
   reference after resampling. The four padded mono/stereo fixtures with
   10, 20, and 40 ms packets produced 32,000 samples each at 16 kHz. The Chrome
   speech fixture produced 47,040 samples. A 100 ms synthetic tone now guards
-  The 20 crate tests passed in debug and release and on Rust 1.95.0.
-  end padding and pre-skip in the crate tests.
+  end padding and pre-skip. All 20 crate tests passed in debug and release,
+  with a separate passing debug run on Rust 1.95.0.
 - The new demuxer rejects the fixture cut inside a WebM block. A prefix that
   ends at a block boundary can still look complete, so the server requires
   the independent upload completion receipt.
