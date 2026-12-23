@@ -15,6 +15,8 @@ source checked on the date given. Unlisted dependencies are not approved.
 | Whisper model weights (ggml-converted, e.g. `ggml-small.bin`) | MIT | ggml-org model card on Hugging Face (`license: mit`) | Use ggml-org converted weights, not raw OpenAI checkpoints. |
 | `rusqlite` 0.37 `bundled` | MIT OR Apache-2.0 | crates.io | Already used by `services/auth`, `ee/services/share`. |
 | `axum` 0.8, `tokio` 1, `serde`/`serde_json` 1, `chrono` | MIT OR Apache-2.0 | crates.io | Already in workspace. |
+| `opus-rs` at commit `9a0bf4246f8f3a912ec0694fa0e0cd383881c851` | BSD-3-Clause | [`COPYING` at that commit](https://github.com/restsend/opus-rs/blob/9a0bf4246f8f3a912ec0694fa0e0cd383881c851/COPYING) (checked 2026-12-23) | Owner approved 2026-12-23. Capture Opus decode, through `linchpin-stt` feature `webm`. Git dependency; approved for this commit. |
+| `webm-iterable` 0.7.1, with its `ebml-iterable` 0.7.1 crates | MIT | `LICENSE` in the published crates; [`austinleroy/webm-iterable`](https://github.com/austinleroy/webm-iterable/blob/main/LICENSE) (checked 2026-12-23) | Owner approved 2026-12-23. Capture WebM demux, through `linchpin-stt` feature `webm`. |
 
 ## Pending / not approved
 
