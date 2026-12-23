@@ -5,6 +5,8 @@ Sign and Share owner review applies to each implementing change.
 
 **External Plugins amendment (lawyerlabs/linchpin-ops#64):** Operator approved on 2026-12-22. See the amendment at the end of this record.
 
+**Draft amendment (lawyerlabs/linchpin-ops#80):** Proposed on 2026-12-22. See [ADR 0026](0026-draft-app-plugin.md) decision 13 for the `draft` image role, and decision 7 for the backup.
+
 **Issues:** Epic #273 (internal).
 Sign PWA #278 (internal).
 Builds on [ADR 0012](0012-staff-sign-in-and-private-network.md),

@@ -92,6 +92,12 @@ Use an ordinary firm-built app to prove installation into an existing build. If 
 
 **Done for the design issue:** review the boundary, lifecycle and proposed offline proof. Running the proof requires separately scoped implementation. Passing it would not establish production identity, Documenso delivery, live AI route safety, platform-wide accessibility or permission to use client documents. No publication, credentials, provider calls or deployment are part of this decision.
 
+## Amendment for lawyerlabs/linchpin-ops#80: Linchpin `app` plugins
+
+**Status:** Proposed on 2026-12-22.
+
+[ADR 0026](0026-draft-app-plugin.md) decision 2 adds the plugin type `app` for plugins that Linchpin makes and signs. A firm cannot upload one. The rules below stay unchanged for all other plugins.
+
 ## Amendment for lawyerlabs/linchpin-ops#64: browser Plugins host
 
 **Status:** Operator approved on 2026-12-22. Implementation is downstream. This section does not accept the earlier native Docs package host, form-v1 or schema 1 package contract. Those remain proposals and are not replaced by implementation work from this draft.

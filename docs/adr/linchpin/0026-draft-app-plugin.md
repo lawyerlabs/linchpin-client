@@ -1,0 +1,314 @@
+# ADR 0026: Draft, a Linchpin app plugin for court documents
+
+**Status:** Proposed. The operator confirmed the intent on 2026-12-22. The
+operator accepts this record by approving its PR. The Auth owner must review
+decisions 5 and 6. This record authorizes no implementation merge, licence
+issuance, payment, deployment or use of real client data.
+
+**Date:** 2026-12-22
+
+**Issue:** lawyerlabs/linchpin-ops#80, part of lawyerlabs/linchpin-ops#79
+
+Amends [ADR 0007](0007-firm-plugin-host.md),
+[ADR 0014](0014-staff-browser-access.md) decision 5,
+[ADR 0015](0015-firm-container-stack.md) and
+[ADR 0019](0019-per-module-entitlements.md). Builds on
+[ADR 0013](0013-auth-service-admission.md) and
+[ADR 0023](0023-single-admin-console.md).
+
+## Context
+
+Firms prepare several court documents for one proceeding. Each document repeats
+the court, file number, parties and lawyers. Staff need a Word-like editor in
+the Linchpin browser application, and client data must stay in the firm's stack.
+
+**Draft** gives staff that editor. The firm chooses to install it and buys it
+separately.
+
+The editor is WordCraft, compiled to WebAssembly in the public
+`lawyerlabs/linchpinDocs` repository. A test opened, edited and saved one
+synthetic affidavit under the application's security policy. That test used
+Chromium on Linux only. Microsoft Edge, Microsoft Word, real court documents and
+use inside the application are not tested. The editor file is about 117 MB, or
+40 MB compressed.
+
+Current records do not allow Draft:
+
+- ADR 0007 permits plugins that return structured results, not pages.
+- ADR 0014 decision 5 limits browser code to small helpers. It rejected
+  WebAssembly applications for the first release because of screen readers.
+- ADR 0015 has a fixed list of release images.
+- ADR 0019 has a closed list of paid modules.
+
+## Decision
+
+### 1. Scope of the first release
+
+Draft prepares Ontario civil court documents. The first set is:
+
+1. statement of claim
+2. statement of defence
+3. notice of motion
+4. notice of application
+5. affidavit
+6. factum
+
+Draft fills in the shared details, standard wording, signature block and
+backsheet, where the document needs them. Staff write the facts, claims and
+arguments. Staff can download Word or PDF, or start a Share draft.
+
+Contracts are planned for the second release. These items are not in the first
+release: AI-written content, a live LegalX connection, access or grouping by
+matter, court e-filing, live co-editing and mobile editing.
+
+### 2. Draft is an `app` plugin
+
+- Add one plugin type, `app`. Only Linchpin makes and signs a plugin of this
+  type. A firm cannot upload one. Reason: a page on the staff origin can act
+  with the signed-in person's access.
+- An administrator manages Draft in **Admin, External Plugins**: activation,
+  approval, staff access, disable, uninstall and audit.
+- Draft's pages, service, editor and templates are part of the signed Linchpin
+  release. Installation turns them on. It downloads no code and does not use the
+  plugin runner.
+- The app plugin signature uses its own key and signature domain. It does not
+  replace the firm's approval.
+- Draft is off until a firm installs it. When it is off, its menu entry is
+  absent and every Draft route is refused.
+- All other plugins keep the ADR 0007 rules. They return no pages and receive no
+  document content. A plugin shown inside Draft receives no document text, party
+  name, file name or draft ID, unless staff type or select that value to send it.
+
+### 3. Draft has its own licence
+
+- Add `draft` to the closed `LM1` module list in ADR 0019 decision 1. The firm
+  buys it once for its deployment. It has no usage limit, so a `draft` receipt
+  that has `monthly_limit` is invalid.
+- Draft needs an active `draft` receipt. It does not need `external_plugins`,
+  and `external_plugins` does not grant Draft. `LP2` grants neither.
+- A third-party plugin inside Draft, such as CanLII, still needs
+  `external_plugins`.
+- The plugin service verifies the receipt. The Draft service asks it before each
+  operation.
+
+| State | Draft behaviour |
+|---|---|
+| Active | All functions work for the selected staff. |
+| Expired, or the receipt cannot be verified | Staff with Draft access can list, open, download, delete and recover drafts. All other functions are refused, and the page shows the reason. |
+| Never activated | Draft cannot be installed. |
+| Plugin service or Auth does not answer | Every Draft operation is refused, because staff access cannot be checked. |
+
+This differs from the general rule that pauses expired plugins. Reason: a firm
+must always be able to get its own client documents.
+
+### 4. A separate Draft service stores the documents
+
+- Add the Rust service `ee/services/draft`. It owns drafts, versions, saved
+  proceedings, their encryption key and their audit events.
+- `linchpin-app` renders pages and forwards requests. It keeps no Draft data and
+  no delegated token after the request.
+- Encrypt all Draft data at rest with authenticated encryption. The service
+  creates its key once, in private service state. Saves are atomic and need the
+  current revision number.
+- Nothing goes to a Linchpin-operated service. Data leaves the firm's stack only
+  when staff start an explicit action, such as Share or research.
+
+ADR 0017 rejected a separate draft service for Sign. Draft differs in four ways:
+
+| | Sign drafts | Draft |
+|---|---|---|
+| Life | Expire after 30 days | Kept until staff delete them |
+| Backup | Not in the backup | In the backup |
+| Content | One PDF | Editable Word files, versions and proceedings |
+| Licence | Outside `ee/` | Paid module in `ee/` |
+
+The Draft service must also open Word files that can be malicious. That work must
+not run in the process that holds every product's service credentials.
+
+### 5. Access
+
+- An administrator selects the staff who can use Draft. The default is nobody.
+- The owner can open their own drafts and saved proceedings.
+- An administrator can link a member to an owner. The linked member can open
+  **all** of that owner's drafts and saved proceedings. The linked member must
+  also have Draft access.
+- A Draft link is separate from a Sign link. An existing Sign link does not give
+  access to Draft. Links are one-way and not transitive. Administrators have no
+  automatic access.
+- Add the audience `linchpin:draft:staff` and these operations:
+  `draft.document.create`, `read`, `save`, `list`, `export`, `delete` and
+  `recover`, and `draft.proceeding.create`, `read`, `save`, `list` and `delete`.
+- For each request, the service checks Auth, then the plugin approval, licence
+  and staff access, then the owner or link.
+
+**Known risk:** access is by owner, not by matter. A person who is linked for one
+client can also open the owner's other client files. Draft therefore cannot apply
+an ethical screen between matters. The link page must state this before an
+administrator confirms a link. Access by matter needs a later decision.
+
+### 6. Saved proceedings
+
+- A proceeding holds the court, court location, file number, parties and
+  lawyers. Staff can save one and use it to create any document in decision 1.
+- A new document copies the values. A later change to the proceeding does not
+  change existing documents.
+- A proceeding does not group documents and does not control access to them.
+- The same encryption, backup and audit rules apply to proceedings and drafts.
+
+### 7. Documents, versions and limits
+
+- The DOCX is the only editable copy of the text after the editor saves it.
+- Keep the last 20 versions of each draft. Automatic saves do not count.
+- Keep drafts until staff delete them. A deleted draft or proceeding can be
+  recovered for 30 days. Then the service deletes it permanently. A copy can
+  remain in a firm backup until that backup is removed.
+- The largest document is 10 MB. The service also limits expanded size and file
+  count. It refuses macros and files that are not DOCX.
+- If two tabs edit one draft, the second save is refused and neither version is
+  lost.
+- Firm backups include drafts, versions, proceedings and the key.
+- Audit events hold the person, time, action, draft or proceeding ID, and result.
+  They never hold document text, party names or file names.
+
+### 8. Templates
+
+- LegalX holds the master templates. Each Linchpin release includes a fixed copy
+  of the approved versions. Draft does not contact LegalX to create a document,
+  so staff need no LegalX sign-in.
+- A release includes a template only if an Ontario lawyer approved that exact
+  version against the current official form and rules. The record holds the
+  template ID, version, form version, reviewer, approval date and SHA-256 digest.
+- Remove client data and hidden file data before review.
+- Each document records its template ID and version. A template change does not
+  change existing documents.
+- A template correction needs a new Linchpin release. Draft must let staff see
+  the date of the form version that a template uses.
+
+### 9. The editor page
+
+This narrows ADR 0014 decision 5 for one page.
+
+- Only the Draft editor page can load the editor module. All other Draft pages
+  are server-rendered HTML.
+- The only added JavaScript is the generated module loader and a small, reviewed
+  bridge for open, save, status and errors. It comes from the same origin, and it
+  has no framework.
+- Editor files have content-hashed names and are compressed. The browser's normal
+  cache can keep them. The service worker does not cache them, or any Draft page
+  or response.
+- The editor contacts no other origin. Build it without community, update,
+  account and sharing functions. Keep the required licence notices.
+- The first-load target is 15 seconds on the firm's slowest supported computer.
+- The default language is Canadian English. US, UK and Australian English are
+  also included.
+- **Known limit:** screen readers do not work in the editor canvas. The operator
+  accepted this for now. All tasks outside the canvas must work with only a
+  keyboard.
+- If the editor cannot start, the page says so and still offers the Word file.
+
+### 10. What the browser can store
+
+The browser stores **no client data**. This includes document text, party names,
+file names, recent-file lists, draft IDs and proceeding IDs. None of these can be
+in `localStorage`, `sessionStorage`, IndexedDB, a cache, a URL or a log.
+
+The editor can store display preferences and its bundled fonts. The current
+editor also stores recent file names and a Normal template in the browser. The
+Draft build must turn off both before real data is used.
+
+Unsaved work is only in the open tab. If the session ends or the network stops,
+the page says that the work is not saved. The same person can sign in again and
+save it. A second person cannot see it. If the tab closes, unsaved work is lost.
+
+### 11. Sign and Share
+
+- Share and Sign receive an unsent draft only. Their own review steps apply.
+- Sign refuses an affidavit from Draft in the first release. The Draft service
+  decides from the template type that it recorded when the document was created.
+- This block cannot detect an affidavit that staff download and upload to Sign
+  themselves.
+
+### 12. Research
+
+- CanLII is the first research source, through its approved plugin. LegalX
+  research with staff sign-in comes later.
+- Research sends only the words that staff type in the research box.
+- Text enters the document only when staff choose Insert.
+- Research is optional. Its absence does not block document preparation.
+
+### 13. Release image
+
+- Add one fixed image role, `draft`, after `plugins` in release schema 4. Schema
+  4 is approved in ADR 0015 but not implemented.
+- If a schema 4 release is distributed first, use a new schema version. Do not
+  change a distributed role list.
+- Every stack includes the image. The service has no host port, and it follows
+  the container rules in ADR 0015.
+
+## Threats
+
+| Threat | Control | Remaining risk |
+|---|---|---|
+| Stolen staff device | No client data in browser storage. Auth ends the session. | An open tab shows its document until the session locks. Downloaded files are outside Draft. |
+| Shared computer | A different person gets none of the earlier work. Sign-out clears the page. | Downloaded files stay on the computer. |
+| Second tab or device | Each save needs the current revision. | Staff must combine the two versions by hand. |
+| Malicious Word file | Type, size, expansion, macro and file count checks in the separate service. The editor runs in the browser sandbox. | A parser defect is possible. |
+| Expired session | Every request is checked again. Work stays in the open tab. | Work is lost if the tab closes. |
+| Lost encryption key | The key is in the encrypted firm backup. | Without a backup, drafts cannot be recovered. |
+| Stolen server disk | Data is encrypted at rest. | The key is on the same server. Full control of the server gives access. |
+| False app plugin | A Linchpin signature is required, and upload of an app plugin is refused. | Theft of the signing key. Keep it separate and rotate it. |
+| Too much access through a link | A separate Draft link, a warning and an audit event. | The known risk in decision 5. |
+| Wrong or old court form | Lawyer approval, a version record and a visible form date. | Rules can change between releases. |
+
+## Alternatives rejected
+
+- **Use the `external_plugins` licence.** Rejected. The operator decided that a
+  firm pays for Draft only if it chooses Draft.
+- **Let firms upload app plugins.** Rejected. It puts unknown code on the staff
+  origin.
+- **Store drafts in `linchpin-app`.** Rejected for the reasons in decision 4.
+- **Store drafts at Linchpin or LegalX.** Rejected. Client documents must stay in
+  the firm's stack.
+- **Read templates live from LegalX.** Deferred. It needs staff sign-in, and a
+  LegalX outage would stop new documents. Its benefit is faster corrections.
+- **Access by matter.** Deferred by the operator to a later release.
+- **Use only Word on the desktop.** Rejected. It leaves copies of client files on
+  staff computers and does not reuse case details.
+- **Use an HTML editor.** Rejected. Court documents need Word layout, numbering
+  and fields, and the DOCX must stay the source.
+
+## Consequences
+
+- Linchpin owns an editor fork and must merge security fixes from its source.
+- The stack gets one more container, key, audience and backup item.
+- The licensing service must issue `draft` receipts. This needs separate approval.
+- Existing `external_plugins` receipts and all other plugins do not change.
+- The first visit downloads about 40 MB.
+- A lawyer must review every template again when a form or rule changes.
+
+## Verification
+
+Draft can receive real client data only after all of these pass:
+
+1. Requests without a session, Draft access, ownership or a Draft link are
+   refused, including direct requests. A Sign link alone is refused.
+2. A `draft` receipt works without `external_plugins`, and the reverse is
+   refused. An altered, expired or wrong-deployment receipt is refused.
+3. After expiry, staff can still open, download and delete drafts.
+4. A marker-text test finds no client data in browser storage, caches, URLs,
+   logs, errors or audit events.
+5. Opening and editing cause no request to another origin.
+6. One saved proceeding fills all six document types. A later change to it does
+   not change them.
+7. Downloaded Word files open in Microsoft Word without a repair message, and
+   the content matches.
+8. A second-tab save, a full disk, a stopped service and a damaged file never
+   show a false "saved" state.
+9. An uploaded, altered or unsigned app plugin is refused.
+10. Drafts, versions, proceedings and the key survive a restore on other
+    hardware.
+11. Every included template has a recorded lawyer approval and a matching digest.
+12. The full flow passes in Microsoft Edge on Windows with synthetic data.
+
+lawyerlabs/linchpin-ops#79 holds the detailed criteria. If the two differ, this
+record governs until #79 is updated.
