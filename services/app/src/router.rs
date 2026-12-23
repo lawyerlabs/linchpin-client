@@ -465,14 +465,10 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
         Err(r) => return *r,
     };
     let shell = Shell { firm: read_firm_name(&s).await };
-    let response = page(
-        StatusCode::OK,
-        "Home",
-        "home",
-        &shell,
-        "<h1>Linchpin</h1><h2>What do you want to do?</h2><p>\
-         <a href=\"/app/share\">Share files</a> <a href=\"/app/sign\">Request signatures</a></p>",
-    );
+    let main = "<h1>Linchpin</h1><h2>What do you want to do?</h2><p>\
+         <a href=\"/app/share\">Share files</a> <a href=\"/app/sign\">Request signatures</a></p>";
+    let main = product_grid("Start a task", main, &shell.firm, s.capture.as_ref().map(|_| capture::Tool::Shortcut));
+    let response = page(StatusCode::OK, "Home", "home", &shell, &main);
     navigation(response, &headers, &session_tag(&token))
 }
 
@@ -2015,7 +2011,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
         main.to_owned()
     } else {
         let summary = if current == "home" { "Start a task" } else { "Go to" };
-        product_grid(summary, main, &shell.firm)
+        product_grid(summary, main, &shell.firm, None)
     };
     html(
         status,
@@ -2050,7 +2046,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
 
 /// The product grid Sign and Share use, shared by every other signed-in page.
 /// `summary` labels the Workspace nav; the body keeps the page's only `<h1>`.
-fn product_grid(summary: &str, body: &str, firm: &FirmName) -> String {
+fn product_grid(summary: &str, body: &str, firm: &FirmName, capture: Option<capture::Tool>) -> String {
     let item = |href: &str, label: &str, hint: &str| {
         format!("<li><a class=\"workspace-item\" href=\"{href}\"><strong>{label}</strong><span>{hint}</span></a></li>")
     };
@@ -2067,13 +2063,15 @@ fn product_grid(summary: &str, body: &str, firm: &FirmName) -> String {
         FirmName::Set(name) => format!("<p class=\"workspace-firm\">{}</p>", html_escape(name)),
         FirmName::Unavailable => "<p class=\"workspace-firm\">Firm name unavailable</p>".to_owned(),
     };
+    let (assistant_action, capture_view, tools_open) = capture.map_or(("", "", ""), capture::Tool::render);
     format!(
         "<div class=\"product-grid\">\
          <section class=\"product-panel product-workspace\" aria-label=\"Workspace\" data-product-tabs=\"workspace\"><h2>Workspace</h2>{firm_label}\
          <details open data-product-tab><summary>{summary}</summary><nav aria-label=\"{summary}\"><ul class=\"workspace-items\">{items}</ul></nav></details></section>\
          <section class=\"product-preview\"><div class=\"product-preview-content\">{body}</div></section>\
-         <section class=\"product-panel product-tools\" aria-label=\"Tools\" data-product-tabs=\"tools\"><h2>Tools</h2>\
-         <details class=\"assistant\" data-product-tab><summary>Ask Assistant</summary><p>Assistant is currently unavailable.</p></details></section>\
+         <section class=\"product-panel product-tools\" aria-label=\"Tools\" data-product-tabs=\"tools\"{tools_open}><h2>Tools</h2>\
+         <details class=\"assistant\" data-product-tab><summary>Ask Assistant</summary><p>Assistant is currently unavailable.</p>{assistant_action}</details>\
+         {capture_view}</section>\
          </div>"
     )
 }

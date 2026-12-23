@@ -27,6 +27,80 @@ async fn request(app: &Router, method: Method, path: &str, token: Option<&str>, 
 
 const SESSIONS: &str = "/app/capture/api/sessions";
 
+async fn send(
+    app: &Router,
+    method: Method,
+    path: &str,
+    token: Option<&str>,
+    origin: Option<&str>,
+    range: Option<&str>,
+    body: Vec<u8>,
+) -> axum::response::Response {
+    let mut request = Request::builder().method(method).uri(path).header(header::HOST, HOST);
+    if let Some(token) = token {
+        request = request.header(header::COOKIE, format!("__Host-auth-session={token}"));
+    }
+    if let Some(origin) = origin {
+        request = request.header(header::ORIGIN, origin);
+    }
+    if let Some(range) = range {
+        request = request.header(header::RANGE, range);
+    }
+    if !body.is_empty() {
+        request = request.header(header::CONTENT_TYPE, "audio/wav");
+    }
+    app.clone().oneshot(request.body(Body::from(body)).unwrap()).await.unwrap()
+}
+
+fn synthetic_wav(data_len: usize) -> Vec<u8> {
+    let mut wav = b"RIFF".to_vec();
+    wav.extend_from_slice(&(36 + data_len as u32).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\x00\x7d\0\0\x02\0\x10\0data");
+    wav.extend_from_slice(&(data_len as u32).to_le_bytes());
+    wav.extend(vec![0_u8; data_len]);
+    wav
+}
+
+#[tokio::test]
+async fn configured_capture_shares_the_tools_panel_without_replacing_home() {
+    let mut state = make_staff_state();
+    let disabled = app_page(&routes(state.clone()), "/app/").await;
+    assert!(!disabled.contains("Record a meeting"));
+
+    let dir = tempfile::tempdir().unwrap();
+    for file in ["config.json", "tokenizer.json", "model.safetensors"] {
+        std::fs::File::create(dir.path().join(file)).unwrap();
+    }
+    state.capture = Some(Capture::open(CaptureConfig { data_dir: dir.path().join("data"), model_dir: dir.path().into() }).unwrap());
+    let app = routes(state);
+    let home = app_page(&app, "/app/").await;
+    let (workspace, tools) = home.split_once("aria-label=\"Tools\"").unwrap();
+    assert!(workspace.contains("What do you want to do?"));
+    assert!(tools.contains("Ask Assistant") && tools.contains("Record a meeting") && tools.contains("<summary>Capture</summary>"));
+    if cfg!(feature = "capture-webm-trial") {
+        assert!(tools.contains("I have permission to record this conversation.") && tools.contains("Open transcript"));
+        assert!(!workspace.contains("Open transcript"));
+    } else {
+        assert!(tools.contains("Recording in the browser is not available yet."));
+    }
+    assert!(tools.contains("data-panel-id=\"capture\"") && tools.contains("data-panel-tab=\"tools-capture-tab\""));
+    assert!(!home.contains("tools-view-1-tab"));
+    assert!(!home.contains("capture-retention.js"));
+
+    let capture = app_page(&app, "/app/capture").await;
+    let (workspace, tools) = capture.split_once("aria-label=\"Tools\"").unwrap();
+    assert!(workspace.contains("<h1>Capture</h1>") && !workspace.contains("id=\"capture-retention\""));
+    assert!(tools.contains("id=\"capture-retention\""));
+    assert!(tools.contains("data-panel-id=\"capture\"") && tools.contains("data-panel-tab=\"tools-capture-tab\""));
+    assert!(!capture.contains("tools-view-1-tab"));
+}
+
+async fn app_page(app: &Router, path: &str) -> String {
+    let response = request(app, Method::GET, path, Some(SESSION), None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    String::from_utf8(to_bytes(response.into_body(), 128 * 1024).await.unwrap().to_vec()).unwrap()
+}
+
 #[tokio::test]
 async fn capture_mount_enforces_session_origin_and_staff_ownership() {
     let mut state = make_staff_state();
@@ -49,6 +123,11 @@ async fn capture_mount_enforces_session_origin_and_staff_ownership() {
     assert_eq!(request(&app, Method::POST, SESSIONS, Some(SESSION), Some("https://other.example")).await.status(), StatusCode::FORBIDDEN);
 
     let origin = format!("https://{HOST}");
+    #[cfg(not(feature = "capture-webm-trial"))]
+    assert_eq!(
+        request(&app, Method::POST, &format!("{SESSIONS}?webm=true"), Some(SESSION), Some(&origin)).await.status(),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
     let created = request(&app, Method::POST, SESSIONS, Some(SESSION), Some(&origin)).await;
     assert_eq!(created.status(), StatusCode::CREATED);
     assert_eq!(created.headers()[header::CACHE_CONTROL], "no-store");
@@ -77,4 +156,200 @@ async fn capture_mount_enforces_session_origin_and_staff_ownership() {
         let body: serde_json::Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
         assert_eq!(body["retention_days"], expected);
     }
+}
+
+#[tokio::test]
+async fn stored_wav_plays_and_seeks_only_for_its_staff() {
+    let mut state = make_staff_state();
+    let dir = tempfile::tempdir().unwrap();
+    for file in ["config.json", "tokenizer.json", "model.safetensors"] {
+        std::fs::File::create(dir.path().join(file)).unwrap();
+    }
+    state.capture = Some(Capture::open(CaptureConfig { data_dir: dir.path().join("data"), model_dir: dir.path().into() }).unwrap());
+    state.bridge = Arc::new(StaffIdentities);
+    let app = routes(state);
+    let origin = format!("https://{HOST}");
+    let created = send(&app, Method::POST, &format!("{SESSIONS}?require_complete_upload=true"), Some(SESSION), Some(&origin), None, vec![]).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let body: serde_json::Value = serde_json::from_slice(&to_bytes(created.into_body(), 4096).await.unwrap()).unwrap();
+    let id = body["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        send(&app, Method::POST, &format!("{SESSIONS}/{id}/consent"), Some(SESSION), Some(&origin), None, vec![]).await.status(),
+        StatusCode::OK
+    );
+    let wav = synthetic_wav(64);
+    let upload =
+        send(&app, Method::POST, &format!("{SESSIONS}/{id}/chunks?seq=0&duration_ms=2"), Some(SESSION), Some(&origin), None, wav.clone()).await;
+    assert_eq!(upload.status(), StatusCode::CREATED);
+    let chunk = format!("{SESSIONS}/{id}/chunks/0");
+
+    // While still recording, the committed-looking upload is in-flight only.
+    assert_eq!(send(&app, Method::GET, &chunk, Some(SESSION), None, None, vec![]).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(send(&app, Method::HEAD, &chunk, Some(SESSION), None, None, vec![]).await.status(), StatusCode::NOT_FOUND);
+    let stop = format!("{SESSIONS}/{id}/stop");
+    let complete = format!("{SESSIONS}/{id}/uploads/complete?chunk_count=1");
+    assert_eq!(request(&app, Method::POST, &stop, Some(SESSION), Some(&origin)).await.status(), StatusCode::CONFLICT);
+    assert_eq!(request(&app, Method::POST, &complete, Some(&"b".repeat(64)), Some(&origin)).await.status(), StatusCode::CONFLICT);
+    assert_eq!(request(&app, Method::POST, &complete, Some(SESSION), None).await.status(), StatusCode::FORBIDDEN);
+    let receipt = request(&app, Method::POST, &complete, Some(SESSION), Some(&origin)).await;
+    assert_eq!(receipt.status(), StatusCode::OK);
+    assert_eq!(to_bytes(receipt.into_body(), 4096).await.unwrap(), r#"{"chunk_count":1}"#);
+    // The stub model files cannot transcribe, so Stop retains the audio in a
+    // failed state; committed audio is then playable.
+    assert_eq!(
+        send(&app, Method::POST, &format!("{SESSIONS}/{id}/stop"), Some(SESSION), Some(&origin), None, vec![]).await.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let full = send(&app, Method::GET, &chunk, Some(SESSION), None, None, vec![]).await;
+    assert_eq!(full.status(), StatusCode::OK);
+    assert_eq!(full.headers()[header::CONTENT_TYPE], "audio/wav");
+    assert_eq!(full.headers()["Accept-Ranges"], "bytes");
+    assert_eq!(full.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(full.headers()[header::CONTENT_LENGTH], wav.len().to_string());
+    assert_eq!(to_bytes(full.into_body(), 4096).await.unwrap(), wav.as_slice());
+
+    let seek = send(&app, Method::GET, &chunk, Some(SESSION), None, Some("bytes=44-47"), vec![]).await;
+    assert_eq!(seek.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(seek.headers()["Content-Range"], format!("bytes 44-47/{}", wav.len()));
+    assert_eq!(seek.headers()[header::CONTENT_LENGTH], "4");
+    assert_eq!(to_bytes(seek.into_body(), 4096).await.unwrap(), &wav[44..48]);
+    let open = send(&app, Method::GET, &chunk, Some(SESSION), None, Some("bytes=100-"), vec![]).await;
+    assert_eq!(open.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(open.headers()["Content-Range"], format!("bytes 100-{}/{}", wav.len() - 1, wav.len()));
+    let suffix = send(&app, Method::GET, &chunk, Some(SESSION), None, Some("bytes=-8"), vec![]).await;
+    assert_eq!(suffix.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(suffix.headers()["Content-Range"], format!("bytes {}-{}/{}", wav.len() - 8, wav.len() - 1, wav.len()));
+    let beyond = send(&app, Method::GET, &chunk, Some(SESSION), None, Some(&format!("bytes={}-", wav.len())), vec![]).await;
+    assert_eq!(beyond.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(beyond.headers()["Content-Range"], format!("bytes */{}", wav.len()));
+    assert_eq!(beyond.headers()[header::CONTENT_LENGTH], "0");
+
+    let head = send(&app, Method::HEAD, &chunk, Some(SESSION), None, Some("bytes=0-7"), vec![]).await;
+    assert_eq!(head.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(head.headers()[header::CONTENT_LENGTH], "8");
+    assert!(to_bytes(head.into_body(), 4096).await.unwrap().is_empty());
+
+    let other = "b".repeat(64);
+    assert_eq!(send(&app, Method::GET, &chunk, Some(&other), None, None, vec![]).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(send(&app, Method::GET, &chunk, None, None, None, vec![]).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        send(&app, Method::GET, &format!("{SESSIONS}/missing/chunks/0"), Some(SESSION), None, None, vec![]).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(&app, Method::GET, &format!("{SESSIONS}/{id}/chunks/1"), Some(SESSION), None, None, vec![]).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(&app, Method::GET, &format!("{SESSIONS}/{id}/chunks/-1"), Some(SESSION), None, None, vec![]).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[cfg(feature = "capture-webm-trial")]
+#[tokio::test]
+#[ignore = "requires local Chrome synthetic chunks and checked Candle model files"]
+async fn chrome_webm_stop_saves_searchable_candle_transcript() {
+    let fixture_dir = std::path::PathBuf::from(std::env::var_os("CAPTURE_CHROME_FIXTURES").unwrap());
+    let model_dir = std::path::PathBuf::from(std::env::var_os("CAPTURE_CANDLE_MODEL").unwrap());
+    let mut chunk_paths: Vec<_> = std::fs::read_dir(fixture_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with("chunk-"))
+        .collect();
+    chunk_paths.sort();
+    assert!(chunk_paths.len() > 1);
+    let chunks: Vec<_> = chunk_paths.into_iter().map(|path| std::fs::read(path).unwrap()).collect();
+
+    let data = tempfile::tempdir().unwrap();
+    let mut state = make_staff_state();
+    state.capture = Some(Capture::open(CaptureConfig { data_dir: data.path().join("capture"), model_dir }).unwrap());
+    state.bridge = Arc::new(StaffIdentities);
+    let app = routes(state);
+    let origin = format!("https://{HOST}");
+    let created = request(&app, Method::POST, &format!("{SESSIONS}?webm=true"), Some(SESSION), Some(&origin)).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created: serde_json::Value = serde_json::from_slice(&to_bytes(created.into_body(), 4096).await.unwrap()).unwrap();
+    let id = created["id"].as_str().unwrap();
+    let session = format!("{SESSIONS}/{id}");
+    assert_eq!(request(&app, Method::POST, &format!("{session}/consent"), Some(SESSION), Some(&origin)).await.status(), StatusCode::OK);
+
+    let post = |path: String| {
+        let (app, origin) = (&app, origin.as_str());
+        async move { request(app, Method::POST, &path, Some(SESSION), Some(origin)).await }
+    };
+    let complete = format!("{session}/uploads/complete?chunk_count={}", chunks.len());
+    let stop = format!("{session}/stop");
+    let search = "/app/capture/api/search?q=%22lazy%20dog%22";
+    for (seq, bytes) in chunks.iter().enumerate() {
+        if seq == chunks.len() - 1 {
+            assert_eq!(post(complete.clone()).await.status(), StatusCode::CONFLICT);
+            assert_eq!(post(stop.clone()).await.status(), StatusCode::CONFLICT);
+            let response = request(&app, Method::GET, search, Some(SESSION), None).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(to_bytes(response.into_body(), 4096).await.unwrap(), "[]");
+            let response = request(&app, Method::GET, &format!("{session}/transcript"), Some(SESSION), None).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+
+        let upload = Request::builder()
+            .method(Method::POST)
+            .uri(format!("{session}/chunks?seq={seq}&duration_ms=0"))
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, &origin)
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+            .header(header::CONTENT_TYPE, "audio/webm;codecs=opus")
+            .body(Body::from(bytes.clone()))
+            .unwrap();
+        let response = app.clone().oneshot(upload).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED, "receipt for sequence {seq}");
+        let receipt: serde_json::Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(receipt["seq"], seq);
+    }
+    let response = post(complete).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let receipt: serde_json::Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(receipt["chunk_count"], chunks.len());
+
+    let stopped = post(stop).await;
+    let status = stopped.status();
+    let body = to_bytes(stopped.into_body(), 4096).await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let stopped: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let transcript = stopped["transcript"].as_str().unwrap();
+    assert!(transcript.to_lowercase().contains("lazy dog"), "{transcript}");
+    println!("Acknowledged {} Chrome chunks. Candle transcript: {transcript}", chunks.len());
+
+    let stored = request(&app, Method::GET, &format!("{session}/transcript"), Some(SESSION), None).await;
+    assert_eq!(stored.status(), StatusCode::OK);
+    let stored: serde_json::Value = serde_json::from_slice(&to_bytes(stored.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(stored, stopped);
+    let playback = request(&app, Method::GET, &format!("{session}/audio"), Some(SESSION), None).await;
+    assert_eq!(playback.status(), StatusCode::OK);
+    assert_eq!(to_bytes(playback.into_body(), 4096).await.unwrap(), "[[0,0]]");
+    let audio_path = format!("{session}/chunks/0");
+    let range = send(&app, Method::GET, &audio_path, Some(SESSION), None, Some("bytes=0-43"), vec![]).await;
+    assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
+    assert!(to_bytes(range.into_body(), 4096).await.unwrap().starts_with(b"RIFF"));
+    assert_eq!(request(&app, Method::GET, &audio_path, Some(&"a".repeat(64)), None).await.status(), StatusCode::NOT_FOUND);
+    let hits = request(&app, Method::GET, search, Some(SESSION), None).await;
+    assert_eq!(hits.status(), StatusCode::OK);
+    let hits: Vec<(String, String)> = serde_json::from_slice(&to_bytes(hits.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(hits, [(id.to_owned(), transcript.to_owned())]);
+}
+
+#[cfg(feature = "capture-webm-trial")]
+#[tokio::test]
+#[ignore = "loopback-only synthetic staff harness for actual browser verification"]
+async fn capture_browser_harness() {
+    let model_dir = std::path::PathBuf::from(std::env::var_os("CAPTURE_CANDLE_MODEL").unwrap());
+    let data = tempfile::tempdir().unwrap();
+    let mut state = make_staff_state();
+    state.expected_hostname = Arc::from(std::env::var("CAPTURE_BROWSER_HOST").unwrap());
+    state.capture = Some(Capture::open(CaptureConfig { data_dir: data.path().join("capture"), model_dir }).unwrap());
+    state.bridge = Arc::new(StaffIdentities);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:18824").await.unwrap();
+    println!("Capture browser test server ready");
+    axum::serve(listener, routes(state)).await.unwrap();
 }
