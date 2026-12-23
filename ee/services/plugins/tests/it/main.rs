@@ -239,7 +239,7 @@ async fn switches_only_to_exact_approved_healthy_versions_and_persists_state() {
         .oneshot(Request::builder().uri(DISCOVER).header("authorization", format!("Bearer {STAFF_TOKEN}")).body(Body::empty()).unwrap())
         .await
         .unwrap();
-    assert_eq!(to_bytes(reply.into_body(), 1024).await.unwrap(), br#"{"packages":["firm.canlii"]}"#[..]);
+    assert_eq!(to_bytes(reply.into_body(), 1024).await.unwrap(), br#"{"packages":[{"label":"CanLII research","package":"firm.canlii"}]}"#[..]);
 }
 
 #[tokio::test]

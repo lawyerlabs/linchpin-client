@@ -5,9 +5,9 @@
 //! never rendered.
 
 use super::confirm::{confirm_form, mint_confirm, spend_confirm};
-use super::{AppState, Shell, admin_gate, admin_nav, exact_origin, html_escape, navigation, page, read_firm_name, session_tag};
+use super::{AppState, Shell, admin_gate, admin_nav, exact_origin, html_escape, navigation, page, session_tag};
 use crate::plugins::{PluginExchange, PluginForward, Upstream};
-use crate::share::{ForwardError, Method};
+use crate::share::{ForwardError, Method, Reply};
 use axum::{
     Form, Router,
     extract::{DefaultBodyLimit, Path, State, rejection::FormRejection},
@@ -40,7 +40,10 @@ const KEY_LIMIT: usize = 16 * 1024;
 const SMALL_LIMIT: usize = 4096;
 
 pub struct PluginState {
+    /// Session exchange for the management audience.
     pub exchange: Arc<dyn PluginExchange>,
+    /// Session exchange for the staff audience. Without it, there are no staff plugin pages.
+    pub staff: Option<Arc<dyn PluginExchange>>,
     pub forward: Arc<dyn PluginForward>,
 }
 
@@ -67,7 +70,7 @@ pub fn routes() -> Router<AppState> {
 // ── request guard ────────────────────────────────────────────────────────────
 
 /// A page that ends the request early.
-struct Stop(Box<Response>);
+pub(super) struct Stop(pub(super) Box<Response>);
 
 impl IntoResponse for Stop {
     fn into_response(self) -> Response {
@@ -75,8 +78,8 @@ impl IntoResponse for Stop {
     }
 }
 
-type Page = Result<Response, Stop>;
-type Submitted<T> = Result<Form<T>, FormRejection>;
+pub(super) type Page = Result<Response, Stop>;
+pub(super) type Submitted<T> = Result<Form<T>, FormRejection>;
 
 /// An admitted administrator request, with everything a page needs.
 struct Admin {
@@ -94,7 +97,7 @@ impl Admin {
     /// Callers check path values and the form after this.
     async fn open(s: &AppState, headers: HeaderMap, title: &'static str, change: bool) -> Result<Self, Stop> {
         let (session, user_id) = admin_gate(s, &headers).await.map_err(Stop)?;
-        let shell = Shell { firm: read_firm_name(s).await };
+        let shell = Shell::read(s).await;
         let stop = |status, body: &str| Stop(Box::new(framed(status, title, title, &shell, body, &headers, &session)));
         if change && !exact_origin(&headers, &s.expected_hostname) {
             return Err(stop(StatusCode::FORBIDDEN, &alert("Request refused. Cross-origin requests are not accepted.")));
@@ -150,26 +153,21 @@ impl Admin {
     }
 
     async fn send(&self, op: Op, method: Method, path: String, body: Vec<u8>) -> Result<Vec<u8>, Fail> {
-        let plugins = self.plugins.clone();
-        let session = Secret::from_string(self.session.clone());
-        let sent = tokio::task::spawn_blocking(move || {
-            let token = plugins.exchange.delegate(session).map_err(|error| match error {
-                AuthError::Rejected | AuthError::Expired | AuthError::AccountDisabled | AuthError::DeviceRevoked => {
+        let request = Upstream { method, path, content_type: "application/json", bearer: String::new(), header: None, body: body.into() };
+        let reply = deliver(&self.plugins.exchange, &self.plugins.forward, &self.session, request).await.map_err(|error| {
+            let status = StatusCode::SERVICE_UNAVAILABLE;
+            match error {
+                Undelivered::SessionRefused => {
                     Fail { status: StatusCode::FORBIDDEN, message: "Auth refused this session. Nothing was changed. Sign in again." }
                 }
-                _ => Fail { status: StatusCode::SERVICE_UNAVAILABLE, message: "Auth cannot be reached. Nothing was changed. Try again later." },
-            })?;
-            let request = Upstream { method, path, content_type: "application/json", bearer: token.expose().to_owned(), body: body.into() };
-            plugins.forward.forward(request).map_err(|error| match error {
-                ForwardError::NotSent => Fail {
-                    status: StatusCode::SERVICE_UNAVAILABLE,
-                    message: "The plugin service cannot be reached. Nothing was changed. Try again later.",
-                },
-                ForwardError::Unknown => Fail { status: StatusCode::SERVICE_UNAVAILABLE, message: op.unknown() },
-                ForwardError::TooLarge => op.unexpected(),
-            })
-        });
-        let reply = sent.await.unwrap_or(Err(Fail { status: StatusCode::SERVICE_UNAVAILABLE, message: op.unknown() }))?;
+                Undelivered::AuthUnreachable => Fail { status, message: "Auth cannot be reached. Nothing was changed. Try again later." },
+                Undelivered::Forward(ForwardError::NotSent) => {
+                    Fail { status, message: "The plugin service cannot be reached. Nothing was changed. Try again later." }
+                }
+                Undelivered::Forward(ForwardError::Unknown) => Fail { status, message: op.unknown() },
+                Undelivered::Forward(ForwardError::TooLarge) => op.unexpected(),
+            }
+        })?;
         if (200..300).contains(&reply.status) { Ok(reply.body) } else { Err(op.refused(&reply.body)) }
     }
 
@@ -231,11 +229,49 @@ fn framed(status: StatusCode, title: &str, heading: &str, shell: &Shell, body: &
     navigation(page(status, title, "admin", shell, &main), headers, &session_tag(session))
 }
 
-fn alert(message: &str) -> String {
+pub(super) fn alert(message: &str) -> String {
     format!("<p role=\"alert\">{}</p>", html_escape(message))
 }
 
 // ── plugin service ───────────────────────────────────────────────────────────
+
+/// Why a request has no reply. Only `Forward` with `Unknown` or `TooLarge` can follow a delivered request.
+pub(super) enum Undelivered {
+    SessionRefused,
+    AuthUnreachable,
+    Forward(ForwardError),
+}
+
+/// Exchanges the session for a delegated token and sends one request with it.
+pub(super) async fn deliver(
+    exchange: &Arc<dyn PluginExchange>,
+    forward: &Arc<dyn PluginForward>,
+    session: &str,
+    request: Upstream,
+) -> Result<Reply, Undelivered> {
+    let (exchange, forward, session) = (exchange.clone(), forward.clone(), Secret::from_string(session.to_owned()));
+    let sent = tokio::task::spawn_blocking(move || {
+        let token = exchange.delegate(session).map_err(|error| match error {
+            AuthError::Rejected | AuthError::Expired | AuthError::AccountDisabled | AuthError::DeviceRevoked => Undelivered::SessionRefused,
+            _ => Undelivered::AuthUnreachable,
+        })?;
+        forward.forward(Upstream { bearer: token.expose().to_owned(), ..request }).map_err(Undelivered::Forward)
+    });
+    sent.await.unwrap_or(Err(Undelivered::Forward(ForwardError::Unknown)))
+}
+
+/// The error code in a service reply, if it has one.
+pub(super) fn error_code(body: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Refusal {
+        error: Code,
+    }
+    #[derive(Deserialize)]
+    struct Code {
+        code: String,
+    }
+    serde_json::from_slice::<Refusal>(body).ok().map(|refusal| refusal.error.code)
+}
 
 struct Fail {
     status: StatusCode,
@@ -276,16 +312,8 @@ impl Op {
 
     /// Maps the service's error code. The reply text itself is never shown.
     fn refused(self, body: &[u8]) -> Fail {
-        #[derive(Deserialize)]
-        struct Refusal {
-            error: Code,
-        }
-        #[derive(Deserialize)]
-        struct Code {
-            code: String,
-        }
-        let Ok(refusal) = serde_json::from_slice::<Refusal>(body) else { return self.unexpected() };
-        let (status, message) = match refusal.error.code.as_str() {
+        let Some(code) = error_code(body) else { return self.unexpected() };
+        let (status, message) = match code.as_str() {
             "invalid_input" => (
                 StatusCode::BAD_REQUEST,
                 match self {
@@ -475,7 +503,7 @@ struct AccessList {
 }
 
 /// The contract crate's identifier rule, which is private there.
-fn valid_id(value: &str) -> bool {
+pub(super) fn valid_id(value: &str) -> bool {
     value.len() <= 64
         && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
         && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'))

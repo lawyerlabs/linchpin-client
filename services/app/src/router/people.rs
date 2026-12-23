@@ -2,7 +2,7 @@
 //! No translation system; English only.
 
 use super::confirm::{confirm_form, mint_confirm, spend_confirm};
-use super::{AppState, Shell, admin_gate, html_escape, origin_ok, page, read_firm_name};
+use super::{AppState, Shell, admin_gate, html_escape, origin_ok, page};
 use axum::{
     Form, Router,
     extract::{DefaultBodyLimit, Path, Query, State},
@@ -45,7 +45,7 @@ fn member_identity(label: &str, member: &Member) -> String {
 
 /// Signed-in admin shell with the saved firm name. Read off the async thread by `read_firm_name`.
 async fn admin_shell(s: &AppState) -> Shell {
-    Shell { firm: read_firm_name(s).await }
+    Shell::read(s).await
 }
 
 /// Returns the `Members` client, or a 503 response when People is not configured.

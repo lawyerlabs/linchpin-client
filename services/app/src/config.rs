@@ -61,7 +61,11 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct PluginsConfig {
     pub origin: String,
+    /// Path to the service credential for `linchpin:plugins:management`.
     pub credential_file: PathBuf,
+    /// Path to the service credential for `linchpin:plugins:staff`. Without it, staff do not see Plugins.
+    #[serde(default)]
+    pub staff_credential_file: Option<PathBuf>,
 }
 
 /// Staff assistant configuration. `mock` serves the B2 contract mock

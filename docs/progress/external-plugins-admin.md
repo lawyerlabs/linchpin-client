@@ -1,6 +1,6 @@
 # External Plugins: Admin screens
 
-Issue: lawyerlabs/linchpin-ops#71, part 1. Staff plugin pages and `card/v1` results are part 2 and are not in this change.
+Issue: lawyerlabs/linchpin-ops#71, part 1. Staff plugin pages and results are in [external-plugins-staff.md](external-plugins-staff.md).
 
 ## What the screens do
 

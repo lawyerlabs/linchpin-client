@@ -35,6 +35,8 @@ pub struct Upstream {
     pub path: String,
     pub content_type: &'static str,
     pub bearer: String,
+    /// One more header for a POST. External Plugins sends its write confirmation here.
+    pub header: Option<(&'static str, String)>,
     pub body: axum::body::Bytes,
 }
 
@@ -99,7 +101,13 @@ impl ShareForward for HttpForward {
         let uri = format!("{}{}", self.origin, request.path);
         let auth = format!("Bearer {}", request.bearer);
         let sent = match request.method {
-            Method::Post => self.agent.post(&uri).header("authorization", &auth).header("content-type", request.content_type).send(&request.body[..]),
+            Method::Post => {
+                let mut post = self.agent.post(&uri).header("authorization", &auth).header("content-type", request.content_type);
+                if let Some((name, value)) = &request.header {
+                    post = post.header(*name, value);
+                }
+                post.send(&request.body[..])
+            }
             Method::Put => self.agent.put(&uri).header("authorization", &auth).header("content-type", request.content_type).send(&request.body[..]),
             Method::Get => self.agent.get(&uri).header("authorization", &auth).call(),
             Method::Delete => self.agent.delete(&uri).header("authorization", &auth).call(),

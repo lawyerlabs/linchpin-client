@@ -262,14 +262,18 @@ impl Service {
         check_approval(raw, approval, Some(destination)).map_err(|_| Failure::NotReady)
     }
 
-    fn list(&self, bearer: &str) -> Outcome<Vec<String>> {
+    fn list(&self, bearer: &str) -> Outcome<Vec<Value>> {
         let actor = self.boundary.authenticate(bearer, PluginOperation::List, Phase::Admission)?;
         self.boundary.require_active_module()?;
         Ok(self
             .store
             .staff_packages(&actor)?
             .into_iter()
-            .filter(|package| self.store.active(package).and_then(|install| self.approved(package, &install.manifest, &install.approval)).is_ok())
+            .filter_map(|package| {
+                let install = self.store.active(&package).ok()?;
+                let manifest = self.approved(&package, &install.manifest, &install.approval).ok()?;
+                Some(json!({"package": package, "label": manifest.label()}))
+            })
             .collect())
     }
 
