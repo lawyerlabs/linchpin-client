@@ -588,11 +588,17 @@ async fn a_version_that_changes_during_the_submission_gets_nothing() {
         assert_eq!(seen.status, StatusCode::CONFLICT, "{}", seen.body);
         assert!(seen.body.contains("The plugin or its destination changed after you opened this page. Nothing was sent."), "{}", seen.body);
     }
-    // A repeated or unreadable revision matches nothing.
-    let find = "/staff/v1/plugins/firm.demo/actions/find";
-    for headers in [vec![""], vec![revision.as_str(), revision.as_str()]] {
-        let headers = headers.into_iter().map(|value| ("linchpin-plugin-revision", value.to_owned())).collect();
-        assert_eq!(forward(request(find, headers)).await.status, 409);
+    // The service itself refuses an action without exactly one current revision.
+    *desk.wire.old_view.lock().unwrap() = None;
+    let now = forward(request("/staff/v1/plugins/firm.demo", vec![])).await.body;
+    let now = serde_json::from_slice::<Value>(&now).unwrap()["revision"].as_str().unwrap().to_owned();
+    for path in ["find", "file", "file/confirm"] {
+        for headers in [vec![], vec![""], vec![revision.as_str()], vec![now.as_str(), now.as_str()]] {
+            let headers = headers.into_iter().map(|value| ("linchpin-plugin-revision", value.to_owned())).collect();
+            let reply = forward(request(&format!("/staff/v1/plugins/firm.demo/actions/{path}"), headers)).await;
+            assert_eq!(reply.status, 409, "{path}");
+            assert!(String::from_utf8(reply.body).unwrap().contains("plugin_changed"), "{path}");
+        }
     }
     assert!(desk.backend.requests().is_empty());
 }

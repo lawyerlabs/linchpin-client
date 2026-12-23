@@ -293,9 +293,9 @@ impl Service {
         sha256_hex(json!([install.digest, self.boundary.destination(package)]).to_string().as_bytes())
     }
 
-    /// A caller that names the revision it showed gets no action on another one.
-    fn check_revision(&self, package: &str, install: &ActiveInstall, shown: Option<&str>) -> Outcome<()> {
-        if shown.is_none_or(|shown| shown == self.revision(package, install)) { Ok(()) } else { Err(Failure::Changed) }
+    /// A caller must name the revision that it showed. An action on another one is refused.
+    fn check_revision(&self, package: &str, install: &ActiveInstall, shown: &str) -> Outcome<()> {
+        if shown == self.revision(package, install) { Ok(()) } else { Err(Failure::Changed) }
     }
 
     fn authorize_access(&self, package: &str, actor: &str) -> Outcome<(ActiveInstall, Manifest)> {
@@ -333,7 +333,7 @@ impl Service {
         Ok(true)
     }
 
-    fn confirm(&self, bearer: &str, package: &str, action: &str, raw: &[u8], shown: Option<&str>) -> Outcome<String> {
+    fn confirm(&self, bearer: &str, package: &str, action: &str, raw: &[u8], shown: &str) -> Outcome<String> {
         let actor = self.boundary.authenticate(bearer, PluginOperation::Run, Phase::Admission)?;
         let (install, manifest) = self.authorize_package(package, &actor)?;
         self.check_revision(package, &install, shown)?;
@@ -352,15 +352,7 @@ impl Service {
         Ok(token)
     }
 
-    fn run(
-        &self,
-        bearer: &str,
-        package: &str,
-        action: &str,
-        raw: &[u8],
-        confirmation: Option<&str>,
-        shown: Option<&str>,
-    ) -> Outcome<(u16, Response)> {
+    fn run(&self, bearer: &str, package: &str, action: &str, raw: &[u8], confirmation: Option<&str>, shown: &str) -> Outcome<(u16, Response)> {
         let actor = match self.boundary.authenticate(bearer, PluginOperation::Run, Phase::Admission) {
             Ok(actor) => actor,
             Err(error) => {
@@ -444,7 +436,7 @@ struct Dispatch<'a> {
     action: &'a str,
     raw: &'a [u8],
     confirmation: Option<&'a str>,
-    shown: Option<&'a str>,
+    shown: &'a str,
     actor: &'a str,
     install: &'a ActiveInstall,
     manifest: &'a Manifest,

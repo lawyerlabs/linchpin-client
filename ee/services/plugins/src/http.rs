@@ -38,10 +38,9 @@ fn single_header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     values.next().is_none().then_some(value)
 }
 
-/// The revision that the caller showed. A repeated or unreadable header matches no revision.
-fn shown_revision(headers: &HeaderMap) -> Option<&str> {
-    let name = HeaderName::from_static("linchpin-plugin-revision");
-    headers.contains_key(&name).then(|| single_header(headers, name).unwrap_or(""))
+/// The revision that the caller showed. A missing, repeated or unreadable header matches no revision.
+fn shown_revision(headers: &HeaderMap) -> &str {
+    single_header(headers, HeaderName::from_static("linchpin-plugin-revision")).unwrap_or("")
 }
 
 fn bearer(headers: &HeaderMap) -> Outcome<String> {

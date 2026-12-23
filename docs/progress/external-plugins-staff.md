@@ -44,7 +44,7 @@ Without this field, staff do not see Plugins and the pages answer "Page not foun
 `GET /staff/v1/plugins` now returns `{"packages":[{"package":"…","label":"…"}]}`. Before, it returned only the IDs.
 
 `GET /staff/v1/plugins/{package}` also returns `revision`, a hash of the installed manifest digest and the destination.
-The action and `/confirm` routes accept it in the `Linchpin-Plugin-Revision` header. If it does not match, the service answers 409 `plugin_changed`. The app always sends it.
+The action and `/confirm` routes require it in the `Linchpin-Plugin-Revision` header. If it is missing or does not match, the service answers 409 `plugin_changed`.
 
 ## Limits
 
