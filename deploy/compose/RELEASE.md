@@ -88,7 +88,7 @@ If the power loss was during the first installation, `recover` restores the data
 - The tool starts each service in the stack files, for example the CanLII backend. It updates only the Linchpin services.
 - It does not use the backup, init or Tailscale images of the release. It only downloads and checks them.
 - The plugin service configuration must be in a folder, not in a Docker volume.
-- The data and the vault key must be in folders, not in Docker volumes. No data folder can be in another one or in `.release`. The CanLII key can also be in a Docker volume in memory, as in the test stack.
+- The data and the vault key must be in folders, not in Docker volumes. No data folder can be in another one. No service can use a file in `.release`. The CanLII key can also be in a Docker volume in memory, as in the test stack.
 - It does not make the encrypted firm backup before an update.
 - It does not install WSL or Docker. It does not start WSL after a Windows restart.
 

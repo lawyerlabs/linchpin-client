@@ -496,14 +496,25 @@ impl Stack {
         if project.services.values().any(|service| service.image.as_deref().is_none_or(|image| !image.contains("@sha256:"))) {
             return Err(Error::Stack("each other service must have an image with a sha256 digest"));
         }
-        // A copy step deletes the previous copy or the live data first, so no folder may be in another one.
+        // A copy step deletes the previous copy or the live data first. Thus nothing that the stack
+        // uses may be in the folder of the copy, and no data folder may be in another one.
         let records = self.records().canonicalize().map_err(|_| Error::Storage)?;
+        let separate = Error::Stack("the data folders and .release must be separate folders");
+        if records.join(ROLLBACK).is_symlink() {
+            return Err(separate);
+        }
+        for volume in project.services.values().flat_map(|service| &service.volumes).filter(|volume| volume.kind == "bind") {
+            let source = Path::new(&volume.source);
+            if source.canonicalize().unwrap_or_else(|_| source.to_owned()).starts_with(&records) {
+                return Err(separate);
+            }
+        }
         let data = project.data()?;
         let folders: Vec<_> = data.folders.iter().map(|(_, folder)| Path::new(folder)).chain([records.as_path()]).collect();
         if folders.iter().enumerate().any(|(index, one)| folders[..index].iter().any(|other| one.starts_with(other) || other.starts_with(one))) {
-            return Err(Error::Stack("the data folders and .release must be separate folders"));
+            return Err(separate);
         }
-        if let Some(volume) = project.check_key_places()? {
+        if let Some(volume) = project.check_key_places(&records)? {
             self.check_memory(volume)?;
         }
         Ok(project)
@@ -591,6 +602,10 @@ impl Stack {
         match fs::DirBuilder::new().mode(0o700).create(&rollback) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(PullError),
             _ => (),
+        }
+        // Through a symbolic link, the copy step would delete files in another folder.
+        if !rollback.symlink_metadata().is_ok_and(|rollback| rollback.is_dir()) {
+            return Err(PullError);
         }
         let rollback = rollback.to_str().filter(|path| !path.contains(',')).ok_or(PullError)?;
         let mut command = Command::new(&self.docker);
@@ -813,7 +828,7 @@ impl Project {
 
     /// The vault key and the plain-text CanLII key must be outside the copied data, also when the
     /// configuration gives them another place. The result is the memory volume of the CanLII key.
-    fn check_key_places(&self) -> Result<Option<&str>, Error> {
+    fn check_key_places(&self, records: &Path) -> Result<Option<&str>, Error> {
         let plugins = self.services.get("plugins").ok_or(Error::Stack("a Linchpin service is absent"))?;
         let read = || -> Option<KeyPlaces> {
             // The service reads its first argument. With one argument, there is no doubt.
@@ -826,7 +841,9 @@ impl Project {
         let data = self.data()?;
         let separate = |path: &Path| {
             plugins.place(path).is_some_and(|(target, key)| {
-                NOT_COPIED.contains(&("plugins", target)) && data.folders.iter().all(|(_, copied)| !key.starts_with(copied))
+                NOT_COPIED.contains(&("plugins", target))
+                    && !key.starts_with(records)
+                    && data.folders.iter().all(|(_, copied)| !key.starts_with(copied))
             })
         };
         let inside = Error::Stack("a plugin key is in the data that an update copies");

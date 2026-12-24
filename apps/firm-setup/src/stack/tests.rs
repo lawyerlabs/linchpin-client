@@ -277,6 +277,27 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
         let result = fixture.stack.project(&fixture.stack.installed().unwrap().unwrap());
         assert_eq!(result.err(), Some(Error::Stack("the data folders and .release must be separate folders")), "{source}");
     }
+    // SAVE would delete the only vault key, or a file that another service uses.
+    let separate = "the data folders and .release must be separate folders";
+    for (from, to) in
+        [("@STACK@/plugins-vault-key", "@STACK@/.release/rollback/data/auth"), ("@STACK@/edge.conf", "@STACK@/.release/rollback/data/edge.conf")]
+    {
+        fixture.write("fake.project.json", &project.replace(from, to));
+        refused(&fixture, Error::Stack(separate), true);
+    }
+    fixture.write("fake.project.json", &project.replace("@STACK@/plugins-vault-key", "@STACK@"));
+    fixture.write("plugins-config/plugins.json", &KEYS.replace("vault-key/plugin", "vault-key/.release/rollback/data/plugin"));
+    refused(&fixture, Error::Stack(inside), true);
+    fixture.write("plugins-config/plugins.json", KEYS);
+    fixture.write("fake.project.json", &project);
+    fs::remove_dir_all(fixture.path(".release/rollback")).unwrap();
+    std::os::unix::fs::symlink(fixture.folder.path(), fixture.path(".release/rollback")).unwrap();
+    refused(&fixture, Error::Stack(separate), true);
+    let release = fixture.stack.installed().unwrap().unwrap();
+    let live = Data { project: String::new(), folders: Vec::new() };
+    fs::create_dir(fixture.path("data")).unwrap();
+    assert!(fixture.stack.copy(DISCARD, &live, super::image(&release, "auth").unwrap()).is_err() && fixture.path("data").exists());
+    fs::remove_file(fixture.path(".release/rollback")).unwrap();
     // Only the CanLII key can be in a Docker volume, and that volume must be in memory.
     let folder = "the data of a service is not in a folder";
     let options = r#""device": "tmpfs", "o": "size=1m,mode=0700", "type": "tmpfs""#;
