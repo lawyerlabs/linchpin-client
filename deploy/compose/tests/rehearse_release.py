@@ -27,13 +27,18 @@ REPOSITORY = "127.0.0.1:5055/linchpin-synthetic"
 KEY_ID, SEED = "synthetic-b600306c", base64.b64encode(b"\x2a" * 32).decode()
 REGISTRY = "registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
 AUDIT = "auth-state/auth.db:audit_events"
-SERVICES = ("app", "auth", "plugins")
-ROLES = ("app", "auth", "share", "init", "backup", "tailscale", "plugins")
-# The bad release damages the data of the plugin service and then stops.
-BAD_PLUGINS = r"""USER 0:0
-RUN printf '#!/bin/sh\necho broken >/instance/state/plugins.db\ntouch /instance/state/left-by-bad-release\nexit 1\n' \
-    >/opt/linchpin/bin/linchpin-plugins-service && chmod 755 /opt/linchpin/bin/linchpin-plugins-service
-"""
+SERVICES = ("app", "auth", "plugins", "draft")
+ROLES = ("app", "auth", "share", "init", "backup", "tailscale", "plugins", "draft")
+DATA = ("auth-state", "plugins-state", "draft-state")
+
+
+def bad(role, file):
+    """One service of a bad release damages its data and then stops."""
+    program = f"/opt/linchpin/bin/linchpin-{role}-service"
+    return {role: f"""USER 0:0
+RUN printf '#!/bin/sh\\necho broken >/instance/state/{file}\\ntouch /instance/state/left-by-bad-release\\nexit 1\\n' \\
+    >{program} && chmod 755 {program}
+"""}
 
 
 def run(*command, **options):
@@ -73,12 +78,12 @@ class Rehearsal:
         self.images.add(reference)
         return reference
 
-    def release(self, revision, plugins=""):
+    def release(self, revision, extra):
         """Sign one release. Only the images of the services change between releases."""
         name = f"rehearsal-{revision}"
 
         def reference(role):
-            return self.image(revision, role, plugins if role == "plugins" else "") if role in SERVICES else self.others[role]
+            return self.image(revision, role, extra.get(role, "")) if role in SERVICES else self.others[role]
 
         with ThreadPoolExecutor(len(SERVICES)) as pool:
             images = [{"role": role, "reference": found} for role, found in zip(ROLES, pool.map(reference, ROLES))]
@@ -104,11 +109,14 @@ class Rehearsal:
         # Auth adds an audit record at each start. Each earlier record must still be there.
         if before and set(before[AUDIT]) <= set(after[AUDIT]):
             changed -= {AUDIT, "auth-state/auth.db:sqlite_sequence"}
+        # Draft writes the time of the start and a new audit file. Each earlier file must be the same.
+        changed -= {name for name in changed if name == "draft-state/state/purge"
+                    or name.startswith("draft-state/audit/") and name not in (before or {})}
         assert not changed, changed
         return after
 
     def data(self):
-        """The hash of each saved record, and of each other file in the two data folders."""
+        """The hash of each saved record, and of each other file in the data folders."""
         def tables(path):
             database = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
             try:
@@ -119,7 +127,7 @@ class Rehearsal:
                 database.close()
 
         found = {}
-        for folder in ("auth-state", "plugins-state"):
+        for folder in DATA:
             for path in sorted((self.stack / folder).rglob("*")):
                 name = str(path.relative_to(self.stack))
                 if path.suffix == ".db":
@@ -167,13 +175,14 @@ class Rehearsal:
         run("docker", "pull", "--quiet", canlii)
         with environment.open("a") as file:
             print("LINCHPIN_CANLII_IMAGE=" + run("docker", "image", "inspect", "--format", "{{index .RepoDigests 0}}", canlii), file=file)
-        for folder in ("auth-state", "plugins-state"):
+        for folder in DATA:
             (self.stack / folder / "rehearsal-marker").write_text("kept")
 
         print("Build and sign the releases")
         self.others = {role: self.image("all", role) for role in ROLES if role not in SERVICES}
-        broken, first, good, bad, last = [self.release(number, plugins) for number, plugins in
-                                          enumerate((BAD_PLUGINS, "", "", BAD_PLUGINS, ""), 1)]
+        bad_plugins, bad_draft = bad("plugins", "plugins.db"), bad("draft", "key")
+        broken, first, good, *bad_updates, last = [self.release(number, extra) for number, extra in
+                                                   enumerate((bad_plugins, {}, {}, bad_plugins, bad_draft, {}), 1)]
         print("Install")
         self.tool("install", self.stack, first[0], "--approve", good[1], code=1)
         print("Bad first installation: the data from setup comes back")
@@ -185,9 +194,11 @@ class Rehearsal:
         print("Good update")
         self.tool("update", self.stack, good[0], "--approve", good[1])
         before = self.assert_in_service(3, before)
-        print("Bad update: the old version stays in service")
-        self.tool("update", self.stack, bad[0], "--approve", bad[1], code=1)
-        before = self.assert_in_service(3, before)
+        assert "draft-state/key" in before
+        for release, name in bad_updates:
+            print("Bad update: the old version stays in service")
+            self.tool("update", self.stack, release, "--approve", name, code=1)
+            before = self.assert_in_service(3, before)
         for only_tool in (False, True):
             print("Only the tool is killed during an update" if only_tool else "Power loss during an update")
             self.interrupt(*last, only_tool)
@@ -195,12 +206,12 @@ class Rehearsal:
             self.tool("recover", self.stack)
             before = self.assert_in_service(3, before)
         self.tool("update", self.stack, last[0], "--approve", last[1])
-        before = self.assert_in_service(5, before)
+        before = self.assert_in_service(6, before)
         print("Stop and start")
         self.tool("stop", self.stack)
         self.tool("check", self.stack, code=1)
         self.tool("start", self.stack)
-        before = self.assert_in_service(5, before)
+        before = self.assert_in_service(6, before)
 
     def rehearse(self):
         registry = self.project + "-registry"

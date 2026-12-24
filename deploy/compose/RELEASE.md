@@ -2,13 +2,13 @@
 
 `linchpin-stack` installs a signed firm release in a Compose stack, and updates it. It runs on Linux and inside WSL. If an update fails, it restores the data and starts the previous release.
 
-> **Warning:** This is not yet a firm installation. No release with the plugin service is published. The guided setup does not use this tool yet. See [Limits](#limits).
+> **Warning:** This is not yet a firm installation. No release with the plugin service and the Draft service is published. The guided setup does not use this tool yet. See [Limits](#limits).
 
 ## What you need
 
 - Docker Engine and Docker Compose on Linux, or inside WSL on Windows. Docker must use the containerd image store. To check it, run `docker info`. The driver type must be `io.containerd.snapshotter.v1`.
 - An x86-64 computer.
-- A stack folder that setup prepared, with `auth`, `app` and `plugins`. For example, the [test stack](DEV.md).
+- A stack folder that setup prepared, with `auth`, `app`, `plugins` and `draft`. For example, the [test stack](DEV.md).
 - A signed release file.
 
 Run the tool as the owner of the stack folder.
@@ -49,7 +49,7 @@ linchpin-stack update <stack folder> release.json --approve <release name>
 4. If the new release is not healthy, it restores the data and starts the previous release.
 5. It deletes the copy.
 
-The copy includes the encrypted plugin keys. It never includes the vault key or the plain-text CanLII key. The tool reads the plugin service configuration, and refuses a stack that keeps one of them in the copied data. The copy is on the same disk, so it is not a backup.
+The copy includes the Draft documents and their key, because a rollback needs both. Only the owner of the stack folder can read it. The copy also includes the encrypted plugin keys. It never includes the vault key or the plain-text CanLII key. The tool reads the plugin service configuration, and refuses a stack that keeps one of them in the copied data. The copy is on the same disk, so it is not a backup.
 
 The tool refuses an older release. After a failed update, you can try the same release again or a newer one.
 
@@ -84,12 +84,12 @@ If the power loss was during the first installation, `recover` restores the data
 ## Limits
 
 - The release comes from a file. The tool does not read the release feed.
-- The stack must have `auth`, `app` and `plugins`. The [guided setup](DESKTOP.md) has no plugin service yet.
+- The stack must have `auth`, `app`, `plugins` and `draft`. The [guided setup](DESKTOP.md) has no plugin service or Draft service yet.
 - The tool starts each service in the stack files, for example the CanLII backend. It updates only the Linchpin services.
 - It does not use the backup, init or Tailscale images of the release. It only downloads and checks them.
 - Services can use only folders, `tmpfs` and one Docker volume: the CanLII key in memory, as in the test stack. A `tmpfs` cannot be in a mounted folder. The tool refuses other volumes, `secrets`, `configs` and each Compose service field that it does not know.
 - No data folder can be in another one. No service can use a file in `.release` or mount a folder that contains `.release`, for example the stack folder. Each file and folder that a service uses must exist.
-- `auth`, `app` and `plugins` must have the same commands as in the test stack, and keep their data in their data folders. The tool does not support a `share` service. The data must not contain symbolic links.
+- `auth`, `app`, `plugins` and `draft` must have the same commands as in the test stack, and keep their data in their data folders. The tool does not support a `share` service. The data must not contain symbolic links.
 - It does not make the encrypted firm backup before an update.
 - It does not install WSL or Docker. It does not start WSL after a Windows restart.
 

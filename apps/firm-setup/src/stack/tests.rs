@@ -14,7 +14,10 @@ const PROJECT: &str = r#"{"name": "test-stack", "services": {
     {"type": "bind", "source": "@STACK@/plugins-config", "target": "/instance/config", "read_only": true},
     {"type": "bind", "source": "@STACK@/plugins-state", "target": "/instance/state"},
     {"type": "bind", "source": "@STACK@/plugins-vault-key", "target": "/instance/vault-key"},
-    {"type": "volume", "source": "canlii-key", "target": "/instance/canlii-key"}]}
+    {"type": "volume", "source": "canlii-key", "target": "/instance/canlii-key"}]},
+  "draft": {"image": "@DRAFT@", "command": ["/instance/config/draft.json"], "mem_limit": "2147483648", "volumes": [
+    {"type": "bind", "source": "@STACK@/draft-config", "target": "/instance/config", "read_only": true},
+    {"type": "bind", "source": "@STACK@/draft-state", "target": "/instance/state"}]}
 }, "x-auth": {"image": "@AUTH@"}, "volumes": {"canlii-key": {"name": "test-stack_canlii-key",
   "driver_opts": {"device": "tmpfs", "o": "size=1m,mode=0700", "type": "tmpfs"}}}}"#;
 
@@ -39,7 +42,9 @@ impl Fixture {
     fn new() -> Self {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
-        for name in ["app-config", "auth-config", "auth-state", "plugins-config", "plugins-state/receipt", "plugins-vault-key"] {
+        for name in
+            ["app-config", "auth-config", "auth-state", "plugins-config", "plugins-state/receipt", "plugins-vault-key", "draft-config", "draft-state"]
+        {
             fs::create_dir_all(root.join(name)).unwrap();
         }
         fs::write(root.join(".env"), "COMPOSE_PROJECT_NAME=test-stack\nSECRET=kept\n").unwrap();
@@ -48,6 +53,8 @@ impl Fixture {
         fs::write(root.join("edge.conf"), "").unwrap();
         fs::write(root.join("app-config/app.json"), "{}").unwrap();
         fs::write(root.join("auth-config/auth.json"), r#"{"data_directory": "/instance/state"}"#).unwrap();
+        fs::write(root.join("draft-config/draft.json"), r#"{"state_dir": "/instance/state"}"#).unwrap();
+        fs::write(root.join("draft-state/key"), "draft key").unwrap();
         fs::write(root.join("auth-state/users.db"), "users").unwrap();
         fs::write(root.join("plugins-state/receipt/module.lm1"), "receipt").unwrap();
         fs::write(root.join("plugins-vault-key/plugin-vault.key"), "vault key").unwrap();
@@ -116,7 +123,7 @@ fn install_pins_only_the_release_images_and_records_the_release() {
     fixture.assert_in_service(1);
     let environment = fixture.read(".env");
     assert!(environment.starts_with("COMPOSE_PROJECT_NAME=test-stack\nSECRET=kept\nLINCHPIN_RELEASE_APP_IMAGE="));
-    assert_eq!(environment.matches("LINCHPIN_RELEASE_").count(), 7);
+    assert_eq!(environment.matches("LINCHPIN_RELEASE_").count(), 8);
     let mode = |name: &str| fs::metadata(fixture.path(name)).unwrap().permissions().mode() & 0o777;
     assert_eq!((mode(".env"), mode(".release"), mode(".release/installed-release.json")), (0o600, 0o700, 0o600));
     assert_eq!(fixture.install(2), Err(Error::AlreadyInstalled));
@@ -143,6 +150,7 @@ fn a_failed_install_restores_the_settings_and_can_run_again() {
     assert!(fixture.stack.installed().unwrap().is_none());
     assert!(!fixture.path("fake.running").exists() && !fixture.copy_exists());
     // Setup made this data. The failed release changed it.
+    assert_eq!(fixture.read("draft-state/key"), "draft key");
     assert_eq!(fixture.read("auth-state/users.db"), "users");
     assert_eq!(fixture.read("plugins-state/receipt/module.lm1"), "receipt");
     fixture.write("fake.bad", "");
@@ -172,6 +180,7 @@ fn a_failed_update_restores_the_previous_release_and_its_data() {
     fixture.assert_in_service(1);
     assert_eq!(fixture.read("auth-state/users.db"), "users");
     assert_eq!(fixture.read("plugins-state/receipt/module.lm1"), "receipt");
+    assert_eq!(fixture.read("draft-state/key"), "draft key");
     // Only the start of the previous release is new. The failed release left nothing.
     assert_eq!(fixture.read("auth-state/started"), format!("{started}{}\n", app(1)));
     assert_eq!(fixture.read("plugins-vault-key/plugin-vault.key"), "vault key");
@@ -262,6 +271,8 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
         ("/instance/vault-key", "/instance/other", data),
         ("nginx@DIGEST@", "nginx:latest", "each other service must have an image with a sha256 digest"),
         ("@PLUGINS@", "plugins:dev", image),
+        ("@DRAFT@", "draft:dev", image),
+        ("\"draft\"", "\"other\"", "a Linchpin service is absent"),
         ("\"plugins\"", "\"other\"", "a Linchpin service is absent"),
     ] {
         fixture.write("fake.project.json", &project.replace(from, to));
@@ -463,6 +474,39 @@ fn auth_and_app_data_must_be_in_the_copied_folders() {
 }
 
 #[test]
+fn draft_data_must_be_in_the_copied_folder() {
+    let fixture = Fixture::installed();
+    let project = fixture.read("fake.project.json");
+    let refused = |reason| {
+        assert_eq!(fixture.update(2), Err(Error::Stack(reason)));
+        assert!(!fixture.read("fake.log").contains("stop"));
+    };
+    for place in ["/draft-live", "/instance/config", "/instance/state/../live", "state"] {
+        fixture.write("draft-config/draft.json", &format!(r#"{{"state_dir": "{place}"}}"#));
+        refused("the Draft data is not in the data that an update copies");
+    }
+    let unreadable = "the Draft service configuration cannot be read";
+    fixture.write("draft-config/draft.json", "{}");
+    refused(unreadable);
+    fixture.write("draft-config/draft.json", r#"{"state_dir": "/instance/state"}"#);
+    let command = r#""command": ["/instance/config/draft.json"]"#;
+    let state = r#", "target": "/instance/state"}]}
+}, "x-auth""#;
+    for (from, to, reason) in [
+        (command, r#""command": ["/other.json", "/instance/config/draft.json"]"#.to_owned(), unreadable),
+        (command, format!(r#""entrypoint": ["/bin/other"], {command}"#), unreadable),
+        (state, state.replace(r#"state"}"#, r#"state", "read_only": true}"#), "the data of a service was not found"),
+        (state, state.replace("/instance/state", "/instance/other"), "a service has writable data that a rollback cannot restore"),
+    ] {
+        assert!(project.contains(from));
+        fixture.write("fake.project.json", &project.replace(from, &to));
+        refused(reason);
+    }
+    fixture.write("fake.project.json", &project);
+    assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
+}
+
+#[test]
 fn a_start_gives_the_signed_images_to_compose_directly() {
     let fixture = Fixture::installed();
     fixture.write("fake.up-images", "");
@@ -594,13 +638,14 @@ fn a_start_never_uses_image_lines_that_were_changed() {
 
 /// Make the records that a power loss leaves after the copy, and change the data as a new release does.
 fn interrupt_after_copy(fixture: &Fixture, copied: u64) {
-    for name in ["auth", "plugins/receipt"] {
+    for name in ["auth", "plugins/receipt", "draft"] {
         fs::create_dir_all(fixture.path(".release/rollback/data").join(name)).unwrap();
     }
     fixture.write(".release/rollback/data/auth/users.db", "users");
     fixture.write(".release/rollback/data/plugins/receipt/module.lm1", "receipt");
+    fixture.write(".release/rollback/data/draft/key", "draft key");
     fs::write(fixture.path(".release/rollback/copied-release.json"), synthetic_v4_release(copied, &format!("release-{copied}"))).unwrap();
-    let folders = ["auth", "plugins"]
+    let folders = ["auth", "plugins", "draft"]
         .map(|name| (name.to_owned(), fixture.path(&format!("{name}-state")).canonicalize().unwrap().to_str().unwrap().to_owned()));
     let from = Data { project: "test-stack".to_owned(), folders: folders.to_vec() };
     fs::write(fixture.path(".release/rollback/copied-from.json"), serde_json::to_vec(&from).unwrap()).unwrap();

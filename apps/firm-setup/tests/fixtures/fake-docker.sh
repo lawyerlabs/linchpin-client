@@ -43,8 +43,9 @@ value() { sed -n "s/^LINCHPIN_RELEASE_$1_IMAGE=//p" .env; }
 case "$*" in
   "--profile * config --format json")
     sed -e "s|@STACK@|$PWD|g" -e "s|@APP@|${LINCHPIN_RELEASE_APP_IMAGE-}|g" -e "s|@AUTH@|${LINCHPIN_RELEASE_AUTH_IMAGE-}|g" \
-      -e "s|@DIGEST@|@sha256:0|g" -e "s|@PLUGINS@|${LINCHPIN_RELEASE_PLUGINS_IMAGE-}|g" fake.project.json ;;
-  "config --services") printf '%s\n' edge app auth plugins ;;
+      -e "s|@DIGEST@|@sha256:0|g" -e "s|@PLUGINS@|${LINCHPIN_RELEASE_PLUGINS_IMAGE-}|g" \
+      -e "s|@DRAFT@|${LINCHPIN_RELEASE_DRAFT_IMAGE-}|g" fake.project.json ;;
+  "config --services") printf '%s\n' edge app auth plugins draft ;;
   "--profile * stop") rm -f fake.running ;;
   up\ *)
     app=$(value APP)
@@ -54,16 +55,18 @@ case "$*" in
       echo broken >auth-state/users.db
       echo broken >plugins-vault-key/written-by-new-release
       rm -r plugins-state/receipt
+      echo broken >draft-state/key
       exit 1
     fi
-    printf '%s\n' "$app" "$(value AUTH)" "$(value PLUGINS)" >fake.running ;;
+    printf '%s\n' "$app" "$(value AUTH)" "$(value PLUGINS)" "$(value DRAFT)" >fake.running ;;
   "ps --all --format json")
     if [ -e fake.running ]; then
-      { read -r app; read -r auth; read -r plugins; } <fake.running
+      { read -r app; read -r auth; read -r plugins; read -r draft; } <fake.running
       echo '{"Service":"edge","State":"running","Health":"","Image":"nginx"}'
       echo "{\"Service\":\"app\",\"State\":\"running\",\"Health\":\"healthy\",\"Image\":\"$app\"}"
       echo "{\"Service\":\"auth\",\"State\":\"running\",\"Health\":\"healthy\",\"Image\":\"$auth\"}"
       echo "{\"Service\":\"plugins\",\"State\":\"running\",\"Health\":\"healthy\",\"Image\":\"$plugins\"}"
+      echo "{\"Service\":\"draft\",\"State\":\"running\",\"Health\":\"healthy\",\"Image\":\"$draft\"}"
     fi ;;
   *) echo "unexpected call: $*" >&2; exit 64 ;;
 esac
