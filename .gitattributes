@@ -4,3 +4,6 @@
 linchpin/contracts/**/fixtures/** -text
 apps/firm-setup/tests/fixtures/** -text
 apps/convert-cli/tests/fixtures/** -text
+
+# Linux containers mount these files, so a Windows checkout must keep LF.
+deploy/compose/** text eol=lf

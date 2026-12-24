@@ -1,6 +1,6 @@
 # Staff app and Auth. See README.md for image build and one-time initialization.
 x-service: &service
-  pull_policy: never
+  pull_policy: ${LINCHPIN_PULL_POLICY:-never}
   user: "${RUN_UID:?set RUN_UID}:${RUN_GID:?set RUN_GID}"
   read_only: true
   cap_drop: [ALL]
@@ -49,3 +49,16 @@ services:
       - ./bootstrap.sh:/instance/bootstrap.sh:ro
       - ./auth-state:/instance/state
       - ./app-config:/instance/app
+
+  # Prints a one-time sign-in link for the first administrator. No log keeps it.
+  admin-link:
+    <<: *service
+    profiles: [setup]
+    restart: "no"
+    network_mode: none
+    logging: {driver: none}
+    image: ${LINCHPIN_IMAGE:?set LINCHPIN_IMAGE}
+    entrypoint: [/opt/linchpin/bin/auth-server, bootstrap-link, --config, /instance/config/auth.json]
+    volumes:
+      - ./auth-config:/instance/config:ro
+      - ./auth-state:/instance/state

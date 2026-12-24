@@ -6,6 +6,7 @@
 
 use super::confirm::{confirm_form, mint_confirm, spend_confirm};
 use super::{AppState, Shell, admin_gate, admin_nav, exact_origin, html_escape, navigation, page, session_tag};
+use crate::catalogue::{Catalogue, Index, Unavailable};
 use crate::plugins::{PluginExchange, PluginForward, Upstream};
 use crate::share::{ForwardError, Method, Reply};
 use axum::{
@@ -26,6 +27,7 @@ const RECEIPT: &str = "/management/v1/receipt";
 const AVAILABLE: &str = "/app/admin/plugins/available";
 const UPLOAD: &str = "/app/admin/plugins/upload";
 const AUDIT: &str = "/app/admin/plugins/audit";
+const CATALOGUE_ADD: &str = "/app/admin/plugins/catalogue/add";
 /// Package pages have their own prefix, so no package ID can hide another page.
 const PACKAGES: &str = "/app/admin/plugins/packages";
 const SERVICE: &str = "/management/v1/packages";
@@ -48,6 +50,8 @@ pub struct PluginState {
     pub forward: Arc<dyn PluginForward>,
     /// Unknown after restart shows navigation. Only a known missing receipt hides it.
     pub not_activated: NotActivated,
+    /// The signed Linchpin catalogue; `None` when it is not configured.
+    pub catalogue: Option<Arc<Catalogue>>,
 }
 
 /// What the last reply said about a missing receipt, and the number of installs so far.
@@ -116,6 +120,7 @@ pub fn routes() -> Router<AppState> {
         .route(AVAILABLE, get(available))
         .route(AUDIT, get(audit))
         .route(UPLOAD, get(upload_form).post(upload).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
+        .route(CATALOGUE_ADD, post(catalogue_add).layer(small()))
         .route("/app/admin/plugins/packages/{package}", get(package_page))
         .route("/app/admin/plugins/packages/{package}/versions/{digest}", get(review))
         .route("/app/admin/plugins/packages/{package}/versions/{digest}/approve", post(approve).layer(small()))
@@ -276,6 +281,12 @@ impl Admin {
     async fn staff_with_access(&self, package: &str) -> Result<Vec<String>, Fail> {
         let list: AccessList = self.read(format!("{SERVICE}/{package}/access")).await?;
         if list.staff.iter().all(|id| valid_staff(id)) { Ok(list.staff) } else { Err(Op::Read.unexpected()) }
+    }
+
+    /// The signed catalogue; `None` when it is not configured. Only the Available and review pages read it.
+    async fn catalogue(&self) -> Option<Result<Arc<Index>, Unavailable>> {
+        let catalogue = self.plugins.catalogue.clone()?;
+        Some(tokio::task::spawn_blocking(move || catalogue.current()).await.unwrap_or(Err(Unavailable)))
     }
 
     /// `None` when Auth cannot give the member list.
@@ -811,6 +822,38 @@ fn integrations() -> String {
     )
 }
 
+/// The catalogue list. A failure never hides the uploads.
+fn catalogue_section(catalogue: Option<&Result<Arc<Index>, Unavailable>>, inventory: &Inventory) -> String {
+    let content = match catalogue {
+        None => "<p>The Linchpin catalogue is not configured. You can upload a private plugin.</p>".to_owned(),
+        Some(Err(Unavailable)) => {
+            "<p role=\"status\">The Linchpin catalogue is not available now. Installed plugins and private uploads continue to work.</p>".to_owned()
+        }
+        Some(Ok(index)) if index.entries().is_empty() => "<p>The catalogue has no plugins.</p>".to_owned(),
+        Some(Ok(index)) => {
+            let rows = index.entries().iter().map(|entry| {
+                let (package, digest) = (entry.manifest.id(), &entry.digest);
+                let (label, version) = (html_escape(entry.manifest.label()), html_escape(entry.manifest.version()));
+                let known = inventory.packages.iter().find(|known| known.package == package && known.digest == *digest);
+                let next = match known {
+                    Some(known) => format!(
+                        "<a href=\"{PACKAGES}/{package}/versions/{digest}\">Review this version</a> <span class=\"status\">{}</span>",
+                        known.state.label()
+                    ),
+                    None if inventory.activation == Activation::Active => format!(
+                        "<form method=\"post\" action=\"{CATALOGUE_ADD}\" data-guard><input type=\"hidden\" name=\"digest\" value=\"{digest}\">\
+                         <button type=\"submit\" aria-label=\"Add for review: {label}, version {version}\">Add for review</button></form>"
+                    ),
+                    None => String::new(),
+                };
+                format!("<li><strong>{label}</strong> ({package}), version {version}, digest <code>{digest}</code> {next}</li>")
+            });
+            format!("<p>A catalogue entry is not an approval. Review each version before you approve it.</p><ul>{}</ul>", rows.collect::<String>())
+        }
+    };
+    format!("<section class=\"card\" aria-labelledby=\"h-catalogue\"><h2 id=\"h-catalogue\">Linchpin catalogue</h2>{content}</section>")
+}
+
 async fn available(State(s): State<AppState>, headers: HeaderMap) -> Page {
     let admin = Admin::open(&s, headers, "Available plugins", false).await?;
     let inventory = admin.inventory().await.map_err(|fail| admin.fail(fail))?;
@@ -830,9 +873,10 @@ async fn available(State(s): State<AppState>, headers: HeaderMap) -> Page {
     let list = if rows.is_empty() { "<p>No uploaded versions are waiting.</p>".to_owned() } else { format!("<ul>{rows}</ul>") };
     let upload = if inventory.activation == Activation::Active { format!("<p><a href=\"{UPLOAD}\">Upload a plugin</a></p>") } else { String::new() };
     Ok(admin.show(&format!(
-        "{}<p>A Linchpin catalogue is not available yet. You can upload a private plugin.</p>{upload}\
+        "{}{}{upload}\
          <section class=\"card\" aria-labelledby=\"h-available\"><h2 id=\"h-available\">Uploaded versions</h2>{list}</section>",
-        inventory.activation.notice()
+        inventory.activation.notice(),
+        catalogue_section(admin.catalogue().await.as_ref(), &inventory)
     )))
 }
 
@@ -865,20 +909,60 @@ async fn upload(State(s): State<AppState>, headers: HeaderMap, form: Submitted<U
     if manifest.len() > MAX_MANIFEST {
         return Err(admin.stop(StatusCode::PAYLOAD_TOO_LARGE, "The manifest is larger than 32 KiB. Nothing was uploaded."));
     }
-    #[derive(Deserialize)]
-    struct Uploaded {
-        package: String,
-        digest: String,
-    }
+    let uploaded = store(&admin, manifest).await?;
+    Ok(uploaded_page(&admin, &uploaded))
+}
+
+#[derive(Deserialize)]
+struct Uploaded {
+    package: String,
+    digest: String,
+}
+
+/// Sends the exact manifest text to the service.
+async fn store(admin: &Admin, manifest: String) -> Result<Uploaded, Stop> {
     let body = admin.send(Op::Upload, Method::Post, SERVICE.to_owned(), manifest.into_bytes()).await.map_err(|fail| admin.fail(fail))?;
-    let Uploaded { package, digest } = serde_json::from_slice::<Uploaded>(&body)
+    serde_json::from_slice::<Uploaded>(&body)
         .ok()
         .filter(|uploaded| valid_id(&uploaded.package) && valid_digest(&uploaded.digest))
-        .ok_or_else(|| admin.fail(Op::Upload.unexpected()))?;
-    Ok(admin.show(&format!(
+        .ok_or_else(|| admin.fail(Op::Upload.unexpected()))
+}
+
+fn uploaded_page(admin: &Admin, Uploaded { package, digest }: &Uploaded) -> Response {
+    admin.show(&format!(
         "<p role=\"status\">Uploaded {package}. Uploading does not approve or install a version.</p><p>Digest: <code>{digest}</code></p>\
          <p><a href=\"{PACKAGES}/{package}/versions/{digest}\">Review this version</a></p>"
-    )))
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogueForm {
+    digest: String,
+}
+
+/// Uploads one catalogue version. The browser sends only its digest, never manifest text.
+async fn catalogue_add(State(s): State<AppState>, headers: HeaderMap, form: Submitted<CatalogueForm>) -> Page {
+    let admin = Admin::open(&s, headers, "Available plugins", true).await?;
+    let digest = admin.form(form)?.digest;
+    if !valid_digest(&digest) {
+        return Err(admin.stop(StatusCode::BAD_REQUEST, "The form was not accepted. Nothing was changed."));
+    }
+    let index = match admin.catalogue().await {
+        Some(Ok(index)) => index,
+        Some(Err(Unavailable)) => {
+            return Err(admin.stop(StatusCode::SERVICE_UNAVAILABLE, "The Linchpin catalogue is not available now. Nothing was changed."));
+        }
+        None => return Err(admin.stop(StatusCode::SERVICE_UNAVAILABLE, "The Linchpin catalogue is not configured. Nothing was changed.")),
+    };
+    let Some(entry) = index.find(&digest) else {
+        return Err(admin.stop(StatusCode::NOT_FOUND, "That version is not in the current catalogue. Nothing was changed."));
+    };
+    let uploaded = store(&admin, entry.text.clone()).await?;
+    if uploaded.package != entry.manifest.id() || uploaded.digest != entry.digest {
+        return Err(admin.fail(Op::Upload.unexpected()));
+    }
+    Ok(uploaded_page(&admin, &uploaded))
 }
 
 // ── review, approval and enable ──────────────────────────────────────────────
@@ -925,7 +1009,16 @@ fn list(items: impl IntoIterator<Item = String>) -> String {
     if items.is_empty() { "<p>None</p>".to_owned() } else { format!("<ul>{items}</ul>") }
 }
 
-fn review_body(admin: &Admin, package: &str, digest: &str, review: &Review) -> String {
+/// Where this exact version comes from.
+async fn source(admin: &Admin, digest: &str) -> &'static str {
+    match admin.catalogue().await {
+        Some(Ok(index)) if index.find(digest).is_some() => "Source: signed Linchpin catalogue. This is not an approval.",
+        Some(Err(Unavailable)) => "Source: not known. The Linchpin catalogue could not be checked.",
+        Some(Ok(_)) | None => "Publisher: private upload. Not reviewed by Linchpin.",
+    }
+}
+
+fn review_body(admin: &Admin, package: &str, digest: &str, review: &Review, source: &str) -> String {
     let detail = &review.detail;
     let manifest = &detail.manifest;
     let approval = match (detail.approval_current, detail.state) {
@@ -984,7 +1077,7 @@ fn review_body(admin: &Admin, package: &str, digest: &str, review: &Review) -> S
     };
     format!(
         "{}<section class=\"card\" aria-labelledby=\"h-review\"><h2 id=\"h-review\">{}</h2>\
-         <p>Publisher: private upload. Not reviewed by Linchpin.</p>\
+         <p>{source}</p>\
          <p>Package: {package}. Version: {}.</p><p>Digest: <code>{digest}</code></p>\
          <p>Destination: {}</p>{image}<p>State: {state} {approval}</p>\
          <h3>Actions</h3>{}<h3>Internet hosts</h3>{}<h3>Link hosts</h3>{}<h3>Keys</h3>{}{next}{package_link}</section>",
@@ -1003,7 +1096,8 @@ async fn review(State(s): State<AppState>, headers: HeaderMap, Path((package, di
     let admin = Admin::open(&s, headers, "Review a plugin", false).await?;
     admin.require(valid_id(&package) && valid_digest(&digest))?;
     let review = read_review(&admin, &package, &digest).await?;
-    Ok(admin.show(&review_body(&admin, &package, &digest, &review)))
+    let source = source(&admin, &digest).await;
+    Ok(admin.show(&review_body(&admin, &package, &digest, &review, source)))
 }
 
 #[derive(Deserialize)]
@@ -1052,7 +1146,7 @@ async fn approve(
         let body = format!(
             "{}{}",
             alert("The destination changed after you opened the review. Nothing was approved. Review this version again."),
-            review_body(&admin, &package, &digest, &review)
+            review_body(&admin, &package, &digest, &review, source(&admin, &digest).await)
         );
         return Ok(admin.respond(StatusCode::CONFLICT, admin.title, &body));
     }

@@ -79,10 +79,10 @@ confirm the ref before installing.
 - **Dedicated Linux host:** follow
 [docs/agent-install.md](docs/agent-install.md), then run
 `bash deploy/linux/install.sh` from a full checkout.
-- **Docker:** follow [deploy/compose/README.md](deploy/compose/README.md);
-on Docker Desktop use
-[deploy/compose/DESKTOP.md](deploy/compose/DESKTOP.md) (shell /
-`docker compose` only, no PowerShell).
+- **Docker on Windows, Mac or Linux:** follow
+[deploy/compose/DESKTOP.md](deploy/compose/DESKTOP.md) (one guided
+setup command). To use a Linux host's own Tailscale instead, follow
+[deploy/compose/README.md](deploy/compose/README.md).
 
 The systemd installer and the Compose sample both set up Auth and
 the staff web app over Tailscale Serve. Re-running them is not
@@ -92,7 +92,7 @@ TLS state, or a legacy credential without its config) instead of
 proceeding, and the Compose setup rerun rules depend on whether
 initialization completed and the installation ID was saved — see
 `deploy/linux/install.sh` and `deploy/compose/README.md` before
-re-running either. The Docker Desktop guide is manual and partly
+re-running either. The Docker Desktop guide is partly
 untested; see its Limitations section.
 
 ## Install
@@ -104,7 +104,7 @@ untested; see its Limitations section.
 | Windows x64     | Production installer                                                                                                                                             | In progress                                                                                                                                |
 | Linux (systemd) | [deploy/linux/install.sh](deploy/linux/install.sh) from a source checkout                                                                                        | Alpha; fixed layout `/opt/linchpin`, `/var/lib/linchpin`, `/etc/linchpin`                                                                  |
 | Linux (Docker)  | [deploy/compose/README.md](deploy/compose/README.md)                                                                                                             | Alpha sample; build on a matching Linux host                                                                                               |
-| Docker Desktop  | [deploy/compose/DESKTOP.md](deploy/compose/DESKTOP.md)                                                                                                           | Manual, shell-only guide; Linux container backend; Windows Docker Desktop, node enrolment, real SMTP delivery and reboot recovery untested |
+| Docker Desktop  | [deploy/compose/DESKTOP.md](deploy/compose/DESKTOP.md)                                                                                                           | Guided setup; Linux container backend; Windows Docker Desktop, node enrolment, real SMTP delivery and reboot recovery untested |
 | Linux           | [Build from source](#build-from-source)                                                                                                                          | For developers                                                                                                                             |
 
 
