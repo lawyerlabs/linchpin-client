@@ -46,9 +46,11 @@ pub(super) async fn settings_section(s: &AppState, user_id: String) -> String {
         return "<h2>My recordings</h2><p role=\"alert\">Your recording setting is unavailable. Try again later.</p>".to_owned();
     };
     // A value set through the API may not be one of the choices; keep it visible.
-    let other = (!RETENTION.iter().any(|(choice, _)| *choice == days))
-        .then(|| format!("<option value=\"{days}\" selected>{days} days</option>"))
-        .unwrap_or_default();
+    let other = if RETENTION.iter().any(|(choice, _)| *choice == days) {
+        String::new()
+    } else {
+        format!("<option value=\"{days}\" selected>{days} days</option>")
+    };
     let choices: String = RETENTION
         .iter()
         .map(|(choice, label)| format!("<option value=\"{choice}\"{}>{label}</option>", if *choice == days { " selected" } else { "" }))
