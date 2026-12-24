@@ -178,10 +178,13 @@ def no_persistent_storage(page):
     assert empty, "Unexpected browser storage; contents withheld"
 
 
-def assert_empty_replacement(page):
-    assert page.locator("#sign-editor").is_visible()
-    assert page.locator("#sign-file").is_enabled()
-    assert page.locator("#sign-viewer").is_hidden()
+def assert_not_open(page, reason):
+    # An empty form would look like a new request, so the page says that the draft is not open.
+    page.get_by_role("region", name="This draft is not open").get_by_text(reason, exact=False).wait_for()
+    assert page.locator("#sign-reopen").evaluate("e => e === document.activeElement")
+    for control in ("#sign-editor", "#sign-save", "#sign-file", "#sign-viewer"):
+        assert page.locator(control).is_hidden(), control
+    assert page.locator("#sign-save").is_disabled() and page.locator("#sign-file").is_disabled()
     assert page.locator("#sign-page").get_attribute("width") == "0"
     assert page.locator("#sign-pkg-title").input_value() == ""
 
@@ -241,12 +244,14 @@ def run_case(browser, module_dir, scenario, evidence, port=0):
         if scenario == "accepted":
             state.mode = "restore_fetch_fail"
             open_draft(page, origin)
-            page.locator('#sign-status').get_by_text('Draft could not be opened', exact=False).wait_for()
-            assert_empty_replacement(page)
+            assert_not_open(page, 'Draft could not be opened')
+            state.mode = "accepted"
+            page.locator("#sign-reopen").click()
+            page.locator('#sign-status').get_by_text('Saved draft opened', exact=False).wait_for()
+            assert page.locator("#sign-unopened").is_hidden() and page.locator("#sign-editor").is_visible()
             state.mode = "invalid_package"
             open_draft(page, origin)
-            page.locator('#sign-status').get_by_text('saved package does not match', exact=False).wait_for()
-            assert_empty_replacement(page)
+            assert_not_open(page, 'saved package does not match')
             state.mode = "accepted"
             # Hold zero-delay timers from the start of the next page only.
             page.evaluate("() => { window.name = 'hold-timers'; }")
@@ -272,6 +277,7 @@ def run_case(browser, module_dir, scenario, evidence, port=0):
             assert page.locator("#sign-file").is_hidden()
             # A synthetic change can bypass a disabled input. It must still
             # invalidate the old review before the replacement is rendered.
+            page.once("dialog", lambda dialog: dialog.accept())
             page.locator("#sign-file").set_input_files({"name": "replacement.pdf", "mimeType": "application/pdf", "buffer": synthetic_pdf(2)})
             page.locator("#sign-page-label").get_by_text("Page 1 of 2").wait_for(timeout=30000)
             assert page.locator("#sign-reviewed").is_hidden()
@@ -518,6 +524,68 @@ def thumbnail_case(browser, module_dir, port=0):
         thread.join()
 
 
+def replace_case(browser, module_dir, port=0):
+    """A second PDF never removes placed fields unasked, and a bad one changes nothing."""
+    server, thread = serve(module_dir, State("accepted", synthetic_pdf(2)), port)
+    origin = f"http://127.0.0.1:{server.server_port}"
+    context = browser.new_context()
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(origin + "/") else route.abort())
+    asked = []
+    answer = [False]
+
+    def reply(dialog):
+        asked.append(dialog.message)
+        dialog.accept() if answer[0] else dialog.dismiss()
+
+    def choose(name, data):
+        page.locator("#sign-file").set_input_files({"name": name, "mimeType": "application/pdf", "buffer": data})
+
+    page.on("dialog", reply)
+    fields = page.locator("#sign-overlay button[data-field-id]")
+    status = page.locator("#sign-status")
+    try:
+        page.goto(origin + "/app/sign")
+        ready(page)
+        choose("two.pdf", synthetic_pdf(2))
+        page.locator("#sign-page-label").get_by_text("Page 1 of 2").wait_for(timeout=30000)
+        page.locator("#sign-recip-name").fill("Synthetic signer")
+        page.locator("#sign-recip-email").fill("signer@example.test")
+        page.locator("#sign-recip-add").click()
+        page.locator("#sign-next").click()
+        page.locator("#sign-page-label").get_by_text("Page 2 of 2").wait_for()
+        page.locator("#sign-field-add").click()
+        page.locator("#sign-field-add").click()
+        assert fields.count() == 2
+        choose("three.pdf", synthetic_pdf(3))
+        status.get_by_text("The PDF was not replaced.").wait_for()
+        assert asked == ["Replacing the PDF removes the 2 fields you placed. Replace it?"]
+        assert fields.count() == 2 and page.locator("#sign-page-label").inner_text() == "Page 2 of 2"
+        # Agreeing to replace it with a file that does not open puts the old PDF back.
+        answer[0] = True
+        choose("broken.pdf", b"not a PDF")
+        status.get_by_text("The PDF you had open was not replaced.", exact=False).wait_for()
+        assert page.locator("#sign-viewer").is_visible() and fields.count() == 2
+        page.locator("#sign-prev").click()
+        page.locator("#sign-page-label").get_by_text("Page 1 of 2").wait_for()
+        assert "2 fields assigned" in page.locator("#sign-recip-list li").first.inner_text()
+        # The server stub accepts only the first PDF, so this also proves that its bytes came back.
+        page.locator("#sign-pkg-title").fill("Synthetic acceptance package")
+        page.locator("#sign-save").click()
+        status.get_by_text("Draft saved", exact=False).wait_for()
+        choose("three.pdf", synthetic_pdf(3))
+        page.locator("#sign-page-label").get_by_text("Page 1 of 3").wait_for()
+        assert fields.count() == 0 and "0 fields assigned" in page.locator("#sign-recip-list li").first.inner_text()
+        assert not errors, f"Browser runtime errors: {errors}"
+    finally:
+        context.close()
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--module-dir", required=True, type=Path)
@@ -538,6 +606,8 @@ def main():
         try:
             thumbnail_case(browser, args.module_dir, args.listen_port)
             print("thumbnails: passed")
+            replace_case(browser, args.module_dir, args.listen_port)
+            print("replace: passed")
             for scenario in ("accepted", "review_replace", "quota", "lost", "unknown", "revoked"):
                 run_case(browser, args.module_dir, scenario, args.evidence, args.listen_port)
                 print(f"{scenario}: passed")

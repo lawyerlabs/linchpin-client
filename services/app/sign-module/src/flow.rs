@@ -13,6 +13,8 @@ pub struct Flow {
     pub dirty: bool,
     pub busy: bool,
     pub signed_out: bool,
+    /// The requested draft did not open, so this page holds no request to edit or save.
+    pub unopened: bool,
     reviewed: Option<(String, String, String)>,
 }
 
@@ -107,6 +109,7 @@ impl Flow {
     pub fn editable(&self) -> bool {
         !self.signed_out
             && !self.busy
+            && !self.unopened
             && self.saved.as_ref().is_none_or(|s| matches!(s.status.as_str(), "draft" | "not_sent" | "rejected" | "allowance_exhausted"))
     }
 }

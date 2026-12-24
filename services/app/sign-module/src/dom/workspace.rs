@@ -58,6 +58,10 @@ struct Workspace {
     lifecycle: HtmlElement,
     copy_resend: HtmlButtonElement,
     mail_label: HtmlElement,
+    /// Shown in place of the request when the requested draft does not open.
+    unopened: HtmlElement,
+    unopened_reason: HtmlElement,
+    reopen: HtmlButtonElement,
     mail: RefCell<Option<String>>,
     flow: RefCell<Flow>,
     destination: RefCell<Option<Destination>>,
@@ -97,6 +101,9 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
         lifecycle: by(doc, "sign-lifecycle").ok_or_else(missing)?,
         copy_resend: by(doc, "sign-copy-resend").ok_or_else(missing)?,
         mail_label: by(doc, "sign-mail-state").ok_or_else(missing)?,
+        unopened: by(doc, "sign-unopened").ok_or_else(missing)?,
+        unopened_reason: by(doc, "sign-unopened-reason").ok_or_else(missing)?,
+        reopen: by(doc, "sign-reopen").ok_or_else(missing)?,
         mail: RefCell::new(None),
         flow: RefCell::new(Flow::default()),
         destination: RefCell::new(None),
@@ -111,9 +118,14 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
     // review even when a synthetic event bypasses the disabled control.
     let p = w.clone();
     listen(&w.page.file, "change", move |_| {
-        p.file_changed();
-        let page = p.page.clone();
-        spawn_local(async move { page.choose().await });
+        // Even a choice that is then cancelled ends the review.
+        p.close_review();
+        if let Some(file) = p.page.accept_choice() {
+            p.flow.borrow_mut().edited();
+            p.sync();
+            let page = p.page.clone();
+            spawn_local(async move { page.choose(file).await });
+        }
     })?;
     for editor in [&w.editor, &w.field_editor] {
         for event in ["input", "change"] {
@@ -152,6 +164,12 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
     listen(w.invitations.as_ref(), "click", move |_| spawn_local(p.clone().invitations()))?;
     let p = w.clone();
     listen(w.copy_resend.as_ref(), "click", move |_| spawn_local(p.clone().resend_copy()))?;
+    let p = w.clone();
+    listen(w.reopen.as_ref(), "click", move |_| {
+        if let Some(id) = requested_draft() {
+            spawn_local(p.clone().open(id));
+        }
+    })?;
     let p = w.clone();
     listen(w.edit.as_ref(), "click", move |_| {
         p.close_review();
@@ -200,6 +218,7 @@ impl Workspace {
         self.page.viewer.set_hidden(true);
         self.page.clear_thumbnail();
         *self.page.open.borrow_mut() = None;
+        *self.page.kept.borrow_mut() = None;
         *self.page.state.borrow_mut() = super::State::new();
         self.page.canvas.set_width(0);
         self.page.canvas.set_height(0);
@@ -237,7 +256,7 @@ impl Workspace {
         // The picker lives in the preview, outside the disabled editor fieldset:
         // replacing the PDF mid-review must not leave the old review sendable.
         self.page.file.set_disabled(!f.editable() || reviewing);
-        self.page.file.set_hidden(reviewing);
+        self.page.file.set_hidden(reviewing || f.unopened);
         if let Ok(buttons) = self.page.overlay.query_selector_all("button[data-field-id]") {
             for index in 0..buttons.length() {
                 if let Some(button) = buttons.item(index).and_then(|node| node.dyn_into::<HtmlButtonElement>().ok()) {
@@ -254,7 +273,7 @@ impl Workspace {
         self.delete.set_disabled(!f.editable() || f.saved.is_none() || reviewing || self.save_uncertain.get());
         // The header shows the actions for the current step, with one main action.
         let ready = f.saved.is_some() && !f.dirty;
-        self.save.set_hidden(reviewing || ready);
+        self.save.set_hidden(reviewing || ready || f.unopened);
         self.review.set_hidden(reviewing || !f.saved_is_sendable() || f.dirty);
         self.delete.set_hidden(reviewing || f.saved.is_none());
         self.edit.set_hidden(!reviewing);
@@ -280,12 +299,6 @@ impl Workspace {
             self.flow.borrow_mut().edited();
             self.sync();
         }
-    }
-    fn file_changed(&self) {
-        self.flow.borrow_mut().edited();
-        self.reviewing.set(false);
-        self.reviewed.set_hidden(true);
-        self.sync();
     }
     fn close_review(&self) {
         self.flow.borrow_mut().invalidate_review();
@@ -427,6 +440,7 @@ impl Workspace {
         self.page.render_gen.set(self.page.render_gen.get().wrapping_add(1));
         worker_reset();
         *self.page.open.borrow_mut() = None;
+        *self.page.kept.borrow_mut() = None;
         *self.page.state.borrow_mut() = super::State::new();
         self.page.viewer.set_hidden(true);
         self.page.clear_thumbnail();
@@ -456,24 +470,36 @@ impl Workspace {
         *self.flow.borrow_mut() = Flow::default();
         self.set_mail(None);
         self.editor.set_hidden(false);
+        self.unopened.set_hidden(true);
+    }
+    /// Says that the requested draft is not open. An empty form here would look like a new request,
+    /// and saving it would make a second one.
+    fn open_failed(&self, reason: &str) {
+        self.flow.borrow_mut().unopened = true;
+        self.busy(false);
+        self.page.say(reason);
+        if self.flow.borrow().signed_out {
+            return;
+        }
+        self.editor.set_hidden(true);
+        self.unopened_reason.set_text_content(Some(reason));
+        self.unopened.set_hidden(false);
+        let _ = self.reopen.focus();
     }
     async fn open(self: Rc<Self>, id: String) {
         if !valid_id(&id) || self.flow.borrow().busy || self.reviewing.get() {
             return;
         }
-        // A worker can hold only one parsed document. Clear A before opening B so
-        // a failed B restore leaves an empty, usable replacement request.
+        // A worker can hold only one parsed document. Clear A before opening B.
         self.clear_for_replacement();
         self.busy(true);
         let response = self.request("GET", &format!("{ROOT}/drafts/{id}"), None).await;
         let result = response.ok().filter(|(status, _)| *status == 200).and_then(|(_, v)| serde_json::from_value::<Stored>(v).ok());
         let Some(stored) = result else {
-            self.busy(false);
-            return self.page.say("Draft could not be opened. Check your connection, then open it again from Drafts.");
+            return self.open_failed("Draft could not be opened. Check your connection, then try again.");
         };
         if stored.id != id || stored.revision.is_empty() {
-            self.busy(false);
-            return self.page.say("The draft response was invalid.");
+            return self.open_failed("The draft response was invalid.");
         }
         if !crate::flow::requires_document(&stored.status) {
             self.clear_accepted_document();
@@ -489,8 +515,7 @@ impl Workspace {
             return;
         }
         let Ok(bytes) = STANDARD.decode(stored.pdf) else {
-            self.busy(false);
-            return self.page.say("The saved PDF could not be read.");
+            return self.open_failed("The saved PDF could not be read.");
         };
         let bytes = std::sync::Arc::new(bytes);
         let open_generation = self.page.render_gen.get().wrapping_add(1);
@@ -501,21 +526,18 @@ impl Workspace {
             return;
         }
         let Ok(pages) = opened else {
-            self.busy(false);
-            return self.page.say("The saved PDF could not be opened.");
+            return self.open_failed("The saved PDF could not be opened.");
         };
         let Ok(draft) = PackageDraft::from_json(stored.package, &bytes, pages) else {
             worker_reset();
-            self.busy(false);
-            return self.page.say("The saved package does not match its PDF or is invalid.");
+            return self.open_failed("The saved package does not match its PDF or is invalid.");
         };
         let Ok(saved_package) = draft
             .snapshot(&bytes, pages)
             .and_then(|snapshot| serde_json::to_value(snapshot).map_err(|_| crate::package::PackageError::InvalidStoredPackage))
         else {
             worker_reset();
-            self.busy(false);
-            return self.page.say("The saved package could not be read.");
+            return self.open_failed("The saved package could not be read.");
         };
         *self.saved_package.borrow_mut() = Some(saved_package);
         self.editor.set_hidden(false);

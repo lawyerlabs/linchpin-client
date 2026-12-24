@@ -20,7 +20,11 @@
     if (!event.target.hasAttribute('data-review-form')) { dirty.delete(event.target); }
   });
   document.addEventListener('reset', function (event) { dirty.delete(event.target); });
+  // Set when the person has already agreed to lose the work, so the browser does not ask again.
+  // This listener comes before those of the app modules.
+  var agreedToLeave = false;
   window.addEventListener('beforeunload', function (e) {
+    if (agreedToLeave) { agreedToLeave = false; e.stopImmediatePropagation(); return; }
     if (hasWork()) { e.preventDefault(); e.returnValue = ''; }
   });
   window.addEventListener('offline', function () { say('You are offline. Reconnect before you save work.'); });
@@ -278,15 +282,17 @@
     var taskTitle = root.querySelector('#sign-task-title');
     var taskMeta = root.querySelector('#sign-task-meta');
     function updateTask() {
-      taskTitle.textContent = title.value.trim() || 'Untitled request';
-      taskMeta.textContent = label.textContent && !root.querySelector('#sign-viewer').hidden ? label.textContent : 'Draft request';
+      var unopened = !root.querySelector('#sign-unopened').hidden;
+      taskTitle.textContent = unopened ? 'Draft not open' : title.value.trim() || 'Untitled request';
+      taskMeta.textContent = unopened ? '' : label.textContent && !root.querySelector('#sign-viewer').hidden ? label.textContent : 'Draft request';
     }
     title.addEventListener('input', updateTask);
     new MutationObserver(updateTask).observe(root.querySelector('#sign-status'), {childList: true, characterData: true, subtree: true});
     new MutationObserver(updateTask).observe(label, {childList: true, characterData: true, subtree: true});
     var viewer = root.querySelector('#sign-viewer');
     var instruction = root.querySelector('#sign-empty-instruction');
-    function updateEmpty() { instruction.hidden = !viewer.hidden; }
+    var replace = root.querySelector('#sign-drop-replace');
+    function updateEmpty() { instruction.hidden = !viewer.hidden; replace.hidden = viewer.hidden; }
     new MutationObserver(function () { updateTask(); updateEmpty(); }).observe(viewer, {attributes: true, attributeFilter: ['hidden']});
     // On a phone, a newly chosen PDF hands off to the preview once its first page
     // has painted. The module clears data-outcome on a file change, then writes
@@ -535,6 +541,101 @@
     var requested = null;
     var main = document.getElementById('main');
     var rail = document.querySelector('.app-rail');
+    // The apps that keep one unfinished item in this tab, and what to call it.
+    var KEEPS = {
+      '/app/sign': {busy: 'signBusy', kind: 'signature request', loss: 'Only what you saved as a draft is kept.', name: function (root) {
+        var title = root.querySelector('#sign-pkg-title');
+        return title && title.value.trim() || 'Untitled request';
+      }},
+      '/app/share': {busy: 'shareBusy', kind: 'share', loss: '', name: function (root) {
+        var input = root.querySelector('#share-files');
+        var chosen = input ? Array.from(input.files) : [];
+        return !chosen.length ? 'Untitled share' : chosen[0].name + (chosen.length > 1 ? ' and ' + (chosen.length - 1) + ' more' : '');
+      }}
+    };
+    // The unfinished item of one app, or null.
+    function unfinished(path) {
+      var app = KEEPS[path];
+      var root = path === current ? main : retained.get(path);
+      if (!root || !(document.body.dataset[app.busy] || Array.from(dirty).some(function (form) { return root.contains(form); }))) { return null; }
+      return {path: path, kind: app.kind, loss: app.loss, name: app.name(root)};
+    }
+    function allUnfinished() { return Object.keys(KEEPS).map(unfinished).filter(Boolean); }
+    // Work that is out of view is marked in the rail and listed on Home.
+    function showUnfinished() {
+      var away = allUnfinished().filter(function (item) { return item.path !== current; });
+      Object.keys(KEEPS).forEach(function (path) {
+        var link = rail.querySelector('a[href="' + path + '"]');
+        if (!link) { return; }
+        var marked = away.some(function (item) { return item.path === path; });
+        link.toggleAttribute('data-unfinished', marked);
+        if (marked) { link.title = 'Unfinished work'; } else { link.removeAttribute('title'); }
+      });
+      var old = main.querySelector('[data-continue-list]');
+      if (old) { old.remove(); }
+      var title = main.querySelector('h1');
+      if (current !== '/app/' || !away.length || !title) { return; }
+      var section = document.createElement('section');
+      section.dataset.continueList = '';
+      section.setAttribute('aria-labelledby', 'continue-heading');
+      var heading = document.createElement('h2');
+      heading.id = 'continue-heading';
+      heading.textContent = 'Continue';
+      var list = document.createElement('ul');
+      list.className = 'workspace-items';
+      away.forEach(function (item) {
+        var row = document.createElement('li');
+        var link = document.createElement('a');
+        var name = document.createElement('strong');
+        var note = document.createElement('span');
+        link.className = 'workspace-item';
+        link.href = item.path;
+        link.dataset.continue = '';
+        name.textContent = item.name;
+        note.textContent = 'Unfinished ' + item.kind + ', kept only in this tab';
+        link.append(name, note);
+        row.append(link);
+        list.append(row);
+      });
+      section.append(heading, list);
+      title.after(section);
+    }
+    // An upload or a save can finish after the person has moved on.
+    new MutationObserver(showUnfinished).observe(document.body, {attributes: true, attributeFilter: ['data-sign-busy', 'data-share-busy']});
+    // New work needs a page load, which clears everything kept in this tab. Name what that is.
+    function askBeforeNew(path, lost) {
+      var mine = lost.find(function (item) { return item.path === path; });
+      var others = lost.filter(function (item) { return item !== mine; });
+      var dialog = document.createElement('dialog');
+      dialog.className = 'ask-dialog';
+      dialog.setAttribute('aria-labelledby', 'ask-heading');
+      var heading = document.createElement('h2');
+      heading.id = 'ask-heading';
+      heading.textContent = 'Continue or start new?';
+      dialog.append(heading);
+      lost.forEach(function (item) {
+        var text = document.createElement('p');
+        text.textContent = 'Starting new clears your unfinished ' + item.kind + ' \u201c' + item.name + '\u201d from this tab. ' + item.loss;
+        dialog.append(text);
+      });
+      var actions = document.createElement('div');
+      actions.className = 'product-actions';
+      function choice(label, run) {
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = label;
+        button.addEventListener('click', function () { dialog.close(); run(); });
+        actions.append(button);
+      }
+      var keep = mine || others[0];
+      choice('Continue \u201c' + keep.name + '\u201d', function () { switchApp(keep.path, true); });
+      choice('Start new', function () { agreedToLeave = true; location.assign(path); });
+      choice('Cancel', function () {});
+      dialog.append(actions);
+      dialog.addEventListener('close', function () { dialog.remove(); });
+      document.body.append(dialog);
+      dialog.showModal();
+    }
     function leave(path) {
       requested = null;
       releasePreview();
@@ -614,6 +715,7 @@
           try { await import(path + '/boot.js'); }
           catch (_) { bootFailed(app); return; }
         }
+        showUnfinished();
         say('');
         main.focus();
       } catch (_) {
@@ -634,8 +736,20 @@
           event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) { return; }
       var url = new URL(link.href);
       if (url.origin !== location.origin || url.hash || url.search || !paths.has(url.pathname)) { return; }
-      // A place that names the open view, such as New request, starts it again as a normal
-      // page load, so the browser asks before unsaved work is lost.
+      // New request, New share and the tasks on Home start new work. The app's own rail link and
+      // Continue go back to the work that is there.
+      if (KEEPS[url.pathname] && link.closest('nav nav, #main') && !('continue' in link.dataset) &&
+          (url.pathname === current || retained.has(url.pathname))) {
+        var lost = allUnfinished();
+        if (document.body.dataset.captureBusy) {
+          event.preventDefault();
+          say('Finish the recording before you start new work.');
+        } else if (lost.length) {
+          event.preventDefault();
+          askBeforeNew(url.pathname, lost);
+        }
+        return;
+      }
       if (url.pathname === current && link.closest('nav nav')) { return; }
       event.preventDefault();
       switchApp(url.pathname, true);

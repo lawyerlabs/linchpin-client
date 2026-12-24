@@ -32,6 +32,11 @@ each item.
   regardless of the selected preview. A link audience is presented as a
   link audience. Files contains file thumbnails or file-type icons, and
   **Add files** appends to the selection.
+- New request, New share and the tasks on Home start new work. If unfinished work
+  is in the tab, ask first and name everything that a new start clears. An app's
+  own rail link and Continue on Home return to the work.
+- A second PDF in Sign removes the placed fields only after confirmation. If the
+  new file does not open, the first PDF and its fields stay.
 - The centre previews the selected Sign page or Share file. A multipage Share
   file has page navigation within its own preview. File navigation moves
   between files in the share. A file without a supported preview still shows
