@@ -5,19 +5,18 @@
 
 use crate::flow::{self, Reply, Stop, Transport};
 use crate::qr;
-use crate::sent;
 use linchpin_share_workflow::password;
 use linchpin_share_workflow::workflow::{Options, SourceFile, Workflow};
 use linchpin_share_workflow::{Error as WorkflowError, Result as WorkflowResult};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::future::Future;
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    Document, Element, Event, EventTarget, File, HtmlButtonElement, HtmlElement, HtmlFormElement, HtmlInputElement, HtmlSelectElement,
-    HtmlTextAreaElement, Node, Request, RequestCache, RequestCredentials, RequestInit, RequestRedirect, Response,
+    Document, Event, EventTarget, File, HtmlButtonElement, HtmlElement, HtmlFormElement, HtmlInputElement, HtmlSelectElement, HtmlTextAreaElement,
+    Request, RequestCache, RequestCredentials, RequestInit, RequestRedirect, Response,
 };
 
 /// Bounds every response body the module reads, to the same limit the sender API applies.
@@ -47,7 +46,9 @@ struct Page {
     summary: HtmlElement,
     publish: HtmlButtonElement,
     back: HtmlButtonElement,
-    retry: HtmlButtonElement,
+    /// The parts of the left panel that only a draft may change.
+    setup: [HtmlElement; 2],
+    draft: HtmlElement,
     result: HtmlElement,
     link: HtmlInputElement,
     copy_link: HtmlButtonElement,
@@ -88,24 +89,16 @@ pub fn start() -> Result<(), JsValue> {
     page.needs_js.set_hidden(true);
     page.compose.set_hidden(false);
     page.wire()?;
-    let Some(sent) = Sent::load(&page.doc).map(Rc::new) else { return Ok(()) };
-    let Some(window) = web_sys::window() else { return Ok(()) };
-    let transport = Rc::new(Browser { window });
-    sent.wire(transport.clone())?;
-    spawn_local(sent.clone().refresh(transport.clone(), false));
-    SENT.with(|c| *c.borrow_mut() = Some((sent, transport)));
+    page.show(Step::Draft);
     Ok(())
 }
 
-thread_local! {
-    /// Keeps the Sent controller alive and lets Publish refresh its list.
-    static SENT: RefCell<Option<(Rc<Sent>, Rc<Browser>)>> = const { RefCell::new(None) };
-}
-
-/// Reloads the Sent list after a publish, if the Sent controller is wired.
-fn refresh_sent() {
-    let Some((sent, transport)) = SENT.with(|c| c.borrow().clone()) else { return };
-    spawn_local(sent.refresh(transport, false));
+/// The one step the workspace shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Draft,
+    Review,
+    Result,
 }
 
 impl Page {
@@ -127,7 +120,8 @@ impl Page {
             summary: by(&doc, "share-summary")?,
             publish: by(&doc, "share-publish")?,
             back: by(&doc, "share-back")?,
-            retry: by(&doc, "share-retry")?,
+            setup: [by(&doc, "share-setup-fields")?, by(&doc, "share-file-fields")?],
+            draft: by(&doc, "share-draft")?,
             result: by(&doc, "share-result")?,
             link: by(&doc, "share-link")?,
             copy_link: by(&doc, "share-copy-link")?,
@@ -159,15 +153,13 @@ impl Page {
             let page = page.clone();
             spawn_local(async move {
                 page.review().await;
-                page.review.set_disabled(false);
+                page.review.set_disabled(page.draft.hidden());
             });
         })?;
         let page = self.clone();
         listen(self.password_on.as_ref(), "change", move |_| page.password_warning.set_hidden(page.password_on.checked()))?;
         let page = self.clone();
         listen(self.publish.as_ref(), "click", move |_| spawn_local(page.clone().publish()))?;
-        let page = self.clone();
-        listen(self.retry.as_ref(), "click", move |_| spawn_local(page.clone().publish()))?;
         let page = self.clone();
         listen(self.back.as_ref(), "click", move |_| page.change())?;
         let page = self.clone();
@@ -189,6 +181,24 @@ impl Page {
         self.status.set_text_content(Some(text));
     }
 
+    /// Shows one step in the workspace, with its own actions in the header. The setup beside it
+    /// can change only while the share is a draft. A disabled Review also stops Enter in another
+    /// field from submitting the form.
+    fn show(&self, step: Step) {
+        self.draft.set_hidden(step != Step::Draft);
+        self.reviewed.set_hidden(step != Step::Review);
+        self.result.set_hidden(step != Step::Result);
+        self.review.set_hidden(step != Step::Draft);
+        self.review.set_disabled(step != Step::Draft);
+        self.back.set_hidden(step != Step::Review);
+        self.publish.set_hidden(step != Step::Review);
+        self.publish.set_text_content(Some("Publish"));
+        for fields in &self.setup {
+            let _ = fields.toggle_attribute_with_force("disabled", step != Step::Draft);
+        }
+        let _ = self.compose.dataset().set("step", if step == Step::Result { "result" } else { "edit" });
+    }
+
     /// `data-share-busy` tells the shell not to apply an update: an upload is running, or a link is
     /// shown that the person has not copied yet.
     fn mark_busy(&self, busy: bool) {
@@ -203,7 +213,7 @@ impl Page {
 
     fn set_busy(&self, busy: bool) {
         self.mark_busy(busy);
-        for button in [&self.publish, &self.back, &self.retry, &self.new_share] {
+        for button in [&self.publish, &self.back, &self.new_share] {
             button.set_disabled(busy);
         }
     }
@@ -250,9 +260,8 @@ impl Page {
         }
         self.fill_summary(&w);
         WORKFLOW.with(|c| *c.borrow_mut() = Some(w));
-        self.compose.set_hidden(true);
+        self.show(Step::Review);
         self.publish.set_disabled(false);
-        self.reviewed.set_hidden(false);
         let _ = self.publish.focus();
         self.say("Review the share, then publish it.");
     }
@@ -283,10 +292,8 @@ impl Page {
     /// Returns to the compose form. The reviewed workflow is dropped.
     fn change(&self) {
         WORKFLOW.with(|c| *c.borrow_mut() = None);
-        self.reviewed.set_hidden(true);
-        self.retry.set_hidden(true);
-        self.compose.set_hidden(false);
-        let _ = self.files.focus();
+        self.show(Step::Draft);
+        let _ = self.review.focus();
         self.say("");
     }
 
@@ -306,12 +313,11 @@ impl Page {
         self.qr.set_hidden(true);
         self.qr_svg.set_inner_html("");
         WORKFLOW.with(|c| *c.borrow_mut() = None);
-        self.result.set_hidden(true);
         self.password_row.set_hidden(true);
         self.link.set_value("");
         self.password.set_value("");
         self.set_busy(false);
-        self.compose.set_hidden(false);
+        self.show(Step::Draft);
         let _ = self.files.focus();
         self.say("");
     }
@@ -322,7 +328,6 @@ impl Page {
         let Some(mut w) = WORKFLOW.with(|c| c.borrow_mut().take()) else { return self.say(Stop::Retry.message()) };
         let Some(window) = web_sys::window() else { return self.say(Stop::Retry.message()) };
         self.set_busy(true);
-        self.retry.set_hidden(true);
         let transport = Browser { window };
         let mut rng = random;
         let result = flow::publish(&mut w, &transport, &self.origin, &mut rng).await;
@@ -330,29 +335,28 @@ impl Page {
         WORKFLOW.with(|c| *c.borrow_mut() = Some(w));
         match result {
             Ok(done) => {
+                // The link fields are in this form, so clear the draft before they are filled.
+                self.form.reset();
                 self.link.set_value(&done.link);
                 // The link only; the password never reaches the QR code.
                 self.qr_svg.set_inner_html(&qr::svg(&done.link).unwrap_or_default());
                 self.qr.set_hidden(self.qr_svg.child_element_count() == 0);
                 self.password_row.set_hidden(password.is_none());
                 self.password.set_value(password.as_deref().unwrap_or(""));
-                self.reviewed.set_hidden(true);
-                self.result.set_hidden(false);
-                self.form.reset();
+                self.show(Step::Result);
                 // Keep data-share-busy until the link is copied, but let the person act.
                 self.new_share.set_disabled(false);
                 let _ = self.link.focus();
                 self.say("Published. Copy the link to send it.");
-                refresh_sent();
             }
             Err(stop) => {
                 self.say(stop.message());
                 let retryable = stop.retryable();
                 self.set_busy(false);
-                self.retry.set_hidden(!retryable);
                 // A stop that Retry cannot fix leaves only Change.
                 self.publish.set_disabled(!retryable);
-                let _ = if retryable { self.retry.focus() } else { self.back.focus() };
+                self.publish.set_text_content(Some(if retryable { "Retry" } else { "Publish" }));
+                let _ = if retryable { self.publish.focus() } else { self.back.focus() };
             }
         }
     }
@@ -388,158 +392,6 @@ async fn read_file(file: &File) -> Option<SourceFile> {
     Some(SourceFile { name: file.name(), media_type: if media_type.is_empty() { "application/octet-stream".to_owned() } else { media_type }, bytes })
 }
 
-/// The Sent tab: lists the person's shares and deletes one after an in-page confirm.
-struct Sent {
-    doc: Document,
-    empty: HtmlElement,
-    list: HtmlElement,
-    confirm: HtmlElement,
-    confirm_yes: HtmlButtonElement,
-    confirm_no: HtmlButtonElement,
-    status: HtmlElement,
-    /// The share id waiting for the confirm, if any.
-    pending: RefCell<Option<String>>,
-    /// Bumped by every refresh, so a stale reply cannot replace a newer list or status.
-    generation: Cell<u64>,
-}
-
-impl Sent {
-    fn load(doc: &Document) -> Option<Self> {
-        Some(Self {
-            doc: doc.clone(),
-            empty: by(doc, "share-sent-empty")?,
-            list: by(doc, "share-sent-list")?,
-            confirm: by(doc, "share-delete-confirm")?,
-            confirm_yes: by(doc, "share-delete-yes")?,
-            confirm_no: by(doc, "share-delete-no")?,
-            status: by(doc, "share-status")?,
-            pending: RefCell::new(None),
-            generation: Cell::new(0),
-        })
-    }
-
-    /// Loads the list. A failed load shows retry text unless preserving a delete outcome.
-    /// Each call takes the next generation; only the newest reply may touch the DOM, so an older
-    /// success or failure cannot overwrite a newer one.
-    async fn refresh(self: Rc<Self>, transport: Rc<Browser>, preserve_status_on_error: bool) {
-        let generation = self.generation.get().wrapping_add(1);
-        self.generation.set(generation);
-        let list = match transport.get(flow::SHARES).await {
-            Ok(reply) if reply.status == 200 => sent::parse(&reply.body),
-            _ => None,
-        };
-        // A newer refresh started while this one was in flight; it owns the list and the status.
-        if self.generation.get() != generation {
-            return;
-        }
-        let Some(list) = list else {
-            if !preserve_status_on_error {
-                self.status.set_text_content(Some("Could not load your sent shares. Try again."));
-            }
-            return;
-        };
-        self.list.set_inner_html("");
-        // The empty text is wrong when the list is empty only because older shares were left out.
-        self.empty.set_hidden(!list.rows.is_empty() || list.omitted > 0);
-        for row in &list.rows {
-            let item = self.doc.create_element("li").ok();
-            let Some(item) = item else { continue };
-            let mut line = format!("{} · {} · {}", row.title, row.state, row.expires);
-            for flag in &row.flags {
-                line.push_str(" · ");
-                line.push_str(flag);
-            }
-            item.set_text_content(Some(&line));
-            for opened in &row.opens {
-                let note = self.doc.create_element("div").ok();
-                if let Some(note) = note {
-                    note.set_text_content(Some(&format!("Opened {opened}")));
-                    let _ = item.append_child(&note);
-                }
-            }
-            let button = self.doc.create_element("button").ok();
-            if let Some(button) = button {
-                button.set_attribute("type", "button").ok();
-                // The one delegated listener in `wire` reads this id back.
-                button.set_attribute("data-share-id", &row.id).ok();
-                button.set_text_content(Some("Delete"));
-                let _ = item.append_child(&button);
-            }
-            let _ = self.list.append_child(&item);
-        }
-        if list.omitted > 0
-            && let Ok(item) = self.doc.create_element("li")
-        {
-            item.set_text_content(Some(&sent::omitted_note(list.omitted)));
-            let _ = self.list.append_child(&item);
-        }
-    }
-
-    fn wire(self: &Rc<Self>, transport: Rc<Browser>) -> Result<(), JsValue> {
-        let page = self.clone();
-        let t = transport.clone();
-        listen(self.confirm_yes.as_ref(), "click", move |_| spawn_local(page.clone().delete(t.clone())))?;
-        let page = self.clone();
-        listen(self.confirm_no.as_ref(), "click", move |_| page.close())?;
-        // One delegated listener for every Delete button, installed once. Each button carries
-        // `data-share-id`; a click on the button or its text node bubbles here.
-        let page = self.clone();
-        listen(self.list.as_ref(), "click", move |e| {
-            // The click may land on a text node, which is not an Element; fall back to its parent.
-            let target = e.target();
-            let element = target
-                .as_ref()
-                .and_then(|t| t.dyn_ref::<Element>().cloned())
-                .or_else(|| target.as_ref().and_then(|t| t.dyn_ref::<Node>()).and_then(|n| n.parent_element()));
-            let Some(button) = element.and_then(|el| el.closest("button[data-share-id]").ok().flatten()) else {
-                return;
-            };
-            if let Some(id) = button.get_attribute("data-share-id") {
-                page.ask(id);
-            }
-        })?;
-        // shell.js turns the Sent section into a tabpanel and toggles `hidden` on every switch.
-        // Refresh each time the panel that holds the list becomes visible; no generated id is used.
-        let Some(panel) = self.list.closest("[role=tabpanel]").ok().flatten() else { return Ok(()) };
-        let page = self.clone();
-        let shown = panel.clone();
-        let callback = Closure::<dyn FnMut(js_sys::Array)>::new(move |_: js_sys::Array| {
-            if !shown.has_attribute("hidden") {
-                spawn_local(page.clone().refresh(transport.clone(), false));
-            }
-        });
-        let observer = web_sys::MutationObserver::new(callback.as_ref().unchecked_ref())?;
-        callback.forget();
-        let init = web_sys::MutationObserverInit::new();
-        init.set_attributes(true);
-        init.set_attribute_filter(&js_sys::Array::of1(&JsValue::from_str("hidden")));
-        observer.observe_with_options(&panel, &init)?;
-        // The observer lives for the page's life, like the other listeners.
-        std::mem::forget(observer);
-        Ok(())
-    }
-
-    fn ask(&self, id: String) {
-        *self.pending.borrow_mut() = Some(id);
-        self.confirm.set_hidden(false);
-        let _ = self.confirm_no.focus();
-    }
-
-    fn close(&self) {
-        *self.pending.borrow_mut() = None;
-        self.confirm.set_hidden(true);
-    }
-
-    async fn delete(self: Rc<Self>, transport: Rc<Browser>) {
-        let Some(id) = self.pending.borrow_mut().take() else { return };
-        self.confirm.set_hidden(true);
-        let path = format!("{}/{id}", flow::SHARES);
-        let deleted = matches!(transport.delete(&path).await, Ok(reply) if reply.status == 204);
-        self.status.set_text_content(Some(if deleted { "Share deleted." } else { "Could not delete the share. Try again." }));
-        self.clone().refresh(transport, true).await;
-    }
-}
-
 /// The proxy's HTTP calls. Same origin, no cache, no redirects; only the bounded body is read.
 struct Browser {
     window: web_sys::Window,
@@ -553,14 +405,6 @@ impl Transport for Browser {
     fn put_part(&self, path: &str, bytes: &[u8]) -> impl Future<Output = Result<Reply, ()>> {
         exchange(self.window.clone(), "PUT", path.to_owned(), "application/octet-stream", bytes.to_vec())
     }
-
-    fn get(&self, path: &str) -> impl Future<Output = Result<Reply, ()>> {
-        exchange(self.window.clone(), "GET", path.to_owned(), "", Vec::new())
-    }
-
-    fn delete(&self, path: &str) -> impl Future<Output = Result<Reply, ()>> {
-        exchange(self.window.clone(), "DELETE", path.to_owned(), "", Vec::new())
-    }
 }
 
 async fn exchange(window: web_sys::Window, method: &'static str, path: String, content_type: &'static str, body: Vec<u8>) -> Result<Reply, ()> {
@@ -569,15 +413,12 @@ async fn exchange(window: web_sys::Window, method: &'static str, path: String, c
     init.set_cache(RequestCache::NoStore);
     init.set_credentials(RequestCredentials::SameOrigin);
     init.set_redirect(RequestRedirect::Error);
-    // GET and DELETE carry no body, so they set neither a body nor a Content-Type.
-    if !body.is_empty() {
-        let array: JsValue = js_sys::Uint8Array::from(body.as_slice()).into();
-        init.set_body(&array);
-        let headers = web_sys::Headers::new().map_err(|_| ())?;
-        headers.set("Content-Type", content_type).map_err(|_| ())?;
-        let headers: JsValue = headers.into();
-        init.set_headers(&headers);
-    }
+    let array: JsValue = js_sys::Uint8Array::from(body.as_slice()).into();
+    init.set_body(&array);
+    let headers = web_sys::Headers::new().map_err(|_| ())?;
+    headers.set("Content-Type", content_type).map_err(|_| ())?;
+    let headers: JsValue = headers.into();
+    init.set_headers(&headers);
     let request = Request::new_with_str_and_init(&path, &init).map_err(|_| ())?;
     let response: Response = JsFuture::from(window.fetch_with_request(&request)).await.map_err(|_| ())?.dyn_into().map_err(|_| ())?;
     let status = response.status();

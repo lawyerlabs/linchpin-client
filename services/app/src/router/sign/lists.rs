@@ -99,7 +99,7 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// The page body for a refused request; `None` when the session ended.
-fn problem(response: &Response, heading: &str) -> Option<(StatusCode, String)> {
+pub(in crate::router) fn problem(response: &Response, heading: &str) -> Option<(StatusCode, String)> {
     let status = response.status();
     let message = match status {
         StatusCode::UNAUTHORIZED => return None,

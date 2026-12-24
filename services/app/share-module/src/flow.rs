@@ -23,8 +23,6 @@ pub struct Reply {
 pub trait Transport {
     fn post_json(&self, path: &str, body: &[u8]) -> impl Future<Output = Result<Reply, ()>>;
     fn put_part(&self, path: &str, bytes: &[u8]) -> impl Future<Output = Result<Reply, ()>>;
-    fn get(&self, path: &str) -> impl Future<Output = Result<Reply, ()>>;
-    fn delete(&self, path: &str) -> impl Future<Output = Result<Reply, ()>>;
 }
 
 /// Why publishing stopped. Only `retryable()` says whether the user may press Retry.
@@ -152,23 +150,7 @@ fn stop_for(reply: Result<Reply, ()>) -> Stop {
     }
 }
 
-/// A human size, 1000-based: "12 KB", and one decimal from MB up. Used in the review summary.
-pub fn size_label(bytes: u64) -> String {
-    const STEP: f64 = 1000.0;
-    let b = bytes as f64;
-    if b < STEP {
-        return format!("{bytes} B");
-    }
-    let kb = b / STEP;
-    if kb.round() < STEP {
-        return format!("{} KB", kb.round() as u64);
-    }
-    let mb = kb / STEP;
-    if mb < STEP {
-        return format!("{mb:.1} MB");
-    }
-    format!("{:.1} GB", mb / STEP)
-}
+pub use linchpin_share_workflow::wire::size_label;
 
 #[cfg(test)]
 mod tests {
@@ -228,12 +210,6 @@ mod tests {
             self.puts.borrow_mut().push(path.to_owned());
             let mut replies = self.put_replies.borrow_mut();
             if replies.is_empty() { Ok(Reply { status: 204, body: Vec::new() }) } else { replies.remove(0) }
-        }
-        async fn get(&self, _path: &str) -> Result<Reply, ()> {
-            Err(())
-        }
-        async fn delete(&self, _path: &str) -> Result<Reply, ()> {
-            Err(())
         }
     }
 
