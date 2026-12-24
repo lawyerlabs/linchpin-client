@@ -1,6 +1,6 @@
 //! Server-rendered lists of a person's saved drafts and filed records. They work without
 //! JavaScript. The filter text can hold a client name, so it travels in a form body, never a URL.
-use super::super::{AppState, Shell, exact_origin, gate, html_escape, navigation, page, session_tag, signed_out, utc};
+use super::super::{AppState, Shell, exact_origin, gate, html_escape, navigation, page, session_tag, signed_out, time_html};
 use super::{Access, Fault, check_id, delete_filed, draft_state, failure, record_error, record_store, store_error};
 use axum::{
     Form,
@@ -130,7 +130,7 @@ pub(in crate::router) fn draft_rows(a: &Access) -> Result<Vec<Row>, Fault> {
                 href: Some(format!("/app/sign?draft={}", d.id)),
                 title: d.title.unwrap_or_else(|| "Untitled request".to_owned()),
                 at: Some(d.saved_at),
-                cells: format!("<td>{state}</td><td>{}</td>", utc(d.saved_at.timestamp())),
+                cells: format!("<td>{state}</td><td>{}</td>", time_html(d.saved_at.timestamp())),
             }
         })
         .collect())
@@ -148,7 +148,7 @@ pub(in crate::router) fn record_rows(a: &Access) -> Result<Vec<Row>, Fault> {
         .map(|m| {
             let at = DateTime::parse_from_rfc3339(&m.filed_at).ok().map(|at| at.with_timezone(&Utc));
             let title = html_escape(&m.title);
-            let filed = at.map_or_else(|| "unavailable".to_owned(), |at| utc(at.timestamp()));
+            let filed = at.map_or_else(|| "unavailable".to_owned(), |at| time_html(at.timestamp()));
             Row {
                 cells: format!(
                     "<td>{filed}</td><td><a href=\"/app/sign/api/records/{0}/signed\" download aria-label=\"Download {title}\">Download</a></td>\

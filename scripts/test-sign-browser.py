@@ -526,7 +526,8 @@ def thumbnail_case(browser, module_dir, port=0):
 
 def replace_case(browser, module_dir, port=0):
     """A second PDF never removes placed fields unasked, and a bad one changes nothing."""
-    server, thread = serve(module_dir, State("accepted", synthetic_pdf(2)), port)
+    state = State("accepted", synthetic_pdf(2))
+    server, thread = serve(module_dir, state, port)
     origin = f"http://127.0.0.1:{server.server_port}"
     context = browser.new_context()
     page = context.new_page()
@@ -549,6 +550,9 @@ def replace_case(browser, module_dir, port=0):
     try:
         page.goto(origin + "/app/sign")
         ready(page)
+        page.locator("#sign-review").click()
+        status.get_by_text("Choose a PDF first.").wait_for()
+        assert state.draft is None and page.locator("#sign-reviewed").is_hidden()
         choose("two.pdf", synthetic_pdf(2))
         page.locator("#sign-page-label").get_by_text("Page 1 of 2").wait_for(timeout=30000)
         page.locator("#sign-recip-name").fill("Synthetic signer")
@@ -573,8 +577,14 @@ def replace_case(browser, module_dir, port=0):
         assert "2 fields assigned" in page.locator("#sign-recip-list li").first.inner_text()
         # The server stub accepts only the first PDF, so this also proves that its bytes came back.
         page.locator("#sign-pkg-title").fill("Synthetic acceptance package")
-        page.locator("#sign-save").click()
-        status.get_by_text("Draft saved", exact=False).wait_for()
+        # One press saves the request and opens its review. Nothing is sent.
+        review = page.locator("#sign-review")
+        assert review.inner_text() == "Save and review"
+        review.click()
+        page.locator("#sign-reviewed").wait_for(state="visible")
+        assert state.draft and state.send_posts == 0
+        page.locator("#sign-edit").click()
+        assert review.inner_text() == "Review request" and page.locator("#sign-save").is_hidden()
         choose("three.pdf", synthetic_pdf(3))
         page.locator("#sign-page-label").get_by_text("Page 1 of 3").wait_for()
         assert fields.count() == 0 and "0 fields assigned" in page.locator("#sign-recip-list li").first.inner_text()

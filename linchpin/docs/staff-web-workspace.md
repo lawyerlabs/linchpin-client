@@ -18,7 +18,8 @@ each item.
   usage and firm administration are Settings sections, with access determined
   by the responsible service.
 - The open rail shows the active app's areas and views below its name, such as
-  Drafts and Filed records in Sign. The closed rail shows apps only.
+  Drafts and Filed records in Sign. The closed rail shows the apps, and
+  the places of the open app. The phone bar shows apps only.
 - The open rail shows the firm name. A workspace selector needs actual choices.
   A single firm is shown as text.
 - A list view uses the full workspace without side panels. Comparable items use

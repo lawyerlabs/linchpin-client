@@ -151,9 +151,14 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
         }
     })?;
     let p = w.clone();
-    listen(w.save.as_ref(), "click", move |_| spawn_local(p.clone().save()))?;
+    listen(w.save.as_ref(), "click", move |_| {
+        let p = p.clone();
+        spawn_local(async move {
+            p.save().await;
+        });
+    })?;
     let p = w.clone();
-    listen(w.review.as_ref(), "click", move |_| spawn_local(p.clone().review()))?;
+    listen(w.review.as_ref(), "click", move |_| spawn_local(p.clone().save_and_review()))?;
     let p = w.clone();
     listen(w.delete.as_ref(), "click", move |_| spawn_local(p.clone().delete()))?;
     let p = w.clone();
@@ -269,12 +274,13 @@ impl Workspace {
             self.page.next.set_disabled(true);
         }
         self.save.set_disabled(!f.editable() || reviewing || self.save_uncertain.get());
-        self.review.set_disabled(!f.reviewable() || reviewing || self.save_uncertain.get());
+        let ready = f.saved.is_some() && !f.dirty;
+        self.review.set_disabled(!(if ready { f.reviewable() } else { f.editable() }) || reviewing || self.save_uncertain.get());
+        self.review.set_text_content(Some(if ready { "Review request" } else { "Save and review" }));
         self.delete.set_disabled(!f.editable() || f.saved.is_none() || reviewing || self.save_uncertain.get());
         // The header shows the actions for the current step, with one main action.
-        let ready = f.saved.is_some() && !f.dirty;
         self.save.set_hidden(reviewing || ready || f.unopened);
-        self.review.set_hidden(reviewing || !f.saved_is_sendable() || f.dirty);
+        self.review.set_hidden(reviewing || !f.review_is_next());
         self.delete.set_hidden(reviewing || f.saved.is_none());
         self.edit.set_hidden(!reviewing);
         self.send.set_hidden(!reviewing);
@@ -369,32 +375,54 @@ impl Workspace {
             self.open(id).await;
         }
     }
-    async fn save(self: Rc<Self>) {
+    /// Saves a new or changed request first, because only a saved revision can be sent.
+    async fn save_and_review(self: Rc<Self>) {
+        let ready = {
+            let f = self.flow.borrow();
+            f.saved.is_some() && !f.dirty
+        };
+        if ready || self.clone().save().await {
+            self.review().await;
+        }
+    }
+    /// Returns whether the request was saved.
+    async fn save(self: Rc<Self>) -> bool {
         if !self.flow.borrow().editable() || self.reviewing.get() || self.save_uncertain.get() {
-            return;
+            return false;
         }
         if self.flow.borrow().saved.as_ref().is_some_and(|s| matches!(s.status.as_str(), "rejected" | "allowance_exhausted"))
             && !self.flow.borrow().dirty
         {
-            return self.page.say("Edit the request before saving a fresh revision.");
+            self.page.say("Edit the request before saving a fresh revision.");
+            return false;
         }
         let (draft, bytes, pages) = match self.snapshot() {
             Ok(x) => x,
-            Err(e) => return self.page.say(e),
+            Err(e) => {
+                self.page.say(e);
+                return false;
+            }
         };
         let snap = match draft.snapshot(&bytes, pages) {
             Ok(x) => x,
-            Err(e) => return self.page.say(&format!("Cannot save draft: {e}")),
+            Err(e) => {
+                self.page.say(&format!("Cannot save draft: {e}"));
+                return false;
+            }
         };
         let package = match serde_json::to_value(&snap) {
             Ok(x) => x,
-            Err(_) => return self.page.say("Cannot prepare draft."),
+            Err(_) => {
+                self.page.say("Cannot prepare draft.");
+                return false;
+            }
         };
         let current = self.flow.borrow().saved.clone();
         if current.as_ref().is_some_and(|s| matches!(s.status.as_str(), "rejected" | "allowance_exhausted"))
             && self.saved_package.borrow().as_ref() == Some(&package)
         {
-            return self.page.say("Change the request before saving a fresh revision.");
+            self.page.say("Change the request before saving a fresh revision.");
+            return false;
         }
         let (method, path, body) = if let Some(s) = &current {
             (
@@ -432,6 +460,7 @@ impl Workspace {
             // Save leaves the header now; keep keyboard focus on the next action.
             let _ = self.review.focus();
         }
+        just_saved
     }
     /// Accepted requests are status-only; release any previously displayed document.
     fn clear_accepted_document(&self) {

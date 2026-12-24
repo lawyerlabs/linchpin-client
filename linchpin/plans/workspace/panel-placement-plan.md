@@ -29,7 +29,7 @@ names.
 | ID | Decision | Step |
 | --- | --- | --- |
 | D1 | The shell may keep unfinished Share and Sign work from any start page. ADR 0027 must be accepted first. | 6 |
-| D2 | The rail opens to show names, with the active app's areas and views below its name. The closed rail shows apps only. | 1 |
+| D2 | The rail opens to show names, with the active app's areas and views below its name. The closed rail shows the apps, and the open app's places as text (changed 2026-12-24, so that Drafts is one click away). | 1 |
 | D3 | Replaced on the operator's instruction, 2026-12-24: a collapsed side panel leaves an icon strip. On the right, app-wide tools are above a separator and task or document tools are below it. | 10 |
 | D4 | On a phone, the rail becomes a bottom bar with at most five destinations. **More** opens the full rail. | 8 |
 | D5 | Sign out moves from the rail into Profile. | 1 |

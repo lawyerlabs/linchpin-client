@@ -382,7 +382,7 @@ fn button(action: &str, fields: &[(&str, &str)], words: &str, about: &str) -> St
 }
 
 fn when(time: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(time).map_or_else(|_| "Unknown".to_owned(), |time| super::utc(time.timestamp()))
+    chrono::DateTime::parse_from_rfc3339(time).map_or_else(|_| "Unknown".to_owned(), |time| super::time_html(time.timestamp()))
 }
 
 // ── records ──────────────────────────────────────────────────────────────────
@@ -560,7 +560,7 @@ async fn start_page(staff: &Staff, owner: &str, said: &str) -> Page {
         let row = |title: &str, kind: &str, words: &str, id: &str, deleted: Option<&String>| {
             let deleted = deleted.map(String::as_str).unwrap_or_default();
             let last = chrono::DateTime::parse_from_rfc3339(deleted)
-                .map_or_else(|_| "Unknown".to_owned(), |t| super::utc((t + chrono::Duration::days(RETENTION_DAYS)).timestamp()));
+                .map_or_else(|_| "Unknown".to_owned(), |t| super::time_html((t + chrono::Duration::days(RETENTION_DAYS)).timestamp()));
             format!(
                 "<tr><th scope=\"row\">{}</th><td>{}</td><td>{last}</td><td class=\"draft-actions\">{}</td></tr>",
                 html_escape(titled(title)),

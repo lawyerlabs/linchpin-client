@@ -163,7 +163,7 @@ pub fn render_plan_result(product: PlanProduct, result: Result<PlanSnapshot, Pla
                 (Some(r), Some(l)) => format!("{r} remaining of {l}"),
                 _ => "No limit".to_owned(),
             };
-            let resets = fmt_ts(snap.resets_at);
+            let resets = crate::router::time_html(snap.resets_at);
             let mut h = format!(
                 "<p><strong>Plan:</strong> {kind}</p>\
                  <p><strong>Used this month:</strong> {} &middot; {allowance}</p>\
@@ -171,7 +171,7 @@ pub fn render_plan_result(product: PlanProduct, result: Result<PlanSnapshot, Pla
                 snap.used
             );
             if let Some(exp) = snap.entitlement_expires_at {
-                h.push_str(&format!("<p><strong>Receipt expiry:</strong> {}</p>", fmt_ts(exp)));
+                h.push_str(&format!("<p><strong>Receipt expiry:</strong> {}</p>", crate::router::time_html(exp)));
             }
             if let Some(modules) = &snap.modules {
                 for row in modules {
@@ -231,10 +231,6 @@ pub fn product_name(product: PlanProduct) -> &'static str {
         PlanProduct::Sign => "Sign",
         PlanProduct::Share => "Share",
     }
-}
-
-fn fmt_ts(ts: i64) -> String {
-    chrono::DateTime::from_timestamp(ts, 0).map_or_else(|| "unavailable".to_owned(), |t| t.format("%Y-%m-%d %H:%M UTC").to_string())
 }
 
 #[cfg(test)]

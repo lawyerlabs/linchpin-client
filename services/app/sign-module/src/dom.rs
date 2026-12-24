@@ -1217,6 +1217,7 @@ impl Page {
         let _ = el.set_attribute("aria-pressed", "false");
         let (text, label) = Self::field_labels(&st, f);
         let _ = el.set_attribute("aria-label", &label);
+        let _ = el.set_attribute("title", &text);
         let (x, y, w, h) = f.canonical();
         set_field_style(&el, x, y, w, h);
         el.set_text_content(Some(&text));
@@ -1415,6 +1416,7 @@ impl Page {
         if let Ok(el) = el.dyn_into::<HtmlElement>() {
             set_field_style(&el, x, y, w, h);
             let _ = el.set_attribute("aria-label", &label);
+            let _ = el.set_attribute("title", &kind);
             el.set_text_content(Some(&kind));
         }
     }

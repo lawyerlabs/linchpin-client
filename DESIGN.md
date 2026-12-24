@@ -59,8 +59,10 @@ Ask these questions in order. Stop at the first yes.
 
 - The open rail shows names. The active app's areas and views sit below its
   name. Other apps stay closed.
-- The closed rail shows apps only, each with a short visible name. Do not show
-  icons for areas or views there.
+- The closed rail shows each app with an icon and a short visible name. The open
+  app's areas and views are below it as text, one click away. Do not give them
+  icons. Settings places show only in the open rail, because the Settings page
+  lists them. The phone bar shows apps only.
 - Home is first, and app-wide Search is directly below it. Settings and Profile
   are at the bottom.
 - The rail holds destinations, not actions.

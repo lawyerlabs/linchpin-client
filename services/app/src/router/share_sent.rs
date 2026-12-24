@@ -3,7 +3,7 @@
 //! key is ever part of a label.
 
 use super::sign::lists::problem;
-use super::{AppState, Shell, gate, html_escape, navigation, page, session_tag, share_delete, share_list, signed_out};
+use super::{AppState, Shell, gate, html_escape, navigation, page, session_tag, share_delete, share_list, signed_out, time_html};
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
@@ -12,7 +12,7 @@ use axum::{
 use linchpin_share_workflow::strict_json;
 use linchpin_share_workflow::wire::{MAX_SHARE_LIST_BYTES, ShareList, ShareState, ShareSummary, size_label};
 
-/// One Sent row: every string is ready to show. The flags are text, so the page never relies on
+/// One Sent row: every string is HTML that is ready to show. The flags are text, so the page never relies on
 /// colour.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Row {
@@ -56,16 +56,12 @@ fn row(s: &ShareSummary) -> Row {
     }
     Row {
         id: s.share_id.clone(),
-        shared: date_time(&s.created_at.to_string()),
+        shared: time(&s.created_at.to_string()),
         size: size_label(s.total_size),
         state: state_words(s.state),
-        expires: format!("Expires {}", date(&s.expires_at.to_string())),
+        expires: format!("Expires {}", time(&s.expires_at.to_string())),
         flags,
-        opens: s
-            .opens
-            .iter()
-            .map(|o| format!("{} · {}", date_time(&o.at.to_string()), if o.completed { "completed" } else { "not completed" }))
-            .collect(),
+        opens: s.opens.iter().map(|o| format!("{} · {}", time(&o.at.to_string()), if o.completed { "completed" } else { "not completed" })).collect(),
     }
 }
 
@@ -81,16 +77,9 @@ fn state_words(state: ShareState) -> &'static str {
     }
 }
 
-/// `2026-12-17` from the wire form `2026-12-17T10:00:00Z`.
-fn date(wire: &str) -> &str {
-    wire.split('T').next().unwrap_or(wire)
-}
-
-/// `2026-12-17 10:00 UTC` from the wire form.
-fn date_time(wire: &str) -> String {
-    let (day, rest) = wire.split_once('T').unwrap_or((wire, ""));
-    let time: String = rest.chars().take(5).collect();
-    format!("{day} {time} UTC")
+/// The `<time>` element for the wire form `2026-12-17T10:00:00Z`.
+fn time(wire: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(wire).map_or_else(|_| "unavailable".to_owned(), |at| time_html(at.timestamp()))
 }
 
 const SENT: &str = "/app/share/sent";
@@ -133,19 +122,20 @@ fn list_html(list: &List) -> String {
     if list.omitted > 0 {
         out.push_str(&format!("<p>{}</p>", omitted_note(list.omitted)));
     }
-    let lines = |lines: &mut dyn Iterator<Item = String>| lines.map(|line| format!("<div>{}</div>", html_escape(&line))).collect::<String>();
+    let lines = |lines: &mut dyn Iterator<Item = String>| lines.map(|line| format!("<div>{line}</div>")).collect::<String>();
     let rows: String = list
         .rows
         .iter()
-        .map(|row| {
+        .enumerate()
+        .map(|(n, row)| {
             format!(
-                "<tr><th scope=\"row\">{shared}<div>{size}</div></th><td>{state}{opens}</td><td>{expires}{flags}</td>\
-                 <td><a href=\"{SENT}/{id}/delete\" aria-label=\"Delete the share from {shared}\">Delete</a></td></tr>",
-                shared = html_escape(&row.shared),
+                "<tr><th scope=\"row\"><span id=\"share-{n}\">{shared}</span><div>{size}</div></th><td>{state}{opens}</td><td>{expires}{flags}</td>\
+                 <td><a href=\"{SENT}/{id}/delete\" id=\"delete-{n}\" aria-labelledby=\"delete-{n} share-{n}\">Delete</a></td></tr>",
+                shared = row.shared,
                 size = html_escape(&row.size),
                 state = row.state,
                 opens = lines(&mut row.opens.iter().map(|open| format!("Opened {open}"))),
-                expires = html_escape(&row.expires),
+                expires = row.expires,
                 flags = lines(&mut row.flags.iter().map(|flag| (*flag).to_owned())),
                 id = html_escape(&row.id),
             )
@@ -174,7 +164,7 @@ pub(super) async fn delete_confirm(State(s): State<AppState>, Path(id): Path<Str
             format!(
                 "<h1>Delete share</h1><p>Delete the share from <strong>{}</strong> ({})? The link will stop working.</p>\
                  <form method=\"post\" action=\"{SENT}/{}/delete\"><p><button type=\"submit\">Delete share</button> <a href=\"{SENT}\">Keep share</a></p></form>",
-                html_escape(&row.shared),
+                row.shared,
                 html_escape(&row.size),
                 html_escape(&row.id),
             ),
@@ -225,7 +215,8 @@ mod tests {
     fn a_row_has_a_human_label_and_no_raw_id() -> Result<(), &'static str> {
         let list = parse(body("ready", "").as_bytes()).ok_or("valid list")?;
         let row = &list.rows[0];
-        assert_eq!((row.shared.as_str(), row.size.as_str()), ("2026-12-17 10:00 UTC", "3 KB"));
+        assert_eq!(row.shared, "<time datetime=\"2026-12-17T10:00:00Z\" data-local>2026-12-17 10:00 UTC</time>");
+        assert_eq!(row.size, "3 KB");
         assert_eq!(row.id, ID);
         assert_eq!(row.state, "Ready to open");
         assert!(row.expires.contains("2026-12-24"));
@@ -237,7 +228,7 @@ mod tests {
     fn opens_show_time_and_completion_without_ip() -> Result<(), &'static str> {
         let opens = r#"{"at":"2026-12-17T11:30:00Z","ip":"203.0.113.9","completed":false}"#;
         let list = parse(body("claimed", opens).as_bytes()).ok_or("valid list")?;
-        assert_eq!(list.rows[0].opens, ["2026-12-17 11:30 UTC · not completed"]);
+        assert_eq!(list.rows[0].opens, ["<time datetime=\"2026-12-17T11:30:00Z\" data-local>2026-12-17 11:30 UTC</time> · not completed"]);
         assert!(!list.rows[0].opens.iter().any(|o| o.contains("203.0.113.9")));
         Ok(())
     }

@@ -100,6 +100,15 @@ async fn record_is_a_tool_on_the_right_of_every_page() {
 }
 
 #[tokio::test]
+async fn an_administrators_own_setting_is_above_the_firms() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = capture_state(dir.path());
+    state.bridge = Arc::new(Stub(true));
+    let settings = app_page(&routes(state), "/app/settings").await;
+    assert!(settings.find("My recordings").unwrap() < settings.find("id=\"h-get-started\"").unwrap());
+}
+
+#[tokio::test]
 async fn retention_is_a_personal_setting() {
     assert!(!app_page(&routes(make_staff_state()), "/app/settings").await.contains("My recordings"));
     let dir = tempfile::tempdir().unwrap();
