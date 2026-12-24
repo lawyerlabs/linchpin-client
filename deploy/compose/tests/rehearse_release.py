@@ -129,8 +129,8 @@ class Rehearsal:
         assert any(name.startswith("auth-state/") and ".db:" in name for name in found), found
         return found
 
-    def interrupt(self, release, name):
-        """Stop the tool as a power loss does, when the new release starts."""
+    def interrupt(self, release, name, only_tool):
+        """Kill the tool when the new release starts: alone, or with Docker Compose as a power loss does."""
         process = subprocess.Popen([self.args.tool, "update", self.stack, release, "--approve", name],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         marker = self.stack / ".release/cutover-journal.lock"
@@ -139,8 +139,19 @@ class Rehearsal:
             time.sleep(0.01)
         time.sleep(1)
         assert process.poll() is None, "the update ended before the interruption"
-        os.killpg(process.pid, signal.SIGKILL)
+        # Each command of the tool has its own process group, in the session of the tool.
+        session = [int(line) for line in run("ps", "-s", str(process.pid), "-o", "pid=").split()]
+        assert len(session) > 1, "Docker Compose does not run"
+        for number in [process.pid] if only_tool else session:
+            os.kill(number, signal.SIGKILL)
         process.wait()
+        if only_tool:
+            # Compose still runs and holds the lock, so `recover` must wait for its end.
+            assert "is active" in self.tool("recover", self.stack, code=1)
+            deadline = time.monotonic() + 300
+            while subprocess.run(["flock", "--nonblock", str(self.stack / ".release/stack.lock"), "true"]).returncode:
+                assert time.monotonic() < deadline, "the lock was not released"
+                time.sleep(0.5)
 
     def steps(self):
         port = self.args.port
@@ -177,11 +188,12 @@ class Rehearsal:
         print("Bad update: the old version stays in service")
         self.tool("update", self.stack, bad[0], "--approve", bad[1], code=1)
         before = self.assert_in_service(3, before)
-        print("Power loss during an update")
-        self.interrupt(*last)
-        self.tool("update", self.stack, last[0], "--approve", last[1], code=1)
-        self.tool("recover", self.stack)
-        before = self.assert_in_service(3, before)
+        for only_tool in (False, True):
+            print("Only the tool is killed during an update" if only_tool else "Power loss during an update")
+            self.interrupt(*last, only_tool)
+            self.tool("update", self.stack, last[0], "--approve", last[1], code=1)
+            self.tool("recover", self.stack)
+            before = self.assert_in_service(3, before)
         self.tool("update", self.stack, last[0], "--approve", last[1])
         before = self.assert_in_service(5, before)
         print("Stop and start")

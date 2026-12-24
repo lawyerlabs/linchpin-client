@@ -270,6 +270,32 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
         fixture.write("fake.project.json", &project.replace("@STACK@/plugins-vault-key", &format!("@STACK@/{source}")));
         refused(&fixture, Error::Stack(inside), true);
     }
+    let volumes = r#""volumes": {"canlii-key""#;
+    let vault = r#"{"type": "bind", "source": "@STACK@/plugins-vault-key", "target": "/instance/vault-key"}"#;
+    let data = r#"{"type": "bind", "source": "@STACK@/plugins-state", "target": "/instance/state"}"#;
+    let volume = "a data volume must be a complete, local Docker volume with no options";
+    for (from, to, options, reason) in [
+        // The volume is a second name for a folder in the plugin data.
+        (
+            vault,
+            r#"{"type": "volume", "source": "v", "target": "/instance/vault-key"}"#,
+            r#""driver_opts": {"device": "/x", "o": "bind", "type": "none"}"#,
+            inside,
+        ),
+        (vault, r#"{"type": "volume", "source": "v", "target": "/instance/vault-key"}"#, r#""external": true"#, inside),
+        (data, r#"{"type": "volume", "source": "v", "target": "/instance/state"}"#, r#""driver": "other""#, volume),
+        // The copy step would replace the data of another stack in the same volume.
+        (
+            data,
+            r#"{"type": "volume", "source": "v", "target": "/instance/state", "volume": {"subpath": "tenant-a"}}"#,
+            r#""driver": "local""#,
+            volume,
+        ),
+    ] {
+        let volumes_with = format!(r#""volumes": {{"v": {{"name": "test-stack_v", {options}}}, "canlii-key""#);
+        fixture.write("fake.project.json", &project.replace(from, to).replace(volumes, &volumes_with));
+        refused(&fixture, Error::Stack(reason), true);
+    }
     // The mount is the full stack folder, and the key is in the plugin data below it.
     fixture.write("plugins-config/plugins.json", &KEYS.replace("vault-key/plugin", "vault-key/plugins-state/plugin"));
     fixture.write("fake.project.json", &project.replace("@STACK@/plugins-vault-key", "@STACK@"));
@@ -396,4 +422,16 @@ fn a_failed_first_installation_has_no_record_before_its_data_is_restored() {
     fixture.write("fake.fail", "");
     assert_eq!(fixture.stack.recover(), Ok(Recovered::NotInstalled));
     assert_eq!(fixture.read("auth-state/users.db"), "users");
+}
+
+#[test]
+fn a_command_that_does_not_end_keeps_the_lock_and_stops_all_later_steps() {
+    let fixture = Fixture::installed();
+    let lock = fixture.stack.lock().unwrap();
+    fixture.stack.stuck.set(true);
+    assert!(fixture.stack.compose(&["stop"], START).is_err());
+    drop(lock);
+    let other = Stack::with(fixture.folder.path(), &fixture.stack.docker, verify_synthetic).unwrap();
+    assert_eq!(other.stop(), Err(Error::Busy));
+    assert!(!fixture.read("fake.log").contains("stop"));
 }

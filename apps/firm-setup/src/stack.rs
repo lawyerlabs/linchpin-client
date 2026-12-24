@@ -9,6 +9,7 @@
 //! update, so it is not a backup.
 
 use std::{
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -51,6 +52,8 @@ const COPIED: &str = "copied-release.json";
 const VARIABLE_PREFIX: &str = "LINCHPIN_RELEASE_";
 const START: Duration = Duration::from_secs(300);
 const HEALTH: Duration = Duration::from_secs(10);
+/// The time that a killed command has to end.
+const END: Duration = Duration::from_secs(30);
 const REMOVE: Duration = Duration::from_secs(60);
 const COPY: Duration = Duration::from_secs(1800);
 
@@ -153,6 +156,24 @@ pub struct Stack {
     directory: PathBuf,
     docker: PathBuf,
     verify: Verify,
+    /// The open lock file, for the commands that this process starts.
+    fence: RefCell<Option<File>>,
+    /// A command could not be ended. It can still change the services, so nothing else may run.
+    stuck: Cell<bool>,
+}
+
+/// The lock of the stack folder. If a command did not end, the lock stays until that command ends.
+struct Active<'a> {
+    stack: &'a Stack,
+    lock: Option<Locked>,
+}
+
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        if self.stack.stuck.get() {
+            std::mem::forget(self.lock.take());
+        }
+    }
 }
 
 impl Stack {
@@ -165,7 +186,7 @@ impl Stack {
         if !directory.join(".env").is_file() {
             return Err(Error::Stack("it has no .env file"));
         }
-        Ok(Self { directory, docker: docker.to_owned(), verify })
+        Ok(Self { directory, docker: docker.to_owned(), verify, fence: RefCell::new(None), stuck: Cell::new(false) })
     }
 
     pub fn installed(&self) -> Result<Option<VerifiedRelease>, Error> {
@@ -409,7 +430,7 @@ impl Stack {
         self.directory.join(".env")
     }
 
-    fn lock(&self) -> Result<Locked, Error> {
+    fn lock(&self) -> Result<Active<'_>, Error> {
         match fs::DirBuilder::new().mode(0o700).create(self.records()) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(Error::Storage),
             _ => (),
@@ -418,6 +439,8 @@ impl Stack {
             OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(self.records().join(LOCK)).map_err(|_| Error::Storage)?;
         let lock =
             Locked::exclusive(file).map_err(|error| if matches!(error, fs::TryLockError::WouldBlock) { Error::Busy } else { Error::Storage })?;
+        *self.fence.borrow_mut() = Some(lock.try_clone().map_err(|_| Error::Storage)?);
+        let lock = Active { stack: self, lock: Some(lock) };
         // A copy step continues in Docker if its tool was stopped. It must end before anything else.
         self.remove_copy_container().map_err(|_| Error::CopyActive)?;
         Ok(lock)
@@ -446,7 +469,7 @@ impl Stack {
     fn project(&self, release: &VerifiedRelease) -> Result<Project, Error> {
         let mut command = self.command();
         command.envs(variables(release)).args(["--profile", "*", "config", "--format", "json"]);
-        let output = command::capture(command, HEALTH).map_err(|_| Error::Stack("Docker Compose cannot read it with these images"))?;
+        let output = self.run(command, HEALTH).map_err(|_| Error::Stack("Docker Compose cannot read it with these images"))?;
         let project: Project = serde_json::from_slice(&output).map_err(|_| Error::Stack("its Compose configuration is not supported"))?;
         for (role, services) in SERVICES {
             for name in services {
@@ -520,7 +543,7 @@ impl Stack {
     fn remove_copy_container(&self) -> Result<(), PullError> {
         let mut command = Command::new(&self.docker);
         command.args(["rm", "--force", &self.copy_container()?]);
-        command::capture(command, REMOVE).map(drop)
+        self.run(command, REMOVE).map(drop)
     }
 
     /// Run one copy step as root in a container with no network, because the services own their files.
@@ -553,7 +576,7 @@ impl Stack {
             command.arg("--mount").arg(format!("type={},source={},target=/live/{name}", volume.kind, volume.source));
         }
         command.args(["--entrypoint", "/bin/sh", image, "-c", script]);
-        let result = command::capture(command, COPY).map(drop);
+        let result = self.run(command, COPY).map(drop);
         if result.is_err() {
             // After a timeout, only the Docker command has ended. If this also fails, the next copy
             // step cannot start, because the name is in use.
@@ -562,10 +585,23 @@ impl Stack {
         result
     }
 
+    fn run(&self, command: Command, timeout: Duration) -> Result<Vec<u8>, PullError> {
+        if self.stuck.get() {
+            return Err(PullError);
+        }
+        // Without the lock, a command only reads.
+        let fence = self.fence.borrow().as_ref().map(File::try_clone).transpose().map_err(|_| PullError)?;
+        let Some(fence) = fence else { return command::capture(command, timeout) };
+        command::capture_fenced(command, timeout, fence, END).map_err(|failed| {
+            self.stuck.set(!failed.ended);
+            PullError
+        })
+    }
+
     fn compose(&self, arguments: &[&str], timeout: Duration) -> Result<Vec<u8>, PullError> {
         let mut command = self.command();
         command.args(arguments);
-        command::capture(command, timeout)
+        self.run(command, timeout)
     }
 
     /// `docker compose` for this folder. A variable of the caller must not replace a value in `.env`.
@@ -653,6 +689,27 @@ struct KeyPlaces {
 #[derive(Deserialize)]
 struct NamedVolume {
     name: String,
+    #[serde(default)]
+    external: bool,
+    #[serde(default)]
+    driver_opts: BTreeMap<String, String>,
+    driver: Option<String>,
+}
+
+impl NamedVolume {
+    /// Docker keeps the volume in its own folder, so it cannot share files with another mount.
+    fn is_separate(&self) -> bool {
+        let options: Vec<_> = self.driver_opts.iter().filter(|(name, _)| *name != "o").map(|(name, value)| (name.as_str(), value.as_str())).collect();
+        // A new memory disk is separate also. The options are in the order of their names.
+        !self.external
+            && self.driver.as_deref().is_none_or(|driver| driver == "local")
+            && (self.driver_opts.is_empty() || options == [("device", "tmpfs"), ("type", "tmpfs")])
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct VolumeOptions {
+    subpath: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -664,6 +721,14 @@ struct Volume {
     target: String,
     #[serde(default)]
     read_only: bool,
+    volume: Option<VolumeOptions>,
+}
+
+impl Volume {
+    /// The mount is a part of a volume. The copy step would use the full volume.
+    fn is_partial(&self) -> bool {
+        self.volume.as_ref().is_some_and(|options| options.subpath.as_deref().is_some_and(|path| !path.is_empty()))
+    }
 }
 
 #[derive(Deserialize)]
@@ -692,7 +757,11 @@ impl Project {
                 let mut volume = volume.clone();
                 match volume.kind.as_str() {
                     "volume" => {
-                        volume.source = self.volumes.get(&volume.source).ok_or(Error::Stack("a data volume has no name"))?.name.clone();
+                        let named = self.volumes.get(&volume.source).ok_or(Error::Stack("a data volume has no name"))?;
+                        if volume.is_partial() || !named.is_separate() || !named.driver_opts.is_empty() {
+                            return Err(Error::Stack("a data volume must be a complete, local Docker volume with no options"));
+                        }
+                        volume.source = named.name.clone();
                     }
                     "bind" => (),
                     _ => return Err(Error::Stack("a data folder has an unknown type")),
@@ -730,9 +799,14 @@ impl Project {
         let separate = |path: &Path| {
             plugins.place(path).is_some_and(|(target, place)| {
                 NOT_COPIED.contains(&("plugins", target))
+                    && match &place {
+                        Place::Folder(_) => true,
+                        Place::Volume(name) => self.volumes.get(*name).is_some_and(NamedVolume::is_separate),
+                    }
                     && data.iter().all(|(_, volume)| match (&place, volume.kind.as_str()) {
                         (Place::Folder(key), "bind") => Path::new(&volume.source).canonicalize().is_ok_and(|copied| !key.starts_with(copied)),
                         (Place::Volume(name), "volume") => self.volumes.get(*name).is_some_and(|key| key.name != volume.source),
+                        // `is_separate` is true for both, so a folder and a volume share nothing.
                         _ => true,
                     })
             })
