@@ -14,8 +14,8 @@ use linchpin_auth_server::{
     mail::{FakeSink, MailTransport},
     router,
     store::admission::{
-        AI_AUDIENCE, CheckOutcome, CheckRequest, Decision, DenyReason, LINCHPIN_APP_SESSION_AUDIENCE, PLUGINS_AUDIENCE, PLUGINS_STAFF_AUDIENCE,
-        Phase, Registry, SHARE_AUDIENCE, SHARE_STAFF_AUDIENCE, SIGN_AUDIENCE, SIGN_STAFF_AUDIENCE, Target,
+        AI_AUDIENCE, CheckOutcome, CheckRequest, DRAFT_STAFF_AUDIENCE, Decision, DenyReason, LINCHPIN_APP_SESSION_AUDIENCE, PLUGINS_AUDIENCE,
+        PLUGINS_STAFF_AUDIENCE, Phase, Registry, SHARE_AUDIENCE, SHARE_STAFF_AUDIENCE, SIGN_AUDIENCE, SIGN_STAFF_AUDIENCE, Target,
     },
 };
 use sha2::{Digest, Sha256};
@@ -253,7 +253,7 @@ fn an_administrator_is_allowed_every_registered_share_operation_in_its_phases() 
             assert_eq!(d.decision, "allow", "{op} {phase:?}: {:?}", d.deny_reason);
             assert_eq!((d.user_id.as_deref(), d.firm_id.as_deref()), (Some(ada.as_str()), Some("firm")));
             assert_eq!(d.device_id.as_deref(), Some(pair.device_id.as_str()));
-            assert_eq!((d.operation.as_str(), d.phase, d.policy_version), (op, phase, 4));
+            assert_eq!((d.operation.as_str(), d.phase, d.policy_version), (op, phase, 5));
         }
         // A phase the operation does not have is refused, not widened.
         if !mutation {
@@ -1680,7 +1680,7 @@ mod member_links {
     }
 
     #[test]
-    fn policy_version_is_4() {
+    fn policy_version_is_5() {
         let mut w = world();
         let pair = signed_in(&mut w.store, "ada@example.invalid");
         let token = delegated(&mut w, &pair, SIGN_STAFF_AUDIENCE);
@@ -1696,7 +1696,206 @@ mod member_links {
             target: Target { kind: "sign_submission".into(), id: sub_id.into(), auth_user_id: None },
             subject_token: token,
         };
-        assert_eq!(decide(&mut w, &svc, &r).policy_version, 4);
+        assert_eq!(decide(&mut w, &svc, &r).policy_version, 5);
+    }
+}
+
+mod draft_links {
+    use super::*;
+    const OPS: &[&str] = &[
+        "draft.document.create",
+        "draft.document.save",
+        "draft.document.read",
+        "draft.document.list",
+        "draft.document.export",
+        "draft.document.delete",
+        "draft.document.recover",
+        "draft.proceeding.create",
+        "draft.proceeding.save",
+        "draft.proceeding.read",
+        "draft.proceeding.list",
+        "draft.proceeding.delete",
+    ];
+    fn draft_req(token: &str, operation: &str, phase: Phase, owner: Option<&str>) -> CheckRequest {
+        let (kind, id) = if operation.ends_with(".list") {
+            ("draft_installation", PRODUCT)
+        } else if operation.contains("proceeding") {
+            ("draft_proceeding", "prd_00000000000000000000000000000001")
+        } else {
+            ("draft_document", "doc_00000000000000000000000000000001")
+        };
+        CheckRequest {
+            version: 1,
+            request_id: "d".repeat(32),
+            audience: DRAFT_STAFF_AUDIENCE.into(),
+            product_installation_id: PRODUCT.into(),
+            operation: operation.into(),
+            phase,
+            target: Target { kind: kind.into(), id: id.into(), auth_user_id: owner.map(str::to_owned) },
+            subject_token: token.into(),
+        }
+    }
+    fn setup() -> (W, String, String, String, String) {
+        let mut w = world();
+        let bob = add_member(&mut w.store, "bob@example.invalid", false);
+        let carol = add_member(&mut w.store, "carol@example.invalid", false);
+        let carol_pair = signed_in(&mut w.store, "carol@example.invalid");
+        let token = delegated(&mut w, &carol_pair, DRAFT_STAFF_AUDIENCE);
+        let svc = service(&mut w, DRAFT_STAFF_AUDIENCE);
+        (w, bob, carol, token, svc)
+    }
+    fn admin_session(w: &mut W) -> (String, String) {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(5);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let started = w.store.start_login("ada@example.invalid", IpAddr::V4(Ipv4Addr::new(10, 9, 1, n as u8))).unwrap();
+        let s = w.store.verify_code(&started.transaction_id, &started.csrf_token, &started.code.unwrap()).unwrap();
+        (s.token, s.csrf_token)
+    }
+    fn sign_req_local(token: &str, operation: &str, phase: Phase, owner: Option<&str>) -> CheckRequest {
+        let (kind, id) =
+            if operation == "sign.draft.list" { ("sign_installation", PRODUCT) } else { ("sign_draft", "dft_00000000000000000000000000000001") };
+        CheckRequest {
+            version: 1,
+            request_id: "c".repeat(32),
+            audience: SIGN_STAFF_AUDIENCE.into(),
+            product_installation_id: PRODUCT.into(),
+            operation: operation.into(),
+            phase,
+            target: Target { kind: kind.into(), id: id.into(), auth_user_id: owner.map(str::to_owned) },
+            subject_token: token.into(),
+        }
+    }
+    fn grant(w: &mut W, sess: &(String, String), caller: &str, owner: &str) {
+        w.store.grant_draft_link(ActorProof::Browser { token: &sess.0, csrf: &sess.1 }, caller, owner).unwrap();
+    }
+
+    #[test]
+    fn owner_acts_without_link_and_create_admission_needs_no_owner() {
+        let mut w = world();
+        let bob = add_member(&mut w.store, "bob@example.invalid", false);
+        let pair = signed_in(&mut w.store, "bob@example.invalid");
+        let token = delegated(&mut w, &pair, DRAFT_STAFF_AUDIENCE);
+        let svc = service(&mut w, DRAFT_STAFF_AUDIENCE);
+        assert_eq!(decide(&mut w, &svc, &draft_req(&token, "draft.document.create", Phase::Admission, None)).decision, "allow");
+        assert_eq!(decide(&mut w, &svc, &draft_req(&token, "draft.document.create", Phase::Effect, Some(&bob))).decision, "allow");
+        assert_eq!(decide(&mut w, &svc, &draft_req(&token, "draft.document.read", Phase::Disclosure, Some(&bob))).decision, "allow");
+    }
+
+    #[test]
+    fn draft_link_allows_every_operation() {
+        let (mut w, bob, carol, token, svc) = setup();
+        let sess = admin_session(&mut w);
+        grant(&mut w, &sess, &carol, &bob);
+        for op in OPS {
+            let phase = if op.contains(".read") || op.ends_with(".list") || op.ends_with(".export") { Phase::Disclosure } else { Phase::Effect };
+            let d = decide(&mut w, &svc, &draft_req(&token, op, phase, Some(&bob)));
+            assert_eq!(d.decision, "allow", "{op}: {:?}", d.deny_reason);
+            assert_eq!(d.owner_user_id.as_deref(), Some(bob.as_str()), "{op} reports the owner");
+        }
+        let used: i64 = raw(&w.data).query_row("SELECT COUNT(*) FROM audit_events WHERE event = 'draft_link_used'", [], |r| r.get(0)).unwrap();
+        assert!(used >= 1, "linked decisions write draft_link_used");
+    }
+
+    #[test]
+    fn sign_link_alone_refused_for_every_draft_operation() {
+        let (mut w, bob, carol, token, svc) = setup();
+        let (tok, csrf) = admin_session(&mut w);
+        w.store.grant_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, &carol, &bob).unwrap();
+        for op in OPS {
+            let phase = if op.contains(".read") || op.ends_with(".list") || op.ends_with(".export") { Phase::Disclosure } else { Phase::Effect };
+            denied(&decide(&mut w, &svc, &draft_req(&token, op, phase, Some(&bob))), DenyReason::NotPermitted);
+        }
+    }
+
+    #[test]
+    fn draft_link_alone_refused_for_sign() {
+        let (mut w, bob, carol, _token, _svc) = setup();
+        let sess = admin_session(&mut w);
+        grant(&mut w, &sess, &carol, &bob);
+        let pair = signed_in(&mut w.store, "carol@example.invalid");
+        let token = delegated(&mut w, &pair, SIGN_STAFF_AUDIENCE);
+        let svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        denied(&decide(&mut w, &svc, &sign_req_local(&token, "sign.draft.read", Phase::Disclosure, Some(&bob))), DenyReason::NotPermitted);
+        denied(&decide(&mut w, &svc, &sign_req_local(&token, "sign.draft.create", Phase::Effect, Some(&bob))), DenyReason::NotPermitted);
+    }
+
+    #[test]
+    fn non_owner_without_link_admin_and_wrong_audience_refused() {
+        let (mut w, bob, _carol, token, svc) = setup();
+        denied(&decide(&mut w, &svc, &draft_req(&token, "draft.document.read", Phase::Disclosure, Some(&bob))), DenyReason::NotPermitted);
+        // Admin (Ada) without a Draft link.
+        let ada_pair = signed_in(&mut w.store, "ada@example.invalid");
+        let ada_token = delegated(&mut w, &ada_pair, DRAFT_STAFF_AUDIENCE);
+        denied(&decide(&mut w, &svc, &draft_req(&ada_token, "draft.document.read", Phase::Disclosure, Some(&bob))), DenyReason::NotPermitted);
+        // Sign token against the Draft service, and Draft token against the Sign service.
+        let sign_svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        let sign_pair = signed_in(&mut w.store, "carol@example.invalid");
+        let sign_token = delegated(&mut w, &sign_pair, SIGN_STAFF_AUDIENCE);
+        denied(&decide(&mut w, &svc, &draft_req(&sign_token, "draft.document.read", Phase::Disclosure, Some(&bob))), DenyReason::WrongAudience);
+        denied(&decide(&mut w, &sign_svc, &sign_req_local(&token, "sign.draft.read", Phase::Disclosure, Some(&bob))), DenyReason::WrongAudience);
+    }
+
+    #[test]
+    fn reverse_and_transitive_links_refused() {
+        let mut w = world();
+        let bob = add_member(&mut w.store, "bob@example.invalid", false);
+        let carol = add_member(&mut w.store, "carol@example.invalid", false);
+        let dave = add_member(&mut w.store, "dave@example.invalid", false);
+        // Direct insert: three add_member logins already spend Ada's hourly
+        // login allowance, so no fourth admin login is available here.
+        let ada_id: String = raw(&w.data).query_row("SELECT id FROM users WHERE email = 'ada@example.invalid'", [], |r| r.get(0)).unwrap();
+        for (caller, owner) in [(&carol, &bob), (&bob, &dave)] {
+            raw(&w.data)
+                .execute(
+                    "INSERT INTO draft_links (id, caller_id, owner_id, firm_id, created_by, created_at) VALUES (?,?,?,?,?,?)",
+                    rusqlite::params![format!("dl_{caller}"), caller, owner, "firm", &ada_id, 1],
+                )
+                .unwrap();
+        }
+        let svc = service(&mut w, DRAFT_STAFF_AUDIENCE);
+        let carol_pair = signed_in(&mut w.store, "carol@example.invalid");
+        let carol_token = delegated(&mut w, &carol_pair, DRAFT_STAFF_AUDIENCE);
+        denied(&decide(&mut w, &svc, &draft_req(&carol_token, "draft.document.read", Phase::Disclosure, Some(&dave))), DenyReason::NotPermitted);
+        let dave_pair = signed_in(&mut w.store, "dave@example.invalid");
+        let dave_token = delegated(&mut w, &dave_pair, DRAFT_STAFF_AUDIENCE);
+        denied(&decide(&mut w, &svc, &draft_req(&dave_token, "draft.document.read", Phase::Disclosure, Some(&bob))), DenyReason::NotPermitted);
+    }
+
+    #[test]
+    fn revoked_and_disabled_refused() {
+        let (mut w, bob, carol, token, svc) = setup();
+        let sess = admin_session(&mut w);
+        grant(&mut w, &sess, &carol, &bob);
+        assert_eq!(decide(&mut w, &svc, &draft_req(&token, "draft.document.read", Phase::Disclosure, Some(&bob))).decision, "allow");
+        w.store.revoke_draft_link(ActorProof::Browser { token: &sess.0, csrf: &sess.1 }, &carol, &bob).unwrap();
+        denied(&decide(&mut w, &svc, &draft_req(&token, "draft.document.read", Phase::Disclosure, Some(&bob))), DenyReason::NotPermitted);
+        grant(&mut w, &sess, &carol, &bob);
+        raw(&w.data).execute("UPDATE users SET active = 0 WHERE id = ?1", [&carol]).unwrap();
+        denied(&decide(&mut w, &svc, &draft_req(&token, "draft.document.read", Phase::Disclosure, Some(&bob))), DenyReason::AccountDisabled);
+        raw(&w.data).execute("UPDATE users SET active = 1 WHERE id = ?1", [&carol]).unwrap();
+        raw(&w.data).execute("UPDATE users SET active = 0 WHERE id = ?1", [&bob]).unwrap();
+        denied(&decide(&mut w, &svc, &draft_req(&token, "draft.document.read", Phase::Disclosure, Some(&bob))), DenyReason::TargetUserInactive);
+    }
+
+    #[test]
+    fn upgrade_from_previous_schema_keeps_sign_links_working() {
+        let mut w = world();
+        let bob = add_member(&mut w.store, "bob@example.invalid", false);
+        let carol = add_member(&mut w.store, "carol@example.invalid", false);
+        let (tok, csrf) = admin_session(&mut w);
+        w.store.grant_member_link(ActorProof::Browser { token: &tok, csrf: &csrf }, &carol, &bob).unwrap();
+        // Simulate a pre-v11 database: no draft_links table, version 10.
+        raw(&w.data).execute_batch("DROP TABLE draft_links; PRAGMA user_version = 10;").unwrap();
+        let clock = w.clock.clone();
+        let data = w.data.clone();
+        drop(w.store);
+        let store = Store::open(&data, clock).unwrap();
+        assert_eq!(raw(&data).query_row::<i64, _, _>("PRAGMA user_version", [], |r| r.get(0)).unwrap(), 11);
+        let mut w2 = W { store, clock: Arc::new(ManualClock::new(T0)), _dir: temp_root(), data };
+        let pair = signed_in(&mut w2.store, "carol@example.invalid");
+        let token = delegated(&mut w2, &pair, SIGN_STAFF_AUDIENCE);
+        let svc = service(&mut w2, SIGN_STAFF_AUDIENCE);
+        assert_eq!(decide(&mut w2, &svc, &sign_req_local(&token, "sign.draft.read", Phase::Disclosure, Some(&bob))).decision, "allow");
     }
 }
 
