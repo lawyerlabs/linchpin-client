@@ -105,9 +105,10 @@ RESTORE ON A NEW COMPUTER
   WARNING: Stop the original Linchpin first, and never start it again. The
   restored Linchpin uses the same name and address.
 
-  1. On the new computer, unzip the same version of this download. Set RUN_UID
-     and RUN_GID as in step 1 of INSTALL. Do not run the setup.
-  2. If you changed the file .env on the original, make the same changes.
+  1. On the new computer, unzip the same version of this download. Do not run
+     the setup.
+  2. If you changed the file .env on the original, make the same changes. But
+     set RUN_UID and RUN_GID for the new computer, as in step 1 of INSTALL.
   3. Copy the backup into the folder "backups". Restore uses the newest file:
 
        docker compose run --rm restore
@@ -150,8 +151,8 @@ MOVE THE DATA OF AN EARLIER SETUP
        docker compose stop
        docker compose run --rm backup
 
-  2. In this folder, set RUN_UID and RUN_GID as in step 1 of INSTALL. If you
-     changed the file .env of the earlier version, make the same changes.
+  2. If you changed the file .env of the earlier version, make the same changes
+     in this folder. But set RUN_UID and RUN_GID as in step 1 of INSTALL.
   3. Move the data, run the setup and start Linchpin:
 
        docker compose -f compose.yaml -f compose.desktop.yaml -f compose.move.yaml run --rm move
