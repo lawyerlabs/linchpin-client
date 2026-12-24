@@ -2058,6 +2058,11 @@ mod draft_links {
         let sign_svc = service(&mut w, SIGN_STAFF_AUDIENCE);
         assert!(w.store.draft_linked_owners(&sign_svc, PRODUCT, &token).is_err());
         assert!(w.store.draft_linked_owners(&svc, PRODUCT, &"0".repeat(64)).is_err());
+        // A live link, and a real token of the same member for another audience.
+        grant(&mut w, &sess, &carol, &bob);
+        let pair = signed_in(&mut w.store, "carol@example.invalid");
+        let sign_token = delegated(&mut w, &pair, SIGN_STAFF_AUDIENCE);
+        assert!(matches!(w.store.draft_linked_owners(&svc, PRODUCT, &sign_token), Err(AuthError::NotAuthorized)));
     }
 
     #[test]
@@ -2359,6 +2364,31 @@ mod members_http {
             let (status, _) = api(&m, op, svc, body).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{op} bogus product");
         }
+    }
+
+    #[tokio::test]
+    async fn a_staff_session_cannot_manage_draft_links() {
+        let m = members();
+        let svc = Some(m.svc.as_str());
+        let link = |session: &str| serde_json::json!({"session_token": session, "caller_id": m.staff_id, "owner_id": m.admin_id, "product": "draft"});
+        let grant = |session: &str| {
+            let mut body = link(session);
+            body["acknowledged"] = "all_client_files".into();
+            body
+        };
+        let rows = || -> (i64, i64) {
+            raw(&m._w.data).query_row("SELECT count(*), count(revoked_at) FROM draft_links", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+        };
+        let refused = |reply: (StatusCode, serde_json::Value)| {
+            assert_eq!(reply.0, StatusCode::FORBIDDEN);
+            assert_eq!(reply.1["error"], "not_permitted");
+        };
+        refused(api(&m, "links/grant", svc, grant(&m.staff)).await);
+        assert_eq!(rows(), (0, 0));
+        assert_eq!(api(&m, "links/grant", svc, grant(&m.admin)).await.0, StatusCode::NO_CONTENT);
+        refused(api(&m, "links", svc, serde_json::json!({"session_token": m.staff, "owner_id": m.admin_id, "product": "draft"})).await);
+        refused(api(&m, "links/revoke", svc, link(&m.staff)).await);
+        assert_eq!(rows(), (1, 0));
     }
 
     #[tokio::test]

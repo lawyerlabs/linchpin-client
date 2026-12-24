@@ -213,6 +213,7 @@ impl OwnedGrant {
     }
     /// Only an ownerless create Admission may waive requested-owner equality.
     /// Local validation requires an owner for every other staff check.
+    /// Compare Disclosure with Effect too: an ownerless Admission matches any owner.
     pub fn same_actor_create(&self, other: &Self) -> bool {
         self.user_id == other.user_id
             && self.device_id == other.device_id

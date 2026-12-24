@@ -1563,7 +1563,7 @@ struct MembersDevice {
 struct MembersOwner {
     session_token: String,
     owner_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "supplied")]
     product: Option<String>,
 }
 
@@ -1587,14 +1587,14 @@ struct MembersLink {
     session_token: String,
     caller_id: String,
     owner_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "supplied")]
     product: Option<String>,
-    #[serde(default, deserialize_with = "acknowledgement")]
+    #[serde(default, deserialize_with = "supplied")]
     acknowledged: Option<String>,
 }
 
 // An absent field defaults to None; a supplied null is not a string and is refused.
-fn acknowledgement<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+fn supplied<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
     <String as serde::Deserialize>::deserialize(deserializer).map(Some)
 }
 
@@ -1809,7 +1809,7 @@ async fn members_operation(browser: &Members<'_>, operation: &str, bytes: &[u8])
 
 #[cfg(test)]
 mod tests {
-    use super::{AuthError, MembersLink, members_request};
+    use super::{AuthError, MembersLink, MembersOwner, members_request};
 
     #[test]
     fn supplied_null_acknowledgement_is_not_an_absent_field() {
@@ -1823,5 +1823,17 @@ mod tests {
         body["acknowledged"] = serde_json::json!("all_client_files");
         let supplied: MembersLink = members_request(&serde_json::to_vec(&body).unwrap()).unwrap();
         assert_eq!(supplied.acknowledged.as_deref(), Some("all_client_files"));
+    }
+
+    #[test]
+    fn a_null_product_does_not_mean_sign() {
+        let mut link = serde_json::json!({
+            "session_token": "a".repeat(64), "caller_id": "b".repeat(32), "owner_id": "c".repeat(32),
+        });
+        assert!(members_request::<MembersLink>(&serde_json::to_vec(&link).unwrap()).unwrap().product.is_none());
+        link["product"] = serde_json::Value::Null;
+        assert!(matches!(members_request::<MembersLink>(&serde_json::to_vec(&link).unwrap()), Err(Some(AuthError::InvalidRequest))));
+        let list = serde_json::json!({"session_token": "a".repeat(64), "owner_id": "c".repeat(32), "product": null});
+        assert!(matches!(members_request::<MembersOwner>(&serde_json::to_vec(&list).unwrap()), Err(Some(AuthError::InvalidRequest))));
     }
 }

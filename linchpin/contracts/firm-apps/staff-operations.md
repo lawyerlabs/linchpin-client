@@ -122,6 +122,8 @@ truncated. An Auth without this route yields `Unavailable`, never an empty
 list. A caller may hold at most 32 live Draft links: granting a new link beyond
 that is refused with HTTP 409 / `draft_link_limit_reached` (regranting a live
 link is unaffected). Links to inactive owners still count until revoked.
+Disabling a member does not revoke Draft or Sign links: they give no access
+while the member is disabled, and work again if the member is enabled.
 
 ### `linchpin:share:staff`
 
