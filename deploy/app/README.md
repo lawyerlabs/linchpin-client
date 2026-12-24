@@ -262,7 +262,8 @@ settings together to enable it.
 - `module_dir`: `sign.js` and `sign_bg.wasm` from `scripts/build-web-sign-module.sh`.
 - `state_dir`: private writable directory for encrypted drafts and Send and
   invitation recovery state. Use a persistent volume, not an ephemeral
-  container layer. Keep this directory outside the firm backup. The key and
+  container layer. Keep this directory outside the firm backup, except the
+  two firm settings files; see below. The key and
   records must remain together across restarts; losing the key loses access
   to local drafts and pending status.
 - `firm_origin`: bare HTTPS origin of the hosted firm signing service.
@@ -301,3 +302,16 @@ create a fresh request to work around an unknown result. For an accepted Send,
 Never resend an uncertain invitation without reconciliation. Multiple sequential
 signers and completion emails are unavailable pending verified provider
 contracts. These settings are not installed-Windows qualification evidence.
+
+## Firm settings without Sign (optional)
+
+The firm name, address, lawyers and invitation text are in two files: `firm-settings.bin` and its key,
+`firm.key`.
+
+- Without a `firm_settings` block, they are in `sign.state_dir`. If there is no `sign` block, firm
+  settings are not available.
+- Set `firm_settings.state_dir` to a private, persistent directory to use firm settings without Sign.
+- If you add the block to a deployment that has settings in `sign.state_dir`, stop linchpin-app and
+  move both files first. Otherwise startup refuses, so that the firm never sees empty settings.
+
+The firm backup must include both files and must not include Sign drafts or `draft.key`.
