@@ -94,6 +94,15 @@ class EmailSettingTests(unittest.TestCase):
         self.assertEqual(self.configure(smtp={**self.SMTP, "host": "other.invalid"}), {"smtp": self.SMTP})
         self.assertEqual(self.configure(email="disabled"), {"smtp": self.SMTP})
 
+    def test_an_earlier_stack_gets_a_sign_in_limit_for_each_device(self):
+        self.configure(email="disabled")
+        path = desktop_setup.AUTH / "auth.json"
+        created = json.loads(path.read_text())
+        self.assertEqual(created["staff_proxy"], "tailscale_serve")
+        path.write_text(json.dumps({key: value for key, value in created.items() if key != "staff_proxy"}))
+        self.configure()
+        self.assertEqual(json.loads(path.read_text()), created)
+
     def test_auth_gets_its_configuration_only_after_the_store_exists(self):
         self.configure(email="disabled")
         self.assertIs(self.configured_at_bootstrap, False)

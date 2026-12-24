@@ -41,6 +41,11 @@ a passkey and signs in the administrator that setup created. It needs
 operator can also turn mail off with `"email_delivery": "disabled"`. See the
 [ADR 0012 amendment](../../docs/adr/linchpin/0012-staff-sign-in-and-private-network.md#amendment-first-administrator-link-2026-12-23).
 
+The sign-in limits count each client address. Behind Tailscale Serve, set
+`"staff_proxy": "tailscale_serve"` so that they count each device. Do not set it
+for another proxy. See the
+[proposed amendment](../../docs/adr/linchpin/0012-staff-sign-in-and-private-network.md#amendment-sign-in-limit-for-each-device-2026-12-24).
+
 The staff PWA reuses Auth's browser session over the firm's private HTTPS
 origin. Linchpin browser application exchanges it for request-scoped delegated credentials on
 the server. Existing desktop clients use the separate browser-to-loopback

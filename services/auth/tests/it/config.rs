@@ -75,6 +75,18 @@ fn accepts_the_documented_configuration() {
 }
 
 #[test]
+fn staff_proxy_needs_the_staff_listener_and_a_known_name() {
+    let on = serde_json::json!({"staff_bind_address": "127.0.0.1:8081", "staff_proxy": "tailscale_serve"});
+    assert!(run_with(on, false).unwrap().config.staff_proxy.is_some());
+    assert!(run_with(serde_json::json!({}), false).unwrap().config.staff_proxy.is_none());
+    for patch in
+        [serde_json::json!({"staff_proxy": "tailscale_serve"}), serde_json::json!({"staff_bind_address": "127.0.0.1:8081", "staff_proxy": "nginx"})]
+    {
+        assert!(run_with(patch.clone(), true).is_err(), "accepted {patch}");
+    }
+}
+
+#[test]
 fn staff_listener_is_opt_in_and_requires_distinct_loopback_binds() {
     assert!(run_with(serde_json::json!({}), false).unwrap().staff_bind.is_none());
     let valid = run_with(serde_json::json!({"staff_bind_address": "127.0.0.1:8081"}), false).unwrap();

@@ -10,6 +10,7 @@
 //! the browser-bound `__Host-auth-passkey` cookie and the CSRF value from the
 //! header, never from form input.
 use crate::{
+    config::StaffProxy,
     error::AuthError,
     ids, mail,
     store::{Store, membership::ActorProof, native, passkey::StartedCeremony},
@@ -96,6 +97,8 @@ pub struct Browser {
     /// Serves the first-administrator link. Only `staff_routes` turns it on, so
     /// the private full listener never does.
     bootstrap: bool,
+    /// The trusted proxy in front of the staff listener. Only `staff_handle` reads it.
+    staff_proxy: Option<StaffProxy>,
 }
 
 impl Browser {
@@ -140,6 +143,7 @@ impl Browser {
             private_tls: false,
             email_off: false,
             bootstrap: false,
+            staff_proxy: None,
         })
     }
 
@@ -152,6 +156,12 @@ impl Browser {
     /// Records the startup TLS mode that `/internal/v1/tls/mode` reports.
     pub fn with_private_tls(mut self, on: bool) -> Self {
         self.private_tls = on;
+        self
+    }
+
+    /// Records the trusted proxy in front of the staff listener.
+    pub fn with_staff_proxy(mut self, proxy: Option<StaffProxy>) -> Self {
+        self.staff_proxy = proxy;
         self
     }
 
@@ -211,7 +221,21 @@ async fn staff_handle(State(browser): State<Browser>, peer: ConnectInfo<SocketAd
         secure_headers(&mut response);
         return response;
     }
+    let peer = match browser.staff_proxy {
+        Some(StaffProxy::TailscaleServe) => ConnectInfo(serve_client(request.headers(), peer.0)),
+        None => peer,
+    };
     handle(State(browser), peer, request).await
+}
+
+/// The tailnet device that Tailscale Serve names. Anything but one plain address
+/// keeps the socket peer, so an unexpected header never gives a fresh limit.
+fn serve_client(headers: &HeaderMap, peer: SocketAddr) -> SocketAddr {
+    let mut values = headers.get_all("x-forwarded-for").iter();
+    match (values.next().and_then(|value| value.to_str().ok()?.parse().ok()), values.next()) {
+        (Some(ip), None) => SocketAddr::new(ip, peer.port()),
+        _ => peer,
+    }
 }
 
 fn staff_allowed(method: &Method, path: &str) -> bool {
