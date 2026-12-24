@@ -285,6 +285,10 @@ fn main() -> ExitCode {
         Ok(plugins) => plugins,
         Err(e) => return fail(&e),
     };
+    let draft = match config.draft.as_ref().map(|dc| build_draft(dc, &server, &config.auth_installation_id, &auth_trust)).transpose() {
+        Ok(draft) => draft,
+        Err(e) => return fail(&e),
+    };
     let state = router::AppState {
         capture,
         bridge,
@@ -303,6 +307,7 @@ fn main() -> ExitCode {
         share_management,
         assistant,
         plugins,
+        draft,
     };
 
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime").block_on(async move {
@@ -393,6 +398,33 @@ fn build_plugins(
         not_activated: Default::default(),
         catalogue,
     }))
+}
+
+/// Validates the `draft` block. A missing or changed editor does not stop the application: staff must
+/// always be able to get their documents, so Draft starts without its editor and says so.
+fn build_draft(
+    dc: &linchpin_app::config::DraftConfig,
+    server: &Server,
+    installation: &str,
+    trust: &Trust,
+) -> Result<Arc<linchpin_app::draft::DraftState>, String> {
+    use linchpin_app::{draft, share};
+    use linchpin_auth_client::session_bridge::SessionBridge;
+    if !share::is_loopback_origin(&dc.origin) {
+        return Err("draft.origin must be an http:// loopback IP address and port".to_owned());
+    }
+    let cred = read_cred(&dc.credential_file).map_err(|e| format!("cannot read draft.credential_file: {e}"))?;
+    let bridge =
+        SessionBridge::new(server.clone(), trust, cred, draft::AUDIENCE, installation).map_err(|_| "cannot build draft session bridge".to_owned())?;
+    let editor = match draft::EditorFiles::load(&dc.editor_dir) {
+        Ok(files) => Some(files),
+        Err(e) => {
+            log::error!("the Draft editor is off: draft.editor_dir: {e}");
+            None
+        }
+    };
+    let forward = share::HttpForward::with_limit(&dc.origin, draft::MAX_REPLY);
+    draft::DraftState::new(Arc::new(bridge), Arc::new(forward), editor).map(Arc::new)
 }
 
 /// Validates the `share` block and loads its files. Errors name the field, never a secret.

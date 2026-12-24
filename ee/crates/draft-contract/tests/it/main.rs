@@ -101,7 +101,7 @@ impl Case {
 fn the_code_and_the_contract_name_no_document() {
     let crates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut code = fs::read_to_string(dir().join("contract-v1.json")).unwrap();
-    for name in ["draft-contract/src", "draft-document/src"] {
+    for name in ["draft-contract/src", "draft-document/src", "../services/draft/src"] {
         for file in fs::read_dir(crates.join(name)).unwrap() {
             code += &fs::read_to_string(file.unwrap().path()).unwrap();
         }

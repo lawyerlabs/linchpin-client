@@ -1,0 +1,29 @@
+# Draft: pages, editor, service and deployment
+
+Staff can make Ontario court documents in the browser (lawyerlabs/linchpin-ops#79,
+ADR 0026).
+
+- **Draft pages:** a list, saved proceedings, new documents, earlier versions,
+  delete, and recover for 30 days. A document ID is never in an address.
+- **Editor page:** shared details on the left, the document in the middle, details
+  and versions on the right. Apply puts all changed details into the document as
+  one new version. If the editor cannot start, staff can still download the Word file.
+- **Share:** Word and PDF files open in Share as an unsent draft. The Share review
+  step stays the same.
+- **Draft service:** checks Auth, plugin access and the licence for each request. It
+  encrypts all documents, versions and proceedings.
+- **After licence expiry:** staff can list, open, download, delete and recover.
+- **Deployment:** a `draft` image, the `draft` role in release schema 4, and Draft in
+  the dev Compose stack.
+
+There is no "Ask Assistant" tab and no document outline in Draft.
+
+The app sends the editor program files without a session check. They are public code
+with no client data. The app sends them only to a browser that accepts Brotli.
+
+Not done:
+
+- The Draft package has no operator signature, so Draft stays off in every stack.
+- The dev images have no editor files. See `docs/operations/dev-images.md`.
+- The staff pilot has no Draft service, and its backup has no Draft files.
+- No test in Microsoft Edge on Windows, and no legal review of the documents.

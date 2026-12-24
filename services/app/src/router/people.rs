@@ -1,4 +1,4 @@
-//! People pages: member list, record, role, state, recovery, sign links (#385, phase A).
+//! People pages: member list, record, role, state, recovery, sign links, Draft access (#385, phase A).
 //! No translation system; English only.
 
 use super::confirm::{confirm_form, mint_confirm, spend_confirm};
@@ -80,12 +80,54 @@ async fn find_passkey(members: Arc<dyn Members>, token: &str, user_id: &str, pas
     .unwrap_or(Err(AuthError::Unavailable))
 }
 
-async fn find_link(members: Arc<dyn Members>, token: &str, owner_id: &str, caller_id: &str) -> Result<Option<MemberLink>, AuthError> {
+/// The two kinds of member link. Each has its own store in Auth and its own confirm tokens.
+#[derive(Clone, Copy)]
+enum LinkKind {
+    Sign,
+    Draft,
+}
+
+impl LinkKind {
+    fn list(self, members: &dyn Members, session: &Secret, owner_id: &str) -> Result<Vec<MemberLink>, AuthError> {
+        match self {
+            Self::Sign => members.links(session, owner_id),
+            Self::Draft => members.draft_links(session, owner_id),
+        }
+    }
+
+    fn revoke(self, members: &dyn Members, session: &Secret, caller_id: &str, owner_id: &str) -> Result<(), AuthError> {
+        match self {
+            Self::Sign => members.revoke_link(session, caller_id, owner_id),
+            Self::Draft => members.revoke_draft_link(session, caller_id, owner_id),
+        }
+    }
+
+    /// Confirm-token action for a revoke.
+    fn revoke_action(self) -> &'static str {
+        match self {
+            Self::Sign => "link",
+            Self::Draft => "draft_link_revoke",
+        }
+    }
+
+    /// Path segment under `/app/admin/people/{user_id}/`.
+    fn path(self) -> &'static str {
+        match self {
+            Self::Sign => "links",
+            Self::Draft => "draft-links",
+        }
+    }
+}
+
+/// Confirm-token action for a Draft grant.
+const DRAFT_GRANT: &str = "draft_link_grant";
+
+async fn find_link(kind: LinkKind, members: Arc<dyn Members>, token: &str, owner_id: &str, caller_id: &str) -> Result<Option<MemberLink>, AuthError> {
     let session = token.to_owned();
     let owner_id = owner_id.to_owned();
     let caller_id = caller_id.to_owned();
     tokio::task::spawn_blocking(move || {
-        members.links(&Secret::from_string(session), &owner_id).map(|links| links.into_iter().find(|link| link.caller_id == caller_id))
+        kind.list(&*members, &Secret::from_string(session), &owner_id).map(|links| links.into_iter().find(|link| link.caller_id == caller_id))
     })
     .await
     .unwrap_or(Err(AuthError::Unavailable))
@@ -171,6 +213,8 @@ fn done_message(key: &str) -> Option<&'static str> {
         "policy_saved" => Some("New-device policy saved."),
         "link_granted" => Some("Sign link granted."),
         "link_revoked" => Some("Sign link revoked."),
+        "draft_link_granted" => Some("Draft access granted."),
+        "draft_link_revoked" => Some("Draft access revoked."),
         "share_sender_saved" => Some("Share sender updated."),
         "share_device_revoked" => Some("Share device revoked."),
         _ => None,
@@ -475,8 +519,11 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
     let m4 = m.clone();
     let uid4 = uid.clone();
     let session4 = session.clone();
+    let m5 = m.clone();
+    let uid5 = uid.clone();
+    let session5 = session.clone();
 
-    let (member_res, links_res, passkeys_res) = tokio::join!(
+    let (member_res, links_res, passkeys_res, draft_links_res, draft_enabled) = tokio::join!(
         tokio::task::spawn_blocking(move || {
             let s = Secret::from_string(session);
             m.list(&s).map(|v| v.into_iter().find(|x| x.id == uid))
@@ -489,6 +536,11 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
             let s = Secret::from_string(session4);
             m4.passkeys(&s, &uid4)
         }),
+        tokio::task::spawn_blocking(move || {
+            let s = Secret::from_string(session5);
+            m5.draft_links(&s, &uid5)
+        }),
+        super::plugins::draft_enabled(&s, &token),
     );
 
     let member: Member = match member_res {
@@ -638,21 +690,6 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
     // Sign links section. Build a list of all members for the grant form.
     // shortcut: we don't load the full member list here; grant uses a free-text ID field for now,
     //   when it is acceptable to add a member select once member list is available on this page.
-    let mut link_rows = String::new();
-    for l in &links {
-        let caller_e = html_escape(&l.caller_id);
-        let lname_e = html_escape(&l.display_name);
-        let lemail_e = html_escape(&l.email);
-        link_rows.push_str(&format!(
-            "<tr>\
-             <td>{lname_e}</td>\
-             <td>{lemail_e}</td>\
-             <td>\
-             <a href=\"/app/admin/people/{id_e}/links/confirm?caller_id={caller_e}\">Revoke</a>\
-             </td>\
-             </tr>"
-        ));
-    }
     let links_section = format!(
         "<section class=\"card\" aria-labelledby=\"h-links\">\
          <h2 id=\"h-links\">Sign links</h2>\
@@ -664,30 +701,74 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
          <p><button type=\"submit\">Grant sign link</button></p>\
          </form>\
          </section>",
-        link_list = if links.is_empty() {
-            "<p>No sign links.</p>".to_owned()
-        } else {
-            format!(
-                "<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"h-links\" tabindex=\"0\"><table>\
-                 <thead><tr>\
-                 <th scope=\"col\">Member</th>\
-                 <th scope=\"col\">Email</th>\
-                 <th scope=\"col\">Actions</th>\
-                 </tr></thead>\
-                 <tbody>{link_rows}</tbody>\
-                 </table></div>"
-            )
-        }
+        link_list = if links.is_empty() { "<p>No sign links.</p>".to_owned() } else { link_table(LinkKind::Sign, &id_e, &links) }
     );
+
+    let draft_section = draft_section(draft_links_res.unwrap_or(Err(AuthError::Unavailable)), draft_enabled, &id_e, &name_e);
 
     let body = format!(
         "<h1>People: {name_e}</h1>\
          <p class=\"muted\">{email_e}</p>\
          {status_msg}\
          <p><a href=\"/app/admin/people\">Back to People</a></p>\
-          {role_section}{state_section}{passkeys_section}{recovery_section}{links_section}{share_section}"
+          {role_section}{state_section}{passkeys_section}{recovery_section}{links_section}{draft_section}{share_section}"
     );
     page(StatusCode::OK, &format!("People: {name_e}"), "/app/admin/people", &shell, &body)
+}
+
+/// Empty when Draft is not enabled and there is no link to revoke. A failed read must not hide the rest of the member page.
+fn draft_section(links: Result<Vec<MemberLink>, AuthError>, draft_enabled: Option<bool>, id_e: &str, name_e: &str) -> String {
+    let content = match links {
+        Err(_) => "<p role=\"status\">Draft access cannot be read. Try again later.</p>".to_owned(),
+        Ok(links) if links.is_empty() && draft_enabled == Some(false) => return String::new(),
+        Ok(links) => {
+            let list = if links.is_empty() { "<p>No Draft access.</p>".to_owned() } else { link_table(LinkKind::Draft, id_e, &links) };
+            // The grant form opens the warning page; it changes nothing.
+            let grant = if draft_enabled == Some(true) {
+                format!(
+                    "<p>They must also have access to the Draft plugin.</p>\
+                     <form method=\"get\" action=\"/app/admin/people/{id_e}/draft-links/grant/confirm\">\
+                     <p><label for=\"draft-caller\">Caller member ID (32 hex chars)</label><br>\
+                     <input id=\"draft-caller\" name=\"caller_id\" type=\"text\" required maxlength=\"32\" pattern=\"[0-9a-f]{{32}}\" autocomplete=\"off\"></p>\
+                     <p><button type=\"submit\">Review Draft access</button></p>\
+                     </form>"
+                )
+            } else {
+                "<p>Draft is not enabled, or its status cannot be read. You can revoke access. You cannot grant new access here.</p>".to_owned()
+            };
+            format!("<p>Members who may open all of {name_e}’s client files in Draft.</p>{list}{grant}")
+        }
+    };
+    format!("<section class=\"card\" aria-labelledby=\"h-draft-links\"><h2 id=\"h-draft-links\">Draft access</h2>{content}</section>")
+}
+
+fn link_table(kind: LinkKind, id_e: &str, links: &[MemberLink]) -> String {
+    let path = kind.path();
+    let mut rows = String::new();
+    for l in links {
+        let caller_e = html_escape(&l.caller_id);
+        let lname_e = html_escape(&l.display_name);
+        let lemail_e = html_escape(&l.email);
+        rows.push_str(&format!(
+            "<tr>\
+             <td>{lname_e}</td>\
+             <td>{lemail_e}</td>\
+             <td>\
+             <a href=\"/app/admin/people/{id_e}/{path}/confirm?caller_id={caller_e}\">Revoke</a>\
+             </td>\
+             </tr>"
+        ));
+    }
+    format!(
+        "<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"h-{path}\" tabindex=\"0\"><table>\
+         <thead><tr>\
+         <th scope=\"col\">Member</th>\
+         <th scope=\"col\">Email</th>\
+         <th scope=\"col\">Actions</th>\
+         </tr></thead>\
+         <tbody>{rows}</tbody>\
+         </table></div>"
+    )
 }
 
 // ── Confirm pages (destructive actions) ──────────────────────────────────────
@@ -777,13 +858,30 @@ pub async fn link_confirm(
     headers: HeaderMap,
     Query(q): Query<LinkConfirmQuery>,
 ) -> Response {
+    link_revoke_page(LinkKind::Sign, s, owner_id, headers, q).await
+}
+
+pub async fn draft_link_confirm(
+    State(s): State<AppState>,
+    Path(owner_id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<LinkConfirmQuery>,
+) -> Response {
+    link_revoke_page(LinkKind::Draft, s, owner_id, headers, q).await
+}
+
+async fn link_revoke_page(kind: LinkKind, s: AppState, owner_id: String, headers: HeaderMap, q: LinkConfirmQuery) -> Response {
+    let noun = match kind {
+        LinkKind::Sign => "sign link",
+        LinkKind::Draft => "Draft access",
+    };
     if !valid_id(&owner_id) || !valid_id(&q.caller_id) {
         return page(
             StatusCode::NOT_FOUND,
             "People",
             "admin",
             &Shell::guest(),
-            "<h1>Not found</h1><p>That sign link does not exist.</p><p><a href=\"/app/admin/people\">Back to People</a></p>",
+            &format!("<h1>Not found</h1><p>That {noun} does not exist.</p><p><a href=\"/app/admin/people\">Back to People</a></p>"),
         );
     }
     let token = match admin_gate(&s, &headers).await {
@@ -799,27 +897,99 @@ pub async fn link_confirm(
         Ok(members) => members,
         Err(response) => return *response,
     };
-    let caller = match find_link(members, &token, &owner_id, &q.caller_id).await {
+    let caller = match find_link(kind, members, &token, &owner_id, &q.caller_id).await {
         Ok(Some(link)) => link,
         Ok(None) => return members_error(AuthError::NotFound, &shell),
         Err(error) => return members_error(error, &shell),
     };
-    let Some(confirm) = mint_confirm("link", &owner_id, &q.caller_id, &token) else {
+    let Some(confirm) = mint_confirm(kind.revoke_action(), &owner_id, &q.caller_id, &token) else {
         return members_error(AuthError::Unavailable, &shell);
     };
     let owner_e = html_escape(&owner.display_name);
     let id_e = html_escape(&owner_id);
     let caller_e = html_escape(&q.caller_id);
     let fields = format!("<input type=\"hidden\" name=\"caller_id\" value=\"{caller_e}\">");
-    let form =
-        confirm_form(&format!("/app/admin/people/{id_e}/links/revoke"), &fields, &confirm, "Revoke sign link", &format!("/app/admin/people/{id_e}"));
+    let form = confirm_form(
+        &format!("/app/admin/people/{id_e}/{}/revoke", kind.path()),
+        &fields,
+        &confirm,
+        &format!("Revoke {noun}"),
+        &format!("/app/admin/people/{id_e}"),
+    );
+    let effect = match kind {
+        LinkKind::Sign => format!("This member can no longer act for {owner_e}."),
+        LinkKind::Draft => format!("This member can no longer open {owner_e}’s client files in Draft."),
+    };
     let body = format!(
-        "<h1>Confirm revoke sign link</h1>{}<p>Caller: <strong>{}</strong> ({})</p><p>State: <strong>Active → Revoked</strong></p><p>This member can no longer act for {owner_e}.</p>{form}",
+        "<h1>Confirm revoke {noun}</h1>{}<p>Caller: <strong>{}</strong> ({})</p><p>State: <strong>Active → Revoked</strong></p><p>{effect}</p>{form}",
         member_identity("Owner", &owner),
         html_escape(&caller.display_name),
         html_escape(&caller.email)
     );
     page(StatusCode::OK, "Confirm", "/app/admin/people", &shell, &body)
+}
+
+/// The all-client-files warning. It changes nothing; only its form can grant Draft access.
+pub async fn draft_grant_confirm(
+    State(s): State<AppState>,
+    Path(owner_id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<LinkConfirmQuery>,
+) -> Response {
+    if !valid_id(&owner_id) || !valid_id(&q.caller_id) {
+        return missing_member(&Shell::guest());
+    }
+    let token = match admin_gate(&s, &headers).await {
+        Ok((token, _)) => token,
+        Err(response) => return *response,
+    };
+    let shell = admin_shell(&s).await;
+    let owner = match load_member(&s, &shell, &token, &owner_id).await {
+        Ok(member) => member,
+        Err(response) => return *response,
+    };
+    let caller = match load_member(&s, &shell, &token, &q.caller_id).await {
+        Ok(member) => member,
+        Err(response) => return *response,
+    };
+    let id_e = html_escape(&owner_id);
+    let refusal = if owner_id == q.caller_id {
+        Some("You cannot give members Draft access to themselves.")
+    } else if !owner.active || !caller.active {
+        Some("Both members must be active.")
+    } else {
+        None
+    };
+    if let Some(refusal) = refusal {
+        let body = format!(
+            "<h1>Cannot grant Draft access</h1><p role=\"alert\">{refusal}</p><p><a href=\"/app/admin/people/{id_e}\">Back to {}</a></p>",
+            html_escape(&owner.display_name)
+        );
+        return page(StatusCode::BAD_REQUEST, "People", "admin", &shell, &body);
+    }
+    let Some(confirm) = mint_confirm(DRAFT_GRANT, &owner_id, &q.caller_id, &token) else {
+        return members_error(AuthError::Unavailable, &shell);
+    };
+    let owner_e = html_escape(&owner.display_name);
+    let caller_e = html_escape(&caller.display_name);
+    let fields = format!("<input type=\"hidden\" name=\"caller_id\" value=\"{}\">", html_escape(&q.caller_id));
+    let form = confirm_form(
+        &format!("/app/admin/people/{id_e}/draft-links/grant"),
+        &fields,
+        &confirm,
+        "Grant Draft access",
+        &format!("/app/admin/people/{id_e}"),
+    );
+    let body = format!(
+        "<h1>Confirm Draft access</h1>{}{}\
+         <p><strong>If you confirm, {caller_e} can open, change and delete all of {owner_e}’s client files in Draft, now and later.</strong></p>\
+         <p>{caller_e} must also have access to the Draft plugin.</p>\
+         <p>This includes files that {owner_e} adds in the future. You cannot limit this access to one client or one matter.</p>\
+         <p>Access continues until you revoke it. It stops while either member is disabled, and returns when that member is enabled again.</p>{form}",
+        member_identity("Owner", &owner),
+        member_identity("Caller", &caller)
+    );
+    page(StatusCode::OK, "Confirm", "admin", &shell, &body)
 }
 
 // ── POST /app/admin/people/{id}/role ─────────────────────────────────────────
@@ -1439,15 +1609,21 @@ pub async fn grant_link(State(s): State<AppState>, Path(owner_id): Path<String>,
     }
 }
 
-// ── POST /app/admin/people/{id}/links/revoke ─────────────────────────────────
+// ── POST /app/admin/people/{id}/draft-links/grant ────────────────────────────
 
 #[derive(Deserialize)]
-pub struct RevokeLinkForm {
+pub struct DraftGrantForm {
     caller_id: String,
     confirm: Option<String>,
 }
 
-pub async fn revoke_link(State(s): State<AppState>, Path(owner_id): Path<String>, headers: HeaderMap, Form(form): Form<RevokeLinkForm>) -> Response {
+/// Grants only with the token of the warning page, because the Auth call sends the acknowledgement.
+pub async fn grant_draft_link(
+    State(s): State<AppState>,
+    Path(owner_id): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<DraftGrantForm>,
+) -> Response {
     if !valid_id(&owner_id) || !valid_id(&form.caller_id) {
         return missing_member(&Shell::guest());
     }
@@ -1459,14 +1635,63 @@ pub async fn revoke_link(State(s): State<AppState>, Path(owner_id): Path<String>
         return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
     }
     let shell = admin_shell(&s).await;
-    if !form.confirm.as_deref().is_some_and(|confirm| spend_confirm(confirm, "link", &owner_id, &form.caller_id, &token)) {
+    if !form.confirm.as_deref().is_some_and(|confirm| spend_confirm(confirm, DRAFT_GRANT, &owner_id, &form.caller_id, &token)) {
         return confirm_refused(&shell);
     }
     let members = match members_or_503(&s, &shell) {
         Ok(members) => members,
         Err(response) => return *response,
     };
-    match find_link(members.clone(), &token, &owner_id, &form.caller_id).await {
+    let session = Secret::from_string(token);
+    let oid = owner_id.clone();
+    match tokio::task::spawn_blocking(move || members.grant_draft_link(&session, &form.caller_id, &oid)).await {
+        Ok(Ok(())) => redirect(&format!("/app/admin/people/{}?done=draft_link_granted", html_escape(&owner_id))),
+        Ok(Err(error)) => members_error(error, &shell),
+        Err(_) => members_error(AuthError::Unavailable, &shell),
+    }
+}
+
+// ── POST /app/admin/people/{id}/links/revoke and draft-links/revoke ──────────
+
+#[derive(Deserialize)]
+pub struct RevokeLinkForm {
+    caller_id: String,
+    confirm: Option<String>,
+}
+
+pub async fn revoke_link(State(s): State<AppState>, Path(owner_id): Path<String>, headers: HeaderMap, Form(form): Form<RevokeLinkForm>) -> Response {
+    revoke_kind(LinkKind::Sign, s, owner_id, headers, form).await
+}
+
+pub async fn revoke_draft_link(
+    State(s): State<AppState>,
+    Path(owner_id): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<RevokeLinkForm>,
+) -> Response {
+    revoke_kind(LinkKind::Draft, s, owner_id, headers, form).await
+}
+
+async fn revoke_kind(kind: LinkKind, s: AppState, owner_id: String, headers: HeaderMap, form: RevokeLinkForm) -> Response {
+    if !valid_id(&owner_id) || !valid_id(&form.caller_id) {
+        return missing_member(&Shell::guest());
+    }
+    let token = match admin_gate(&s, &headers).await {
+        Ok((token, _)) => token,
+        Err(response) => return *response,
+    };
+    if !origin_ok(&headers, &s.expected_hostname) {
+        return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
+    }
+    let shell = admin_shell(&s).await;
+    if !form.confirm.as_deref().is_some_and(|confirm| spend_confirm(confirm, kind.revoke_action(), &owner_id, &form.caller_id, &token)) {
+        return confirm_refused(&shell);
+    }
+    let members = match members_or_503(&s, &shell) {
+        Ok(members) => members,
+        Err(response) => return *response,
+    };
+    match find_link(kind, members.clone(), &token, &owner_id, &form.caller_id).await {
         Ok(Some(_)) => {}
         Ok(None) => return confirm_refused(&shell),
         Err(error) => return members_error(error, &shell),
@@ -1474,8 +1699,14 @@ pub async fn revoke_link(State(s): State<AppState>, Path(owner_id): Path<String>
     let session = Secret::from_string(token);
     let caller = form.caller_id.clone();
     let oid = owner_id.clone();
-    match tokio::task::spawn_blocking(move || members.revoke_link(&session, &caller, &oid)).await {
-        Ok(Ok(())) => redirect(&format!("/app/admin/people/{}?done=link_revoked", html_escape(&owner_id))),
+    match tokio::task::spawn_blocking(move || kind.revoke(&*members, &session, &caller, &oid)).await {
+        Ok(Ok(())) => {
+            let done = match kind {
+                LinkKind::Sign => "link_revoked",
+                LinkKind::Draft => "draft_link_revoked",
+            };
+            redirect(&format!("/app/admin/people/{}?done={done}", html_escape(&owner_id)))
+        }
         Ok(Err(error)) => members_error(error, &shell),
         Err(_) => members_error(AuthError::Unavailable, &shell),
     }
@@ -1505,6 +1736,10 @@ pub fn routes() -> Router<AppState> {
         .route("/app/admin/people/{user_id}/share/devices/{device_id}/revoke", post(revoke_share_device).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/people/{user_id}/links/grant", post(grant_link).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/people/{user_id}/links/revoke", post(revoke_link).layer(DefaultBodyLimit::max(4096)))
+        .route("/app/admin/people/{user_id}/draft-links/confirm", get(draft_link_confirm))
+        .route("/app/admin/people/{user_id}/draft-links/grant/confirm", get(draft_grant_confirm))
+        .route("/app/admin/people/{user_id}/draft-links/grant", post(grant_draft_link).layer(DefaultBodyLimit::max(4096)))
+        .route("/app/admin/people/{user_id}/draft-links/revoke", post(revoke_draft_link).layer(DefaultBodyLimit::max(4096)))
 }
 
 #[cfg(test)]

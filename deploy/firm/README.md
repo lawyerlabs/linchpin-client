@@ -65,9 +65,17 @@ provide network isolation, initialization or recovery.
   `/opt/linchpin/staff-sign-module` when those features are enabled. The
   generated JS and WASM are built using the repository scripts. Its Sign mail
   transport is separate from Auth's mail adapter and still requires a suitable
-  configured transport.
-- `plugins`: pass the path of the JSON configuration file. This role is for dev
-  images only; it is not in the release contract.
+  configured transport. For Draft, configure `draft.editor_dir` as
+  `/opt/linchpin/draft-editor`. That folder is empty unless you build with
+  `--build-context draft-editor=FOLDER`; see [dev images](../../docs/operations/dev-images.md#draft-editor).
+- `plugins`: pass the path of the JSON configuration file. It is in release
+  schema 4 only.
+- `draft`: pass the path of the JSON configuration file. It is in release
+  schema 4 only. The service listens on loopback only, so it must share the
+  network namespace of Auth and `plugins`. Give it at least 2 GB of memory. Mount
+  `state_dir` as persistent storage; it holds all documents and their key. The
+  service starts its own program again for each Apply, so the container needs a
+  process limit above 1.
 - `auth`: pass `serve --config FILE` and any required admission options.
   Configure `email_delivery.smtp` for an SMTP relay. Mount its password as a
   runtime file when authentication is required. Auth also supports a

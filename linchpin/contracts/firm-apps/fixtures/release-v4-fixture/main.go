@@ -21,7 +21,8 @@ func main() {
       {"role": "init", "reference": "ghcr.io/lawyerlabs/linchpin/init@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"},
       {"role": "backup", "reference": "ghcr.io/lawyerlabs/linchpin/backup@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"},
       {"role": "tailscale", "reference": "ghcr.io/lawyerlabs/linchpin/tailscale@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"},
-      {"role": "plugins", "reference": "ghcr.io/lawyerlabs/linchpin/plugins@sha256:9999999999999999999999999999999999999999999999999999999999999999"}
+      {"role": "plugins", "reference": "ghcr.io/lawyerlabs/linchpin/plugins@sha256:9999999999999999999999999999999999999999999999999999999999999999"},
+      {"role": "draft", "reference": "ghcr.io/lawyerlabs/linchpin/draft@sha256:8888888888888888888888888888888888888888888888888888888888888888"}
     ],
     "payloads": [
       {"role": "setup", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},

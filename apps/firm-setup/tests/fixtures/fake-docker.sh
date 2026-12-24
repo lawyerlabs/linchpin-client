@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Stands in for Docker in the tests of src/stack.rs. State is in files in the stack folder:
+#   fake.running  the release that runs            fake.log  the calls
+#   fake.variables  the last word of each Compose call, and the app image that it got
+#   fake.bad      images that change data and fail fake.fail  calls that fail (one pattern a line)
+# The copy steps run for real, on the real folders.
+set -eu
+if [ "$1" = rm ]; then exit 0; fi
+if [ "$1" = volume ]; then
+  # fake.volume is the description of the one volume that exists.
+  if [ -e fake.volume ]; then if [ "$2" = ls ]; then echo test-stack_canlii-key; else cat fake.volume; fi; fi
+  exit
+fi
+if [ "$1" = run ]; then
+  rollback=
+  mounts=()
+  while [ "$1" != --entrypoint ]; do
+    case "$1" in
+      type=bind,source=*,target=/rollback) rollback=${1#type=bind,source=}; rollback=${rollback%,target=/rollback} ;;
+      type=bind,source=*,target=/live/*) mounts+=("${1#type=bind,source=}") ;;
+    esac
+    shift
+  done
+  step=
+  stack=${rollback%/.release/rollback}
+  script=${5}
+  case "$script" in *'rm -rf /rollback/data; mkdir'*) step=save ;; *-delete*) step=restore ;; *) step=discard ;; esac
+  echo "copy $step" >>"$stack/fake.log"
+  if [ -e "$stack/fake.fail" ] && grep -qx "copy $step" "$stack/fake.fail"; then exit 1; fi
+  live=$(mktemp -d)
+  trap 'rm -rf "$live"' EXIT
+  for mount in "${mounts[@]}"; do ln -s "${mount%,target=*}" "$live/${mount##*/live/}"; done
+  script=${script//\/live\//$live/}
+  /bin/sh -c "${script//\/rollback/$rollback}"
+  exit
+fi
+
+shift
+echo "$*" >>fake.log
+echo "${*: -1} ${LINCHPIN_RELEASE_APP_IMAGE-none}" >>fake.variables
+if [ -e fake.fail ] && grep -qxF -- "$*" fake.fail; then exit 1; fi
+value() { sed -n "s/^LINCHPIN_RELEASE_$1_IMAGE=//p" .env; }
+case "$*" in
+  "--profile * config --format json")
+    sed -e "s|@STACK@|$PWD|g" -e "s|@APP@|${LINCHPIN_RELEASE_APP_IMAGE-}|g" -e "s|@AUTH@|${LINCHPIN_RELEASE_AUTH_IMAGE-}|g" \
+      -e "s|@DIGEST@|@sha256:0|g" -e "s|@PLUGINS@|${LINCHPIN_RELEASE_PLUGINS_IMAGE-}|g" fake.project.json ;;
+  "config --services") printf '%s\n' edge app auth plugins ;;
+  "--profile * stop") rm -f fake.running ;;
+  up\ *)
+    app=$(value APP)
+    echo "${LINCHPIN_RELEASE_APP_IMAGE-}" >>fake.up-images
+    echo "$app" >>auth-state/started
+    if [ -e fake.bad ] && grep -qxF "$app" fake.bad; then
+      echo broken >auth-state/users.db
+      echo broken >plugins-vault-key/written-by-new-release
+      rm -r plugins-state/receipt
+      exit 1
+    fi
+    printf '%s\n' "$app" "$(value AUTH)" "$(value PLUGINS)" >fake.running ;;
+  "ps --all --format json")
+    if [ -e fake.running ]; then
+      { read -r app; read -r auth; read -r plugins; } <fake.running
+      echo '{"Service":"edge","State":"running","Health":"","Image":"nginx"}'
+      echo "{\"Service\":\"app\",\"State\":\"running\",\"Health\":\"healthy\",\"Image\":\"$app\"}"
+      echo "{\"Service\":\"auth\",\"State\":\"running\",\"Health\":\"healthy\",\"Image\":\"$auth\"}"
+      echo "{\"Service\":\"plugins\",\"State\":\"running\",\"Health\":\"healthy\",\"Image\":\"$plugins\"}"
+    fi ;;
+  *) echo "unexpected call: $*" >&2; exit 64 ;;
+esac

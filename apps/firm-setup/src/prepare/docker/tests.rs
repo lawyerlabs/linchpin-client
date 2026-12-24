@@ -75,6 +75,25 @@ fn local_command_capture_handles_inherited_pipe_timeout_overflow_and_failure() {
     assert_eq!(command::capture(shell("printf incomplete; exit 1"), Duration::from_secs(2)), Err(PullError));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fenced_command_ends_with_all_its_processes_or_reports_that_it_did_not() {
+    use command::{Failed, capture_fenced};
+    use std::{process::Command, time::Duration};
+
+    let lock = tempfile::NamedTempFile::new().unwrap();
+    let run = |script: &str| {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        capture_fenced(command, Duration::from_millis(200), lock.reopen().unwrap(), Duration::from_secs(1))
+    };
+    assert_eq!(run("printf ready"), Ok(b"ready".to_vec()));
+    assert_eq!(run("sleep 5 & wait"), Err(Failed { ended: true }));
+    assert_eq!(run("sleep 5 & exit 1"), Err(Failed { ended: true }));
+    // This process leaves the group, so it cannot be killed with it.
+    assert_eq!(run("setsid sleep 3 & wait"), Err(Failed { ended: false }));
+}
+
 #[test]
 fn rejects_invalid_references_before_invoking_docker() {
     for reference in [

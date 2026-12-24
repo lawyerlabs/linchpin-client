@@ -5,7 +5,7 @@
 //! and destination, and then uses the plugin service's single-use confirmation
 //! for exactly those request bytes. Plugin text is always shown as plain text.
 
-use super::plugins::{Page, Stop, Submitted, Undelivered, alert, deliver, valid_digest, valid_id};
+use super::plugins::{Page, Stop, Submitted, Undelivered, alert, deliver, is_draft, valid_digest, valid_id};
 use super::{AppState, Shell, exact_origin, gate, html_escape, missing, navigation, page, session_tag};
 use crate::plugins::{PluginExchange, PluginForward, Upstream};
 use crate::share::{ForwardError, Method, Reply};
@@ -123,7 +123,8 @@ impl Staff {
             setup_required: bool,
             revision: String,
         }
-        if !valid_id(package) {
+        // Draft has its own pages. It is not a plugin that staff run here.
+        if !valid_id(package) || is_draft(package) {
             return Err(self.stop(StatusCode::NOT_FOUND, "That plugin was not found."));
         }
         let wire: Wire = self.read(format!("{SERVICE}/{package}")).await?;
@@ -160,7 +161,7 @@ async fn list(State(s): State<AppState>, headers: HeaderMap) -> Page {
     let rows = usable
         .packages
         .iter()
-        .filter(|entry| valid_id(&entry.package))
+        .filter(|entry| valid_id(&entry.package) && !is_draft(&entry.package))
         .map(|entry| format!("<li><a href=\"{HOME}/{}\">{}</a> ({})</li>", entry.package, html_escape(&entry.label), entry.package))
         .collect::<String>();
     let body = if rows.is_empty() {

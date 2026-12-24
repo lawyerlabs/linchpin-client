@@ -207,13 +207,24 @@ fn v4_value() -> serde_json::Value {
     let mut value = v3_value();
     value["schema"] = 4.into();
     let mut images = value["images"].as_array().unwrap().clone();
-    images.push(serde_json::json!({"role": "plugins", "reference": format!("ghcr.io/lawyerlabs/linchpin/plugins@sha256:{}", "a".repeat(64))}));
+    for role in ["plugins", "draft"] {
+        images.push(serde_json::json!({"role": role, "reference": format!("ghcr.io/lawyerlabs/linchpin/{role}@sha256:{}", "a".repeat(64))}));
+    }
     value["images"] = images.into();
     value
 }
 
 fn v4_envelope(raw: &str) -> String {
     signed_with_context(raw, &test_signer(), b"linchpin-release-v4\0")
+}
+
+/// Each revision has its own image digest.
+pub(crate) fn synthetic_v4_release(revision: u64, release_id: &str) -> Vec<u8> {
+    let mut value = v4_value();
+    value["revision"] = revision.into();
+    value["release_id"] = release_id.into();
+    let raw = value.to_string().replace(&"a".repeat(64), &format!("{revision:064x}"));
+    v4_envelope(&raw).into_bytes()
 }
 
 pub(crate) fn synthetic_v4(state: &str) -> Vec<u8> {
@@ -479,25 +490,25 @@ fn trusted_key_ids_carry_their_public_key_fingerprint() {
 }
 
 #[test]
-fn v4_fixture_verifies_and_proposes_plugins() {
+fn v4_fixture_verifies_and_proposes_plugins_and_draft() {
     use crate::deployment;
     let raw = include_str!("../../../../linchpin/contracts/firm-apps/fixtures/release-v4-envelope.json");
     let release = verify(raw).unwrap();
     assert_eq!(release.manifest().release_id, "synthetic-stack-interop-v4");
-    assert_eq!(release.image_roles().len(), 7);
+    assert_eq!(release.image_roles().len(), 8);
     let artifact = deployment::propose_verified(&release, r"C:\FirmData", r"D:\FirmBackup").unwrap();
-    let plugins = artifact.services().iter().find(|s| s.name() == "plugins").unwrap();
-    assert_eq!(plugins.role(), "plugins");
-    assert!(
-        artifact.mounts().iter().any(|m| m.service() == "plugins"
-            && m.host() == r"C:\FirmData\plugins"
-            && m.container() == "/var/lib/linchpin/plugins"
-            && !m.read_only())
-    );
+    for name in ["plugins", "draft"] {
+        let service = artifact.services().iter().find(|s| s.name() == name).unwrap();
+        assert_eq!(service.role(), name);
+        assert!(artifact.mounts().iter().any(|m| m.service() == name
+            && m.host() == format!(r"C:\FirmData\{name}")
+            && m.container() == format!("/var/lib/linchpin/{name}")
+            && !m.read_only()));
+    }
 }
 
 #[test]
-fn v4_requires_exact_seven_ordered_roles() {
+fn v4_requires_exact_eight_ordered_roles() {
     let base = v4_value();
     let ok = v4_envelope(&base.to_string());
     assert!(verify_configured_test(ok.as_bytes()).is_ok());
@@ -520,6 +531,9 @@ fn v4_requires_exact_seven_ordered_roles() {
     let mut v = base.clone();
     v["images"][6]["role"] = "plugin".into();
     invalid.push(v); // renamed
+    let mut v = base.clone();
+    v["images"].as_array_mut().unwrap().swap(6, 7);
+    invalid.push(v); // draft before plugins
     for v in invalid {
         assert!(verify_configured_test(v4_envelope(&v.to_string()).as_bytes()).is_err(), "{v}");
     }

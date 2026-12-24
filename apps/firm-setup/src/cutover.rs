@@ -7,8 +7,8 @@
 //! acknowledging it, and make health checks external and bounded (including a
 //! timeout). An error or unknown result must never be reported as healthy.
 
-// Fixture orchestration only; not compiled into the installer.
-#[cfg(all(target_os = "linux", any(test, feature = "compose-rehearsal")))]
+// Used by `stack`. Not compiled into the Windows installer.
+#[cfg(target_os = "linux")]
 pub mod driver;
 pub mod journal;
 
