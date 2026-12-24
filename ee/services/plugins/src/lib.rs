@@ -106,34 +106,49 @@ impl Service {
     }
 
     pub fn open_with_app_keys(database: &Path, boundary: impl Boundary, app_keys: Vec<[u8; 32]>) -> Outcome<Self> {
-        let root = vault::root_for(database)?;
-        Self::open_inner(database, boundary, FileKeyVault::new(root), app_keys)
+        Self::open_inner(database, boundary, None, None, app_keys)
     }
 
     pub fn open_with_mount(database: &Path, boundary: impl Boundary, mount: &Path) -> Outcome<Self> {
-        let db_dir = vault::parent_of(database);
-        let root = vault::root_for(database)?;
-        vault::create_dir(&root)?;
-        vault::create_dir(mount)?;
-        let (vault_c, db_c, mount_c) = (
-            std::fs::canonicalize(&root).map_err(|_| Failure::Unavailable)?,
-            std::fs::canonicalize(db_dir).map_err(|_| Failure::Unavailable)?,
-            std::fs::canonicalize(mount).map_err(|_| Failure::Unavailable)?,
-        );
-        // The mounted folder must not expose the vault or the database.
-        if mount_c.starts_with(&vault_c) || vault_c.starts_with(&mount_c) || db_c.starts_with(&mount_c) {
-            return Err(Failure::Invalid);
-        }
-        Self::open_inner(database, boundary, FileKeyVault::with_mount(vault_c, mount_c), APP_PLUGIN_KEYS.iter().map(|(_, k)| *k).collect())
+        Self::open_with_folders(database, boundary, Some(mount), None)
     }
 
-    fn open_inner(database: &Path, boundary: impl Boundary, vault: FileKeyVault, app_keys: Vec<[u8; 32]>) -> Outcome<Self> {
+    /// `key_file` is the vault key. Without it, the key is beside the database.
+    pub fn open_with_folders(database: &Path, boundary: impl Boundary, mount: Option<&Path>, key_file: Option<&Path>) -> Outcome<Self> {
+        Self::open_inner(database, boundary, mount, key_file, APP_PLUGIN_KEYS.iter().map(|(_, k)| *k).collect())
+    }
+
+    fn open_vault(database: &Path, mount: Option<&Path>, key_file: Option<&Path>) -> Outcome<FileKeyVault> {
+        let root = vault::root_for(database)?;
+        let key_file = key_file.map_or_else(|| vault::default_key_file(database), Path::to_path_buf);
+        let real = |folder: &Path| {
+            vault::create_dir(folder)?;
+            std::fs::canonicalize(folder).map_err(|_| Failure::Unavailable)
+        };
+        let (root, database_folder, key_folder) = (real(&root)?, real(vault::parent_of(database))?, real(vault::parent_of(&key_file))?);
+        let mount = mount.map(real).transpose()?;
+        // A copy of the vault must not hold its key.
+        if key_folder.starts_with(&root) {
+            return Err(Failure::Invalid);
+        }
+        // The mounted folder must not expose the vault, its key or the database.
+        if let Some(mount) = &mount
+            && (mount.starts_with(&root) || [&root, &database_folder, &key_folder].iter().any(|folder| folder.starts_with(mount)))
+        {
+            return Err(Failure::Invalid);
+        }
+        FileKeyVault::open(root, mount, &key_file)
+    }
+
+    fn open_inner(database: &Path, boundary: impl Boundary, mount: Option<&Path>, key_file: Option<&Path>, app_keys: Vec<[u8; 32]>) -> Outcome<Self> {
+        let vault = Self::open_vault(database, mount, key_file)?;
         let store = Store::open(database)?;
         vault.cleanup_tmp()?;
         // A power loss can restore a deleted file; the install state decides.
         for package in store.removed_packages()? {
             vault.delete_package(&package)?;
         }
+        vault.seal_existing()?;
         if store.installed(vault::CANLII_PACKAGE)? && !store.key_changing(vault::CANLII_PACKAGE, vault::CANLII_SECRET)? {
             vault.project_existing()?;
         } else {
@@ -476,7 +491,7 @@ impl Service {
             return Err(Failure::NotFound);
         }
         // Repeating an unfinished change succeeds even when the file is already gone.
-        if !self.vault.has(package, secret)? && !self.store.key_changing(package, secret)? {
+        if !self.vault.has_file(package, secret)? && !self.store.key_changing(package, secret)? {
             return Err(Failure::NotFound);
         }
         self.store.begin_key_change(&actor, package, secret, "key_delete_requested")?;

@@ -11,7 +11,10 @@ after the service closes), `module-receipt`, and the files under
 `plugin-keys/<sha256(package)>-<sha256(secret)>` (folders 0700, files 0600).
 `plugin-keys/service.lock` is an empty lock, not state, and is excluded. The
 CanLII projection folder is a copy recreated at startup, so it is not
-archived.
+archived. The files under `plugin-keys/` are encrypted. The vault key
+(`plugin-vault.key`, or `vault_key_file`) is not in the archive: the operator
+keeps a separate copy and puts it back before the first start. Without it, the
+administrator saves the plugin keys again.
 
 ## Library changes (`deploy/firm/backup`)
 

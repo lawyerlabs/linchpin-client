@@ -1,6 +1,8 @@
 //! Per-package provider-key vault. Keys are never stored in SQLite, never logged,
 //! and never returned. Files are named by hash (no package-controlled paths),
-//! written atomically with owner-only permissions.
+//! encrypted with the vault key and written atomically with owner-only permissions.
+//! The vault key is a file outside the vault folder, so a copy of the folder alone
+//! does not show a key.
 //! The backend bearer is a distinct credential-file secret and is never
 //! accepted, stored, or compared here.
 //!
@@ -9,9 +11,11 @@
 //! directory that only the operator-started CanLII container bind-mounts
 //! read-only at `/run/plugin-keys` with `CANLII_API_KEY_FILE=/run/plugin-keys/canlii`.
 //! The container user ID must equal the owner of the key file. No other package or secret is ever
-//! projected, and no generic host-volume feature exists.
+//! projected, and no generic host-volume feature exists. The projected copy is plain text,
+//! so that directory must be in memory (tmpfs). Startup writes the copy again.
 use crate::{Failure, Outcome};
 use linchpin_plugin_contract::sha256_hex;
+use linchpin_sealed_store::{Cipher, StoreError, load_or_create_key, read_capped, remove_leftovers};
 use std::{
     fs,
     io::Write,
@@ -78,7 +82,7 @@ fn is_canlii_mount(package: &str, secret: &str) -> bool {
     package == CANLII_PACKAGE && secret == CANLII_SECRET
 }
 
-fn write_atomic(path: &PathBuf, value: &str) -> Outcome<()> {
+fn write_atomic(path: &PathBuf, value: &[u8]) -> Outcome<()> {
     let tmp = path.with_extension("tmp");
     let result = (|| -> std::io::Result<()> {
         let mut file = fs::File::create(&tmp)?;
@@ -87,7 +91,7 @@ fn write_atomic(path: &PathBuf, value: &str) -> Outcome<()> {
             use std::os::unix::fs::PermissionsExt;
             file.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
-        file.write_all(value.as_bytes())?;
+        file.write_all(value)?;
         file.sync_all()?;
         fs::rename(&tmp, path)?;
         sync_dir(parent_of(path))
@@ -108,8 +112,14 @@ fn ensure_dir(path: &PathBuf) -> Outcome<()> {
     Ok(())
 }
 
+const VALUE_LIMIT: usize = 4096;
+/// More than a sealed value of the largest size.
+const RECORD_LIMIT: usize = VALUE_LIMIT + 64;
+/// First byte of a sealed record. A plain-text key has only printable characters, so it never starts with it.
+const SEALED: u8 = 1;
+
 pub fn validate_value(value: &str) -> Outcome<()> {
-    if value.is_empty() || value.len() > 4096 || !value.bytes().all(|b| b.is_ascii_graphic()) {
+    if value.is_empty() || value.len() > VALUE_LIMIT || !value.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(Failure::Invalid);
     }
     Ok(())
@@ -118,15 +128,78 @@ pub fn validate_value(value: &str) -> Outcome<()> {
 pub struct FileKeyVault {
     root: PathBuf,
     mount: Option<PathBuf>,
+    cipher: Cipher,
+}
+
+/// The vault key beside the database, used when the configuration names no other file.
+pub(crate) fn default_key_file(database: &Path) -> PathBuf {
+    parent_of(database).join("plugin-vault.key")
+}
+
+/// The file name is the hash of the package and the secret, so a record opens only in its own place.
+fn record_context(path: &Path) -> Vec<u8> {
+    let mut context = b"linchpin-plugin-key-v1\0".to_vec();
+    context.extend_from_slice(path.file_name().unwrap_or_default().as_encoded_bytes());
+    context
 }
 
 impl FileKeyVault {
-    pub fn new(root: PathBuf) -> Self {
-        Self { root, mount: None }
+    /// Loads the vault key, or makes it on the first start. The caller holds the state lock.
+    pub(crate) fn open(root: PathBuf, mount: Option<PathBuf>, key_file: &Path) -> Outcome<Self> {
+        let folder = parent_of(key_file);
+        remove_leftovers(folder, ".tmp-key-").map_err(|_| Failure::Unavailable)?;
+        let key = load_or_create_key(key_file, folder).map_err(|error| {
+            eprintln!("plugin vault key: {error}");
+            Failure::Unavailable
+        })?;
+        Ok(Self { root, mount, cipher: Cipher::new(&key) })
     }
-    pub fn with_mount(root: PathBuf, mount: PathBuf) -> Self {
-        Self { root, mount: Some(mount) }
+
+    /// The saved value. `None` if there is none, or if the vault key does not open it: the administrator then
+    /// saves the plugin key again.
+    fn read(&self, path: &Path) -> Outcome<Option<String>> {
+        if !has_content(path)? {
+            return Ok(None);
+        }
+        let opened = read_capped(path, RECORD_LIMIT).and_then(|record| self.cipher.open(&record, &record_context(path)));
+        match opened {
+            Ok(value) => Ok(String::from_utf8(value.to_vec()).ok()),
+            Err(StoreError::NotFound | StoreError::Corrupt | StoreError::TooLarge) => Ok(None),
+            Err(_) => Err(Failure::Unavailable),
+        }
     }
+
+    fn write(&self, path: &PathBuf, value: &str) -> Outcome<()> {
+        let record = self.cipher.seal(value.as_bytes(), &record_context(path)).map_err(|_| Failure::Unavailable)?;
+        write_atomic(path, &record)
+    }
+
+    /// Encrypts keys that an earlier version saved as plain text, and reports records that do not open.
+    pub(crate) fn seal_existing(&self) -> Outcome<()> {
+        for path in self.entries()? {
+            let saved = path.file_name().is_some_and(|name| name != "service.lock")
+                && fs::symlink_metadata(&path).is_ok_and(|file| file.is_file() && file.len() > 0);
+            if !saved {
+                continue;
+            }
+            let raw = match read_capped(&path, RECORD_LIMIT) {
+                Ok(raw) => raw,
+                Err(StoreError::TooLarge) => continue,
+                Err(_) => return Err(Failure::Unavailable),
+            };
+            if raw.first() == Some(&SEALED) {
+                if self.read(&path)?.is_none() {
+                    eprintln!("a saved plugin key does not open with the vault key: save the plugin key again");
+                }
+            } else if let Some(value) = std::str::from_utf8(&raw).ok().map(|value| value.trim_end_matches(['\r', '\n']))
+                && validate_value(value).is_ok()
+            {
+                self.write(&path, value)?;
+            }
+        }
+        Ok(())
+    }
+
     fn file(&self, package: &str, secret: &str) -> PathBuf {
         self.root.join(format!("{}-{}", sha256_hex(package.as_bytes()), sha256_hex(secret.as_bytes())))
     }
@@ -136,7 +209,7 @@ impl FileKeyVault {
     fn project(&self, value: &str) -> Outcome<()> {
         if let Some(dir) = &self.mount {
             ensure_dir(dir)?;
-            write_atomic(&dir.join(CANLII_MOUNT_FILE), value)?;
+            write_atomic(&dir.join(CANLII_MOUNT_FILE), value.as_bytes())?;
         }
         Ok(())
     }
@@ -198,10 +271,15 @@ impl FileKeyVault {
             self.project(value)?;
         }
         ensure_dir(&self.root)?;
-        write_atomic(&self.file(package, secret), value)
+        self.write(&self.file(package, secret), value)
     }
-    pub(crate) fn has(&self, package: &str, secret: &str) -> Outcome<bool> {
+    /// Also true for a record that does not open, so that it can be deleted.
+    pub(crate) fn has_file(&self, package: &str, secret: &str) -> Outcome<bool> {
         has_content(&self.file(package, secret))
+    }
+    /// True only for a key that can be used.
+    pub(crate) fn has(&self, package: &str, secret: &str) -> Outcome<bool> {
+        Ok(self.read(&self.file(package, secret))?.is_some())
     }
     pub(crate) fn delete(&self, package: &str, secret: &str) -> Outcome<()> {
         // Unproject first: a failed unproject must not leave a deleted key
@@ -226,13 +304,10 @@ impl FileKeyVault {
         if self.mount.is_none() {
             return Ok(());
         }
-        if !self.has(CANLII_PACKAGE, CANLII_SECRET)? {
-            return self.unproject();
+        match self.read(&self.file(CANLII_PACKAGE, CANLII_SECRET))? {
+            Some(value) => self.project(&value),
+            None => self.unproject(),
         }
-        let value = fs::read_to_string(self.file(CANLII_PACKAGE, CANLII_SECRET)).map_err(|_| Failure::Unavailable)?;
-        let value = value.trim_end_matches(['\r', '\n']);
-        validate_value(value)?;
-        self.project(value)
     }
 }
 

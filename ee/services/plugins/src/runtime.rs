@@ -37,6 +37,10 @@ pub struct Config {
     /// `firm.canlii`/`api_key` there; nothing else is projected.
     #[serde(default)]
     pub canlii_key_mount: Option<PathBuf>,
+    /// The key that encrypts saved plugin keys. The service makes it on the first start.
+    /// Without this value, it is `plugin-vault.key` beside the database.
+    #[serde(default)]
+    pub vault_key_file: Option<PathBuf>,
     #[serde(default)]
     pub draft: Option<DraftConfig>,
 }

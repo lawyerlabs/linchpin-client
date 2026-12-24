@@ -73,5 +73,6 @@ The certificate is valid for 90 days. Do both steps again before it expires.
 ## Update, stop and delete
 
 - Update: `docker compose pull && docker compose up -d --wait`. The `dev` tag moves with each successful build.
+- A stack from before the key encryption: make a new stack. The old `compose.dev.yaml` still keeps the plain-text CanLII key copy on the disk.
 - Stop: `docker compose down`. The data stays in the folder.
 - Delete: remove the Tailscale address, stop the stack, then delete the folder.
