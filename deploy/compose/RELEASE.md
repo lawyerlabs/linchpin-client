@@ -87,7 +87,7 @@ If the power loss was during the first installation, `recover` restores the data
 - The stack must have `auth`, `app` and `plugins`. The [guided setup](DESKTOP.md) has no plugin service yet.
 - The tool starts each service in the stack files, for example the CanLII backend. It updates only the Linchpin services.
 - It does not use the backup, init or Tailscale images of the release. It only downloads and checks them.
-- Services can use only folders, `tmpfs` and one Docker volume: the CanLII key in memory, as in the test stack. The tool refuses other volumes, `secrets`, `configs` and `volumes_from`.
+- Services can use only folders, `tmpfs` and one Docker volume: the CanLII key in memory, as in the test stack. A `tmpfs` cannot be in a mounted folder. The tool refuses other volumes, `secrets`, `configs` and each Compose service field that it does not know.
 - No data folder can be in another one. No service can use a file in `.release`. Each file and folder that a service uses must exist.
 - The plugin database must be in the plugin data folder. The data must not contain symbolic links.
 - It does not make the encrypted firm backup before an update.

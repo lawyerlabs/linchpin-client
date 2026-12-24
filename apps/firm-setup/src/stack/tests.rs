@@ -2,7 +2,7 @@ use super::*;
 use crate::release::tests::{synthetic_v3_release, synthetic_v4_release, verify_synthetic};
 
 const PROJECT: &str = r#"{"name": "test-stack", "services": {
-  "edge": {"image": "nginx@DIGEST@", "volumes": [{"type": "bind", "source": "@STACK@/edge.conf", "target": "/etc/edge.conf", "read_only": true}]},
+  "edge": {"image": "nginx@DIGEST@", "restart": "unless-stopped", "tmpfs": ["/tmp"], "volumes": [{"type": "bind", "source": "@STACK@/edge.conf", "target": "/etc/edge.conf", "read_only": true}]},
   "app": {"image": "@APP@"},
   "auth": {"image": "@AUTH@", "volumes": [{"type": "bind", "source": "@STACK@/auth-state", "target": "/instance/state"}]},
   "init": {"image": "@AUTH@", "volumes": [{"type": "bind", "source": "@STACK@/app-config", "target": "/instance/app"}]},
@@ -299,13 +299,22 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
         refused(&fixture, Error::Stack(separate), true);
     }
     let end = r#""volumes": {"canlii-key""#;
-    let edge = r#""image": "nginx@DIGEST@", "volumes": ["#;
+    let edge = r#""tmpfs": ["/tmp"], "volumes": ["#;
+    let field = "a service has a Compose field that the tool does not support";
+    let memory = "a tmpfs is in a mounted folder, or a mount path is not absolute";
+    let plugins = r#""image": "@PLUGINS@", "#;
+    let state = r#"{"type": "bind", "source": "@STACK@/plugins-state""#;
     let known = "services can use only folders, tmpfs and the memory volume of the plugin key";
     for (from, to, reason) in [
         // These can replace the checked plugin configuration.
         (end, format!(r#""secrets": {{"s": {{"file": "@STACK@/edge.conf"}}}}, {end}"#), known),
         (end, format!(r#""configs": {{"c": {{"content": "x"}}}}, {end}"#), known),
-        (edge, format!(r#""volumes_from": ["auth"], {edge}"#), known),
+        (edge, format!(r#""volumes_from": ["auth"], {edge}"#), field),
+        (edge, format!(r#""post_start": [], {edge}"#), field),
+        // The memory disk hides the database, which is lost when the service stops.
+        (plugins, format!(r#""tmpfs": ["/tmp", "/instance/state/db:size=1m"], {plugins}"#), memory),
+        (plugins, format!(r#""tmpfs": ["/tmp/../instance/state"], {plugins}"#), memory),
+        (state, format!(r#"{{"type": "tmpfs", "target": "/instance/state/db"}}, {state}"#), memory),
         // The volume can already exist with other options, or it can have no name.
         (edge, format!(r#"{edge}{{"type": "volume", "source": "other", "target": "/x"}}, "#), known),
         (edge, format!(r#"{edge}{{"type": "volume", "target": "/x"}}, "#), known),
@@ -401,6 +410,18 @@ fn stop_and_start_keep_the_installed_release() {
     assert_eq!(fixture.stack.check().err(), Some(Error::Unhealthy));
     assert_eq!(fixture.stack.start_installed(), Ok(()));
     fixture.assert_in_service(1);
+}
+
+#[test]
+fn a_start_gives_the_signed_images_to_compose_directly() {
+    let fixture = Fixture::installed();
+    fixture.write("fake.up-images", "");
+    assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
+    fixture.make_bad(3);
+    assert_eq!(fixture.update(3), Ok(Updated::RolledBack));
+    assert_eq!(fixture.stack.start_installed(), Ok(()));
+    assert_eq!(fixture.stack.recover(), Ok(Recovered::Installed));
+    assert_eq!(fixture.read("fake.up-images"), [2, 3, 2, 2, 2].map(|revision| app(revision) + "\n").concat());
 }
 
 #[test]

@@ -70,6 +70,27 @@ const DATA: [(&str, &str); 4] =
 /// other folder holds a plain-text key in memory.
 const NOT_COPIED: [(&str, &str); 2] = [("plugins", "/instance/vault-key"), ("plugins", "/instance/canlii-key")];
 
+/// The other Compose fields that a service can have. They change neither its program nor the place
+/// of its files. Each other field is refused, because it could do that.
+const HARMLESS: [&str; 16] = [
+    "cap_drop",
+    "depends_on",
+    "environment",
+    "extra_hosts",
+    "healthcheck",
+    "init",
+    "logging",
+    "network_mode",
+    "networks",
+    "ports",
+    "profiles",
+    "pull_policy",
+    "read_only",
+    "restart",
+    "security_opt",
+    "user",
+];
+
 // `cp`, `find` and `diff` are in the release images. Every step checks all folders before it changes one.
 // SAVE refuses a symbolic link in the data, because the files behind it are not copied.
 // `sync -f` waits only for the disk of that folder. A plain `sync` also waits for each other disk.
@@ -561,11 +582,13 @@ impl Stack {
         replace(&self.records().join(INSTALLED), envelope)
     }
 
-    /// Pin the images of the release first, so that the services can never start with other images
-    /// than the ones that were checked.
+    /// Pin the images of the release first, and give them to Compose in the same way as for the
+    /// check. Thus another line in `.env` cannot select other images than the ones that were checked.
     fn start(&self, release: &VerifiedRelease) -> Result<(), PullError> {
         self.pin(release).map_err(|_| PullError)?;
-        self.compose(&["up", "--detach", "--no-build", "--pull", "missing", "--wait", "--wait-timeout", "180"], START).map(drop)
+        let mut command = self.command();
+        command.envs(variables(release)).args(["up", "--detach", "--no-build", "--pull", "missing", "--wait", "--wait-timeout", "180"]);
+        self.run(command, START).map(drop)
     }
 
     /// Every service must run. The required services must also be healthy and have the signed image.
@@ -739,7 +762,9 @@ struct Service {
     #[serde(default)]
     volumes: Vec<Volume>,
     #[serde(default)]
-    volumes_from: Vec<IgnoredAny>,
+    tmpfs: Vec<String>,
+    #[serde(flatten)]
+    other: BTreeMap<String, IgnoredAny>,
 }
 
 /// The part of the plugin service configuration that says where the data and the keys are.
@@ -824,15 +849,31 @@ impl Project {
     }
 
     /// Only mounts with a known place are safe. A secret, a configuration or a mount of another
-    /// container can replace a checked file, and any other volume can be a second name of a folder.
+    /// container can replace a checked file, and each other volume can be a second name of a folder.
     fn check_mounts(&self, key_volume: Option<&str>) -> Result<(), Error> {
         let known = |volume: &Volume| match volume.kind.as_str() {
             "bind" | "tmpfs" => true,
             "volume" => key_volume.is_some() && self.volumes.get(&volume.source).map(|volume| volume.name.as_str()) == key_volume,
             _ => false,
         };
-        let services = self.services.values().all(|service| service.volumes_from.is_empty() && service.volumes.iter().all(known));
-        if services && self.secrets.is_empty() && self.configs.is_empty() {
+        if self.services.values().flat_map(|service| service.other.keys()).any(|field| !HARMLESS.contains(&field.as_str())) {
+            return Err(Error::Stack("a service has a Compose field that the tool does not support"));
+        }
+        // A memory disk in a mounted folder hides a part of the data, which is lost at each stop.
+        let visible = |service: &Service| {
+            let normal = |path: &Path| path.is_absolute() && path.components().all(|part| matches!(part, Component::RootDir | Component::Normal(_)));
+            let (memory, mounts): (Vec<_>, Vec<_>) = service.volumes.iter().partition(|volume| volume.kind == "tmpfs");
+            let options = service.tmpfs.iter().map(|entry| entry.split(':').next().unwrap_or_default());
+            mounts.iter().all(|mount| normal(Path::new(&mount.target)))
+                && options
+                    .chain(memory.iter().map(|volume| volume.target.as_str()))
+                    .map(Path::new)
+                    .all(|memory| normal(memory) && !mounts.iter().any(|mount| memory.starts_with(&mount.target)))
+        };
+        if !self.services.values().all(visible) {
+            return Err(Error::Stack("a tmpfs is in a mounted folder, or a mount path is not absolute"));
+        }
+        if self.services.values().flat_map(|service| &service.volumes).all(known) && self.secrets.is_empty() && self.configs.is_empty() {
             Ok(())
         } else {
             Err(Error::Stack("services can use only folders, tmpfs and the memory volume of the plugin key"))

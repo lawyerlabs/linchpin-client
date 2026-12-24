@@ -46,6 +46,7 @@ case "$*" in
   stop) rm -f fake.running ;;
   up\ *)
     app=$(value APP)
+    echo "${LINCHPIN_RELEASE_APP_IMAGE-}" >>fake.up-images
     echo "$app" >>auth-state/started
     if [ -e fake.bad ] && grep -qxF "$app" fake.bad; then
       echo broken >auth-state/users.db
