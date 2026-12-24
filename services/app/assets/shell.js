@@ -512,7 +512,7 @@
 
     var session = share.dataset.sessionTag;
     delete share.dataset.sessionTag;
-    var paths = new Set(['/app/', '/app/share', '/app/share/sent', '/app/sign', '/app/capture', '/app/admin', '/app/settings', '/app/profile']);
+    var paths = new Set(['/app/', '/app/search', '/app/share', '/app/share/sent', '/app/sign', '/app/capture', '/app/admin', '/app/settings', '/app/profile']);
     var retained = new Map();
     var current = '/app/share';
     var switching = false;

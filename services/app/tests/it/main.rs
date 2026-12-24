@@ -325,6 +325,7 @@ async fn staff_shell_routes_and_profile_plan_entry() {
         ("/app/share", "/app/share"),
         ("/app/settings", "/app/settings"),
         ("/app/profile", "/app/profile"),
+        ("/app/search", "/app/search"),
     ] {
         let request = Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
         let response = routes(make_staff_state()).oneshot(request).await.unwrap();
@@ -336,7 +337,7 @@ async fn staff_shell_routes_and_profile_plan_entry() {
         assert!(!body.contains("<span class=\"brand\""), "{path}");
         assert!(body.contains(&format!("href=\"{active}\" aria-current=\"page\"")), "{path}");
         let rail = body.split("</nav>").next().unwrap();
-        let positions: Vec<_> = [">Home</span>", ">Sign</span>", ">Share</span>", ">Settings</span>", ">Profile</span>"]
+        let positions: Vec<_> = [">Home</span>", ">Search</span>", ">Sign</span>", ">Share</span>", ">Settings</span>", ">Profile</span>"]
             .iter()
             .map(|label| rail.find(label).unwrap())
             .collect();
