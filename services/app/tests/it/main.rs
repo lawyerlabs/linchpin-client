@@ -2342,7 +2342,8 @@ mod firm_name {
         std::fs::write(dir.join("firm-settings.bin"), b"not a record").unwrap();
         let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
         assert!(body.contains("Unavailable"));
-        assert!(!body.contains("Not set"));
+        assert!(body.contains("Firm name (Editable): <strong>Unavailable</strong>"));
+        assert!(!body.contains("Firm name not set"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -3258,6 +3259,7 @@ mod people {
     async fn admin_list_escapes_names() {
         let fake = Arc::new(Fake::default());
         let (s, body) = send(state(true, &fake), call("GET", "/app/admin/people", "", None)).await;
+        assert!(body.contains("tabindex=\"0\"><table>"), "the table must scroll inside the page on a phone");
         assert_eq!(s, StatusCode::OK);
         assert!(body.contains("a@example.invalid") && body.contains("Ada &lt;b&gt;") && !body.contains("Ada <b>"));
     }

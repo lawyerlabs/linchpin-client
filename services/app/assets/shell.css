@@ -241,6 +241,8 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 }
 
 :where(table) { border-collapse: collapse; }
+/* A wide table scrolls by itself, so the page fits a phone. */
+.table-scroll { overflow-x: auto; }
 :where(th, td) { padding: 8px 12px; text-align: start; border-bottom: 1px solid var(--line-border); }
 
 /* Reduced motion: remove nonessential transitions, animations and smooth scroll. */

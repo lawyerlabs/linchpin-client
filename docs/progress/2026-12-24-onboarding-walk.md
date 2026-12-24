@@ -16,6 +16,9 @@ synthetic Tailscale device and a virtual passkey. These faults were corrected:
 - **Sign, Share and Home** sent staff to desktop apps or offered tasks that the
   server cannot do. They now say what is not set up.
 - **People and Email** now warn when Auth sends no sign-in email.
+- **New-device policy.** A refusal now says that another administrator must be
+  signed in.
+- **People** now fits a phone. Its tables scroll inside the page.
 - Admin pages show UTC times, not Unix seconds.
 
 Not covered: Windows, Mac, a real passkey device, and Sign, Share or plans.
