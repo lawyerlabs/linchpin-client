@@ -142,8 +142,7 @@ def measure(browser, module_dir, pdf, pages):
     page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(origin + "/") else r.abort())
     try:
         page.goto(origin + "/app/sign")
-        page.locator("#sign-workspace").wait_for(state="visible", timeout=30000)
-        page.locator("#sign-status").get_by_text("Draft list refreshed.").wait_for()
+        sb.ready(page)
         page.evaluate(PROBE)
         page.evaluate(f"void (window.__w = __waitLabel('Page 1 of {pages}'))")
         page.locator("#sign-file").set_input_files({"name": "synthetic.pdf", "mimeType": "application/pdf", "buffer": pdf})

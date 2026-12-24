@@ -87,7 +87,7 @@ button { min-height: var(--size-control-md); padding: 8px 12px; }
 .app-rail .rail-account { margin-top: auto; }
 .app-rail .firm-name { margin: 0; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
 .app-rail li nav ul { gap: 0; margin: 4px 0 4px 1.1rem; padding-inline-start: 8px; border-inline-start: 1px solid var(--line-border); }
-.app-rail .rail-account nav a { min-height: 2.25rem; }
+.app-rail li nav ul a { min-height: 2.25rem; }
 .app-rail[data-rail="closed"] li nav { display: none; }
 .app-rail[data-rail="closed"] .rail-head { justify-content: center; }
 .app-rail[data-rail="closed"] :is(a, .rail-toggle) { flex-direction: column; justify-content: center; gap: 2px; padding: 4px 0; font-size: var(--type-caption-size); text-align: center; }
@@ -243,6 +243,18 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 :where(table) { border-collapse: collapse; }
 /* A wide table scrolls by itself, so the page fits a phone. */
 .table-scroll { overflow-x: auto; }
+/* Lists of work: readable names first, and a filter that wraps on narrow screens. */
+.list-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.list-filter p { margin: 0; }
+.list-filter label { display: block; margin-bottom: 4px; }
+.list-table { width: 100%; background: var(--surface-page); }
+.list-table tbody th { font-weight: 500; overflow-wrap: anywhere; min-width: 10rem; }
+.list-table td { white-space: nowrap; }
+@media (max-width: 700px) {
+  .list-table :is(th, td) { padding-inline: 6px; }
+  .list-table tbody th { min-width: 6rem; }
+  .list-table td { white-space: normal; }
+}
 :where(th, td) { padding: 8px 12px; text-align: start; border-bottom: 1px solid var(--line-border); }
 
 /* Reduced motion: remove nonessential transitions, animations and smooth scroll. */

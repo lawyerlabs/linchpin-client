@@ -288,6 +288,9 @@ pub fn routes(state: AppState) -> Router {
         .route("/app/admin/{product}/activate", post(activate).layer(DefaultBodyLimit::max(8192)))
         .merge(capture::routes(state.clone()))
         .route("/app/sign", get(sign_frame))
+        .route("/app/sign/drafts", get(sign::lists::drafts).post(sign::lists::drafts_filtered).layer(DefaultBodyLimit::max(4096)))
+        .route("/app/sign/records", get(sign::lists::records).post(sign::lists::records_filtered).layer(DefaultBodyLimit::max(4096)))
+        .route("/app/sign/records/{id}/delete", get(sign::lists::delete_confirm).post(sign::lists::delete).layer(DefaultBodyLimit::max(1024)))
         .route("/app/sign/boot.js", get(sign_asset))
         .route("/app/sign/sign.js", get(sign_asset))
         .route("/app/sign/sign_bg.wasm", get(sign_asset))
@@ -1049,15 +1052,25 @@ struct Shell {
     /// This server can share files, and request signatures.
     share: bool,
     sign: bool,
+    /// Sign keeps saved drafts, and filed records, on this server.
+    drafts: bool,
+    records: bool,
 }
 
 impl Shell {
     fn guest() -> Self {
-        Self { firm: FirmName::NotConfigured, plugins: false, share: false, sign: false }
+        Self { firm: FirmName::NotConfigured, plugins: false, share: false, sign: false, drafts: false, records: false }
     }
 
     fn new(s: &AppState, firm: FirmName) -> Self {
-        Self { firm, plugins: s.plugins.as_ref().is_some_and(|plugins| plugins.staff_visible()), share: s.share.is_some(), sign: s.sign.is_some() }
+        Self {
+            firm,
+            plugins: s.plugins.as_ref().is_some_and(|plugins| plugins.staff_visible()),
+            share: s.share.is_some(),
+            sign: s.sign.is_some(),
+            drafts: s.sign.as_ref().is_some_and(|sign| sign.drafts.is_some()),
+            records: s.sign.as_ref().is_some_and(|sign| sign.records.is_some()),
+        }
     }
 
     async fn read(s: &AppState) -> Self {
@@ -2084,6 +2097,20 @@ fn html(status: StatusCode, body: String) -> Response {
         .into_response()
 }
 
+/// Sign's places, shown below Sign in the open rail. The app link itself marks the open request.
+fn sign_nav(current: &str, shell: &Shell) -> String {
+    let link = |href: &str, label: &str| {
+        let here = if href == current { " aria-current=\"page\"" } else { "" };
+        format!("<li><a href=\"{href}\"{here}>{label}</a></li>")
+    };
+    format!(
+        "<nav aria-label=\"Sign\"><ul>{}{}{}</ul></nav>",
+        link("/app/sign", "New request"),
+        link("/app/sign/drafts", "Drafts"),
+        if shell.records { link("/app/sign/records", "Filed records") } else { String::new() },
+    )
+}
+
 /// The signed-in shell: skip link, rail, live region and update prompt around
 /// `main`. `current` names the rail destination: an app id, or an admin path
 /// that also opens the Settings sections. A page behind `admin_gate` passes its
@@ -2091,12 +2118,14 @@ fn html(status: StatusCode, body: String) -> Response {
 fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &str) -> Response {
     let sections = if current.starts_with("/app/admin") || current == "/app/settings" { admin_nav(current) } else { String::new() };
     let in_settings = !sections.is_empty() || current == "admin";
+    let in_sign = current == "sign" || current.starts_with("/app/sign/");
+    let sign_places = if in_sign && shell.drafts { sign_nav(current, shell) } else { String::new() };
     // The rail starts open where people look for work, and closed around an open item.
     let (rail, kind) = if matches!(current, "sign" | "share") { ("closed", "item") } else { ("open", "list") };
     let link = |id: &str, href: &str, label: &str, places: &str| {
         let here = if id == current || href == current {
             " aria-current=\"page\""
-        } else if id == "settings" && in_settings {
+        } else if (id == "settings" && in_settings) || (id == "sign" && in_sign) {
             " class=\"rail-active\""
         } else {
             ""
@@ -2146,7 +2175,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <main id=\"main\" class=\"product-main\" tabindex=\"-1\">{body}</main>\
              </div></body></html>",
             link("home", "/app/", "Home", ""),
-            link("sign", "/app/sign", "Sign", ""),
+            link("sign", "/app/sign", "Sign", &sign_places),
             link("share", "/app/share", "Share", ""),
             if shell.plugins { link("plugins", "/app/plugins", "Plugins", "") } else { String::new() },
             link("settings", "/app/settings", "Settings", &sections),

@@ -19,6 +19,7 @@ mod firm_details;
 mod plugin_pages;
 mod plugins;
 mod sign_drafts;
+mod sign_lists;
 mod sign_poller;
 mod sign_records;
 
@@ -511,8 +512,7 @@ async fn sign_configured_serves_workspace_and_module() {
     let at = |needle: &str| body.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
     assert!(at("<summary>Request</summary>") < at("<summary>Document</summary>"));
     assert!(at("<summary>Document</summary>") < at("id=\"sign-thumbnails\""));
-    assert!(at("id=\"sign-thumbnails\"") < at("id=\"sign-draft-controls\""));
-    assert!(body.contains("id=\"sign-refresh\"") && body.contains("id=\"sign-drafts\""));
+    assert!(!body.contains("id=\"sign-drafts\"") && !body.contains("id=\"sign-records\""), "saved work is listed on its own pages");
     assert!(body.contains("data-workspace-name=\"Sign\"") && !body.contains("<summary>Drafts</summary>"));
     assert!(body.contains("role=\"group\" aria-label=\"Field placement canvas\"") && !body.contains("role=\"application\""));
     assert!(!body.contains("not available yet"));
@@ -2411,7 +2411,7 @@ mod sign_relay {
 
     pub(super) struct Auth {
         exchange: Mutex<Option<AuthResult<SignIdentity>>>,
-        refusal: Mutex<Option<(SignOperation, Phase, AdmissionError)>>,
+        pub(super) refusal: Mutex<Option<(SignOperation, Phase, AdmissionError)>>,
         calls: Mutex<Vec<(SignOperation, Phase, String, String)>>,
     }
 
