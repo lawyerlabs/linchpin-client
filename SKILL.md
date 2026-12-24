@@ -155,10 +155,11 @@ on a pilot before relying on it.
 If either fails, read the systemd journal and report the failed step.
 - Compose: the `setup` profile completed once; normal startup is up;
 loopback ports respond as configured.
-- Docker Desktop: run the guide's in-container health and Serve
-checks; the Serve output must show `/` to `127.0.0.1:8080` and
-`/app/` to `127.0.0.1:7000/app/` on the recorded hostname, with no
-Funnel.
+- Docker Desktop: run the commands in the guide's "Check the stack"
+section. The staff device must show `/` to `127.0.0.2:8080` and
+`/app/` to `127.0.0.2:7000/app/` on the recorded hostname, with no
+Funnel. If Share is set up, the separate `-share` device must show
+Funnel on, for `/s/`, `/v1/shares/` and `/assets/` only.
 - With Serve configured: confirm both HTTPS routes respond from the
 tailnet, then ask the admin to open the reported URL and finish
 sign-in in their browser. Confirm the signed-in app opens at

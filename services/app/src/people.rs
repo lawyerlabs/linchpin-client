@@ -184,6 +184,8 @@ impl ShareManagementClient {
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_connect(Some(Duration::from_secs(5)))
+            // The management address is private, so its certificate can come from the firm's own CA.
+            .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
             .build()
             .into();
         Self { agent, origin: origin.trim_end_matches('/').to_owned(), installation: installation.to_owned(), exchange }

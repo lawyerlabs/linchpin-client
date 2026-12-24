@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install a pilot download in real containers, with a synthetic Tailscale device.
+"""Install a pilot download in real containers, with synthetic Tailscale devices.
 
 Usage: rehearse_pilot_zip.py ZIP. It needs Docker, and removes its containers and data.
 """
@@ -16,20 +16,24 @@ import time
 import zipfile
 
 HOST = "test-node.example.ts.net"
+SHARE_HOST = "test-node-share.example.ts.net"
 ANSWERS = [("administrator's name:", "Test Admin"), ("administrator's email:", "admin@example.invalid"),
            ("[y/N]:", "")]
 OVERLAY = """
 services:
-  edge:
+  edge: &device
     image: ${LINCHPIN_IMAGE}
     entrypoint: [python3, /device.py]
     volumes: [./device.py:/device.py:ro]
+  share-edge: *device
 """
 DEVICE = f"""
 import json, os, socketserver
 from http.server import BaseHTTPRequestHandler
 PATH = "/run/linchpin-tailscale/tailscaled.sock"
-STATUS = json.dumps({{"BackendState": "Running", "CertDomains": ["{HOST}"]}}).encode()
+PUBLIC = os.environ["TS_HOSTNAME"].endswith("-share")
+STATUS = json.dumps({{"BackendState": "Running", "CertDomains": ["{SHARE_HOST}" if PUBLIC else "{HOST}"],
+                     "Self": {{"CapMap": {{"https": None, "funnel": None}} if PUBLIC else {{}}}}}}).encode()
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_): pass
     def do_GET(self):
@@ -43,14 +47,33 @@ os.chmod(PATH, 0o666)
 server.serve_forever()
 """
 PROBE = f"""
-import sys, time, urllib.request
-for url in ("http://127.0.0.1:8080/bootstrap", "http://127.0.0.1:7000/health"):
+import socket, sys, time, urllib.request
+for url in ("http://127.0.0.2:8080/bootstrap", "http://127.0.0.2:7000/health"):
     for attempt in range(30):
         try:
             urllib.request.urlopen(urllib.request.Request(url, headers={{"Host": "{HOST}"}}), timeout=5)
             break
         except OSError: time.sleep(1)
     else: sys.exit(f"no answer from {{url}}")
+# Tailscale passes each port of the staff device to 127.0.0.1. Only serve.json may open the stack.
+for port in (7000, 8080, 8081, 8095, 8096, 8097, 8098, 8099, 8443):
+    try: socket.create_connection(("127.0.0.1", port), 2)
+    except OSError: continue
+    sys.exit(f"port {{port}} is open on 127.0.0.1")
+"""
+# From the public device: recipients get their page, and nothing else in the stack answers.
+SHARE_PROBE = """
+import socket, sys, time, urllib.request
+for attempt in range(30):
+    try:
+        urllib.request.urlopen("http://share-recipients:8082/assets/viewer.js", timeout=5)
+        break
+    except OSError: time.sleep(1)
+else: sys.exit("Share does not answer the public device")
+for port in (7000, 8080, 8081, 8095, 8096, 8097, 8098, 8443):
+    try: socket.create_connection(("share-recipients", port), 2)
+    except OSError: continue
+    sys.exit(f"the public device can open port {port}")
 """
 
 
@@ -108,6 +131,12 @@ def main():
             compose(stack, "up", "-d")
             first = token(guided_setup(stack))
             compose(stack, "up", "-d")
+            compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
+            compose(stack, "exec", "-T", "share-edge", "python3", "-c", SHARE_PROBE)
+            # The staff device can restart alone, for example after a network fault. Compose would
+            # also restart the programs, so use Docker directly.
+            device = compose(stack, "ps", "-q", "edge").strip()
+            subprocess.run(["docker", "restart", "-t", "1", device], check=True, capture_output=True)
             compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
             second = token(compose(stack, "run", "--rm", "admin-link"))
             logs = compose(stack, "logs")
