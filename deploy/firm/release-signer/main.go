@@ -1,4 +1,4 @@
-// Command release-signer signs a firm release manifest (schema 3) into the envelope that
+// Command release-signer signs a firm release manifest (schema 3 or 4) into the envelope that
 // Setup verifies in apps/firm-setup/src/release.rs. Standard library only.
 //
 // The Ed25519 seed (base64) comes from LINCHPIN_RELEASE_SIGNING_KEY; it is never a flag,
@@ -23,7 +23,8 @@ import (
 )
 
 const (
-	domain       = "linchpin-release-v3\x00"
+	domainV3     = "linchpin-release-v3\x00"
+	domainV4     = "linchpin-release-v4\x00"
 	maxEnvelope  = 16 * 1024 // must match MAX_ENVELOPE_BYTES in release.rs
 	seedEnvName  = "LINCHPIN_RELEASE_SIGNING_KEY"
 	keyIDTrailer = 8 // hex characters of sha256(public key) that end every key id
@@ -55,6 +56,10 @@ func sign(key ed25519.PrivateKey, keyID string, manifest []byte) ([]byte, error)
 	if !json.Valid(manifest) || manifest[0] != '{' || manifest[len(manifest)-1] != '}' {
 		return nil, errors.New("manifest must be one JSON object with no surrounding whitespace")
 	}
+	domain, err := domainFor(manifest)
+	if err != nil {
+		return nil, err
+	}
 	signature := base64.StdEncoding.EncodeToString(ed25519.Sign(key, append([]byte(domain), manifest...)))
 	idJSON, _ := json.Marshal(keyID)
 	// Concatenated, not formatted into a template: the manifest must stay byte-exact, because
@@ -70,6 +75,44 @@ func sign(key ed25519.PrivateKey, keyID string, manifest []byte) ([]byte, error)
 		return nil, fmt.Errorf("envelope is %d bytes; Setup accepts at most %d", len(envelope), maxEnvelope)
 	}
 	return []byte(envelope), nil
+}
+
+// domainFor selects the signature domain from the manifest's top-level
+// integer schema: 3 or 4. Missing, duplicate, or any other schema is refused.
+func domainFor(manifest []byte) (string, error) {
+	dec := json.NewDecoder(strings.NewReader(string(manifest)))
+	if _, err := dec.Token(); err != nil { // opening brace
+		return "", errors.New("manifest must be one JSON object")
+	}
+	count, schema := 0, ""
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return "", err
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return "", errors.New("manifest must be one JSON object")
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return "", err
+		}
+		if key == "schema" {
+			count++
+			schema = string(raw) // the exact token, so "3" and 3.0 are refused
+		}
+	}
+	if count != 1 {
+		return "", errors.New("manifest must carry exactly one schema")
+	}
+	switch schema {
+	case "3":
+		return domainV3, nil
+	case "4":
+		return domainV4, nil
+	}
+	return "", errors.New("unsupported manifest schema")
 }
 
 func run(keyID string, args []string, seed string) ([]byte, error) {

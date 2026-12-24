@@ -4949,6 +4949,7 @@ dependencies = [
  "linchpin-share-workflow",
  "linchpin-stt",
  "log",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

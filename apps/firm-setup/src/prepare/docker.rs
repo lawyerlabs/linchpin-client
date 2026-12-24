@@ -3,7 +3,7 @@
 //! credential helpers. A failed pull can leave image cache changes.
 
 use super::{ImageEngine, PullError};
-use crate::release::IMAGE_ROLES;
+use crate::release::IMAGE_ROLES_V4;
 use serde::Deserialize;
 #[cfg(target_os = "linux")]
 pub(crate) mod command;
@@ -83,7 +83,7 @@ fn valid_digest(value: &str) -> bool {
 impl<R: Runner> ImageEngine for Engine<R> {
     fn pull(&mut self, reference: &str) -> Result<String, PullError> {
         let (repository, digest) = reference.split_once('@').ok_or(PullError)?;
-        if !valid_digest(digest) || !IMAGE_ROLES.iter().any(|role| repository == format!("ghcr.io/lawyerlabs/linchpin/{role}")) {
+        if !valid_digest(digest) || !IMAGE_ROLES_V4.iter().any(|role| repository == format!("ghcr.io/lawyerlabs/linchpin/{role}")) {
             return Err(PullError);
         }
         self.runner.run(&["image", "pull", "--quiet", "--platform", "linux/amd64", reference])?;

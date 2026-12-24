@@ -198,6 +198,7 @@ impl FullRun {
         let wire = Arc::new(Wire { service, calls: Mutex::default(), tamper: Mutex::default(), old_view: Mutex::default() });
         let mut state = make_state(true);
         state.plugins = Some(Arc::new(PluginState {
+            catalogue: None,
             not_activated: Default::default(),
             exchange: Arc::new(super::plugins::Exchange),
             staff: Some(Arc::new(StaffExchange)),

@@ -338,11 +338,21 @@ fn build_plugins(
         }
         None => None,
     };
+    let catalogue = match &pc.catalogue {
+        Some(cc) => {
+            use linchpin_app::catalogue::{Catalogue, HttpSource, KEEP, RETRY, parse_keys};
+            let source = HttpSource::new(&cc.url).map_err(str::to_owned)?;
+            let keys = parse_keys(&cc.keys).map_err(str::to_owned)?;
+            Some(std::sync::Arc::new(Catalogue::new(Box::new(source), keys, KEEP, RETRY)))
+        }
+        None => None,
+    };
     Ok(std::sync::Arc::new(router::PluginState {
         exchange: std::sync::Arc::new(bridge("credential_file", &pc.credential_file, plugins::AUDIENCE)?),
         staff,
         forward: std::sync::Arc::new(linchpin_app::share::HttpForward::with_limit(&pc.origin, plugins::MAX_REPLY)),
         not_activated: Default::default(),
+        catalogue,
     }))
 }
 

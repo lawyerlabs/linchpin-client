@@ -39,6 +39,8 @@ Add `staff_credential_file` to the `plugins` section. It contains the service cr
 
 Without this field, staff do not see Plugins and the pages answer "Page not found".
 
+The optional `catalogue` block is in [2026-12-23-plugin-catalogue.md](2026-12-23-plugin-catalogue.md).
+
 ## Service changes
 
 `GET /staff/v1/plugins` now returns `{"packages":[{"package":"…","label":"…"}]}`. Before, it returned only the IDs.

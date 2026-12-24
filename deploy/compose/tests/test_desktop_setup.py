@@ -45,6 +45,14 @@ class PrepareTlsGuardTests(unittest.TestCase):
             desktop_setup.prepare_tls()
 
 
+    def test_a_retry_keeps_a_complete_set(self):
+        for path in (desktop_setup.AUTH / "ca.pem", desktop_setup.AUTH / "auth-key.pem",
+                     desktop_setup.AUTH / "auth-cert.pem", desktop_setup.APP / "ca.pem"):
+            path.write_text("existing")
+        desktop_setup.prepare_tls()
+        self.assertEqual((desktop_setup.AUTH / "auth-key.pem").read_text(), "existing")
+
+
 class EmailSettingTests(unittest.TestCase):
     HOST = "node.example.ts.net"
     SMTP = {"host": "smtp.example.invalid", "port": 587, "tls": "starttls", "from": "auth@example.invalid"}
@@ -60,9 +68,15 @@ class EmailSettingTests(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         (desktop_setup.APP / "auth-installation-id").write_text("lpa_test")
-        for target in (mock.patch.object(desktop_setup, "prepare_tls"), mock.patch.object(desktop_setup.subprocess, "run")):
+        for target in (mock.patch.object(desktop_setup, "prepare_tls"),
+                       mock.patch.object(desktop_setup.subprocess, "run", side_effect=self.run_command)):
             target.start()
             self.addCleanup(target.stop)
+        self.configured_at_bootstrap = None
+
+    def run_command(self, command, **_):
+        if "/instance/bootstrap.sh" in command:
+            self.configured_at_bootstrap = (desktop_setup.AUTH / "auth.json").exists()
 
     def configure(self, **settings):
         desktop_setup.configure({"hostname": self.HOST, **settings})
@@ -79,6 +93,37 @@ class EmailSettingTests(unittest.TestCase):
         self.assertEqual(self.configure(smtp=self.SMTP), {"smtp": self.SMTP})
         self.assertEqual(self.configure(smtp={**self.SMTP, "host": "other.invalid"}), {"smtp": self.SMTP})
         self.assertEqual(self.configure(email="disabled"), {"smtp": self.SMTP})
+
+    def test_auth_gets_its_configuration_only_after_the_store_exists(self):
+        self.configure(email="disabled")
+        self.assertIs(self.configured_at_bootstrap, False)
+
+
+class PromptTests(unittest.TestCase):
+    def ask_mail(self, *answers):
+        with mock.patch("builtins.input", side_effect=answers), mock.patch("builtins.print"), \
+             mock.patch.object(desktop_setup.getpass, "getpass", return_value='p@ss"w\\ord') as password:
+            return desktop_setup.ask_mail(), password.called
+
+    def test_no_mail_server_turns_email_off(self):
+        self.assertEqual(self.ask_mail(""), ({"email": "disabled"}, False))
+
+    def test_the_mail_password_is_read_without_echo(self):
+        settings, hidden = self.ask_mail(
+            "y", "smtp.example.invalid", "not-a-port", "", "auth@example.invalid", "auth")
+        self.assertTrue(hidden)
+        self.assertEqual(settings["smtp"], {
+            "host": "smtp.example.invalid", "port": 587, "tls": "starttls",
+            "from": "auth@example.invalid", "username": "auth", "password": 'p@ss"w\\ord'})
+
+    def test_waits_until_the_device_has_https(self):
+        answers = [None, {"BackendState": "NeedsLogin", "AuthURL": "https://login.example.invalid/a"},
+                   {"BackendState": "Running", "CertDomains": None},
+                   {"BackendState": "Running", "CertDomains": ["node.example.ts.net"]}]
+        with mock.patch.object(desktop_setup, "tailnet_status", side_effect=answers), \
+             mock.patch.object(desktop_setup.time, "sleep"), mock.patch("builtins.print") as shown:
+            self.assertEqual(desktop_setup.wait_for_tailnet(), "node.example.ts.net")
+        self.assertIn("https://login.example.invalid/a", str(shown.mock_calls))
 
 
 if __name__ == "__main__":

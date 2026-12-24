@@ -87,3 +87,7 @@ services:
   init:
     image: ghcr.io/lawyerlabs/linchpin-dev/auth:${LINCHPIN_DEV_TAG:-dev}
     pull_policy: missing
+
+  admin-link:
+    image: ghcr.io/lawyerlabs/linchpin-dev/auth:${LINCHPIN_DEV_TAG:-dev}
+    pull_policy: missing

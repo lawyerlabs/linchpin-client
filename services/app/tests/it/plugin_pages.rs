@@ -182,6 +182,7 @@ impl Desk {
 
     fn state(&self, mut state: AppState) -> AppState {
         state.plugins = Some(Arc::new(PluginState {
+            catalogue: None,
             not_activated: Default::default(),
             exchange: Arc::new(Exchange),
             staff: Some(Arc::new(StaffExchange)),
@@ -670,6 +671,7 @@ async fn navigation_shows_plugins_only_when_staff_pages_are_configured() {
     let desk = Desk::ready().await;
     let mut admin_only = desk.state(make_staff_state());
     admin_only.plugins = Some(Arc::new(PluginState {
+        catalogue: None,
         not_activated: Default::default(),
         exchange: Arc::new(Exchange),
         staff: None,

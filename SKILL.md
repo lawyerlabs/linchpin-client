@@ -88,7 +88,7 @@ approved any fetch.
  If mail is not ready, a Compose install can run with email off and
  the first admin signs in with a one-time link; see "Sign in the first
  administrator" in deploy/compose/README.md. The admin or operator runs
- `auth-server bootstrap-link` in their own terminal. Never run it
+ `docker compose run --rm admin-link` in their own terminal. Never run it
  yourself: its output is a credential.
 
 Completion: operator has seen the host, ref, chosen path,
@@ -138,21 +138,16 @@ storage.
 
 ### Docker Desktop path
 
-Follow `deploy/compose/DESKTOP.md`. It is a manual, shell-only
-(`docker` / `docker compose`, no PowerShell) guide: no shipped
-installer automates its polling, prompting, health checks, or Serve
-verification. Prerequisites are Docker Desktop with the Linux
-container backend, Docker Compose 2.24.4 or newer, and a tailnet with
-MagicDNS and HTTPS enabled. The stack publishes no host ports and
-mounts no host devices; Auth and the app share the Tailscale sidecar's
-network namespace with state in Docker-managed volumes. The SMTP
-password is entered interactively through `desktop-config.py` (no
-echo) and piped to the setup container — never substitute a shell
-variable or `printf` for it. The guide states that Windows Docker
-Desktop, actual node enrolment, real SMTP delivery, and reboot
-recovery remain untested on this path; verify them on a pilot before
-relying on it, and treat other host operating systems as unverified
-unless the guide or a pilot check says otherwise.
+Follow `deploy/compose/DESKTOP.md`. Prerequisites are Docker Desktop
+with the Linux container backend, Docker Compose 2.24.4 or newer, and a
+tailnet with MagicDNS and HTTPS enabled. The operator runs the guided
+setup, `docker compose run --rm init`, in their own terminal. Never run
+it yourself: it asks for the mail password and prints the first
+administrator's sign-in link, which is a credential. The stack
+publishes no host ports and mounts no host devices. The guide states
+that Windows Docker Desktop, a completed enrolment, real mail delivery
+and recovery after a restart remain untested on this path; verify them
+on a pilot before relying on it.
 
 ## 3. Verify truthfully
 
