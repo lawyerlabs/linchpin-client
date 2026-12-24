@@ -506,6 +506,20 @@ fn a_project_that_changes_with_the_release_is_refused() {
     fixture.write(".env", &format!("{line}{environment}"));
     assert_eq!(fixture.update(2), Err(refused()));
     assert_eq!(fixture.stack.start_installed(), Err(refused()));
+    // The tool must not accept these lines and then delete them.
+    for line in [
+        "LINCHPIN_RELEASE_STATE_DIR=/srv/live",
+        " LINCHPIN_RELEASE_APP_IMAGE=old",
+        "export LINCHPIN_RELEASE_APP_IMAGE=old",
+        "LINCHPIN_RELEASE_OTHER_IMAGE=old",
+        "LINCHPIN_RELEASE_APP_IMAGE=\"old",
+        "LINCHPIN_RELEASE_APP_IMAGE=${OTHER}",
+    ] {
+        let changed = format!("{environment}{line}\n");
+        fixture.write(".env", &changed);
+        assert_eq!(fixture.update(2), Err(refused()), "{line}");
+        assert_eq!(fixture.read(".env"), changed);
+    }
     fixture.write(".env", &environment);
 
     let project = fixture.read("fake.project.json");

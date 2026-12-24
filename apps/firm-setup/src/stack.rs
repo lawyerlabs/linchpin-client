@@ -510,7 +510,8 @@ impl Stack {
     /// Read the Compose project as it would be with this release, and refuse a project that
     /// would not run the signed images or that has data outside the rollback copy.
     fn project(&self, release: &VerifiedRelease) -> Result<Project, Error> {
-        // Such a line could give the project another name or other files with each release.
+        // Such a line could give the project another name or other files with each release, or before
+        // and after the tool writes the image lines.
         let environment = fs::read_to_string(self.environment()).map_err(|_| Error::Storage)?;
         if environment.lines().any(|line| !is_image_line(line) && line.contains(VARIABLE_PREFIX)) {
             return Err(Error::Stack("a line in .env uses a LINCHPIN_RELEASE_ variable"));
@@ -717,9 +718,13 @@ impl Stack {
     }
 }
 
-/// A line in `.env` that this tool writes and replaces.
+/// A line in `.env` that this tool writes and replaces: the image of one role, without quotes or
+/// other variables. The tool must not delete another line, because the stack files can use it.
 fn is_image_line(line: &str) -> bool {
-    line.trim_start().starts_with(VARIABLE_PREFIX)
+    let Some((name, image)) = line.split_once('=') else { return false };
+    let role = name.strip_prefix(VARIABLE_PREFIX).and_then(|name| name.strip_suffix("_IMAGE"));
+    role.is_some_and(|role| crate::release::IMAGE_ROLES_V4.iter().any(|known| known.to_uppercase() == role))
+        && image.chars().all(|character| character.is_ascii_alphanumeric() || "./:@_-".contains(character))
 }
 
 /// A Compose project without the images of the Linchpin services and without the `x-` fields, which
