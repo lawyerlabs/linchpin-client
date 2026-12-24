@@ -23,14 +23,6 @@ pub struct Member {
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MemberDevice {
-    pub id: String,
-    pub name: String,
-    pub created_at: i64,
-}
-
 /// A live link letting `caller_id` act on the owner's resources.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,12 +37,6 @@ pub struct MemberLink {
 #[serde(deny_unknown_fields)]
 struct Members {
     members: Vec<Member>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Devices {
-    devices: Vec<MemberDevice>,
 }
 
 /// A live passkey of one member. Only the id, relying party and creation time are shown.
@@ -126,15 +112,6 @@ impl MembersClient {
 
     pub fn set_admin(&self, session_token: &Secret, user_id: &str, is_admin: bool) -> Result<()> {
         self.done("set-admin", session_token, &json!({ "user_id": user_id, "is_admin": is_admin }))
-    }
-
-    pub fn devices(&self, session_token: &Secret, user_id: &str) -> Result<Vec<MemberDevice>> {
-        let reply: Devices = self.call("devices", session_token, &json!({ "user_id": user_id }))?;
-        reply.devices.iter().all(valid_device).then_some(reply.devices).ok_or(Error::Protocol)
-    }
-
-    pub fn revoke_device(&self, session_token: &Secret, device_id: &str) -> Result<()> {
-        self.done("revoke-device", session_token, &json!({ "device_id": device_id }))
     }
 
     /// Grants a one-time recovery code for the member. Show it once; never log it.
@@ -221,10 +198,6 @@ fn email_ok(value: &str) -> bool {
 
 fn valid_member(m: &Member) -> bool {
     is_user_id(&m.id) && email_ok(&m.email) && text_ok(&m.display_name, 128) && m.created_at >= 0
-}
-
-fn valid_device(d: &MemberDevice) -> bool {
-    is_user_id(&d.id) && text_ok(&d.name, 128) && d.created_at >= 0
 }
 
 fn valid_passkey(p: &MemberPasskey) -> bool {

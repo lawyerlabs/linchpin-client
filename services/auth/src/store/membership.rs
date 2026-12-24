@@ -12,8 +12,7 @@
 //! restores no session, challenge or credential.
 //!
 //! Disablement also consumes pending passkey ceremonies and revokes recovery
-//! grants, while retaining registered passkeys, and revokes pending desktop
-//! codes and every device credential family (#186).
+//! grants, while retaining registered passkeys.
 
 use super::{
     Store, UserRecord,
@@ -168,16 +167,6 @@ impl Store {
                 "UPDATE recovery_grants SET revoked = 1 WHERE (user_id = ?1 OR granted_by = ?1) AND consumed = 0 AND revoked = 0",
                 params![target_id],
             )?;
-            // #186: pending desktop codes and every device family die here too;
-            // re-enablement restores none of them.
-            tx.execute("UPDATE native_codes SET consumed = 1 WHERE user_id = ?1 AND consumed = 0", params![target_id])?;
-            let devices: Vec<String> = {
-                let mut stmt = tx.prepare("SELECT id FROM devices WHERE user_id = ?1 AND revoked = 0")?;
-                stmt.query_map(params![target_id], |row| row.get(0))?.collect::<Result<_, _>>()?
-            };
-            for device in devices {
-                super::native::revoke_device_tx(&tx, &device, now)?;
-            }
             write_audit(&tx, now, "user_disabled", &actor, target_id)?;
         }
         tx.commit()?;

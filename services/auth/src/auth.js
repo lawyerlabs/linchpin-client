@@ -206,17 +206,6 @@
           body: new URLSearchParams(new FormData(form)),
         });
         const text = await response.text();
-        if (form.dataset.native) {
-          // The body is the exact loopback callback URL. Navigate to it; the
-          // script never fetches the loopback address itself.
-          if (response.ok && /^http:\/\/(127\.0\.0\.1|\[::1\]):[1-9][0-9]{0,4}\/callback\?code=[0-9a-f]{64}&state=[0-9a-f]{64}$/.test(text)) {
-            show('Returning to the desktop app.');
-            window.location.assign(text);
-          } else {
-            show('Desktop sign-in could not be approved. Start again from the app.');
-          }
-          return;
-        }
         show(text);
         const path = new URL(form.action).pathname;
         const stays = path === '/login/resend' || path === '/admin/recovery';

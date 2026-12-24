@@ -29,6 +29,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_v9.sql"),
     include_str!("schema_v10.sql"),
     include_str!("schema_v11.sql"),
+    include_str!("schema_v12.sql"),
 ];
 
 /// The email-code challenge, verification and session core (#183).
@@ -45,9 +46,6 @@ pub mod passkey;
 
 /// One-time sign-in link for the first administrator (ADR 0012 amendment).
 pub mod bootstrap_link;
-
-/// Desktop loopback authorization, device credentials and revocation (#186).
-pub mod native;
 
 /// Installation identity, audience-bound delegation, service credentials and
 /// the online admission check (ADR 0013).

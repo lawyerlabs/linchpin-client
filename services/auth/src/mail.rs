@@ -36,22 +36,6 @@ pub fn new_session_message(recipient: &str, at: i64) -> Result<String, MailError
     ))
 }
 
-/// Composes the desktop new-device notice: the time and the member-chosen
-/// device label, never authenticating content. The label was validated as a
-/// bounded control-free name; it is still refused if it could break a line.
-pub fn new_device_message(recipient: &str, label: &str, at: i64) -> Result<String, MailError> {
-    let recipient = linchpin_sendmail::recipient(recipient)?;
-    if label.is_empty() || label.len() > 128 || label.chars().any(char::is_control) {
-        return Err(MailError::Failed);
-    }
-    let time = rfc2822(at);
-    Ok(format!(
-        "To: {recipient}\nSubject: New device signed in\nDate: {time}\nContent-Type: text/plain; charset=utf-8\n\n\
-         A new desktop device named \"{label}\" was signed in to your account at {time}.\n\
-         If this was not you, contact your administrator.\n"
-    ))
-}
-
 /// Composes the login-code message for the email challenge (plan D1/D7). The
 /// code is guarded to bounded digits — it is generated that way, and a
 /// different shape means a bug, not a message to send.

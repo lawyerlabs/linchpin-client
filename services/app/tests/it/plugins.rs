@@ -6,7 +6,7 @@ use linchpin_app::people::Members;
 use linchpin_app::plugins::{PluginExchange, PluginForward, Upstream};
 use linchpin_app::router::PluginState;
 use linchpin_app::share::{ForwardError, Method, Reply};
-use linchpin_auth_client::members::{Member, MemberDevice, MemberLink, MemberPasskey};
+use linchpin_auth_client::members::{Member, MemberLink, MemberPasskey};
 use linchpin_plugin_contract::{approval::check_approval, sha256_hex};
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -187,12 +187,6 @@ impl Members for Directory {
         unreachable!()
     }
     fn set_admin(&self, _: &Secret, _: &str, _: bool) -> AuthResult<()> {
-        unreachable!()
-    }
-    fn devices(&self, _: &Secret, _: &str) -> AuthResult<Vec<MemberDevice>> {
-        unreachable!()
-    }
-    fn revoke_device(&self, _: &Secret, _: &str) -> AuthResult<()> {
         unreachable!()
     }
     fn recovery(&self, _: &Secret, _: &str) -> AuthResult<Secret> {

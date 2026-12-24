@@ -80,4 +80,4 @@ browser used a certificate-error bypass. Captures are ephemeral; their hashes
 are archived with the report. Hardware passkeys, a real desktop/screen reader,
 operator TLS, live mail, deployment, Windows/macOS and Sign/Share product
 authorization remain unqualified. This issue's local commit does not authorize
-pushing #186 or deploying it. See [native usage](../auth-native.md).
+pushing #186 or deploying it. The usage guide was removed with the desktop sign-in (ADR 0028).

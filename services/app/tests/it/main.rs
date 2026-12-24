@@ -3007,7 +3007,7 @@ mod destination_shell {
 mod people {
     use super::*;
     use linchpin_app::people::{
-        Member, MemberDevice, MemberLink, MemberPasskey, Members, ShareAdd, ShareEnrolment, ShareManagement, ShareManagementError, ShareSender,
+        Member, MemberLink, MemberPasskey, Members, ShareAdd, ShareEnrolment, ShareManagement, ShareManagementError, ShareSender,
     };
     use std::sync::Mutex;
 
@@ -3026,10 +3026,8 @@ mod people {
         staff: Mutex<bool>,
         list_fails: Mutex<bool>,
         extra_member: Mutex<bool>,
-        extra_device: Mutex<bool>,
         extra_passkey: Mutex<bool>,
         extra_link: Mutex<bool>,
-        no_devices: Mutex<bool>,
         no_passkeys: Mutex<bool>,
         no_links: Mutex<bool>,
     }
@@ -3081,20 +3079,6 @@ mod people {
         fn set_admin(&self, _: &Secret, id: &str, admin: bool) -> AuthResult<()> {
             self.log(format!("admin {id} {admin}"));
             self.admin_result.lock().unwrap().take().map_or(Ok(()), Err)
-        }
-        fn devices(&self, _: &Secret, _: &str) -> AuthResult<Vec<MemberDevice>> {
-            if *self.no_devices.lock().unwrap() {
-                return Ok(vec![]);
-            }
-            let mut devices = vec![MemberDevice { id: DID.into(), name: "Laptop".into(), created_at: 0 }];
-            if *self.extra_device.lock().unwrap() {
-                devices.push(MemberDevice { id: OTHER.into(), name: "Phone".into(), created_at: 0 });
-            }
-            Ok(devices)
-        }
-        fn revoke_device(&self, _: &Secret, id: &str) -> AuthResult<()> {
-            self.log(format!("revoke {id}"));
-            Ok(())
         }
         fn recovery(&self, _: &Secret, id: &str) -> AuthResult<Secret> {
             self.log(format!("recovery {id}"));
@@ -3820,57 +3804,6 @@ mod people {
             send(state(true, &wrong_member), post_owned(&format!("/app/admin/people/{OTHER}/role"), format!("is_admin=0&confirm={token}"))).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "token is bound to the member");
         assert!(wrong_member.mutations().is_empty());
-    }
-
-    #[tokio::test]
-    async fn auth_device_sign_out_confirm_shows_target_and_requires_token() {
-        let fake = Arc::new(Fake { extra_device: Mutex::new(true), ..Default::default() });
-        let confirm = format!("/app/admin/people/{UID}/devices/{DID}/confirm?action=revoke");
-        let (status, body) = send(state(true, &fake), call("GET", &confirm, "", None)).await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(body.contains("Member: <strong>Ada &lt;b&gt;</strong> (a@example.invalid)"));
-        assert!(body.contains("Device: <strong>Laptop</strong>") && body.contains(&format!("<code>{DID}</code>")));
-        assert!(body.contains("Signed in → Signed out") && body.contains("This is permanent"));
-        assert!(body.contains("data-guard") && body.contains("Sign out device"));
-        assert!(fake.mutations().is_empty());
-        let token = confirm_token(&body);
-        let post = format!("/app/admin/people/{UID}/devices/{DID}/revoke");
-        let (status, _) = send(state(true, &fake), post_owned(&post, String::new())).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "direct POST must be refused");
-        assert!(fake.mutations().is_empty());
-
-        let wrong_target = format!("/app/admin/people/{UID}/devices/{OTHER}/revoke");
-        let (status, _) = send(state(true, &fake), post_owned(&wrong_target, format!("confirm={token}"))).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "token is bound to the device");
-        assert!(fake.mutations().is_empty());
-
-        let success = Arc::new(Fake::default());
-        let (_, body) = send(state(true, &success), call("GET", &confirm, "", None)).await;
-        let token = confirm_token(&body);
-        let (status, _) = send(state(true, &success), post_owned(&post, format!("confirm={token}"))).await;
-        assert_eq!(status, StatusCode::SEE_OTHER);
-        assert_eq!(success.mutations(), [format!("revoke {DID}")]);
-        let (status, _) = send(state(true, &success), post_owned(&post, format!("confirm={token}"))).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "replayed token must be refused");
-        assert_eq!(success.mutations(), [format!("revoke {DID}")]);
-    }
-
-    #[tokio::test]
-    async fn auth_device_sign_out_rejects_missing_or_changed_target() {
-        let fake = Arc::new(Fake::default());
-        let missing_confirm = format!("/app/admin/people/{UID}/devices/{OTHER}/confirm?action=revoke");
-        let (status, _) = send(state(true, &fake), call("GET", &missing_confirm, "", None)).await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-
-        let (status, body) =
-            send(state(true, &fake), call("GET", &format!("/app/admin/people/{UID}/devices/{DID}/confirm?action=revoke"), "", None)).await;
-        assert_eq!(status, StatusCode::OK);
-        let token = confirm_token(&body);
-        *fake.no_devices.lock().unwrap() = true;
-        let (status, _) =
-            send(state(true, &fake), post_owned(&format!("/app/admin/people/{UID}/devices/{DID}/revoke"), format!("confirm={token}"))).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "removed device refuses stale token");
-        assert!(fake.mutations().is_empty());
     }
 
     #[tokio::test]
