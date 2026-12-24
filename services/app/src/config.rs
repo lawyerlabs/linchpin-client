@@ -39,6 +39,12 @@ pub struct Config {
     #[serde(default)]
     pub sign: Option<SignConfig>,
 
+    /// Firm settings state directory. Absent: `sign.state_dir` when Sign is
+    /// configured, otherwise firm settings are not configured. Present: the
+    /// store opens here even without Sign.
+    #[serde(default)]
+    pub firm_settings: Option<FirmSettingsConfig>,
+
     #[serde(default)]
     pub capture: Option<CaptureConfig>,
 
@@ -131,6 +137,13 @@ pub struct SignConfig {
     pub installation_id: Option<String>,
     /// Without mail delivery, staff can save drafts but cannot Send.
     pub mail: Option<SignMailConfig>,
+}
+
+/// Firm settings state directory (`firm-settings.bin` and `firm.key`).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FirmSettingsConfig {
+    pub state_dir: PathBuf,
 }
 
 /// `{ "executable": "/abs/path" }` or `{ "smtp": { ... } }`, the same shape

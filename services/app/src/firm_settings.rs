@@ -5,7 +5,10 @@
 //! store).  Record format: `version(1) ‖ nonce(12) ‖ AES-256-GCM(JSON)`.
 //! Saves are atomic (temp file, fsync, rename).
 //!
-//! This file is not part of the operator backup (ADR 0017 decision 1).
+//! Backup: only this store's two files (`firm-settings.bin` and `firm.key`)
+//! belong in the firm backup, under a `firm-settings/` manifest prefix. The
+//! rest of a shared `sign.state_dir` (drafts and `draft.key`) stays outside
+//! the backup (ADR 0017 decision 1); `firm.key` is distinct from `draft.key`.
 
 use aes_gcm::Aes256Gcm;
 use aes_gcm::aead::{Aead, KeyInit, Nonce, Payload};
@@ -193,9 +196,20 @@ impl std::fmt::Debug for FirmSettingsStore {
     }
 }
 
+/// Whether `state_dir` has a settings record. A folder that cannot be read is an error, not `false`.
+pub fn settings_record_exists(state_dir: &Path) -> std::io::Result<bool> {
+    state_dir.join(SETTINGS_FILE).try_exists()
+}
+
+/// Locks a settings folder that no `DraftStore` has locked. Keep the result while the store is open.
+pub fn lock_state_dir(state_dir: &Path) -> Result<linchpin_sealed_store::StateLock, SettingsError> {
+    ensure_private_dir(state_dir)?;
+    Ok(linchpin_sealed_store::acquire_state_lock(state_dir)?)
+}
+
 impl FirmSettingsStore {
     /// Opens the store (creating the key if absent). Does not lock `state_dir`;
-    /// the caller must have already opened the `DraftStore` for exclusive ownership.
+    /// the caller must hold its lock, through the `DraftStore` or [`lock_state_dir`].
     pub fn open(state_dir: &Path) -> Result<Self, SettingsError> {
         ensure_private_dir(state_dir)?;
         let key = load_or_create_key(&state_dir.join(KEY_FILE), state_dir)?;
@@ -585,6 +599,58 @@ mod tests {
         let dir = dir.join(suffix);
         fs::create_dir_all(dir.parent().unwrap()).unwrap();
         dir
+    }
+
+    #[test]
+    fn standalone_store_without_sign_saves_and_reopens() {
+        // No Sign involved: a dedicated state_dir saves and reopens
+        // name, address and lawyers.
+        let dir = tmpdir();
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        store.set_firm_name("Synthetic Law LLP", "00112233445566778899aabbccddeeff").unwrap();
+        store.set_firm_address("1 Synthetic Street\nToronto, ON", &None, "00112233445566778899aabbccddeeff").unwrap();
+        store
+            .add_lawyer(
+                &LawyerDraft {
+                    name: "Synthetic Lawyer".into(),
+                    lso_number: "12345A".into(),
+                    phone: "555-0100".into(),
+                    email: "synthetic@example.invalid".into(),
+                },
+                "00112233445566778899aabbccddeeff",
+            )
+            .unwrap();
+        drop(store);
+        let d = FirmSettingsStore::open(&dir).unwrap().read().unwrap();
+        assert_eq!(d.firm_name.as_deref(), Some("Synthetic Law LLP"));
+        assert!(d.firm_address.as_deref().unwrap().contains("Synthetic Street"));
+        assert_eq!(d.lawyers.len(), 1);
+        assert_eq!(d.lawyers[0].name, "Synthetic Lawyer");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn restored_copy_of_the_two_backup_files_reopens() {
+        // Backup/restore proof at the store layer: copying only
+        // firm-settings.bin and firm.key into a scratch directory opens
+        // the same settings.
+        let dir = tmpdir();
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        store.set_firm_name("Restored Law LLP", "00112233445566778899aabbccddeeff").unwrap();
+        drop(store);
+        let scratch = tmpdir();
+        // Open first so the directory is created with private permissions,
+        // then copy the two backup files in (as a restore would stage them).
+        FirmSettingsStore::open(&scratch).unwrap();
+        for name in [SETTINGS_FILE, KEY_FILE] {
+            fs::copy(dir.join(name), scratch.join(name)).unwrap();
+        }
+        let d = FirmSettingsStore::open(&scratch).unwrap().read().unwrap();
+        assert_eq!(d.firm_name.as_deref(), Some("Restored Law LLP"));
+        let _lock = lock_state_dir(&scratch).unwrap();
+        assert!(lock_state_dir(&scratch).is_err(), "a second process cannot use the folder");
+        fs::remove_dir_all(dir).ok();
+        fs::remove_dir_all(scratch).ok();
     }
 
     #[test]
