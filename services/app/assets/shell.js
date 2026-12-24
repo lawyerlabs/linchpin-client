@@ -110,7 +110,7 @@
     Files: 'M8 3h8l4 4v12H8zM16 3v4h4M4 7v15h12',
     Fields: 'm4 20 2-6L17 3l4 4L10 18zM14 6l4 4',
     Review: 'M9 5h9v16H6V5h3m0-2h6v4H9zM9 14l2 2 4-4',
-    Capture: 'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6',
+    'Recording setup': 'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6',
     'Share setup': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1'
   };
   function railIcon(button, glyph) {
@@ -185,21 +185,9 @@
           }
         }
         setters.set(panel, setOpen);
-        var preferred = grid.querySelector('[data-panel-open]');
-        setOpen(panel === preferred || (setup && !narrow.matches && (!preferred || !compact.matches)), false, true);
+        setOpen(setup && !narrow.matches, false, true);
         toggle.addEventListener('click', function () { setOpen(panel.hidden, true); });
         opener.addEventListener('click', function () { setOpen(true, true); });
-      });
-      grid.querySelectorAll('[data-panel-tab]').forEach(function (action) {
-        var tab = grid.querySelector('#' + action.dataset.panelTab);
-        if (!tab) { return; }
-        action.hidden = false;
-        action.addEventListener('click', function () {
-          setters.get(tab.closest('.product-panel'))(true, false);
-          tab.click();
-          var target = action.dataset.panelFocus && grid.querySelector('#' + action.dataset.panelFocus);
-          (target || tab).focus();
-        });
       });
       var tools = grid.querySelector(':scope > .product-tools');
       function arrange() {
@@ -524,7 +512,7 @@
 
     var session = share.dataset.sessionTag;
     delete share.dataset.sessionTag;
-    var paths = new Set(['/app/', '/app/share', '/app/share/sent', '/app/sign', '/app/admin', '/app/settings', '/app/profile']);
+    var paths = new Set(['/app/', '/app/share', '/app/share/sent', '/app/sign', '/app/capture', '/app/admin', '/app/settings', '/app/profile']);
     var retained = new Map();
     var current = '/app/share';
     var switching = false;

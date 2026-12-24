@@ -61,39 +61,76 @@ fn synthetic_wav(data_len: usize) -> Vec<u8> {
     wav
 }
 
-#[tokio::test]
-async fn configured_capture_shares_the_tools_panel_without_replacing_home() {
+fn capture_state(dir: &std::path::Path) -> AppState {
+    for file in ["config.json", "tokenizer.json", "model.safetensors"] {
+        std::fs::File::create(dir.join(file)).unwrap();
+    }
     let mut state = make_staff_state();
-    let disabled = app_page(&routes(state.clone()), "/app/").await;
-    assert!(!disabled.contains("Record a meeting"));
+    state.capture = Some(Capture::open(CaptureConfig { data_dir: dir.join("data"), model_dir: dir.into() }).unwrap());
+    state.bridge = Arc::new(StaffIdentities);
+    state
+}
+
+#[tokio::test]
+async fn capture_is_a_rail_place_with_setup_on_the_left() {
+    let disabled = app_page(&routes(make_staff_state()), "/app/").await;
+    assert!(!disabled.contains("/app/capture"));
 
     let dir = tempfile::tempdir().unwrap();
-    for file in ["config.json", "tokenizer.json", "model.safetensors"] {
-        std::fs::File::create(dir.path().join(file)).unwrap();
-    }
-    state.capture = Some(Capture::open(CaptureConfig { data_dir: dir.path().join("data"), model_dir: dir.path().into() }).unwrap());
-    let app = routes(state);
+    let app = routes(capture_state(dir.path()));
     let home = app_page(&app, "/app/").await;
-    let (workspace, tools) = home.split_once("aria-label=\"Tools\"").unwrap();
-    assert!(workspace.contains("What do you want to do?"));
-    assert!(workspace.contains("Record a meeting") && workspace.contains("data-panel-tab=\"tools-capture-tab\""));
-    assert!(tools.contains("<summary>Capture</summary>") && !home.contains("Ask Assistant"));
-    if cfg!(feature = "capture-webm-trial") {
-        assert!(tools.contains("I have permission to record this conversation.") && tools.contains("Open transcript"));
-        assert!(!workspace.contains("Open transcript"));
-    } else {
-        assert!(tools.contains("Recording in the browser is not available yet."));
-    }
-    assert!(tools.contains("data-panel-id=\"capture\""));
-    assert!(!home.contains("tools-view-1-tab"));
-    assert!(!home.contains("capture-retention.js"));
+    assert!(home.contains("What do you want to do?") && home.contains("<span class=\"rail-label\">Capture</span>"));
+    assert!(!home.contains("product-tools") && !home.contains("data-capture"), "Home has no open item, so no tools");
+    assert_eq!(home.contains("Record a meeting"), cfg!(feature = "capture-webm-trial"));
 
     let capture = app_page(&app, "/app/capture").await;
-    let (workspace, tools) = capture.split_once("aria-label=\"Tools\"").unwrap();
-    assert!(workspace.contains("<h1>Capture</h1>") && !workspace.contains("id=\"capture-retention\""));
-    assert!(tools.contains("id=\"capture-retention\""));
-    assert!(tools.contains("data-panel-id=\"capture\""));
-    assert!(!capture.contains("tools-view-1-tab"));
+    assert!(capture.contains("href=\"/app/capture\" aria-current=\"page\"") && !capture.contains("product-tools"));
+    assert!(!capture.contains("capture-retention"), "retention is in Settings");
+    if cfg!(feature = "capture-webm-trial") {
+        let (setup, workspace) = capture.split_once("product-preview").unwrap();
+        assert!(setup.contains("I have permission to record this conversation.") && !setup.contains("data-record"));
+        assert!(workspace.contains("data-record") && workspace.contains("data-search") && workspace.contains("data-transcript"));
+    } else {
+        assert!(capture.contains("Recording in the browser is not available yet."));
+    }
+}
+
+#[tokio::test]
+async fn retention_is_a_personal_setting() {
+    assert!(!app_page(&routes(make_staff_state()), "/app/settings").await.contains("My recordings"));
+    let dir = tempfile::tempdir().unwrap();
+    let app = routes(capture_state(dir.path()));
+    let origin = format!("https://{HOST}");
+    let other = "a".repeat(64);
+    let save = |token: Option<&str>, origin: Option<&str>, form: &'static str| {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/app/settings/recordings")
+            .header(header::HOST, HOST)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if let Some(token) = token {
+            request = request.header(header::COOKIE, format!("__Host-auth-session={token}"));
+        }
+        if let Some(origin) = origin {
+            request = request.header(header::ORIGIN, origin);
+        }
+        app.clone().oneshot(request.body(Body::from(form)).unwrap())
+    };
+    assert_eq!(save(None, Some(&origin), "days=30").await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(save(Some(SESSION), None, "days=30").await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(save(Some(SESSION), Some("https://other.example"), "days=30").await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(save(Some(SESSION), Some(&origin), "days=-1").await.unwrap().status(), StatusCode::BAD_REQUEST);
+    assert!(app_page(&app, "/app/settings").await.contains("<option value=\"90\" selected>"), "a refused change keeps the setting");
+
+    assert_eq!(save(Some(SESSION), Some(&origin), "days=30").await.unwrap().status(), StatusCode::SEE_OTHER);
+    let mine = app_page(&app, "/app/settings").await;
+    assert!(mine.contains("<option value=\"30\" selected>") && !mine.contains("Settings sections") && !mine.contains("Admin sections"));
+    let theirs = request(&app, Method::GET, "/app/settings", Some(&other), None).await;
+    let theirs = String::from_utf8(to_bytes(theirs.into_body(), 128 * 1024).await.unwrap().to_vec()).unwrap();
+    assert!(theirs.contains("<option value=\"90\" selected>"), "one person's choice must not change another's");
+
+    assert_eq!(save(Some(SESSION), Some(&origin), "days=45").await.unwrap().status(), StatusCode::SEE_OTHER);
+    assert!(app_page(&app, "/app/settings").await.contains("<option value=\"45\" selected>45 days</option>"));
 }
 
 async fn app_page(app: &Router, path: &str) -> String {

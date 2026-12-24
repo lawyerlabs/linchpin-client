@@ -737,13 +737,26 @@ async fn set_retention(Extension(s): Extension<CaptureSession>, axum::Json(setti
         return err("retention_days must be nonnegative");
     }
     on_storage_thread(move || {
-        let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
-        if s.store.set_retention_days(days).is_err() || s.store.purge_expired_audio(&now).is_err() {
+        if s.set_retention_days(days).is_err() {
             return storage_error();
         }
         axum::Json(serde_json::json!({"retention_days": days})).into_response()
     })
     .await
+}
+
+impl CaptureSession {
+    /// How long this person's audio is kept, in days. Zero keeps it until they delete it.
+    pub(crate) fn retention_days(&self) -> Result<i64, String> {
+        self.store.retention_days().map_err(|e| e.to_string())
+    }
+
+    /// Saves the choice, then deletes audio that is already older than it.
+    pub(crate) fn set_retention_days(&self, days: i64) -> Result<(), String> {
+        let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
+        self.store.set_retention_days(days).map_err(|e| e.to_string())?;
+        self.store.purge_expired_audio(&now)
+    }
 }
 
 pub(crate) fn api<S: Clone + Send + Sync + 'static>() -> Router<S> {
