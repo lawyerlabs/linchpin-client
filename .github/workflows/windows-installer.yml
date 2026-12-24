@@ -3,36 +3,15 @@ name: Windows installer package
 # G1 in linchpin/docs/installer-testing-plan.md. Builds the unsigned synthetic pilot Setup and the
 # credential-store provisioner on a fresh hosted Windows machine, packages them with the signed RC1
 # release metadata, and keeps the zip and its hashes. Windows minutes cost double on a private
-# repository, so this runs only when Setup, the store or the Windows deploy files change.
+# repository, so no push or pull request starts it. Run it before you use or release Setup.
 #
 # The production-gate job additionally builds Setup in production trust mode, rejects an artifact
 # that carries pilot trust, runs the library tests, and keeps the exe's SHA-256 and a small metadata
 # file. It is secret-free and does not sign or qualify the artifact for production.
 
+# Only a person starts this workflow. In the "Run workflow" menu, select the branch to build; the
+# menu starts with the default branch.
 on:
-  push:
-    branches: [dev]
-    paths:
-      - "apps/firm-setup/**"
-      - "crates/linchpin-windows-store/**"
-      - "crates/linchpin-theme/**"
-      - "deploy/firm/windows/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/windows-installer.yml"
-  pull_request:
-    branches: [dev]
-    paths:
-      - "apps/firm-setup/**"
-      - "crates/linchpin-windows-store/**"
-      - "crates/linchpin-theme/**"
-      - "deploy/firm/windows/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/windows-installer.yml"
-  # Manual dispatch is offered only for a workflow present on the default branch, and a manual run
-  # takes the ref you select there (defaulting to that branch); it does not by itself cover
-  # dev. The push and pull_request triggers above are what gate that branch.
   workflow_dispatch:
 
 permissions:
@@ -40,7 +19,7 @@ permissions:
 
 concurrency:
   group: windows-installer-${{ github.ref }}
-  # Push runs on branches other than main are superseded by the next push; main keeps every run.
+  # A new run on a branch other than main replaces the earlier one; main keeps every run.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
