@@ -48,6 +48,11 @@ x-backup: &backup
     RUN_GID: ${RUN_GID:?set RUN_GID}
   entrypoint: [/opt/linchpin/bin/linchpin-backup]
 
+x-health: &health
+  interval: 5s
+  timeout: 3s
+  retries: 12
+
 services:
   # Holds the network that the staff device and the programs share. It does nothing else, so it
   # does not restart. If the staff device held this network, its restart would leave the programs
@@ -121,6 +126,10 @@ services:
     volumes:
       - ./data/share-config:/instance/config:ro
       - ./data/share-state:/instance/share-state
+    healthcheck:
+      <<: *health
+      # Without the public device, Share is off. That is not a fault.
+      test: [CMD, bash, -c, "[ ! -s /instance/config/public-url ] || </dev/tcp/127.0.0.2/8081"]
 
   # Private HTTPS in front of Share's management listeners, for the app.
   share-manage:
@@ -139,14 +148,23 @@ services:
   # Each program has its own image in a signed release. Without a release, LINCHPIN_IMAGE has all programs.
   auth:
     image: ${LINCHPIN_RELEASE_AUTH_IMAGE:-${LINCHPIN_IMAGE}}
+    # Without it, a service ignores the stop signal and a stop waits 10 seconds.
+    init: true
     network_mode: service:net
+    healthcheck:
+      <<: *health
+      test: [CMD, bash, -c, "</dev/tcp/127.0.0.2/8080 && </dev/tcp/127.0.0.2/8443"]
     volumes: !override
       - ./data/auth-config:/instance/config:ro
       - ./data/auth-state:/instance/state
 
   app:
     image: ${LINCHPIN_RELEASE_APP_IMAGE:-${LINCHPIN_IMAGE}}
+    init: true
     network_mode: service:net
+    healthcheck:
+      <<: *health
+      test: [CMD, bash, -c, "</dev/tcp/127.0.0.2/7000"]
     environment:
       # The stack's own CA, for the Share management address. The directory has the public CAs.
       SSL_CERT_FILE: /instance/config/ca.pem
@@ -162,6 +180,9 @@ services:
     pull_policy: ${LINCHPIN_PULL_POLICY:-never}
     entrypoint: [/opt/linchpin/bin/linchpin-plugins-service]
     command: [/instance/config/plugins.json]
+    healthcheck:
+      <<: *health
+      test: [CMD, bash, -c, "</dev/tcp/127.0.0.2/8784"]
     volumes:
       - ./data/plugins-config:/instance/config:ro
       - ./data/plugins-state:/instance/state
@@ -175,6 +196,9 @@ services:
     pull_policy: ${LINCHPIN_PULL_POLICY:-never}
     entrypoint: [/opt/linchpin/bin/linchpin-draft-service]
     command: [/instance/config/draft.json]
+    healthcheck:
+      <<: *health
+      test: [CMD, bash, -c, "</dev/tcp/127.0.0.2/8785"]
     # A document change runs in a child process. Both share this limit.
     mem_limit: 2g
     volumes:
