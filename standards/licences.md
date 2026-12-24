@@ -18,6 +18,7 @@ source checked on the date given. Unlisted dependencies are not approved.
 | `opus-rs` at commit `9a0bf4246f8f3a912ec0694fa0e0cd383881c851` | BSD-3-Clause | [`COPYING` at that commit](https://github.com/restsend/opus-rs/blob/9a0bf4246f8f3a912ec0694fa0e0cd383881c851/COPYING) (checked 2026-12-23) | Owner approved 2026-12-23. Capture Opus decode, through `linchpin-stt` feature `webm`. Git dependency; approved for this commit. |
 | `webm-iterable` 0.7.1, with its `ebml-iterable` 0.7.1 crates | MIT | `LICENSE` in the published crates; [`austinleroy/webm-iterable`](https://github.com/austinleroy/webm-iterable/blob/main/LICENSE) (checked 2026-12-23) | Owner approved 2026-12-23. Capture WebM demux, through `linchpin-stt` feature `webm`. |
 | `hound` 3.5.1 | Apache-2.0 | [`license` at `v3.5.1`](https://github.com/ruuda/hound/blob/v3.5.1/license) (checked 2026-12-23) | Owner approved 2026-12-23. Capture WAV writing, through `linchpin-stt` feature `webm`. |
+| Rust libraries that `auth-server` and `linchpin-app` use in the staff pilot image, at the versions in `Cargo.lock` | MIT, Apache-2.0 (also WITH LLVM-exception), BSD-2-Clause, BSD-3-Clause, CDLA-Permissive-2.0, ISC, MPL-2.0, Unicode-3.0, Zlib | Licence files in the published crates, collected by `cargo-about` with `deploy/compose/licences/about.toml` (checked 2026-12-23) | Owner approved 2026-12-23 for this image. MPL-2.0 libraries stay unmodified; the image lists their source addresses. A new dependency still needs its own entry. |
 
 ## Pending / not approved
 

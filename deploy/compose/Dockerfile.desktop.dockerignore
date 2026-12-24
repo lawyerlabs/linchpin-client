@@ -4,6 +4,11 @@
 !LICENSE-MIT
 !LICENSE-APACHE
 !NOTICE
+!ATTRIBUTION.md
+!deploy/
+!deploy/compose/
+!deploy/compose/licences/
+!deploy/compose/licences/**
 !apps/
 !apps/**
 !assets/
