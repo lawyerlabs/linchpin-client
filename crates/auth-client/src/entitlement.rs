@@ -83,15 +83,15 @@ where
 pub struct ModuleRow {
     pub module: ModuleId,
     pub state: ModuleState,
-    #[serde(default, deserialize_with = "present_or_absent")]
+    #[serde(default, deserialize_with = "present_or_absent", skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
-    #[serde(default, deserialize_with = "present_or_absent")]
+    #[serde(default, deserialize_with = "present_or_absent", skip_serializing_if = "Option::is_none")]
     pub used: Option<u64>,
-    #[serde(default, deserialize_with = "present_or_absent")]
+    #[serde(default, deserialize_with = "present_or_absent", skip_serializing_if = "Option::is_none")]
     pub limit: Option<u64>,
-    #[serde(default, deserialize_with = "present_or_absent")]
+    #[serde(default, deserialize_with = "present_or_absent", skip_serializing_if = "Option::is_none")]
     pub remaining: Option<u64>,
-    #[serde(default, deserialize_with = "present_or_absent")]
+    #[serde(default, deserialize_with = "present_or_absent", skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<i64>,
 }
 
@@ -341,6 +341,15 @@ mod tests {
 
     fn row(module: ModuleId, state: ModuleState) -> ModuleRow {
         ModuleRow { module, state, expires_at: None, used: None, limit: None, remaining: None, resets_at: None }
+    }
+
+    #[test]
+    fn the_client_accepts_each_row_that_a_service_writes() {
+        for state in [ModuleState::NotIncluded, ModuleState::Free, ModuleState::Expired] {
+            let row = row(ModuleId::Share, state);
+            let json = serde_json::to_string(&row).unwrap();
+            assert_eq!(serde_json::from_str::<ModuleRow>(&json).unwrap(), row);
+        }
     }
 
     #[test]

@@ -3,8 +3,8 @@
   "Web": {
     "${TS_CERT_DOMAIN}:443": {
       "Handlers": {
-        "/": {"Proxy": "http://127.0.0.1:8080"},
-        "/app/": {"Proxy": "http://127.0.0.1:7000/app/"}
+        "/": {"Proxy": "http://127.0.0.2:8080"},
+        "/app/": {"Proxy": "http://127.0.0.2:7000/app/"}
       }
     }
   }

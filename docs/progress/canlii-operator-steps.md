@@ -8,6 +8,8 @@ These steps start the CanLII backend on the server that runs the plugin service.
 >
 > **Warning:** A real key and a live CanLII call each need separate approval from the operator. Use a synthetic key until then.
 
+Before a real key is saved, follow [Protect copies of the plugin keys](../operations/plugin-key-copies.md).
+
 ## Names in these steps
 
 Replace each example with your own value.

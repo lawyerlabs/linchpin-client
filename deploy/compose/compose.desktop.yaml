@@ -1,32 +1,130 @@
 # Docker Desktop staff node. Apply after compose.yaml; desktop.env does this. See DESKTOP.md.
+x-tailscale: &tailscale
+  image: tailscale/tailscale@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  restart: unless-stopped
+
+x-tailscale-environment: &tailscale-environment
+  TS_STATE_DIR: /var/lib/tailscale
+  TS_SOCKET: /run/linchpin-tailscale/tailscaled.sock
+  TS_AUTH_ONCE: "true"
+  # At this limit the container restarts and the approval page changes. Give a person time to approve.
+  TS_BOOT_TIMEOUT: 24h
+  TS_USERSPACE: "true"
+  TS_ACCEPT_DNS: "false"
+  TS_SERVE_CONFIG: /etc/linchpin/serve.json
+
+x-share: &share
+  user: "${RUN_UID:?set RUN_UID}:${RUN_GID:?set RUN_GID}"
+  read_only: true
+  init: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp]
+  restart: unless-stopped
+  network_mode: service:net
+
 services:
-  edge: !override
-    image: tailscale/tailscale@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45
+  # Holds the network that the staff device and the programs share. It does nothing else, so it
+  # does not restart. If the staff device held this network, its restart would leave the programs
+  # on the old one, and staff could not open Linchpin.
+  net:
+    <<: *tailscale
     hostname: ${TS_HOSTNAME:?set TS_HOSTNAME}
+    user: "${RUN_UID:?set RUN_UID}:${RUN_GID:?set RUN_GID}"
+    read_only: true
+    init: true
+    entrypoint: [/bin/sleep, infinity]
+    networks:
+      default: {}
+      share-recipients:
+        ipv4_address: ${SHARE_NETWORK:-10.197.7}.2
+        aliases: [share-recipients]
+
+  # The staff device. Only the firm's tailnet reaches it. Tailscale also passes each other port
+  # of this device to 127.0.0.1, so the stack listens on 127.0.0.2 and serve.json is the only way in.
+  edge: !override
+    <<: *tailscale
+    network_mode: service:net
     environment:
+      <<: *tailscale-environment
       TS_HOSTNAME: ${TS_HOSTNAME:?set TS_HOSTNAME}
-      TS_STATE_DIR: /var/lib/tailscale
-      TS_SOCKET: /run/linchpin-tailscale/tailscaled.sock
-      TS_AUTH_ONCE: "true"
-      # At this limit the container restarts and the approval page changes. Give a person time to approve.
-      TS_BOOT_TIMEOUT: 24h
-      TS_USERSPACE: "true"
-      TS_ACCEPT_DNS: "false"
-      TS_SERVE_CONFIG: /etc/linchpin/serve.json
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
     volumes:
       - tailnet-state:/var/lib/tailscale
       - tailnet-socket:/run/linchpin-tailscale
       - ./serve.json:/etc/linchpin/serve.json:ro
-    restart: unless-stopped
+
+  # The public device, for the people who receive files. It has another hostname than the
+  # staff device, so that no browser sends it a staff cookie (ADR 0015, decision 3).
+  share-edge:
+    <<: *tailscale
+    hostname: ${TS_HOSTNAME:?set TS_HOSTNAME}-share
+    environment:
+      <<: *tailscale-environment
+      TS_HOSTNAME: ${TS_HOSTNAME:?set TS_HOSTNAME}-share
+    volumes:
+      - share-tailnet-state:/var/lib/tailscale
+      - share-tailnet-socket:/run/linchpin-tailscale
+      - ./share-serve.json:/etc/linchpin/serve.json:ro
+    networks:
+      share-egress: {}
+      share-recipients:
+        ipv4_address: ${SHARE_NETWORK:-10.197.7}.3
+
+  # Setup writes public-url last. Until then this waits, and Share is off.
+  share:
+    <<: *share
+    pull_policy: ${LINCHPIN_PULL_POLICY:-never}
+    image: ${LINCHPIN_IMAGE:?set LINCHPIN_IMAGE}
+    environment:
+      # Share calls only Auth, which has a certificate from the stack's own CA.
+      SSL_CERT_FILE: /instance/config/ca.pem
+      RECIPIENT_ADDRESS: ${SHARE_NETWORK:-10.197.7}.2
+      PUBLIC_DEVICE_ADDRESS: ${SHARE_NETWORK:-10.197.7}.3
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        until [ -s /instance/config/public-url ]; do sleep 2; done
+        exec /opt/linchpin/bin/share-server serve \
+          --db /instance/share-state/share.sqlite --blobs /instance/share-state/blobs \
+          --listen 127.0.0.2:8081 --recipient-listen "$$RECIPIENT_ADDRESS:8082" \
+          --trusted-proxy "$$PUBLIC_DEVICE_ADDRESS" --public-url "$$(cat /instance/config/public-url)" \
+          --viewer-dir /opt/linchpin/share-viewer --plan-config /instance/config/plan.json \
+          --plan-management-config /instance/config/plan-management.json \
+          --sender-management-config /instance/config/senders.json \
+          --staff-config /instance/config/staff.json
+    volumes:
+      - share-config:/instance/config:ro
+      - share-state:/instance/share-state
+
+  # Private HTTPS in front of Share's management listeners, for the app.
+  share-manage:
+    <<: *share
+    image: nginx@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        until [ -s /instance/config/public-url ]; do sleep 2; done
+        exec nginx -c /etc/share-manage.conf -g "daemon off;"
+    volumes:
+      - ./share-manage.conf:/etc/share-manage.conf:ro
+      - share-config:/instance/config:ro
 
   auth:
+    network_mode: service:net
     volumes: !override
       - auth-config:/instance/config:ro
       - auth-state:/instance/state
 
   app:
+    network_mode: service:net
+    environment:
+      # The stack's own CA, for the Share management address. The directory has the public CAs.
+      SSL_CERT_FILE: /instance/config/ca.pem
+      SSL_CERT_DIR: /etc/ssl/certs
     volumes: !override
       - app-config:/instance/config:ro
       - app-state:/instance/app-state
@@ -34,10 +132,16 @@ services:
   # The guided setup. It asks its questions in the terminal and prints the first
   # administrator's link, so no log keeps its output.
   init:
-    depends_on: [edge]
+    depends_on: [edge, share-edge]
     logging: {driver: none}
     user: "0:0"
     cap_add: [CHOWN, SETUID, SETGID]
+    # Only the Sign enrolment uses the network, and only when both of these are set.
+    network_mode: !reset null
+    networks: [setup]
+    environment:
+      LINCHPIN_LICENCE_ORIGIN: ${LINCHPIN_LICENCE_ORIGIN:-}
+      LINCHPIN_SIGN_ORIGIN: ${LINCHPIN_SIGN_ORIGIN:-}
     entrypoint: [/usr/bin/python3, /instance/desktop-setup.py]
     volumes: !override
       - ./bootstrap.sh:/instance/bootstrap.sh:ro
@@ -46,19 +150,37 @@ services:
       - auth-config:/instance/config
       - app-config:/instance/app
       - app-state:/instance/app-state
+      - share-config:/instance/share
+      - share-state:/instance/share-state
       - setup-data:/instance/setup
       - tailnet-socket:/run/linchpin-tailscale:ro
+      - share-tailnet-socket:/run/linchpin-share-tailscale:ro
 
   admin-link:
     volumes: !override
       - auth-config:/instance/config:ro
       - auth-state:/instance/state
 
+networks:
+  setup: {}
+  share-egress: {}
+  # Only the public device and Share's recipient listener. If this range is already in use,
+  # set SHARE_NETWORK in .env to the first three parts of a free one.
+  share-recipients:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${SHARE_NETWORK:-10.197.7}.0/29
+
 volumes:
   tailnet-state: {}
   tailnet-socket: {}
+  share-tailnet-state: {}
+  share-tailnet-socket: {}
   auth-state: {}
   auth-config: {}
   app-config: {}
   app-state: {}
+  share-config: {}
+  share-state: {}
   setup-data: {}
