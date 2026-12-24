@@ -25,16 +25,10 @@ async fn frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let shell = Shell::read(&s).await.signed_in(&token);
     let main = match &s.capture {
         None => "<h1>Capture</h1><p>Capture is not available yet.</p>",
-        Some(_) if BROWSER_RECORDING => include_str!("../../assets/capture-workspace.html"),
-        Some(_) => {
-            "<h1>Capture</h1><p>Recording in the browser is not available yet.</p>\
-             <p>Settings controls how long your audio is kept. <a href=\"/app/settings\">Open Settings</a></p>"
-        }
+        Some(_) => include_str!("../../assets/capture-workspace.html"),
     };
     navigation(page(StatusCode::OK, "Capture", "capture", &shell, main), &headers, &session_tag(&token))
 }
-
-pub(super) const BROWSER_RECORDING: bool = cfg!(feature = "capture-webm-trial");
 
 const RETENTION: [(i64, &str); 4] = [(0, "Forever"), (30, "30 days"), (90, "90 days"), (365, "1 year")];
 

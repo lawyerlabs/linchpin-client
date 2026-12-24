@@ -81,10 +81,9 @@ async fn record_is_a_tool_on_the_right_of_every_page() {
     let home = app_page(&app, "/app/").await;
     assert!(home.contains("What do you want to do?") && home.contains("<span class=\"rail-label\">Capture</span>"));
     assert!(!home.contains("product-tools"), "Home has no open item, so no tools for one");
-    assert_eq!(home.contains("Record a meeting"), cfg!(feature = "capture-webm-trial"));
+    assert!(home.contains("Record a meeting"));
 
-    // Search names transcripts only when there is a page to open them on.
-    assert_eq!(app_page(&app, "/app/search").await.contains("the words in your transcripts"), cfg!(feature = "capture-webm-trial"));
+    assert!(app_page(&app, "/app/search").await.contains("the words in your transcripts"));
 
     let capture = app_page(&app, "/app/capture").await;
     assert!(capture.contains("href=\"/app/capture\" aria-current=\"page\"") && !capture.contains("product-tools"));
@@ -92,16 +91,12 @@ async fn record_is_a_tool_on_the_right_of_every_page() {
     // Record is outside `<main>`, so that a page change does not end a recording.
     for page in [&home, &capture, &app_page(&app, "/app/settings").await] {
         let (_, tools) = page.split_once("</main>").unwrap();
-        assert_eq!(tools.contains("data-consent") && tools.contains("data-record"), cfg!(feature = "capture-webm-trial"));
+        assert!(tools.contains("data-consent") && tools.contains("data-record"));
         assert!(tools.contains("class=\"tool-strip\""));
     }
     assert!(!disabled.contains("data-record"), "Record shows only where it works");
-    if cfg!(feature = "capture-webm-trial") {
-        let (main, _) = capture.split_once("</main>").unwrap();
-        assert!(main.contains("data-search") && main.contains("data-transcript") && !main.contains("data-consent"));
-    } else {
-        assert!(capture.contains("Recording in the browser is not available yet."));
-    }
+    let (main, _) = capture.split_once("</main>").unwrap();
+    assert!(main.contains("data-search") && main.contains("data-transcript") && !main.contains("data-consent"));
 }
 
 #[tokio::test]
@@ -148,6 +143,20 @@ async fn app_page(app: &Router, path: &str) -> String {
     String::from_utf8(to_bytes(response.into_body(), 128 * 1024).await.unwrap().to_vec()).unwrap()
 }
 
+/// The recording in its owner's list, once transcription ends.
+async fn finished(app: &Router, id: &str) -> serde_json::Value {
+    for _ in 0..3000 {
+        let list = request(app, Method::GET, "/app/capture/api/recordings", Some(SESSION), None).await;
+        let list: Vec<serde_json::Value> = serde_json::from_slice(&to_bytes(list.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        let recording = list.into_iter().find(|recording| recording["id"] == id).unwrap();
+        if recording["status"] != "transcribing" {
+            return recording;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+    panic!("transcription did not end");
+}
+
 #[tokio::test]
 async fn capture_mount_enforces_session_origin_and_staff_ownership() {
     let mut state = make_staff_state();
@@ -170,11 +179,6 @@ async fn capture_mount_enforces_session_origin_and_staff_ownership() {
     assert_eq!(request(&app, Method::POST, SESSIONS, Some(SESSION), Some("https://other.example")).await.status(), StatusCode::FORBIDDEN);
 
     let origin = format!("https://{HOST}");
-    #[cfg(not(feature = "capture-webm-trial"))]
-    assert_eq!(
-        request(&app, Method::POST, &format!("{SESSIONS}?webm=true"), Some(SESSION), Some(&origin)).await.status(),
-        StatusCode::UNSUPPORTED_MEDIA_TYPE
-    );
     let created = request(&app, Method::POST, SESSIONS, Some(SESSION), Some(&origin)).await;
     assert_eq!(created.status(), StatusCode::CREATED);
     assert_eq!(created.headers()[header::CACHE_CONTROL], "no-store");
@@ -241,12 +245,14 @@ async fn stored_wav_plays_and_seeks_only_for_its_staff() {
     let receipt = request(&app, Method::POST, &complete, Some(SESSION), Some(&origin)).await;
     assert_eq!(receipt.status(), StatusCode::OK);
     assert_eq!(to_bytes(receipt.into_body(), 4096).await.unwrap(), r#"{"chunk_count":1}"#);
-    // The stub model files cannot transcribe, so Stop retains the audio in a
-    // failed state; committed audio is then playable.
-    assert_eq!(
-        send(&app, Method::POST, &format!("{SESSIONS}/{id}/stop"), Some(SESSION), Some(&origin), None, vec![]).await.status(),
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
+    // The stub model files cannot transcribe, so the recording fails and keeps
+    // its audio; committed audio is then playable.
+    assert_eq!(request(&app, Method::POST, &stop, Some(SESSION), Some(&origin)).await.status(), StatusCode::ACCEPTED);
+    assert_eq!(finished(&app, &id).await["status"], "failed");
+    let retry = format!("{SESSIONS}/{id}/retry");
+    assert_eq!(request(&app, Method::POST, &retry, Some(&"b".repeat(64)), Some(&origin)).await.status(), StatusCode::CONFLICT);
+    assert_eq!(request(&app, Method::POST, &retry, Some(SESSION), Some(&origin)).await.status(), StatusCode::ACCEPTED);
+    assert_eq!(finished(&app, &id).await["status"], "failed");
 
     let full = send(&app, Method::GET, &chunk, Some(SESSION), None, None, vec![]).await;
     assert_eq!(full.status(), StatusCode::OK);
@@ -294,7 +300,6 @@ async fn stored_wav_plays_and_seeks_only_for_its_staff() {
     );
 }
 
-#[cfg(feature = "capture-webm-trial")]
 #[tokio::test]
 #[ignore = "requires local Chrome synthetic chunks and checked Candle model files"]
 async fn chrome_webm_stop_saves_searchable_candle_transcript() {
@@ -307,7 +312,9 @@ async fn chrome_webm_stop_saves_searchable_candle_transcript() {
         .collect();
     chunk_paths.sort();
     assert!(chunk_paths.len() > 1);
-    let chunks: Vec<_> = chunk_paths.into_iter().map(|path| std::fs::read(path).unwrap()).collect();
+    // The fixture is one recording in slices. The recorder now sends complete files, one a minute.
+    let part = chunk_paths.into_iter().flat_map(|path| std::fs::read(path).unwrap()).collect::<Vec<_>>();
+    let chunks = [part.clone(), part];
 
     let data = tempfile::tempdir().unwrap();
     let mut state = make_staff_state();
@@ -359,22 +366,20 @@ async fn chrome_webm_stop_saves_searchable_candle_transcript() {
     let receipt: serde_json::Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
     assert_eq!(receipt["chunk_count"], chunks.len());
 
-    let stopped = post(stop).await;
-    let status = stopped.status();
-    let body = to_bytes(stopped.into_body(), 4096).await.unwrap();
-    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
-    let stopped: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    let transcript = stopped["transcript"].as_str().unwrap();
-    assert!(transcript.to_lowercase().contains("lazy dog"), "{transcript}");
-    println!("Acknowledged {} Chrome chunks. Candle transcript: {transcript}", chunks.len());
-
+    assert_eq!(post(stop).await.status(), StatusCode::ACCEPTED);
+    let recording = finished(&app, id).await;
+    assert_eq!(recording["status"], "done");
     let stored = request(&app, Method::GET, &format!("{session}/transcript"), Some(SESSION), None).await;
     assert_eq!(stored.status(), StatusCode::OK);
     let stored: serde_json::Value = serde_json::from_slice(&to_bytes(stored.into_body(), 4096).await.unwrap()).unwrap();
-    assert_eq!(stored, stopped);
+    let transcript = stored["transcript"].as_str().unwrap();
+    assert_eq!(transcript.to_lowercase().matches("lazy dog").count(), chunks.len(), "{transcript}");
+    println!("Acknowledged {} Chrome parts. Candle transcript: {transcript}", chunks.len());
+
     let playback = request(&app, Method::GET, &format!("{session}/audio"), Some(SESSION), None).await;
     assert_eq!(playback.status(), StatusCode::OK);
-    assert_eq!(to_bytes(playback.into_body(), 4096).await.unwrap(), "[[0,0]]");
+    let playback: Vec<(i64, i64)> = serde_json::from_slice(&to_bytes(playback.into_body(), 4096).await.unwrap()).unwrap();
+    assert!(playback.len() == chunks.len() && playback[1].1 > 0, "{playback:?}");
     let audio_path = format!("{session}/chunks/0");
     let range = send(&app, Method::GET, &audio_path, Some(SESSION), None, Some("bytes=0-43"), vec![]).await;
     assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
@@ -383,10 +388,9 @@ async fn chrome_webm_stop_saves_searchable_candle_transcript() {
     let hits = request(&app, Method::GET, search, Some(SESSION), None).await;
     assert_eq!(hits.status(), StatusCode::OK);
     let hits: Vec<(String, String)> = serde_json::from_slice(&to_bytes(hits.into_body(), 4096).await.unwrap()).unwrap();
-    assert_eq!(hits, [(id.to_owned(), transcript.to_owned())]);
+    assert!(hits.len() == 1 && hits[0].0 == id && hits[0].1.to_lowercase().contains("lazy dog"), "{hits:?}");
 }
 
-#[cfg(feature = "capture-webm-trial")]
 #[tokio::test]
 #[ignore = "loopback-only synthetic staff harness for actual browser verification"]
 async fn capture_browser_harness() {

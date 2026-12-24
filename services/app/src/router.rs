@@ -517,7 +517,7 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
             missing.push_str(&format!("<p class=\"muted\">{name} is not set up on this server.</p>"));
         }
     }
-    if shell.capture && capture::BROWSER_RECORDING {
+    if shell.capture {
         tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/capture\" data-open-tool=\"record\"><strong>Record a meeting</strong><span>Record, transcribe and find what was said</span></a></li>");
     }
     let tasks = if tasks.is_empty() { tasks } else { format!("<ul class=\"workspace-items\">{tasks}</ul>") };
@@ -2219,7 +2219,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
 /// The right strip and its app-wide tools. They are outside `<main>`, so they stay when the
 /// browser changes the page. The script adds the open item's tools below the separator.
 fn tool_strip(shell: &Shell) -> String {
-    let (panel, button) = if shell.capture && capture::BROWSER_RECORDING {
+    let (panel, button) = if shell.capture {
         (
             include_str!("../assets/record-tool.html"),
             "<li><button type=\"button\" class=\"product-rail-icon strip-button\" aria-controls=\"tool-record\" aria-expanded=\"false\">\

@@ -15,11 +15,8 @@ path = "src/lib.rs"
 name = "linchpin-app"
 path = "src/main.rs"
 
-[features]
-capture-webm-trial = ["linchpin-stt/webm"]
-
 [dependencies]
-linchpin-stt = { workspace = true, features = ["candle"] }
+linchpin-stt = { workspace = true, features = ["candle", "webm"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 linchpin-auth-client = { path = "../../crates/auth-client" }
 linchpin-sendmail = { path = "../../crates/sendmail" }
