@@ -17,7 +17,7 @@ use serde::Deserialize;
 
 pub use release::{Approval, Document, Release};
 pub use template::{Approved, Block, BlockKind, Form, Include, Numbering, Piece, Shared, Template};
-pub use values::{BLANK_LINE, Problem, Resolved, Values, text_is_safe};
+pub use values::{BLANK_LINE, Problem, Resolved, SIDES, Values, text_is_safe};
 
 const CONTRACT: &str = include_str!("../../../../linchpin/contracts/draft/contract-v1.json");
 
