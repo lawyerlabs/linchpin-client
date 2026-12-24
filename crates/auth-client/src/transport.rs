@@ -477,6 +477,34 @@ impl Transport {
         answer(response)
     }
 
+    /// `POST /internal/v1/draft/linked-owners` with the Draft service credential.
+    pub(crate) fn draft_linked_owners<T: serde::de::DeserializeOwned>(
+        &self,
+        credential: &Secret,
+        product_installation_id: &str,
+        subject: &Secret,
+    ) -> Result<Option<T>> {
+        let bytes = zeroize::Zeroizing::new(
+            serde_json::to_vec(&serde_json::json!({
+                "product_installation_id": product_installation_id,
+                "subject_token": subject.expose(),
+            }))
+            .map_err(|_| Error::Protocol)?,
+        );
+        let bearer = zeroize::Zeroizing::new(format!("Bearer {}", credential.expose()));
+        let response = self
+            .agent
+            .post(self.server.endpoint("internal/v1/draft/linked-owners").as_str())
+            .header("Content-Type", "application/json")
+            .header("Authorization", bearer.as_str())
+            .config()
+            .timeout_global(Some(CALL_TIMEOUT))
+            .build()
+            .send(&bytes[..])
+            .map_err(|e| map_transport(&e))?;
+        answer(response)
+    }
+
     pub(crate) fn delegate(&self, access: &Secret, audience: &str) -> Result<Delegated> {
         let bearer = zeroize::Zeroizing::new(format!("Bearer {}", access.expose()));
         let body = zeroize::Zeroizing::new(serde_json::to_vec(&serde_json::json!({ "audience": audience })).map_err(|_| Error::Protocol)?);

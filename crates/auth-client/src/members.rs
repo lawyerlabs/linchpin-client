@@ -181,8 +181,15 @@ impl MembersClient {
         let reply: Links = self.call("links", session_token, &json!({ "owner_id": owner_id, "product": "draft" }))?;
         reply.links.iter().all(valid_link).then_some(reply.links).ok_or(Error::Protocol)
     }
+    /// Grants a Draft link. The caller must have shown the administrator the
+    /// all-client-files warning (a Draft link opens ALL of the owner's client
+    /// files, not by matter) before confirming; this sends that acknowledgement.
     pub fn grant_draft_link(&self, session_token: &Secret, caller_id: &str, owner_id: &str) -> Result<()> {
-        self.done("links/grant", session_token, &json!({ "caller_id": caller_id, "owner_id": owner_id, "product": "draft" }))
+        self.done(
+            "links/grant",
+            session_token,
+            &json!({ "caller_id": caller_id, "owner_id": owner_id, "product": "draft", "acknowledged": "all_client_files" }),
+        )
     }
     pub fn revoke_draft_link(&self, session_token: &Secret, caller_id: &str, owner_id: &str) -> Result<()> {
         self.done("links/revoke", session_token, &json!({ "caller_id": caller_id, "owner_id": owner_id, "product": "draft" }))

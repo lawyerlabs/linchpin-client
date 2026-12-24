@@ -200,8 +200,19 @@ pub struct OwnedGrant {
 pub type SignGrant = OwnedGrant;
 pub type DraftGrant = OwnedGrant;
 impl OwnedGrant {
+    /// Strict comparison: user, device and owner must all match. Sign relies
+    /// on this (its only caller passes an owner in every phase).
     pub fn same_actor(&self, other: &Self) -> bool {
         self.user_id == other.user_id && self.device_id == other.device_id && self.owner_user_id == other.owner_user_id
+    }
+    /// For create operations: a create's Admission grant has no owner while
+    /// its Effect grant names one, so owner equality is waived only when the
+    /// operation is a create and one side carries no owner. User and device
+    /// must always match.
+    pub fn same_actor_create(&self, other: &Self, create: bool) -> bool {
+        self.user_id == other.user_id
+            && self.device_id == other.device_id
+            && (self.owner_user_id == other.owner_user_id || (create && (self.owner_user_id.is_none() || other.owner_user_id.is_none())))
     }
 }
 
@@ -489,6 +500,15 @@ impl SignAdmission {
         self.inner.check(subject, operation, phase, target_id, owner)
     }
 }
+/// Cap mirroring Auth's `MAX_LINKED_OWNERS`; over the cap is Unavailable, never truncated.
+pub const MAX_LINKED_OWNERS: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedOwner {
+    pub user_id: String,
+    pub display_name: String,
+}
+
 staff_admission!(DraftAdmission, "linchpin:draft:staff");
 impl DraftAdmission {
     pub fn check(
@@ -500,6 +520,36 @@ impl DraftAdmission {
         owner: Option<&str>,
     ) -> Result<DraftGrant, AdmissionError> {
         self.inner.check(subject, operation, phase, target_id, owner)
+    }
+    /// Owners with a live Draft link to this subject. Grants no access; each
+    /// list still passes its own admission check. Any transport failure —
+    /// including a 404 from an Auth without this route — is `Unavailable`,
+    /// never an empty list.
+    pub fn linked_owners(&self, subject: &Secret) -> Result<Vec<LinkedOwner>, AdmissionError> {
+        if !crate::secret::is_hex64(subject.expose()) {
+            return Err(AdmissionError::Denied);
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            owners: Vec<WireOwner>,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WireOwner {
+            user_id: String,
+            display_name: String,
+        }
+        let reply: Wire = self
+            .inner
+            .transport
+            .draft_linked_owners(&self.inner.credential, &self.inner.installation, subject)
+            .map_err(|_| AdmissionError::Unavailable)?
+            .ok_or(AdmissionError::Unavailable)?;
+        if reply.owners.len() > MAX_LINKED_OWNERS || reply.owners.iter().any(|o| !user_id(&o.user_id) || o.display_name.is_empty()) {
+            return Err(AdmissionError::Unavailable);
+        }
+        Ok(reply.owners.into_iter().map(|o| LinkedOwner { user_id: o.user_id, display_name: o.display_name }).collect())
     }
 }
 
@@ -634,6 +684,49 @@ fn request_id() -> Result<String, AdmissionError> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn draft_operations_have_the_contract_wire_names_and_targets() {
+        let cases = [
+            (DraftOperation::DocumentCreate, "draft.document.create", "draft_document", true),
+            (DraftOperation::DocumentSave, "draft.document.save", "draft_document", false),
+            (DraftOperation::DocumentRead, "draft.document.read", "draft_document", false),
+            (DraftOperation::DocumentList, "draft.document.list", "draft_installation", false),
+            (DraftOperation::DocumentExport, "draft.document.export", "draft_document", false),
+            (DraftOperation::DocumentDelete, "draft.document.delete", "draft_document", false),
+            (DraftOperation::DocumentRecover, "draft.document.recover", "draft_document", false),
+            (DraftOperation::ProceedingCreate, "draft.proceeding.create", "draft_proceeding", true),
+            (DraftOperation::ProceedingSave, "draft.proceeding.save", "draft_proceeding", false),
+            (DraftOperation::ProceedingRead, "draft.proceeding.read", "draft_proceeding", false),
+            (DraftOperation::ProceedingList, "draft.proceeding.list", "draft_installation", false),
+            (DraftOperation::ProceedingDelete, "draft.proceeding.delete", "draft_proceeding", false),
+        ];
+        for (op, wire, kind, create) in cases {
+            assert_eq!(op.wire(), wire);
+            assert_eq!(op.target_kind(), kind);
+            assert_eq!(op.create(), create);
+            assert!(!op.is_submission());
+        }
+        assert!(DraftOperation::DocumentList.list() && DraftOperation::ProceedingList.list());
+    }
+
+    #[test]
+    fn same_actor_create_waives_owner_only_for_ownerless_create() {
+        let grant = |owner: Option<&str>| OwnedGrant {
+            deadline: Instant::now(),
+            user_id: "u".into(),
+            device_id: "d".into(),
+            owner_user_id: owner.map(str::to_owned),
+        };
+        let admission = grant(None);
+        let effect = grant(Some("owner"));
+        assert!(admission.same_actor_create(&effect, true));
+        assert!(!admission.same_actor(&effect), "strict form still refuses the ownerless Admission");
+        assert!(!admission.same_actor_create(&effect, false), "non-create stays strict");
+        assert!(!grant(Some("a")).same_actor_create(&grant(Some("b")), true), "two different owners still refused");
+        let other_device = OwnedGrant { deadline: Instant::now(), user_id: "u".into(), device_id: "other".into(), owner_user_id: None };
+        assert!(!admission.same_actor_create(&other_device, true), "device must always match");
+    }
 
     #[test]
     fn check_requires_matching_scope_fresh_identity_and_explicit_deny_fields() {
