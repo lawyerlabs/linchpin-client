@@ -53,57 +53,76 @@ pub struct PluginState {
     pub not_activated: NotActivated,
     /// The signed Linchpin catalogue; `None` when it is not configured.
     pub catalogue: Option<Arc<Catalogue>>,
-    /// When an inventory was last read, and whether it listed Draft as enabled.
-    pub draft_seen: Mutex<Option<(Instant, bool)>>,
 }
 
 /// Each inventory read uses one of the 32 short-lived tokens of a session, so member pages share a reply.
-const DRAFT_SEEN_FOR: Duration = Duration::from_secs(60);
+const DRAFT_KNOWN_FOR: Duration = Duration::from_secs(60);
+/// A failure is kept too, so that a slow service does not delay each member page.
+const DRAFT_UNKNOWN_FOR: Duration = Duration::from_secs(10);
 
-/// What the last reply said about a missing receipt, and the number of installs so far.
-/// A reply to a request from before an install says nothing about the state after it.
+/// What the last replies said, and the number of changes so far.
+/// A reply to a request from before a change says nothing about the state after it.
 #[derive(Default)]
-pub struct NotActivated(Mutex<(u64, bool)>);
+pub struct NotActivated(Mutex<Seen>);
+
+#[derive(Default)]
+struct Seen {
+    changes: u64,
+    /// The last reply said that a receipt is missing.
+    missing: bool,
+    /// Whether Draft is enabled (`None`: it could not be read), and until when to use this.
+    draft: Option<(Instant, Option<bool>)>,
+}
 
 impl NotActivated {
-    fn state(&self) -> MutexGuard<'_, (u64, bool)> {
+    fn state(&self) -> MutexGuard<'_, Seen> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn known(&self) -> bool {
-        self.state().1
+        self.state().missing
     }
 
     /// Read this before a request, and give it to `observe` with the reply.
     pub(super) fn installs(&self) -> u64 {
-        self.state().0
+        self.state().changes
     }
 
     fn learn(&self, installs: u64, missing: bool) {
         let mut state = self.state();
-        if state.0 == installs {
-            state.1 = missing;
+        if state.changes == installs {
+            state.missing = missing;
         }
+    }
+
+    fn learn_draft(&self, installs: u64, draft: Option<bool>) {
+        let mut state = self.state();
+        if state.changes == installs {
+            let keep = if draft.is_some() { DRAFT_KNOWN_FOR } else { DRAFT_UNKNOWN_FOR };
+            state.draft = Some((Instant::now() + keep, draft));
+        }
+    }
+
+    /// A package was enabled, disabled or uninstalled, or the request may have done so.
+    fn package_changed(&self) {
+        let mut state = self.state();
+        state.changes += 1;
+        state.draft = None;
     }
 
     /// An install was sent. Without a confirmation, it can still have worked.
     fn install_sent(&self, confirmed: bool) {
         let mut state = self.state();
-        state.0 += 1;
-        state.1 &= !confirmed;
+        state.changes += 1;
+        state.missing &= !confirmed;
     }
 }
 
 impl PluginState {
-    fn draft_seen(&self) -> MutexGuard<'_, Option<(Instant, bool)>> {
-        self.draft_seen.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     pub(super) fn observe(&self, installs: u64, path: &str, reply: &Reply) {
         let missing = if path == SERVICE && reply.status == 200 {
             serde_json::from_slice::<Inventory>(&reply.body).ok().map(|inventory| {
-                let draft = inventory.installed(AppPlugin::Draft.package_id()).is_some_and(|entry| entry.state == InstallState::Ready);
-                *self.draft_seen() = Some((Instant::now(), draft));
+                self.not_activated.learn_draft(installs, Some(draft_ready(&inventory)));
                 inventory.activation == Activation::NotActivated
             })
         } else {
@@ -125,13 +144,13 @@ impl PluginState {
     }
 }
 
-/// Whether the plugin service lists Draft as installed and enabled. Any failure or a slow reply is `false`.
+/// Whether the plugin service lists Draft as installed and enabled. `None`: this could not be read.
 /// The Draft receipt is not considered: after expiry, staff can still open and delete drafts (ADR 0026).
-pub(super) async fn draft_available(s: &AppState, session: &str) -> bool {
-    let Some(plugins) = &s.plugins else { return false };
-    let seen = *plugins.draft_seen();
-    if let Some((at, draft)) = seen
-        && at.elapsed() < DRAFT_SEEN_FOR
+pub(super) async fn draft_enabled(s: &AppState, session: &str) -> Option<bool> {
+    let Some(plugins) = &s.plugins else { return Some(false) };
+    let seen = plugins.not_activated.state().draft;
+    if let Some((until, draft)) = seen
+        && Instant::now() < until
     {
         return draft;
     }
@@ -145,11 +164,20 @@ pub(super) async fn draft_available(s: &AppState, session: &str) -> bool {
         body: vec![].into(),
     };
     let sent = deliver(&plugins.exchange, &plugins.forward, session, request);
-    let Ok(Ok(reply)) = tokio::time::timeout(Duration::from_secs(5), sent).await else { return false };
-    *plugins.draft_seen() = None;
-    plugins.observe(installs, SERVICE, &reply);
-    let seen = *plugins.draft_seen();
-    seen.is_some_and(|(_, draft)| draft)
+    let reply = tokio::time::timeout(Duration::from_secs(5), sent).await.ok().and_then(Result::ok);
+    let draft = reply.and_then(|reply| {
+        plugins.observe(installs, SERVICE, &reply);
+        if reply.status == 200 { serde_json::from_slice::<Inventory>(&reply.body).ok() } else { None }
+    });
+    let draft = draft.map(|inventory| draft_ready(&inventory));
+    if draft.is_none() {
+        plugins.not_activated.learn_draft(installs, None);
+    }
+    draft
+}
+
+fn draft_ready(inventory: &Inventory) -> bool {
+    inventory.installed(AppPlugin::Draft.package_id()).is_some_and(|entry| entry.state == InstallState::Ready)
 }
 
 pub fn routes() -> Router<AppState> {
@@ -266,7 +294,12 @@ impl Admin {
         let request =
             Upstream { method, path: path.clone(), content_type: "application/json", bearer: String::new(), headers: vec![], body: body.into() };
         let installs = self.plugins.not_activated.installs();
-        let reply = deliver(&self.plugins.exchange, &self.plugins.forward, &self.session, request).await.map_err(|error| {
+        let changes_package = matches!(op, Op::Enable | Op::Disable | Op::Uninstall);
+        let reply = deliver(&self.plugins.exchange, &self.plugins.forward, &self.session, request).await;
+        if changes_package {
+            self.plugins.not_activated.package_changed();
+        }
+        let reply = reply.map_err(|error| {
             let status = StatusCode::SERVICE_UNAVAILABLE;
             match error {
                 Undelivered::SessionRefused => {

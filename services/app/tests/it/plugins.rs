@@ -232,14 +232,8 @@ impl Members for Directory {
 
 fn app(forward: Arc<dyn PluginForward>) -> AppState {
     let mut state = make_state(true);
-    state.plugins = Some(Arc::new(PluginState {
-        draft_seen: Default::default(),
-        catalogue: None,
-        not_activated: Default::default(),
-        exchange: Arc::new(Exchange),
-        staff: None,
-        forward,
-    }));
+    state.plugins =
+        Some(Arc::new(PluginState { catalogue: None, not_activated: Default::default(), exchange: Arc::new(Exchange), staff: None, forward }));
     state.members = Some(Arc::new(Directory));
     state
 }

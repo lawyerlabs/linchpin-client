@@ -539,7 +539,7 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
     let uid5 = uid.clone();
     let session5 = session.clone();
 
-    let (member_res, devices_res, links_res, passkeys_res, draft_links_res, draft_available) = tokio::join!(
+    let (member_res, devices_res, links_res, passkeys_res, draft_links_res, draft_enabled) = tokio::join!(
         tokio::task::spawn_blocking(move || {
             let s = Secret::from_string(session);
             m.list(&s).map(|v| v.into_iter().find(|x| x.id == uid))
@@ -560,7 +560,7 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
             let s = Secret::from_string(session5);
             m5.draft_links(&s, &uid5)
         }),
-        super::plugins::draft_available(&s, &token),
+        super::plugins::draft_enabled(&s, &token),
     );
 
     let member: Member = match member_res {
@@ -758,7 +758,7 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
         link_list = if links.is_empty() { "<p>No sign links.</p>".to_owned() } else { link_table(LinkKind::Sign, &id_e, &links) }
     );
 
-    let draft_section = draft_section(draft_links_res.unwrap_or(Err(AuthError::Unavailable)), draft_available, &id_e, &name_e);
+    let draft_section = draft_section(draft_links_res.unwrap_or(Err(AuthError::Unavailable)), draft_enabled, &id_e, &name_e);
 
     let body = format!(
         "<h1>People: {name_e}</h1>\
@@ -771,14 +771,14 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
 }
 
 /// Empty when Draft is not enabled and there is no link to revoke. A failed read must not hide the rest of the member page.
-fn draft_section(links: Result<Vec<MemberLink>, AuthError>, draft_available: bool, id_e: &str, name_e: &str) -> String {
+fn draft_section(links: Result<Vec<MemberLink>, AuthError>, draft_enabled: Option<bool>, id_e: &str, name_e: &str) -> String {
     let content = match links {
         Err(_) => "<p role=\"status\">Draft access cannot be read. Try again later.</p>".to_owned(),
-        Ok(links) if links.is_empty() && !draft_available => return String::new(),
+        Ok(links) if links.is_empty() && draft_enabled == Some(false) => return String::new(),
         Ok(links) => {
             let list = if links.is_empty() { "<p>No Draft access.</p>".to_owned() } else { link_table(LinkKind::Draft, id_e, &links) };
             // The grant form opens the warning page; it changes nothing.
-            let grant = if draft_available {
+            let grant = if draft_enabled == Some(true) {
                 format!(
                     "<p>They must also have access to the Draft plugin.</p>\
                      <form method=\"get\" action=\"/app/admin/people/{id_e}/draft-links/grant/confirm\">\
@@ -1037,8 +1037,9 @@ pub async fn draft_grant_confirm(
     let body = format!(
         "<h1>Confirm Draft access</h1>{}{}\
          <p><strong>If you confirm, {caller_e} can open, change and delete all of {owner_e}’s client files in Draft, now and later.</strong></p>\
+         <p>{caller_e} must also have access to the Draft plugin.</p>\
          <p>This includes files that {owner_e} adds in the future. You cannot limit this access to one client or one matter.</p>\
-         <p>Access continues until you revoke it.</p>{form}",
+         <p>Access continues until you revoke it. It stops while either member is disabled, and returns when that member is enabled again.</p>{form}",
         member_identity("Owner", &owner),
         member_identity("Caller", &caller)
     );

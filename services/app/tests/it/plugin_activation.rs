@@ -226,7 +226,6 @@ async fn refused_sessions_and_unreachable_plugin_service_never_spend_a_code() {
                 0 => state.bridge = Arc::new(Stub(false)),
                 1 => {
                     state.plugins = Some(Arc::new(PluginState {
-                        draft_seen: Default::default(),
                         catalogue: None,
                         not_activated: Default::default(),
                         exchange: Arc::new(RefusedExchange),
@@ -236,7 +235,6 @@ async fn refused_sessions_and_unreachable_plugin_service_never_spend_a_code() {
                 }
                 2 => {
                     state.plugins = Some(Arc::new(PluginState {
-                        draft_seen: Default::default(),
                         catalogue: None,
                         not_activated: Default::default(),
                         exchange: plugins.exchange.clone(),
@@ -246,7 +244,6 @@ async fn refused_sessions_and_unreachable_plugin_service_never_spend_a_code() {
                 }
                 _ => {
                     state.plugins = Some(Arc::new(PluginState {
-                        draft_seen: Default::default(),
                         catalogue: None,
                         not_activated: Default::default(),
                         exchange: Arc::new(StaffExchange),
@@ -294,7 +291,6 @@ async fn a_late_missing_reply_does_not_hide_plugins_after_an_install() {
     let ((held, is_held), (release, released)) = (std::sync::mpsc::sync_channel(1), std::sync::mpsc::channel());
     let plugins = f.state.plugins.as_ref().unwrap();
     f.state.plugins = Some(Arc::new(PluginState {
-        draft_seen: Default::default(),
         catalogue: None,
         not_activated: Default::default(),
         exchange: plugins.exchange.clone(),
@@ -322,7 +318,6 @@ async fn a_write_result_stays_visible_when_the_receipt_disappears() {
     let ((held, is_held), (release, released)) = (std::sync::mpsc::sync_channel(1), std::sync::mpsc::channel());
     let plugins = f.state.plugins.as_ref().unwrap();
     f.state.plugins = Some(Arc::new(PluginState {
-        draft_seen: Default::default(),
         catalogue: None,
         not_activated: Default::default(),
         exchange: plugins.exchange.clone(),
@@ -360,7 +355,6 @@ async fn a_generic_failure_does_not_show_plugins_before_activation() {
     let plugins = f.state.plugins.as_ref().unwrap();
     let wire = Arc::new(Fails(f.desk.wire.clone(), AtomicBool::new(false)));
     f.state.plugins = Some(Arc::new(PluginState {
-        draft_seen: Default::default(),
         catalogue: None,
         not_activated: Default::default(),
         exchange: plugins.exchange.clone(),
@@ -432,7 +426,6 @@ async fn lost_install_after_an_accepted_code_recovers_by_fetching_the_current_re
     let mut f = Activation::new();
     let plugins = f.state.plugins.as_ref().unwrap();
     f.state.plugins = Some(Arc::new(PluginState {
-        draft_seen: Default::default(),
         catalogue: None,
         not_activated: Default::default(),
         exchange: plugins.exchange.clone(),
@@ -602,7 +595,6 @@ async fn failed_install_before_delivery_recovers_by_fetching_the_current_receipt
     let mut f = Activation::new();
     let plugins = f.state.plugins.as_ref().unwrap();
     f.state.plugins = Some(Arc::new(PluginState {
-        draft_seen: Default::default(),
         catalogue: None,
         not_activated: Default::default(),
         exchange: plugins.exchange.clone(),

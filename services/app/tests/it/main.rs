@@ -3117,12 +3117,12 @@ mod people {
             self.log(format!("unlink {caller} {owner}"));
             Ok(())
         }
-        fn draft_links(&self, _: &Secret, _: &str) -> AuthResult<Vec<MemberLink>> {
+        fn draft_links(&self, _: &Secret, owner: &str) -> AuthResult<Vec<MemberLink>> {
             if *self.draft_links_fail.lock().unwrap() {
                 return Err(AuthError::Unavailable);
             }
             let link = MemberLink { caller_id: OTHER.into(), display_name: "Dee <i>".into(), email: "dee@example.invalid".into(), created_at: 0 };
-            Ok(self.draft_link.lock().unwrap().then_some(link).into_iter().collect())
+            Ok((owner == UID && *self.draft_link.lock().unwrap()).then_some(link).into_iter().collect())
         }
         fn grant_draft_link(&self, _: &Secret, caller: &str, owner: &str) -> AuthResult<()> {
             self.log(format!("draft_grant {caller} {owner}"));
@@ -3982,10 +3982,10 @@ mod people {
     struct DraftInventory(&'static str);
     impl linchpin_app::plugins::PluginForward for DraftInventory {
         fn forward(&self, request: linchpin_app::plugins::Upstream) -> Result<linchpin_app::share::Reply, linchpin_app::share::ForwardError> {
-            assert_eq!(request.path, "/management/v1/packages");
             if self.0 == "unreachable" {
                 return Err(linchpin_app::share::ForwardError::NotSent);
             }
+            assert_eq!(request.path, "/management/v1/packages");
             let digest = "a".repeat(64);
             let body = serde_json::json!({
                 "activation": "not_activated",
@@ -3999,7 +3999,6 @@ mod people {
     fn state_with_draft(fake: &Arc<Fake>, install: &'static str) -> AppState {
         let mut state = state(true, fake);
         state.plugins = Some(Arc::new(linchpin_app::router::PluginState {
-            draft_seen: Default::default(),
             catalogue: None,
             not_activated: Default::default(),
             exchange: Arc::new(plugins::Exchange),
@@ -4167,20 +4166,34 @@ mod people {
         let (section, grant) = ("id=\"h-draft-links\"", "/draft-links/grant/confirm\"");
         let none = Arc::new(Fake::default());
         assert!(!page(state(true, &none)).await.contains(section), "plugins not configured");
-        for install in ["approved", "disabled", "removed", "unreachable"] {
+        for install in ["approved", "disabled", "removed"] {
             assert!(!page(state_with_draft(&none, install)).await.contains(section), "{install}");
         }
         let body = page(state_with_draft(&none, "ready")).await;
         assert!(body.contains(section) && body.contains(grant) && body.contains("No Draft access."));
 
-        // Member pages share one inventory reply: a second read would use another session token.
-        let mut shared = state_with_draft(&none, "ready");
-        assert!(page(shared.clone()).await.contains(grant));
-        let seen = shared.plugins.as_ref().unwrap().draft_seen.lock().unwrap().take();
-        let mut plugins = Arc::try_unwrap(state_with_draft(&none, "unreachable").plugins.unwrap()).ok().unwrap();
-        plugins.draft_seen = Mutex::new(seen);
-        shared.plugins = Some(Arc::new(plugins));
-        assert!(page(shared).await.contains(grant));
+        let unknown = page(state_with_draft(&none, "unreachable")).await;
+        assert!(unknown.contains("its status cannot be read") && !unknown.contains(grant));
+
+        // Member pages share one inventory reply, good or bad: a second read would use another session token.
+        let later = |first: AppState, install| {
+            let mut plugins = Arc::try_unwrap(first.plugins.unwrap()).ok().unwrap();
+            plugins.forward = Arc::new(DraftInventory(install));
+            let mut state = state(true, &none);
+            state.plugins = Some(Arc::new(plugins));
+            state
+        };
+        let first = state_with_draft(&none, "ready");
+        page(first.clone()).await;
+        let second = later(first, "unreachable");
+        assert!(page(second.clone()).await.contains(grant));
+        let failed = state_with_draft(&none, "unreachable");
+        page(failed.clone()).await;
+        assert!(!page(later(failed, "ready")).await.contains(grant));
+
+        // A change to a package ends the memory, also when its reply is lost.
+        send(second.clone(), call("POST", "/app/admin/plugins/packages/linchpin.draft/disable", "", Some("https://firm.example.ts.net"))).await;
+        assert!(!page(second).await.contains(grant));
 
         let linked = Arc::new(Fake { draft_link: Mutex::new(true), ..Default::default() });
         for state in [state(true, &linked), state_with_draft(&linked, "disabled")] {

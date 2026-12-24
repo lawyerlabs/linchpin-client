@@ -64,7 +64,6 @@ impl CatalogueSource for Source {
 fn with(service: &Arc<Service>, source: &Source) -> AppState {
     let mut state = app(service.clone());
     state.plugins = Some(Arc::new(PluginState {
-        draft_seen: Default::default(),
         catalogue: Some(Arc::new(source.catalogue(KEEP, RETRY))),
         not_activated: Default::default(),
         exchange: Arc::new(Exchange),
