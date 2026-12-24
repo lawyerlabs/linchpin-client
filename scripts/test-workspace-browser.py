@@ -44,7 +44,7 @@ def render(path, state, query=""):
     return (f"<!doctype html><html lang='en'><head><title>{PLACES[path]}</title><script src='/app/shell.js' defer></script></head><body>"
             f"<p id='update' hidden><button id='update-now'></button></p><p id='net' role='status'></p>"
             f"<div class='staff-shell' data-session-tag='{state.session}'><nav class='app-rail' data-rail='open' data-rail-kind='list'>"
-            f"<button type='button' class='rail-toggle' hidden>Menu</button><ul>{links}</ul></nav>"
+            f"<button type='button' class='rail-toggle' hidden><span class='rail-label'>Menu</span></button><ul>{links}</ul></nav>"
             f"<main id='main' tabindex='-1'>{main}</main></div></body></html>")
 
 

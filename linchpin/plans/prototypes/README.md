@@ -2,9 +2,10 @@
 
 ## Current staff browser workspace
 
-[Approved staff web workspace](current/staff-web-workspace.html) is the
-canonical PWA prototype. The [written spec](../../docs/staff-web-workspace.md)
-governs behavior, and the [provenance record](current/staff-web-workspace-provenance.md)
+The staff app and its [written spec](../../docs/staff-web-workspace.md) are the
+current reference. The [staff web workspace prototype](current/staff-web-workspace.html)
+is historical for layout since the four-region layout of 2026-12-24. It still
+shows the approved typography, spacing and colour, and the [provenance record](current/staff-web-workspace-provenance.md)
 covers the embedded assets. Earlier PWA iterations are
 [superseded](archive/README.md#superseded-staff-pwa-studies).
 

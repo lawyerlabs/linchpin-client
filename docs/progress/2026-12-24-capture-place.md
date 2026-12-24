@@ -5,7 +5,7 @@ Step 5 of the panel placement plan (#261).
 ## Changed
 
 - Capture is in the rail when the server has it configured. On a phone it is
-  behind Menu, so the bottom bar keeps five destinations.
+  behind More, so the bottom bar keeps five destinations.
 - Consent is on the left. Record, Stop and elapsed time are in the workspace
   header. Transcript search and the open transcript are in the workspace.
 - Home links to Capture and no longer holds the recorder in a tools panel.

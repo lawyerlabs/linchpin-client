@@ -1,7 +1,8 @@
 # Approved Linchpin workspace visual references
 
-For the staff browser app, open the [approved PWA prototype](staff-web-workspace.html)
-and follow its [workspace spec](../../../docs/staff-web-workspace.md).
+For the staff browser app, follow the [workspace spec](../../../docs/staff-web-workspace.md).
+The [PWA prototype](staff-web-workspace.html) is historical for layout, and still
+shows the approved typography, spacing and colour.
 
 For the desktop apps, [open the authoritative native workspace concept](linchpin-workspace-geist.html).
 

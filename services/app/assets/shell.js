@@ -224,7 +224,11 @@
       // The open phone rail covers the page, so the page behind it takes no focus.
       document.getElementById('main').inert = open && narrow.matches;
     }
-    function settle() { set(narrow.matches ? false : (choice() || rail.dataset.railDefault) === 'open'); }
+    function settle() {
+      // The phone bar shows some destinations already, so its button opens the rest.
+      toggle.querySelector('.rail-label').textContent = narrow.matches ? 'More' : 'Menu';
+      set(narrow.matches ? false : (choice() || rail.dataset.railDefault) === 'open');
+    }
     rail.dataset.railDefault = rail.dataset.railDefault || rail.dataset.rail;
     rail.dataset.railReady = '';
     toggle.hidden = false;

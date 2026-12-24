@@ -2156,7 +2156,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
         } else {
             ""
         };
-        // The phone bar keeps five destinations; the rest are behind Menu.
+        // The phone bar keeps five destinations; the rest are behind More.
         let extra = if matches!(id, "capture" | "plugins" | "settings" | "profile") { " class=\"rail-extra\"" } else { "" };
         // First-party rail glyphs from the approved staff-workspace reference (#338).
         let glyph = match id {
