@@ -67,17 +67,21 @@ fn host_roots_are_explicit_and_separate() {
 }
 
 #[test]
-fn seven_roles_add_plugins_service_and_mount() {
+fn schema_4_roles_add_the_plugins_and_draft_services_and_mounts() {
     let mut images = images();
-    images.push(ImageInput { role: "plugins", reference: format!("ghcr.io/lawyerlabs/linchpin/plugins@sha256:{}", "a".repeat(64)) });
+    for role in ["plugins", "draft"] {
+        images.push(ImageInput { role, reference: format!("ghcr.io/lawyerlabs/linchpin/{role}@sha256:{}", "a".repeat(64)) });
+    }
     let artifact = propose(&images, &IMAGE_ROLES_V4, r"C:\Linchpin\Data", r"D:\Backups").unwrap();
-    assert_eq!(artifact.services().len(), 8);
-    let plugins = artifact.services().iter().find(|s| s.name() == "plugins").unwrap();
-    assert_eq!(plugins.role(), "plugins");
-    assert_eq!(plugins.network(), Network::StaffNamespace);
-    assert_eq!(plugins.health(), Health::Unavailable);
-    assert!(artifact.mounts().iter().any(|m| m.service() == "plugins"
-        && m.host() == r"C:\Linchpin\Data\plugins"
-        && m.container() == "/var/lib/linchpin/plugins"
-        && !m.read_only()));
+    assert_eq!(artifact.services().len(), 9);
+    for name in ["plugins", "draft"] {
+        let service = artifact.services().iter().find(|s| s.name() == name).unwrap();
+        assert_eq!(service.role(), name);
+        assert_eq!(service.network(), Network::StaffNamespace);
+        assert_eq!(service.health(), Health::Unavailable);
+        assert!(artifact.mounts().iter().any(|m| m.service() == name
+            && m.host() == format!(r"C:\Linchpin\Data\{name}")
+            && m.container() == format!("/var/lib/linchpin/{name}")
+            && !m.read_only()));
+    }
 }

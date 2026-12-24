@@ -15,7 +15,8 @@ HERE = Path(__file__).resolve().parent
 FIXTURE = HERE.parents[1] / "services/app/tests/it/plugin-activation-receipts.json"
 CONFIG = "/instance/config"
 FOLDERS = ("auth-config", "auth-state", "app-config", "plugins-config", "plugins-state/receipt",
-           "plugins-vault-key", "canlii-token", "canlii-tls")
+           "plugins-state/draft-receipt", "plugins-vault-key", "draft-config", "draft-state", "draft-package",
+           "canlii-token", "canlii-tls")
 
 
 def write_json(path, value):
@@ -59,6 +60,9 @@ def app_config(staff, auth_id):
         "plugins": {"origin": "http://127.0.0.1:8784",
                     "credential_file": f"{CONFIG}/plugins-management.credential",
                     "staff_credential_file": f"{CONFIG}/plugins-staff.credential"},
+        "draft": {"origin": "http://127.0.0.1:8098",
+                  "credential_file": f"{CONFIG}/draft-staff.credential",
+                  "editor_dir": "/opt/linchpin/draft-editor"},
     }
 
 
@@ -79,6 +83,24 @@ def plugins_config(name, auth_id, product_id, receipts):
                                      "credential_file": "/instance/canlii-token/token"}},
         "canlii_key_mount": "/instance/canlii-key",
         "vault_key_file": "/instance/vault-key/plugin-vault.key",
+        "draft": {"receipt_file": "/instance/state/draft-receipt/module.lm1",
+                  "manifest_file": "/instance/draft-package/manifest.json",
+                  "signature_file": "/instance/draft-package/manifest.sig",
+                  "access_credential_file": f"{CONFIG}/draft-access.credential"},
+    }
+
+
+def draft_config(auth_id, product_id):
+    return {
+        "listen": "127.0.0.1:8098",
+        "state_dir": "/instance/state",
+        "auth_origin": "https://127.0.0.1:8443",
+        "auth_ca_file": f"{CONFIG}/ca.pem",
+        "auth_installation_id": auth_id,
+        "product_installation_id": product_id,
+        "auth_credential_file": f"{CONFIG}/staff.credential",
+        "plugins_origin": "http://127.0.0.1:8784",
+        "plugins_credential_file": f"{CONFIG}/draft-access.credential",
     }
 
 
@@ -96,7 +118,7 @@ def make_tls(stack, name):
     (ca / "auth.ext").write_text("subjectAltName=IP:127.0.0.1\n")
     openssl(ca, "x509", "-req", "-in", "auth.csr", "-CA", "ca.pem", "-CAkey", "ca-key.pem",
             "-CAcreateserial", "-days", "825", "-extfile", "auth.ext", "-out", "../auth-config/auth-cert.pem")
-    for folder in ("auth-config", "app-config", "plugins-config"):
+    for folder in ("auth-config", "app-config", "plugins-config", "draft-config"):
         shutil.copyfile(ca / "ca.pem", stack / folder / "ca.pem")
     # A placeholder, so that the edge starts. The plugin service refuses it until the
     # operator puts a public certificate in its place.
@@ -168,6 +190,14 @@ def main():
         audience = f"linchpin:plugins:{role}"
         mint(stack, audience, auth_id, f"app-config/plugins-{role}.credential")
         mint(stack, audience, product_id, f"plugins-config/{role}.credential")
+    draft_id = "lps_" + secrets.token_hex(16)
+    mint(stack, "linchpin:draft:staff", auth_id, "app-config/draft-staff.credential")
+    mint(stack, "linchpin:draft:staff", draft_id, "draft-config/staff.credential")
+    # Only the Draft service and the plugin service know this credential. Auth does not.
+    access = secrets.token_hex(32) + "\n"
+    for folder in ("plugins-config", "draft-config"):
+        (stack / folder / "draft-access.credential").write_text(access)
+    write_json(stack / "draft-config/draft.json", draft_config(auth_id, draft_id))
     write_json(stack / "app-config/app.json", app_config(staff, auth_id))
     write_json(stack / "plugins-config/plugins.json", plugins_config(name, auth_id, product_id, receipts))
     print(f"The stack is ready. Go to {stack} and run: docker compose up -d --wait")

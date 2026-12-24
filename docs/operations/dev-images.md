@@ -8,6 +8,7 @@ The workflow `.github/workflows/dev-images.yml` builds these images from `dev`. 
 | `ghcr.io/lawyerlabs/linchpin-dev/auth` | Auth | `serve --config FILE --admission` |
 | `ghcr.io/lawyerlabs/linchpin-dev/plugins` | Plugin service | `FILE` |
 | `ghcr.io/lawyerlabs/linchpin-dev/canlii` | CanLII backend | None. It uses environment variables. |
+| `ghcr.io/lawyerlabs/linchpin-dev/draft` | Draft service | `FILE` |
 
 Tags:
 
@@ -16,10 +17,21 @@ Tags:
 
 ## Use in Compose
 
-[The test stack](../../deploy/compose/DEV.md) runs all four images, with configuration, credentials and a mail catcher.
+[The test stack](../../deploy/compose/DEV.md) runs all five images, with configuration, credentials and a mail catcher.
 
-For your own Compose file: Auth's private address, the app and the plugin service all use loopback addresses, so they must share one network namespace. `deploy/compose/compose.dev.yaml` shows the images, commands and network.
+For your own Compose file: Auth's private address, the app, the plugin service and the Draft service all use loopback addresses, so they must share one network namespace. `deploy/compose/compose.dev.yaml` shows the images, commands and network.
 
-By default, all four images use user 10001. The plugin service and the CanLII backend must use the same user, because the key file is owner-only.
+By default, all five images use user 10001. The plugin service and the CanLII backend must use the same user, because the key file is owner-only.
 
 > **Warning:** The CanLII backend always uses the real CanLII address. A lookup needs separate approval, also with a synthetic key. The test stack blocks this address.
+
+## Draft editor
+
+The Draft editor is a separate program from the private `linchpinDocs` repository. The workflow cannot read that repository yet, so the published `app` image has an empty `/opt/linchpin/draft-editor/` folder.
+
+To build an app image with the editor:
+
+1. In `linchpinDocs`, build the bundle with `linchpin/web/bundle.sh`. The result is a folder with `assets.json`.
+2. In this repository, add `--build-context draft-editor=FOLDER` to the `docker build` command for the `app` target.
+
+The app checks the size and SHA-256 of each file when it starts. If a file is missing or changed, the app starts without the editor and writes the reason in its log.

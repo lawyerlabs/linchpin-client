@@ -56,9 +56,26 @@ services:
       - ./plugins-vault-key:/instance/vault-key
       - canlii-key:/instance/canlii-key
       - ./canlii-token:/instance/canlii-token:ro
+      - ./draft-package:/instance/draft-package:ro
     healthcheck:
       <<: *health
       test: [CMD, bash, -c, "</dev/tcp/127.0.0.1/8784"]
+
+  draft:
+    <<: *dev
+    image: ghcr.io/lawyerlabs/linchpin-dev/draft:${LINCHPIN_DEV_TAG:-dev}
+    command: [/instance/config/draft.json]
+    # Apply runs in a child process. Both share this limit.
+    mem_limit: 2g
+    depends_on:
+      auth: {condition: service_healthy}
+      plugins: {condition: service_healthy}
+    volumes:
+      - ./draft-config:/instance/config:ro
+      - ./draft-state:/instance/state
+    healthcheck:
+      <<: *health
+      test: [CMD, bash, -c, "</dev/tcp/127.0.0.1/8098"]
 
   # The key folder is read-only here. Only the plugin service writes to it.
   canlii:
@@ -81,6 +98,7 @@ services:
     depends_on:
       auth: {condition: service_healthy}
       plugins: {condition: service_healthy}
+      draft: {condition: service_healthy}
     healthcheck:
       <<: *health
       test: [CMD, bash, -c, "</dev/tcp/127.0.0.1/7000"]
