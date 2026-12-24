@@ -271,6 +271,12 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
         fixture.write("fake.project.json", &project.replace("@STACK@/plugins-vault-key", &format!("@STACK@/{source}")));
         refused(&fixture, Error::Stack(inside), true);
     }
+    fs::create_dir_all(fixture.path(".release/rollback/data/auth")).unwrap();
+    for source in [".release/rollback/data/auth", ".release", ".", "plugins-state", "plugins-state/receipt"] {
+        fixture.write("fake.project.json", &project.replace("@STACK@/auth-state", &format!("@STACK@/{source}")));
+        let result = fixture.stack.project(&fixture.stack.installed().unwrap().unwrap());
+        assert_eq!(result.err(), Some(Error::Stack("the data folders and .release must be separate folders")), "{source}");
+    }
     // Only the CanLII key can be in a Docker volume, and that volume must be in memory.
     let folder = "the data of a service is not in a folder";
     let options = r#""device": "tmpfs", "o": "size=1m,mode=0700", "type": "tmpfs""#;
@@ -343,6 +349,23 @@ fn stop_and_start_keep_the_installed_release() {
     assert_eq!(fixture.stack.check().err(), Some(Error::Unhealthy));
     assert_eq!(fixture.stack.start_installed(), Ok(()));
     fixture.assert_in_service(1);
+}
+
+#[test]
+fn a_start_never_uses_image_lines_that_were_changed() {
+    let fixture = Fixture::installed();
+    let changed = fixture.read(".env").replace(&app(1), "app:unsigned");
+    for recover in [false, true] {
+        assert_eq!(fixture.stack.stop(), Ok(()));
+        fixture.write(".env", &changed);
+        if recover {
+            assert_eq!(fixture.stack.recover(), Ok(Recovered::Installed))
+        } else {
+            assert_eq!(fixture.stack.start_installed(), Ok(()))
+        }
+        fixture.assert_in_service(1);
+        assert!(!fixture.read("auth-state/started").contains("unsigned"));
+    }
 }
 
 /// Make the records that a power loss leaves after the copy, and change the data as a new release does.

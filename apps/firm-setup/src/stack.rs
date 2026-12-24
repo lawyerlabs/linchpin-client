@@ -220,7 +220,7 @@ impl Stack {
             self.unpin()?;
             return Err(Error::Copy);
         }
-        if self.start().is_ok() && self.healthy(&release, Instant::now() + HEALTH) == Ok(true) && self.record(&envelope).is_ok() {
+        if self.start(&release).is_ok() && self.healthy(&release, Instant::now() + HEALTH) == Ok(true) && self.record(&envelope).is_ok() {
             // With a recorded release, the copy is no longer used, also if it cannot be deleted now.
             let _ = self.forget_copy();
             let _ = self.copy(DISCARD, &live, image);
@@ -310,7 +310,7 @@ impl Stack {
             _ if effects.applied => return Ok(Updated::ManualRecovery),
             // The data and the pinned images did not change, so the previous release can start. Its
             // data then changes, so the copy must not replace it later.
-            _ if self.forget_copy().is_ok() && self.start().is_ok() && self.healthy(&previous, Instant::now() + HEALTH) == Ok(true) => {
+            _ if self.forget_copy().is_ok() && self.start(&previous).is_ok() && self.healthy(&previous, Instant::now() + HEALTH) == Ok(true) => {
                 Updated::NotStarted
             }
             _ => return Ok(Updated::ManualRecovery),
@@ -347,8 +347,8 @@ impl Stack {
             self.record(&envelope)?;
             self.restore(&release, &live, image).map_err(|_| Error::Unhealthy)?;
         } else {
-            // The update did not change the data or the pinned images.
-            self.start().map_err(|_| Error::Unhealthy)?;
+            // The update did not change the data.
+            self.start(&release).map_err(|_| Error::Unhealthy)?;
         }
         if self.healthy(&release, Instant::now() + HEALTH) != Ok(true) {
             return Err(Error::Unhealthy);
@@ -401,8 +401,7 @@ impl Stack {
     fn restore(&self, release: &VerifiedRelease, live: &Data, image: &str) -> Result<(), PullError> {
         self.compose(&["stop"], START)?;
         self.copy(RESTORE, live, image)?;
-        self.pin(release).map_err(|_| PullError)?;
-        self.start()
+        self.start(release)
     }
 
     /// Start the installed release and check it.
@@ -410,7 +409,7 @@ impl Stack {
         let _lock = self.lock()?;
         let release = self.settled()?;
         self.project(&release)?;
-        if self.start().is_ok() && self.healthy(&release, Instant::now() + HEALTH) == Ok(true) { Ok(()) } else { Err(Error::Unhealthy) }
+        if self.start(&release).is_ok() && self.healthy(&release, Instant::now() + HEALTH) == Ok(true) { Ok(()) } else { Err(Error::Unhealthy) }
     }
 
     pub fn stop(&self) -> Result<(), Error> {
@@ -497,7 +496,13 @@ impl Stack {
         if project.services.values().any(|service| service.image.as_deref().is_none_or(|image| !image.contains("@sha256:"))) {
             return Err(Error::Stack("each other service must have an image with a sha256 digest"));
         }
-        project.data()?;
+        // A copy step deletes the previous copy or the live data first, so no folder may be in another one.
+        let records = self.records().canonicalize().map_err(|_| Error::Storage)?;
+        let data = project.data()?;
+        let folders: Vec<_> = data.folders.iter().map(|(_, folder)| Path::new(folder)).chain([records.as_path()]).collect();
+        if folders.iter().enumerate().any(|(index, one)| folders[..index].iter().any(|other| one.starts_with(other) || other.starts_with(one))) {
+            return Err(Error::Stack("the data folders and .release must be separate folders"));
+        }
         if let Some(volume) = project.check_key_places()? {
             self.check_memory(volume)?;
         }
@@ -541,7 +546,10 @@ impl Stack {
         replace(&self.records().join(INSTALLED), envelope)
     }
 
-    fn start(&self) -> Result<(), PullError> {
+    /// Pin the images of the release first, so that the services can never start with other images
+    /// than the ones that were checked.
+    fn start(&self, release: &VerifiedRelease) -> Result<(), PullError> {
+        self.pin(release).map_err(|_| PullError)?;
         self.compose(&["up", "--detach", "--no-build", "--pull", "missing", "--wait", "--wait-timeout", "180"], START).map(drop)
     }
 
@@ -665,8 +673,7 @@ impl Effects for Cutover<'_> {
 
     fn apply(&mut self, _: &Binding, _: &Intent) -> Result<(), PullError> {
         self.applied = true;
-        self.stack.pin(self.candidate).map_err(|_| PullError)?;
-        self.stack.start()
+        self.stack.start(self.candidate)
     }
 
     fn new_health(&mut self, _: &Binding, _: &Intent, deadline: Instant) -> Result<bool, PullError> {
