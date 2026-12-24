@@ -1,0 +1,16 @@
+# PROTOTYPE, throwaway: linchpin-ops 111. Not a workspace member. Never merge.
+[package]
+name = "finance-ledger-prototype"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license-file = "../../LICENSE"
+
+[dependencies]
+rusqlite = { version = "0.37", features = ["bundled", "chrono"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+# Only for a cross-check of money.rs. Not yet approved in standards/licences.md.
+rust_decimal = "=1.43.0"
+
+[workspace]

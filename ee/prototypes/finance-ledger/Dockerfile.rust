@@ -1,0 +1,5 @@
+# PROTOTYPE. Minimal Rust 1.95.0. Build context: the folder that holds the three official archives.
+FROM golang:1.26.11-alpine
+RUN apk add --no-cache bash gcc musl-dev tar xz
+COPY *.tar.xz /t/
+RUN cd /t && for f in *.tar.xz; do tar xJf $f && (cd ${f%.tar.xz} && ./install.sh --prefix=/usr/local --disable-ldconfig >/dev/null); done && cd / && rm -rf /t && rustc --version && cargo --version

@@ -1,0 +1,84 @@
+24 cases 1238 steps
+warning: field `0` is never read
+warning: field `0` is never read
+warning: field `0` is never read
+warning: field `0` is never read
+warning: `finance-ledger-prototype` (bin "finance-ledger-prototype") generated 4 warnings
+rust_decimal cross-check: 0 mismatches
+cases took 7.908212881s without setup
+refused  [posted entry cannot change] UPDATE lines SET base_debit = 1 WHERE entry_id = 1
+refused  [posted entry cannot change] DELETE FROM lines WHERE entry_id = 1
+refused  [posted entry cannot be deleted] DELETE FROM entries WHERE id = 1
+refused  [posted entry cannot change] UPDATE entries SET date = '2020-01-01' WHERE id = 1
+refused  [posted entry cannot change] UPDATE entries SET status = 'DRAFT' WHERE id = 1
+refused  [posted entry cannot change] INSERT INTO lines(entry_id,account_id,debit,credit,currency,rate,base_debit,base_credit) VALUES(1,1,5,0,'CAD',1,5,0)
+refused  [cannot store REAL value in INTEGER column lines.debit] INSERT INTO lines(entry_id,account_id,debit,credit,currency,rate,base_debit,base_credit) VALUES(2,1,5.5,0,'CAD',1,5,0)
+refused  [entry does not balance] BEGIN; UPDATE lines SET base_debit = base_debit * 2 WHERE entry_id = 2; UPDATE entries SET status = 'POSTED' WHERE id = 2; COMMIT
+    run_test.go:264: cases took 11.911000403s without setup
+ok  	github.com/lawyerlabs/linchpin/ee/finance/internal/ledgerproto	56.768s
+same  post_and_trial: 13 steps, 0 differ
+same  multi_line_hst: 9 steps, 0 differ
+same  refused_entries: 18 steps, 0 differ
+same  post_states: 14 steps, 0 differ
+same  void: 17 steps, 0 differ
+same  void_blank_reason_and_early_date: 12 steps, 0 differ
+same  void_foreign: 13 steps, 0 differ
+same  closed_period: 29 steps, 0 differ
+same  inactive_account: 15 steps, 0 differ
+DIFF  account_rules: 13 steps, 2 differ
+   {"op": "account", "as": "dup", "code": "1000", "name": "Account 1000", "type": "ASSET", "parent": null}
+     go:   {"err": "other", "msg": "create account: ERROR: duplicate key value violates unique constraint \"accounts_tenant_id_code_key\" (SQLSTATE 23505)", "ok": false}
+     rust: {"err": "conflict", "msg": "Conflict(\"account code is in use\")", "ok": false}
+   {"op": "account", "as": "long", "code": "111111111111111111111", "name": "Account 111111111111111111111", "type": "ASSET", "parent": null}
+     go:   {"err": "other", "msg": "create account: ERROR: value too long for type character varying(20) (SQLSTATE 22001)", "ok": false}
+     rust: {"err": "invalid", "msg": "Invalid(\"code (at most 20 characters) and name are required\")", "ok": false}
+same  code_order: 13 steps, 0 differ
+same  fx_half_cent: 34 steps, 0 differ
+same  fx_split_does_not_balance: 7 steps, 0 differ
+DIFF  sub_cent: 12 steps, 4 differ
+   {"op": "draft", "as": "a", "date": "2026-01-10", "lines": [{"acct": "cash", "dr": "10.125", "cr": "0"}, {"acct": "fees", "dr": "0", "cr": "10.125"}]}
+     go:   {"number": "JE-00001", "ok": true}
+     rust: {"err": "invalid", "msg": "Invalid(\"\\\"10.125\\\" is not a decimal with at most 2 places, or is too large\")", "ok": false}
+   {"op": "draft", "as": "b", "date": "2026-01-10", "lines": [{"acct": "cash", "dr": "10.120", "cr": "0"}, {"acct": "fees", "dr": "0", "cr": "10.12"}]}
+     go:   {"number": "JE-00002", "ok": true}
+     rust: {"number": "JE-00001", "ok": true}
+   {"op": "post", "ref": "a", "reason": "approved"}
+     go:   {"ok": true}
+     rust: {"err": "no_ref", "ok": false}
+   {"op": "trial", "date": "2026-12-31"}
+     go:   {"balanced": true, "credits": "20.25", "debits": "20.25", "ok": true, "rows": [["1000", "20.25", "0", "20.25"], ["4000", "0", "20.25", "20.25"]]}
+     rust: {"balanced": true, "credits": "10.12", "debits": "10.12", "ok": true, "rows": [["1000", "10.12", "0", "10.12"], ["4000", "0", "10.12", "10.12"]]}
+DIFF  zero_decimal_currency: 9 steps, 3 differ
+   {"op": "draft", "as": "a", "date": "2026-01-10", "lines": [{"acct": "cash", "dr": "1000", "cr": "0", "currency": "JPY", "rate": "0.0093"}, {"acct": "fees", "dr": "0", "cr": "1000", "currency": "JPY", "rate": "0.0093"}]}
+     go:   {"number": "JE-00001", "ok": true}
+     rust: {"err": "invalid", "msg": "Invalid(\"only currencies with two decimals are accepted\")", "ok": false}
+   {"op": "post", "ref": "a", "reason": "approved"}
+     go:   {"ok": true}
+     rust: {"err": "no_ref", "ok": false}
+   {"op": "trial", "date": "2026-12-31"}
+     go:   {"balanced": true, "credits": "9.3", "debits": "9.3", "ok": true, "rows": [["1000", "9.3", "0", "9.3"], ["4000", "0", "9.3", "9.3"]]}
+     rust: {"balanced": true, "credits": "0", "debits": "0", "ok": true, "rows": []}
+DIFF  large_amounts: 12 steps, 3 differ
+   {"op": "draft", "as": "b", "date": "2026-01-10", "lines": [{"acct": "cash", "dr": "100000000000000000.00", "cr": "0"}, {"acct": "fees", "dr": "0", "cr": "100000000000000000.00"}]}
+     go:   {"number": "JE-00002", "ok": true}
+     rust: {"err": "invalid", "msg": "Invalid(\"\\\"100000000000000000.00\\\" is not a decimal with at most 2 places, or is too large\")", "ok": false}
+   {"op": "post", "ref": "b", "reason": "approved"}
+     go:   {"ok": true}
+     rust: {"err": "no_ref", "ok": false}
+   {"op": "trial", "date": "2026-12-31"}
+     go:   {"balanced": true, "credits": "100090000000000000.01", "debits": "100090000000000000.01", "ok": true, "rows": [["1000", "100090000000000000.01", "0", "100090000000000000.01"], ["4000", "0", "100090000000000000.01", "100090000000000000.01"]]}
+     rust: {"balanced": true, "credits": "90000000000000.01", "debits": "90000000000000.01", "ok": true, "rows": [["1000", "90000000000000.01", "0", "90000000000000.01"], ["4000", "0", "90000000000000.01", "90000000000000.01"]]}
+same  tax_fixed: 19 steps, 0 differ
+same  tax_random: 7 steps, 0 differ
+same  random_year: 837 steps, 0 differ
+same  race_same_entry: 27 steps, 0 differ
+   errors seen by race losers: {'go': ['conflict', 'not_found'], 'rust': ['conflict']} | all races passed: {'go': True, 'rust': True}
+same  race_two_entries: 37 steps, 0 differ
+   errors seen by race losers: {'go': [], 'rust': []} | all races passed: {'go': True, 'rust': True}
+same  race_void_twice: 37 steps, 0 differ
+   errors seen by race losers: {'go': ['concurrency', 'conflict'], 'rust': ['conflict']} | all races passed: {'go': True, 'rust': True}
+same  race_create_numbers: 8 steps, 0 differ
+   errors seen by race losers: {'go': [], 'rust': []} | all races passed: {'go': True, 'rust': True}
+same  race_post_close: 26 steps, 0 differ
+   errors seen by race losers: {'go': ['locked'], 'rust': ['locked']} | all races passed: {'go': True, 'rust': True}
+1238 steps, 12 differ
