@@ -158,6 +158,21 @@ fn a_kept_paragraph_with_a_tracked_deletion_is_added_again() {
 }
 
 #[test]
+fn a_kept_paragraph_with_a_tracked_mark_is_not_added_again() {
+    let (on, off) = relief();
+    let mut doc = on.built();
+    let costs = position(&doc, "The costs of this motion;");
+    let p = para(&mut doc, costs);
+    p.format(0, p.len(), &|c| c.bold = Some(true)).unwrap();
+    let mut doc = run(&on, &off, &doc).unwrap();
+    doc.revisions.push(Revision::new(RevisionKind::Insert, "Synthetic", "2026-12-24T00:00:00Z"));
+    let costs = position(&doc, "The costs of this motion;");
+    para(&mut doc, costs).mark.ins = Some(0);
+    let doc = run(&off, &on, &doc).unwrap();
+    assert_eq!(doc.body.iter().filter(|b| matches!(&***b, Block::Para(p) if text(p).contains("The costs of this motion;"))).count(), 1);
+}
+
+#[test]
 fn moved_locked_wording_that_does_not_apply_is_refused() {
     let (person, writing) = (motion("in_person"), motion("writing"));
     let mut doc = person.built();

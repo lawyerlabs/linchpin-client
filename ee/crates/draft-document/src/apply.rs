@@ -359,11 +359,13 @@ fn block_changes<'a>(
     let find = |b: &ContentBlock| if saved.values.blocks.contains(&b.slug) { locate(b, &doc.body, content, recs, saved.values) } else { None };
     let mut located: Vec<Option<usize>> = template.blocks.iter().map(find).collect();
     // Apply kept a paragraph for its formatting when staff took the block out. If staff select the
-    // block again, that paragraph is the block, unless it has a tracked change.
+    // block again, that paragraph is the block, unless some of its text is deleted.
     for (n, block) in template.blocks.iter().enumerate() {
         if !saved.values.blocks.contains(&block.slug) && values.blocks.contains(&block.slug) {
             let kept = locate(block, &doc.body, content, recs, saved.values);
-            if !located.contains(&kept) && kept.is_some_and(|at| matches!(&*doc.body[at], Block::Para(p) if !tracked_paragraph(p))) {
+            if !located.contains(&kept)
+                && kept.is_some_and(|at| matches!(&*doc.body[at], Block::Para(p) if p.run_ranges().all(|(_, r)| r.del.is_none())))
+            {
                 located[n] = kept;
             }
         }
