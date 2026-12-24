@@ -15,6 +15,7 @@ use tower::ServiceExt;
 
 mod assistant;
 mod capture;
+mod firm_details;
 mod plugin_pages;
 mod plugins;
 mod sign_drafts;

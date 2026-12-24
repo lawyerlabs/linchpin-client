@@ -55,6 +55,7 @@ use std::sync::Arc;
 
 mod capture;
 mod confirm;
+pub(crate) mod firm_details;
 mod people;
 mod plugin_pages;
 mod plugins;
@@ -258,6 +259,14 @@ pub fn routes(state: AppState) -> Router {
         .route("/app/admin/licence/check", post(licence_check).layer(DefaultBodyLimit::max(8192)))
         .route("/app/admin/firm/name", post(firm_name).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/firm/name/confirm", post(firm_name_confirm).layer(DefaultBodyLimit::max(4096)))
+        .route("/app/admin/firm/address", post(firm_details::address).layer(DefaultBodyLimit::max(8192)))
+        .route("/app/admin/firm/address/confirm", post(firm_details::address_confirm).layer(DefaultBodyLimit::max(8192)))
+        .route("/app/admin/firm/lawyer/add", post(firm_details::lawyer_add).layer(DefaultBodyLimit::max(8192)))
+        .route("/app/admin/firm/lawyer/add/confirm", post(firm_details::lawyer_add_confirm).layer(DefaultBodyLimit::max(8192)))
+        .route("/app/admin/firm/lawyer/edit", post(firm_details::lawyer_edit).layer(DefaultBodyLimit::max(8192)))
+        .route("/app/admin/firm/lawyer/edit/confirm", post(firm_details::lawyer_edit_confirm).layer(DefaultBodyLimit::max(8192)))
+        .route("/app/admin/firm/lawyer/remove", post(firm_details::lawyer_remove).layer(DefaultBodyLimit::max(8192)))
+        .route("/app/admin/firm/lawyer/remove/confirm", post(firm_details::lawyer_remove_confirm).layer(DefaultBodyLimit::max(8192)))
         .route("/app/admin/sign/invitation/review", post(invite_review).layer(DefaultBodyLimit::max(INVITE_FORM_MAX)))
         .route("/app/admin/sign/invitation/confirm", post(invite_confirm).layer(DefaultBodyLimit::max(INVITE_FORM_MAX)))
         .route("/app/admin/sign/invitation/reset", post(invite_reset).layer(DefaultBodyLimit::max(1024)))
@@ -975,7 +984,8 @@ async fn admin_firm(State(s): State<AppState>, headers: HeaderMap) -> Response {
         Err(r) => return *r,
     };
     let firm = read_firm_name(&s).await;
-    let body = format!("{}{}", firm_settings_section_html(&firm, None, ""), firm_info_section_html(&s));
+    let details = firm_details::section(&s).await;
+    let body = format!("{}{}{}", firm_settings_section_html(&firm, None, ""), details, firm_info_section_html(&s));
     let main = format!("<h1>Firm details</h1>{}{body}", admin_nav("/app/admin/firm"));
     navigation(page(StatusCode::OK, "Firm details", "admin", &Shell::new(&s, firm), &main), &headers, &session_tag(&token))
 }
@@ -1371,6 +1381,20 @@ enum Action {
     Name(String),
     /// `None` restores the built-in invitation text.
     Invite(Option<(String, String)>),
+    Address {
+        address: String,
+        expected: Option<String>,
+    },
+    LawyerAdd(crate::firm_settings::LawyerDraft),
+    LawyerEdit {
+        id: String,
+        expected: crate::firm_settings::LawyerDraft,
+        new: crate::firm_settings::LawyerDraft,
+    },
+    LawyerRemove {
+        id: String,
+        expected: crate::firm_settings::LawyerDraft,
+    },
 }
 
 struct Pending {
