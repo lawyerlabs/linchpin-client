@@ -23,14 +23,30 @@ x-share: &share
   security_opt: [no-new-privileges:true]
   tmpfs: [/tmp]
   restart: unless-stopped
-  network_mode: service:edge
+  network_mode: service:net
 
 services:
+  # Holds the network that the staff device and the programs share. It does nothing else, so it
+  # does not restart. If the staff device held this network, its restart would leave the programs
+  # on the old one, and staff could not open Linchpin.
+  net:
+    <<: *tailscale
+    hostname: ${TS_HOSTNAME:?set TS_HOSTNAME}
+    user: "${RUN_UID:?set RUN_UID}:${RUN_GID:?set RUN_GID}"
+    read_only: true
+    init: true
+    entrypoint: [/bin/sleep, infinity]
+    networks:
+      default: {}
+      share-recipients:
+        ipv4_address: ${SHARE_NETWORK:-10.197.7}.2
+        aliases: [share-recipients]
+
   # The staff device. Only the firm's tailnet reaches it. Tailscale also passes each other port
   # of this device to 127.0.0.1, so the stack listens on 127.0.0.2 and serve.json is the only way in.
   edge: !override
     <<: *tailscale
-    hostname: ${TS_HOSTNAME:?set TS_HOSTNAME}
+    network_mode: service:net
     environment:
       <<: *tailscale-environment
       TS_HOSTNAME: ${TS_HOSTNAME:?set TS_HOSTNAME}
@@ -38,11 +54,6 @@ services:
       - tailnet-state:/var/lib/tailscale
       - tailnet-socket:/run/linchpin-tailscale
       - ./serve.json:/etc/linchpin/serve.json:ro
-    networks:
-      default: {}
-      share-recipients:
-        ipv4_address: ${SHARE_NETWORK:-10.197.7}.2
-        aliases: [share-recipients]
 
   # The public device, for the people who receive files. It has another hostname than the
   # staff device, so that no browser sends it a staff cookie (ADR 0015, decision 3).
@@ -103,11 +114,13 @@ services:
       - share-config:/instance/config:ro
 
   auth:
+    network_mode: service:net
     volumes: !override
       - auth-config:/instance/config:ro
       - auth-state:/instance/state
 
   app:
+    network_mode: service:net
     environment:
       # The stack's own CA, for the Share management address. The directory has the public CAs.
       SSL_CERT_FILE: /instance/config/ca.pem
