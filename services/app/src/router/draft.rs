@@ -508,7 +508,7 @@ async fn start_page(staff: &Staff, owner: &str, said: &str) -> Page {
         main += &new_document_section(staff, owner, &proceedings_now, None);
     }
 
-    main += "<section aria-labelledby=\"h-draft-proceedings\"><h2 id=\"h-draft-proceedings\">Saved proceedings</h2>";
+    main += "<section class=\"draft-section\" aria-labelledby=\"h-draft-proceedings\"><h2 id=\"h-draft-proceedings\">Saved proceedings</h2>";
     if staff.active {
         main += &format!(
             "<form method=\"post\" action=\"/app/draft/proceeding\">{}<p><button type=\"submit\">New proceeding</button></p></form>",
@@ -522,18 +522,18 @@ async fn start_page(staff: &Staff, owner: &str, said: &str) -> Page {
             .iter()
             .map(|p| {
                 format!(
-                    "<tr><th scope=\"row\">{}</th><td>{}</td><td>{}</td><td class=\"draft-actions\">{}{}</td></tr>",
+                    "<tr><th scope=\"row\">{}{}</th><td>{}</td><td class=\"draft-actions\">{}{}</td></tr>",
                     html_escape(titled(&p.title)),
-                    html_escape(&p.court_file_number),
+                    facts(&[&p.court_file_number]),
                     when(&p.updated),
                     button("/app/draft/proceeding", &[("id", &p.id)], "Open", titled(&p.title)),
                     button("/app/draft/delete", &[("kind", "proceeding"), ("id", &p.id)], "Delete", titled(&p.title)),
                 )
             })
             .collect();
-        main += &table(&["Title", "Court file number", "Last change", "Actions"], &rows);
+        main += &table(&["Title", "Last change", "Actions"], &rows);
     }
-    main += "</section><section aria-labelledby=\"h-draft-documents\"><h2 id=\"h-draft-documents\">Documents</h2>";
+    main += "</section><section class=\"draft-section\" aria-labelledby=\"h-draft-documents\"><h2 id=\"h-draft-documents\">Documents</h2>";
     if documents_now.is_empty() {
         main += "<p>There are no documents.</p>";
     } else {
@@ -542,19 +542,18 @@ async fn start_page(staff: &Staff, owner: &str, said: &str) -> Page {
             .map(|d| {
                 let name = d.name(&staff.draft);
                 format!(
-                    "<tr><th scope=\"row\">{}</th><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td class=\"draft-actions\">{}{}</td></tr>",
+                    "<tr><th scope=\"row\">{}{}<div>Owner: {}</div></th><td>{}</td><td>{}</td><td class=\"draft-actions\">{}{}</td></tr>",
                     html_escape(titled(&d.title)),
-                    html_escape(&d.kind(&staff.draft)),
-                    html_escape(&d.court_file_number),
-                    when(&d.updated),
+                    facts(&[&d.kind(&staff.draft), &d.court_file_number]),
                     staff.owner_name(&d.owner),
+                    when(&d.updated),
                     if d.incomplete { "Incomplete" } else { "Complete" },
                     button("/app/draft/open", &[("id", &d.id)], "Open", &name),
                     button("/app/draft/delete", &[("kind", "document"), ("id", &d.id)], "Delete", &name),
                 )
             })
             .collect();
-        main += &table(&["Title", "Document", "Court file number", "Last change", "Owner", "State", "Actions"], &rows);
+        main += &table(&["Title", "Last change", "State", "Actions"], &rows);
     }
     main += "</section>";
     if !old_documents.is_empty() || !old_proceedings.is_empty() {
@@ -580,6 +579,11 @@ async fn start_page(staff: &Staff, owner: &str, said: &str) -> Page {
         );
     }
     Ok(staff.respond(StatusCode::OK, &main))
+}
+
+/// Facts below a title. A column for each would push the buttons out of a small window.
+fn facts(facts: &[&str]) -> String {
+    facts.iter().filter(|fact| !fact.is_empty()).map(|fact| format!("<div>{}</div>", html_escape(fact))).collect()
 }
 
 fn table(names: &[&str], rows: &str) -> String {

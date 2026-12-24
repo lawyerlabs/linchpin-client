@@ -252,7 +252,8 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 .table-scroll { overflow-x: auto; }
 /* Lists of work: readable names first, and a filter that wraps on narrow screens. */
 .list-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
-.list-filter p { margin: 0; }
+.list-filter p { margin: 0; min-width: 0; max-width: 100%; }
+.list-filter select { max-width: 100%; }
 .list-filter label { display: block; margin-bottom: 4px; }
 .list-table { width: 100%; background: var(--surface-page); }
 .list-table tbody th { font-weight: 500; overflow-wrap: anywhere; min-width: 10rem; }
@@ -324,6 +325,7 @@ button.draft-step[type="submit"]:hover:not(:disabled) { background: var(--state-
 .draft-actions, .draft-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 td.draft-actions { display: table-cell; }
 td.draft-actions form { display: inline-block; margin-inline-end: 8px; }
+.draft-section { margin-top: 32px; }
 .draft-form { max-width: 44rem; }
 .draft-group { margin: 0 0 24px; }
 .draft-group > legend { font-size: var(--type-heading-size); }
