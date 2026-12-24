@@ -28,6 +28,16 @@ class State:
     session = "first"
     signed_in = True
     broken_boot = False
+    tools = False
+
+
+# The real markup of the right strip is in router.rs; the shell needs these parts of it.
+TOOLS = ("<section class='tool-panel' id='tool-record' aria-label='Record' hidden><div class='product-panel-heading'>"
+         "<h2 tabindex='-1'>Record</h2></div><p data-status></p></section><aside class='tool-strip' hidden>"
+         "<button type='button' class='strip-toggle'></button><ul class='strip-app-tools'><li><button type='button' "
+         "class='strip-button' aria-controls='tool-record'><span>Record</span></button></li></ul><div class='strip-item-tools'></div></aside>")
+ITEM = ("<div class='product-grid'><section class='product-preview'></section><section class='product-panel product-tools' "
+        "data-product-tabs='item'><h2>Tools</h2><details open data-product-tab><summary>Fields</summary>Kind</details></section></div>")
 
 
 def render(path, state, query=""):
@@ -39,6 +49,8 @@ def render(path, state, query=""):
         app = APPS[path]
         main += (f"<form data-guard><input id='{app}-note'></form><p id='{app}-booted'></p>"
                  f"<script type='module' src='{path}/boot.js'></script>")
+    if state.tools and path == "/app/sign":
+        main += ITEM
     if path == "/app/search":
         main += f"<form method='post' action='/app/search' class='list-filter'><input name='q'><button>Search</button></form><p id='found'>{query}</p>"
     if path == "/app/settings":
@@ -48,7 +60,7 @@ def render(path, state, query=""):
             f"<div class='staff-shell' data-session-tag='{state.session}'><nav class='app-rail' data-rail='open' data-rail-kind='list'>"
             f"<button type='button' class='rail-toggle' hidden><span class='rail-label'>Menu</span></button><ul>{links}"
             f"<li><nav aria-label='Places'><ul><li><a href='/app/sign'>New request</a></li></ul></nav></li></ul></nav>"
-            f"<main id='main' tabindex='-1'>{main}</main></div></body></html>")
+            f"<main id='main' tabindex='-1'>{main}</main>{TOOLS if state.tools else ''}</div></body></html>")
 
 
 def serve(state):
@@ -71,6 +83,10 @@ def serve(state):
         def do_GET(self):
             if self.path == "/app/shell.js":
                 return self.reply(200, (ROOT / "services/app/assets/shell.js").read_text(), "text/javascript")
+            if self.path == "/app/capture/tool.js":
+                return self.reply(200, "export const mountRecorder = (tool, shell) => { tool.querySelector('p').textContent = 'mounted'; "
+                                  "shell.button.firstChild.textContent = 'Recording 0:01'; document.body.dataset.captureBusy = 'true'; "
+                                  "return () => { delete document.body.dataset.captureBusy; }; };", "text/javascript")
             if self.path == "/app/sw.js":
                 return self.reply(200, "// The worker's own behaviour is not under test.", "text/javascript")
             for path, app in APPS.items():
@@ -230,8 +246,38 @@ def new_work_asks_first(page, origin, _state):
     assert dialog.count() == 0 and not asked
 
 
+def right_strip(page, origin, state):
+    state.tools = True
+    page.goto(origin + "/app/")
+    page.evaluate("window.sameDocument = true")
+    record = page.locator(".strip-app-tools button")
+    record.get_by_text("Recording 0:01").wait_for()
+    # A recording keeps its tool and its state while the person uses other apps.
+    for name in ("Sign", "Settings", "Sign"):
+        go(page, name)
+        assert record.inner_text() == "Recording 0:01" and page.evaluate("window.sameDocument")
+        # The open item's tools are below the separator, and leave with their page.
+        fields = page.locator(".strip-item-tools").get_by_role("button", name="Fields")
+        assert fields.count() == (1 if name == "Sign" else 0), name
+    # One tool is open at a time.
+    record.click()
+    assert page.locator("#tool-record").is_visible() and page.locator(".product-tools").is_hidden()
+    fields.click()
+    assert page.locator("#tool-record").is_hidden() and page.locator(".product-tools").is_visible()
+    assert page.evaluate("!dispatchEvent(new Event('beforeunload', {cancelable: true}))"), "leaving asks first"
+    # New work needs a page load, which would end the recording.
+    page.get_by_role("link", name="New request").click()
+    page.locator("#net").get_by_text("Finish the recording before you start new work.").wait_for()
+    assert page.evaluate("window.sameDocument")
+    # Another session ends the recording.
+    state.session = "second"
+    with page.expect_navigation(wait_until="load"):
+        page.get_by_role("link", name="Share", exact=True).click()
+    assert not page.evaluate("window.sameDocument")
+
+
 CASES = [unfinished_work_is_visible, new_work_asks_first, each_start_page, search_keeps_work, ended_session_discards_work, lost_connection_shows_nothing,
-         other_forms_block_a_switch, failed_start_offers_a_new_tab]
+         other_forms_block_a_switch, failed_start_offers_a_new_tab, right_strip]
 
 
 def main():

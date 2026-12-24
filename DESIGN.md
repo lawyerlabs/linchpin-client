@@ -69,7 +69,7 @@ Ask these questions in order. Stop at the first yes.
 | Sign | New request, Drafts, Filed records | Tabs: Request (title, message, recipients, order) and Document (pages) | PDF | Field type, assigned recipient, selected field |
 | Share | New share, Sent | Tabs: Share setup (message, recipients or link audience, link settings) and Files | File preview | None |
 | Draft (proposed) | Documents | Documents in the task, and the details they share: court file, parties, lawyer | Editor | Details for this document, such as the deponent |
-| Capture (proposed) | New recording, Recordings | Recording setup and consent | Recorder, or transcript with playback | Details of the open recording |
+| Capture | Transcripts | None | Transcript with playback | Record is an app-wide tool, with its consent |
 | Settings | Sections | None | Form | None |
 | Bookkeeping (example of a larger app) | Areas, with saved views below each | None | Bill or invoice | Fields and files |
 

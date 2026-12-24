@@ -518,7 +518,7 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
         }
     }
     if shell.capture && capture::BROWSER_RECORDING {
-        tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/capture\"><strong>Record a meeting</strong><span>Record, transcribe and find what was said</span></a></li>");
+        tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/capture\" data-open-tool=\"record\"><strong>Record a meeting</strong><span>Record, transcribe and find what was said</span></a></li>");
     }
     let tasks = if tasks.is_empty() { tasks } else { format!("<ul class=\"workspace-items\">{tasks}</ul>") };
     let main = format!("<h1>Linchpin</h1><h2>What do you want to do?</h2>{tasks}{missing}");
@@ -2181,6 +2181,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
         FirmName::Unavailable => "<p class=\"firm-name\">Firm name unavailable</p>".to_owned(),
     };
     let tag = shell.tag.as_ref().map(|tag| format!(" data-session-tag=\"{tag}\"")).unwrap_or_default();
+    let tools = if shell.tag.is_some() { tool_strip(shell) } else { String::new() };
     let body = if main.contains("class=\"product-grid") { main.to_owned() } else { product_grid(main) };
     html(
         status,
@@ -2201,7 +2202,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <nav class=\"app-rail\" aria-label=\"Linchpin apps\" data-rail=\"{rail}\" data-rail-kind=\"{kind}\"><div class=\"rail-head\"><img class=\"brand\" src=\"/app/linchpin-favicon.svg\" alt=\"\" aria-hidden=\"true\">\
              {firm_label}</div><button type=\"button\" class=\"rail-toggle\" hidden><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M4 6h16M4 12h16M4 18h16\"/></svg><span class=\"rail-label\">Menu</span></button>\
              <ul>{}{}{}{}{}{}</ul><ul class=\"rail-account\">{}{}</ul></nav>\
-             <main id=\"main\" class=\"product-main\" tabindex=\"-1\">{body}</main>\
+             <main id=\"main\" class=\"product-main\" tabindex=\"-1\">{body}</main>{tools}\
              </div></body></html>",
             link("home", "/app/", "Home", ""),
             link("search", "/app/search", "Search", ""),
@@ -2212,6 +2213,26 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
             link("settings", "/app/settings", "Settings", &sections),
             link("profile", "/app/profile", "Profile", ""),
         ),
+    )
+}
+
+/// The right strip and its app-wide tools. They are outside `<main>`, so they stay when the
+/// browser changes the page. The script adds the open item's tools below the separator.
+fn tool_strip(shell: &Shell) -> String {
+    let (panel, button) = if shell.capture && capture::BROWSER_RECORDING {
+        (
+            include_str!("../assets/record-tool.html"),
+            "<li><button type=\"button\" class=\"product-rail-icon strip-button\" aria-controls=\"tool-record\" aria-expanded=\"false\">\
+             <svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6\"/></svg>\
+             <span>Record</span></button></li>",
+        )
+    } else {
+        ("", "")
+    };
+    format!(
+        "{panel}<aside class=\"tool-strip\" aria-label=\"Tools\" hidden>\
+         <button type=\"button\" class=\"product-rail-icon strip-toggle\"><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M3 4h18v16H3zM15 4v16\"/></svg></button>\
+         <ul class=\"strip-app-tools\">{button}</ul><div class=\"strip-item-tools\" role=\"group\" aria-label=\"Tools for the open item\"></div></aside>"
     )
 }
 

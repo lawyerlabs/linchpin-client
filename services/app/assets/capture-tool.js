@@ -20,18 +20,18 @@ function element(tag, text) {
   return node;
 }
 
-export function mount(tool) {
+// The Record tool on the right. The shell keeps it while the person moves between apps.
+// `shell.button` is its strip button, `shell.open` shows a saved transcript, and
+// `shell.problem` brings a failure to the person when the tool is closed.
+export function mountRecorder(tool, shell) {
   const read = (selector) => tool.querySelector(selector);
   const consent = read('[data-consent]');
-  const consentHint = read('[data-consent-hint]');
   const record = read('[data-record]');
   const stop = read('[data-stop]');
   const elapsed = read('[data-elapsed]');
   const status = read('[data-status]');
   const open = read('[data-open]');
-  const form = read('[data-search]');
-  const results = read('[data-results]');
-  const searchStatus = read('[data-search-status]');
+  const stripLabel = shell.button.querySelector('span');
   const supported = !!navigator.mediaDevices?.getUserMedia && !!globalThis.MediaRecorder?.isTypeSupported(MIME);
   let recording;
   let timer;
@@ -39,12 +39,14 @@ export function mount(tool) {
   let savedId;
   let closed = false;
   let busy = false;
-  let openRequest = 0;
-  let closePreview;
 
   const refresh = () => {
     record.disabled = !supported || !consent.checked || !!document.body.dataset.captureBusy;
-    consentHint.hidden = !supported || consent.checked;
+  };
+  // The strip always shows that a recording is active, also when the tool is closed.
+  const showActive = (text) => {
+    shell.button.toggleAttribute('data-recording', !!text);
+    stripLabel.textContent = text ? 'Recording ' + text : 'Record';
   };
   const release = () => { stream?.getTracks().forEach((track) => track.stop()); };
   function finish(message) {
@@ -59,14 +61,17 @@ export function mount(tool) {
     stop.hidden = true;
     record.hidden = false;
     elapsed.hidden = true;
+    showActive('');
     status.textContent = message;
     refresh();
   }
   function failed(error) {
     if (closed || !busy) return;
-    finish(error?.name === 'NotAllowedError'
+    const message = error?.name === 'NotAllowedError'
       ? 'Microphone access was denied. Allow access in your browser and try again.'
-      : 'Recording could not be saved. Check your microphone and connection, then try again.');
+      : 'Recording could not be saved. Check your microphone and connection, then try again.';
+    finish(message);
+    shell.problem(message);
   }
   if (!supported) status.textContent = 'This browser cannot record WebM audio.';
   consent.addEventListener('change', refresh);
@@ -108,7 +113,10 @@ export function mount(tool) {
         }
       });
       const started = performance.now();
-      const tick = () => { elapsed.textContent = timestamp(performance.now() - started); };
+      const tick = () => {
+        elapsed.textContent = timestamp(performance.now() - started);
+        showActive(elapsed.textContent);
+      };
       recording.start(1000);
       timer = setInterval(tick, 500);
       tick();
@@ -130,12 +138,38 @@ export function mount(tool) {
     try { await recording.stop(); } catch (error) { failed(error); }
   });
 
+  open.addEventListener('click', () => shell.open(savedId));
+
+  const lifecycle = new AbortController();
+  const pageHidden = () => {
+    closed = true;
+    if (busy) finish('Recording ended before it was saved.');
+    release();
+  };
+  window.addEventListener('pagehide', pageHidden, {signal: lifecycle.signal});
+  window.addEventListener('pageshow', (event) => { if (event.persisted) closed = false; }, {signal: lifecycle.signal});
+  refresh();
+  return () => {
+    lifecycle.abort();
+    pageHidden();
+  };
+}
+
+// The transcript page: search, and the open transcript with its audio.
+export function mountTranscripts(page, wanted) {
+  const read = (selector) => page.querySelector(selector);
+  const form = read('[data-search]');
+  const results = read('[data-results]');
+  const searchStatus = read('[data-search-status]');
+  let openRequest = 0;
+  let closePreview;
+
   async function showTranscript(id, trigger) {
     const request = ++openRequest;
     const session = '/sessions/' + encodeURIComponent(id);
     try {
       const [{transcript}, segments] = await Promise.all([json(session + '/transcript'), json(session + '/audio')]);
-      if (request !== openRequest || !tool.isConnected) return;
+      if (request !== openRequest || !page.isConnected) return;
       if (closePreview) closePreview(false);
       const preview = read('[data-transcript]');
       const title = element('h2', 'Transcript');
@@ -200,12 +234,10 @@ export function mount(tool) {
       close.addEventListener('click', () => closePreview(true));
       title.focus();
     } catch (_) {
-      if (request === openRequest) status.textContent = 'Could not open the transcript.';
+      if (request === openRequest) searchStatus.textContent = 'Could not open the transcript.';
     }
   }
-  open.addEventListener('click', () => showTranscript(savedId, open));
-  // A Search result opens this page with the recording to show.
-  const wanted = new URLSearchParams(location.search).get('session');
+  // Record and Search open this page with the recording to show.
   if (wanted) showTranscript(wanted, form.elements.phrase);
 
   form.addEventListener('submit', async (event) => {
@@ -235,19 +267,8 @@ export function mount(tool) {
     }
   });
 
-  const lifecycle = new AbortController();
-  const pageHidden = () => {
-    closed = true;
-    if (busy) finish('Recording ended before it was saved.');
-    release();
-    openRequest++;
-  };
-  window.addEventListener('pagehide', pageHidden, {signal: lifecycle.signal});
-  window.addEventListener('pageshow', (event) => { if (event.persisted) closed = false; }, {signal: lifecycle.signal});
-  refresh();
   return () => {
-    lifecycle.abort();
-    pageHidden();
+    openRequest++;
     if (closePreview) closePreview(false);
   };
 }

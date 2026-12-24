@@ -72,7 +72,7 @@ fn capture_state(dir: &std::path::Path) -> AppState {
 }
 
 #[tokio::test]
-async fn capture_is_a_rail_place_with_setup_on_the_left() {
+async fn record_is_a_tool_on_the_right_of_every_page() {
     let disabled = app_page(&routes(make_staff_state()), "/app/").await;
     assert!(!disabled.contains("/app/capture"));
 
@@ -80,7 +80,7 @@ async fn capture_is_a_rail_place_with_setup_on_the_left() {
     let app = routes(capture_state(dir.path()));
     let home = app_page(&app, "/app/").await;
     assert!(home.contains("What do you want to do?") && home.contains("<span class=\"rail-label\">Capture</span>"));
-    assert!(!home.contains("product-tools") && !home.contains("data-capture"), "Home has no open item, so no tools");
+    assert!(!home.contains("product-tools"), "Home has no open item, so no tools for one");
     assert_eq!(home.contains("Record a meeting"), cfg!(feature = "capture-webm-trial"));
 
     // Search names transcripts only when there is a page to open them on.
@@ -89,10 +89,16 @@ async fn capture_is_a_rail_place_with_setup_on_the_left() {
     let capture = app_page(&app, "/app/capture").await;
     assert!(capture.contains("href=\"/app/capture\" aria-current=\"page\"") && !capture.contains("product-tools"));
     assert!(!capture.contains("capture-retention"), "retention is in Settings");
+    // Record is outside `<main>`, so that a page change does not end a recording.
+    for page in [&home, &capture, &app_page(&app, "/app/settings").await] {
+        let (_, tools) = page.split_once("</main>").unwrap();
+        assert_eq!(tools.contains("data-consent") && tools.contains("data-record"), cfg!(feature = "capture-webm-trial"));
+        assert!(tools.contains("class=\"tool-strip\""));
+    }
+    assert!(!disabled.contains("data-record"), "Record shows only where it works");
     if cfg!(feature = "capture-webm-trial") {
-        let (setup, workspace) = capture.split_once("product-preview").unwrap();
-        assert!(setup.contains("I have permission to record this conversation.") && !setup.contains("data-record"));
-        assert!(workspace.contains("data-record") && workspace.contains("data-search") && workspace.contains("data-transcript"));
+        let (main, _) = capture.split_once("</main>").unwrap();
+        assert!(main.contains("data-search") && main.contains("data-transcript") && !main.contains("data-consent"));
     } else {
         assert!(capture.contains("Recording in the browser is not available yet."));
     }

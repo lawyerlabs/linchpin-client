@@ -109,12 +109,12 @@
   // First-party glyph geometry from the approved workspace prototype.
   var railGlyphs = {
     panel: 'M3 4h18v16H3zM9 4v16',
+    panelRight: 'M3 4h18v16H3zM15 4v16',
     Request: 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
     Document: 'M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6',
     Files: 'M8 3h8l4 4v12H8zM16 3v4h4M4 7v15h12',
     Fields: 'm4 20 2-6L17 3l4 4L10 18zM14 6l4 4',
     Review: 'M9 5h9v16H6V5h3m0-2h6v4H9zM9 14l2 2 4-4',
-    'Recording setup': 'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6',
     'Share setup': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1'
   };
   function railIcon(button, glyph) {
@@ -131,6 +131,100 @@
     button.setAttribute('aria-label', label);
     button.title = label;
   }
+  function stripButton(label, glyph, controls) {
+    var button = document.createElement('button');
+    var text = document.createElement('span');
+    button.type = 'button';
+    railIcon(button, glyph);
+    button.classList.add('strip-button');
+    text.textContent = label;
+    button.append(text);
+    button.setAttribute('aria-controls', controls);
+    button.setAttribute('aria-expanded', 'false');
+    return button;
+  }
+  // The open phone rail or tool covers the page, so the page behind it takes no focus.
+  function syncInert() {
+    var rail = document.querySelector('.app-rail');
+    document.getElementById('main').inert = matchMedia(NARROW_QUERY).matches &&
+      (!!rail && rail.dataset.rail === 'open' || !!document.querySelector('.tool-panel:not([hidden])'));
+  }
+  var panelSetters = new WeakMap();
+  var itemButtons = new WeakMap();
+  // The right strip. Tools above the separator serve the whole app and stay when the page
+  // changes. Tools below it serve the open task or document, so each page brings its own.
+  function setupStrip() {
+    var strip = document.querySelector('.tool-strip');
+    if (!strip) { return null; }
+    var compact = matchMedia(COMPACT_QUERY);
+    var narrow = matchMedia(NARROW_QUERY);
+    var toggle = strip.querySelector('.strip-toggle');
+    var itemGroup = strip.querySelector('.strip-item-tools');
+    var panels = Array.from(document.querySelectorAll('.tool-panel'));
+    var last;
+    function shown() { return Array.from(strip.querySelectorAll('.strip-button')).find(function (b) { return b.getAttribute('aria-expanded') === 'true'; }); }
+    function sync() {
+      var open = shown();
+      var first = strip.querySelector('.strip-button');
+      last = open || (last && last.isConnected ? last : first);
+      toggle.setAttribute('aria-expanded', String(!!open));
+      railLabel(toggle, open ? 'Close tools' : 'Open tools');
+      strip.hidden = !first;
+      syncInert();
+    }
+    function setTool(panel, open, focus) {
+      var button = strip.querySelector('[aria-controls="' + panel.id + '"]');
+      if (open) {
+        panels.forEach(function (other) { if (other !== panel && !other.hidden) { setTool(other, false, false); } });
+        document.querySelectorAll('#main .product-panel' + (compact.matches ? '' : '.product-tools')).forEach(function (other) {
+          if (!other.hidden && panelSetters.has(other)) { panelSetters.get(other)(false, false, true); }
+        });
+      }
+      panel.hidden = !open;
+      button.setAttribute('aria-expanded', String(open));
+      sync();
+      if (focus) { (open ? panel.querySelector('h2') : button).focus(); }
+    }
+    function closeTools() { panels.forEach(function (panel) { if (!panel.hidden) { setTool(panel, false, false); } }); }
+    panels.forEach(function (panel) {
+      var button = strip.querySelector('[aria-controls="' + panel.id + '"]');
+      var close = document.createElement('button');
+      close.type = 'button';
+      railIcon(close, railGlyphs.panelRight);
+      railLabel(close, 'Close ' + panel.getAttribute('aria-label'));
+      panel.querySelector('.product-panel-heading').append(close);
+      close.addEventListener('click', function () { setTool(panel, false, true); });
+      button.addEventListener('click', function () { setTool(panel, panel.hidden, true); });
+      panel.addEventListener('keydown', function (event) { if (event.key === 'Escape') { setTool(panel, false, true); } });
+    });
+    toggle.addEventListener('click', function () {
+      var open = shown();
+      last.click();
+      // Closing moves focus to the tool's own button; the person pressed this one.
+      if (open) { toggle.focus(); }
+    });
+    // On a phone a tool covers the page, so choosing a destination must show it.
+    document.querySelector('.app-rail').addEventListener('click', function () { if (narrow.matches) { closeTools(); } });
+    document.addEventListener('click', function (event) {
+      var opener = event.target.closest('[data-open-tool]');
+      var panel = opener && document.getElementById('tool-' + opener.dataset.openTool);
+      if (!panel) { return; }
+      event.preventDefault();
+      setTool(panel, true, true);
+    });
+    narrow.addEventListener('change', syncInert);
+    return {
+      sync: sync,
+      closeTools: closeTools,
+      open: function (panel) { if (panel.hidden) { setTool(panel, true, false); } },
+      showItemTools: function (root) {
+        var tools = root.querySelector('.product-tools');
+        itemGroup.replaceChildren(...(tools && !tools.closest('section[hidden]:not(.product-panel)') && itemButtons.get(tools) || []));
+        sync();
+      }
+    };
+  }
+  var toolStrip = setupStrip();
   function productPanels(root) {
     var compact = matchMedia(COMPACT_QUERY);
     var narrow = matchMedia(NARROW_QUERY);
@@ -154,14 +248,50 @@
         body.append(...Array.from(panel.children).filter(function (child) { return child !== heading; }));
         title.className = 'product-panel-heading';
         toggle.type = 'button';
-        railIcon(toggle, railGlyphs.panel);
+        railIcon(toggle, setup ? railGlyphs.panel : railGlyphs.panelRight);
         railLabel(toggle, 'Close ' + name);
         toggle.setAttribute('aria-controls', body.id);
         toggle.setAttribute('aria-expanded', 'true');
         heading.replaceWith(title);
         title.append(heading, toggle);
         panel.append(body);
-        // A closed panel leaves no strip; its named button waits in the workspace header.
+        // A closed panel leaves an icon strip. A phone has no room for one, so there a
+        // named button waits in the workspace header.
+        var icons = tabs.map(function (tab) {
+          var label = tab.textContent;
+          var icon = stripButton(label, railGlyphs[label] || railGlyphs.Request, body.id);
+          icon.addEventListener('click', function () {
+            var showing = !panel.hidden && tab.getAttribute('aria-selected') === 'true';
+            tab.click();
+            setOpen(!showing, true);
+          });
+          new MutationObserver(syncIcons).observe(tab, {attributes: true, attributeFilter: ['aria-selected']});
+          return icon;
+        });
+        var strip;
+        if (setup) {
+          strip = document.createElement('div');
+          strip.className = 'product-strip';
+          strip.setAttribute('role', 'group');
+          strip.setAttribute('aria-label', name);
+          var expand = document.createElement('button');
+          expand.type = 'button';
+          railIcon(expand, railGlyphs.panel);
+          railLabel(expand, 'Open ' + name);
+          expand.setAttribute('aria-controls', body.id);
+          expand.setAttribute('aria-expanded', 'false');
+          expand.addEventListener('click', function () { setOpen(true, true); });
+          strip.append(expand, ...icons);
+          panel.before(strip);
+        } else {
+          itemButtons.set(panel, icons);
+        }
+        function syncIcons() {
+          icons.forEach(function (icon, i) {
+            icon.setAttribute('aria-expanded', String(!panel.hidden && tabs[i].getAttribute('aria-selected') === 'true'));
+          });
+          if (toolStrip) { toolStrip.sync(); }
+        }
         opener.type = 'button';
         opener.className = 'product-panel-open';
         opener.textContent = name;
@@ -178,22 +308,33 @@
           if (open && (compact.matches || narrow.matches) && !adapting) {
             setters.forEach(function (set, other) { if (other !== panel) { set(false, false, true); } });
           }
+          if (open && !adapting && toolStrip && (!setup || compact.matches)) { toolStrip.closeTools(); }
           panel.hidden = !open;
           opener.hidden = open;
+          if (strip) { strip.hidden = open; }
+          syncIcons();
           panel.dataset.collapsed = open ? 'no' : 'yes';
           if (bar.classList.contains('product-taskbar-panels')) {
             bar.hidden = !Array.from(bar.children).some(function (child) { return !child.hidden; });
           }
           if (focus) {
-            (open ? tabs.find(function (tab) { return tab.getAttribute('aria-selected') === 'true'; }) || tabs[0] : opener).focus();
+            var selected = Math.max(0, tabs.findIndex(function (tab) { return tab.getAttribute('aria-selected') === 'true'; }));
+            (open ? tabs[selected] : narrow.matches ? opener : icons[selected]).focus();
           }
         }
         setters.set(panel, setOpen);
+        panelSetters.set(panel, setOpen);
         setOpen(setup && !narrow.matches, false, true);
         toggle.addEventListener('click', function () { setOpen(panel.hidden, true); });
         opener.addEventListener('click', function () { setOpen(true, true); });
       });
       var tools = grid.querySelector(':scope > .product-tools');
+      // A workspace that is still loading, or has no open item, shows no tools for it.
+      var host = grid.closest('section[id]');
+      if (toolStrip && tools && host) {
+        new MutationObserver(function () { if (host.isConnected) { toolStrip.showItemTools(host.closest('#main')); } })
+          .observe(host, {attributes: true, attributeFilter: ['hidden']});
+      }
       function arrange() {
         if (!tools) { return; }
         // Keep reading and focus order in sync with the visual mobile layout.
@@ -225,8 +366,7 @@
     function set(open) {
       rail.dataset.rail = open ? 'open' : 'closed';
       toggle.setAttribute('aria-expanded', String(open));
-      // The open phone rail covers the page, so the page behind it takes no focus.
-      document.getElementById('main').inert = open && narrow.matches;
+      syncInert();
     }
     function settle() {
       // The phone bar shows some destinations already, so its button opens the rest.
@@ -346,25 +486,42 @@
     changes.observe(overlay, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'aria-label']});
     update();
   }
-  var captureCleanup;
-  function unmountCapture() {
-    var cleanup = captureCleanup;
-    captureCleanup = null;
-    if (cleanup) { cleanup(); }
-  }
-  function captureTool(root) {
-    var tool = root.querySelector('[data-capture]');
-    if (!tool) { return; }
+  // Record belongs to the shell, not to a page, so a recording continues when the app changes.
+  var endRecording;
+  var closeTranscripts;
+  var wantedTranscript = new URLSearchParams(location.search).get('session');
+  var openTranscript = function (id) { location.assign('/app/capture?session=' + encodeURIComponent(id)); };
+  function recordTool() {
+    var tool = document.getElementById('tool-record');
+    if (!tool || !toolStrip) { return; }
     import('/app/capture/tool.js').then(function (module) {
-      if (tool.isConnected) { captureCleanup = module.mount(tool); }
+      endRecording = module.mountRecorder(tool, {
+        button: document.querySelector('.tool-strip [aria-controls="tool-record"]'),
+        open: function (id) { openTranscript(id); },
+        problem: function (message) { toolStrip.open(tool); say(message); }
+      });
     }).catch(function () {
-      tool.querySelector('[data-status]').textContent = 'Capture could not start.';
+      tool.querySelector('[data-status]').textContent = 'Record could not start. Reload the page to try again.';
+    });
+  }
+  function transcripts(root) {
+    if (closeTranscripts) { closeTranscripts(); closeTranscripts = null; }
+    var page = root.querySelector('[data-transcripts]');
+    if (!page) { return; }
+    var wanted = wantedTranscript;
+    wantedTranscript = null;
+    import('/app/capture/tool.js').then(function (module) {
+      if (page.isConnected) { closeTranscripts = module.mountTranscripts(page, wanted); }
+    }).catch(function () {
+      page.querySelector('[data-search-status]').textContent = 'Transcripts could not start. Reload the page to try again.';
     });
   }
   productTabs(document);
   productPanels(document);
   signContext(document);
-  captureTool(document);
+  if (toolStrip) { toolStrip.showItemTools(document); }
+  recordTool();
+  transcripts(document);
 
   var releasePreview = function () {};
   function shareFiles(root) {
@@ -644,7 +801,7 @@
       delete document.body.dataset.shareBusy;
       delete document.body.dataset.signBusy;
       delete document.body.dataset.busy;
-      unmountCapture();
+      if (endRecording) { endRecording(); }
       main.replaceChildren();
       location.replace(path);
     }
@@ -666,15 +823,14 @@
       say(app + ' could not start in this workspace.');
       main.focus();
     }
+    openTranscript = function (id) {
+      wantedTranscript = id;
+      if (current === '/app/capture') { transcripts(main); } else { switchApp('/app/capture', true); }
+    };
     // `query` is the body of a list filter or a search. It never goes in the URL.
     async function switchApp(path, push, query) {
       if (switching) { requested = {path: path, push: push, query: query}; return; }
       if (path === current && !query) { return; }
-      if (document.body.dataset.captureBusy) {
-        if (!push) { history.replaceState(null, '', current); }
-        say('Finish the recording before switching workspaces.');
-        return;
-      }
       if (editingNonWorkspaceForm()) {
         if (!push) { history.replaceState(null, '', current); }
         say('Finish or discard the current form before switching workspaces.');
@@ -698,11 +854,12 @@
         if (current === '/app/share' || current === '/app/sign') { retained.set(current, main); }
         else { main.querySelectorAll('form[data-guard]').forEach(function (form) { dirty.delete(form); }); }
         var replacement = saved || document.importNode(next, true);
-        unmountCapture();
         main.replaceWith(replacement);
         main = replacement;
         retained.delete(path);
-        if (!saved) { productTabs(main); productPanels(main); signContext(main); shareFiles(main); captureTool(main); }
+        if (!saved) { productTabs(main); productPanels(main); signContext(main); shareFiles(main); }
+        if (toolStrip) { toolStrip.showItemTools(main); }
+        transcripts(main);
         swapped = true;
         current = path;
         document.title = view.title;

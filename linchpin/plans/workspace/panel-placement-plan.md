@@ -84,9 +84,10 @@ one draft among 200 by title.
 ### 5. Capture
 
 - Add Capture to the rail when the server has it configured.
-- Put setup and consent on the left, and the recorder in the workspace.
+- Put setup and consent on the left, and the recorder in the workspace. Replaced by
+  step 10: Record is an app-wide tool on the right.
 - Move audio retention to `/app/settings`. The value is stored per person.
-- Keep the block on switching during a recording.
+- Keep the block on switching during a recording. Removed by step 10.
 
 ### 6. Keep unfinished work from any start page
 
