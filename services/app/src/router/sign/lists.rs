@@ -163,10 +163,13 @@ pub(in crate::router) fn record_rows(a: &Access) -> Result<Vec<Row>, Fault> {
         .collect())
 }
 
-/// Keeps the rows whose title contains `query`, newest first.
+/// Keeps the rows whose title contains every word of `query`, in any order, newest first.
 pub(in crate::router) fn matching(rows: &mut Vec<Row>, query: &str) {
     let wanted = query.to_lowercase();
-    rows.retain(|row| row.title.to_lowercase().contains(&wanted));
+    rows.retain(|row| {
+        let title = row.title.to_lowercase();
+        wanted.split_whitespace().all(|word| title.contains(word))
+    });
     rows.sort_by_key(|row| std::cmp::Reverse(row.at));
 }
 

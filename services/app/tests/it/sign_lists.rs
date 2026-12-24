@@ -199,6 +199,10 @@ async fn search_finds_only_the_persons_own_work_and_pages() {
     assert!(!body.contains(&theirs) && !body.contains(OTHER_RECORD), "another person's work must not be found");
     assert!(body.contains("Results: 2.") && body.contains("value=\"smith\""));
 
+    // Every word counts, in any order.
+    let (_, swapped) = site.call("POST", "/app/search", Some(ORIGIN), "q=agreement+smith").await;
+    assert!(swapped.contains(RECORD) && !swapped.contains(&mine) && swapped.contains("Results: 1."));
+
     let (_, pages) = site.call("POST", "/app/search", Some(ORIGIN), "q=drafts").await;
     assert!(pages.contains("<li><a href=\"/app/sign/drafts\">Sign: Drafts</a></li>") && pages.contains("Results: 1."));
     let (_, nothing) = site.call("POST", "/app/search", Some(ORIGIN), "q=%3Cb%3Ezzz").await;

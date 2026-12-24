@@ -33,6 +33,8 @@ class State:
 def render(path, state, query=""):
     links = "".join(f"<li><a href='{href}'>{name}</a></li>" for href, name in PLACES.items())
     main = f"<h1>{PLACES[path]}</h1>"
+    if path == "/app/":
+        main += "<ul><li><a href='/app/sign'>Request signatures</a></li></ul>"
     if path in APPS:
         app = APPS[path]
         main += (f"<form data-guard><input id='{app}-note'></form><p id='{app}-booted'></p>"
@@ -44,7 +46,8 @@ def render(path, state, query=""):
     return (f"<!doctype html><html lang='en'><head><title>{PLACES[path]}</title><script src='/app/shell.js' defer></script></head><body>"
             f"<p id='update' hidden><button id='update-now'></button></p><p id='net' role='status'></p>"
             f"<div class='staff-shell' data-session-tag='{state.session}'><nav class='app-rail' data-rail='open' data-rail-kind='list'>"
-            f"<button type='button' class='rail-toggle' hidden><span class='rail-label'>Menu</span></button><ul>{links}</ul></nav>"
+            f"<button type='button' class='rail-toggle' hidden><span class='rail-label'>Menu</span></button><ul>{links}"
+            f"<li><nav aria-label='Places'><ul><li><a href='/app/sign'>New request</a></li></ul></nav></li></ul></nav>"
             f"<main id='main' tabindex='-1'>{main}</main></div></body></html>")
 
 
@@ -180,7 +183,54 @@ def failed_start_offers_a_new_tab(page, origin, state):
     assert link.get_attribute("href") == "/app/share"
 
 
-CASES = [each_start_page, search_keeps_work, ended_session_discards_work, lost_connection_shows_nothing,
+def unfinished_work_is_visible(page, origin, _state):
+    unfinished(page, origin)
+    share = page.get_by_role("link", name="Share", exact=True)
+    sign = page.get_by_role("link", name="Sign", exact=True)
+    assert share.get_attribute("title") == "Unfinished work" and sign.get_attribute("title") is None, "only work out of view is marked"
+    go(page, "Home")
+    assert sign.get_attribute("title") == "Unfinished work"
+    kept = page.get_by_role("region", name="Continue").get_by_role("link")
+    assert kept.count() == 2
+    kept.filter(has_text="Untitled share").click()
+    page.get_by_role("heading", level=1, name="Share", exact=True).wait_for()
+    assert note(page, "share") == "share work" and page.evaluate("window.sameDocument")
+    page.goto(origin + "/app/")
+    assert page.get_by_role("region", name="Continue").count() == 0, "nothing is kept after a page load"
+
+
+def new_work_asks_first(page, origin, _state):
+    asked = []
+    page.on("dialog", lambda dialog: asked.append(dialog.type))
+    dialog = page.get_by_role("dialog", name="Continue or start new?")
+    # Both ways to start a request, with old work kept, and once more from the open request.
+    for start, label in (("Home", "Request signatures"), ("Search", "New request"), (None, "New request")):
+        unfinished(page, origin)
+        if start:
+            go(page, start)
+        page.get_by_role("link", name=label, exact=True).click()
+        text = dialog.inner_text()
+        assert "signature request \u201cUntitled request\u201d" in text and "share \u201cUntitled share\u201d" in text, "name all that is lost"
+        page.keyboard.press("Escape")
+        assert dialog.count() == 0 and page.locator("h1").inner_text() == (start or "Sign")
+        page.get_by_role("link", name=label, exact=True).click()
+        dialog.get_by_role("button", name="Continue", exact=False).click()
+        page.get_by_role("heading", level=1, name="Sign", exact=True).wait_for()
+        assert note(page, "sign") == "sign work" and page.evaluate("window.sameDocument")
+        if start:
+            go(page, start)
+        page.get_by_role("link", name=label, exact=True).click()
+        with page.expect_navigation(wait_until="load"):
+            dialog.get_by_role("button", name="Start new").click()
+        assert page.url == origin + "/app/sign" and note(page, "sign") == "" and not page.evaluate("window.sameDocument")
+        assert not asked, "the browser must not ask a second time"
+    # With nothing to lose, a new request opens at once.
+    page.get_by_role("link", name="New request").click()
+    page.locator("#sign-booted").get_by_text("booted", exact=True).wait_for()
+    assert dialog.count() == 0 and not asked
+
+
+CASES = [unfinished_work_is_visible, new_work_asks_first, each_start_page, search_keeps_work, ended_session_discards_work, lost_connection_shows_nothing,
          other_forms_block_a_switch, failed_start_offers_a_new_tab]
 
 

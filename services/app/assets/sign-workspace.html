@@ -69,8 +69,13 @@
       <div id="sign-summary"></div>
       <details><summary>Technical details</summary><div id="sign-summary-technical"></div></details>
     </section>
+    <section id="sign-unopened" hidden aria-labelledby="sign-unopened-h">
+      <h2 id="sign-unopened-h">This draft is not open</h2>
+      <p id="sign-unopened-reason"></p>
+      <p class="product-actions"><button type="button" id="sign-reopen">Try again</button> <a href="/app/sign/drafts">Go to Drafts</a></p>
+    </section>
     <label class="sign-drop-zone" for="sign-file" data-sign-drop aria-label="PDF drop zone">
-      <span>Drop a PDF here, or <span class="sign-drop-link">browse</span></span>
+      <span><span id="sign-drop-replace" hidden>Replace this PDF: </span>Drop a PDF here, or <span class="sign-drop-link">browse</span></span>
       <input type="file" id="sign-file" accept="application/pdf,.pdf" class="visually-hidden">
     </label>
     <p id="sign-mail-state" role="status" aria-live="polite"></p>

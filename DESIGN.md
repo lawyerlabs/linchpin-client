@@ -91,6 +91,10 @@ Ask these questions in order. Stop at the first yes.
 - **No content means no panel.** Do not fill a side for symmetry.
 - **A collapsed side panel leaves no icon strip.** Its reopen button, with a
   visible name, is in the workspace header.
+- **Unfinished work is never hidden, reopened or cleared by surprise.** When it is
+  out of view, the rail marks its app and Home lists it under Continue. A command
+  that starts new work asks first: continue the named item, or start new. A page
+  that cannot open an item says so and does not show an empty form in its place.
 - **Each item has one home.** Another panel can show its value, but not a second
   control for it.
 - **The left panel has at most two tabs:** one for setup, and one for pages,
