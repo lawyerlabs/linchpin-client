@@ -499,10 +499,9 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let shell = Shell::read(&s).await;
     let mut tasks = String::new();
     let mut missing = String::new();
-    for (set_up, link, name) in [
-        (s.share.is_some(), "<a href=\"/app/share\">Share files</a> ", "Share"),
-        (s.sign.is_some(), "<a href=\"/app/sign\">Request signatures</a>", "Sign"),
-    ] {
+    for (set_up, link, name) in
+        [(shell.share, "<a href=\"/app/share\">Share files</a> ", "Share"), (shell.sign, "<a href=\"/app/sign\">Request signatures</a>", "Sign")]
+    {
         if set_up {
             tasks.push_str(link);
         } else {
@@ -1050,15 +1049,18 @@ struct Shell {
     firm: FirmName,
     /// This deployment has staff plugin pages.
     plugins: bool,
+    /// This server can share files, and request signatures.
+    share: bool,
+    sign: bool,
 }
 
 impl Shell {
     fn guest() -> Self {
-        Self { firm: FirmName::NotConfigured, plugins: false }
+        Self { firm: FirmName::NotConfigured, plugins: false, share: false, sign: false }
     }
 
     fn new(s: &AppState, firm: FirmName) -> Self {
-        Self { firm, plugins: s.plugins.as_ref().is_some_and(|plugins| plugins.staff_visible()) }
+        Self { firm, plugins: s.plugins.as_ref().is_some_and(|plugins| plugins.staff_visible()), share: s.share.is_some(), sign: s.sign.is_some() }
     }
 
     async fn read(s: &AppState) -> Self {
@@ -2157,8 +2159,8 @@ fn product_grid(summary: &str, body: &str, shell: &Shell, capture: Option<captur
         format!("<li><a class=\"workspace-item\" href=\"{href}\"><strong>{label}</strong><span>{hint}</span></a></li>")
     };
     let items = [
-        item("/app/share", "Share files", "Send a protected link"),
-        item("/app/sign", "Request signatures", "Prepare a document for signing"),
+        item("/app/share", "Share files", if shell.share { "Send a protected link" } else { "Not set up on this server" }),
+        item("/app/sign", "Request signatures", if shell.sign { "Prepare a document for signing" } else { "Not set up on this server" }),
         if shell.plugins { item("/app/plugins", "Plugins", "Use an approved plugin") } else { String::new() },
         item("/app/profile", "Account", "Passkeys and sign out"),
         item("/app/settings", "Settings", "Workspace preferences"),

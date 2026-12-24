@@ -449,6 +449,7 @@ async fn home_names_products_that_are_not_set_up() {
     };
     let none = get(make_state(true)).await;
     assert!(none.contains("Share is not set up on this server.") && none.contains("Sign is not set up on this server."));
+    assert_eq!(none.matches("<span>Not set up on this server</span>").count(), 2, "the task cards must agree");
     assert!(!none.contains(">Share files</a>") && !none.contains(">Request signatures</a>"));
     let sign = get(sign_relay::state(Ok(Reply { status: 200, body: b"{}".to_vec() })).0).await;
     assert!(sign.contains(">Request signatures</a>") && !sign.contains("Sign is not set up"));
