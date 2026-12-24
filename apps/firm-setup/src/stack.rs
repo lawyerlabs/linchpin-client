@@ -19,7 +19,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde::{
+    Deserialize, Serialize,
+    de::{DeserializeOwned, IgnoredAny},
+};
 
 use crate::{
     cutover::{
@@ -59,13 +62,15 @@ const REMOVE: Duration = Duration::from_secs(60);
 const COPY: Duration = Duration::from_secs(1800);
 
 /// The Compose services that run each image role. The other roles have no service yet.
-const SERVICES: [(&str, &[&str]); 4] =
-    [("app", &["app"]), ("auth", &["auth", "init", "admin-link"]), ("share", &["share"]), ("plugins", &["plugins"])];
+const SERVICES: [(&str, &[&str]); 3] = [("app", &["app"]), ("auth", &["auth", "init", "admin-link"]), ("plugins", &["plugins"])];
 /// These must be in the stack, and Compose must report them as healthy.
 const REQUIRED: [&str; 3] = ["app", "auth", "plugins"];
 /// The data that a rollback restores.
-const DATA: [(&str, &str); 4] =
-    [("app", "/instance/app-state"), ("auth", "/instance/state"), ("plugins", "/instance/state"), ("share", "/instance/share-state")];
+const DATA: [(&str, &str); 3] = [("app", "/instance/app-state"), ("auth", "/instance/state"), ("plugins", "/instance/state")];
+/// The arguments of `auth` and `app` in the stack files. `CONFIG` is the path of the configuration.
+const CONFIG: &str = "CONFIG";
+const AUTH: [&str; 5] = ["/opt/linchpin/bin/auth-server", "serve", "--config", CONFIG, "--admission"];
+const APP: [&str; 3] = ["/opt/linchpin/bin/linchpin-app", "--config", CONFIG];
 /// Writable, but never copied: the vault key must not be beside the keys that it opens, and the
 /// other folder holds a plain-text key in memory.
 const NOT_COPIED: [(&str, &str); 2] = [("plugins", "/instance/vault-key"), ("plugins", "/instance/canlii-key")];
@@ -514,6 +519,10 @@ impl Stack {
                 }
             }
         }
+        // Its data place is only in a shell command, so the tool cannot check it.
+        if project.services.contains_key("share") {
+            return Err(Error::Stack("the share service is not supported"));
+        }
         // The signature does not cover the other services, for example the edge. The stack files must pin them.
         if project.services.values().any(|service| service.image.as_deref().is_none_or(|image| !image.contains("@sha256:"))) {
             return Err(Error::Stack("each other service must have an image with a sha256 digest"));
@@ -537,6 +546,7 @@ impl Stack {
         if folders.iter().enumerate().any(|(index, one)| folders[..index].iter().any(|other| one.starts_with(other) || other.starts_with(one))) {
             return Err(separate);
         }
+        project.check_data_places()?;
         let key_volume = project.check_key_places(&records)?;
         project.check_mounts(key_volume)?;
         if let Some(volume) = key_volume {
@@ -767,6 +777,29 @@ struct Service {
     other: BTreeMap<String, IgnoredAny>,
 }
 
+/// The parts of the auth and app configurations that say where the services write.
+#[derive(Deserialize)]
+struct AuthPlaces {
+    data_directory: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct AppPlaces {
+    sign: Option<StatePlace>,
+    firm_settings: Option<StatePlace>,
+    capture: Option<CapturePlace>,
+}
+
+#[derive(Deserialize)]
+struct StatePlace {
+    state_dir: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct CapturePlace {
+    data_dir: PathBuf,
+}
+
 /// The part of the plugin service configuration that says where the data and the keys are.
 #[derive(Deserialize)]
 struct KeyPlaces {
@@ -884,7 +917,7 @@ impl Project {
     /// rollback would not restore it.
     fn data(&self) -> Result<Data, Error> {
         let mut folders = Vec::new();
-        for name in ["app", "auth", "plugins", "share"] {
+        for name in ["app", "auth", "plugins"] {
             for volume in self.services.get(name).map(|service| service.volumes.as_slice()).unwrap_or_default() {
                 let place = (name, volume.target.as_str());
                 if volume.read_only || volume.kind == "tmpfs" || NOT_COPIED.contains(&place) {
@@ -906,16 +939,32 @@ impl Project {
         }
     }
 
+    /// `auth` and `app` must keep their data in the folders that an update copies.
+    fn check_data_places(&self) -> Result<(), Error> {
+        let (Some(auth), Some(app)) = (self.services.get("auth"), self.services.get("app")) else {
+            return Err(Error::Stack("a Linchpin service is absent"));
+        };
+        let auth_places: AuthPlaces = auth.configuration(&AUTH).ok_or(Error::Stack("the auth service configuration cannot be read"))?;
+        let app_places: AppPlaces = app.configuration(&APP).ok_or(Error::Stack("the app service configuration cannot be read"))?;
+        let copied = |name, service: &Service, path: &Path| service.place(path).is_some_and(|(target, _)| DATA.contains(&(name, target)));
+        if !copied("auth", auth, &auth_places.data_directory) {
+            return Err(Error::Stack("the auth data is not in the data that an update copies"));
+        }
+        let state = [app_places.sign, app_places.firm_settings].into_iter().flatten().map(|place| place.state_dir);
+        if state.chain(app_places.capture.map(|place| place.data_dir)).any(|path| !copied("app", app, &path)) {
+            return Err(Error::Stack("the app data is not in the data that an update copies"));
+        }
+        Ok(())
+    }
+
     /// The vault key and the plain-text CanLII key must be outside the copied data, also when the
     /// configuration gives them another place. The result is the memory volume of the CanLII key.
     fn check_key_places(&self, records: &Path) -> Result<Option<&str>, Error> {
         let plugins = self.services.get("plugins").ok_or(Error::Stack("a Linchpin service is absent"))?;
-        let read = || -> Option<KeyPlaces> {
-            // The service reads its first argument. With one argument, there is no doubt.
-            let (None, Some([path])) = (&plugins.entrypoint, plugins.command.as_deref()) else { return None };
-            serde_json::from_slice(&fs::read(plugins.place(Path::new(path))?.1).ok()?).ok()
-        };
-        let places = read().ok_or(Error::Stack("the plugin service configuration cannot be read"))?;
+        let places: KeyPlaces = plugins
+            .configuration(&[CONFIG])
+            .filter(|_| plugins.entrypoint.is_none())
+            .ok_or(Error::Stack("the plugin service configuration cannot be read"))?;
         // The encrypted keys are beside the database.
         let target = |path: &Path| plugins.place(path).map(|(target, _)| target);
         if !target(&places.database).is_some_and(|target| DATA.contains(&("plugins", target))) {
@@ -959,6 +1008,17 @@ impl NamedVolume {
 }
 
 impl Service {
+    /// Read the configuration that the service uses. The command must be exactly `expected`, so that
+    /// there is no doubt which file that is.
+    fn configuration<T: DeserializeOwned>(&self, expected: &[&str]) -> Option<T> {
+        let command: Vec<&String> = self.entrypoint.iter().chain(&self.command).flatten().collect();
+        if command.len() != expected.len() || !command.iter().zip(expected).all(|(part, expected)| *expected == CONFIG || part == expected) {
+            return None;
+        }
+        let path = command[expected.iter().position(|part| *part == CONFIG)?];
+        serde_json::from_slice(&fs::read(self.place(Path::new(path))?.1).ok()?).ok()
+    }
+
     /// The mount that a container path uses. Docker uses the most specific mount.
     fn mount(&self, path: &Path) -> Option<&Volume> {
         self.volumes.iter().filter(|volume| path.starts_with(&volume.target)).max_by_key(|volume| volume.target.len())

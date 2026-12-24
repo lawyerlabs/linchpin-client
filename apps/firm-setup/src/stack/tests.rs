@@ -3,8 +3,12 @@ use crate::release::tests::{synthetic_v3_release, synthetic_v4_release, verify_s
 
 const PROJECT: &str = r#"{"name": "test-stack", "services": {
   "edge": {"image": "nginx@DIGEST@", "restart": "unless-stopped", "tmpfs": ["/tmp"], "volumes": [{"type": "bind", "source": "@STACK@/edge.conf", "target": "/etc/edge.conf", "read_only": true}]},
-  "app": {"image": "@APP@"},
-  "auth": {"image": "@AUTH@", "volumes": [{"type": "bind", "source": "@STACK@/auth-state", "target": "/instance/state"}]},
+  "app": {"image": "@APP@", "entrypoint": ["/opt/linchpin/bin/linchpin-app"], "command": ["--config", "/instance/config/app.json"],
+    "volumes": [{"type": "bind", "source": "@STACK@/app-config", "target": "/instance/config", "read_only": true}]},
+  "auth": {"image": "@AUTH@", "entrypoint": ["/opt/linchpin/bin/auth-server"],
+    "command": ["serve", "--config", "/instance/config/auth.json", "--admission"],
+    "volumes": [{"type": "bind", "source": "@STACK@/auth-config", "target": "/instance/config", "read_only": true},
+      {"type": "bind", "source": "@STACK@/auth-state", "target": "/instance/state"}]},
   "init": {"image": "@AUTH@", "volumes": [{"type": "bind", "source": "@STACK@/app-config", "target": "/instance/app"}]},
   "plugins": {"image": "@PLUGINS@", "command": ["/instance/config/plugins.json"], "volumes": [
     {"type": "bind", "source": "@STACK@/plugins-config", "target": "/instance/config", "read_only": true},
@@ -35,13 +39,15 @@ impl Fixture {
     fn new() -> Self {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
-        for name in ["app-config", "auth-state", "plugins-config", "plugins-state/receipt", "plugins-vault-key"] {
+        for name in ["app-config", "auth-config", "auth-state", "plugins-config", "plugins-state/receipt", "plugins-vault-key"] {
             fs::create_dir_all(root.join(name)).unwrap();
         }
         fs::write(root.join(".env"), "COMPOSE_PROJECT_NAME=test-stack\nSECRET=kept\n").unwrap();
         fs::write(root.join("fake.project.json"), PROJECT).unwrap();
         fs::write(root.join("plugins-config/plugins.json"), KEYS).unwrap();
         fs::write(root.join("edge.conf"), "").unwrap();
+        fs::write(root.join("app-config/app.json"), "{}").unwrap();
+        fs::write(root.join("auth-config/auth.json"), r#"{"data_directory": "/instance/state"}"#).unwrap();
         fs::write(root.join("auth-state/users.db"), "users").unwrap();
         fs::write(root.join("plugins-state/receipt/module.lm1"), "receipt").unwrap();
         fs::write(root.join("plugins-vault-key/plugin-vault.key"), "vault key").unwrap();
@@ -410,6 +416,45 @@ fn stop_and_start_keep_the_installed_release() {
     assert_eq!(fixture.stack.check().err(), Some(Error::Unhealthy));
     assert_eq!(fixture.stack.start_installed(), Ok(()));
     fixture.assert_in_service(1);
+}
+
+#[test]
+fn auth_and_app_data_must_be_in_the_copied_folders() {
+    let fixture = Fixture::installed();
+    let project = fixture.read("fake.project.json");
+    let refused = |reason| {
+        assert_eq!(fixture.update(2), Err(Error::Stack(reason)));
+        assert!(!fixture.read("fake.log").contains("stop"));
+    };
+    let auth = "the auth data is not in the data that an update copies";
+    for place in ["/auth-live", "/instance/config", "/instance/state/../live", "state"] {
+        fixture.write("auth-config/auth.json", &format!(r#"{{"data_directory": "{place}"}}"#));
+        refused(auth);
+    }
+    fixture.write("auth-config/auth.json", "{}");
+    refused("the auth service configuration cannot be read");
+    fixture.write("auth-config/auth.json", r#"{"data_directory": "/instance/state/auth"}"#);
+    for (from, to) in [("--admission", "--other"), ("/opt/linchpin/bin/auth-server", "/bin/sh"), ("/instance/config/auth.json", "/other/auth.json")] {
+        fixture.write("fake.project.json", &project.replace(from, to));
+        refused("the auth service configuration cannot be read");
+    }
+    fixture.write("fake.project.json", &project.replace("/opt/linchpin/bin/linchpin-app", "/bin/sh"));
+    refused("the app service configuration cannot be read");
+    fixture.write("fake.project.json", &project.replace(r#""init": {"#, r#""share": {"image": "s@sha256:0"}, "init": {"#));
+    refused("the share service is not supported");
+
+    // The app has no writable folder in this stack.
+    fixture.write("fake.project.json", &project);
+    let places = [r#""sign": {"state_dir": "@"}"#, r#""firm_settings": {"state_dir": "@"}"#, r#""capture": {"data_dir": "@"}"#];
+    for place in places {
+        fixture.write("app-config/app.json", &format!("{{{}}}", place.replace('@', "/instance/app-state/x")));
+        refused("the app data is not in the data that an update copies");
+    }
+    fs::create_dir(fixture.path("app-state")).unwrap();
+    let config = r#"{"type": "bind", "source": "@STACK@/app-config", "target": "/instance/config", "read_only": true}"#;
+    let state = format!(r#"{config}, {{"type": "bind", "source": "@STACK@/app-state", "target": "/instance/app-state"}}"#);
+    fixture.write("fake.project.json", &project.replace(config, &state));
+    assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
 }
 
 #[test]
