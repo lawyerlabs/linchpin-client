@@ -152,8 +152,8 @@ docker compose exec edge tailscale --socket=/run/linchpin-tailscale/tailscaled.s
 docker compose exec share-edge tailscale --socket=/run/linchpin-tailscale/tailscaled.sock serve status
 ```
 
-The services `edge`, `auth`, `app`, `share-edge`, `share` and `share-manage`
-must be up. The second command must show `/` and `/app/` on the staff address,
+The services `net`, `edge`, `auth`, `app`, `share-edge`, `share` and
+`share-manage` must be up. The second command must show `/` and `/app/` on the staff address,
 with no Funnel. The third command must show `Funnel on`, and only `/s/`,
 `/v1/shares/` and `/assets/`. The stack opens no ports on this computer.
 
