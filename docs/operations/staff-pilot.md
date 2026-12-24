@@ -42,8 +42,8 @@ Each build makes the two library lists again from `Cargo.lock`. The build stops 
 ## Check a download
 
 ```sh
-gh attestation verify linchpin-staff-<version>.zip --repo lawyerlabs/linchpin-client
-gh attestation verify oci://ghcr.io/lawyerlabs/linchpin-pilot/staff:<version> --repo lawyerlabs/linchpin-client
+gh attestation verify linchpin-staff-<version>.zip --repo lawyerlabs/linchpin-client --signer-workflow lawyerlabs/linchpin-client/.github/workflows/staff-pilot.yml
+gh attestation verify oci://ghcr.io/lawyerlabs/linchpin-pilot/staff:<version> --repo lawyerlabs/linchpin-client --signer-workflow lawyerlabs/linchpin-client/.github/workflows/staff-pilot.yml
 ```
 
-The signature proves that this repository's workflow made the file. It uses no stored key.
+The signature proves that this repository's staff pilot workflow made the file. It uses no stored key.
