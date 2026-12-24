@@ -94,6 +94,33 @@ fn a_formatting_only_staff_change_is_not_removed() {
 }
 
 #[test]
+fn a_kept_formatted_paragraph_is_not_added_again() {
+    let on = Case::new("notice_of_motion");
+    let mut off = Case::new("notice_of_motion");
+    off.kept.remove(&off.slug("costs"));
+    let mut doc = on.built();
+    let at = position(&doc, "The costs of this motion;");
+    let p = para(&mut doc, at);
+    p.format(0, p.len(), &|c| c.bold = Some(true)).unwrap();
+    let before = outside_parts(&doc);
+    for (from, to) in [(&on, &off), (&off, &on), (&on, &off)] {
+        doc = run(from, to, &doc).unwrap();
+        assert!(outside_parts(&doc) == before, "the one bold paragraph stays");
+    }
+}
+
+#[test]
+fn moved_locked_wording_that_does_not_apply_is_refused() {
+    let (person, writing) = (motion("in_person"), motion("writing"));
+    let mut doc = person.built();
+    let at = position(&doc, "In person, at");
+    let moved = doc.body.remove(at);
+    doc.body.insert(0, moved);
+    let e = run(&person, &writing, &doc).map(drop).unwrap_err();
+    assert_eq!((e.code, e.at), ("block_changed", person.slug("in-person")));
+}
+
+#[test]
 fn fixed_wording_requires_the_original_control_boundaries_and_tags() {
     let case = Case::new("notice_of_motion");
     let new = changed(&case);

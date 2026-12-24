@@ -129,6 +129,7 @@ Apply changes only what Draft wrote:
 - It never removes a paragraph whose text or own formatting staff changed. A change to a style of the
   document is not a change to the paragraph. If a changed paragraph has a field that does not apply any more,
   Apply refuses the file with `field_not_used`.
+- If staff select a block again and its formatted paragraph is still there, Apply does not add a second one.
 - It refuses to remove a block with a comment or a tracked change.
 - It refuses locked wording with `block_changed` if its text or its field controls changed.
 

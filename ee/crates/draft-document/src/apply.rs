@@ -364,7 +364,13 @@ fn block_changes<'a>(
     for (n, block) in template.blocks.iter().enumerate() {
         match (saved.values.blocks.contains(&block.slug), values.blocks.contains(&block.slug)) {
             (true, false) => {
-                let Some(at) = located[n] else { continue };
+                let Some(at) = located[n] else {
+                    // Locked wording is in the file, so it is outside the content. It must not stay.
+                    if block.locked {
+                        return Err(Refused::new("block_changed", block.slug.clone()));
+                    }
+                    continue;
+                };
                 let Block::Para(p) = &*doc.body[at] else { continue };
                 // A comment, a tracked change or the end of a section would go with the block.
                 if p.section.is_some() || has_more_than_text(&doc.body[at..=at]) {
@@ -386,6 +392,11 @@ fn block_changes<'a>(
                 removed.insert(at);
             }
             (false, true) => {
+                // Apply kept the paragraph for its formatting when staff took the block out.
+                let kept = locate(block, &doc.body, content, recs, saved.values);
+                if kept.is_some() && !located.contains(&kept) {
+                    continue;
+                }
                 let at = place(n, &located, content);
                 let here = added.entry(at).or_default();
                 let mut list = None;
