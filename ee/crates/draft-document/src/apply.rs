@@ -357,7 +357,17 @@ fn block_changes<'a>(
 ) -> Result<(BTreeSet<usize>, Added<'a>), Refused> {
     let template = &saved.document.template;
     let find = |b: &ContentBlock| if saved.values.blocks.contains(&b.slug) { locate(b, &doc.body, content, recs, saved.values) } else { None };
-    let located: Vec<Option<usize>> = template.blocks.iter().map(find).collect();
+    let mut located: Vec<Option<usize>> = template.blocks.iter().map(find).collect();
+    // Apply kept a paragraph for its formatting when staff took the block out. If staff select the
+    // block again, that paragraph is the block, unless it has a tracked change.
+    for (n, block) in template.blocks.iter().enumerate() {
+        if !saved.values.blocks.contains(&block.slug) && values.blocks.contains(&block.slug) {
+            let kept = locate(block, &doc.body, content, recs, saved.values);
+            if !located.contains(&kept) && kept.is_some_and(|at| matches!(&*doc.body[at], Block::Para(p) if !tracked_paragraph(p))) {
+                located[n] = kept;
+            }
+        }
+    }
     let mut removed: BTreeSet<usize> = BTreeSet::new();
     let mut added: Added = BTreeMap::new();
     let mut new_list: Option<u32> = None;
@@ -392,9 +402,7 @@ fn block_changes<'a>(
                 removed.insert(at);
             }
             (false, true) => {
-                // Apply kept the paragraph for its formatting when staff took the block out.
-                let kept = locate(block, &doc.body, content, recs, saved.values);
-                if kept.is_some() && !located.contains(&kept) {
+                if located[n].is_some() {
                     continue;
                 }
                 let at = place(n, &located, content);

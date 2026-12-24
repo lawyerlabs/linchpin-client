@@ -109,6 +109,54 @@ fn a_kept_formatted_paragraph_is_not_added_again() {
     }
 }
 
+/// The notice of motion with and without its costs and pleadings. The pleadings come directly after
+/// the costs in the template, and are not closer to the evidence heading than to the relief.
+fn relief() -> (Case, Case) {
+    let case = || {
+        let mut case = Case::new("notice_of_motion");
+        let (costs, pleadings, affidavit) = (case.slug("costs"), case.slug("pleadings"), case.slug("affidavit"));
+        let blocks = &mut case.document.template.blocks;
+        let from = blocks.iter().position(|b| b.slug == pleadings).unwrap();
+        let block = blocks.remove(from);
+        let at = blocks.iter().position(|b| b.slug == costs).unwrap();
+        blocks.insert(at + 1, block);
+        case.kept.remove(&affidavit);
+        case.kept.insert(pleadings);
+        case.details.remove("affidavit_deponent");
+        case
+    };
+    let (on, mut off) = (case(), case());
+    off.kept.clear();
+    (on, off)
+}
+
+#[test]
+fn a_block_goes_after_the_kept_paragraph_before_it() {
+    let (on, off) = relief();
+    let mut doc = on.built();
+    let costs = position(&doc, "The costs of this motion;");
+    let p = para(&mut doc, costs);
+    p.format(0, p.len(), &|c| c.bold = Some(true)).unwrap();
+    let doc = run(&off, &on, &run(&on, &off, &doc).unwrap()).unwrap();
+    assert!(position(&doc, "The costs of this motion;") < position(&doc, "The pleadings;"));
+}
+
+#[test]
+fn a_kept_paragraph_with_a_tracked_deletion_is_added_again() {
+    let (on, off) = relief();
+    let mut doc = on.built();
+    let costs = position(&doc, "The costs of this motion;");
+    let p = para(&mut doc, costs);
+    p.format(0, p.len(), &|c| c.bold = Some(true)).unwrap();
+    let mut doc = run(&on, &off, &doc).unwrap();
+    doc.revisions.push(Revision::new(RevisionKind::Delete, "Synthetic", "2026-12-24T00:00:00Z"));
+    let costs = position(&doc, "The costs of this motion;");
+    let p = para(&mut doc, costs);
+    p.format(0, p.len(), &|c| c.del = Some(0)).unwrap();
+    let doc = run(&off, &on, &doc).unwrap();
+    assert_eq!(doc.body.iter().filter(|b| matches!(&***b, Block::Para(p) if text(p).contains("The costs of this motion;"))).count(), 2);
+}
+
 #[test]
 fn moved_locked_wording_that_does_not_apply_is_refused() {
     let (person, writing) = (motion("in_person"), motion("writing"));
