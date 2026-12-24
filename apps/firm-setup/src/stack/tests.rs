@@ -14,7 +14,8 @@ const PROJECT: &str = r#"{"name": "test-stack", "services": {
 }, "volumes": {"canlii-key": {"name": "test-stack_canlii-key",
   "driver_opts": {"device": "tmpfs", "o": "size=1m,mode=0700", "type": "tmpfs"}}}}"#;
 
-const KEYS: &str = r#"{"vault_key_file": "/instance/vault-key/plugin-vault.key", "canlii_key_mount": "/instance/canlii-key"}"#;
+const KEYS: &str = r#"{"database": "/instance/state/plugins.db", "receipt_file": "/instance/state/receipt/module.lm1",
+  "vault_key_file": "/instance/vault-key/plugin-vault.key", "canlii_key_mount": "/instance/canlii-key"}"#;
 
 /// Reports each image as verified, or fails.
 struct Images(bool);
@@ -34,12 +35,13 @@ impl Fixture {
     fn new() -> Self {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
-        for name in ["auth-state", "plugins-config", "plugins-state/receipt", "plugins-vault-key"] {
+        for name in ["app-config", "auth-state", "plugins-config", "plugins-state/receipt", "plugins-vault-key"] {
             fs::create_dir_all(root.join(name)).unwrap();
         }
         fs::write(root.join(".env"), "COMPOSE_PROJECT_NAME=test-stack\nSECRET=kept\n").unwrap();
         fs::write(root.join("fake.project.json"), PROJECT).unwrap();
         fs::write(root.join("plugins-config/plugins.json"), KEYS).unwrap();
+        fs::write(root.join("edge.conf"), "").unwrap();
         fs::write(root.join("auth-state/users.db"), "users").unwrap();
         fs::write(root.join("plugins-state/receipt/module.lm1"), "receipt").unwrap();
         fs::write(root.join("plugins-vault-key/plugin-vault.key"), "vault key").unwrap();
@@ -229,6 +231,14 @@ fn the_vault_key_is_never_copied_with_the_data() {
 }
 
 #[test]
+fn data_behind_a_symbolic_link_stops_the_update() {
+    let fixture = Fixture::installed();
+    std::os::unix::fs::symlink("/instance/vault-key", fixture.path("plugins-state/link")).unwrap();
+    assert_eq!(fixture.update(2), Ok(Updated::NotStarted));
+    fixture.assert_in_service(1);
+}
+
+#[test]
 fn an_update_does_not_stop_the_services_before_all_checks_pass() {
     let refused = |fixture: &Fixture, error: Error, images: bool| {
         let result = fixture.stack.update(&fixture.release(2), "release-2", &mut Images(images));
@@ -257,6 +267,9 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
         ("/instance/vault-key/plugin-vault.key", "/instance/state/master.key", inside),
         ("/instance/vault-key/plugin-vault.key", "/instance/vault-key/../state/master.key", inside),
         ("/instance/canlii-key", "/instance/state/plain", inside),
+        ("/instance/state/plugins.db", "/instance/vault-key/plugins.db", "the plugin database is not in the data that an update copies"),
+        ("/instance/state/plugins.db", "/tmp/plugins.db", "the plugin database is not in the data that an update copies"),
+        ("/instance/state/receipt", "/instance/vault-key", "a plugin receipt is not in the data that an update copies"),
         ("vault_key_file", "other", "vault_key_file is not set, so the vault key is in the plugin data"),
         ("{", "", "the plugin service configuration cannot be read"),
     ] {
@@ -280,11 +293,22 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
     // SAVE would delete the only vault key, or a file that another service uses.
     let separate = "the data folders and .release must be separate folders";
     for (from, to) in
-        [("@STACK@/plugins-vault-key", "@STACK@/.release/rollback/data/auth"), ("@STACK@/edge.conf", "@STACK@/.release/rollback/data/edge.conf")]
+        [("@STACK@/plugins-vault-key", "@STACK@/.release/rollback/data/auth"), ("@STACK@/edge.conf", "@STACK@/.release/rollback/data/auth")]
     {
         fixture.write("fake.project.json", &project.replace(from, to));
         refused(&fixture, Error::Stack(separate), true);
     }
+    let end = r#""volumes": {"canlii-key""#;
+    for (extra, reason) in [
+        (r#""secrets": {"s": {"file": "@STACK@/.release/rollback/data/auth"}}, "#, separate),
+        (r#""configs": {"c": {"file": "@STACK@/absent"}}, "#, "a file or folder that a service uses does not exist"),
+    ] {
+        fixture.write("fake.project.json", &project.replace(end, &format!("{extra}{end}")));
+        refused(&fixture, Error::Stack(reason), true);
+    }
+    let bind = r#""volumes": {"other": {"name": "o", "driver_opts": {"device": "/x", "o": "bind", "type": "none"}}, "canlii-key""#;
+    fixture.write("fake.project.json", &project.replace(end, bind));
+    refused(&fixture, Error::Stack("a Docker volume can have options only if it is in memory"), true);
     fixture.write("fake.project.json", &project.replace("@STACK@/plugins-vault-key", "@STACK@"));
     fixture.write("plugins-config/plugins.json", &KEYS.replace("vault-key/plugin", "vault-key/.release/rollback/data/plugin"));
     refused(&fixture, Error::Stack(inside), true);

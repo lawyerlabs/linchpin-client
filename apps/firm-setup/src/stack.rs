@@ -71,9 +71,10 @@ const DATA: [(&str, &str); 4] =
 const NOT_COPIED: [(&str, &str); 2] = [("plugins", "/instance/vault-key"), ("plugins", "/instance/canlii-key")];
 
 // `cp`, `find` and `diff` are in the release images. Every step checks all folders before it changes one.
+// SAVE refuses a symbolic link in the data, because the files behind it are not copied.
 // `sync -f` waits only for the disk of that folder. A plain `sync` also waits for each other disk.
 const SAVE: &str = "set -eu; rm -rf /rollback/data; mkdir -m 700 /rollback/data
-for live in /live/*; do test ! -e \"$live/plugin-vault.key\"; done
+for live in /live/*; do test ! -e \"$live/plugin-vault.key\"; links=$(find \"$live/\" -type l); test -z \"$links\"; done
 for live in /live/*; do copy=/rollback/data/${live##*/}; mkdir \"$copy\"; cp -a \"$live/.\" \"$copy/\"; diff -r --no-dereference \"$live/\" \"$copy/\" >/dev/null; done
 sync -f /rollback/data";
 const RESTORE: &str = "set -eu
@@ -503,9 +504,10 @@ impl Stack {
         if records.join(ROLLBACK).is_symlink() {
             return Err(separate);
         }
-        for volume in project.services.values().flat_map(|service| &service.volumes).filter(|volume| volume.kind == "bind") {
-            let source = Path::new(&volume.source);
-            if source.canonicalize().unwrap_or_else(|_| source.to_owned()).starts_with(&records) {
+        for source in project.sources() {
+            // Compose can make an absent folder later, and then it can be anywhere.
+            let source = source.canonicalize().map_err(|_| Error::Stack("a file or folder that a service uses does not exist"))?;
+            if source.starts_with(&records) {
                 return Err(separate);
             }
         }
@@ -516,6 +518,9 @@ impl Stack {
         }
         if let Some(volume) = project.check_key_places(&records)? {
             self.check_memory(volume)?;
+        }
+        if project.volumes.values().any(|volume| volume.driver_opts.as_ref().is_some_and(|options| !options.is_empty()) && !volume.is_memory()) {
+            return Err(Error::Stack("a Docker volume can have options only if it is in memory"));
         }
         Ok(project)
     }
@@ -721,6 +726,16 @@ struct Project {
     services: BTreeMap<String, Service>,
     #[serde(default)]
     volumes: BTreeMap<String, NamedVolume>,
+    #[serde(default)]
+    secrets: BTreeMap<String, SharedFile>,
+    #[serde(default)]
+    configs: BTreeMap<String, SharedFile>,
+}
+
+/// A secret or a configuration of the stack. Compose mounts its file in a service.
+#[derive(Deserialize)]
+struct SharedFile {
+    file: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -732,9 +747,12 @@ struct Service {
     volumes: Vec<Volume>,
 }
 
-/// The part of the plugin service configuration that says where the keys are.
+/// The part of the plugin service configuration that says where the data and the keys are.
 #[derive(Deserialize)]
 struct KeyPlaces {
+    database: PathBuf,
+    receipt_file: PathBuf,
+    draft: Option<DraftPlaces>,
     vault_key_file: Option<PathBuf>,
     canlii_key_mount: Option<PathBuf>,
 }
@@ -744,6 +762,11 @@ struct KeyPlaces {
 struct Data {
     project: String,
     folders: Vec<(String, String)>,
+}
+
+#[derive(Deserialize)]
+struct DraftPlaces {
+    receipt_file: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -800,6 +823,13 @@ struct Container {
 }
 
 impl Project {
+    /// Each file and folder on this computer that a service uses.
+    fn sources(&self) -> impl Iterator<Item = &Path> {
+        let mounts = self.services.values().flat_map(|service| &service.volumes).filter(|volume| volume.kind == "bind");
+        let files = self.secrets.values().chain(self.configs.values()).filter_map(|shared| shared.file.as_deref());
+        mounts.map(|volume| Path::new(&volume.source)).chain(files)
+    }
+
     /// The writable data of the Linchpin services. Unknown writable data is refused, because a
     /// rollback would not restore it.
     fn data(&self) -> Result<Data, Error> {
@@ -836,6 +866,15 @@ impl Project {
             serde_json::from_slice(&fs::read(plugins.place(Path::new(path))?.1).ok()?).ok()
         };
         let places = read().ok_or(Error::Stack("the plugin service configuration cannot be read"))?;
+        // The encrypted keys are beside the database.
+        let target = |path: &Path| plugins.place(path).map(|(target, _)| target);
+        if !target(&places.database).is_some_and(|target| DATA.contains(&("plugins", target))) {
+            return Err(Error::Stack("the plugin database is not in the data that an update copies"));
+        }
+        let receipts = [Some(&places.receipt_file), places.draft.as_ref().map(|draft| &draft.receipt_file)];
+        if receipts.into_iter().flatten().any(|path| target(path).is_none_or(|target| NOT_COPIED.contains(&("plugins", target)))) {
+            return Err(Error::Stack("a plugin receipt is not in the data that an update copies"));
+        }
         // Without a value, the vault key is beside the database.
         let vault = places.vault_key_file.ok_or(Error::Stack("vault_key_file is not set, so the vault key is in the plugin data"))?;
         let data = self.data()?;
