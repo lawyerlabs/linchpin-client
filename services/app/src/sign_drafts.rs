@@ -302,6 +302,8 @@ pub struct DraftSummary {
     pub saved_at: chrono::DateTime<chrono::Utc>,
     pub revision: String,
     pub submission: Option<Submission>,
+    /// The request title the person entered; `None` when the package has none.
+    pub title: Option<String>,
 }
 
 /// Draft store rooted at a state directory. Clock is injectable for tests.
@@ -761,7 +763,9 @@ impl DraftStore {
                 Err(e) => return Err(e),
             };
             if owners.contains(&draft.owner.as_str()) {
+                let title = draft.package.get("title").and_then(|title| title.as_str()).map(str::trim).filter(|title| !title.is_empty());
                 out.push(DraftSummary {
+                    title: title.map(str::to_owned),
                     id: draft.id,
                     owner: draft.owner,
                     last_actor: draft.last_actor,

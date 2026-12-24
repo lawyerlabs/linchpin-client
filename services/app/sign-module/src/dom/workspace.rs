@@ -42,12 +42,9 @@ struct Workspace {
     page: Rc<Page>,
     editor: HtmlFieldSetElement,
     field_editor: HtmlFieldSetElement,
-    draft_controls: HtmlFieldSetElement,
     title: HtmlInputElement,
     message: HtmlTextAreaElement,
     destination_label: HtmlElement,
-    drafts: HtmlElement,
-    refresh: HtmlButtonElement,
     save: HtmlButtonElement,
     review: HtmlButtonElement,
     delete: HtmlButtonElement,
@@ -58,8 +55,6 @@ struct Workspace {
     check: HtmlButtonElement,
     invitations: HtmlButtonElement,
     lifecycle: HtmlElement,
-    records: HtmlElement,
-    records_refresh: HtmlButtonElement,
     copy_resend: HtmlButtonElement,
     mail_label: HtmlElement,
     mail: RefCell<Option<String>>,
@@ -85,12 +80,9 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
     let w = Rc::new(Workspace {
         editor: by(doc, "sign-editor").ok_or_else(missing)?,
         field_editor: by(doc, "sign-field-editor").ok_or_else(missing)?,
-        draft_controls: by(doc, "sign-draft-controls").ok_or_else(missing)?,
         title: by(doc, "sign-pkg-title").ok_or_else(missing)?,
         message: by(doc, "sign-pkg-message").ok_or_else(missing)?,
         destination_label: by(doc, "sign-destination").ok_or_else(missing)?,
-        drafts: by(doc, "sign-drafts").ok_or_else(missing)?,
-        refresh: by(doc, "sign-refresh").ok_or_else(missing)?,
         save: by(doc, "sign-save").ok_or_else(missing)?,
         review: by(doc, "sign-review").ok_or_else(missing)?,
         delete: by(doc, "sign-delete").ok_or_else(missing)?,
@@ -101,8 +93,6 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
         check: by(doc, "sign-check").ok_or_else(missing)?,
         invitations: by(doc, "sign-invitations").ok_or_else(missing)?,
         lifecycle: by(doc, "sign-lifecycle").ok_or_else(missing)?,
-        records: by(doc, "sign-records").ok_or_else(missing)?,
-        records_refresh: by(doc, "sign-records-refresh").ok_or_else(missing)?,
         copy_resend: by(doc, "sign-copy-resend").ok_or_else(missing)?,
         mail_label: by(doc, "sign-mail-state").ok_or_else(missing)?,
         mail: RefCell::new(None),
@@ -147,8 +137,6 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
         }
     })?;
     let p = w.clone();
-    listen(w.refresh.as_ref(), "click", move |_| spawn_local(p.clone().refresh()))?;
-    let p = w.clone();
     listen(w.save.as_ref(), "click", move |_| spawn_local(p.clone().save()))?;
     let p = w.clone();
     listen(w.review.as_ref(), "click", move |_| spawn_local(p.clone().review()))?;
@@ -161,25 +149,11 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
     let p = w.clone();
     listen(w.invitations.as_ref(), "click", move |_| spawn_local(p.clone().invitations()))?;
     let p = w.clone();
-    listen(w.records_refresh.as_ref(), "click", move |_| spawn_local(p.clone().refresh_records()))?;
-    let p = w.clone();
     listen(w.copy_resend.as_ref(), "click", move |_| spawn_local(p.clone().resend_copy()))?;
-    let p = w.clone();
-    listen(w.records.as_ref(), "click", move |e| {
-        let Some(el) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
-        let Some(id) = el.get_attribute("data-delete") else { return };
-        spawn_local(p.clone().delete_record(id));
-    })?;
     let p = w.clone();
     listen(w.edit.as_ref(), "click", move |_| {
         p.close_review();
         let _ = p.title.focus();
-    })?;
-    let p = w.clone();
-    listen(w.drafts.as_ref(), "click", move |e| {
-        let Some(el) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
-        let Some(id) = el.get_attribute("data-open") else { return };
-        spawn_local(p.clone().open(id));
     })?;
     let p = w.clone();
     let cb = Closure::<dyn FnMut(BeforeUnloadEvent)>::new(move |e: BeforeUnloadEvent| {
@@ -193,7 +167,7 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
     cb.forget();
     w.sync();
     spawn_local(w.clone().load_default_message());
-    spawn_local(w.refresh());
+    spawn_local(w.begin());
     Ok(())
 }
 
@@ -239,7 +213,6 @@ impl Workspace {
         self.page.rebuild_field_recip_options();
         self.page.clear_recip_errors();
         self.summary.set_text_content(None);
-        self.drafts.set_text_content(None);
         self.destination_label.set_text_content(None);
         self.mail_label.set_text_content(None);
         *self.saved_package.borrow_mut() = None;
@@ -269,7 +242,6 @@ impl Workspace {
                 }
             }
         }
-        self.draft_controls.set_disabled(f.signed_out || f.busy || reviewing);
         if f.signed_out {
             self.page.prev.set_disabled(true);
             self.page.next.set_disabled(true);
@@ -277,7 +249,6 @@ impl Workspace {
         self.save.set_disabled(!f.editable() || reviewing || self.save_uncertain.get());
         self.review.set_disabled(!f.reviewable() || reviewing || self.save_uncertain.get());
         self.delete.set_disabled(!f.editable() || f.saved.is_none() || reviewing || self.save_uncertain.get());
-        self.refresh.set_disabled(f.signed_out || f.busy || reviewing);
         self.send.set_disabled(f.signed_out || f.busy);
         self.edit.set_disabled(f.signed_out || f.busy);
         self.check.set_disabled(f.signed_out || f.busy);
@@ -285,7 +256,6 @@ impl Workspace {
         let accepted = f.saved.as_ref().is_some_and(|s| s.status == "send_accepted");
         self.invitations.set_hidden(!accepted || self.mail.borrow().as_deref() != Some("pending"));
         self.copy_resend.set_hidden(true); // shown by check_status when a record is filed
-        self.records_refresh.set_disabled(f.signed_out || f.busy);
         self.invitations.set_disabled(f.signed_out || f.busy);
         if let Some(body) = self.page.doc.body() {
             if f.busy || f.dirty || reviewing {
@@ -316,10 +286,6 @@ impl Workspace {
     fn busy(&self, on: bool) {
         self.flow.borrow_mut().busy = on;
         self.sync();
-    }
-    fn confirm_discard(&self) -> bool {
-        !self.flow.borrow().dirty
-            || web_sys::window().and_then(|w| w.confirm_with_message("Discard unsaved changes and open another draft?").ok()).unwrap_or(false)
     }
     fn snapshot(&self) -> Result<(PackageDraft, std::sync::Arc<Vec<u8>>, usize), &'static str> {
         let open = self.page.open.borrow();
@@ -352,13 +318,10 @@ impl Workspace {
             self.message.set_value(text);
         }
     }
-    async fn refresh(self: Rc<Self>) {
-        if self.flow.borrow().busy || self.reviewing.get() {
-            return;
-        }
+    /// Loads the destination, then opens the saved draft this page was asked for.
+    async fn begin(self: Rc<Self>) {
         self.busy(true);
         let dest = self.request("GET", &format!("{ROOT}/destination"), None).await;
-        let list = self.request("GET", &format!("{ROOT}/drafts"), None).await;
         if let Ok((200, v)) = dest {
             if let Ok(d) = serde_json::from_value::<Destination>(v) {
                 self.destination_label.set_text_content(Some(&format!(
@@ -375,31 +338,12 @@ impl Workspace {
             *self.destination.borrow_mut() = None;
             self.destination_label.set_text_content(Some("Destination unavailable."));
         }
-        match list {
-            Ok((200, value)) => match serde_json::from_value::<Vec<DraftMeta>>(value) {
-                Ok(items) => {
-                    self.list(&items);
-                    self.page.say("Draft list refreshed.");
-                }
-                Err(_) => self.page.say("Draft list could not be read."),
-            },
-            _ => self.page.say("Draft list is unavailable. Reconnect and refresh."),
-        }
         self.busy(false);
-    }
-    fn list(&self, items: &[DraftMeta]) {
-        self.drafts.set_text_content(None);
-        for item in items {
-            if !valid_id(&item.id) || item.revision.is_empty() {
-                continue;
-            }
-            let Ok(li) = self.page.doc.create_element("li") else { continue };
-            let Ok(button) = self.page.doc.create_element("button") else { continue };
-            let _ = button.set_attribute("type", "button");
-            let _ = button.set_attribute("data-open", &item.id);
-            button.set_text_content(Some(&format!("Open draft {} ({})", item.id, item.status)));
-            let _ = li.append_child(&button);
-            let _ = self.drafts.append_child(&li);
+        if self.flow.borrow().signed_out {
+            return;
+        }
+        if let Some(id) = requested_draft() {
+            self.open(id).await;
         }
     }
     async fn save(self: Rc<Self>) {
@@ -454,9 +398,9 @@ impl Workspace {
                     *self.saved_package.borrow_mut() = Some(package);
                     self.page.say("Draft saved to the Linchpin API. Review it before sending.");
                 }
-                _ => self.page.say("Save outcome is unknown. Refresh drafts before trying again."),
+                _ => self.page.say("Save outcome is unknown. Check Drafts before trying again."),
             },
-            _ => self.page.say("Draft was not confirmed saved. Refresh drafts before trying again."),
+            _ => self.page.say("Draft was not confirmed saved. Check Drafts before trying again."),
         }
         self.busy(false);
     }
@@ -497,7 +441,7 @@ impl Workspace {
         self.editor.set_hidden(false);
     }
     async fn open(self: Rc<Self>, id: String) {
-        if !valid_id(&id) || self.flow.borrow().busy || self.reviewing.get() || !self.confirm_discard() {
+        if !valid_id(&id) || self.flow.borrow().busy || self.reviewing.get() {
             return;
         }
         // A worker can hold only one parsed document. Clear A before opening B so
@@ -508,7 +452,7 @@ impl Workspace {
         let result = response.ok().filter(|(status, _)| *status == 200).and_then(|(_, v)| serde_json::from_value::<Stored>(v).ok());
         let Some(stored) = result else {
             self.busy(false);
-            return self.page.say("Draft could not be opened. Refresh the list or check your connection.");
+            return self.page.say("Draft could not be opened. Check your connection, then open it again from Drafts.");
         };
         if stored.id != id || stored.revision.is_empty() {
             self.busy(false);
@@ -761,44 +705,6 @@ impl Workspace {
         }
         let _ = self.check.focus();
     }
-    async fn refresh_records(self: Rc<Self>) {
-        if self.flow.borrow().busy || self.flow.borrow().signed_out {
-            return;
-        }
-        self.busy(true);
-        let result = self.request("GET", &format!("{ROOT}/records"), None).await;
-        match result {
-            Ok((200, value)) => match value.as_array() {
-                Some(items) => {
-                    self.records.set_text_content(None);
-                    for item in items {
-                        let (Some(id), Some(title)) = (item.get("id").and_then(Value::as_str), item.get("title").and_then(Value::as_str)) else {
-                            continue;
-                        };
-                        if !valid_id(id) || title.is_empty() {
-                            continue;
-                        }
-                        let Ok(li) = self.page.doc.create_element("li") else { continue };
-                        let Ok(link) = self.page.doc.create_element("a") else { continue };
-                        let _ = link.set_attribute("href", &format!("{ROOT}/records/{id}/signed"));
-                        let _ = link.set_attribute("download", "");
-                        link.set_text_content(Some(&format!("Download signed document: {title}")));
-                        let Ok(button) = self.page.doc.create_element("button") else { continue };
-                        let _ = button.set_attribute("type", "button");
-                        let _ = button.set_attribute("data-delete", id);
-                        button.set_text_content(Some("Delete record"));
-                        let _ = li.append_child(&link);
-                        let _ = li.append_child(&button);
-                        let _ = self.records.append_child(&li);
-                    }
-                    self.page.say("Filed records refreshed.");
-                }
-                None => self.page.say("Filed records could not be read."),
-            },
-            _ => self.page.say("Filed records are unavailable. Reconnect and refresh."),
-        }
-        self.busy(false);
-    }
     async fn resend_copy(self: Rc<Self>) {
         let Some(saved) = self.flow.borrow().saved.clone() else { return };
         if self.flow.borrow().busy
@@ -821,23 +727,6 @@ impl Workspace {
             self.page.say("The completed copy was not confirmed. Check status before retrying.");
         }
     }
-    async fn delete_record(self: Rc<Self>, id: String) {
-        if self.flow.borrow().busy
-            || !valid_id(&id)
-            || !web_sys::window().and_then(|w| w.confirm_with_message("Delete this filed record? This cannot be undone.").ok()).unwrap_or(false)
-        {
-            return;
-        }
-        self.busy(true);
-        let result = self.request("DELETE", &format!("{ROOT}/records/{id}"), Some(json!({"confirm": true}))).await;
-        self.busy(false);
-        if result.is_ok_and(|(status, _)| (200..300).contains(&status)) {
-            self.page.say("Filed record deleted.");
-            self.refresh_records().await;
-        } else {
-            self.page.say("The record was not deleted. Refresh the list before retrying.");
-        }
-    }
     async fn delete(self: Rc<Self>) {
         let Some(saved) = self.flow.borrow().saved.clone() else { return };
         if !self.flow.borrow().editable() || self.reviewing.get() || self.save_uncertain.get() {
@@ -856,12 +745,17 @@ impl Workspace {
             self.flow.borrow_mut().edited();
             self.page.say("Saved draft deleted. The current request remains unsaved in this page.");
         } else {
-            self.page.say("Deletion was not confirmed. Refresh drafts before trying again.");
+            self.page.say("Deletion was not confirmed. Check Drafts before trying again.");
         }
         self.busy(false);
     }
 }
 
+/// The saved draft named in this page's address, as the Drafts list links it.
+fn requested_draft() -> Option<String> {
+    let search = web_sys::window()?.location().search().ok()?;
+    search.strip_prefix("?draft=").filter(|id| valid_id(id)).map(str::to_owned)
+}
 fn valid_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }

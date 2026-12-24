@@ -20,6 +20,8 @@ use linchpin_auth_client::admission::{Phase, SignGrant, SignOperation};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+pub(super) mod lists;
+
 const JSON: &str = "application/json";
 type Fault = Box<Response>;
 
@@ -1219,19 +1221,23 @@ pub(super) async fn record_delete(State(s): State<AppState>, Path(id): Path<Stri
     };
     let _ = parsed;
     run(access, move |a| {
-        check_id(&id)?;
-        let store = record_store(&a)?;
-        let Some(meta) = store.read_meta(&id).map_err(record_error)? else {
-            return Err(failure(StatusCode::NOT_FOUND, "not_found"));
-        };
-        let op = SignOperation::RecordDelete;
-        let first = a.check(op, Phase::Admission, &id, Some(&meta.owner_id))?;
-        a.phase(&first, op, Phase::Effect, &id, Some(&meta.owner_id))?;
-        store.delete(&id, &a.identity.user_id).map_err(record_error)?;
-        a.phase(&first, op, Phase::Disclosure, &id, Some(&meta.owner_id))?;
+        delete_filed(&a, &id)?;
         Ok((StatusCode::NO_CONTENT, [(header::CACHE_CONTROL, "no-store")]).into_response())
     })
     .await
+}
+
+fn delete_filed(a: &Access, id: &str) -> Result<(), Fault> {
+    check_id(id)?;
+    let store = record_store(a)?;
+    let Some(meta) = store.read_meta(id).map_err(record_error)? else {
+        return Err(failure(StatusCode::NOT_FOUND, "not_found"));
+    };
+    let op = SignOperation::RecordDelete;
+    let first = a.check(op, Phase::Admission, id, Some(&meta.owner_id))?;
+    a.phase(&first, op, Phase::Effect, id, Some(&meta.owner_id))?;
+    store.delete(id, &a.identity.user_id).map_err(record_error)?;
+    a.phase(&first, op, Phase::Disclosure, id, Some(&meta.owner_id))
 }
 
 fn outcome_response(outcome: Known) -> Response {

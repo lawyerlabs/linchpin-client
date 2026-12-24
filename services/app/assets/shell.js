@@ -300,7 +300,7 @@
     new MutationObserver(function () { updateTask(); updateEmpty(); }).observe(viewer, {attributes: true, attributeFilter: ['hidden']});
     // On a phone, a newly chosen PDF hands off to the preview once its first page
     // has painted. The module clears data-outcome on a file change, then writes
-    // painted or failed; only that first outcome counts. Opening a saved draft disarms it.
+    // painted or failed; only that first outcome counts.
     var handoff = false;
     // The drop zone wraps the one PDF input; drops hand the file to it so the module sees an ordinary change.
     var fileInput = root.querySelector('#sign-file');
@@ -330,13 +330,7 @@
       var tools = root.querySelector('.product-tools');
       if (tools.dataset.collapsed === 'yes' && !narrow.matches) { tools.querySelector('.product-panel-heading button').click(); }
     }).observe(viewer, {attributes: true, attributeFilter: ['hidden']});
-    // Opening the Document tab shows current drafts without a separate Refresh click.
-    root.querySelector('#sign-workspace-view-1-tab').addEventListener('click', function () {
-      var refresh = root.querySelector('#sign-refresh');
-      if (!refresh.disabled) { refresh.click(); }
-    });
     root.querySelector('#sign-file').addEventListener('change', function () { handoff = matchMedia(NARROW_QUERY).matches; });
-    root.querySelector('#sign-drafts').addEventListener('click', function () { handoff = false; });
     new MutationObserver(function () {
       var outcome = viewer.getAttribute('data-outcome');
       if (!handoff || !outcome) { return; }
@@ -646,6 +640,9 @@
           event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) { return; }
       var url = new URL(link.href);
       if (url.origin !== location.origin || url.hash || url.search || !paths.has(url.pathname)) { return; }
+      // A place that names the open view, such as New request, starts it again as a normal
+      // page load, so the browser asks before unsaved work is lost.
+      if (url.pathname === current && link.closest('nav nav')) { return; }
       event.preventDefault();
       switchApp(url.pathname, true);
     });
