@@ -279,8 +279,12 @@ async fn opening_and_typing_send_nothing_to_the_backend() {
     for absent in [" oninput", " onchange", " onkey", " formaction", "http-equiv", "<iframe", "style=\""] {
         assert!(!page.body.contains(absent), "{absent}");
     }
-    let main = page.body.split_once("<main").unwrap().1;
+    let (_, rest) = page.body.split_once("<main").unwrap();
+    let (main, tools) = rest.split_once("</main>").unwrap();
     assert_eq!(main.matches("<button").count(), main.matches("<button type=\"submit\" name=\"").count());
+    // The shell's tools after the page cannot send a form.
+    assert_eq!(tools.matches("<button").count(), tools.matches("<button type=\"button\"").count());
+    assert!(!tools.contains("<form") && !tools.contains(" form=\""));
     // The destination is next to both action buttons.
     assert_eq!(main.matches(&format!("<code>{DESTINATION}</code>")).count(), 2);
     assert!(main.contains("No result on this page."));
