@@ -1897,6 +1897,122 @@ mod draft_links {
         let svc = service(&mut w2, SIGN_STAFF_AUDIENCE);
         assert_eq!(decide(&mut w2, &svc, &sign_req_local(&token, "sign.draft.read", Phase::Disclosure, Some(&bob))).decision, "allow");
     }
+
+    fn is_read(op: &str) -> bool {
+        op.contains(".read") || op.ends_with(".list") || op.ends_with(".export")
+    }
+    fn is_create(op: &str) -> bool {
+        op.ends_with(".create")
+    }
+
+    /// Every op x every phase x owner/link state. Reads reject Effect;
+    /// creates need no owner only at Admission.
+    #[test]
+    fn all_ops_all_phases_by_state() {
+        let (mut w, bob, carol, token, svc) = setup();
+        let sess = admin_session(&mut w);
+        grant(&mut w, &sess, &carol, &bob);
+        let mut carol_pair = signed_in(&mut w.store, "carol@example.invalid");
+        let _ = &mut carol_pair;
+        let bob_pair = signed_in(&mut w.store, "bob@example.invalid");
+        let bob_token = delegated(&mut w, &bob_pair, DRAFT_STAFF_AUDIENCE);
+        for op in OPS {
+            for phase in [Phase::Admission, Phase::Effect, Phase::Disclosure] {
+                let owner = if is_create(op) && phase == Phase::Admission { None } else { Some(bob.as_str()) };
+                // Owner self (bob): allowed except reads at Effect.
+                let d = decide(&mut w, &svc, &draft_req(&bob_token, op, phase, owner));
+                if is_read(op) && phase == Phase::Effect {
+                    assert_eq!(d.decision, "deny", "self {op} {phase:?} must reject Effect");
+                } else {
+                    assert_eq!(d.decision, "allow", "self {op} {phase:?}: {:?}", d.deny_reason);
+                }
+                // Linked (carol -> bob): same, except create Admission has no owner.
+                let d = decide(&mut w, &svc, &draft_req(&token, op, phase, owner));
+                if is_read(op) && phase == Phase::Effect {
+                    assert_eq!(d.decision, "deny", "linked {op} {phase:?} must reject Effect");
+                } else {
+                    assert_eq!(d.decision, "allow", "linked {op} {phase:?}: {:?}", d.deny_reason);
+                }
+                // No owner for a non-create op: invalid_target in every phase.
+                if !is_create(op) {
+                    let d = decide(&mut w, &svc, &draft_req(&token, op, phase, None));
+                    assert_eq!(d.deny_reason, Some(DenyReason::InvalidTarget), "no-owner {op} {phase:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_wrong_target_type_refused() {
+        let (mut w, bob, _carol, token, svc) = setup();
+        let kinds = ["draft_document", "draft_proceeding", "draft_installation", "sign_draft", "sign_submission", "bogus"];
+        for op in OPS {
+            let correct = if op.ends_with(".list") {
+                "draft_installation"
+            } else if op.contains("proceeding") {
+                "draft_proceeding"
+            } else {
+                "draft_document"
+            };
+            for kind in kinds {
+                if kind == correct {
+                    continue;
+                }
+                let mut r = draft_req(&token, op, Phase::Disclosure, Some(&bob));
+                r.target.kind = kind.into();
+                if kind == "draft_installation" {
+                    r.target.id = PRODUCT.into();
+                }
+                let d = decide(&mut w, &svc, &r);
+                assert_eq!(d.deny_reason, Some(DenyReason::InvalidTarget), "{op} with target {kind}");
+            }
+        }
+    }
+
+    #[test]
+    fn audit_events_carry_actor_owner_link_and_name() {
+        let (mut w, bob, carol, token, svc) = setup();
+        let sess = admin_session(&mut w);
+        grant(&mut w, &sess, &carol, &bob);
+        assert_eq!(decide(&mut w, &svc, &draft_req(&token, "draft.document.read", Phase::Disclosure, Some(&bob))).decision, "allow");
+        w.store.revoke_draft_link(ActorProof::Browser { token: &sess.0, csrf: &sess.1 }, &carol, &bob).unwrap();
+        let rows: Vec<(String, String, String, String, Option<String>)> = raw(&w.data)
+            .prepare("SELECT event, actor_id, subject_id, related_id, link_id FROM audit_events WHERE event LIKE 'draft_link_%' ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        // granted/revoked: actor = admin, subject = owner, related = caller.
+        // used: actor = caller, subject = owner, related = granting admin, link id set.
+        assert_eq!((rows[0].0.as_str(), rows[0].2.as_str(), rows[0].3.as_str()), ("draft_link_granted", bob.as_str(), carol.as_str()));
+        assert_eq!((rows[1].0.as_str(), rows[1].1.as_str(), rows[1].2.as_str()), ("draft_link_used", carol.as_str(), bob.as_str()));
+        assert_eq!(rows[1].3, rows[0].1, "used related_id is the granting admin");
+        assert!(rows[1].4.is_some(), "used event carries the link id");
+        assert_eq!(rows[2].0, "draft_link_revoked");
+        assert_eq!((rows[2].2.as_str(), rows[2].3.as_str()), (bob.as_str(), carol.as_str()));
+        assert_eq!(rows[2].4, None, "revoke audit carries no link id");
+        assert_eq!(rows[2].1, rows[0].1, "revoked actor is the granting admin");
+    }
+
+    #[test]
+    fn linked_owners_only_live_active_draft_links() {
+        let (mut w, bob, carol, token, svc) = setup();
+        let sess = admin_session(&mut w);
+        grant(&mut w, &sess, &carol, &bob);
+        let owners = w.store.draft_linked_owners(&svc, PRODUCT, &token).unwrap();
+        assert_eq!(owners, vec![(bob.clone(), "Member".to_string())]);
+        // Sign links and self never appear; revoked and inactive owners drop out.
+        w.store.grant_member_link(ActorProof::Browser { token: &sess.0, csrf: &sess.1 }, &carol, &bob).unwrap();
+        assert_eq!(w.store.draft_linked_owners(&svc, PRODUCT, &token).unwrap().len(), 1);
+        w.store.revoke_draft_link(ActorProof::Browser { token: &sess.0, csrf: &sess.1 }, &carol, &bob).unwrap();
+        assert!(w.store.draft_linked_owners(&svc, PRODUCT, &token).unwrap().is_empty());
+        // Wrong-audience service credential and a non-Draft token are refused.
+        let sign_svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        assert!(w.store.draft_linked_owners(&sign_svc, PRODUCT, &token).is_err());
+        assert!(w.store.draft_linked_owners(&svc, PRODUCT, &"0".repeat(64)).is_err());
+    }
 }
 
 mod members_http {
@@ -2025,6 +2141,102 @@ mod members_http {
         let (status, body) = api(&m, "set-admin", Some(&m.svc), body).await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(body["error"], "last_active_admin");
+    }
+
+    #[tokio::test]
+    async fn draft_links_use_their_own_table_and_require_acknowledgement() {
+        let m = members();
+        let svc = Some(m.svc.as_str());
+        let grant = |product: Option<&str>, ack: Option<&str>| {
+            let mut body = serde_json::json!({"session_token": m.admin, "caller_id": m.staff_id, "owner_id": m.admin_id});
+            if let Some(p) = product {
+                body["product"] = serde_json::json!(p);
+            }
+            if let Some(a) = ack {
+                body["acknowledged"] = serde_json::json!(a);
+            }
+            body
+        };
+        // Draft grant without (or with a wrong) acknowledgement: 400, no row.
+        for ack in [None, Some("yes")] {
+            let (status, _) = api(&m, "links/grant", svc, grant(Some("draft"), ack)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "draft grant ack={ack:?}");
+        }
+        let (status, body) = api(&m, "links", svc, serde_json::json!({"session_token": m.admin, "owner_id": m.admin_id, "product": "draft"})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(&body["links"], &serde_json::json!([]));
+        // Sign grant carrying the field is refused too.
+        let (status, _) = api(&m, "links/grant", svc, grant(Some("sign"), Some("all_client_files"))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // Proper Draft grant lands in draft_links only.
+        let (status, _) = api(&m, "links/grant", svc, grant(Some("draft"), Some("all_client_files"))).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (_status, body) = api(&m, "links", svc, serde_json::json!({"session_token": m.admin, "owner_id": m.admin_id, "product": "draft"})).await;
+        assert_eq!(body["links"].as_array().unwrap().len(), 1);
+        let (_status, body) = api(&m, "links", svc, serde_json::json!({"session_token": m.admin, "owner_id": m.admin_id})).await;
+        assert_eq!(&body["links"], &serde_json::json!([]), "Sign list untouched");
+        // Revoke by product only removes from that table.
+        let (status, _) = api(
+            &m,
+            "links/revoke",
+            svc,
+            serde_json::json!({"session_token": m.admin, "caller_id": m.staff_id, "owner_id": m.admin_id, "product": "draft"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (_status, body) = api(&m, "links", svc, serde_json::json!({"session_token": m.admin, "owner_id": m.admin_id, "product": "draft"})).await;
+        assert_eq!(body["links"], serde_json::json!([]));
+        // Unknown product is 400 on grant, revoke and list.
+        for op in ["links/grant", "links/revoke", "links"] {
+            let body = if op == "links" {
+                serde_json::json!({"session_token": m.admin, "owner_id": m.admin_id, "product": "bogus"})
+            } else {
+                grant(Some("bogus"), None)
+            };
+            let (status, _) = api(&m, op, svc, body).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{op} bogus product");
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_link_route_is_sign_only() {
+        let mut w = world();
+        let staff_id = add_member(&mut w.store, "bob@example.invalid", false);
+        let admin_id = user_id(&w, "ada@example.invalid");
+        let started = w.store.start_login("ada@example.invalid", IpAddr::V4(Ipv4Addr::new(10, 9, 1, 42))).unwrap();
+        let s = w.store.verify_code(&started.transaction_id, &started.csrf_token, &started.code.unwrap()).unwrap();
+        let store = Store::open(&w.data, w.clock.clone()).unwrap();
+        let transport: Arc<dyn MailTransport> = Arc::new(FakeSink::new());
+        let browser =
+            router::Browser::new(store, "https://auth.example.invalid".into(), "example.invalid".into(), transport).unwrap().with_admission(true);
+        let app = router::routes(browser);
+        let form = |path: &str, extra: &str| {
+            Request::builder()
+                .method("POST")
+                .uri(path)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header("origin", "https://auth.example.invalid")
+                .header("x-csrf-token", s.csrf_token.as_str())
+                .header(header::COOKIE, format!("__Host-auth-session={}", s.token))
+                .body(Body::from(format!("caller={staff_id}&owner={admin_id}{extra}")))
+                .unwrap()
+        };
+        for extra in ["&product=draft", "&product=", "&product=bogus", "&product=sign&product=sign"] {
+            let (status, _, _) = call(&app, form("/admin/links/grant", extra)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "browser grant {extra}");
+        }
+        let (status, _, body) = call(&app, form("/admin/links/grant", "&product=sign")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(!body.contains("ALL"), "Sign grant response carries no Draft warning");
+        let (status, _, _) = call(&app, form("/admin/links/grant", "")).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _, _) = call(&app, form("/admin/links/revoke", "&product=draft")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // The Sign link granted above is in member_links, never draft_links.
+        let conn = raw(&w.data);
+        let sign: i64 = conn.query_row("SELECT COUNT(*) FROM member_links WHERE revoked_at IS NULL", [], |r| r.get(0)).unwrap();
+        let draft: i64 = conn.query_row("SELECT COUNT(*) FROM draft_links WHERE revoked_at IS NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!((sign, draft), (1, 0));
     }
 
     #[tokio::test]
