@@ -12,6 +12,53 @@ governs browser workspace behavior. Use the
 [approved Linchpin browser application prototype](linchpin/plans/prototypes/current/staff-web-workspace.html)
 for visual comparison. The native Geist reference below retains its desktop scope.
 
+### Panel placement
+
+The left panel is for the whole task. The right panel is for the item open in
+the centre. Left and right mean logical Start and End.
+
+This rule applies to every staff PWA app and to Settings. Where the
+prototype places an item differently, this rule takes precedence. It is a design target and does not claim that the current apps
+conform.
+
+To place an item, ask these questions in order. Stop at the first yes.
+
+1. Does it take the user to different work, such as drafts, sent items or
+   records? Put it in the rail.
+2. Does it choose what the centre shows, such as a page, file or section? Put
+   it on the left.
+3. Would it stay the same if the user opened another item in this task, such as
+   recipients, a message or an expiry date? Put it on the left.
+4. Does it describe or change the open item or the selection? Put it on the
+   right.
+5. Is it a personal or firm-wide default? Put it in Settings.
+
+| App | Left: the task | Centre: the work | Right: the open item |
+| --- | --- | --- | --- |
+| Sign | Title, message, recipients, signing order, pages | PDF | Field type, assigned recipient, selected field |
+| Share | Message, recipients or link audience, files, link settings | File preview | None |
+| Draft (proposed) | Documents, and the details they share: court file, parties, lawyer | Editor | Details for this document, such as the deponent |
+| Capture (proposed) | Recording setup and consent | Recorder, or transcript with playback | Details of the open recording |
+| Settings | Sections | Form | None |
+
+Supporting rules:
+
+- **Review is a step, not a tab.** The centre shows exactly what will go out.
+  The panels stay visible and read-only. The final send or publish action is in
+  the centre header. A change to what will go out still invalidates the review.
+- **The main action is always in the centre header.**
+- **The Assistant is the last tab on the right, once it works.** It is the one
+  exception to the placement test, because it can help with the task and the
+  open item. Do not show a placeholder tab before then.
+- **No content means no panel.** Do not fill a side for symmetry.
+- **Each item has one home.** Another panel can show its value, but not a second
+  control for it.
+- **The left panel has at most two tabs:** one for setup, and one for pages,
+  files or documents.
+
+[ADR 0026](docs/adr/linchpin/0026-draft-app-plugin.md) puts all of a document's
+fields in Draft's right panel. It governs Draft until an amendment is approved.
+
 ## Current authoritative workspace direction
 
 The owner approved the [Geist workspace concept](linchpin/plans/prototypes/current/linchpin-workspace-geist.html), with icon-only destinations on both supporting panes. This is the current visual authority for the next shared native Sign/Admin refinement. It combines Linchpin sidebar organization, Unified document composition and distilled framing.

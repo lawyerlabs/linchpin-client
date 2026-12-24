@@ -5,6 +5,8 @@ as the visual reference for the PWA. Open it directly in a browser. This
 document governs workspace behavior. The HTML shows the approved composition,
 typography, spacing and interaction examples. [ADR 0014](../../docs/adr/linchpin/0014-staff-browser-access.md)
 governs the staff origin, Auth session and Share encryption.
+[Panel placement](../../DESIGN.md#panel-placement) decides which panel holds
+each item. It takes precedence where the prototype places an item differently.
 
 ## App rail and workspace
 
@@ -19,7 +21,9 @@ governs the staff origin, Auth session and Share encryption.
   Recipients disclosure, message and optional local destination note. Document
   contains page thumbnails.
 - Share orders its tabs **Share setup**, then **Files**. Share setup contains
-  the Recipients disclosure and message. A link audience is presented as a
+  the Recipients disclosure, message and Link settings. It shows the current
+  expiry, access and password choices, which apply to the whole share
+  regardless of the selected preview. A link audience is presented as a
   link audience. Files contains file thumbnails or file-type icons, and
   **Add files** appends to the selection.
 - The centre previews the selected Sign page or Share file. A multipage Share
@@ -30,16 +34,17 @@ governs the staff origin, Auth session and Share encryption.
 ## Tools and review
 
 - Tools shows context above its tabs. Sign shows the document name, page,
-  draft state and selected field when present. Share shows the share name and
-  current expiry, access and password choices. That summary applies to the
-  whole share regardless of the selected preview.
-- Sign Tools includes field placement and assignment. Share Tools includes
-  Link settings. Review is available after explicit review of the current
-  draft. Changing what will be sent or shared invalidates the prior review.
-  When available, the final send or publish action belongs in the review flow.
-- **Ask Assistant** is the last Tools tab in every app. Keep it visible in
-  the expanded tabs and the collapsed Tools rail. It presents the unavailable
-  state until supported. Once enabled, switching apps, tabs or panels preserves
+  draft state and selected field when present.
+- Sign Tools includes field placement and assignment. Share has no Tools panel
+  until it has content for one. An app without Tools content shows no Tools
+  panel and no collapsed Tools rail.
+- Review is a step in the centre, not a Tools tab. The user starts it
+  explicitly for the current draft. The centre shows exactly what will be sent
+  or shared, and the panels stay visible and read-only. When available, the
+  final send or publish action is in the centre header. Changing what will be
+  sent or shared invalidates the prior review.
+- **Ask Assistant** is the last Tools tab in each app that supports it. Do not
+  show the tab or its rail icon before it works. Once enabled, switching apps, tabs or panels preserves
   the conversation and draft within the signed-in session. Indicate what the
   Assistant follows and what is attached as separate states. Persistent
   conversation history requires its own product and data decision.
