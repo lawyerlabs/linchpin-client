@@ -17,6 +17,7 @@
 
 use super::{
     Store, UserRecord,
+    admission::MAX_LINKED_OWNERS,
     challenge::{authorize_session_tx, lookup_and_slide_session},
     user_from_row,
 };
@@ -226,6 +227,23 @@ impl Store {
                 .optional()?;
             if !found.is_some_and(|(active, firm)| active && firm == "firm") {
                 return Err(AuthError::UserNotFound);
+            }
+        }
+        // Draft grants are capped per caller (the linked-owners reply cap):
+        // refuse a NEW live link once the caller already holds the maximum.
+        // An already-live pair is an idempotent regrant and is not capped.
+        if table == "draft_links" {
+            let existing: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM draft_links WHERE caller_id = ?1 AND owner_id = ?2 AND revoked_at IS NULL",
+                params![caller_id, owner_id],
+                |r| r.get(0),
+            )?;
+            if existing == 0 {
+                let live: i64 =
+                    tx.query_row("SELECT COUNT(*) FROM draft_links WHERE caller_id = ?1 AND revoked_at IS NULL", params![caller_id], |r| r.get(0))?;
+                if live as usize >= MAX_LINKED_OWNERS {
+                    return Err(AuthError::StaffLimitReached);
+                }
             }
         }
         // INSERT OR IGNORE: the partial unique index covers only live rows, so

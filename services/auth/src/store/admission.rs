@@ -571,13 +571,7 @@ impl Store {
         let millis = self.clock.now_millis();
         let registry = self.registry.clone();
         let tx = self.conn.transaction()?;
-        let binding: Option<(String, String)> = tx
-            .query_row(
-                "SELECT audience, product_installation_id FROM service_credentials WHERE hash = ?1 AND revoked_at IS NULL",
-                params![sha256_hex(service_token.as_bytes())],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
+        let binding = service_binding(&tx, service_token)?;
         let Some((bound_audience, bound_product)) = binding else { return Ok(CheckOutcome::Unauthenticated) };
         if bound_audience != request.audience || bound_product != request.product_installation_id {
             return Ok(CheckOutcome::Forbidden);
@@ -586,28 +580,7 @@ impl Store {
         if !is_token(&request.subject_token) {
             return deny(DenyReason::NotAuthenticated);
         }
-        let subject: Option<Subject> = tx
-            .query_row(
-                "SELECT t.audience, t.expires_at, COALESCE(d.id, s.id), COALESCE(d.revoked, s.revoked), \
-                        COALESCE(d.family_expires_at, s.absolute_expires_at), u.id, u.active, u.is_admin, s.id IS NOT NULL \
-                 FROM delegated_tokens t LEFT JOIN devices d ON d.id = t.device_id LEFT JOIN sessions s ON s.id = t.session_id \
-                 JOIN users u ON u.id = t.user_id WHERE t.hash = ?1",
-                params![sha256_hex(request.subject_token.as_bytes())],
-                |r| {
-                    Ok(Subject {
-                        audience: r.get(0)?,
-                        expires_at: r.get(1)?,
-                        device_id: r.get(2)?,
-                        device_revoked: r.get::<_, i64>(3)? != 0,
-                        family_expires_at: r.get(4)?,
-                        user_id: r.get(5)?,
-                        active: r.get::<_, i64>(6)? != 0,
-                        is_admin: r.get::<_, i64>(7)? != 0,
-                        browser_session: r.get(8)?,
-                    })
-                },
-            )
-            .optional()?;
+        let subject = load_subject(&tx, &request.subject_token)?;
         let Some(subject) = subject else { return deny(DenyReason::NotAuthenticated) };
         if subject.audience != bound_audience {
             return deny(DenyReason::WrongAudience);
@@ -718,45 +691,18 @@ impl Store {
         product_installation_id: &str,
         subject_token: &str,
     ) -> Result<Vec<(String, String)>, AuthError> {
-        self.installation_id()?;
+        let Some(_) = self.installation_id()? else { return Err(AuthError::AdmissionUnavailable) };
         if !is_token(service_token) || !is_installation_id(product_installation_id, "lps_") || !is_token(subject_token) {
             return Err(AuthError::InvalidRequest);
         }
         let now = self.clock.now();
         let tx = self.conn.transaction()?;
-        let binding: Option<(String, String)> = tx
-            .query_row(
-                "SELECT audience, product_installation_id FROM service_credentials WHERE hash = ?1 AND revoked_at IS NULL",
-                params![sha256_hex(service_token.as_bytes())],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
+        let binding = service_binding(&tx, service_token)?;
         let Some((bound_audience, bound_product)) = binding else { return Err(AuthError::NotAuthorized) };
         if bound_audience != DRAFT_STAFF_AUDIENCE || bound_product != product_installation_id {
             return Err(AuthError::NotAuthorized);
         }
-        let subject: Option<Subject> = tx
-            .query_row(
-                "SELECT t.audience, t.expires_at, COALESCE(d.id, s.id), COALESCE(d.revoked, s.revoked), \
-                        COALESCE(d.family_expires_at, s.absolute_expires_at), u.id, u.active, u.is_admin, s.id IS NOT NULL \
-                 FROM delegated_tokens t LEFT JOIN devices d ON d.id = t.device_id LEFT JOIN sessions s ON s.id = t.session_id \
-                 JOIN users u ON u.id = t.user_id WHERE t.hash = ?1",
-                params![sha256_hex(subject_token.as_bytes())],
-                |r| {
-                    Ok(Subject {
-                        audience: r.get(0)?,
-                        expires_at: r.get(1)?,
-                        device_id: r.get(2)?,
-                        device_revoked: r.get::<_, i64>(3)? != 0,
-                        family_expires_at: r.get(4)?,
-                        user_id: r.get(5)?,
-                        active: r.get::<_, i64>(6)? != 0,
-                        is_admin: r.get::<_, i64>(7)? != 0,
-                        browser_session: r.get(8)?,
-                    })
-                },
-            )
-            .optional()?;
+        let subject = load_subject(&tx, subject_token)?;
         let Some(subject) = subject else { return Err(AuthError::NotAuthorized) };
         if subject.audience != DRAFT_STAFF_AUDIENCE
             || !subject.active
@@ -768,16 +714,51 @@ impl Store {
         }
         let mut stmt = tx.prepare(
             "SELECT u.id, u.display_name FROM draft_links l JOIN users u ON u.id = l.owner_id \
-             WHERE l.caller_id = ?1 AND l.revoked_at IS NULL AND u.active = 1 AND u.firm_id = 'firm' AND u.id != ?1 \
+             WHERE l.caller_id = ?1 AND l.revoked_at IS NULL AND u.active = 1 AND u.firm_id = ?2 AND u.id != ?1 \
              ORDER BY l.created_at, l.id",
         )?;
-        let rows = stmt.query_map(params![subject.user_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let rows = stmt.query_map(params![subject.user_id, FIRM_KEY], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let owners: Vec<(String, String)> = rows.collect::<Result<Vec<_>, _>>().map_err(AuthError::from)?;
         if owners.len() > MAX_LINKED_OWNERS {
             return Err(AuthError::AdmissionUnavailable);
         }
         Ok(owners)
     }
+}
+
+fn service_binding(tx: &rusqlite::Transaction, service_token: &str) -> Result<Option<(String, String)>, AuthError> {
+    tx.query_row(
+        "SELECT audience, product_installation_id FROM service_credentials WHERE hash = ?1 AND revoked_at IS NULL",
+        params![sha256_hex(service_token.as_bytes())],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .map_err(AuthError::from)
+}
+
+fn load_subject(tx: &rusqlite::Transaction, subject_token: &str) -> Result<Option<Subject>, AuthError> {
+    tx.query_row(
+        "SELECT t.audience, t.expires_at, COALESCE(d.id, s.id), COALESCE(d.revoked, s.revoked), \
+                COALESCE(d.family_expires_at, s.absolute_expires_at), u.id, u.active, u.is_admin, s.id IS NOT NULL \
+         FROM delegated_tokens t LEFT JOIN devices d ON d.id = t.device_id LEFT JOIN sessions s ON s.id = t.session_id \
+         JOIN users u ON u.id = t.user_id WHERE t.hash = ?1",
+        params![sha256_hex(subject_token.as_bytes())],
+        |r| {
+            Ok(Subject {
+                audience: r.get(0)?,
+                expires_at: r.get(1)?,
+                device_id: r.get(2)?,
+                device_revoked: r.get::<_, i64>(3)? != 0,
+                family_expires_at: r.get(4)?,
+                user_id: r.get(5)?,
+                active: r.get::<_, i64>(6)? != 0,
+                is_admin: r.get::<_, i64>(7)? != 0,
+                browser_session: r.get(8)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(AuthError::from)
 }
 
 fn decision(request: &CheckRequest, installation: &str, outcome: Result<(&str, &str), DenyReason>, millis: i64) -> Decision {
