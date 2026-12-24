@@ -510,12 +510,7 @@ impl Stack {
     /// Read the Compose project as it would be with this release, and refuse a project that
     /// would not run the signed images or that has data outside the rollback copy.
     fn project(&self, release: &VerifiedRelease) -> Result<Project, Error> {
-        // Such a line could give the project another name or other files with each release, or before
-        // and after the tool writes the image lines.
-        let environment = fs::read_to_string(self.environment()).map_err(|_| Error::Storage)?;
-        if environment.lines().any(|line| !is_image_line(line) && line.contains(VARIABLE_PREFIX)) {
-            return Err(Error::Stack("a line in .env uses a LINCHPIN_RELEASE_ variable"));
-        }
+        other_lines(&fs::read_to_string(self.environment()).map_err(|_| Error::Storage)?)?;
         let output = self
             .compose(release, &["--profile", "*", "config", "--format", "json"], HEALTH)
             .map_err(|_| Error::Stack("Docker Compose cannot read it with these images"))?;
@@ -595,7 +590,7 @@ impl Stack {
     fn write_images(&self, images: Vec<(String, String)>) -> Result<(), Error> {
         let path = self.environment();
         let text = fs::read_to_string(&path).map_err(|_| Error::Storage)?;
-        let mut lines: Vec<String> = text.lines().filter(|line| !is_image_line(line)).map(str::to_owned).collect();
+        let mut lines = other_lines(&text)?;
         lines.extend(images.into_iter().map(|(name, image)| format!("{name}={image}")));
         replace(&path, (lines.join("\n") + "\n").as_bytes())
     }
@@ -716,6 +711,33 @@ impl Stack {
         command.current_dir(&self.directory).envs(variables(release)).arg("compose").args(arguments);
         self.run(command, timeout)
     }
+}
+
+/// The lines of `.env` that the tool keeps. It refuses a file in which a change of the image lines
+/// could change another value, because the project would not be the one that was checked.
+fn other_lines(environment: &str) -> Result<Vec<String>, Error> {
+    let lines: Vec<_> = environment.lines().filter(|line| !is_image_line(line)).map(str::to_owned).collect();
+    if lines.iter().any(|line| line.contains(VARIABLE_PREFIX)) {
+        return Err(Error::Stack("a line in .env uses a LINCHPIN_RELEASE_ variable"));
+    }
+    if lines.iter().all(|line| ends_on_its_line(line)) { Ok(lines) } else { Err(Error::Stack("a quoted value in .env does not end on its line")) }
+}
+
+/// Compose continues a value on the next line only if it starts with a quote that is still open. A
+/// quote after a backslash does not close it. Only a comment can follow the closing quote.
+fn ends_on_its_line(line: &str) -> bool {
+    let Some((name, value)) = line.split_once(['=', ':']) else { return true };
+    let value = value.trim_start();
+    let Some(quote) = value.chars().next().filter(|first| ['"', '\''].contains(first)) else { return true };
+    if name.trim_start().starts_with('#') {
+        return true;
+    }
+    let text = &value[1..];
+    let end = text.match_indices(quote).map(|(index, _)| index).find(|index| !text[..*index].ends_with('\\'));
+    end.is_some_and(|end| {
+        let rest = text[end + 1..].trim_start();
+        rest.is_empty() || rest.starts_with('#')
+    })
 }
 
 /// A line in `.env` that this tool writes and replaces: the image of one role, without quotes or

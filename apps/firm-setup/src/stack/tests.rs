@@ -544,6 +544,32 @@ fn a_project_that_changes_with_the_release_is_refused() {
 }
 
 #[test]
+fn an_image_line_in_a_value_of_more_than_one_line_is_not_deleted() {
+    let open = Error::Stack("a quoted value in .env does not end on its line");
+    let image = "LINCHPIN_RELEASE_AUTH_IMAGE=old";
+    for text in [
+        format!("STATE='/srv/before\n{image}\nafter'\n"),
+        format!("STATE: \"/srv\n{image}\n\"\n"),
+        format!("export STATE = 'a\n{image}\n'\n"),
+        format!("STATE='a\\'\n{image}\n'\n"),
+        format!("ONE='a' STATE='\n{image}\n'\n"),
+    ] {
+        let fixture = Fixture::new();
+        fixture.write(".env", &text);
+        assert_eq!(fixture.install(1).as_ref(), Err(&open), "{text}");
+        assert_eq!(fixture.stack.unpin().as_ref(), Err(&open), "{text}");
+        assert_eq!(fixture.read(".env"), text);
+        assert!(!fixture.read("fake.log").contains("stop"));
+    }
+
+    let fixture = Fixture::new();
+    let kept = "# it's: 'a comment\nONE='a # b' # it's\nTWO=\"a\\\"b\"\nTHREE=it's\nFOUR=\nFIVE=''\nSIX\n";
+    fixture.write(".env", &format!("{kept}{image}\n"));
+    assert_eq!(fixture.install(1), Ok(()));
+    assert!(fixture.read(".env").starts_with(&format!("{kept}LINCHPIN_RELEASE_APP_IMAGE=")));
+}
+
+#[test]
 fn a_start_never_uses_image_lines_that_were_changed() {
     let fixture = Fixture::installed();
     let changed = fixture.read(".env").replace(&app(1), "app:unsigned");
