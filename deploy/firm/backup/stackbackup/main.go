@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	// marker is in setup-data while a restore is incomplete. desktop-setup.py refuses to run then.
+	// marker is in setup-data while a restore or a move is incomplete. desktop-setup.py refuses to run then.
 	marker = ".restore-incomplete"
 	// setupLock is the lock that desktop-setup.py holds.
 	setupLock     = ".install.lock"
@@ -410,7 +410,11 @@ func (s *stack) restore(name string) error {
 		return err
 	}
 	defer release()
-	// Only a restore writes the marker, and only into an installation without data.
+	// It would remove folders that the move does not copy again.
+	if s.moving() {
+		return errors.New("a move of data did not finish. Run the move again before a restore")
+	}
+	// Only a restore writes this marker, and only into an installation without data.
 	if !s.exists("setup-data/" + marker) {
 		used, err := s.used()
 		if err != nil {

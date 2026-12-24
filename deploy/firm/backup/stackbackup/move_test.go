@@ -119,11 +119,12 @@ func TestMoveContinuesAndKeepsNewerData(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, s.data, checked)
-	write(t, s.data, "setup-data/"+marker)
+	put(t, s, "setup-data/"+marker, byMove, 0o600)
 	back("share-config")
 	back("tailnet-state")
 	put(t, s, "auth-state/auth.db", "one more person", 0o600)
 	put(t, s, "tailnet-state/tailscaled.state", "unused device", 0o600)
+	fails(t, s.run([]string{"restore"}), "Run the move again")
 	if err := s.run([]string{"move"}); err != nil {
 		t.Fatal(err)
 	}
@@ -143,6 +144,7 @@ func TestAnOldCopyIsNotUsed(t *testing.T) {
 	s := earlierStack(t)
 	put(t, s, "auth-state/auth.db", "restored", 0o600)
 	put(t, s, checked, "", 0o600)
+	put(t, s, "setup-data/"+marker, "", 0o600)
 	put(t, s, staging+"/auth-state/auth.db", "old copy", 0o600)
 	fails(t, s.run([]string{"move"}), "already has data")
 }

@@ -17,6 +17,14 @@ import (
 // staging has the copy until it is complete and checked. The programs do not see it.
 const staging, checked = ".moving", ".moving/complete"
 
+// byMove is the content of the marker of a move. The marker of a restore is empty.
+const byMove = "move\n"
+
+func (s *stack) moving() bool {
+	content, err := os.ReadFile(filepath.Join(s.data, "setup-data", marker))
+	return err == nil && string(content) == byMove
+}
+
 // move copies the whole data of an earlier stack from its Docker volumes to the data folders. The
 // volumes do not change, so a person can go back to them. After an interruption, the same command
 // makes a new copy, or puts the rest of a complete copy in its place. It never removes data that a
@@ -40,7 +48,7 @@ func (s *stack) move() error {
 		return err
 	}
 	defer release()
-	if !s.exists("setup-data/"+marker) || !s.exists(checked) {
+	if !s.moving() || !s.exists(checked) {
 		used, err := s.used()
 		if err != nil {
 			return err
@@ -69,7 +77,7 @@ func (s *stack) copyEarlier() error {
 	if err := os.RemoveAll(filepath.Join(s.data, staging)); err != nil {
 		return err
 	}
-	if err := errors.Join(os.WriteFile(filepath.Join(s.data, "setup-data", marker), nil, 0o600), os.Mkdir(filepath.Join(s.data, staging), 0o700),
+	if err := errors.Join(os.WriteFile(filepath.Join(s.data, "setup-data", marker), []byte(byMove), 0o600), os.Mkdir(filepath.Join(s.data, staging), 0o700),
 		s.sync("setup-data"), s.sync(".")); err != nil {
 		return err
 	}

@@ -148,9 +148,9 @@ cannot turn email off again. The mail server must support STARTTLS.
 **Warning:** After `git pull`, do not start the stack before you run setup. The
 staff address does not work until setup has updated the stack's settings.
 
-If `docker volume ls` shows `linchpin-staff_auth-state` and `data/auth-config` is
-empty, first [move the data](#move-the-data-of-an-earlier-setup). For all other
-setups, use these commands:
+If the folder `data/auth-config` is absent or empty, the data of your setup is
+still in Docker volumes. First [move the data](#move-the-data-of-an-earlier-setup).
+For all other setups, use these commands:
 
 ```sh
 git pull
@@ -168,8 +168,9 @@ certificate that has less than 90 days left. Run setup at least once each year.
 ## Move the data of an earlier setup
 
 Earlier versions kept the data in Docker volumes. This version keeps it in the
-folder `data/`. If `docker volume ls` shows `linchpin-staff_auth-state`, move the
-data once.
+folder `data/`. If `docker volume ls` shows `<project>_auth-state`, move the data
+once. `<project>` is the value of `COMPOSE_PROJECT_NAME` in `.env`, normally
+`linchpin-staff`.
 
 **Warning:** Do not answer `y` to `Is this a new installation?`. That answer
 starts an empty Linchpin.
