@@ -4,6 +4,7 @@
 #   fake.bad      images that change data and fail fake.fail  calls that fail (one pattern a line)
 # The copy steps run for real, on the real folders.
 set -eu
+if [ "$1" = rm ]; then exit 0; fi
 if [ "$1" = run ]; then
   rollback=
   mounts=()
@@ -14,6 +15,7 @@ if [ "$1" = run ]; then
     esac
     shift
   done
+  step=
   stack=${rollback%/.release/rollback}
   script=${5}
   case "$script" in *'rm -rf /rollback/data; mkdir'*) step=save ;; *-delete*) step=restore ;; *) step=discard ;; esac
@@ -34,7 +36,7 @@ value() { sed -n "s/^LINCHPIN_RELEASE_$1_IMAGE=//p" .env; }
 case "$*" in
   "--profile * config --format json")
     sed -e "s|@STACK@|$PWD|g" -e "s|@APP@|${LINCHPIN_RELEASE_APP_IMAGE-}|g" -e "s|@AUTH@|${LINCHPIN_RELEASE_AUTH_IMAGE-}|g" \
-      -e "s|@PLUGINS@|${LINCHPIN_RELEASE_PLUGINS_IMAGE-}|g" fake.project.json ;;
+      -e "s|@DIGEST@|@sha256:0|g" -e "s|@PLUGINS@|${LINCHPIN_RELEASE_PLUGINS_IMAGE-}|g" fake.project.json ;;
   "config --services") printf '%s\n' edge app auth plugins ;;
   stop) rm -f fake.running ;;
   up\ *)

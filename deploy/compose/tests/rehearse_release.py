@@ -8,6 +8,7 @@ images, and removes them at the end. It does not use other stacks. See RELEASE.m
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,7 @@ COMPOSE = Path(__file__).resolve().parent.parent
 REPOSITORY = "127.0.0.1:5055/linchpin-synthetic"
 KEY_ID, SEED = "synthetic-b600306c", base64.b64encode(b"\x2a" * 32).decode()
 REGISTRY = "registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
+AUDIT = "auth-state/auth.db:audit_events"
 SERVICES = ("app", "auth", "plugins")
 ROLES = ("app", "auth", "share", "init", "backup", "tailscale", "plugins")
 # The bad release damages the data of the plugin service and then stops.
@@ -36,6 +38,10 @@ RUN printf '#!/bin/sh\necho broken >/instance/state/plugins.db\ntouch /instance/
 
 def run(*command, **options):
     return subprocess.run(command, check=True, text=True, stdout=subprocess.PIPE, **options).stdout.strip()
+
+
+def digest(value):
+    return hashlib.sha256(value if isinstance(value, bytes) else repr(value).encode()).hexdigest()[:16]
 
 
 class Rehearsal:
@@ -94,26 +100,34 @@ class Rehearsal:
             assert service not in SERVICES or f"  {service}: {image}\n" in checked, line
         assert not (self.stack / ".release/rollback/data").exists()
         after = self.data()
-        assert before is None or after == before, (before, after)
+        changed = {name for name in {**(before or {}), **after} if (before or after).get(name) != after.get(name)}
+        # Auth adds an audit record at each start. Each earlier record must still be there.
+        if before and set(before[AUDIT]) <= set(after[AUDIT]):
+            changed -= {AUDIT, "auth-state/auth.db:sqlite_sequence"}
+        assert not changed, changed
         return after
 
     def data(self):
-        """The data that must survive: the first administrator, the plugin tables and one marker file for each folder."""
-        def query(path, sql):
-            database = sqlite3.connect(f"file:{self.stack / path}?mode=ro", uri=True)
+        """The hash of each saved record, and of each other file in the two data folders."""
+        def tables(path):
+            database = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
             try:
                 assert database.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
-                return sorted(database.execute(sql).fetchall())
+                names = [name for name, in database.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+                return {name: [digest(row) for row in database.execute(f'SELECT * FROM "{name}"')] for name in names}
             finally:
                 database.close()
 
-        tables = "SELECT name, sql FROM sqlite_master WHERE type = 'table'"
-        databases = sorted(path.relative_to(self.stack) for folder in ("auth-state", "plugins-state")
-                           for path in (self.stack / folder).rglob("*.db"))
-        assert len(databases) >= 2, databases
-        markers = [(self.stack / folder / "rehearsal-marker").read_text() for folder in ("auth-state", "plugins-state")]
-        assert not (self.stack / "plugins-state/left-by-bad-release").exists()
-        return {str(path): query(path, tables) for path in databases}, markers
+        found = {}
+        for folder in ("auth-state", "plugins-state"):
+            for path in sorted((self.stack / folder).rglob("*")):
+                name = str(path.relative_to(self.stack))
+                if path.suffix == ".db":
+                    found |= {f"{name}:{table}": value for table, value in tables(path).items()}
+                elif path.is_file() and not name.endswith(("-wal", "-shm")):
+                    found[name] = [digest(path.read_bytes())]
+        assert any(name.startswith("auth-state/") and ".db:" in name for name in found), found
+        return found
 
     def interrupt(self, release, name):
         """Stop the tool as a power loss does, when the new release starts."""
@@ -137,34 +151,44 @@ class Rehearsal:
         environment = self.stack / ".env"
         environment.write_text(environment.read_text().replace(
             "COMPOSE_FILE=compose.yaml:compose.dev.yaml", "COMPOSE_FILE=compose.yaml:compose.dev.yaml:compose.release.yaml"))
+        # The signature does not cover the CanLII backend, so the tool accepts it only with a digest.
+        canlii = f"ghcr.io/lawyerlabs/linchpin-dev/canlii:{self.args.tag}"
+        run("docker", "pull", "--quiet", canlii)
+        with environment.open("a") as file:
+            print("LINCHPIN_CANLII_IMAGE=" + run("docker", "image", "inspect", "--format", "{{index .RepoDigests 0}}", canlii), file=file)
         for folder in ("auth-state", "plugins-state"):
             (self.stack / folder / "rehearsal-marker").write_text("kept")
 
         print("Build and sign the releases")
         self.others = {role: self.image("all", role) for role in ROLES if role not in SERVICES}
-        first, good, bad, last = self.release(1), self.release(2), self.release(3, BAD_PLUGINS), self.release(4)
+        broken, first, good, bad, last = [self.release(number, plugins) for number, plugins in
+                                          enumerate((BAD_PLUGINS, "", "", BAD_PLUGINS, ""), 1)]
         print("Install")
         self.tool("install", self.stack, first[0], "--approve", good[1], code=1)
+        print("Bad first installation: the data from setup comes back")
+        prepared = self.data()
+        self.tool("install", self.stack, broken[0], "--approve", broken[1], code=1)
+        assert self.data() == prepared
         self.tool("install", self.stack, first[0], "--approve", first[1])
-        before = self.assert_in_service(1)
+        before = self.assert_in_service(2)
         print("Good update")
         self.tool("update", self.stack, good[0], "--approve", good[1])
-        self.assert_in_service(2, before)
+        self.assert_in_service(3, before)
         print("Bad update: the old version stays in service")
         self.tool("update", self.stack, bad[0], "--approve", bad[1], code=1)
-        self.assert_in_service(2, before)
+        self.assert_in_service(3, before)
         print("Power loss during an update")
         self.interrupt(*last)
         self.tool("update", self.stack, last[0], "--approve", last[1], code=1)
         self.tool("recover", self.stack)
-        self.assert_in_service(2, before)
+        self.assert_in_service(3, before)
         self.tool("update", self.stack, last[0], "--approve", last[1])
-        self.assert_in_service(4, before)
+        self.assert_in_service(5, before)
         print("Stop and start")
         self.tool("stop", self.stack)
         self.tool("check", self.stack, code=1)
         self.tool("start", self.stack)
-        self.assert_in_service(4, before)
+        self.assert_in_service(5, before)
 
     def rehearse(self):
         registry = self.project + "-registry"

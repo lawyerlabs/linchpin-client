@@ -2,15 +2,18 @@ use super::*;
 use crate::release::tests::{synthetic_v3_release, synthetic_v4_release, verify_synthetic};
 
 const PROJECT: &str = r#"{"name": "test-stack", "services": {
-  "edge": {"image": "nginx", "volumes": [{"type": "bind", "source": "@STACK@/edge.conf", "target": "/etc/edge.conf", "read_only": true}]},
+  "edge": {"image": "nginx@DIGEST@", "volumes": [{"type": "bind", "source": "@STACK@/edge.conf", "target": "/etc/edge.conf", "read_only": true}]},
   "app": {"image": "@APP@"},
   "auth": {"image": "@AUTH@", "volumes": [{"type": "bind", "source": "@STACK@/auth-state", "target": "/instance/state"}]},
   "init": {"image": "@AUTH@", "volumes": [{"type": "bind", "source": "@STACK@/app-config", "target": "/instance/app"}]},
-  "plugins": {"image": "@PLUGINS@", "volumes": [
+  "plugins": {"image": "@PLUGINS@", "command": ["/instance/config/plugins.json"], "volumes": [
+    {"type": "bind", "source": "@STACK@/plugins-config", "target": "/instance/config", "read_only": true},
     {"type": "bind", "source": "@STACK@/plugins-state", "target": "/instance/state"},
     {"type": "bind", "source": "@STACK@/plugins-vault-key", "target": "/instance/vault-key"},
     {"type": "volume", "source": "canlii-key", "target": "/instance/canlii-key"}]}
 }, "volumes": {"canlii-key": {"name": "test-stack_canlii-key"}}}"#;
+
+const KEYS: &str = r#"{"vault_key_file": "/instance/vault-key/plugin-vault.key", "canlii_key_mount": "/instance/canlii-key"}"#;
 
 /// Reports each image as verified, or fails.
 struct Images(bool);
@@ -30,11 +33,12 @@ impl Fixture {
     fn new() -> Self {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
-        for name in ["auth-state", "plugins-state/receipt", "plugins-vault-key"] {
+        for name in ["auth-state", "plugins-config", "plugins-state/receipt", "plugins-vault-key"] {
             fs::create_dir_all(root.join(name)).unwrap();
         }
         fs::write(root.join(".env"), "COMPOSE_PROJECT_NAME=test-stack\nSECRET=kept\n").unwrap();
         fs::write(root.join("fake.project.json"), PROJECT).unwrap();
+        fs::write(root.join("plugins-config/plugins.json"), KEYS).unwrap();
         fs::write(root.join("auth-state/users.db"), "users").unwrap();
         fs::write(root.join("plugins-state/receipt/module.lm1"), "receipt").unwrap();
         fs::write(root.join("plugins-vault-key/plugin-vault.key"), "vault key").unwrap();
@@ -128,7 +132,10 @@ fn a_failed_install_restores_the_settings_and_can_run_again() {
     assert_eq!(fixture.install(1), Err(Error::Start));
     assert_eq!(fixture.read(".env"), before);
     assert!(fixture.stack.installed().unwrap().is_none());
-    assert!(fixture.read("fake.log").ends_with("stop\n"));
+    assert!(!fixture.path("fake.running").exists() && !fixture.copy_exists());
+    // Setup made this data. The failed release changed it.
+    assert_eq!(fixture.read("auth-state/users.db"), "users");
+    assert_eq!(fixture.read("plugins-state/receipt/module.lm1"), "receipt");
     fixture.write("fake.bad", "");
     assert_eq!(fixture.install(1), Ok(()));
 }
@@ -178,7 +185,7 @@ fn a_failed_rollback_keeps_the_copy_and_stops_later_changes() {
     assert!(fixture.copy_exists());
 
     fixture.write("fake.fail", "");
-    assert_eq!(fixture.stack.recover(), Ok(()));
+    assert_eq!(fixture.stack.recover(), Ok(Recovered::Installed));
     fixture.assert_in_service(1);
     assert_eq!(fixture.read("auth-state/users.db"), "users");
     assert!(!fixture.copy_exists());
@@ -193,7 +200,7 @@ fn recover_after_a_power_loss_during_the_image_download_or_the_copy() {
     // The services were stopped, and the copy is not complete. It must not replace the data.
     fs::remove_file(fixture.path("fake.running")).unwrap();
     fs::create_dir_all(fixture.path(".release/rollback/data/auth")).unwrap();
-    assert_eq!(fixture.stack.recover(), Ok(()));
+    assert_eq!(fixture.stack.recover(), Ok(Recovered::Installed));
     fixture.assert_in_service(1);
     assert_eq!(fixture.read("auth-state/users.db"), "users");
     assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
@@ -236,12 +243,28 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
     let image = "a Linchpin service does not use the signed image";
     for (from, to, reason) in [
         ("/instance/vault-key", "/instance/other", data),
+        ("nginx@DIGEST@", "nginx:latest", "each other service must have an image with a sha256 digest"),
         ("@PLUGINS@", "plugins:dev", image),
         ("\"plugins\"", "\"other\"", "a Linchpin service is absent"),
     ] {
         fixture.write("fake.project.json", &project.replace(from, to));
         refused(&fixture, Error::Stack(reason), true);
     }
+    fixture.write("fake.project.json", &project);
+    let inside = "a plugin key is in the data that an update copies";
+    for (from, to, reason) in [
+        ("/instance/vault-key/plugin-vault.key", "/instance/state/master.key", inside),
+        ("/instance/vault-key/plugin-vault.key", "/instance/vault-key/../state/master.key", inside),
+        ("/instance/canlii-key", "/instance/state/plain", inside),
+        ("vault_key_file", "other", "vault_key_file is not set, so the vault key is in the plugin data"),
+        ("{", "", "the plugin service configuration cannot be read"),
+    ] {
+        fixture.write("plugins-config/plugins.json", &KEYS.replace(from, to));
+        refused(&fixture, Error::Stack(reason), true);
+    }
+    fixture.write("plugins-config/plugins.json", KEYS);
+    fixture.write("fake.project.json", &project.replace("@STACK@/plugins-vault-key", "@STACK@/plugins-state/vault"));
+    refused(&fixture, Error::Stack(inside), true);
     fixture.write("fake.project.json", &project);
     // A schema 3 release has no plugin service image.
     let old = fixture.path("old.json");
@@ -267,4 +290,65 @@ fn stop_and_start_keep_the_installed_release() {
     assert_eq!(fixture.stack.check().err(), Some(Error::Unhealthy));
     assert_eq!(fixture.stack.start_installed(), Ok(()));
     fixture.assert_in_service(1);
+}
+
+/// Make the records that a power loss leaves after the copy, and change the data as a new release does.
+fn interrupt_after_copy(fixture: &Fixture, copied: u64) {
+    for name in ["auth", "plugins/receipt"] {
+        fs::create_dir_all(fixture.path(".release/rollback/data").join(name)).unwrap();
+    }
+    fixture.write(".release/rollback/data/auth/users.db", "users");
+    fixture.write(".release/rollback/data/plugins/receipt/module.lm1", "receipt");
+    fs::write(fixture.path(".release/rollback/copied-release.json"), synthetic_v4_release(copied, &format!("release-{copied}"))).unwrap();
+    fixture.write("auth-state/users.db", "changed");
+}
+
+#[test]
+fn recover_uses_the_release_of_the_copy_and_not_the_new_one() {
+    let fixture = Fixture::installed();
+    assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
+    // The power loss came after the record of release 2 and before the end of the update.
+    interrupt_after_copy(&fixture, 1);
+    fixture.write(".release/cutover-journal.lock", "");
+    assert_eq!(fixture.stack.recover(), Ok(Recovered::Installed));
+    fixture.assert_in_service(1);
+    assert_eq!(fixture.read("auth-state/users.db"), "users");
+    assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
+}
+
+#[test]
+fn recover_never_uses_an_old_copy_after_a_completed_update() {
+    let fixture = Fixture::installed();
+    assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
+    interrupt_after_copy(&fixture, 1);
+    assert_eq!(fixture.stack.recover(), Ok(Recovered::Installed));
+    fixture.assert_in_service(2);
+    assert_eq!(fixture.read("auth-state/users.db"), "changed");
+}
+
+#[test]
+fn a_journal_that_cannot_start_does_not_make_the_copy_replace_newer_data() {
+    let fixture = Fixture::installed();
+    // The journal cannot write its record, but its marker stays.
+    fs::create_dir(fixture.path(".release/cutover-journal.json")).unwrap();
+    assert_eq!(fixture.update(2), Err(Error::Interrupted));
+    fs::remove_dir(fixture.path(".release/cutover-journal.json")).unwrap();
+    fixture.write(".release/cutover-journal.lock", "");
+    fixture.write("auth-state/users.db", "newer");
+    assert_eq!(fixture.stack.recover(), Ok(Recovered::Installed));
+    assert_eq!(fixture.read("auth-state/users.db"), "newer");
+    assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
+}
+
+#[test]
+fn recover_after_a_power_loss_during_the_first_installation() {
+    let fixture = Fixture::new();
+    fixture.stack.lock().unwrap();
+    fs::create_dir(fixture.path(".release/rollback")).unwrap();
+    interrupt_after_copy(&fixture, 1);
+    assert_eq!(fixture.install(1), Err(Error::Interrupted));
+    assert_eq!(fixture.stack.recover(), Ok(Recovered::NotInstalled));
+    assert_eq!(fixture.read("auth-state/users.db"), "users");
+    assert!(!fixture.copy_exists() && !fixture.read(".env").contains("LINCHPIN_RELEASE_"));
+    assert_eq!(fixture.install(1), Ok(()));
 }

@@ -63,7 +63,8 @@ services:
   # The key folder is read-only here. Only the plugin service writes to it.
   canlii:
     <<: *dev
-    image: ghcr.io/lawyerlabs/linchpin-dev/canlii:${LINCHPIN_DEV_TAG:-dev}
+    # linchpin-stack accepts only a digest here. See RELEASE.md.
+    image: ${LINCHPIN_CANLII_IMAGE:-ghcr.io/lawyerlabs/linchpin-dev/canlii:${LINCHPIN_DEV_TAG:-dev}}
     environment:
       CANLII_LISTEN: 127.0.0.1:18444
       CANLII_API_KEY_FILE: /run/plugin-keys/canlii

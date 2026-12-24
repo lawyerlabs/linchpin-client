@@ -16,7 +16,7 @@ mod linux {
     use linchpin_firm_setup::{
         prepare::docker::DockerEngine,
         release::VerifiedRelease,
-        stack::{self, Error, Stack, Updated},
+        stack::{self, Error, Recovered, Stack, Updated},
     };
     use std::{path::Path, process::ExitCode};
 
@@ -46,9 +46,12 @@ mod linux {
             ["stop", folder] => {
                 open(folder).and_then(|stack| stack.stop()).map(|()| ("The services are stopped. The data stays in place.".into(), true))
             }
-            ["recover", folder] => {
-                open(folder).and_then(|stack| stack.recover()).map(|()| ("The installed release and its data are in service.".into(), true))
-            }
+            ["recover", folder] => open(folder).and_then(|stack| stack.recover()).map(|result| match result {
+                Recovered::Installed => ("The installed release and its data are in service.".into(), true),
+                Recovered::NotInstalled => {
+                    ("No release is installed. The data from before the installation is in place. Run install again.".into(), true)
+                }
+            }),
             _ => {
                 eprintln!("{USAGE}");
                 return ExitCode::from(2);

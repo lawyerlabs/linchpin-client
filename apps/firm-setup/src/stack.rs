@@ -12,8 +12,8 @@ use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-    path::{Path, PathBuf},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Component, Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
 };
@@ -45,9 +45,13 @@ const RECORDS: &str = ".release";
 const INSTALLED: &str = "installed-release.json";
 const LOCK: &str = "stack.lock";
 const ROLLBACK: &str = "rollback";
+/// In the rollback folder: the signed release that the copied data belongs to. It exists only
+/// while the copy is complete.
+const COPIED: &str = "copied-release.json";
 const VARIABLE_PREFIX: &str = "LINCHPIN_RELEASE_";
 const START: Duration = Duration::from_secs(300);
 const HEALTH: Duration = Duration::from_secs(10);
+const REMOVE: Duration = Duration::from_secs(60);
 const COPY: Duration = Duration::from_secs(1800);
 
 /// The Compose services that run each image role. The other roles have no service yet.
@@ -62,15 +66,16 @@ const DATA: [(&str, &str); 4] =
 /// other folder holds a plain-text key in memory.
 const NOT_COPIED: [(&str, &str); 2] = [("plugins", "/instance/vault-key"), ("plugins", "/instance/canlii-key")];
 
-// `cp` and `diff` are in each release image. Every step checks all folders before it changes one.
+// `cp`, `find` and `diff` are in the release images. Every step checks all folders before it changes one.
+// `sync -f` waits only for the disk of that folder. A plain `sync` also waits for each other disk.
 const SAVE: &str = "set -eu; rm -rf /rollback/data; mkdir -m 700 /rollback/data
 for live in /live/*; do test ! -e \"$live/plugin-vault.key\"; done
 for live in /live/*; do copy=/rollback/data/${live##*/}; mkdir \"$copy\"; cp -a \"$live/.\" \"$copy/\"; diff -r --no-dereference \"$live/\" \"$copy/\" >/dev/null; done
-sync";
+sync -f /rollback/data";
 const RESTORE: &str = "set -eu
 for live in /live/*; do test -d \"/rollback/data/${live##*/}\"; done
 for live in /live/*; do copy=/rollback/data/${live##*/}; find \"$live/\" -mindepth 1 -delete; cp -a \"$copy/.\" \"$live/\"; diff -r --no-dereference \"$copy/\" \"$live/\" >/dev/null; done
-sync";
+for live in /live/*; do sync -f \"$live/\"; done";
 const DISCARD: &str = "set -eu; rm -rf /rollback/data";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -84,14 +89,18 @@ pub enum Error {
     AlreadyInstalled,
     NotInstalled,
     Busy,
+    /// Docker did not confirm that a copy step of an earlier command has ended.
+    CopyActive,
     /// An earlier change did not finish. A person must look at it.
     Interrupted,
     /// The images could not be downloaded and checked. The stack did not change.
     Images,
     /// The installed release is not healthy, so a rollback would have no safe target.
     Unhealthy,
-    /// The first start failed. The services are stopped.
+    /// The first start failed. The data from before the installation is back.
     Start,
+    /// The data could not be copied before the first start.
+    Copy,
     Storage,
 }
 
@@ -104,13 +113,23 @@ impl std::fmt::Display for Error {
             Self::AlreadyInstalled => "A release is already installed. Use update.",
             Self::NotInstalled => "No release is installed in this folder. Use install.",
             Self::Busy => "Another install or update is active in this folder.",
+            Self::CopyActive => "Docker could not confirm that an earlier copy step has ended. Make sure that Docker runs, then try again.",
             Self::Interrupted => "An earlier install or update did not finish. Run recover.",
             Self::Images => "The images could not be downloaded and checked. The running services did not change.",
             Self::Unhealthy => "The installed release is not healthy. Repair it before an update.",
-            Self::Start => "The release did not start correctly. The services are stopped.",
+            Self::Start => "The release did not start correctly. The services are stopped, and the data from before the installation is back.",
+            Self::Copy => "The data could not be copied before the installation. The services are stopped. The data did not change.",
             Self::Storage => "A file in the stack folder could not be read or written.",
         })
     }
+}
+
+/// What `recover` brought back.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Recovered {
+    Installed,
+    /// The first installation was interrupted. The stack is as setup made it, and is stopped.
+    NotInstalled,
 }
 
 /// The end of an update that changed the stack.
@@ -164,18 +183,42 @@ impl Stack {
         if self.installed()?.is_some() {
             return Err(Error::AlreadyInstalled);
         }
+        if self.copy_is_complete()? {
+            return Err(Error::Interrupted);
+        }
         let (envelope, release) = self.approve(release, approved)?;
         self.project(&release)?;
         self.prepare(&envelope, &release, engine)?;
-        let before = fs::read(self.environment()).map_err(|_| Error::Storage)?;
+        let project = self.project(&release)?;
+        let (live, image) = (project.data()?, image(&release, "auth").ok_or(Error::Release)?);
         self.pin(&release)?;
+        // Setup already made data in this stack. A release that fails must not change it.
+        if self.compose(&["stop"], START).is_err() || self.save(&envelope, &live, image).is_err() {
+            self.forget_copy()?;
+            self.unpin()?;
+            return Err(Error::Copy);
+        }
         if self.start().is_ok() && self.healthy(&release, Instant::now() + HEALTH) == Ok(true) && self.record(&envelope).is_ok() {
+            // With a recorded release, the copy is no longer used, also if it cannot be deleted now.
+            let _ = self.forget_copy();
+            let _ = self.copy(DISCARD, &live, image);
             return Ok(());
         }
-        let _ = self.compose(&["stop"], START);
-        let _ = fs::remove_file(self.records().join(INSTALLED));
-        replace(&self.environment(), &before)?;
+        self.undo_install(&live, image)?;
         Err(Error::Start)
+    }
+
+    /// Put back the data from before the first installation. The services stay stopped.
+    fn undo_install(&self, live: &[(String, Volume)], image: &str) -> Result<(), Error> {
+        self.compose(&["stop"], START).map_err(|_| Error::Interrupted)?;
+        self.copy(RESTORE, live, image).map_err(|_| Error::Interrupted)?;
+        match fs::remove_file(self.records().join(INSTALLED)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(Error::Interrupted),
+            _ => self.forget_copy()?,
+        }
+        self.unpin()?;
+        let _ = self.copy(DISCARD, live, image);
+        Ok(())
     }
 
     /// Replace the installed release with a newer one, or return to the installed release.
@@ -216,7 +259,7 @@ impl Stack {
             applied: false,
         };
         // Only a stopped service has data that is safe to copy.
-        let saved = self.compose(&["stop"], START).is_ok() && self.copy(SAVE, &live, &image).is_ok();
+        let saved = self.compose(&["stop"], START).is_ok() && self.save(&previous_envelope, &live, &image).is_ok();
         let outcome = if saved {
             let verified = |reference: &str| VerifiedIdentity { binding: binding.clone(), reference: reference.to_owned(), verified: true };
             Driver::new(self.records(), project.name.clone()).apply(
@@ -240,25 +283,42 @@ impl Stack {
             Outcome::Succeeded => Updated::Succeeded,
             Outcome::RolledBack => Updated::RolledBack,
             _ if effects.applied => return Ok(Updated::ManualRecovery),
-            // The data and the pinned images did not change, so the previous release can start.
-            _ if self.start().is_ok() && self.healthy(&previous, Instant::now() + HEALTH) == Ok(true) => Updated::NotStarted,
+            // The data and the pinned images did not change, so the previous release can start. Its
+            // data then changes, so the copy must not replace it later.
+            _ if self.forget_copy().is_ok() && self.start().is_ok() && self.healthy(&previous, Instant::now() + HEALTH) == Ok(true) => {
+                Updated::NotStarted
+            }
             _ => return Ok(Updated::ManualRecovery),
         };
         // The next update also removes an old copy, so a failure here does not change the result.
+        let _ = self.forget_copy();
         let _ = self.copy(DISCARD, &live, &image);
         Ok(result)
     }
 
-    /// Return to the installed release after an update that a power loss or an error interrupted.
-    /// The data copy is complete if an update reached the start of the new release.
-    pub fn recover(&self) -> Result<(), Error> {
+    /// Return to the data and the release from before an install or update that was interrupted.
+    pub fn recover(&self) -> Result<Recovered, Error> {
         let _lock = self.lock()?;
         outcome::clear(&self.records()).map_err(|_| Error::Storage)?;
-        let release = self.installed()?.ok_or(Error::NotInstalled)?;
+        let copied = self.copy_is_complete()?;
+        let Some(installed) = self.installed()? else {
+            if copied {
+                let (_, release) = self.copied_release()?;
+                let project = self.project(&release)?;
+                self.undo_install(&project.data()?, image(&release, "auth").ok_or(Error::Release)?)?;
+            } else {
+                self.unpin()?;
+            }
+            return Ok(Recovered::NotInstalled);
+        };
+        // After a completed update, the copy is old and must not replace newer data.
+        let restore = copied && self.settled().is_err();
+        let release = if restore { self.copied_release()? } else { (read_bounded(&self.records().join(INSTALLED))?, installed) };
+        let (envelope, release) = release;
         let project = self.project(&release)?;
         let (live, image) = (project.data()?, image(&release, "auth").ok_or(Error::Release)?);
-        let restore = self.settled().is_err();
         if restore {
+            self.record(&envelope)?;
             self.restore(&release, &live, image).map_err(|_| Error::Unhealthy)?;
         } else {
             // The update did not change the data or the pinned images.
@@ -267,11 +327,38 @@ impl Stack {
         if self.healthy(&release, Instant::now() + HEALTH) != Ok(true) {
             return Err(Error::Unhealthy);
         }
-        if restore {
-            journal::clear(&self.records()).map_err(|_| Error::Storage)?;
-        }
+        self.forget_copy()?;
+        journal::clear(&self.records()).map_err(|_| Error::Storage)?;
         let _ = self.copy(DISCARD, &live, image);
-        Ok(())
+        Ok(Recovered::Installed)
+    }
+
+    /// Copy the data of the stopped services, then record that the copy is complete and which
+    /// release can use it.
+    fn save(&self, release: &[u8], live: &[(String, Volume)], image: &str) -> Result<(), PullError> {
+        self.forget_copy().map_err(|_| PullError)?;
+        self.copy(SAVE, live, image)?;
+        replace(&self.records().join(ROLLBACK).join(COPIED), release).map_err(|_| PullError)
+    }
+
+    fn copy_is_complete(&self) -> Result<bool, Error> {
+        self.records().join(ROLLBACK).join(COPIED).try_exists().map_err(|_| Error::Storage)
+    }
+
+    fn copied_release(&self) -> Result<(Vec<u8>, VerifiedRelease), Error> {
+        let envelope = read_bounded(&self.records().join(ROLLBACK).join(COPIED))?;
+        let release = published(&envelope, self.verify)?;
+        Ok((envelope, release))
+    }
+
+    /// Make the copy unusable, before a part of it is deleted or replaced.
+    fn forget_copy(&self) -> Result<(), Error> {
+        let rollback = self.records().join(ROLLBACK);
+        match fs::remove_file(rollback.join(COPIED)) {
+            Ok(()) => File::open(&rollback).and_then(|directory| directory.sync_all()).map_err(|_| Error::Storage),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(Error::Storage),
+        }
     }
 
     /// Put back the copied data and the pinned images of a release, then start it.
@@ -326,7 +413,11 @@ impl Stack {
         }
         let file =
             OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(self.records().join(LOCK)).map_err(|_| Error::Storage)?;
-        Locked::exclusive(file).map_err(|error| if matches!(error, fs::TryLockError::WouldBlock) { Error::Busy } else { Error::Storage })
+        let lock =
+            Locked::exclusive(file).map_err(|error| if matches!(error, fs::TryLockError::WouldBlock) { Error::Busy } else { Error::Storage })?;
+        // A copy step continues in Docker if its tool was stopped. It must end before anything else.
+        self.remove_copy_container().map_err(|_| Error::CopyActive)?;
+        Ok(lock)
     }
 
     fn approve(&self, path: &Path, approved: &str) -> Result<(Vec<u8>, VerifiedRelease), Error> {
@@ -364,15 +455,28 @@ impl Stack {
                 }
             }
         }
+        // The signature does not cover the other services, for example the edge. The stack files must pin them.
+        if project.services.values().any(|service| service.image.as_deref().is_none_or(|image| !image.contains("@sha256:"))) {
+            return Err(Error::Stack("each other service must have an image with a sha256 digest"));
+        }
         project.data()?;
+        project.check_key_places()?;
         Ok(project)
     }
 
     fn pin(&self, release: &VerifiedRelease) -> Result<(), Error> {
+        self.write_images(variables(release))
+    }
+
+    fn unpin(&self) -> Result<(), Error> {
+        self.write_images(Vec::new())
+    }
+
+    fn write_images(&self, images: Vec<(String, String)>) -> Result<(), Error> {
         let path = self.environment();
         let text = fs::read_to_string(&path).map_err(|_| Error::Storage)?;
         let mut lines: Vec<String> = text.lines().filter(|line| !line.trim_start().starts_with(VARIABLE_PREFIX)).map(str::to_owned).collect();
-        lines.extend(variables(release).into_iter().map(|(name, image)| format!("{name}={image}")));
+        lines.extend(images.into_iter().map(|(name, image)| format!("{name}={image}")));
         replace(&path, (lines.join("\n") + "\n").as_bytes())
     }
 
@@ -403,6 +507,19 @@ impl Stack {
             }))
     }
 
+    /// The same name for each copy step in this folder, so that two steps can never run together.
+    fn copy_container(&self) -> Result<String, PullError> {
+        let metadata = fs::metadata(self.records()).map_err(|_| PullError)?;
+        Ok(format!("linchpin-stack-copy-{}-{}", metadata.dev(), metadata.ino()))
+    }
+
+    /// Docker reports success if there is no such container.
+    fn remove_copy_container(&self) -> Result<(), PullError> {
+        let mut command = Command::new(&self.docker);
+        command.args(["rm", "--force", &self.copy_container()?]);
+        command::capture(command, REMOVE).map(drop)
+    }
+
     /// Run one copy step as root in a container with no network, because the services own their files.
     fn copy(&self, script: &str, live: &[(String, Volume)], image: &str) -> Result<(), PullError> {
         let rollback = self.records().join(ROLLBACK);
@@ -412,14 +529,34 @@ impl Stack {
         }
         let rollback = rollback.to_str().filter(|path| !path.contains(',')).ok_or(PullError)?;
         let mut command = Command::new(&self.docker);
-        command.args(["run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--user", "0:0", "--cap-drop", "ALL"]);
+        command.args([
+            "run",
+            "--rm",
+            "--name",
+            &self.copy_container()?,
+            "--pull",
+            "never",
+            "--network",
+            "none",
+            "--read-only",
+            "--user",
+            "0:0",
+            "--cap-drop",
+            "ALL",
+        ]);
         command.args(["--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER", "--security-opt", "no-new-privileges"]);
         command.arg("--mount").arg(format!("type=bind,source={rollback},target=/rollback"));
         for (name, volume) in live {
             command.arg("--mount").arg(format!("type={},source={},target=/live/{name}", volume.kind, volume.source));
         }
         command.args(["--entrypoint", "/bin/sh", image, "-c", script]);
-        command::capture(command, COPY).map(drop)
+        let result = command::capture(command, COPY).map(drop);
+        if result.is_err() {
+            // After a timeout, only the Docker command has ended. If this also fails, the next copy
+            // step cannot start, because the name is in use.
+            self.remove_copy_container()?;
+        }
+        result
     }
 
     fn compose(&self, arguments: &[&str], timeout: Duration) -> Result<Vec<u8>, PullError> {
@@ -497,8 +634,16 @@ struct Project {
 #[derive(Deserialize)]
 struct Service {
     image: Option<String>,
+    command: Option<Vec<String>>,
     #[serde(default)]
     volumes: Vec<Volume>,
+}
+
+/// The part of the plugin service configuration that says where the keys are.
+#[derive(Deserialize)]
+struct KeyPlaces {
+    vault_key_file: Option<PathBuf>,
+    canlii_key_mount: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -560,6 +705,37 @@ impl Project {
             }
         }
         Ok(found)
+    }
+
+    /// The vault key and the plain-text CanLII key must be outside the copied data, also when the
+    /// configuration gives them another place.
+    fn check_key_places(&self) -> Result<(), Error> {
+        let plugins = self.services.get("plugins").ok_or(Error::Stack("a Linchpin service is absent"))?;
+        let unread = Error::Stack("the plugin service configuration cannot be read");
+        let read = || -> Option<KeyPlaces> {
+            let path = Path::new(plugins.command.as_ref()?.last()?);
+            let volume = plugins.volumes.iter().find(|volume| volume.kind == "bind" && path.starts_with(&volume.target))?;
+            let bytes = fs::read(Path::new(&volume.source).join(path.strip_prefix(&volume.target).ok()?)).ok()?;
+            serde_json::from_slice(&bytes).ok()
+        };
+        let Some(places) = read() else { return Err(unread) };
+        // Without a value, the vault key is beside the database.
+        let vault = places.vault_key_file.ok_or(Error::Stack("vault_key_file is not set, so the vault key is in the plugin data"))?;
+        let excluded = |place: &Path| {
+            let normal = place.is_absolute() && place.components().all(|part| matches!(part, Component::RootDir | Component::Normal(_)));
+            let volume = plugins.volumes.iter().filter(|volume| place.starts_with(&volume.target)).max_by_key(|volume| volume.target.len());
+            let data = plugins.volumes.iter().filter(|volume| DATA.contains(&("plugins", volume.target.as_str())));
+            normal
+                && volume.is_some_and(|volume| {
+                    NOT_COPIED.contains(&("plugins", volume.target.as_str()))
+                        && data.into_iter().all(|data| data.kind != volume.kind || !Path::new(&volume.source).starts_with(&data.source))
+                })
+        };
+        if excluded(&vault) && places.canlii_key_mount.as_deref().is_none_or(excluded) {
+            Ok(())
+        } else {
+            Err(Error::Stack("a plugin key is in the data that an update copies"))
+        }
     }
 }
 

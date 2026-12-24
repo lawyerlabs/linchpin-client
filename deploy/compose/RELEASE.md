@@ -18,6 +18,10 @@ Run the tool as the owner of the stack folder.
 1. Copy `compose.release.yaml` to the stack folder.
 2. In `.env`, add `:compose.release.yaml` to the end of `COMPOSE_FILE`.
 
+3. Give each other service an image with a `sha256` digest. In the test stack, set `LINCHPIN_CANLII_IMAGE` in `.env`. To find the digest, run `docker image inspect --format '{{index .RepoDigests 0}}' <image>`.
+
+> **Warning:** The release signature covers only the Linchpin services. You select the other images in the stack files.
+
 The tool adds the `LINCHPIN_RELEASE_` lines to `.env`. Do not edit them.
 
 ## Install
@@ -29,7 +33,7 @@ The tool adds the `LINCHPIN_RELEASE_` lines to `.env`. Do not edit them.
    linchpin-stack install <stack folder> release.json --approve <release name>
    ```
 
-The tool checks the signature, downloads each image and checks its digest. Then it starts the services and waits until they are healthy.
+The tool checks the signature, downloads each image and checks its digest. Then it copies the data from setup, starts the services and waits until they are healthy. If the start fails, it restores the data, and the services stay stopped.
 
 ## Update
 
@@ -45,7 +49,7 @@ linchpin-stack update <stack folder> release.json --approve <release name>
 4. If the new release is not healthy, it restores the data and starts the previous release.
 5. It deletes the copy.
 
-The copy includes the encrypted plugin keys. It never includes the vault key or the plain-text CanLII key. The copy is on the same disk, so it is not a backup.
+The copy includes the encrypted plugin keys. It never includes the vault key or the plain-text CanLII key. The tool reads the plugin service configuration, and refuses a stack that keeps one of them in the copied data. The copy is on the same disk, so it is not a backup.
 
 The tool refuses an older release. After a failed update, you can try the same release again or a newer one.
 
@@ -62,6 +66,8 @@ The tool refuses an older release. After a failed update, you can try the same r
 Use this after a power loss during an update, or if the tool tells you to.
 
 > **Warning:** Do not delete `.release`. It can hold the only good copy of the data.
+>
+> **Warning:** Run `recover` before staff use the stack again. After an interrupted update, Docker can start the services by itself. `recover` then returns the data to the time of the update, and later work is lost.
 
 ```sh
 linchpin-stack recover <stack folder>
@@ -69,13 +75,15 @@ linchpin-stack recover <stack folder>
 
 The tool restores the data and starts the installed release. If it fails, correct the cause and run it again. The copy stays until the release is healthy.
 
-If the power loss was during the first installation, `recover` reports that no release is installed. Then run `install` again.
+If the power loss was during the first installation, `recover` restores the data from setup and reports that no release is installed. Then run `install` again.
 
 ## Limits
 
 - The release comes from a file. The tool does not read the release feed.
 - The stack must have `auth`, `app` and `plugins`. The [guided setup](DESKTOP.md) has no plugin service yet.
-- The tool does not start or update the CanLII backend, the backup role or the Tailscale role.
+- The tool starts each service in the stack files, for example the CanLII backend. It updates only the Linchpin services.
+- It does not use the backup, init or Tailscale images of the release. It only downloads and checks them.
+- The plugin service configuration must be in a folder, not in a Docker volume.
 - It does not make the encrypted firm backup before an update.
 - It does not install WSL or Docker. It does not start WSL after a Windows restart.
 
