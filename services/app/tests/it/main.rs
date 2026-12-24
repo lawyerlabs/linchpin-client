@@ -344,6 +344,8 @@ async fn staff_shell_routes_and_profile_plan_entry() {
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
         // Staff: no Admin link in the rail.
         assert!(!rail.contains("/app/admin"), "staff rail must not show /app/admin at {path}");
+        // Every signed-in page can start in-memory switching (ADR 0027), under one policy.
+        assert!(body.contains("<div class=\"staff-shell\" data-session-tag=\""), "{path}");
         // Sign-out lives on Profile; the rail link only opened the account page.
         assert!(!rail.contains("Sign out"), "{path}");
         // A page shows a side panel only when it has content for one.

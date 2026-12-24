@@ -22,7 +22,7 @@ async fn frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
-    let shell = Shell::read(&s).await;
+    let shell = Shell::read(&s).await.signed_in(&token);
     let main = match &s.capture {
         None => "<h1>Capture</h1><p>Capture is not available yet.</p>",
         Some(_) if BROWSER_RECORDING => include_str!("../../assets/capture-workspace.html"),

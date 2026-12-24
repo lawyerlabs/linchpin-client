@@ -30,7 +30,7 @@ pub(super) async fn form(State(s): State<AppState>, headers: HeaderMap) -> Respo
         Ok(identity) => identity,
         Err(r) => return *r,
     };
-    let shell = Shell::read(&s).await;
+    let shell = Shell::read(&s).await.signed_in(&token);
     navigation(page(StatusCode::OK, "Search", "search", &shell, &form_html(&shell, "")), &headers, &session_tag(&token))
 }
 
@@ -42,7 +42,7 @@ pub(super) async fn results(State(s): State<AppState>, headers: HeaderMap, Form(
     if !exact_origin(&headers, &s.expected_hostname) {
         return *failure(StatusCode::FORBIDDEN, "forbidden_origin");
     }
-    let shell = Shell::read(&s).await;
+    let shell = Shell::read(&s).await.signed_in(&token);
     let q = query.q.trim();
     let mut main = form_html(&shell, q);
     if q.is_empty() {

@@ -164,7 +164,7 @@ impl Admin {
     /// Callers check path values and the form after this.
     async fn open(s: &AppState, headers: HeaderMap, title: &'static str, change: bool) -> Result<Self, Stop> {
         let (session, user_id) = admin_gate(s, &headers).await.map_err(Stop)?;
-        let shell = Shell::read(s).await;
+        let shell = Shell::read(s).await.signed_in(&session);
         let stop = |status, body: &str| Stop(Box::new(framed(status, title, title, &shell, body, &headers, &session)));
         if change && !exact_origin(&headers, &s.expected_hostname) {
             return Err(stop(StatusCode::FORBIDDEN, &alert("Request refused. Cross-origin requests are not accepted.")));

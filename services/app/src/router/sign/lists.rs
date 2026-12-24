@@ -77,7 +77,7 @@ async fn show(s: &AppState, headers: &HeaderMap, list: &'static List, filter: Fi
         Ok(identity) => identity,
         Err(r) => return *r,
     };
-    let shell = Shell::read(s).await;
+    let shell = Shell::read(s).await.signed_in(&token);
     let (status, body) = match blocking(s, headers, false, rows).await {
         Ok(rows) => (StatusCode::OK, list_html(list, rows, &filter)),
         Err(r) => match problem(&r, list.heading) {
@@ -221,7 +221,7 @@ pub(in crate::router) async fn delete_confirm(State(s): State<AppState>, Path(id
         Ok(identity) => identity,
         Err(r) => return *r,
     };
-    let shell = Shell::read(&s).await;
+    let shell = Shell::read(&s).await.signed_in(&token);
     let target = id.clone();
     let title = blocking(&s, &headers, false, move |a| {
         check_id(&target)?;

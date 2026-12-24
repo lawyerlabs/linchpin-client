@@ -356,11 +356,10 @@
   signContext(document);
   captureTool(document);
 
-  // Start an in-memory workspace only on a configured Share document. Normal
-  // links still work without JS and before Share is opened. Never write files,
-  // keys, draft text or protected responses to browser storage or caches.
-  var share = document.getElementById('share-compose');
-  if (share) {
+  var releasePreview = function () {};
+  function shareFiles(root) {
+    var share = root.querySelector('#share-compose');
+    if (!share) { return; }
     var files = document.getElementById('share-files');
     var addFiles = document.getElementById('share-add-files');
     var fileList = document.getElementById('share-file-list');
@@ -380,16 +379,34 @@
     var listWrap = document.getElementById('share-list-wrap');
     emptyAdd.addEventListener('click', function () { files.click(); });
     var fileIndex = 0;
-    var previewUrl = null;
-    function releasePreview() {
-      preview.removeAttribute('src');
-      if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
+    var previewed = 0;
+    // The preview is drawn on a canvas, so no page needs a policy that allows object URLs.
+    releasePreview = function () {
+      previewed += 1;
+      preview.hidden = true;
+      preview.width = preview.height = 0;
+    };
+    async function drawPreview(file) {
+      var request = previewed;
+      try {
+        var image = await createImageBitmap(file);
+        if (request === previewed) {
+          var scale = Math.min(1, 2048 / Math.max(image.width, image.height));
+          preview.width = Math.max(1, Math.round(image.width * scale));
+          preview.height = Math.max(1, Math.round(image.height * scale));
+          preview.getContext('2d').drawImage(image, 0, 0, preview.width, preview.height);
+          preview.setAttribute('aria-label', 'Preview of ' + file.name);
+          preview.hidden = false;
+        }
+        image.close();
+      } catch (_) {
+        if (request === previewed) { description.textContent += ' Image preview could not be opened.'; }
+      }
     }
     function selectFile(index) {
       releasePreview();
       fileIndex = index;
       var file = files.files[index];
-      preview.hidden = true;
       fileNavigation.hidden = files.files.length < 2;
       var focused = document.activeElement;
       previousFile.disabled = index === 0;
@@ -406,12 +423,7 @@
       var raster = /^(image\/png|image\/jpeg|image\/webp|image\/gif)$/.test(file.type);
       description.textContent = file.name + ' — ' + (file.type || 'Unknown type') + ', ' + file.size.toLocaleString() + ' bytes.' +
         (raster ? '' : ' A preview isn’t available for this file type.');
-      if (raster) {
-        previewUrl = URL.createObjectURL(file);
-        preview.src = previewUrl;
-        preview.alt = 'Preview of ' + file.name;
-        preview.hidden = false;
-      }
+      if (raster) { drawPreview(file); }
     }
     function listFiles(index) {
       fileList.replaceChildren();
@@ -501,20 +513,20 @@
     nextFile.addEventListener('click', function () { selectFile(fileIndex + 1); });
     [expiry, once, password].forEach(function (field) { field.addEventListener('change', linkContext); });
     files.form.addEventListener('reset', function () { queueMicrotask(function () { listFiles(0); linkContext(); }); });
-    preview.addEventListener('error', function () {
-      if (previewUrl) {
-        preview.hidden = true;
-        description.textContent += ' Image preview could not be opened.';
-        releasePreview();
-      }
-    });
     linkContext();
+  }
+  shareFiles(document);
 
-    var session = share.dataset.sessionTag;
-    delete share.dataset.sessionTag;
-    var paths = new Set(['/app/', '/app/search', '/app/share', '/app/share/sent', '/app/sign', '/app/capture', '/app/admin', '/app/settings', '/app/profile']);
+  // Switch between places in memory, so that unfinished Share and Sign work stays in this tab
+  // (ADR 0027). A page without a session tag does not start this, and normal links work without it.
+  // Never write files, keys, draft text or protected responses to browser storage or caches.
+  var frame = document.querySelector('.staff-shell[data-session-tag]');
+  if (frame) {
+    var session = frame.dataset.sessionTag;
+    delete frame.dataset.sessionTag;
+    var paths = new Set(['/app/', '/app/search', '/app/share', '/app/share/sent', '/app/sign', '/app/sign/drafts', '/app/sign/records', '/app/capture', '/app/admin', '/app/settings', '/app/profile']);
     var retained = new Map();
-    var current = '/app/share';
+    var current = location.pathname;
     var switching = false;
     var requested = null;
     var main = document.getElementById('main');
@@ -534,24 +546,25 @@
     function editingNonWorkspaceForm() {
       return current !== '/app/share' && current !== '/app/sign' && Array.from(dirty).some(function (form) { return main.contains(form); });
     }
-    function signBootFailed() {
+    function bootFailed(app) {
       var heading = document.createElement('h1');
       var message = document.createElement('p');
       var link = document.createElement('a');
-      heading.textContent = 'Sign';
-      message.textContent = 'Sign could not start here. Open it in a new tab to keep your Share work in this tab.';
-      link.href = '/app/sign';
+      heading.textContent = app;
+      message.textContent = app + ' could not start here. Open it in a new tab to keep your other work in this tab.';
+      link.href = current;
       link.target = '_blank';
       link.rel = 'noopener';
-      link.textContent = 'Open Sign in a new tab';
+      link.textContent = 'Open ' + app + ' in a new tab';
       main.replaceChildren(heading, message, link);
-      delete document.body.dataset.signBusy;
-      say('Sign could not start in this workspace.');
+      delete document.body.dataset[app.toLowerCase() + 'Busy'];
+      say(app + ' could not start in this workspace.');
       main.focus();
     }
-    async function switchApp(path, push) {
-      if (switching) { requested = {path: path, push: push}; return; }
-      if (path === current) { return; }
+    // `query` is the body of a list filter or a search. It never goes in the URL.
+    async function switchApp(path, push, query) {
+      if (switching) { requested = {path: path, push: push, query: query}; return; }
+      if (path === current && !query) { return; }
       if (document.body.dataset.captureBusy) {
         if (!push) { history.replaceState(null, '', current); }
         say('Finish the recording before switching workspaces.');
@@ -565,7 +578,7 @@
       switching = true;
       var swapped = false;
       try {
-        var response = await fetch(path, {cache: 'no-store', redirect: 'error', headers: {'X-Linchpin-Navigation': '1'}});
+        var response = await fetch(path, {method: query ? 'POST' : 'GET', body: query, cache: 'no-store', redirect: 'error', headers: {'X-Linchpin-Navigation': '1'}});
         if (response.status === 401 || response.status === 403) { leave(path); return; }
         if (!response.ok) { throw new Error('unavailable'); }
         if (response.headers.get('X-Linchpin-Session-Tag') !== session) { leave(path); return; }
@@ -574,7 +587,8 @@
         var nextRail = view.querySelector('.app-rail');
         if (!next || !nextRail) { throw new Error('unavailable'); }
         var saved = retained.get(path);
-        var boot = !saved && path === '/app/sign' && next.querySelector('script[src="/app/sign/boot.js"]');
+        var app = {'/app/sign': 'Sign', '/app/share': 'Share'}[path];
+        var boot = !saved && app && next.querySelector('script[src="' + path + '/boot.js"]');
         next.querySelectorAll('script').forEach(function (script) { script.remove(); });
         if (current === '/app/share' || current === '/app/sign') { retained.set(current, main); }
         else { main.querySelectorAll('form[data-guard]').forEach(function (form) { dirty.delete(form); }); }
@@ -583,7 +597,7 @@
         main.replaceWith(replacement);
         main = replacement;
         retained.delete(path);
-        if (!saved) { productTabs(main); productPanels(main); signContext(main); captureTool(main); }
+        if (!saved) { productTabs(main); productPanels(main); signContext(main); shareFiles(main); captureTool(main); }
         swapped = true;
         current = path;
         document.title = view.title;
@@ -591,10 +605,10 @@
         rail.dataset.rail = rail.dataset.railDefault = nextRail.dataset.rail;
         rail.dataset.railKind = nextRail.dataset.railKind;
         railState = setupRail();
-        if (push) { history.pushState(null, '', path); }
+        if (push && path !== location.pathname) { history.pushState(null, '', path); }
         if (boot) {
-          try { await import('/app/sign/boot.js'); }
-          catch (_) { signBootFailed(); return; }
+          try { await import(path + '/boot.js'); }
+          catch (_) { bootFailed(app); return; }
         }
         say('');
         main.focus();
@@ -606,7 +620,7 @@
         if (requested) {
           var nextRequest = requested;
           requested = null;
-          switchApp(nextRequest.path, nextRequest.push);
+          switchApp(nextRequest.path, nextRequest.push, nextRequest.query);
         }
       }
     }
@@ -622,8 +636,16 @@
       event.preventDefault();
       switchApp(url.pathname, true);
     });
+    document.addEventListener('submit', function (event) {
+      var form = event.target;
+      var path = form.matches('.list-filter') && new URL(form.action).pathname;
+      if (event.defaultPrevented || !paths.has(path)) { return; }
+      event.preventDefault();
+      switchApp(path, true, new URLSearchParams(new FormData(form)));
+    });
     window.addEventListener('popstate', function () {
       if (paths.has(location.pathname)) { switchApp(location.pathname, false); }
+      else { location.reload(); }
     });
     window.addEventListener('pageshow', function (event) {
       if (event.persisted) { leave(location.pathname); }
