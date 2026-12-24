@@ -75,6 +75,7 @@ fn local_command_capture_handles_inherited_pipe_timeout_overflow_and_failure() {
     assert_eq!(command::capture(shell("printf incomplete; exit 1"), Duration::from_secs(2)), Err(PullError));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_fenced_command_ends_with_all_its_processes_or_reports_that_it_did_not() {
     use command::{Failed, capture_fenced};

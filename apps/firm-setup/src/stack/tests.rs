@@ -11,7 +11,8 @@ const PROJECT: &str = r#"{"name": "test-stack", "services": {
     {"type": "bind", "source": "@STACK@/plugins-state", "target": "/instance/state"},
     {"type": "bind", "source": "@STACK@/plugins-vault-key", "target": "/instance/vault-key"},
     {"type": "volume", "source": "canlii-key", "target": "/instance/canlii-key"}]}
-}, "volumes": {"canlii-key": {"name": "test-stack_canlii-key"}}}"#;
+}, "volumes": {"canlii-key": {"name": "test-stack_canlii-key",
+  "driver_opts": {"device": "tmpfs", "o": "size=1m,mode=0700", "type": "tmpfs"}}}}"#;
 
 const KEYS: &str = r#"{"vault_key_file": "/instance/vault-key/plugin-vault.key", "canlii_key_mount": "/instance/canlii-key"}"#;
 
@@ -270,32 +271,32 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
         fixture.write("fake.project.json", &project.replace("@STACK@/plugins-vault-key", &format!("@STACK@/{source}")));
         refused(&fixture, Error::Stack(inside), true);
     }
-    let volumes = r#""volumes": {"canlii-key""#;
-    let vault = r#"{"type": "bind", "source": "@STACK@/plugins-vault-key", "target": "/instance/vault-key"}"#;
-    let data = r#"{"type": "bind", "source": "@STACK@/plugins-state", "target": "/instance/state"}"#;
-    let volume = "a data volume must be a complete, local Docker volume with no options";
-    for (from, to, options, reason) in [
-        // The volume is a second name for a folder in the plugin data.
-        (
-            vault,
-            r#"{"type": "volume", "source": "v", "target": "/instance/vault-key"}"#,
-            r#""driver_opts": {"device": "/x", "o": "bind", "type": "none"}"#,
-            inside,
-        ),
-        (vault, r#"{"type": "volume", "source": "v", "target": "/instance/vault-key"}"#, r#""external": true"#, inside),
-        (data, r#"{"type": "volume", "source": "v", "target": "/instance/state"}"#, r#""driver": "other""#, volume),
-        // The copy step would replace the data of another stack in the same volume.
-        (
-            data,
-            r#"{"type": "volume", "source": "v", "target": "/instance/state", "volume": {"subpath": "tenant-a"}}"#,
-            r#""driver": "local""#,
-            volume,
-        ),
+    // Only the CanLII key can be in a Docker volume, and that volume must be in memory.
+    let folder = "the data of a service is not in a folder";
+    let options = r#""device": "tmpfs", "o": "size=1m,mode=0700", "type": "tmpfs""#;
+    for (from, to, reason) in [
+        (r#"{"type": "bind", "source": "@STACK@/plugins-vault-key""#, r#"{"type": "volume", "source": "canlii-key""#, inside),
+        (r#"{"type": "bind", "source": "@STACK@/plugins-state""#, r#"{"type": "volume", "source": "canlii-key""#, folder),
+        (options, r#""device": "/x", "o": "bind", "type": "none""#, inside),
+        (options, r#""device": "tmpfs", "o": "bind", "type": "tmpfs""#, inside),
+        (r#""driver_opts""#, r#""external": true, "driver_opts""#, inside),
+        (r#""driver_opts""#, r#""driver": "other", "driver_opts""#, inside),
     ] {
-        let volumes_with = format!(r#""volumes": {{"v": {{"name": "test-stack_v", {options}}}, "canlii-key""#);
-        fixture.write("fake.project.json", &project.replace(from, to).replace(volumes, &volumes_with));
+        assert!(project.contains(from));
+        fixture.write("fake.project.json", &project.replace(from, to));
         refused(&fixture, Error::Stack(reason), true);
     }
+    fixture.write("fake.project.json", &project);
+    // The volume can contain a symbolic link to the plugin data.
+    fixture.write("plugins-config/plugins.json", &KEYS.replace("/instance/canlii-key", "/instance/canlii-key/link"));
+    refused(&fixture, Error::Stack(inside), true);
+    fixture.write("plugins-config/plugins.json", KEYS);
+    // Compose would use this older volume and ignore the options in the stack files.
+    for found in [r#"[{"Driver": "local", "Options": null}]"#, r#"[{"Driver": "local", "Options": {"device": "/x", "o": "bind", "type": "none"}}]"#] {
+        fixture.write("fake.volume", found);
+        refused(&fixture, Error::Stack("the Docker volume of the plugin key is not in memory"), true);
+    }
+    fixture.write("fake.volume", &format!(r#"[{{"Driver": "local", "Options": {{{options}}}}}]"#));
     // The mount is the full stack folder, and the key is in the plugin data below it.
     fixture.write("plugins-config/plugins.json", &KEYS.replace("vault-key/plugin", "vault-key/plugins-state/plugin"));
     fixture.write("fake.project.json", &project.replace("@STACK@/plugins-vault-key", "@STACK@"));
@@ -352,7 +353,35 @@ fn interrupt_after_copy(fixture: &Fixture, copied: u64) {
     fixture.write(".release/rollback/data/auth/users.db", "users");
     fixture.write(".release/rollback/data/plugins/receipt/module.lm1", "receipt");
     fs::write(fixture.path(".release/rollback/copied-release.json"), synthetic_v4_release(copied, &format!("release-{copied}"))).unwrap();
+    let folders = ["auth", "plugins"]
+        .map(|name| (name.to_owned(), fixture.path(&format!("{name}-state")).canonicalize().unwrap().to_str().unwrap().to_owned()));
+    let from = Data { project: "test-stack".to_owned(), folders: folders.to_vec() };
+    fs::write(fixture.path(".release/rollback/copied-from.json"), serde_json::to_vec(&from).unwrap()).unwrap();
     fixture.write("auth-state/users.db", "changed");
+}
+
+#[test]
+fn recover_refuses_a_stack_that_no_longer_uses_the_copied_folders() {
+    for first_install in [false, true] {
+        let fixture = Fixture::installed();
+        interrupt_after_copy(&fixture, 1);
+        fixture.write(".release/cutover-journal.lock", "");
+        if first_install {
+            fs::remove_file(fixture.path(".release/installed-release.json")).unwrap();
+        }
+        fs::create_dir(fixture.path("other")).unwrap();
+        fixture.write("other/file", "other data");
+        let project = fixture.read("fake.project.json");
+        for (from, to) in [("@STACK@/auth-state", "@STACK@/other"), ("\"test-stack\"", "\"renamed\"")] {
+            fixture.write("fake.project.json", &project.replace(from, to));
+            assert_eq!(fixture.stack.recover(), Err(Error::Stack("its name or data folders are not the same as when the copy was made")));
+        }
+        assert_eq!(fixture.read("other/file"), "other data");
+        assert!(!fixture.read("fake.log").contains("stop"));
+        fixture.write("fake.project.json", &project);
+        assert!(fixture.stack.recover().is_ok());
+        assert_eq!(fixture.read("auth-state/users.db"), "users");
+    }
 }
 
 #[test]

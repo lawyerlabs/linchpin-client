@@ -5,6 +5,11 @@
 # The copy steps run for real, on the real folders.
 set -eu
 if [ "$1" = rm ]; then exit 0; fi
+if [ "$1" = volume ]; then
+  # fake.volume is the description of the one volume that exists.
+  if [ -e fake.volume ]; then if [ "$2" = ls ]; then echo test-stack_canlii-key; else cat fake.volume; fi; fi
+  exit
+fi
 if [ "$1" = run ]; then
   rollback=
   mounts=()

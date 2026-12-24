@@ -77,6 +77,8 @@ The tool restores the data and starts the installed release. If it fails, correc
 
 If only the tool was stopped, Docker Compose can still run. Then `recover` reports that another command is active. Wait until Docker Compose ends, and run `recover` again.
 
+Do not change the project name or the data folders before you run `recover`. If they changed, `recover` stops before it changes data. Put the previous values back and run it again.
+
 If the power loss was during the first installation, `recover` restores the data from setup and reports that no release is installed. Then run `install` again.
 
 ## Limits
@@ -86,7 +88,7 @@ If the power loss was during the first installation, `recover` restores the data
 - The tool starts each service in the stack files, for example the CanLII backend. It updates only the Linchpin services.
 - It does not use the backup, init or Tailscale images of the release. It only downloads and checks them.
 - The plugin service configuration must be in a folder, not in a Docker volume.
-- A data volume must be a complete, local Docker volume with no driver options. The tool refuses `subpath`, external volumes and other drivers.
+- The data and the vault key must be in folders, not in Docker volumes. The CanLII key can also be in a Docker volume in memory, as in the test stack.
 - It does not make the encrypted firm backup before an update.
 - It does not install WSL or Docker. It does not start WSL after a Windows restart.
 

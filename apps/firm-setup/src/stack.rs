@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     cutover::{
@@ -49,6 +49,7 @@ const ROLLBACK: &str = "rollback";
 /// In the rollback folder: the signed release that the copied data belongs to. It exists only
 /// while the copy is complete.
 const COPIED: &str = "copied-release.json";
+const COPIED_FROM: &str = "copied-from.json";
 const VARIABLE_PREFIX: &str = "LINCHPIN_RELEASE_";
 const START: Duration = Duration::from_secs(300);
 const HEALTH: Duration = Duration::from_secs(10);
@@ -230,7 +231,7 @@ impl Stack {
     }
 
     /// Put back the data from before the first installation. The services stay stopped.
-    fn undo_install(&self, live: &[(String, Volume)], image: &str) -> Result<(), Error> {
+    fn undo_install(&self, live: &Data, image: &str) -> Result<(), Error> {
         // With a record of the release, `recover` would start it on data that is not fully restored.
         // Thus the record must be gone from the disk first.
         match fs::remove_file(self.records().join(INSTALLED)) {
@@ -329,7 +330,7 @@ impl Stack {
             if copied {
                 let (_, release) = self.copied_release()?;
                 let project = self.project(&release)?;
-                self.undo_install(&project.data()?, image(&release, "auth").ok_or(Error::Release)?)?;
+                self.undo_install(&self.copied_data(&project)?, image(&release, "auth").ok_or(Error::Release)?)?;
             } else {
                 self.unpin()?;
             }
@@ -340,7 +341,8 @@ impl Stack {
         let release = if restore { self.copied_release()? } else { (read_bounded(&self.records().join(INSTALLED))?, installed) };
         let (envelope, release) = release;
         let project = self.project(&release)?;
-        let (live, image) = (project.data()?, image(&release, "auth").ok_or(Error::Release)?);
+        let live = if restore { self.copied_data(&project)? } else { project.data()? };
+        let image = image(&release, "auth").ok_or(Error::Release)?;
         if restore {
             self.record(&envelope)?;
             self.restore(&release, &live, image).map_err(|_| Error::Unhealthy)?;
@@ -359,9 +361,11 @@ impl Stack {
 
     /// Copy the data of the stopped services, then record that the copy is complete and which
     /// release can use it.
-    fn save(&self, release: &[u8], live: &[(String, Volume)], image: &str) -> Result<(), PullError> {
+    fn save(&self, release: &[u8], live: &Data, image: &str) -> Result<(), PullError> {
         self.forget_copy().map_err(|_| PullError)?;
         self.copy(SAVE, live, image)?;
+        let from = serde_json::to_vec(live).map_err(|_| PullError)?;
+        replace(&self.records().join(ROLLBACK).join(COPIED_FROM), &from).map_err(|_| PullError)?;
         replace(&self.records().join(ROLLBACK).join(COPIED), release).map_err(|_| PullError)
     }
 
@@ -375,6 +379,14 @@ impl Stack {
         Ok((envelope, release))
     }
 
+    /// The data folders now, if they are the folders of the copy. RESTORE deletes the content of each
+    /// folder first, so a changed stack file must not send it to another one.
+    fn copied_data(&self, project: &Project) -> Result<Data, Error> {
+        let from = read_bounded(&self.records().join(ROLLBACK).join(COPIED_FROM)).ok().and_then(|from| serde_json::from_slice(&from).ok());
+        let live = project.data()?;
+        if from.as_ref() == Some(&live) { Ok(live) } else { Err(Error::Stack("its name or data folders are not the same as when the copy was made")) }
+    }
+
     /// Make the copy unusable, before a part of it is deleted or replaced.
     fn forget_copy(&self) -> Result<(), Error> {
         let rollback = self.records().join(ROLLBACK);
@@ -386,7 +398,7 @@ impl Stack {
     }
 
     /// Put back the copied data and the pinned images of a release, then start it.
-    fn restore(&self, release: &VerifiedRelease, live: &[(String, Volume)], image: &str) -> Result<(), PullError> {
+    fn restore(&self, release: &VerifiedRelease, live: &Data, image: &str) -> Result<(), PullError> {
         self.compose(&["stop"], START)?;
         self.copy(RESTORE, live, image)?;
         self.pin(release).map_err(|_| PullError)?;
@@ -486,8 +498,27 @@ impl Stack {
             return Err(Error::Stack("each other service must have an image with a sha256 digest"));
         }
         project.data()?;
-        project.check_key_places()?;
+        if let Some(volume) = project.check_key_places()? {
+            self.check_memory(volume)?;
+        }
         Ok(project)
+    }
+
+    /// Compose uses an existing volume again, also if its options are not the options in the stack files.
+    fn check_memory(&self, name: &str) -> Result<(), Error> {
+        let volume = |arguments: &[&str]| {
+            let mut command = Command::new(&self.docker);
+            command.current_dir(&self.directory).arg("volume").args(arguments);
+            self.run(command, HEALTH).map_err(|_| Error::Stack("Docker cannot read the volume of the plugin key"))
+        };
+        if !String::from_utf8_lossy(&volume(&["ls", "--quiet"])?).lines().any(|line| line == name) {
+            return Ok(());
+        }
+        let found: Vec<ExistingVolume> = serde_json::from_slice(&volume(&["inspect", name])?).unwrap_or_default();
+        match found.as_slice() {
+            [volume] if in_memory(Some(&volume.driver), volume.options.as_ref()) => Ok(()),
+            _ => Err(Error::Stack("the Docker volume of the plugin key is not in memory")),
+        }
     }
 
     fn pin(&self, release: &VerifiedRelease) -> Result<(), Error> {
@@ -547,7 +578,7 @@ impl Stack {
     }
 
     /// Run one copy step as root in a container with no network, because the services own their files.
-    fn copy(&self, script: &str, live: &[(String, Volume)], image: &str) -> Result<(), PullError> {
+    fn copy(&self, script: &str, live: &Data, image: &str) -> Result<(), PullError> {
         let rollback = self.records().join(ROLLBACK);
         match fs::DirBuilder::new().mode(0o700).create(&rollback) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(PullError),
@@ -572,8 +603,8 @@ impl Stack {
         ]);
         command.args(["--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER", "--security-opt", "no-new-privileges"]);
         command.arg("--mount").arg(format!("type=bind,source={rollback},target=/rollback"));
-        for (name, volume) in live {
-            command.arg("--mount").arg(format!("type={},source={},target=/live/{name}", volume.kind, volume.source));
+        for (name, folder) in &live.folders {
+            command.arg("--mount").arg(format!("type=bind,source={folder},target=/live/{name}"));
         }
         command.args(["--entrypoint", "/bin/sh", image, "-c", script]);
         let result = self.run(command, COPY).map(drop);
@@ -623,7 +654,7 @@ struct Cutover<'a> {
     candidate_envelope: &'a [u8],
     previous: &'a VerifiedRelease,
     previous_envelope: &'a [u8],
-    live: &'a [(String, Volume)],
+    live: &'a Data,
     image: &'a str,
     /// The new release may have changed the data.
     applied: bool,
@@ -686,33 +717,44 @@ struct KeyPlaces {
     canlii_key_mount: Option<PathBuf>,
 }
 
+/// The data that a rollback restores, as service names and folders on this computer.
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct Data {
+    project: String,
+    folders: Vec<(String, String)>,
+}
+
 #[derive(Deserialize)]
 struct NamedVolume {
     name: String,
     #[serde(default)]
     external: bool,
-    #[serde(default)]
-    driver_opts: BTreeMap<String, String>,
+    driver_opts: Option<BTreeMap<String, String>>,
     driver: Option<String>,
 }
 
-impl NamedVolume {
-    /// Docker keeps the volume in its own folder, so it cannot share files with another mount.
-    fn is_separate(&self) -> bool {
-        let options: Vec<_> = self.driver_opts.iter().filter(|(name, _)| *name != "o").map(|(name, value)| (name.as_str(), value.as_str())).collect();
-        // A new memory disk is separate also. The options are in the order of their names.
-        !self.external
-            && self.driver.as_deref().is_none_or(|driver| driver == "local")
-            && (self.driver_opts.is_empty() || options == [("device", "tmpfs"), ("type", "tmpfs")])
-    }
+#[derive(Deserialize)]
+struct ExistingVolume {
+    #[serde(rename = "Driver")]
+    driver: String,
+    #[serde(rename = "Options")]
+    options: Option<BTreeMap<String, String>>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-struct VolumeOptions {
-    subpath: Option<String>,
+/// These options give a new, empty memory disk, which shares no files with another mount.
+fn in_memory(driver: Option<&str>, options: Option<&BTreeMap<String, String>>) -> bool {
+    driver.is_none_or(|driver| driver == "local")
+        && options.is_some_and(|options| {
+            ["type", "device"].iter().all(|name| options.get(*name).is_some_and(|value| value == "tmpfs"))
+                && options.iter().all(|(name, value)| match name.as_str() {
+                    "type" | "device" => true,
+                    "o" => value.split(',').all(|option| ["size=", "mode=", "uid=", "gid="].iter().any(|known| option.starts_with(known))),
+                    _ => false,
+                })
+        })
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Deserialize)]
 struct Volume {
     #[serde(rename = "type")]
     kind: String,
@@ -721,14 +763,6 @@ struct Volume {
     target: String,
     #[serde(default)]
     read_only: bool,
-    volume: Option<VolumeOptions>,
-}
-
-impl Volume {
-    /// The mount is a part of a volume. The copy step would use the full volume.
-    fn is_partial(&self) -> bool {
-        self.volume.as_ref().is_some_and(|options| options.subpath.as_deref().is_some_and(|path| !path.is_empty()))
-    }
 }
 
 #[derive(Deserialize)]
@@ -746,108 +780,97 @@ struct Container {
 impl Project {
     /// The writable data of the Linchpin services. Unknown writable data is refused, because a
     /// rollback would not restore it.
-    fn data(&self) -> Result<Vec<(String, Volume)>, Error> {
-        let mut found = Vec::new();
+    fn data(&self) -> Result<Data, Error> {
+        let mut folders = Vec::new();
         for name in ["app", "auth", "plugins", "share"] {
             for volume in self.services.get(name).map(|service| service.volumes.as_slice()).unwrap_or_default() {
                 let place = (name, volume.target.as_str());
                 if volume.read_only || volume.kind == "tmpfs" || NOT_COPIED.contains(&place) {
                     continue;
                 }
-                let mut volume = volume.clone();
-                match volume.kind.as_str() {
-                    "volume" => {
-                        let named = self.volumes.get(&volume.source).ok_or(Error::Stack("a data volume has no name"))?;
-                        if volume.is_partial() || !named.is_separate() || !named.driver_opts.is_empty() {
-                            return Err(Error::Stack("a data volume must be a complete, local Docker volume with no options"));
-                        }
-                        volume.source = named.name.clone();
-                    }
-                    "bind" => (),
-                    _ => return Err(Error::Stack("a data folder has an unknown type")),
-                }
-                if !DATA.contains(&place) || volume.source.is_empty() || volume.source.contains(',') {
+                if !DATA.contains(&place) {
                     return Err(Error::Stack("a service has writable data that a rollback cannot restore"));
                 }
-                found.push((name.to_owned(), volume));
+                // A Docker volume can be a part or a second name of other data.
+                let folder = if volume.kind == "bind" { Path::new(&volume.source).canonicalize().ok() } else { None };
+                let folder = folder.as_deref().and_then(Path::to_str).filter(|folder| !folder.contains(','));
+                folders.push((name.to_owned(), folder.ok_or(Error::Stack("the data of a service is not in a folder"))?.to_owned()));
             }
         }
-        for name in ["auth", "plugins"] {
-            if !found.iter().any(|(service, _)| service == name) {
-                return Err(Error::Stack("the data of a service was not found"));
-            }
+        if ["auth", "plugins"].iter().all(|name| folders.iter().any(|(service, _)| service == name)) {
+            Ok(Data { project: self.name.clone(), folders })
+        } else {
+            Err(Error::Stack("the data of a service was not found"))
         }
-        Ok(found)
     }
 
     /// The vault key and the plain-text CanLII key must be outside the copied data, also when the
-    /// configuration gives them another place.
-    fn check_key_places(&self) -> Result<(), Error> {
+    /// configuration gives them another place. The result is the memory volume of the CanLII key.
+    fn check_key_places(&self) -> Result<Option<&str>, Error> {
         let plugins = self.services.get("plugins").ok_or(Error::Stack("a Linchpin service is absent"))?;
         let read = || -> Option<KeyPlaces> {
             // The service reads its first argument. With one argument, there is no doubt.
             let (None, Some([path])) = (&plugins.entrypoint, plugins.command.as_deref()) else { return None };
-            match plugins.place(Path::new(path))? {
-                (_, Place::Folder(file)) => serde_json::from_slice(&fs::read(file).ok()?).ok(),
-                _ => None,
-            }
+            serde_json::from_slice(&fs::read(plugins.place(Path::new(path))?.1).ok()?).ok()
         };
         let places = read().ok_or(Error::Stack("the plugin service configuration cannot be read"))?;
         // Without a value, the vault key is beside the database.
         let vault = places.vault_key_file.ok_or(Error::Stack("vault_key_file is not set, so the vault key is in the plugin data"))?;
         let data = self.data()?;
         let separate = |path: &Path| {
-            plugins.place(path).is_some_and(|(target, place)| {
-                NOT_COPIED.contains(&("plugins", target))
-                    && match &place {
-                        Place::Folder(_) => true,
-                        Place::Volume(name) => self.volumes.get(*name).is_some_and(NamedVolume::is_separate),
-                    }
-                    && data.iter().all(|(_, volume)| match (&place, volume.kind.as_str()) {
-                        (Place::Folder(key), "bind") => Path::new(&volume.source).canonicalize().is_ok_and(|copied| !key.starts_with(copied)),
-                        (Place::Volume(name), "volume") => self.volumes.get(*name).is_some_and(|key| key.name != volume.source),
-                        // `is_separate` is true for both, so a folder and a volume share nothing.
-                        _ => true,
-                    })
+            plugins.place(path).is_some_and(|(target, key)| {
+                NOT_COPIED.contains(&("plugins", target)) && data.folders.iter().all(|(_, copied)| !key.starts_with(copied))
             })
         };
-        if separate(&vault) && places.canlii_key_mount.as_deref().is_none_or(separate) {
-            Ok(())
-        } else {
-            Err(Error::Stack("a plugin key is in the data that an update copies"))
+        let inside = Error::Stack("a plugin key is in the data that an update copies");
+        if !separate(&vault) {
+            return Err(inside);
+        }
+        match places.canlii_key_mount.as_deref() {
+            None => Ok(None),
+            Some(path) if separate(path) => Ok(None),
+            Some(path) => plugins
+                .memory(path)
+                .and_then(|source| self.volumes.get(source))
+                .filter(|volume| volume.is_memory())
+                .map(|volume| Some(volume.name.as_str()))
+                .ok_or(inside),
         }
     }
 }
 
-/// Where a path in a container is on this computer.
-enum Place<'a> {
-    Folder(PathBuf),
-    Volume(&'a str),
+impl NamedVolume {
+    fn is_memory(&self) -> bool {
+        !self.external && in_memory(self.driver.as_deref(), self.driver_opts.as_ref())
+    }
 }
 
 impl Service {
-    /// The mount that a container path uses, and its place. A symbolic link or `..` is refused,
-    /// because it can have another meaning inside the container.
-    fn place(&self, path: &Path) -> Option<(&str, Place<'_>)> {
+    /// The mount that a container path uses. Docker uses the most specific mount.
+    fn mount(&self, path: &Path) -> Option<&Volume> {
+        self.volumes.iter().filter(|volume| path.starts_with(&volume.target)).max_by_key(|volume| volume.target.len())
+    }
+
+    /// The volume that is mounted at this path. A path below it could go through a symbolic link.
+    fn memory(&self, path: &Path) -> Option<&str> {
+        let volume = self.mount(path)?;
+        (volume.kind == "volume" && path == Path::new(&volume.target) && NOT_COPIED.contains(&("plugins", &volume.target))).then_some(&volume.source)
+    }
+
+    /// The mount and the place on this computer of a path in a mounted folder. A symbolic link or
+    /// `..` is refused, because it can have another meaning inside the container.
+    fn place(&self, path: &Path) -> Option<(&str, PathBuf)> {
         if !path.is_absolute() || !path.components().all(|part| matches!(part, Component::RootDir | Component::Normal(_))) {
             return None;
         }
-        // Docker uses the most specific mount.
-        let volume = self.volumes.iter().filter(|volume| path.starts_with(&volume.target)).max_by_key(|volume| volume.target.len())?;
-        let place = match volume.kind.as_str() {
-            "volume" => Place::Volume(&volume.source),
-            "bind" => {
-                let mut place = Path::new(&volume.source).canonicalize().ok()?;
-                for part in path.strip_prefix(&volume.target).ok()? {
-                    place.push(part);
-                    if place.is_symlink() {
-                        return None;
-                    }
-                }
-                Place::Folder(place)
+        let volume = self.mount(path).filter(|volume| volume.kind == "bind")?;
+        let mut place = Path::new(&volume.source).canonicalize().ok()?;
+        for part in path.strip_prefix(&volume.target).ok()? {
+            place.push(part);
+            if place.is_symlink() {
+                return None;
             }
-            _ => return None,
-        };
+        }
         Some((&volume.target, place))
     }
 }

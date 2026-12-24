@@ -148,10 +148,10 @@ class Rehearsal:
         if only_tool:
             # Compose still runs and holds the lock, so `recover` must wait for its end.
             assert "is active" in self.tool("recover", self.stack, code=1)
-            deadline = time.monotonic() + 300
-            while subprocess.run(["flock", "--nonblock", str(self.stack / ".release/stack.lock"), "true"]).returncode:
-                assert time.monotonic() < deadline, "the lock was not released"
-                time.sleep(0.5)
+        deadline = time.monotonic() + 300
+        while subprocess.run(["flock", "--nonblock", str(self.stack / ".release/stack.lock"), "true"]).returncode:
+            assert time.monotonic() < deadline, "the lock was not released"
+            time.sleep(0.5)
 
     def steps(self):
         port = self.args.port
