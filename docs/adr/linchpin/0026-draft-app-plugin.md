@@ -23,6 +23,11 @@ now leaves the hand-off to Sign out of the first release. Decision 8 now lets a
 release include content before a lawyer reviews it. The operator accepts this
 amendment by approving its PR.
 
+**Amended a fifth time:** 2026-12-24, on the operator's instruction. Decision 9
+now puts the details that documents share in the left panel and the details of one
+document in the right panel. The operator accepts this amendment by approving its
+PR.
+
 **Date:** 2026-12-22
 
 **Issue:** lawyerlabs/linchpin-ops#80, part of lawyerlabs/linchpin-ops#79
@@ -291,9 +296,20 @@ This narrows ADR 0014 decision 5 for one page.
   accepted this for now. All tasks outside the canvas must work with only a
   keyboard.
 - If the editor cannot start, the page says so and still offers the Word file.
-- The right panel is server-rendered HTML with the document's fields. After Apply,
-  the editor opens the new revision. **Known limit:** this clears the Undo history
-  and the cursor position. Updates while staff type are not in the first release.
+- Two side panels hold the document's fields. Both are server-rendered HTML, and
+  staff can close each one.
+  - **Left, shared details:** the values that a saved proceeding supplies: court,
+    court location, file number, parties and lawyers.
+  - **Right, document details:** the other fields of this document, its answers and
+    its suggested paragraphs.
+- The left panel changes only the open document. It says so, because decision 6
+  copies the proceeding's values into each document.
+- One **Apply** command, in the page header, applies both panels as one revision.
+  If a value is refused, the page names the field and the panel, and opens that
+  panel. If staff close a panel, its unsaved values stay.
+- After Apply, the editor opens the new revision. **Known limit:** this clears the
+  Undo history and the cursor position. Updates while staff type are not in the
+  first release.
 
 ### 10. What the browser can store
 

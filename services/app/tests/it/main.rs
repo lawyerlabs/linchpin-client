@@ -19,6 +19,7 @@ mod firm_details;
 mod plugin_pages;
 mod plugins;
 mod sign_drafts;
+mod sign_lists;
 mod sign_poller;
 mod sign_records;
 
@@ -334,20 +335,20 @@ async fn staff_shell_routes_and_profile_plan_entry() {
         assert!(!body.contains("<span class=\"brand\""), "{path}");
         assert!(body.contains(&format!("href=\"{active}\" aria-current=\"page\"")), "{path}");
         let rail = body.split("</nav>").next().unwrap();
-        let positions: Vec<_> = [">Home</span>", ">Sign</span>", ">Share</span>", ">Settings</span>", ">Profile</span>", ">Sign out</span>"]
+        let positions: Vec<_> = [">Home</span>", ">Sign</span>", ">Share</span>", ">Settings</span>", ">Profile</span>"]
             .iter()
             .map(|label| rail.find(label).unwrap())
             .collect();
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
         // Staff: no Admin link in the rail.
         assert!(!rail.contains("/app/admin"), "staff rail must not show /app/admin at {path}");
-        assert!(body.contains("<summary>Start a task</summary>") || body.contains("<summary>Go to</summary>"));
-        assert!(body.contains("<h2>Workspace</h2>") && body.contains("<h2>Tools</h2>"));
-        if matches!(path, "/app/" | "/app/settings" | "/app/profile") {
-            assert!(body.contains("<ul class=\"workspace-items\">"), "{path}");
-            assert!(body.contains("<a class=\"workspace-item\""), "{path}");
-        }
-        assert!(body.contains("<summary>Ask Assistant</summary>") && body.contains("Assistant is currently unavailable."));
+        // Sign-out lives on Profile; the rail link only opened the account page.
+        assert!(!rail.contains("Sign out"), "{path}");
+        // A page shows a side panel only when it has content for one.
+        assert!(!body.contains("product-panel"), "no empty panel at {path}");
+        assert!(!body.contains("Ask Assistant"), "no placeholder tab at {path}");
+        let expected = if matches!(path, "/app/sign" | "/app/share") { "data-rail=\"closed\"" } else { "data-rail=\"open\"" };
+        assert!(rail.contains(expected), "{path}");
         if path == "/app/profile" {
             // Staff profile page must NOT show the Plan & usage link.
             assert!(!body.contains("href=\"/app/admin\">Settings"), "staff profile must not link to admin");
@@ -449,10 +450,11 @@ async fn home_names_products_that_are_not_set_up() {
     };
     let none = get(make_state(true)).await;
     assert!(none.contains("Share is not set up on this server.") && none.contains("Sign is not set up on this server."));
-    assert_eq!(none.matches("<span>Not set up on this server</span>").count(), 2, "the task cards must agree");
-    assert!(!none.contains(">Share files</a>") && !none.contains(">Request signatures</a>"));
+    assert!(!none.contains("Share files") && !none.contains("Request signatures"), "no task for a product that is not set up");
     let sign = get(sign_relay::state(Ok(Reply { status: 200, body: b"{}".to_vec() })).0).await;
-    assert!(sign.contains(">Request signatures</a>") && !sign.contains("Sign is not set up"));
+    assert!(
+        sign.contains("<a class=\"workspace-item\" href=\"/app/sign\"><strong>Request signatures</strong>") && !sign.contains("Sign is not set up")
+    );
 }
 
 /// Without sign-in email a new member cannot sign in, so the pages say it.
@@ -510,8 +512,7 @@ async fn sign_configured_serves_workspace_and_module() {
     let at = |needle: &str| body.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
     assert!(at("<summary>Request</summary>") < at("<summary>Document</summary>"));
     assert!(at("<summary>Document</summary>") < at("id=\"sign-thumbnails\""));
-    assert!(at("id=\"sign-thumbnails\"") < at("id=\"sign-draft-controls\""));
-    assert!(body.contains("id=\"sign-refresh\"") && body.contains("id=\"sign-drafts\""));
+    assert!(!body.contains("id=\"sign-drafts\"") && !body.contains("id=\"sign-records\""), "saved work is listed on its own pages");
     assert!(body.contains("data-workspace-name=\"Sign\"") && !body.contains("<summary>Drafts</summary>"));
     assert!(body.contains("role=\"group\" aria-label=\"Field placement canvas\"") && !body.contains("role=\"application\""));
     assert!(!body.contains("not available yet"));
@@ -779,7 +780,10 @@ async fn admin_sections_require_admin() {
             .unwrap();
         assert_eq!(r.status(), StatusCode::OK, "admin on {path}");
         let body = String::from_utf8(axum::body::to_bytes(r.into_body(), 65536).await.unwrap().to_vec()).unwrap();
-        assert!(body.contains("<nav aria-label=\"Admin sections\">"), "nav on {path}");
+        let main = body.split_once("<main").unwrap().1;
+        assert!(body.contains("<nav aria-label=\"Admin sections\">") && !main.contains("Admin sections"), "sections in the rail on {path}");
+        assert!(body.contains("href=\"/app/settings\" class=\"rail-active\""), "Settings stays marked on {path}");
+        assert!(body.contains(&format!("href=\"{path}\" aria-current=\"page\"")), "{path}");
         for other in paths {
             assert!(body.contains(&format!("href=\"{other}\"")), "nav link {other} on {path}");
         }
@@ -2407,7 +2411,7 @@ mod sign_relay {
 
     pub(super) struct Auth {
         exchange: Mutex<Option<AuthResult<SignIdentity>>>,
-        refusal: Mutex<Option<(SignOperation, Phase, AdmissionError)>>,
+        pub(super) refusal: Mutex<Option<(SignOperation, Phase, AdmissionError)>>,
         calls: Mutex<Vec<(SignOperation, Phase, String, String)>>,
     }
 
@@ -2960,7 +2964,7 @@ mod destination_shell {
         store.set_firm_name("<img src=x onerror=alert(1)> & Co", ADMIN_ID).unwrap();
         let (_, body) = send(state(Arc::new(StaffStub), Some(store)), sign_get("/app/profile")).await;
         assert!(body.contains("&lt;img src=x onerror=alert(1)&gt; &amp; Co"), "{body}");
-        assert!(body.contains("<p class=\"workspace-firm\">&lt;img src=x onerror=alert(1)&gt; &amp; Co</p>"), "{body}");
+        assert!(body.contains("<p class=\"firm-name\">&lt;img src=x onerror=alert(1)&gt; &amp; Co</p>"), "{body}");
         assert!(!body.contains("<img src=x"), "firm name must be escaped");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2970,7 +2974,7 @@ mod destination_shell {
         let (store, dir) = store();
         std::fs::write(dir.join("firm-settings.bin"), b"not a record").unwrap();
         let (_, body) = send(state(Arc::new(StaffStub), Some(store)), sign_get("/app/profile")).await;
-        assert!(body.contains("<p class=\"workspace-firm\">Firm name unavailable</p>"), "{body}");
+        assert!(body.contains("<p class=\"firm-name\">Firm name unavailable</p>"), "{body}");
         assert!(!body.contains("Firm name not set"));
         std::fs::remove_dir_all(&dir).unwrap();
     }

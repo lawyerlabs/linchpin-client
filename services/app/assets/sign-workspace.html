@@ -3,7 +3,7 @@
 <!-- maxlength on title and message mirrors MAX_TITLE_CHARS and MAX_MESSAGE_CHARS in sign-module/src/package.rs. -->
 <section id="sign-workspace" hidden>
   <div class="product-grid sign-product-grid" data-workspace-name="Sign">
-  <section class="product-panel product-workspace" aria-label="Workspace">
+  <section class="product-panel product-workspace" data-panel-name="Request setup" aria-label="Workspace">
   <h2>Workspace</h2>
   <fieldset id="sign-editor" data-product-tabs="sign-workspace" aria-label="Sign workspace views">
     <details open data-product-tab><summary>Request</summary>
@@ -46,11 +46,7 @@
       <div id="sign-page-list"></div>
       <button type="button" id="sign-thumb-next">Next page</button>
     </nav>
-    <p>Drafts are saved to the Linchpin API when you choose Save draft. They are not stored on this device.</p>
-    <fieldset id="sign-draft-controls"><legend>Open a saved draft</legend>
-      <button type="button" id="sign-refresh">Refresh drafts</button>
-      <ul id="sign-drafts" aria-label="Saved drafts"></ul>
-    </fieldset>
+    <p>Save draft keeps this request on your firm's server. It is not stored on this device. Find it again in Drafts.</p>
     </details>
   </fieldset>
   <p id="sign-destination">Loading destination…</p>
@@ -68,11 +64,6 @@
     <button type="button" id="sign-invitations" hidden>Send pending invitations</button>
     <p id="sign-lifecycle" role="status" aria-live="polite"></p>
     <button type="button" id="sign-copy-resend" hidden>Send completed copy again</button>
-    <section aria-label="Filed records">
-      <h2>Filed records</h2>
-      <button type="button" id="sign-records-refresh">Refresh filed records</button>
-      <ul id="sign-records" aria-label="Filed records"></ul>
-    </section>
     <p id="sign-empty-instruction">Select a PDF to view its pages and place fields.</p>
     <section id="sign-viewer" hidden aria-labelledby="sign-page-label" tabindex="-1">
       <p><button type="button" id="sign-prev">Previous page</button> <span id="sign-page-numbers" role="group" aria-label="Pages"></span> <span id="sign-page-label"></span> <button type="button" id="sign-next">Next page</button></p>
@@ -106,7 +97,6 @@
     <p><button type="button" id="sign-send">Send</button> <button type="button" id="sign-edit">Edit request</button></p>
   </section>
   </details>
-  <details class="assistant" data-product-tab><summary>Ask Assistant</summary><p>Assistant is currently unavailable.</p></details>
   </section></div>
 </section>
 <p id="sign-status" role="status" aria-live="polite"></p>

@@ -288,6 +288,9 @@ pub fn routes(state: AppState) -> Router {
         .route("/app/admin/{product}/activate", post(activate).layer(DefaultBodyLimit::max(8192)))
         .merge(capture::routes(state.clone()))
         .route("/app/sign", get(sign_frame))
+        .route("/app/sign/drafts", get(sign::lists::drafts).post(sign::lists::drafts_filtered).layer(DefaultBodyLimit::max(4096)))
+        .route("/app/sign/records", get(sign::lists::records).post(sign::lists::records_filtered).layer(DefaultBodyLimit::max(4096)))
+        .route("/app/sign/records/{id}/delete", get(sign::lists::delete_confirm).post(sign::lists::delete).layer(DefaultBodyLimit::max(1024)))
         .route("/app/sign/boot.js", get(sign_asset))
         .route("/app/sign/sign.js", get(sign_asset))
         .route("/app/sign/sign_bg.wasm", get(sign_asset))
@@ -499,17 +502,19 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let shell = Shell::read(&s).await;
     let mut tasks = String::new();
     let mut missing = String::new();
-    for (set_up, link, name) in
-        [(shell.share, "<a href=\"/app/share\">Share files</a> ", "Share"), (shell.sign, "<a href=\"/app/sign\">Request signatures</a>", "Sign")]
-    {
+    for (set_up, href, label, hint, name) in [
+        (shell.share, "/app/share", "Share files", "Send a protected link", "Share"),
+        (shell.sign, "/app/sign", "Request signatures", "Prepare a document for signing", "Sign"),
+    ] {
         if set_up {
-            tasks.push_str(link);
+            tasks.push_str(&format!("<li><a class=\"workspace-item\" href=\"{href}\"><strong>{label}</strong><span>{hint}</span></a></li>"));
         } else {
             missing.push_str(&format!("<p class=\"muted\">{name} is not set up on this server.</p>"));
         }
     }
-    let main = format!("<h1>Linchpin</h1><h2>What do you want to do?</h2><p>{tasks}</p>{missing}");
-    let main = product_grid("Start a task", &main, &shell, s.capture.as_ref().map(|_| capture::Tool::Shortcut));
+    let tasks = if tasks.is_empty() { tasks } else { format!("<ul class=\"workspace-items\">{tasks}</ul>") };
+    let main = format!("<h1>Linchpin</h1><h2>What do you want to do?</h2>{tasks}{missing}");
+    let main = product_grid(&main, s.capture.as_ref().map(|_| capture::Tool::Shortcut));
     let response = page(StatusCode::OK, "Home", "home", &shell, &main);
     navigation(response, &headers, &session_tag(&token))
 }
@@ -686,7 +691,7 @@ fn share_compose(public_origin: &str, tag: &str) -> String {
          <section id=\"share-compose\" hidden data-public-origin=\"{origin}\" data-session-tag=\"{tag}\">\
          <form id=\"share-form\" data-guard data-review-form>\
          <div class=\"product-grid\" data-workspace-name=\"Share\">\
-         <section class=\"product-panel product-workspace\" aria-label=\"Share workspace\" data-product-tabs=\"share-workspace\"><h2>Workspace</h2>\
+         <section class=\"product-panel product-workspace\" data-panel-name=\"Share setup\" aria-label=\"Share workspace\" data-product-tabs=\"share-workspace\"><h2>Workspace</h2>\
          <details open data-product-tab><summary>Share setup</summary>\
          <p><label for=\"share-note\">Message to recipients (optional)</label><br><textarea id=\"share-note\" rows=\"4\"></textarea></p>\
          </details>\
@@ -720,7 +725,6 @@ fn share_compose(public_origin: &str, tag: &str) -> String {
          <p><input type=\"checkbox\" id=\"share-password-on\" checked> <label for=\"share-password-on\">Protect it with a generated password</label></p>\
          <p id=\"share-password-warning\" hidden>Without a password, email security scanners may open this message before your recipient, and your email provider can read it.</p>\
          </details>\
-         <details class=\"assistant\" data-product-tab><summary>Ask Assistant</summary><p>Assistant is currently unavailable.</p></details>\
          </section></div></form></section>\
          <section id=\"share-reviewed\" hidden aria-labelledby=\"share-reviewed-h\">\
          <h2 id=\"share-reviewed-h\">Review</h2>\
@@ -978,16 +982,12 @@ type Observation = Result<PlanSnapshot, PlanBridgeError>;
 /// Settings directory only: no editable forms and no downstream service
 /// fanout beyond the local firm-name read.
 /// Render the Settings directory after auth has already been resolved.
-/// `current` is the request path; exactly one current marker is emitted for
-/// that URL (rail Settings on `/app/settings`, admin-nav Settings on
-/// `/app/admin`), so the two aliases never mark each other's link current.
+/// `current` is the request path. The rail marks exactly one link current for
+/// that URL, so `/app/settings` and `/app/admin` never mark each other's link.
 async fn render_admin_directory(s: &AppState, headers: &HeaderMap, token: String, current: &str) -> Response {
     let firm = read_firm_name(s).await;
-    let main = format!("<h1>Settings</h1>{}{}", admin_nav(current), settings_directory(s, &firm));
-    // Exactly one current marker, for the actual URL: the rail Settings link
-    // on /app/settings, the admin-nav Settings link on /app/admin.
-    let rail_current = if current == "/app/settings" { "settings" } else { "admin" };
-    navigation(page(StatusCode::OK, "Settings", rail_current, &Shell::new(s, firm), &main), headers, &session_tag(&token))
+    let main = format!("<h1>Settings</h1>{}", settings_directory(s, &firm));
+    navigation(page(StatusCode::OK, "Settings", current, &Shell::new(s, firm), &main), headers, &session_tag(&token))
 }
 
 async fn admin_directory(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -1010,8 +1010,8 @@ async fn admin_firm(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let firm = read_firm_name(&s).await;
     let details = firm_details::section(&s).await;
     let body = format!("{}{}{}", firm_settings_section_html(&firm, None, ""), details, firm_info_section_html(&s));
-    let main = format!("<h1>Firm details</h1>{}{body}", admin_nav("/app/admin/firm"));
-    navigation(page(StatusCode::OK, "Firm details", "admin", &Shell::new(&s, firm), &main), &headers, &session_tag(&token))
+    let main = format!("<h1>Firm details</h1>{body}");
+    navigation(page(StatusCode::OK, "Firm details", "/app/admin/firm", &Shell::new(&s, firm), &main), &headers, &session_tag(&token))
 }
 
 async fn admin_plan(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -1052,15 +1052,25 @@ struct Shell {
     /// This server can share files, and request signatures.
     share: bool,
     sign: bool,
+    /// Sign keeps saved drafts, and filed records, on this server.
+    drafts: bool,
+    records: bool,
 }
 
 impl Shell {
     fn guest() -> Self {
-        Self { firm: FirmName::NotConfigured, plugins: false, share: false, sign: false }
+        Self { firm: FirmName::NotConfigured, plugins: false, share: false, sign: false, drafts: false, records: false }
     }
 
     fn new(s: &AppState, firm: FirmName) -> Self {
-        Self { firm, plugins: s.plugins.as_ref().is_some_and(|plugins| plugins.staff_visible()), share: s.share.is_some(), sign: s.sign.is_some() }
+        Self {
+            firm,
+            plugins: s.plugins.as_ref().is_some_and(|plugins| plugins.staff_visible()),
+            share: s.share.is_some(),
+            sign: s.sign.is_some(),
+            drafts: s.sign.as_ref().is_some_and(|sign| sign.drafts.is_some()),
+            records: s.sign.as_ref().is_some_and(|sign| sign.records.is_some()),
+        }
     }
 
     async fn read(s: &AppState) -> Self {
@@ -1125,10 +1135,9 @@ fn onboarding_checklist_html(s: &AppState, firm: &FirmName) -> String {
         .map(|(href, label, status)| format!("<li><a href=\"{href}\">{label}</a> <span class=\"status\">{status}</span></li>"))
         .collect();
     format!(
-        "<h1>Get started with Linchpin</h1>{}<p>Use this checklist to set up your firm. Start with Firm details and People.</p>\
+        "<h1>Get started with Linchpin</h1><p>Use this checklist to set up your firm. Start with Firm details and People.</p>\
          <p class=\"muted\">Each status shows the settings on this server. It does not confirm that a service works.</p>\
-         <ol aria-label=\"Firm setup checklist\">{items}</ol>",
-        admin_nav("/app/admin/onboarding")
+         <ol aria-label=\"Firm setup checklist\">{items}</ol>"
     )
 }
 
@@ -1139,10 +1148,11 @@ async fn admin_onboarding(State(s): State<AppState>, headers: HeaderMap) -> Resp
         Err(response) => return *response,
     };
     let shell = Shell::read(&s).await;
-    let response = page(StatusCode::OK, "Get started", "admin", &shell, &onboarding_checklist_html(&s, &read_firm_name(&s).await));
+    let response = page(StatusCode::OK, "Get started", "/app/admin/onboarding", &shell, &onboarding_checklist_html(&s, &read_firm_name(&s).await));
     navigation(response, &headers, &session_tag(&token))
 }
 
+/// Settings sections, shown below Settings in the open rail. Only pages behind `admin_gate` render it.
 fn admin_nav(current: &str) -> String {
     let link = |href: &str, label: &str| {
         let here = if href == current { " aria-current=\"page\"" } else { "" };
@@ -1150,7 +1160,7 @@ fn admin_nav(current: &str) -> String {
     };
     format!(
         "<nav aria-label=\"Admin sections\"><ul>{}{}{}{}{}{}{}{}{}{}{}</ul></nav>",
-        link("/app/admin", "Settings"),
+        link("/app/admin", "All settings"),
         link("/app/admin/onboarding", "Get started"),
         link("/app/admin/firm", "Firm details"),
         link("/app/admin/people", "People"),
@@ -1170,8 +1180,8 @@ async fn admin_section(s: AppState, headers: HeaderMap, current: &str, title: &s
         Err(r) => return *r,
     };
     let shell = Shell::read(&s).await;
-    let main = format!("<h1>{title}</h1>{}{body}", admin_nav(current));
-    navigation(page(StatusCode::OK, title, "admin", &shell, &main), &headers, &session_tag(&token))
+    let main = format!("<h1>{title}</h1>{body}");
+    navigation(page(StatusCode::OK, title, current, &shell, &main), &headers, &session_tag(&token))
 }
 
 async fn admin_signing(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -1184,8 +1194,8 @@ async fn admin_signing(State(s): State<AppState>, headers: HeaderMap) -> Respons
     let (destination, destination_checked_at) = read_destination(&s, &headers).await;
     let invite = read_invite_settings(&s).await;
     let body = sign_section_html(&s, &destination, destination_checked_at, &invite);
-    let main = format!("<h1>Signing</h1>{}{body}", admin_nav("/app/admin/signing"));
-    navigation(page(StatusCode::OK, "Signing", "admin", &shell, &main), &headers, &session_tag(&token))
+    let main = format!("<h1>Signing</h1>{body}");
+    navigation(page(StatusCode::OK, "Signing", "/app/admin/signing", &shell, &main), &headers, &session_tag(&token))
 }
 
 async fn admin_sharing(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -1212,10 +1222,9 @@ async fn admin_email(State(s): State<AppState>, headers: HeaderMap) -> Response 
     };
     let warning = sign_in_email_warning(&s).await;
     let main = format!(
-        "<h1>Email</h1>{}<section class=\"card\" aria-labelledby=\"h-email\"><h2 id=\"h-email\">Email</h2>{warning}<p>{mail_state}</p><p>Email settings are not shown or changed on this page.</p></section>",
-        admin_nav("/app/admin/email")
+        "<h1>Email</h1><section class=\"card\" aria-labelledby=\"h-email\"><h2 id=\"h-email\">Email</h2>{warning}<p>{mail_state}</p><p>Email settings are not shown or changed on this page.</p></section>"
     );
-    navigation(page(StatusCode::OK, "Email", "admin", &Shell::read(&s).await, &main), &headers, &session_tag(&token))
+    navigation(page(StatusCode::OK, "Email", "/app/admin/email", &Shell::read(&s).await, &main), &headers, &session_tag(&token))
 }
 
 async fn admin_audit(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -1241,8 +1250,8 @@ async fn admin_system(State(s): State<AppState>, headers: HeaderMap) -> Response
         security_section_html(&s),
         firm_info_section_html(&s)
     );
-    let main = format!("<h1>System</h1>{}{body}", admin_nav("/app/admin/system"));
-    navigation(page(StatusCode::OK, "System", "admin", &shell, &main), &headers, &session_tag(&token))
+    let main = format!("<h1>System</h1>{body}");
+    navigation(page(StatusCode::OK, "System", "/app/admin/system", &shell, &main), &headers, &session_tag(&token))
 }
 
 /// Licence section for a plain page view: form and fingerprint, no operation result.
@@ -1487,7 +1496,7 @@ async fn firm_name(State(s): State<AppState>, headers: HeaderMap, Form(form): Fo
         html_escape(&name),
         html_escape(&name),
     );
-    page(StatusCode::OK, "Admin", "admin", &Shell::new(&s, firm), &body)
+    page(StatusCode::OK, "Admin", "/app/admin/firm", &Shell::new(&s, firm), &body)
 }
 
 /// `POST /app/admin/firm/name/confirm` — step 2: write only with a fresh, one-use token bound to this session and name.
@@ -1589,7 +1598,7 @@ async fn invite_review(State(s): State<AppState>, headers: HeaderMap, Form(form)
         html_escape(&message),
     );
     let firm = read_firm_name(&s).await;
-    page(StatusCode::OK, "Admin", "admin", &Shell::new(&s, firm), &body)
+    page(StatusCode::OK, "Admin", "/app/admin/signing", &Shell::new(&s, firm), &body)
 }
 
 /// `POST /app/admin/sign/invitation/confirm` — step 2 of a save: write only with a fresh, one-use token for these exact values.
@@ -1641,7 +1650,7 @@ async fn invite_reset(State(s): State<AppState>, headers: HeaderMap) -> Response
          <p><button type=\"submit\">Confirm reset</button> <a href=\"/app/admin/signing\">Cancel</a></p></form></section>"
     );
     let firm = read_firm_name(&s).await;
-    page(StatusCode::OK, "Admin", "admin", &Shell::new(&s, firm), &body)
+    page(StatusCode::OK, "Admin", "/app/admin/signing", &Shell::new(&s, firm), &body)
 }
 
 /// `POST /app/admin/sign/invitation/reset/confirm` — step 2 of a reset: restore defaults with a fresh one-use token.
@@ -1698,7 +1707,7 @@ async fn invite_page(s: &AppState, status: StatusCode, typed: Option<(&str, &str
         "<h1>Admin</h1><section class=\"card\" aria-labelledby=\"h-sign\"><h2 id=\"h-sign\">Sign</h2>{}</section>",
         invite_html(&settings, typed, Some(why))
     );
-    page(status, "Admin", "admin", &Shell::new(s, firm), &body)
+    page(status, "Admin", "/app/admin/signing", &Shell::new(s, firm), &body)
 }
 
 /// Success page after a saved invitation change, shown with the current invitation section.
@@ -1710,7 +1719,7 @@ async fn invite_saved(s: &AppState) -> Response {
          <section class=\"card\" aria-labelledby=\"h-sign\"><h2 id=\"h-sign\">Sign</h2>{}</section>",
         invite_html(&settings, None, None)
     );
-    page(StatusCode::OK, "Admin", "admin", &Shell::new(s, firm), &body)
+    page(StatusCode::OK, "Admin", "/app/admin/signing", &Shell::new(s, firm), &body)
 }
 
 /// Reads the firm invitation settings off the async thread.
@@ -1735,14 +1744,14 @@ fn firm_name_saved(s: &AppState, name: &str) -> Response {
          <p><a href=\"/app/admin/firm\">Back to Firm details</a></p>{}",
         firm_settings_section_html(&firm, None, "")
     );
-    page(StatusCode::OK, "Admin", "admin", &Shell::new(s, firm), &body)
+    page(StatusCode::OK, "Admin", "/app/admin/firm", &Shell::new(s, firm), &body)
 }
 
 /// Re-renders only the Firm section with an error. Used for 409/422/503.
 /// Plan, Sign and Security are not read here, so these steps make no remote TLS or destination request.
 fn firm_name_page(s: &AppState, firm: &FirmName, status: StatusCode, error: Option<&str>, submitted: &str) -> Response {
     let body = format!("<h1>Admin</h1>{}", firm_settings_section_html(firm, error, submitted));
-    page(status, "Admin", "admin", &Shell::new(s, firm.clone()), &body)
+    page(status, "Admin", "/app/admin/firm", &Shell::new(s, firm.clone()), &body)
 }
 
 /// Firm name as read for display. Distinguishes unset from unreadable, so a corrupt store never shows as unset.
@@ -2006,7 +2015,7 @@ async fn sign_in_email_warning(s: &AppState) -> &'static str {
 fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Option<LicenceOutcome>, s: &AppState, view: &PageState) -> Response {
     // Plan and licence only. Firm details, Sign, Security and TLS live in
     // their owning sections (/app/admin/firm, /app/admin/signing, /app/admin/system).
-    let mut body = format!("<h1>Plan and usage</h1>{}", admin_nav("/app/admin/plan"));
+    let mut body = String::from("<h1>Plan and usage</h1>");
 
     // Licence section.
     body.push_str("<section class=\"card\" aria-labelledby=\"h-licence\"><h2 id=\"h-licence\">Licence</h2>");
@@ -2047,7 +2056,7 @@ fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Opt
 
     let Some(results) = results else {
         body.push_str("<p>Plan and usage are not configured for this deployment.</p>");
-        return page(status, "Plan and usage", "admin", &Shell::new(s, view.firm.clone()), &body);
+        return page(status, "Plan and usage", "/app/admin/plan", &Shell::new(s, view.firm.clone()), &body);
     };
     for (product, result) in PRODUCTS.into_iter().zip(results) {
         let name = product_name(product);
@@ -2063,7 +2072,7 @@ fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Opt
              <p><button type=\"submit\">Activate {name} receipt</button></p></form></section>"
         ));
     }
-    page(status, "Plan and usage", "admin", &Shell::new(s, view.firm.clone()), &body)
+    page(status, "Plan and usage", "/app/admin/plan", &Shell::new(s, view.firm.clone()), &body)
 }
 
 // ── layout ───────────────────────────────────────────────────────────────────
@@ -2088,11 +2097,41 @@ fn html(status: StatusCode, body: String) -> Response {
         .into_response()
 }
 
-/// The signed-in shell: skip link, workspace switcher, profile, live region
-/// and update prompt around `main`. `current` marks the active switcher link.
+/// Sign's places, shown below Sign in the open rail. The app link itself marks the open request.
+fn sign_nav(current: &str, shell: &Shell) -> String {
+    let link = |href: &str, label: &str| {
+        let here = if href == current { " aria-current=\"page\"" } else { "" };
+        format!("<li><a href=\"{href}\"{here}>{label}</a></li>")
+    };
+    format!(
+        "<nav aria-label=\"Sign\"><ul>{}{}{}</ul></nav>",
+        link("/app/sign", "New request"),
+        link("/app/sign/drafts", "Drafts"),
+        if shell.records { link("/app/sign/records", "Filed records") } else { String::new() },
+    )
+}
+
+/// The signed-in shell: skip link, rail, live region and update prompt around
+/// `main`. `current` names the rail destination: an app id, or an admin path
+/// that also opens the Settings sections. A page behind `admin_gate` passes its
+/// path; an access error passes `admin`, which shows no sections.
 fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &str) -> Response {
-    let link = |id: &str, href: &str, label: &str| {
-        let here = if id == current { " aria-current=\"page\"" } else { "" };
+    let sections = if current.starts_with("/app/admin") || current == "/app/settings" { admin_nav(current) } else { String::new() };
+    let in_settings = !sections.is_empty() || current == "admin";
+    let in_sign = current == "sign" || current.starts_with("/app/sign/");
+    let sign_places = if in_sign && shell.drafts { sign_nav(current, shell) } else { String::new() };
+    // The rail starts open where people look for work, and closed around an open item.
+    let (rail, kind) = if matches!(current, "sign" | "share") { ("closed", "item") } else { ("open", "list") };
+    let link = |id: &str, href: &str, label: &str, places: &str| {
+        let here = if id == current || href == current {
+            " aria-current=\"page\""
+        } else if (id == "settings" && in_settings) || (id == "sign" && in_sign) {
+            " class=\"rail-active\""
+        } else {
+            ""
+        };
+        // The phone bar keeps five destinations; the rest are behind Menu.
+        let extra = if matches!(id, "plugins" | "profile") { " class=\"rail-extra\"" } else { "" };
         // First-party rail glyphs from the approved staff-workspace reference (#338).
         let glyph = match id {
             "home" => r#"<path d="m3 11 9-8 9 8M5 10v11h14V10M10 21v-6h4v6"/>"#,
@@ -2100,12 +2139,11 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
             "share" => r#"<path d="m8 12 8-5m-8 5 8 5"/><circle cx="5" cy="12" r="3"/><circle cx="19" cy="5" r="3"/><circle cx="19" cy="19" r="3"/>"#,
             "plugins" => r#"<path d="M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3"/>"#,
             "settings" => r#"<circle cx="12" cy="12" r="3"/><path d="M10 3h4l1 3 3 1 3 3v4l-3 3-3 1-1 3h-4l-1-3-3-1-3-3v-4l3-3 3-1z"/>"#,
-            "signout" => r#"<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>"#,
             _ => r#"<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>"#,
         };
         format!(
-            "<li><a href=\"{href}\"{here} title=\"{label}\"><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\">{glyph}</svg>\
-             <span class=\"rail-label\">{label}</span></a></li>"
+            "<li{extra}><a href=\"{href}\"{here}><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\">{glyph}</svg>\
+             <span class=\"rail-label\">{label}</span></a>{places}</li>"
         )
     };
     let firm_label = match &shell.firm {
@@ -2114,12 +2152,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
         FirmName::Set(name) => format!("<p class=\"firm-name\">{}</p>", html_escape(name)),
         FirmName::Unavailable => "<p class=\"firm-name\">Firm name unavailable</p>".to_owned(),
     };
-    let body = if main.contains("class=\"product-grid") {
-        main.to_owned()
-    } else {
-        let summary = if current == "home" { "Start a task" } else { "Go to" };
-        product_grid(summary, main, shell, None)
-    };
+    let body = if main.contains("class=\"product-grid") { main.to_owned() } else { product_grid(main, None) };
     html(
         status,
         format!(
@@ -2136,52 +2169,35 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <p id=\"update\" role=\"status\" hidden>A new version is ready. <button type=\"button\" id=\"update-now\">Update now</button></p>\
              <p id=\"net\" role=\"status\"></p>\
              <div class=\"staff-shell\">\
-             <nav class=\"app-rail\" aria-label=\"Linchpin apps\"><img class=\"brand\" src=\"/app/linchpin-favicon.svg\" alt=\"\" aria-hidden=\"true\">\
-             {firm_label}<ul>{}{}{}{}</ul><ul class=\"rail-account\">{}{}{}</ul></nav>\
+             <nav class=\"app-rail\" aria-label=\"Linchpin apps\" data-rail=\"{rail}\" data-rail-kind=\"{kind}\"><div class=\"rail-head\"><img class=\"brand\" src=\"/app/linchpin-favicon.svg\" alt=\"\" aria-hidden=\"true\">\
+             {firm_label}</div><button type=\"button\" class=\"rail-toggle\" hidden><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M4 6h16M4 12h16M4 18h16\"/></svg><span class=\"rail-label\">Menu</span></button>\
+             <ul>{}{}{}{}</ul><ul class=\"rail-account\">{}{}</ul></nav>\
              <main id=\"main\" class=\"product-main\" tabindex=\"-1\">{body}</main>\
              </div></body></html>",
-            link("home", "/app/", "Home"),
-            link("sign", "/app/sign", "Sign"),
-            link("share", "/app/share", "Share"),
-            if shell.plugins { link("plugins", "/app/plugins", "Plugins") } else { String::new() },
-            link("settings", "/app/settings", "Settings"),
-            link("profile", "/app/profile", "Profile"),
-            // Sign-out is a POST form on Auth's account page (`/`), never a GET; Auth clears the session and lands on the signed-out sign-in page.
-            link("signout", "/", "Sign out"),
+            link("home", "/app/", "Home", ""),
+            link("sign", "/app/sign", "Sign", &sign_places),
+            link("share", "/app/share", "Share", ""),
+            if shell.plugins { link("plugins", "/app/plugins", "Plugins", "") } else { String::new() },
+            link("settings", "/app/settings", "Settings", &sections),
+            link("profile", "/app/profile", "Profile", ""),
         ),
     )
 }
 
-/// The product grid Sign and Share use, shared by every other signed-in page.
-/// `summary` labels the Workspace nav; the body keeps the page's only `<h1>`.
-fn product_grid(summary: &str, body: &str, shell: &Shell, capture: Option<capture::Tool>) -> String {
-    let item = |href: &str, label: &str, hint: &str| {
-        format!("<li><a class=\"workspace-item\" href=\"{href}\"><strong>{label}</strong><span>{hint}</span></a></li>")
-    };
-    let items = [
-        item("/app/share", "Share files", if shell.share { "Send a protected link" } else { "Not set up on this server" }),
-        item("/app/sign", "Request signatures", if shell.sign { "Prepare a document for signing" } else { "Not set up on this server" }),
-        if shell.plugins { item("/app/plugins", "Plugins", "Use an approved plugin") } else { String::new() },
-        item("/app/profile", "Account", "Passkeys and sign out"),
-        item("/app/settings", "Settings", "Workspace preferences"),
-    ]
-    .concat();
-    let firm_label = match &shell.firm {
-        FirmName::NotConfigured => String::new(),
-        FirmName::Unset => "<p class=\"workspace-firm\">Firm name not set</p>".to_owned(),
-        FirmName::Set(name) => format!("<p class=\"workspace-firm\">{}</p>", html_escape(name)),
-        FirmName::Unavailable => "<p class=\"workspace-firm\">Firm name unavailable</p>".to_owned(),
-    };
-    let (assistant_action, capture_view, tools_open) = capture.map_or(("", "", ""), capture::Tool::render);
+/// The page frame for a view without its own grid. It has no side panels unless
+/// Capture supplies one; the body keeps the page's only `<h1>`.
+fn product_grid(body: &str, capture: Option<capture::Tool>) -> String {
+    let (action, tools) = capture.map_or((String::new(), String::new()), |tool| {
+        let (action, view, open) = tool.render();
+        (
+            format!("<p>{action}</p>"),
+            format!(
+                "<section class=\"product-panel product-tools\" aria-label=\"Tools\" data-product-tabs=\"tools\"{open}><h2>Tools</h2>{view}</section>"
+            ),
+        )
+    });
     format!(
-        "<div class=\"product-grid\">\
-         <section class=\"product-panel product-workspace\" aria-label=\"Workspace\" data-product-tabs=\"workspace\"><h2>Workspace</h2>{firm_label}\
-         <details open data-product-tab><summary>{summary}</summary><nav aria-label=\"{summary}\"><ul class=\"workspace-items\">{items}</ul></nav></details></section>\
-         <section class=\"product-preview\"><div class=\"product-preview-content\">{body}</div></section>\
-         <section class=\"product-panel product-tools\" aria-label=\"Tools\" data-product-tabs=\"tools\"{tools_open}><h2>Tools</h2>\
-         <details class=\"assistant\" data-product-tab><summary>Ask Assistant</summary><p>Assistant is currently unavailable.</p>{assistant_action}</details>\
-         {capture_view}</section>\
-         </div>"
+        "<div class=\"product-grid\"><section class=\"product-preview\"><div class=\"product-preview-content\">{body}{action}</div></section>{tools}</div>"
     )
 }
 

@@ -384,7 +384,7 @@ async fn details_page(s: &AppState, status: StatusCode, mut view: View) -> Respo
         view.error = view.error.map(|(_, e)| (Target::Add, e));
     }
     let firm = read_firm_name(s).await;
-    page(status, "Firm details", "admin", &Shell::new(s, firm), &format!("<h1>Firm details</h1>{}", render(&view)))
+    page(status, "Firm details", "/app/admin/firm", &Shell::new(s, firm), &format!("<h1>Firm details</h1>{}", render(&view)))
 }
 async fn respond(s: &AppState, result: (StatusCode, View)) -> Response {
     details_page(s, result.0, result.1).await
@@ -407,7 +407,7 @@ async fn confirm_response(s: &AppState, heading: &str, rows: &str, action: &str,
         hidden,
         html_escape(button),
     );
-    page(StatusCode::OK, "Firm details", "admin", &Shell::new(s, firm), &body)
+    page(StatusCode::OK, "Firm details", "/app/admin/firm", &Shell::new(s, firm), &body)
 }
 fn row(label: &str, value: &str) -> String {
     format!("<dt>{label}</dt><dd>{}</dd>", html_escape(value).replace('\n', "<br>"))
