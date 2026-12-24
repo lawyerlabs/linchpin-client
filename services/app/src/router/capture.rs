@@ -24,7 +24,7 @@ async fn frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
     };
     let shell = Shell::read(&s).await;
     let main = if s.capture.is_some() {
-        product_grid("Go to", "<h1>Capture</h1><p>Manage audio retention in the Capture tool.</p>", &shell, Some(Tool::Workspace))
+        product_grid("<h1>Capture</h1><p>Manage audio retention in the Capture tool.</p>", Some(Tool::Workspace))
     } else {
         "<h1>Capture</h1><p>Capture is not available yet.</p>".into()
     };
