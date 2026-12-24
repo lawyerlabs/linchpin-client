@@ -263,8 +263,34 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
         refused(&fixture, Error::Stack(reason), true);
     }
     fixture.write("plugins-config/plugins.json", KEYS);
-    fixture.write("fake.project.json", &project.replace("@STACK@/plugins-vault-key", "@STACK@/plugins-state/vault"));
+    fs::create_dir(fixture.path("plugins-state/vault")).unwrap();
+    fs::create_dir(fixture.path("auth-state/vault")).unwrap();
+    std::os::unix::fs::symlink(fixture.path("plugins-state/vault"), fixture.path("alias")).unwrap();
+    for source in ["plugins-state/vault", "auth-state/vault", "alias"] {
+        fixture.write("fake.project.json", &project.replace("@STACK@/plugins-vault-key", &format!("@STACK@/{source}")));
+        refused(&fixture, Error::Stack(inside), true);
+    }
+    // The mount is the full stack folder, and the key is in the plugin data below it.
+    fixture.write("plugins-config/plugins.json", &KEYS.replace("vault-key/plugin", "vault-key/plugins-state/plugin"));
+    fixture.write("fake.project.json", &project.replace("@STACK@/plugins-vault-key", "@STACK@"));
     refused(&fixture, Error::Stack(inside), true);
+    fixture.write("plugins-config/plugins.json", KEYS);
+    // The service would read another configuration than the one that was checked.
+    let command = r#""command": ["/instance/config/plugins.json"]"#;
+    let config = r#"{"type": "bind", "source": "@STACK@/plugins-config", "target": "/instance/config", "read_only": true}"#;
+    fixture.write("other.json", &KEYS.replace("/instance/vault-key/", "/instance/state/"));
+    for (from, to, reason) in [
+        (command, r#""command": ["/other.json", "/instance/config/plugins.json"]"#.to_owned(), "the plugin service configuration cannot be read"),
+        (command, format!(r#""entrypoint": ["/bin/other"], {command}"#), "the plugin service configuration cannot be read"),
+        (
+            config,
+            format!(r#"{config}, {{"type": "bind", "source": "@STACK@/other.json", "target": "/instance/config/plugins.json", "read_only": true}}"#),
+            inside,
+        ),
+    ] {
+        fixture.write("fake.project.json", &project.replace(from, &to));
+        refused(&fixture, Error::Stack(reason), true);
+    }
     fixture.write("fake.project.json", &project);
     // A schema 3 release has no plugin service image.
     let old = fixture.path("old.json");
@@ -351,4 +377,23 @@ fn recover_after_a_power_loss_during_the_first_installation() {
     assert_eq!(fixture.read("auth-state/users.db"), "users");
     assert!(!fixture.copy_exists() && !fixture.read(".env").contains("LINCHPIN_RELEASE_"));
     assert_eq!(fixture.install(1), Ok(()));
+}
+
+#[test]
+fn a_failed_first_installation_has_no_record_before_its_data_is_restored() {
+    let fixture = Fixture::new();
+    fixture.make_bad(1);
+    fixture.write("fake.fail", "copy restore\n");
+    assert_eq!(fixture.install(1), Err(Error::Interrupted));
+    assert!(fixture.stack.installed().unwrap().is_none() && fixture.copy_exists());
+    fixture.write("fake.fail", "");
+    // The same, with a record that was written before the failure was found.
+    fs::copy(fixture.path("release.json"), fixture.path(".release/installed-release.json")).unwrap();
+    let project = fixture.stack.project(&fixture.stack.installed().unwrap().unwrap()).unwrap();
+    fixture.write("fake.fail", "stop\n");
+    let release = fixture.stack.installed().unwrap().unwrap();
+    assert_eq!(fixture.stack.undo_install(&project.data().unwrap(), image(&release, "auth").unwrap()), Err(Error::Interrupted));
+    fixture.write("fake.fail", "");
+    assert_eq!(fixture.stack.recover(), Ok(Recovered::NotInstalled));
+    assert_eq!(fixture.read("auth-state/users.db"), "users");
 }

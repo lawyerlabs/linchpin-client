@@ -210,12 +210,15 @@ impl Stack {
 
     /// Put back the data from before the first installation. The services stay stopped.
     fn undo_install(&self, live: &[(String, Volume)], image: &str) -> Result<(), Error> {
-        self.compose(&["stop"], START).map_err(|_| Error::Interrupted)?;
-        self.copy(RESTORE, live, image).map_err(|_| Error::Interrupted)?;
+        // With a record of the release, `recover` would start it on data that is not fully restored.
+        // Thus the record must be gone from the disk first.
         match fs::remove_file(self.records().join(INSTALLED)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(Error::Interrupted),
-            _ => self.forget_copy()?,
+            _ => File::open(self.records()).and_then(|records| records.sync_all()).map_err(|_| Error::Interrupted)?,
         }
+        self.compose(&["stop"], START).map_err(|_| Error::Interrupted)?;
+        self.copy(RESTORE, live, image).map_err(|_| Error::Interrupted)?;
+        self.forget_copy()?;
         self.unpin()?;
         let _ = self.copy(DISCARD, live, image);
         Ok(())
@@ -634,6 +637,7 @@ struct Project {
 #[derive(Deserialize)]
 struct Service {
     image: Option<String>,
+    entrypoint: Option<Vec<String>>,
     command: Option<Vec<String>>,
     #[serde(default)]
     volumes: Vec<Volume>,
@@ -711,31 +715,66 @@ impl Project {
     /// configuration gives them another place.
     fn check_key_places(&self) -> Result<(), Error> {
         let plugins = self.services.get("plugins").ok_or(Error::Stack("a Linchpin service is absent"))?;
-        let unread = Error::Stack("the plugin service configuration cannot be read");
         let read = || -> Option<KeyPlaces> {
-            let path = Path::new(plugins.command.as_ref()?.last()?);
-            let volume = plugins.volumes.iter().find(|volume| volume.kind == "bind" && path.starts_with(&volume.target))?;
-            let bytes = fs::read(Path::new(&volume.source).join(path.strip_prefix(&volume.target).ok()?)).ok()?;
-            serde_json::from_slice(&bytes).ok()
+            // The service reads its first argument. With one argument, there is no doubt.
+            let (None, Some([path])) = (&plugins.entrypoint, plugins.command.as_deref()) else { return None };
+            match plugins.place(Path::new(path))? {
+                (_, Place::Folder(file)) => serde_json::from_slice(&fs::read(file).ok()?).ok(),
+                _ => None,
+            }
         };
-        let Some(places) = read() else { return Err(unread) };
+        let places = read().ok_or(Error::Stack("the plugin service configuration cannot be read"))?;
         // Without a value, the vault key is beside the database.
         let vault = places.vault_key_file.ok_or(Error::Stack("vault_key_file is not set, so the vault key is in the plugin data"))?;
-        let excluded = |place: &Path| {
-            let normal = place.is_absolute() && place.components().all(|part| matches!(part, Component::RootDir | Component::Normal(_)));
-            let volume = plugins.volumes.iter().filter(|volume| place.starts_with(&volume.target)).max_by_key(|volume| volume.target.len());
-            let data = plugins.volumes.iter().filter(|volume| DATA.contains(&("plugins", volume.target.as_str())));
-            normal
-                && volume.is_some_and(|volume| {
-                    NOT_COPIED.contains(&("plugins", volume.target.as_str()))
-                        && data.into_iter().all(|data| data.kind != volume.kind || !Path::new(&volume.source).starts_with(&data.source))
-                })
+        let data = self.data()?;
+        let separate = |path: &Path| {
+            plugins.place(path).is_some_and(|(target, place)| {
+                NOT_COPIED.contains(&("plugins", target))
+                    && data.iter().all(|(_, volume)| match (&place, volume.kind.as_str()) {
+                        (Place::Folder(key), "bind") => Path::new(&volume.source).canonicalize().is_ok_and(|copied| !key.starts_with(copied)),
+                        (Place::Volume(name), "volume") => self.volumes.get(*name).is_some_and(|key| key.name != volume.source),
+                        _ => true,
+                    })
+            })
         };
-        if excluded(&vault) && places.canlii_key_mount.as_deref().is_none_or(excluded) {
+        if separate(&vault) && places.canlii_key_mount.as_deref().is_none_or(separate) {
             Ok(())
         } else {
             Err(Error::Stack("a plugin key is in the data that an update copies"))
         }
+    }
+}
+
+/// Where a path in a container is on this computer.
+enum Place<'a> {
+    Folder(PathBuf),
+    Volume(&'a str),
+}
+
+impl Service {
+    /// The mount that a container path uses, and its place. A symbolic link or `..` is refused,
+    /// because it can have another meaning inside the container.
+    fn place(&self, path: &Path) -> Option<(&str, Place<'_>)> {
+        if !path.is_absolute() || !path.components().all(|part| matches!(part, Component::RootDir | Component::Normal(_))) {
+            return None;
+        }
+        // Docker uses the most specific mount.
+        let volume = self.volumes.iter().filter(|volume| path.starts_with(&volume.target)).max_by_key(|volume| volume.target.len())?;
+        let place = match volume.kind.as_str() {
+            "volume" => Place::Volume(&volume.source),
+            "bind" => {
+                let mut place = Path::new(&volume.source).canonicalize().ok()?;
+                for part in path.strip_prefix(&volume.target).ok()? {
+                    place.push(part);
+                    if place.is_symlink() {
+                        return None;
+                    }
+                }
+                Place::Folder(place)
+            }
+            _ => return None,
+        };
+        Some((&volume.target, place))
     }
 }
 

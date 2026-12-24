@@ -8,11 +8,15 @@
 
 `rehearse_release.py` ran on the pilot server (Windows 11, WSL2, Ubuntu 26.04, Docker 29.1.3, Compose 2.40.3), as a separate stack with synthetic schema 4 releases.
 
-The first version of the tool passed each step: install, good update, bad update with rollback, forced stop with `recover`, stop and start. That run compared table structures and marker files, not each saved record.
+Commit `313d50a` passed each step, and each saved record was compared:
 
-An independent review then found defects, and the tool changed. The changed tool passed these steps: a bad first installation restores the data from setup, install, and good update. The run stopped there, because Auth adds an audit record at each start and the script did not permit it. The script is corrected.
+- A bad first installation: the data from setup came back.
+- Install and good update.
+- A bad update that damages the plugin database: the old version and its data came back.
+- A forced stop during an update: `recover` brought back the old version, and the next update passed.
+- Stop and start.
 
-**Not verified:** a complete run of the rehearsal with the final version.
+A second review then found more defects in rare cases, and the tool changed again. The result of the final version is in lawyerlabs/linchpin-client#270.
 
 ## Not done
 
