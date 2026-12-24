@@ -24,6 +24,7 @@ OVERLAY = """
 services:
   edge: &device
     image: ${LINCHPIN_IMAGE}
+    init: true
     entrypoint: [python3, /device.py]
     volumes: [./device.py:/device.py:ro]
   share-edge: *device
@@ -93,7 +94,7 @@ def in_terminal(stack, command, answers):
     if pid == 0:
         os.chdir(stack)
         os.execvp("docker", ["docker", "compose", "run", "--rm", *command])
-    output, answered, answers, end = "", 0, list(answers), time.time() + 120
+    output, answered, answers, end = "", 0, list(answers), time.time() + 300
     while time.time() < end:
         if select.select([terminal], [], [], 1)[0]:
             try:

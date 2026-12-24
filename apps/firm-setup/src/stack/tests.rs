@@ -326,7 +326,7 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
     let memory = "a tmpfs is in a mounted folder, or a mount path is not absolute";
     let plugins = r#""image": "@PLUGINS@", "#;
     let state = r#"{"type": "bind", "source": "@STACK@/plugins-state""#;
-    let known = "services can use only folders, tmpfs and the memory volume of the plugin key";
+    let known = "services can use only folders, tmpfs and Docker volumes in memory";
     for (from, to, reason) in [
         // These can replace the checked plugin configuration.
         (end, format!(r#""secrets": {{"s": {{"file": "@STACK@/edge.conf"}}}}, {end}"#), known),
@@ -360,7 +360,7 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
     fs::create_dir(fixture.path("data")).unwrap();
     assert!(fixture.stack.copy(DISCARD, &live, super::image(&release, "auth").unwrap()).is_err() && fixture.path("data").exists());
     fs::remove_file(fixture.path(".release/rollback")).unwrap();
-    // Only the CanLII key can be in a Docker volume, and that volume must be in memory.
+    // A Docker volume must be in memory, and only the CanLII key can be in it.
     let folder = "the data of a service is not in a folder";
     let options = r#""device": "tmpfs", "o": "size=1m,mode=0700", "type": "tmpfs""#;
     for (from, to, reason) in [
@@ -383,7 +383,7 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
     // Compose would use this older volume and ignore the options in the stack files.
     for found in [r#"[{"Driver": "local", "Options": null}]"#, r#"[{"Driver": "local", "Options": {"device": "/x", "o": "bind", "type": "none"}}]"#] {
         fixture.write("fake.volume", found);
-        refused(&fixture, Error::Stack("the Docker volume of the plugin key is not in memory"), true);
+        refused(&fixture, Error::Stack("a Docker volume of the stack is not in memory"), true);
     }
     fixture.write("fake.volume", &format!(r#"[{{"Driver": "local", "Options": {{{options}}}}}]"#));
     // The mount is the full stack folder, and the key is in the plugin data below it.
@@ -575,6 +575,98 @@ fn the_guided_setup_starts_share_with_the_command_that_is_checked() {
     let compose = include_str!("../../../../deploy/compose/compose.desktop.yaml");
     let indented: String = SHARE_START.replace('$', "$$").lines().map(|line| format!("        {line}\n")).collect();
     assert!(compose.contains(&format!("      - /bin/sh\n      - -c\n      - |\n{indented}    volumes:\n")));
+}
+
+/// The project with the parts that only the guided setup has.
+fn guided(project: &str) -> String {
+    let command = |name: &str| format!(r#""command": ["/instance/config/{name}.json"]"#);
+    let program = |name: &str| format!(r#""entrypoint": ["/opt/linchpin/bin/linchpin-{name}-service"], {}"#, command(name));
+    let sockets = r#"{"type": "volume", "source": "staff-socket", "target": "/run/linchpin-tailscale"}"#;
+    let backup = |name: &str| {
+        format!(
+            r#""{name}": {{"image": "@BACKUP@", "cap_add": ["CHOWN", "DAC_OVERRIDE", "FOWNER"], "volumes": [{sockets},
+            {{"type": "bind", "source": "@STACK@/auth-state", "target": "/data/auth-state"}}]}}, "#
+        )
+    };
+    let init = format!(
+        r#"{}{}"init": {{"image": "@INIT@", "cap_add": ["CHOWN", "SETUID", "SETGID"], "volumes": [{sockets}, "#,
+        backup("backup"),
+        backup("restore")
+    );
+    let volumes = r#""volumes": {"staff-socket": {"name": "test-stack_staff-socket",
+        "driver_opts": {"device": "tmpfs", "o": "size=1m,mode=0755", "type": "tmpfs"}}, "canlii-key""#;
+    with_share(project)
+        .replace(&command("plugins"), &program("plugins"))
+        .replace(&command("draft"), &program("draft"))
+        .replace(r#""init": {"image": "@AUTH@", "volumes": ["#, &init)
+        .replace(r#""edge": {"#, r#""edge": {"hostname": "test", "#)
+        .replace(r#""volumes": {"canlii-key""#, volumes)
+}
+
+fn guided_fixture() -> (Fixture, String) {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.path("share-config")).unwrap();
+    fs::create_dir(fixture.path("share-state")).unwrap();
+    let project = guided(&fixture.read("fake.project.json"));
+    fixture.write("fake.project.json", &project);
+    (fixture, project)
+}
+
+#[test]
+fn the_guided_setup_is_prepared_installed_and_updated() {
+    let (fixture, project) = guided_fixture();
+    let prepare = |images| fixture.stack.prepare_setup(&fixture.release(1), "release-1", &mut Images(images));
+    // Before setup, the configurations do not exist.
+    let config = fixture.read("plugins-config/plugins.json");
+    fs::remove_dir_all(fixture.path("plugins-config")).unwrap();
+    let environment = fixture.read(".env");
+    assert_eq!(prepare(false), Err(Error::Images));
+    fixture.write("fake.project.json", &project.replace("@INIT@", "init:dev"));
+    assert_eq!(prepare(true), Err(Error::Stack("a Linchpin service does not use the signed image")));
+    fixture.write("fake.project.json", &project);
+    assert_eq!(fixture.stack.prepare_setup(&fixture.release(1), "release-2", &mut Images(true)), Err(Error::NotApproved));
+    assert_eq!(fixture.read(".env"), environment);
+    assert_eq!(prepare(true), Ok(()));
+    assert!(fixture.read(".env").contains("LINCHPIN_RELEASE_INIT_IMAGE=") && !fixture.path("fake.running").exists());
+    assert!(fixture.stack.installed().unwrap().is_none());
+
+    fs::create_dir(fixture.path("plugins-config")).unwrap();
+    fixture.write("plugins-config/plugins.json", &config);
+    assert_eq!(fixture.install(1), Ok(()));
+    assert_eq!(prepare(true), Err(Error::AlreadyInstalled));
+    fixture.make_bad(2);
+    assert_eq!(fixture.update(2), Ok(Updated::RolledBack));
+    assert_eq!(fixture.update(3), Ok(Updated::Succeeded));
+    fixture.assert_in_service(3);
+}
+
+#[test]
+fn the_guided_setup_gets_no_other_rights_images_or_volumes() {
+    let (fixture, project) = guided_fixture();
+    let rights = "a service has rights that the tool does not support";
+    let image = "a Linchpin service does not use the signed image";
+    let known = "services can use only folders, tmpfs and Docker volumes in memory";
+    let memory = r#""device": "tmpfs", "o": "size=1m,mode=0755", "type": "tmpfs""#;
+    for (from, to, reason) in [
+        (r#""SETUID""#, r#""SYS_ADMIN""#, rights),
+        (r#""hostname": "test""#, r#""cap_add": ["CHOWN"]"#, rights),
+        ("@BACKUP@", "@AUTH@", image),
+        ("@INIT@", "@APP@", image),
+        (memory, r#""device": "/x", "o": "bind", "type": "none""#, known),
+        ("linchpin-plugins-service", "other", "the plugin service configuration cannot be read"),
+        ("linchpin-draft-service", "other", "the Draft service configuration cannot be read"),
+    ] {
+        assert!(project.contains(from), "{from}");
+        fixture.write("fake.project.json", &project.replace(from, to));
+        assert_eq!(fixture.install(1), Err(Error::Stack(reason)), "{from}");
+    }
+    fixture.write("fake.project.json", &project);
+    // Compose would use this older volume and ignore the options in the stack files.
+    fixture.write("fake.volume-name", "test-stack_staff-socket");
+    fixture.write("fake.volume", r#"[{"Driver": "local", "Options": null}]"#);
+    assert_eq!(fixture.install(1), Err(Error::Stack("a Docker volume of the stack is not in memory")));
+    fixture.write("fake.volume", &format!(r#"[{{"Driver": "local", "Options": {{{memory}}}}}]"#));
+    assert_eq!(fixture.install(1), Ok(()));
 }
 
 #[test]
@@ -782,6 +874,22 @@ fn a_journal_that_cannot_start_does_not_make_the_copy_replace_newer_data() {
     assert_eq!(fixture.stack.recover(), Ok(Recovered::Installed));
     assert_eq!(fixture.read("auth-state/users.db"), "newer");
     assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
+}
+
+#[test]
+fn recover_removes_the_containers_that_an_interrupted_compose_left() {
+    let fixture = Fixture::installed();
+    fixture.make_bad(2);
+    fixture.write("fake.fail", "copy restore\n");
+    assert_eq!(fixture.update(2), Ok(Updated::ManualRecovery));
+    fixture.write("fake.fail", "");
+    // The data must be restored, and then the data did not change.
+    for copied in [true, false] {
+        assert_eq!(fixture.copy_exists(), copied);
+        fixture.write("fake.leftover", "");
+        assert_eq!(fixture.stack.recover(), Ok(Recovered::Installed));
+        fixture.assert_in_service(1);
+    }
 }
 
 #[test]

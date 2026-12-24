@@ -292,7 +292,8 @@ not start on half-restored data. If you ran `docker compose up -d`, run `docker 
 - Share has the Free plan only. This setup has no keys to verify a paid licence.
 - Draft has no editor in the image from this repository. Staff can change the
   details of a document and download the Word file.
-- There is no released image. The first setup builds one from source.
+- There is no published release. The first setup builds an image from source. When a signed
+  release is available, [install it with `linchpin-stack`](RELEASE.md#prepare-the-guided-setup).
 - One checkout runs one stack. For a second stack, use a second checkout with
   other names in `.env`.
 - Docker Desktop on Windows or Mac, a completed Tailscale enrolment, a real

@@ -2,18 +2,43 @@
 
 `linchpin-stack` installs a signed firm release in a Compose stack, and updates it. It runs on Linux and inside WSL. If an update fails, it restores the data and starts the previous release.
 
-> **Warning:** This is not yet a firm installation. No release with the plugin service and the Draft service is published. The guided setup does not use this tool yet. See [Limits](#limits).
+> **Warning:** This is not yet a firm installation. No release with the plugin service and the Draft service is published. See [Limits](#limits).
 
 ## What you need
 
 - Docker Engine and Docker Compose on Linux, or inside WSL on Windows. Docker must use the containerd image store. To check it, run `docker info`. The driver type must be `io.containerd.snapshotter.v1`.
 - An x86-64 computer.
-- A stack folder that setup prepared, with `auth`, `app`, `plugins` and `draft`. For example, the [test stack](DEV.md).
+- A stack folder of the [guided setup](DESKTOP.md) or of the [test stack](DEV.md).
 - A signed release file.
 
 Run the tool as the owner of the stack folder.
 
-## Prepare the stack
+## Prepare the guided setup
+
+Do this in a new stack folder, before you run setup. Setup then runs from the signed images.
+
+1. In `.env`, remove `:compose.build.yaml` from the end of `COMPOSE_FILE`.
+2. Read the release: `linchpin-stack show release.json`. Make sure that the name is correct.
+3. Download and check the images:
+
+   ```sh
+   linchpin-stack prepare <stack folder> release.json --approve <release name>
+   ```
+
+4. Run setup, and answer its questions:
+
+   ```sh
+   docker compose run --rm init
+   ```
+
+   To restore a backup on a new computer, run `docker compose run --rm restore` in its place. If the data of an earlier setup is in Docker volumes, run the `move` command of [Move the data](DESKTOP.md#move-the-data-of-an-earlier-setup) before setup.
+5. [Install](#install) the release.
+
+If the installation fails, the tool removes the `LINCHPIN_RELEASE_` lines from `.env`. To run setup again after that, first run `prepare` again.
+
+After the installation, setup, `admin-link` and `backup` use the images of the installed release. Start and stop the stack with `linchpin-stack`.
+
+## Prepare the test stack
 
 1. Copy `compose.release.yaml` to the stack folder.
 2. In `.env`, add `:compose.release.yaml` to the end of `COMPOSE_FILE`.
@@ -73,7 +98,7 @@ Use this after a power loss during an update, or if the tool tells you to.
 linchpin-stack recover <stack folder>
 ```
 
-The tool restores the data and starts the installed release. If it fails, correct the cause and run it again. The copy stays until the release is healthy.
+The tool restores the data and starts the installed release. It also removes containers that do not run, because an interrupted update can leave two containers of one service. If it fails, correct the cause and run it again. The copy stays until the release is healthy.
 
 If only the tool was stopped, Docker Compose can still run. Then `recover` reports that another command is active. Wait until Docker Compose ends, and run `recover` again.
 
@@ -84,12 +109,13 @@ If the power loss was during the first installation, `recover` restores the data
 ## Limits
 
 - The release comes from a file. The tool does not read the release feed.
-- The stack must have `auth`, `app`, `plugins` and `draft`. The [guided setup](DESKTOP.md) has no plugin service or Draft service yet.
+- The stack must have `auth`, `app`, `plugins` and `draft`.
 - The tool starts each service in the stack files, for example the CanLII backend. It updates only the Linchpin services.
-- It does not use the backup, init or Tailscale images of the release. It only downloads and checks them.
-- Services can use only folders, `tmpfs` and one Docker volume: the CanLII key in memory, as in the test stack. A `tmpfs` cannot be in a mounted folder. The tool refuses other volumes, `secrets`, `configs` and each Compose service field that it does not know.
+- It does not use the Tailscale image of the release. It only downloads and checks it. The stack files pin the Tailscale image that runs.
+- Services can use only folders, `tmpfs` and Docker volumes in memory. A `tmpfs` cannot be in a mounted folder. The tool refuses other volumes, `secrets`, `configs` and each Compose service field that it does not know.
 - No data folder can be in another one, and no other mount can be inside a data folder. No service can use a file in `.release` or mount a folder that contains `.release`, for example the stack folder. Each file and folder that a service uses must exist.
-- `auth`, `app`, `plugins` and `draft` must have the same commands as in the test stack, and keep their data in their data folders. If the stack has a `share` service, it must have the start command of the guided setup and a health check. The data must not contain symbolic links.
+- Only `init`, `backup` and `restore` can have more rights (`cap_add`), and only the rights to change the owner of files.
+- `auth`, `app`, `plugins` and `draft` must have the same commands as in the test stack or the guided setup, and keep their data in their data folders. If the stack has a `share` service, it must have the start command of the guided setup and a health check. The data must not contain symbolic links.
 - It does not make the encrypted firm backup before an update.
 - It does not install WSL or Docker. It does not start WSL after a Windows restart.
 
@@ -101,6 +127,16 @@ The rehearsal uses synthetic data, the public test key and a registry on `127.0.
 cargo build --locked -p linchpin-firm-setup --bin linchpin-stack --features synthetic-release
 (cd deploy/firm/release-signer && go build -o /tmp/release-signer .)
 python3 deploy/compose/tests/rehearse_release.py --signer /tmp/release-signer \
+  --tool "${CARGO_TARGET_DIR:-target}/debug/linchpin-stack"
+```
+
+To rehearse the guided setup, first build its images. The two Tailscale devices are synthetic.
+
+```sh
+for role in app auth share init backup plugins draft; do
+  docker build -f deploy/firm/Dockerfile --target $role -t local/linchpin-role/$role:guided .
+done
+python3 deploy/compose/tests/rehearse_guided_release.py --signer /tmp/release-signer \
   --tool "${CARGO_TARGET_DIR:-target}/debug/linchpin-stack"
 ```
 

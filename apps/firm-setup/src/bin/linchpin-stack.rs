@@ -22,6 +22,7 @@ mod linux {
 
     const USAGE: &str = "Usage:
   linchpin-stack show    RELEASE.json
+  linchpin-stack prepare STACK_FOLDER RELEASE.json --approve RELEASE_NAME
   linchpin-stack install STACK_FOLDER RELEASE.json --approve RELEASE_NAME
   linchpin-stack update  STACK_FOLDER RELEASE.json --approve RELEASE_NAME
   linchpin-stack check|start|stop|recover STACK_FOLDER";
@@ -31,6 +32,9 @@ mod linux {
         let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
         let result = match arguments.as_slice() {
             ["show", release] => stack::preview(Path::new(release)).map(|release| (describe(&release), true)),
+            ["prepare", folder, release, "--approve", name] => open(folder)
+                .and_then(|stack| stack.prepare_setup(Path::new(release), name, &mut DockerEngine::new()))
+                .map(|()| ("The images are ready. Run setup, then install.".into(), true)),
             ["install", folder, release, "--approve", name] => open(folder)
                 .and_then(|stack| stack.install(Path::new(release), name, &mut DockerEngine::new()))
                 .map(|()| ("The release is installed and healthy.".into(), true)),

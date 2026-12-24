@@ -3,13 +3,14 @@
 #   fake.running  the release that runs            fake.log  the calls
 #   fake.variables  the last word of each Compose call, and the app image that it got
 #   fake.share-health  the health of Share
+#   fake.leftover  a container that an interrupted Compose left; a start fails until it is removed
 #   fake.bad      images that change data and fail fake.fail  calls that fail (one pattern a line)
 # The copy steps run for real, on the real folders.
 set -eu
 if [ "$1" = rm ]; then exit 0; fi
 if [ "$1" = volume ]; then
-  # fake.volume is the description of the one volume that exists.
-  if [ -e fake.volume ]; then if [ "$2" = ls ]; then echo test-stack_canlii-key; else cat fake.volume; fi; fi
+  # fake.volume is the description of the one volume that exists, and fake.volume-name is its name.
+  if [ -e fake.volume ]; then if [ "$2" = ls ]; then cat fake.volume-name 2>/dev/null || echo test-stack_canlii-key; else cat fake.volume; fi; fi
   exit
 fi
 if [ "$1" = run ]; then
@@ -45,11 +46,14 @@ case "$*" in
   "--profile * config --format json")
     sed -e "s|@STACK@|$PWD|g" -e "s|@APP@|${LINCHPIN_RELEASE_APP_IMAGE-}|g" -e "s|@AUTH@|${LINCHPIN_RELEASE_AUTH_IMAGE-}|g" \
       -e "s|@DIGEST@|@sha256:0|g" -e "s|@PLUGINS@|${LINCHPIN_RELEASE_PLUGINS_IMAGE-}|g" \
+      -e "s|@INIT@|${LINCHPIN_RELEASE_INIT_IMAGE-}|g" -e "s|@BACKUP@|${LINCHPIN_RELEASE_BACKUP_IMAGE-}|g" \
       -e "s|@SHARE@|${LINCHPIN_RELEASE_SHARE_IMAGE-}|g" -e "s|@DRAFT@|${LINCHPIN_RELEASE_DRAFT_IMAGE-}|g" fake.project.json ;;
   "config --services") printf '%s\n' edge app auth plugins draft
     if grep -q @SHARE@ fake.project.json; then echo share; fi ;;
   "--profile * stop") rm -f fake.running ;;
+  "--profile * rm --force") rm -f fake.leftover ;;
   up\ *)
+    if [ -e fake.leftover ]; then exit 1; fi
     app=$(value APP)
     echo "${LINCHPIN_RELEASE_APP_IMAGE-}" >>fake.up-images
     echo "$app" >>auth-state/started

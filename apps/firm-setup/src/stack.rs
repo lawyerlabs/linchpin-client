@@ -10,7 +10,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -61,9 +61,18 @@ const END: Duration = Duration::from_secs(30);
 const REMOVE: Duration = Duration::from_secs(60);
 const COPY: Duration = Duration::from_secs(1800);
 
-/// The Compose services that run each image role. The other roles have no service yet.
-const SERVICES: [(&str, &[&str]); 5] =
-    [("app", &["app"]), ("auth", &["auth", "init", "admin-link"]), ("share", &["share"]), ("plugins", &["plugins"]), ("draft", &["draft"])];
+/// The Compose services that run each image role. The Tailscale image has no service yet.
+const SERVICES: [(&str, &[&str]); 7] = [
+    ("app", &["app"]),
+    ("auth", &["auth", "admin-link"]),
+    ("share", &["share"]),
+    (INIT, &[INIT]),
+    ("backup", &["backup", "restore"]),
+    ("plugins", &["plugins"]),
+    ("draft", &["draft"]),
+];
+/// The guided setup has its own image. In the test stack, this service uses the image of `auth`.
+const INIT: &str = "init";
 /// These must be in the stack, and Compose must report them as healthy.
 const REQUIRED: [&str; 4] = ["app", "auth", "plugins", "draft"];
 /// A firm can have a stack without Share. If the service is in the stack, it must also be healthy.
@@ -81,6 +90,9 @@ const DATA: [(&str, &str); 5] = [
 const CONFIG: &str = "CONFIG";
 const AUTH: [&str; 5] = ["/opt/linchpin/bin/auth-server", "serve", "--config", CONFIG, "--admission"];
 const APP: [&str; 3] = ["/opt/linchpin/bin/linchpin-app", "--config", CONFIG];
+/// The start commands of `plugins` and `draft`. The program can also come from the signed image.
+const PLUGINS: [&str; 2] = ["/opt/linchpin/bin/linchpin-plugins-service", CONFIG];
+const DRAFT: [&str; 2] = ["/opt/linchpin/bin/linchpin-draft-service", CONFIG];
 /// The start command of `share` in `compose.desktop.yaml`. The places of its data are only in this
 /// text, so each other text is refused.
 const SHARE_START: &str = r#"until [ -s /instance/config/public-url ]; do sleep 2; done
@@ -99,12 +111,13 @@ const NOT_COPIED: [(&str, &str); 2] = [("plugins", "/instance/vault-key"), ("plu
 
 /// The other Compose fields that a service can have. They change neither its program nor the place
 /// of its files. Each other field is refused, because it could do that.
-const HARMLESS: [&str; 17] = [
+const HARMLESS: [&str; 18] = [
     "cap_drop",
     "depends_on",
     "environment",
     "extra_hosts",
     "healthcheck",
+    "hostname",
     "init",
     "logging",
     "mem_limit",
@@ -118,6 +131,10 @@ const HARMLESS: [&str; 17] = [
     "security_opt",
     "user",
 ];
+
+/// The rights that `init`, `backup` and `restore` of the guided setup need, because the files of the
+/// stack have more than one owner. With other rights, a service could mount or change other files.
+const OWNER_RIGHTS: [&str; 5] = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"];
 
 // `cp`, `find` and `diff` are in the release images. Every step checks all folders before it changes one.
 // SAVE refuses a symbolic link in the data, because the files behind it are not copied.
@@ -247,6 +264,22 @@ impl Stack {
             Err(_) => Err(Error::Storage),
             Ok(_) => published(&read_bounded(&path)?, self.verify).map(Some),
         }
+    }
+
+    /// Download and check the images of a release, and pin them in a stack that has no release yet.
+    /// Then the guided setup, or a restore, runs from the signed images.
+    pub fn prepare_setup(&self, release: &Path, approved: &str, engine: &mut impl ImageEngine) -> Result<(), Error> {
+        let _lock = self.lock()?;
+        if self.installed()?.is_some() {
+            return Err(Error::AlreadyInstalled);
+        }
+        if self.copy_is_complete()? {
+            return Err(Error::Interrupted);
+        }
+        let (envelope, release) = self.approve(release, approved)?;
+        self.signed_project(&release)?;
+        self.prepare(&envelope, &release, engine)?;
+        self.pin(&release)
     }
 
     /// Install the first release in a stack that setup prepared and that holds no release yet.
@@ -385,6 +418,7 @@ impl Stack {
             if copied {
                 let (_, release) = self.copied_release()?;
                 let project = self.project(&release)?;
+                self.remove_stopped(&release).map_err(|_| Error::Interrupted)?;
                 self.undo_install(&release, &self.copied_data(&project)?)?;
             } else {
                 self.unpin()?;
@@ -403,7 +437,7 @@ impl Stack {
             self.restore(&release, &live, image).map_err(|_| Error::Unhealthy)?;
         } else {
             // The update did not change the data.
-            self.start(&release).map_err(|_| Error::Unhealthy)?;
+            self.remove_stopped(&release).and_then(|()| self.start(&release)).map_err(|_| Error::Unhealthy)?;
         }
         if self.healthy(&release, Instant::now() + HEALTH) != Ok(true) {
             return Err(Error::Unhealthy);
@@ -455,6 +489,7 @@ impl Stack {
     /// Put back the copied data and the pinned images of a release, then start it.
     fn restore(&self, release: &VerifiedRelease, live: &Data, image: &str) -> Result<(), PullError> {
         self.stop_services(release)?;
+        self.remove_stopped(release)?;
         self.copy(RESTORE, live, image)?;
         self.start(release)
     }
@@ -530,9 +565,9 @@ impl Stack {
         }
     }
 
-    /// Read the Compose project as it would be with this release, and refuse a project that
-    /// would not run the signed images or that has data outside the rollback copy.
-    fn project(&self, release: &VerifiedRelease) -> Result<Project, Error> {
+    /// Read the Compose project as it would be with this release, and refuse a project that would not
+    /// run the signed images.
+    fn signed_project(&self, release: &VerifiedRelease) -> Result<Project, Error> {
         other_lines(&fs::read_to_string(self.environment()).map_err(|_| Error::Storage)?)?;
         let output = self
             .compose(release, &["--profile", "*", "config", "--format", "json"], HEALTH)
@@ -543,6 +578,7 @@ impl Stack {
             for name in services {
                 match (project.services.get(*name), image(release, role)) {
                     (Some(service), Some(image)) if service.image.as_deref() == Some(image) => (),
+                    (Some(service), Some(_)) if *name == INIT && service.image.as_deref() == self::image(release, "auth") => (),
                     (Some(_), _) => return Err(Error::Stack("a Linchpin service does not use the signed image")),
                     (None, _) if REQUIRED.contains(name) => return Err(Error::Stack("a Linchpin service is absent")),
                     (None, _) => (),
@@ -553,6 +589,12 @@ impl Stack {
         if project.services.values().any(|service| service.image.as_deref().is_none_or(|image| !image.contains("@sha256:"))) {
             return Err(Error::Stack("each other service must have an image with a sha256 digest"));
         }
+        Ok(project)
+    }
+
+    /// The project of `signed_project`. It also refuses a project that has data outside the rollback copy.
+    fn project(&self, release: &VerifiedRelease) -> Result<Project, Error> {
+        let project = self.signed_project(release)?;
         // A copy step deletes the previous copy or the live data first. Thus nothing that the stack
         // uses may be in the folder of the copy, and no data folder may be in another one.
         let records = self.records().canonicalize().map_err(|_| Error::Storage)?;
@@ -573,33 +615,34 @@ impl Stack {
             return Err(separate);
         }
         project.check_data_places()?;
-        let key_volume = project.check_key_places(&records)?;
-        project.check_mounts(key_volume)?;
+        project.check_key_places(&records)?;
+        let memory = project.check_mounts()?;
         // A service could also use a file in the copy through a folder that contains .release.
         if project.sources().any(|source| source.canonicalize().is_ok_and(|source| records.starts_with(source))) {
             return Err(separate);
         }
-        if let Some(volume) = key_volume {
-            self.check_memory(volume)?;
-        }
+        self.check_memory(&memory)?;
         Ok(project)
     }
 
     /// Compose uses an existing volume again, also if its options are not the options in the stack files.
-    fn check_memory(&self, name: &str) -> Result<(), Error> {
+    fn check_memory(&self, names: &BTreeSet<String>) -> Result<(), Error> {
+        if names.is_empty() {
+            return Ok(());
+        }
         let volume = |arguments: &[&str]| {
             let mut command = Command::new(&self.docker);
             command.current_dir(&self.directory).arg("volume").args(arguments);
-            self.run(command, HEALTH).map_err(|_| Error::Stack("Docker cannot read the volume of the plugin key"))
+            self.run(command, HEALTH).map_err(|_| Error::Stack("Docker cannot read its volumes"))
         };
-        if !String::from_utf8_lossy(&volume(&["ls", "--quiet"])?).lines().any(|line| line == name) {
-            return Ok(());
+        let existing = volume(&["ls", "--quiet"])?;
+        for name in String::from_utf8_lossy(&existing).lines().filter(|line| names.contains(*line)) {
+            let found: Vec<ExistingVolume> = serde_json::from_slice(&volume(&["inspect", name])?).unwrap_or_default();
+            if !matches!(found.as_slice(), [volume] if in_memory(Some(&volume.driver), volume.options.as_ref())) {
+                return Err(Error::Stack("a Docker volume of the stack is not in memory"));
+            }
         }
-        let found: Vec<ExistingVolume> = serde_json::from_slice(&volume(&["inspect", name])?).unwrap_or_default();
-        match found.as_slice() {
-            [volume] if in_memory(Some(&volume.driver), volume.options.as_ref()) => Ok(()),
-            _ => Err(Error::Stack("the Docker volume of the plugin key is not in memory")),
-        }
+        Ok(())
     }
 
     fn pin(&self, release: &VerifiedRelease) -> Result<(), Error> {
@@ -631,6 +674,12 @@ impl Stack {
     /// Stop each service of the project, also one that a person started from a profile.
     fn stop_services(&self, release: &VerifiedRelease) -> Result<(), PullError> {
         self.compose(release, &["--profile", "*", "stop"], START).map(drop)
+    }
+
+    /// Remove the containers that do not run. If Compose stops while it replaces a container, two
+    /// containers of one service exist, and the next start fails. All data is in folders.
+    fn remove_stopped(&self, release: &VerifiedRelease) -> Result<(), PullError> {
+        self.compose(release, &["--profile", "*", "rm", "--force"], START).map(drop)
     }
 
     /// Every service must run. The required services must also be healthy and have the signed image.
@@ -857,6 +906,8 @@ struct Service {
     volumes: Vec<Volume>,
     #[serde(default)]
     tmpfs: Vec<String>,
+    #[serde(default)]
+    cap_add: Vec<String>,
     #[serde(flatten)]
     other: BTreeMap<String, IgnoredAny>,
 }
@@ -973,12 +1024,24 @@ impl Project {
 
     /// Only mounts with a known place are safe. A secret, a configuration or a mount of another
     /// container can replace a checked file, and each other volume can be a second name of a folder.
-    fn check_mounts(&self, key_volume: Option<&str>) -> Result<(), Error> {
-        let known = |volume: &Volume| match volume.kind.as_str() {
-            "bind" | "tmpfs" => true,
-            "volume" => key_volume.is_some() && self.volumes.get(&volume.source).map(|volume| volume.name.as_str()) == key_volume,
-            _ => false,
-        };
+    /// The result is the Docker volumes in memory.
+    fn check_mounts(&self) -> Result<BTreeSet<String>, Error> {
+        let mut memory = BTreeSet::new();
+        for volume in self.services.values().flat_map(|service| &service.volumes) {
+            match (volume.kind.as_str(), self.volumes.get(&volume.source)) {
+                ("bind" | "tmpfs", _) => (),
+                ("volume", Some(volume)) if volume.is_memory() => _ = memory.insert(volume.name.clone()),
+                _ => return Err(Error::Stack("services can use only folders, tmpfs and Docker volumes in memory")),
+            }
+        }
+        if !self.secrets.is_empty() || !self.configs.is_empty() {
+            return Err(Error::Stack("services can use only folders, tmpfs and Docker volumes in memory"));
+        }
+        if self.services.iter().any(|(name, service)| {
+            !service.cap_add.iter().all(|right| [INIT, "backup", "restore"].contains(&name.as_str()) && OWNER_RIGHTS.contains(&right.as_str()))
+        }) {
+            return Err(Error::Stack("a service has rights that the tool does not support"));
+        }
         if self.services.values().flat_map(|service| service.other.keys()).any(|field| !HARMLESS.contains(&field.as_str())) {
             return Err(Error::Stack("a service has a Compose field that the tool does not support"));
         }
@@ -996,11 +1059,7 @@ impl Project {
         if !self.services.values().all(visible) {
             return Err(Error::Stack("a tmpfs is in a mounted folder, or a mount path is not absolute"));
         }
-        if self.services.values().flat_map(|service| &service.volumes).all(known) && self.secrets.is_empty() && self.configs.is_empty() {
-            Ok(())
-        } else {
-            Err(Error::Stack("services can use only folders, tmpfs and the memory volume of the plugin key"))
-        }
+        Ok(memory)
     }
 
     /// The writable data of the Linchpin services. Unknown writable data is refused, because a
@@ -1054,8 +1113,7 @@ impl Project {
             return Err(Error::Stack("the share service does not have the start command of the guided setup"));
         }
         let draft_state: DraftState = draft
-            .configuration(&[CONFIG])
-            .filter(|_| draft.entrypoint.is_none())
+            .configuration(if draft.entrypoint.is_none() { &DRAFT[1..] } else { &DRAFT })
             .ok_or(Error::Stack("the Draft service configuration cannot be read"))?;
         if !copied("draft", draft, &draft_state.state_dir) {
             return Err(Error::Stack("the Draft data is not in the data that an update copies"));
@@ -1064,12 +1122,11 @@ impl Project {
     }
 
     /// The vault key and the plain-text CanLII key must be outside the copied data, also when the
-    /// configuration gives them another place. The result is the memory volume of the CanLII key.
-    fn check_key_places(&self, records: &Path) -> Result<Option<&str>, Error> {
+    /// configuration gives them another place.
+    fn check_key_places(&self, records: &Path) -> Result<(), Error> {
         let plugins = self.services.get("plugins").ok_or(Error::Stack("a Linchpin service is absent"))?;
         let places: KeyPlaces = plugins
-            .configuration(&[CONFIG])
-            .filter(|_| plugins.entrypoint.is_none())
+            .configuration(if plugins.entrypoint.is_none() { &PLUGINS[1..] } else { &PLUGINS })
             .ok_or(Error::Stack("the plugin service configuration cannot be read"))?;
         // The encrypted keys are beside the database.
         let target = |path: &Path| plugins.place(path).map(|(target, _)| target);
@@ -1095,14 +1152,11 @@ impl Project {
             return Err(inside);
         }
         match places.canlii_key_mount.as_deref() {
-            None => Ok(None),
-            Some(path) if separate(path) => Ok(None),
-            Some(path) => plugins
-                .memory(path)
-                .and_then(|source| self.volumes.get(source))
-                .filter(|volume| volume.is_memory())
-                .map(|volume| Some(volume.name.as_str()))
-                .ok_or(inside),
+            None => Ok(()),
+            Some(path) if separate(path) => Ok(()),
+            Some(path) => {
+                plugins.memory(path).and_then(|source| self.volumes.get(source)).filter(|volume| volume.is_memory()).map(|_| ()).ok_or(inside)
+            }
         }
     }
 }
