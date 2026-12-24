@@ -33,7 +33,8 @@ permissions:
 
 concurrency:
   group: dev-images-${{ github.ref }}
-  cancel-in-progress: true
+  # On dev, let a running build finish and publish. Merges close together otherwise publish nothing.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   images:
