@@ -62,7 +62,7 @@ func included(volume, name string) bool {
 }
 
 // walk calls visit for each included folder and regular file, and refuses every other file type.
-func walk(root *os.Root, visit func(name string, info fs.FileInfo) error) error {
+func walk(root *os.Root, included func(volume, name string) bool, visit func(name string, info fs.FileInfo) error) error {
 	for _, volume := range volumes {
 		err := fs.WalkDir(root.FS(), volume, func(name string, entry fs.DirEntry, err error) error {
 			if err != nil {
@@ -122,7 +122,7 @@ func writeArchive(out io.Writer, root *os.Root, m manifest, recipients ...age.Re
 		return nil, err
 	}
 	written, seen := contents{}, map[string]string{}
-	err = walk(root, func(name string, info fs.FileInfo) error {
+	err = walk(root, included, func(name string, info fs.FileInfo) error {
 		seen[name] = state(info)
 		owner, ok := info.Sys().(*syscall.Stat_t)
 		if !ok {
@@ -157,7 +157,7 @@ func writeArchive(out io.Writer, root *os.Root, m manifest, recipients ...age.Re
 		return nil, err
 	}
 	count := 0
-	err = walk(root, func(name string, info fs.FileInfo) error {
+	err = walk(root, included, func(name string, info fs.FileInfo) error {
 		count++
 		if seen[name] != state(info) {
 			return fmt.Errorf("%s changed during the backup", name)
@@ -187,7 +187,8 @@ func (r authenticated) Read(p []byte) (int, error) {
 // readArchive authenticates and checks a whole archive. With a target, it also writes the data
 // there. A backup's public key can encrypt, so a valid archive is still untrusted input: every
 // name must be a clean path below a known volume, and os.Root keeps each write inside target.
-func readArchive(in io.Reader, identity age.Identity, target *os.Root) (manifest, contents, error) {
+// Files of the programs get the given owner, because each stack can have its own user.
+func readArchive(in io.Reader, identity age.Identity, target *os.Root, to owner) (manifest, contents, error) {
 	var m manifest
 	plain, err := age.Decrypt(in, identity)
 	if err != nil {
@@ -231,6 +232,9 @@ func readArchive(in io.Reader, identity age.Identity, target *os.Root) (manifest
 			header.Mode != header.Mode&0o777 || found[name] != "" {
 			return m, nil, fmt.Errorf("the backup has an entry that is not permitted: %q", header.Name)
 		}
+		if target != nil {
+			to.apply(header)
+		}
 		sum := sha256.New()
 		switch header.Typeflag {
 		case tar.TypeDir:
@@ -264,6 +268,29 @@ func readArchive(in io.Reader, identity age.Identity, target *os.Root) (manifest
 		}
 	}
 	return m, found, nil
+}
+
+// owner is the user that runs Linchpin's programs. The zero value keeps the owner of each file.
+type owner struct{ uid, gid int }
+
+// apply gives a program's file to this user. The Tailscale devices run as root and own their files.
+func (o owner) apply(header *tar.Header) {
+	if o.uid != 0 && header.Uid != 0 {
+		header.Uid, header.Gid = o.uid, o.gid
+	}
+}
+
+// check refuses a user that does not own the stack's folder: that person could not read the data.
+// A file of root says nothing. Docker shows some shared folders so.
+func (o owner) check(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Uid != 0 && int(stat.Uid) != o.uid {
+		return fmt.Errorf("the user %d owns this folder. In the file .env, set RUN_UID=%d and RUN_GID=%d", stat.Uid, stat.Uid, stat.Gid)
+	}
+	return nil
 }
 
 // syncFolders makes the names of the restored files durable. makeFile does this for their content.

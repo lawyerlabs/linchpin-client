@@ -8,7 +8,7 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-FILES = [HERE / name for name in ("compose.yaml", "compose.desktop.yaml", "serve.json", "share-serve.json",
+FILES = [HERE / name for name in ("compose.yaml", "compose.desktop.yaml", "compose.move.yaml", "serve.json", "share-serve.json",
                                   "share-manage.conf", "bootstrap.sh", "desktop-setup.py")]
 FILES += [ROOT / name for name in ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE")]
 
@@ -35,7 +35,8 @@ def main():
             archive.write(file, f"{folder}/{file.name}")
         archive.writestr(f"{folder}/.env", environment(args.image))
         # The person who unzips the download owns this folder. Docker would make it for root.
-        archive.writestr(f"{folder}/backups/", "")
+        for name in ("backups", "data"):
+            archive.writestr(f"{folder}/{name}/", "")
         # Windows opens this file with a double click, so it is plain text.
         archive.writestr(f"{folder}/START-HERE.txt",
                          (HERE / "pilot-start-here.txt").read_text().replace("@VERSION@", args.version))

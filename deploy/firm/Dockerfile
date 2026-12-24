@@ -33,6 +33,8 @@ COPY --from=rust-build /out/bin/linchpin-app /opt/linchpin/bin/linchpin-app
 COPY --from=rust-build /out/staff-share-module/ /opt/linchpin/staff-share-module/
 COPY --from=rust-build /out/staff-sign-module/ /opt/linchpin/staff-sign-module/
 COPY --from=draft-editor / /opt/linchpin/draft-editor/
+# The guided setup and its earlier backups use these two names.
+RUN ln -s staff-share-module /opt/linchpin/share && ln -s staff-sign-module /opt/linchpin/sign
 USER 10001:10001
 ENTRYPOINT ["/opt/linchpin/bin/linchpin-app"]
 
@@ -79,3 +81,27 @@ COPY --from=share-build /target/release/share-server /opt/linchpin/bin/share-ser
 COPY --from=share-build /out/share-viewer/ /opt/linchpin/share-viewer/
 USER 10001:10001
 ENTRYPOINT ["/opt/linchpin/bin/share-server"]
+
+# The guided setup of deploy/compose. The stack folder has the scripts.
+FROM ${RUNTIME_IMAGE} AS init
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates openssl python3 && rm -rf /var/lib/apt/lists/*
+COPY LICENSE-MIT LICENSE-APACHE NOTICE /opt/linchpin/notices/
+COPY ee/LICENSE /opt/linchpin/notices/EE-LICENSE
+COPY --from=rust-build /out/bin/auth-server /opt/linchpin/bin/auth-server
+COPY --from=share-build /target/release/share-server /opt/linchpin/bin/share-server
+USER 10001:10001
+ENTRYPOINT ["/usr/bin/python3"]
+
+FROM golang@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 AS backup-build
+WORKDIR /src
+COPY deploy/firm/backup/ .
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=readonly go build -trimpath -o /linchpin-backup ./stackbackup \
+    && mkdir /notices && cp /usr/local/go/LICENSE /notices/GO-STANDARD-LIBRARY.txt \
+    && for file in licenses/*.txt; do cp "$file" "/notices/GO-LIBRARY-$(basename "$file")"; done
+
+FROM ${RUNTIME_IMAGE} AS backup
+COPY LICENSE-MIT LICENSE-APACHE NOTICE /opt/linchpin/notices/
+COPY --from=backup-build /notices/ /opt/linchpin/notices/
+COPY --from=backup-build /linchpin-backup /opt/linchpin/bin/linchpin-backup
+USER 10001:10001
+ENTRYPOINT ["/opt/linchpin/bin/linchpin-backup"]

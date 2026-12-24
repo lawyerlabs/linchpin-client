@@ -1,4 +1,4 @@
-# Docker Desktop staff node. Apply after compose.yaml; desktop.env does this. See DESKTOP.md.
+# The guided staff stack. All data is in the folder data/. Apply after compose.yaml; desktop.env does this. See DESKTOP.md.
 x-tailscale: &tailscale
   image: tailscale/tailscale@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45
   cap_drop: [ALL]
@@ -28,7 +28,7 @@ x-share: &share
 # Backup and restore. See DESKTOP.md. Both refuse to run while the stack runs. They are root,
 # because the Tailscale devices and Linchpin's programs own their files as different users.
 x-backup: &backup
-  image: ${LINCHPIN_IMAGE:?set LINCHPIN_IMAGE}
+  image: ${LINCHPIN_RELEASE_BACKUP_IMAGE:-${LINCHPIN_IMAGE}}
   pull_policy: ${LINCHPIN_PULL_POLICY:-never}
   profiles: [setup]
   user: "0:0"
@@ -44,6 +44,8 @@ x-backup: &backup
   environment:
     TS_HOSTNAME: ${TS_HOSTNAME:?set TS_HOSTNAME}
     LINCHPIN_IMAGE: ${LINCHPIN_IMAGE:?set LINCHPIN_IMAGE}
+    RUN_UID: ${RUN_UID:?set RUN_UID}
+    RUN_GID: ${RUN_GID:?set RUN_GID}
   entrypoint: [/opt/linchpin/bin/linchpin-backup]
 
 services:
@@ -72,8 +74,8 @@ services:
       <<: *tailscale-environment
       TS_HOSTNAME: ${TS_HOSTNAME:?set TS_HOSTNAME}
     volumes:
-      - tailnet-state:/var/lib/tailscale
-      - tailnet-socket:/run/linchpin-tailscale
+      - ./data/tailnet-state:/var/lib/tailscale
+      - staff-socket:/run/linchpin-tailscale
       - ./serve.json:/etc/linchpin/serve.json:ro
 
   # The public device, for the people who receive files. It has another hostname than the
@@ -85,8 +87,8 @@ services:
       <<: *tailscale-environment
       TS_HOSTNAME: ${TS_HOSTNAME:?set TS_HOSTNAME}-share
     volumes:
-      - share-tailnet-state:/var/lib/tailscale
-      - share-tailnet-socket:/run/linchpin-tailscale
+      - ./data/share-tailnet-state:/var/lib/tailscale
+      - share-socket:/run/linchpin-tailscale
       - ./share-serve.json:/etc/linchpin/serve.json:ro
     networks:
       share-egress: {}
@@ -97,7 +99,7 @@ services:
   share:
     <<: *share
     pull_policy: ${LINCHPIN_PULL_POLICY:-never}
-    image: ${LINCHPIN_IMAGE:?set LINCHPIN_IMAGE}
+    image: ${LINCHPIN_RELEASE_SHARE_IMAGE:-${LINCHPIN_IMAGE}}
     environment:
       # Share calls only Auth, which has a certificate from the stack's own CA.
       SSL_CERT_FILE: /instance/config/ca.pem
@@ -117,8 +119,8 @@ services:
           --sender-management-config /instance/config/senders.json \
           --staff-config /instance/config/staff.json
     volumes:
-      - share-config:/instance/config:ro
-      - share-state:/instance/share-state
+      - ./data/share-config:/instance/config:ro
+      - ./data/share-state:/instance/share-state
 
   # Private HTTPS in front of Share's management listeners, for the app.
   share-manage:
@@ -132,27 +134,31 @@ services:
         exec nginx -c /etc/share-manage.conf -g "daemon off;"
     volumes:
       - ./share-manage.conf:/etc/share-manage.conf:ro
-      - share-config:/instance/config:ro
+      - ./data/share-config:/instance/config:ro
 
+  # Each program has its own image in a signed release. Without a release, LINCHPIN_IMAGE has all programs.
   auth:
+    image: ${LINCHPIN_RELEASE_AUTH_IMAGE:-${LINCHPIN_IMAGE}}
     network_mode: service:net
     volumes: !override
-      - auth-config:/instance/config:ro
-      - auth-state:/instance/state
+      - ./data/auth-config:/instance/config:ro
+      - ./data/auth-state:/instance/state
 
   app:
+    image: ${LINCHPIN_RELEASE_APP_IMAGE:-${LINCHPIN_IMAGE}}
     network_mode: service:net
     environment:
       # The stack's own CA, for the Share management address. The directory has the public CAs.
       SSL_CERT_FILE: /instance/config/ca.pem
       SSL_CERT_DIR: /etc/ssl/certs
     volumes: !override
-      - app-config:/instance/config:ro
-      - app-state:/instance/app-state
+      - ./data/app-config:/instance/config:ro
+      - ./data/app-state:/instance/app-state
 
   # The guided setup. It asks its questions in the terminal and prints the first
   # administrator's link, so no log keeps its output.
   init:
+    image: ${LINCHPIN_RELEASE_INIT_IMAGE:-${LINCHPIN_IMAGE}}
     depends_on: [edge, share-edge]
     logging: {driver: none}
     user: "0:0"
@@ -161,61 +167,66 @@ services:
     network_mode: !reset null
     networks: [setup]
     environment:
+      RUN_UID: ${RUN_UID:?set RUN_UID}
+      RUN_GID: ${RUN_GID:?set RUN_GID}
       LINCHPIN_LICENCE_ORIGIN: ${LINCHPIN_LICENCE_ORIGIN:-}
       LINCHPIN_SIGN_ORIGIN: ${LINCHPIN_SIGN_ORIGIN:-}
     entrypoint: [/usr/bin/python3, /instance/desktop-setup.py]
     volumes: !override
       - ./bootstrap.sh:/instance/bootstrap.sh:ro
       - ./desktop-setup.py:/instance/desktop-setup.py:ro
-      - auth-state:/instance/state
-      - auth-config:/instance/config
-      - app-config:/instance/app
-      - app-state:/instance/app-state
-      - share-config:/instance/share
-      - share-state:/instance/share-state
-      - setup-data:/instance/setup
-      - tailnet-socket:/run/linchpin-tailscale:ro
-      - share-tailnet-socket:/run/linchpin-share-tailscale:ro
+      - ./data/auth-state:/instance/state
+      - ./data/auth-config:/instance/config
+      - ./data/app-config:/instance/app
+      - ./data/app-state:/instance/app-state
+      - ./data/share-config:/instance/share
+      - ./data/share-state:/instance/share-state
+      - ./data/setup-data:/instance/setup
+      - staff-socket:/run/linchpin-tailscale:ro
+      - share-socket:/run/linchpin-share-tailscale:ro
 
   admin-link:
+    image: ${LINCHPIN_RELEASE_AUTH_IMAGE:-${LINCHPIN_IMAGE}}
     volumes: !override
-      - auth-config:/instance/config:ro
-      - auth-state:/instance/state
+      - ./data/auth-config:/instance/config:ro
+      - ./data/auth-state:/instance/state
 
-  # The volume names here are the names in linchpin-backup.
+  # The folder names here are the names in linchpin-backup.
   backup:
     <<: *backup
     command: [create]
     volumes:
+      - ./compose.yaml:/stack.yaml:ro
       - ./backups:/backups
-      - setup-data:/data/setup-data
-      - auth-state:/data/auth-state:ro
-      - auth-config:/data/auth-config:ro
-      - app-config:/data/app-config:ro
-      - app-state:/data/app-state:ro
-      - share-config:/data/share-config:ro
-      - share-state:/data/share-state:ro
-      - tailnet-state:/data/tailnet-state:ro
-      - share-tailnet-state:/data/share-tailnet-state:ro
-      - tailnet-socket:/run/linchpin-tailscale:ro
-      - share-tailnet-socket:/run/linchpin-share-tailscale:ro
+      - ./data/setup-data:/data/setup-data
+      - ./data/auth-state:/data/auth-state:ro
+      - ./data/auth-config:/data/auth-config:ro
+      - ./data/app-config:/data/app-config:ro
+      - ./data/app-state:/data/app-state:ro
+      - ./data/share-config:/data/share-config:ro
+      - ./data/share-state:/data/share-state:ro
+      - ./data/tailnet-state:/data/tailnet-state:ro
+      - ./data/share-tailnet-state:/data/share-tailnet-state:ro
+      - staff-socket:/run/linchpin-tailscale:ro
+      - share-socket:/run/linchpin-share-tailscale:ro
 
   restore:
     <<: *backup
     entrypoint: [/opt/linchpin/bin/linchpin-backup, restore]
     volumes:
+      - ./compose.yaml:/stack.yaml:ro
       - ./backups:/backups:ro
-      - setup-data:/data/setup-data
-      - auth-state:/data/auth-state
-      - auth-config:/data/auth-config
-      - app-config:/data/app-config
-      - app-state:/data/app-state
-      - share-config:/data/share-config
-      - share-state:/data/share-state
-      - tailnet-state:/data/tailnet-state
-      - share-tailnet-state:/data/share-tailnet-state
-      - tailnet-socket:/run/linchpin-tailscale:ro
-      - share-tailnet-socket:/run/linchpin-share-tailscale:ro
+      - ./data/setup-data:/data/setup-data
+      - ./data/auth-state:/data/auth-state
+      - ./data/auth-config:/data/auth-config
+      - ./data/app-config:/data/app-config
+      - ./data/app-state:/data/app-state
+      - ./data/share-config:/data/share-config
+      - ./data/share-state:/data/share-state
+      - ./data/tailnet-state:/data/tailnet-state
+      - ./data/share-tailnet-state:/data/share-tailnet-state
+      - staff-socket:/run/linchpin-tailscale:ro
+      - share-socket:/run/linchpin-share-tailscale:ro
 
 networks:
   setup: {}
@@ -229,14 +240,7 @@ networks:
         - subnet: ${SHARE_NETWORK:-10.197.7}.0/29
 
 volumes:
-  tailnet-state: {}
-  tailnet-socket: {}
-  share-tailnet-state: {}
-  share-tailnet-socket: {}
-  auth-state: {}
-  auth-config: {}
-  app-config: {}
-  app-state: {}
-  share-config: {}
-  share-state: {}
-  setup-data: {}
+  # Only the sockets of the two devices. They are in memory, because they are no data.
+  staff-socket: &socket
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,mode=0755"}
+  share-socket: *socket

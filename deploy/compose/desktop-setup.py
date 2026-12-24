@@ -1,7 +1,7 @@
-"""Guided Docker Desktop setup. Run it with `docker compose run --rm init`.
+"""Guided setup. Run it with `docker compose run --rm init`.
 
 It connects the Tailscale devices, asks for the settings, prepares the
-Docker-owned volumes, reuses the offline Auth bootstrap, sets up Share and
+data folders, reuses the offline Auth bootstrap, sets up Share and
 prints the first administrator's link. A repeated run continues, adds Share or
 Sign, or adds or changes the mail settings.
 """
@@ -30,7 +30,7 @@ STATE = Path("/instance/state")
 SETUP = Path("/instance/setup")
 SHARE = Path("/instance/share")
 SHARE_STATE = Path("/instance/share-state")
-UID = 10001
+UID, GID = (int(os.environ.get(name, 10001)) for name in ("RUN_UID", "RUN_GID"))
 TAILNET_SOCKET = "/run/linchpin-tailscale/tailscaled.sock"
 SHARE_TAILNET_SOCKET = "/run/linchpin-share-tailscale/tailscaled.sock"
 AUTH_SERVER = "/opt/linchpin/bin/auth-server"
@@ -115,12 +115,16 @@ def move_listener(current, key):
 
 def main():
     os.umask(0o077)
+    owner = Path(__file__).stat().st_uid
+    if UID == 0 or owner not in (0, UID):
+        # Only its owner can manage the stack folder, and linchpin-stack reads the settings in it.
+        sys.exit(f"In .env, set RUN_UID and RUN_GID to the user that owns this folder{f': {owner}' if owner else ', not to root'}.")
     for directory in (AUTH, APP, APP_STATE, STATE, SETUP, SHARE, SHARE_STATE):
         if directory.stat().st_uid == 0 and not any(directory.iterdir()):
             directory.chmod(0o700)
-            os.chown(directory, UID, UID)
+            os.chown(directory, UID, GID)
     os.setgroups([])
-    os.setgid(UID)
+    os.setgid(GID)
     os.setuid(UID)
 
     if not sys.stdin.isatty():
@@ -131,7 +135,7 @@ def main():
         except BlockingIOError:
             sys.exit("Another Linchpin setup is running.")
         if (SETUP / ".restore-incomplete").exists():
-            sys.exit("A restore did not finish. Run it again: docker compose run --rm restore")
+            sys.exit("A restore or a move of data did not finish. Run that command again.")
         try:
             guide()
         except (KeyboardInterrupt, EOFError):
@@ -228,7 +232,18 @@ def ask_relay():
     return {"smtp": smtp}
 
 
+def confirm_new():
+    """An earlier stack has its data in Docker volumes. Setup cannot see them, and must not start again."""
+    if (AUTH / "auth.json").is_file() or any(STATE.iterdir()):
+        return
+    print("This folder has no Linchpin data yet.\nIf you already use Linchpin on this computer, do not continue. "
+          "First move its data. See\n\"Move the data of an earlier setup\" in the instructions.")
+    if input("Is this a new installation? [y/N]: ").strip().lower() not in ("y", "yes"):
+        sys.exit("Nothing was changed.")
+
+
 def guide():
+    confirm_new()
     print("Connecting to Tailscale.\nDevice 1 of 2: the staff device. Only your firm's tailnet can open it.", flush=True)
     settings = {"hostname": wait_for_tailnet()}
     print(f"\nLinchpin's address is https://{settings['hostname']}", flush=True)

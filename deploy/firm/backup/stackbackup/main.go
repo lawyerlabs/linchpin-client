@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -26,7 +27,7 @@ import (
 )
 
 const (
-	// marker is in setup-data while a restore is incomplete. desktop-setup.py refuses to run then.
+	// marker is in setup-data while a restore or a move is incomplete. desktop-setup.py refuses to run then.
 	marker = ".restore-incomplete"
 	// setupLock is the lock that desktop-setup.py holds.
 	setupLock     = ".install.lock"
@@ -37,6 +38,8 @@ const (
 
 type stack struct {
 	data      string // one folder for each volume
+	earlier   string // the Docker volumes of a stack from before the data folders
+	owner     owner
 	backups   string
 	hostname  string
 	image     string
@@ -50,12 +53,25 @@ type stack struct {
 func main() {
 	in := bufio.NewReader(os.Stdin)
 	s := stack{
-		data: "/data", backups: "/backups", hostname: os.Getenv("TS_HOSTNAME"), image: os.Getenv("LINCHPIN_IMAGE"),
+		data: "/data", earlier: "/earlier", backups: "/backups", hostname: os.Getenv("TS_HOSTNAME"), image: os.Getenv("LINCHPIN_IMAGE"),
 		listeners: []string{"tcp 127.0.0.2:8080", "tcp 127.0.0.2:7000", "tcp 127.0.0.2:8081",
-			"unix /run/linchpin-tailscale/tailscaled.sock", "unix /run/linchpin-share-tailscale/tailscaled.sock"},
+			"unix /run/linchpin-tailscale/tailscaled.sock", "unix /run/linchpin-share-tailscale/tailscaled.sock",
+			"unix /run/earlier-tailscale/tailscaled.sock", "unix /run/earlier-share-tailscale/tailscaled.sock"},
 		in: in, out: os.Stdout, now: time.Now,
 	}
 	s.secret = func(prompt string) (string, error) { return readHidden(in, s.out, prompt) }
+	for name, id := range map[string]*int{"RUN_UID": &s.owner.uid, "RUN_GID": &s.owner.gid} {
+		value, err := strconv.Atoi(os.Getenv(name))
+		if err != nil || value <= 0 {
+			fmt.Fprintf(os.Stderr, "\nset %s in the file .env to the user that owns this folder, not to root\n", name)
+			os.Exit(1)
+		}
+		*id = value
+	}
+	if err := s.owner.check("/stack.yaml"); err != nil {
+		fmt.Fprintf(os.Stderr, "\n%v\n", err)
+		os.Exit(1)
+	}
 	if err := s.run(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "\n%v\n", err)
 		os.Exit(1)
@@ -79,8 +95,10 @@ func (s *stack) run(arguments []string) error {
 		return s.check(name)
 	case command == "restore" && len(arguments) <= 2:
 		return s.restore(name)
+	case command == "move" && len(arguments) == 1:
+		return s.move()
 	}
-	return errors.New("use one of these commands: backup, backup check [FILE], backup new-key, restore [FILE]")
+	return errors.New("use one of these commands: backup, backup check [FILE], backup new-key, restore [FILE], move")
 }
 
 // readHidden reads one line from the terminal and does not show it.
@@ -131,8 +149,8 @@ func (s *stack) lock() (release func(), err error) {
 		}
 	}
 	// desktop-setup.py locks its file. Auth locks its data folder for as long as it runs.
-	for _, name := range []string{"setup-data/" + setupLock, "auth-state"} {
-		file, err := os.Open(filepath.Join(s.data, name))
+	for _, path := range s.locks() {
+		file, err := os.Open(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -148,7 +166,40 @@ func (s *stack) lock() (release func(), err error) {
 			return nil, err
 		}
 	}
+	// Share has no lock of its own, but an open SQLite database in WAL mode has one. This also finds
+	// a Share that runs in another network.
+	for _, folder := range []string{s.data, s.earlier} {
+		if used, err := inUse(filepath.Join(folder, "share-state/share.sqlite-shm")); used || err != nil {
+			release()
+			return nil, errors.Join(err, running)
+		}
+	}
 	return release, nil
+}
+
+// inUse reports whether another process has a lock on a part of the file.
+func inUse(path string) (bool, error) {
+	file, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	lock := unix.Flock_t{Type: unix.F_WRLCK}
+	err = unix.FcntlFlock(file.Fd(), unix.F_GETLK, &lock)
+	return lock.Type != unix.F_UNLCK, err
+}
+
+func (s *stack) locks() []string {
+	paths := []string{filepath.Join(s.data, "setup-data", setupLock), filepath.Join(s.data, "auth-state")}
+	if s.earlier != "" {
+		paths = append(paths, filepath.Join(s.earlier, "setup-data", setupLock), filepath.Join(s.earlier, "auth-state"),
+			// The app locks this file while it runs.
+			filepath.Join(s.earlier, "app-state", "lock"))
+	}
+	return paths
 }
 
 func (s *stack) exists(name string) bool {
@@ -158,7 +209,7 @@ func (s *stack) exists(name string) bool {
 
 func (s *stack) create() error {
 	if s.exists("setup-data/" + marker) {
-		return errors.New("a restore did not finish. Run it again:\n  docker compose run --rm restore")
+		return errors.New("a restore or a move of data did not finish. Run that command again")
 	}
 	if !s.exists("auth-config/auth.json") {
 		return errors.New("there is nothing to back up. Setup is not complete")
@@ -232,7 +283,7 @@ func (s *stack) writeBackup(recipient age.Recipient) (name string, err error) {
 	if _, err = file.Seek(0, io.SeekStart); err != nil {
 		return "", err
 	}
-	_, found, err := readArchive(file, once, nil)
+	_, found, err := readArchive(file, once, nil, owner{})
 	if err != nil {
 		return "", err
 	}
@@ -318,7 +369,7 @@ func (s *stack) open(name string) (*os.File, *age.X25519Identity, manifest, erro
 	if err != nil {
 		return nil, nil, manifest{}, errors.Join(err, file.Close())
 	}
-	m, _, err := readArchive(file, identity, nil)
+	m, _, err := readArchive(file, identity, nil, owner{})
 	if err != nil {
 		return nil, nil, manifest{}, errors.Join(err, file.Close())
 	}
@@ -359,7 +410,11 @@ func (s *stack) restore(name string) error {
 		return err
 	}
 	defer release()
-	// Only a restore writes the marker, and only into an installation without data.
+	// It would remove folders that the move does not copy again.
+	if s.moving() {
+		return errors.New("a move of data did not finish. Run the move again before a restore")
+	}
+	// Only a restore writes this marker, and only into an installation without data.
 	if !s.exists("setup-data/" + marker) {
 		used, err := s.used()
 		if err != nil {
@@ -429,7 +484,7 @@ func (s *stack) extract(file *os.File, identity age.Identity) error {
 	if _, err = file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	_, restored, err := readArchive(file, identity, root)
+	_, restored, err := readArchive(file, identity, root, s.owner)
 	if err != nil {
 		return err
 	}

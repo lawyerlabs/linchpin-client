@@ -3,19 +3,23 @@ LINCHPIN STAFF APP - PILOT @VERSION@
 This is a pilot. Use it only with test data. It has no update tool yet.
 
 YOU NEED
-  - Windows or Mac: Docker Desktop, installed and running.
-    Linux: Docker Engine with Docker Compose 2.24.4 or newer. If Docker asks
+  - Linux: Docker Engine with Docker Compose 2.24.4 or newer. If Docker asks
     for permission, put "sudo" before each command.
+    Windows: WSL, with Docker Engine in it or with Docker Desktop.
+    Mac: Docker Desktop. Mac is not tested.
   - A Tailscale account that can add devices to your firm's network. To let
     people outside the firm receive files, it must be an administrator account.
   - The Tailscale app, signed in, on the computer that you will use to sign in.
   - The name and email of the first administrator.
 
 INSTALL
-  1. Open a terminal in this folder.
-     Windows: right-click the folder and select "Open in Terminal".
-     Mac: right-click the folder and select "New Terminal at Folder".
-     Linux: use "cd" to go to this folder.
+  WARNING: On Windows, unzip the download in your WSL home folder, not on a
+  Windows drive. Linchpin keeps its data in this folder, and a Windows drive
+  does not keep the owners of the files.
+
+  1. Open a terminal and use "cd" to go to this folder. On Windows, use a WSL
+     terminal. Run "id -u" and "id -g". If a result is not 1000, open the file
+     .env and set RUN_UID and RUN_GID to the results.
 
   2. Start the setup and answer the questions:
 
@@ -69,7 +73,7 @@ STOP AND START
        docker compose stop
        docker compose up -d
 
-WARNING: "docker compose down -v" deletes all Linchpin data.
+WARNING: The folder "data" has all Linchpin data. Do not delete it.
 
 BACK UP
 
@@ -103,7 +107,8 @@ RESTORE ON A NEW COMPUTER
 
   1. On the new computer, unzip the same version of this download. Do not run
      the setup.
-  2. If you changed the file .env on the original, make the same changes.
+  2. If you changed the file .env on the original, make the same changes. But
+     set RUN_UID and RUN_GID for the new computer, as in step 1 of INSTALL.
   3. Copy the backup into the folder "backups". Restore uses the newest file:
 
        docker compose run --rm restore
@@ -132,6 +137,30 @@ IF LINCHPIN DOES NOT OPEN
   Tailscale signs a device out after a time, normally 180 days. To prevent
   this, open https://login.tailscale.com/admin/machines and disable key expiry
   for the Linchpin devices.
+
+MOVE THE DATA OF AN EARLIER SETUP
+
+  Earlier versions kept the data in Docker, not in the folder "data". Do this
+  once, if you used such a version on this computer.
+
+  WARNING: Do not answer "y" to "Is this a new installation?". That answer
+  starts an empty Linchpin.
+
+  1. In the folder of the earlier version, stop Linchpin and make a backup:
+
+       docker compose stop
+       docker compose run --rm backup
+
+  2. If you changed the file .env of the earlier version, make the same changes
+     in this folder. But set RUN_UID and RUN_GID as in step 1 of INSTALL.
+  3. Move the data, run the setup and start Linchpin:
+
+       docker compose -f compose.yaml -f compose.desktop.yaml -f compose.move.yaml run --rm move
+       docker compose run --rm init
+       docker compose up -d
+
+  The earlier data stays in Docker. After the move, do not start the earlier
+  version again. Both have the same Tailscale identity.
 
 NEWER VERSIONS
 
