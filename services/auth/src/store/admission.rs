@@ -26,7 +26,7 @@ const RETENTION: i64 = 86_400;
 /// Live service credentials per binding: one in use, one for rotation.
 const CREDENTIALS_PER_BINDING: i64 = 2;
 pub const PROTOCOL_VERSION: u32 = 1;
-pub const POLICY_VERSION: u32 = 4;
+pub const POLICY_VERSION: u32 = 5;
 /// The local firm key. It never identifies a firm alone.
 const FIRM_KEY: &str = "firm";
 /// The only target allowed to disclose a fixed error code.
@@ -164,6 +164,23 @@ impl Registry {
                 ],
             )
             .with_audience(
+                DRAFT_STAFF_AUDIENCE,
+                vec![
+                    Operation::mutation("draft.document.create", &["draft_document"], true),
+                    Operation::mutation_user_all("draft.document.save", &["draft_document"]),
+                    Operation::read_user_all("draft.document.read", &["draft_document"]),
+                    Operation::read_user_all("draft.document.list", &["draft_installation"]),
+                    Operation::read_user_all("draft.document.export", &["draft_document"]),
+                    Operation::mutation_user_all("draft.document.delete", &["draft_document"]),
+                    Operation::mutation_user_all("draft.document.recover", &["draft_document"]),
+                    Operation::mutation("draft.proceeding.create", &["draft_proceeding"], true),
+                    Operation::mutation_user_all("draft.proceeding.save", &["draft_proceeding"]),
+                    Operation::read_user_all("draft.proceeding.read", &["draft_proceeding"]),
+                    Operation::read_user_all("draft.proceeding.list", &["draft_installation"]),
+                    Operation::mutation_user_all("draft.proceeding.delete", &["draft_proceeding"]),
+                ],
+            )
+            .with_audience(
                 AI_AUDIENCE,
                 vec![
                     Operation::read("ai.activity.read", &["ai_installation"]),
@@ -207,12 +224,17 @@ pub const SIGN_AUDIENCE: &str = "linchpin:sign:management";
 pub const SHARE_STAFF_AUDIENCE: &str = "linchpin:share:staff";
 /// The audience of Sign staff PWA submission operations.
 pub const SIGN_STAFF_AUDIENCE: &str = "linchpin:sign:staff";
+/// The audience of Draft staff operations.
+pub const DRAFT_STAFF_AUDIENCE: &str = "linchpin:draft:staff";
 /// The audience of AI management (administrator operations, ADR 0023 T3).
 pub const AI_AUDIENCE: &str = "linchpin:ai:management";
 /// The administrator audience for plugin management.
 pub const PLUGINS_AUDIENCE: &str = "linchpin:plugins:management";
 /// The staff audience for plugin discovery and dispatch.
 pub const PLUGINS_STAFF_AUDIENCE: &str = "linchpin:plugins:staff";
+/// Cap on the linked-owners reply; over the cap the call is refused, never truncated.
+pub const MAX_LINKED_OWNERS: usize = 32;
+
 /// The audience linchpin-app exchanges a browser session for, to check it is live (ADR 0014).
 pub const LINCHPIN_APP_SESSION_AUDIENCE: &str = "linchpin:app:session";
 
@@ -558,13 +580,7 @@ impl Store {
         let millis = self.clock.now_millis();
         let registry = self.registry.clone();
         let tx = self.conn.transaction()?;
-        let binding: Option<(String, String)> = tx
-            .query_row(
-                "SELECT audience, product_installation_id FROM service_credentials WHERE hash = ?1 AND revoked_at IS NULL",
-                params![sha256_hex(service_token.as_bytes())],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
+        let binding = service_binding(&tx, service_token)?;
         let Some((bound_audience, bound_product)) = binding else { return Ok(CheckOutcome::Unauthenticated) };
         if bound_audience != request.audience || bound_product != request.product_installation_id {
             return Ok(CheckOutcome::Forbidden);
@@ -573,28 +589,7 @@ impl Store {
         if !is_token(&request.subject_token) {
             return deny(DenyReason::NotAuthenticated);
         }
-        let subject: Option<Subject> = tx
-            .query_row(
-                "SELECT t.audience, t.expires_at, COALESCE(d.id, s.id), COALESCE(d.revoked, s.revoked), \
-                        COALESCE(d.family_expires_at, s.absolute_expires_at), u.id, u.active, u.is_admin, s.id IS NOT NULL \
-                 FROM delegated_tokens t LEFT JOIN devices d ON d.id = t.device_id LEFT JOIN sessions s ON s.id = t.session_id \
-                 JOIN users u ON u.id = t.user_id WHERE t.hash = ?1",
-                params![sha256_hex(request.subject_token.as_bytes())],
-                |r| {
-                    Ok(Subject {
-                        audience: r.get(0)?,
-                        expires_at: r.get(1)?,
-                        device_id: r.get(2)?,
-                        device_revoked: r.get::<_, i64>(3)? != 0,
-                        family_expires_at: r.get(4)?,
-                        user_id: r.get(5)?,
-                        active: r.get::<_, i64>(6)? != 0,
-                        is_admin: r.get::<_, i64>(7)? != 0,
-                        browser_session: r.get(8)?,
-                    })
-                },
-            )
-            .optional()?;
+        let subject = load_subject(&tx, &request.subject_token)?;
         let Some(subject) = subject else { return deny(DenyReason::NotAuthenticated) };
         if subject.audience != bound_audience {
             return deny(DenyReason::WrongAudience);
@@ -654,25 +649,31 @@ impl Store {
                 // link. An administrator has no implicit link. The link check
                 // runs whenever auth_user_id is validated (all phases for
                 // all_phases_user operations; Effect/Disclosure for others).
-                if bound_audience == SIGN_STAFF_AUDIENCE && *user != subject.user_id {
+                // Sign uses member_links; Draft uses draft_links. A link in
+                // one table never satisfies the other audience.
+                let (link_table, link_event) = match bound_audience.as_str() {
+                    SIGN_STAFF_AUDIENCE => ("member_links", "member_link_used"),
+                    DRAFT_STAFF_AUDIENCE => ("draft_links", "draft_link_used"),
+                    _ => ("", ""),
+                };
+                if !link_table.is_empty() && *user != subject.user_id {
                     let link: Option<(String, String)> = tx
                         .query_row(
-                            "SELECT id, created_by FROM member_links \
-                             WHERE caller_id = ?1 AND owner_id = ?2 AND revoked_at IS NULL",
+                            &format!("SELECT id, created_by FROM {link_table} WHERE caller_id = ?1 AND owner_id = ?2 AND revoked_at IS NULL"),
                             params![subject.user_id, user],
                             |r| Ok((r.get(0)?, r.get(1)?)),
                         )
                         .optional()?;
                     let Some((link_id, link_admin)) = link else { return deny(DenyReason::NotPermitted) };
-                    link_owner = Some((user.clone(), link_id, link_admin));
+                    link_owner = Some((user.clone(), link_id, link_admin, link_event));
                 }
             }
-            if let Some((owner, link_id, link_admin)) = link_owner {
+            if let Some((owner, link_id, link_admin, link_event)) = link_owner {
                 tx.execute(
                     "INSERT INTO audit_events \
                      (at, event, outcome, actor_id, subject_id, related_id, link_id) \
-                     VALUES (?1, 'member_link_used', 'succeeded', ?2, ?3, ?4, ?5)",
-                    params![now, subject.user_id, owner, link_admin, link_id],
+                     VALUES (?1, ?2, 'succeeded', ?3, ?4, ?5, ?6)",
+                    params![now, link_event, subject.user_id, owner, link_admin, link_id],
                 )?;
                 tx.commit()?;
                 let mut linked = decision(request, &installation, Ok((&subject.user_id, &subject.device_id)), millis);
@@ -682,12 +683,91 @@ impl Store {
         }
         // Policy version 2: management audiences require an administrator;
         // staff audiences allow any active firm member.
-        let staff_audience = matches!(bound_audience.as_str(), SIGN_STAFF_AUDIENCE | SHARE_STAFF_AUDIENCE | PLUGINS_STAFF_AUDIENCE);
+        let staff_audience =
+            matches!(bound_audience.as_str(), SIGN_STAFF_AUDIENCE | DRAFT_STAFF_AUDIENCE | SHARE_STAFF_AUDIENCE | PLUGINS_STAFF_AUDIENCE);
         if !subject.is_admin && !staff_audience {
             return deny(DenyReason::NotPermitted);
         }
         Ok(CheckOutcome::Decided(Box::new(decision(request, &installation, Ok((&subject.user_id, &subject.device_id)), millis))))
     }
+
+    /// Read-only: ACTIVE owners with a live Draft link to the delegated-token
+    /// subject. Same service-credential and subject checks as an admission
+    /// check for `draft.document.list`; grants no access by itself.
+    pub fn draft_linked_owners(
+        &mut self,
+        service_token: &str,
+        product_installation_id: &str,
+        subject_token: &str,
+    ) -> Result<Vec<(String, String)>, AuthError> {
+        let Some(_) = self.installation_id()? else { return Err(AuthError::AdmissionUnavailable) };
+        if !is_token(service_token) || !is_installation_id(product_installation_id, "lps_") || !is_token(subject_token) {
+            return Err(AuthError::InvalidRequest);
+        }
+        let now = self.clock.now();
+        let tx = self.conn.transaction()?;
+        let binding = service_binding(&tx, service_token)?;
+        let Some((bound_audience, bound_product)) = binding else { return Err(AuthError::NotAuthorized) };
+        if bound_audience != DRAFT_STAFF_AUDIENCE || bound_product != product_installation_id {
+            return Err(AuthError::NotAuthorized);
+        }
+        let subject = load_subject(&tx, subject_token)?;
+        let Some(subject) = subject else { return Err(AuthError::NotAuthorized) };
+        if subject.audience != DRAFT_STAFF_AUDIENCE
+            || !subject.active
+            || subject.device_revoked
+            || now >= subject.expires_at
+            || now >= subject.family_expires_at
+        {
+            return Err(AuthError::NotAuthorized);
+        }
+        let mut stmt = tx.prepare(
+            "SELECT u.id, u.display_name FROM draft_links l JOIN users u ON u.id = l.owner_id \
+             WHERE l.caller_id = ?1 AND l.revoked_at IS NULL AND u.active = 1 AND u.firm_id = ?2 AND u.id != ?1 \
+             ORDER BY l.created_at, l.id",
+        )?;
+        let rows = stmt.query_map(params![subject.user_id, FIRM_KEY], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let owners: Vec<(String, String)> = rows.collect::<Result<Vec<_>, _>>().map_err(AuthError::from)?;
+        if owners.len() > MAX_LINKED_OWNERS {
+            return Err(AuthError::AdmissionUnavailable);
+        }
+        Ok(owners)
+    }
+}
+
+fn service_binding(tx: &rusqlite::Transaction, service_token: &str) -> Result<Option<(String, String)>, AuthError> {
+    tx.query_row(
+        "SELECT audience, product_installation_id FROM service_credentials WHERE hash = ?1 AND revoked_at IS NULL",
+        params![sha256_hex(service_token.as_bytes())],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .map_err(AuthError::from)
+}
+
+fn load_subject(tx: &rusqlite::Transaction, subject_token: &str) -> Result<Option<Subject>, AuthError> {
+    tx.query_row(
+        "SELECT t.audience, t.expires_at, COALESCE(d.id, s.id), COALESCE(d.revoked, s.revoked), \
+                COALESCE(d.family_expires_at, s.absolute_expires_at), u.id, u.active, u.is_admin, s.id IS NOT NULL \
+         FROM delegated_tokens t LEFT JOIN devices d ON d.id = t.device_id LEFT JOIN sessions s ON s.id = t.session_id \
+         JOIN users u ON u.id = t.user_id WHERE t.hash = ?1",
+        params![sha256_hex(subject_token.as_bytes())],
+        |r| {
+            Ok(Subject {
+                audience: r.get(0)?,
+                expires_at: r.get(1)?,
+                device_id: r.get(2)?,
+                device_revoked: r.get::<_, i64>(3)? != 0,
+                family_expires_at: r.get(4)?,
+                user_id: r.get(5)?,
+                active: r.get::<_, i64>(6)? != 0,
+                is_admin: r.get::<_, i64>(7)? != 0,
+                browser_session: r.get(8)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(AuthError::from)
 }
 
 fn decision(request: &CheckRequest, installation: &str, outcome: Result<(&str, &str), DenyReason>, millis: i64) -> Decision {

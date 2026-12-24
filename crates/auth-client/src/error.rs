@@ -21,7 +21,7 @@ pub enum Error {
     /// The change would leave no active administrator.
     LastActiveAdmin,
     /// The change conflicts with current state; the code is the server's fixed reason
-    /// (`email_in_use`, `staff_limit_reached`).
+    /// (`email_in_use`, `staff_limit_reached`, `draft_link_limit_reached`).
     Conflict(&'static str),
     DeviceRevoked,
     Expired,

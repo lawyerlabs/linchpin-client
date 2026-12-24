@@ -477,6 +477,34 @@ impl Transport {
         answer(response)
     }
 
+    /// `POST /internal/v1/draft/linked-owners` with the Draft service credential.
+    pub(crate) fn draft_linked_owners<T: serde::de::DeserializeOwned>(
+        &self,
+        credential: &Secret,
+        product_installation_id: &str,
+        subject: &Secret,
+    ) -> Result<Option<T>> {
+        let bytes = zeroize::Zeroizing::new(
+            serde_json::to_vec(&serde_json::json!({
+                "product_installation_id": product_installation_id,
+                "subject_token": subject.expose(),
+            }))
+            .map_err(|_| Error::Protocol)?,
+        );
+        let bearer = zeroize::Zeroizing::new(format!("Bearer {}", credential.expose()));
+        let response = self
+            .agent
+            .post(self.server.endpoint("internal/v1/draft/linked-owners").as_str())
+            .header("Content-Type", "application/json")
+            .header("Authorization", bearer.as_str())
+            .config()
+            .timeout_global(Some(CALL_TIMEOUT))
+            .build()
+            .send(&bytes[..])
+            .map_err(|e| map_transport(&e))?;
+        answer(response)
+    }
+
     pub(crate) fn delegate(&self, access: &Secret, audience: &str) -> Result<Delegated> {
         let bearer = zeroize::Zeroizing::new(format!("Bearer {}", access.expose()));
         let body = zeroize::Zeroizing::new(serde_json::to_vec(&serde_json::json!({ "audience": audience })).map_err(|_| Error::Protocol)?);
@@ -534,6 +562,7 @@ pub fn map_status(status: u16, body: &[u8]) -> Error {
         Some("last_active_admin") if status == 409 => Error::LastActiveAdmin,
         Some("email_in_use") if status == 409 => Error::Conflict("email_in_use"),
         Some("staff_limit_reached") if status == 409 => Error::Conflict("staff_limit_reached"),
+        Some("draft_link_limit_reached") if status == 409 => Error::Conflict("draft_link_limit_reached"),
         Some("recovery_not_ready") if status == 409 => Error::Conflict("recovery_not_ready"),
         Some("admin_required") if status == 403 => Error::Denied,
         Some("account_disabled") => Error::AccountDisabled,
@@ -554,8 +583,67 @@ fn map_transport(e: &ureq::Error) -> Error {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::thread::{self, JoinHandle};
+    use std::time::Instant;
+
+    // Synthetic HTTP fixtures only; production Server parsing and TLS stay unchanged.
+    pub(crate) fn loopback() -> (Transport, TcpListener) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server = Server(Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap());
+        let config = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).timeout_global(Some(Duration::from_secs(2))).build();
+        (Transport { server, agent: config.into() }, listener)
+    }
+
+    pub(crate) fn respond(
+        listener: TcpListener,
+        status: u16,
+        reply: impl FnOnce(&serde_json::Value) -> String + Send + 'static,
+    ) -> JoinHandle<(String, serde_json::Value)> {
+        thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+                    Err(e) => panic!("fixture did not receive a request: {e}"),
+                }
+            };
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut head = String::new();
+            let mut length = None;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = Some(value.trim().parse::<usize>().unwrap());
+                }
+                head.push_str(&line);
+            }
+            let length = length.unwrap();
+            assert!(length < 16 * 1024);
+            let mut bytes = vec![0; length];
+            reader.read_exact(&mut bytes).unwrap();
+            let body = serde_json::from_slice(&bytes).unwrap();
+            let response = reply(&body);
+            write!(
+                stream,
+                "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                response.len()
+            )
+            .unwrap();
+            (head, body)
+        })
+    }
 
     #[test]
     fn module_aware_appends_capability_query() {

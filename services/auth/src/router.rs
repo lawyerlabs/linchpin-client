@@ -336,6 +336,8 @@ async fn route(browser: &Browser, peer: SocketAddr, method: &Method, uri: &axum:
         native_delegate(browser, headers, body).await
     } else if path == "/internal/v1/admission/check" {
         admission_check(browser, headers, body).await
+    } else if path == "/internal/v1/draft/linked-owners" {
+        draft_linked_owners(browser, headers, body).await
     } else if path == "/internal/v1/session/delegate" {
         session_delegate_handler(browser, headers, body).await
     } else if path == "/internal/v1/tls/mode" {
@@ -796,6 +798,13 @@ async fn admin_mutate(browser: &Browser, path: &str, headers: &HeaderMap, bytes:
             let (Some(caller), Some(owner)) = (field(bytes, "caller"), field(bytes, "owner")) else {
                 return StatusCode::BAD_REQUEST.into_response();
             };
+            // This form route manages Sign links only; Draft links use the
+            // service-proof JSON route. Accept no product value, or exactly
+            // one "sign"; anything else (incl. "draft" or a repeat) is 400.
+            let products: Vec<String> = url::form_urlencoded::parse(bytes).filter(|(k, _)| k == "product").map(|(_, v)| v.into_owned()).collect();
+            if !(products.is_empty() || products == ["sign"]) {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
             let grant = path.ends_with("/grant");
             let result = if grant {
                 browser.store(move |s| s.grant_member_link(ActorProof::Browser { token: &token, csrf: &csrf }, &caller, &owner)).await
@@ -803,7 +812,13 @@ async fn admin_mutate(browser: &Browser, path: &str, headers: &HeaderMap, bytes:
                 browser.store(move |s| s.revoke_member_link(ActorProof::Browser { token: &token, csrf: &csrf }, &caller, &owner)).await
             };
             match result {
-                Ok(()) => if grant { "Access link granted." } else { "Access link revoked." }.into_response(),
+                Ok(()) => {
+                    if grant {
+                        "Access link granted.".into_response()
+                    } else {
+                        "Access link revoked.".into_response()
+                    }
+                }
                 Err(AuthError::NotAuthorized) => StatusCode::FORBIDDEN.into_response(),
                 Err(AuthError::UserNotFound) => StatusCode::NOT_FOUND.into_response(),
                 Err(AuthError::SelfLink) => (StatusCode::BAD_REQUEST, "A member cannot be linked to themselves.").into_response(),
@@ -1330,6 +1345,31 @@ async fn native_delegate(browser: &Browser, headers: &HeaderMap, body: Body) -> 
     }
 }
 
+/// `POST /internal/v1/draft/linked-owners`: ACTIVE owners with a live Draft
+/// link to the delegated-token subject. Read-only; grants no access.
+async fn draft_linked_owners(browser: &Browser, headers: &HeaderMap, body: Body) -> Response {
+    if !browser.admission {
+        return native_error(&AuthError::AdmissionUnavailable);
+    }
+    let Some(service) = bearer(headers) else { return json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()) };
+    let Some(bytes) = json_body(headers, body, ADMISSION_BODY_LIMIT).await else { return native_error(&AuthError::InvalidRequest) };
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        product_installation_id: String,
+        subject_token: String,
+    }
+    let Ok(request) = serde_json::from_slice::<Request>(&bytes) else { return native_error(&AuthError::InvalidRequest) };
+    match browser.store(move |s| s.draft_linked_owners(&service, &request.product_installation_id, &request.subject_token)).await {
+        Ok(owners) => {
+            let owners: Vec<_> = owners.into_iter().map(|(id, name)| serde_json::json!({ "user_id": id, "display_name": name })).collect();
+            json_reply(StatusCode::OK, serde_json::json!({ "owners": owners }).to_string())
+        }
+        Err(AuthError::NotAuthorized) => json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()),
+        Err(error) => native_error(&error),
+    }
+}
+
 /// `POST /internal/v1/admission/check`. Only a product installation's service
 /// credential may call it. A binding mismatch or an unknown credential gets no
 /// decision; every other failure is a non-200 the product treats as unavailable.
@@ -1523,6 +1563,8 @@ struct MembersDevice {
 struct MembersOwner {
     session_token: String,
     owner_id: String,
+    #[serde(default, deserialize_with = "supplied")]
+    product: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1545,6 +1587,24 @@ struct MembersLink {
     session_token: String,
     caller_id: String,
     owner_id: String,
+    #[serde(default, deserialize_with = "supplied")]
+    product: Option<String>,
+    #[serde(default, deserialize_with = "supplied")]
+    acknowledged: Option<String>,
+}
+
+// An absent field defaults to None; a supplied null is not a string and is refused.
+fn supplied<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    <String as serde::Deserialize>::deserialize(deserializer).map(Some)
+}
+
+/// `product` absent or "sign" keeps the Sign meaning; "draft" selects Draft links.
+fn link_is_draft(product: Option<&str>) -> Result<bool, Option<AuthError>> {
+    match product {
+        None | Some("sign") => Ok(false),
+        Some("draft") => Ok(true),
+        Some(_) => Err(Some(AuthError::InvalidRequest)),
+    }
 }
 
 fn members_request<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Option<AuthError>> {
@@ -1559,6 +1619,7 @@ fn members_error(error: &AuthError) -> Response {
         AuthError::UserNotFound | AuthError::DeviceNotFound => (StatusCode::NOT_FOUND, "not_found"),
         AuthError::EmailInUse => (StatusCode::CONFLICT, "email_in_use"),
         AuthError::StaffLimitReached => (StatusCode::CONFLICT, "staff_limit_reached"),
+        AuthError::DraftLinkLimitReached => (StatusCode::CONFLICT, "draft_link_limit_reached"),
         AuthError::PasskeyNotFound => (StatusCode::NOT_FOUND, "not_found"),
         AuthError::RecoveryNotReady => (StatusCode::CONFLICT, "recovery_not_ready"),
         _ => return native_error(error),
@@ -1668,7 +1729,12 @@ async fn members_operation(browser: &Members<'_>, operation: &str, bytes: &[u8])
         }
         "links" => {
             let r: MembersOwner = members_request(bytes)?;
-            let links = browser.store(move |s| s.list_member_links(ActorProof::Service { session_token: &r.session_token }, &r.owner_id)).await?;
+            let draft = link_is_draft(r.product.as_deref())?;
+            let links = if draft {
+                browser.store(move |s| s.list_draft_links(ActorProof::Service { session_token: &r.session_token }, &r.owner_id)).await?
+            } else {
+                browser.store(move |s| s.list_member_links(ActorProof::Service { session_token: &r.session_token }, &r.owner_id)).await?
+            };
             let links: Vec<_> = links
                 .iter()
                 .map(|(id, name, email, at)| serde_json::json!({ "caller_id": id, "display_name": name, "email": email, "created_at": at }))
@@ -1700,14 +1766,74 @@ async fn members_operation(browser: &Members<'_>, operation: &str, bytes: &[u8])
         }
         "links/grant" => {
             let r: MembersLink = members_request(bytes)?;
-            browser.store(move |s| s.grant_member_link(ActorProof::Service { session_token: &r.session_token }, &r.caller_id, &r.owner_id)).await?;
+            let draft = link_is_draft(r.product.as_deref())?;
+            // Draft grants require the caller to have shown the all-client-files
+            // warning; Sign grants must not carry the field at all.
+            if draft && r.acknowledged.as_deref() != Some("all_client_files") {
+                return Err(Some(AuthError::InvalidRequest));
+            }
+            if !draft && r.acknowledged.is_some() {
+                return Err(Some(AuthError::InvalidRequest));
+            }
+            if draft {
+                browser
+                    .store(move |s| s.grant_draft_link(ActorProof::Service { session_token: &r.session_token }, &r.caller_id, &r.owner_id))
+                    .await?;
+            } else {
+                browser
+                    .store(move |s| s.grant_member_link(ActorProof::Service { session_token: &r.session_token }, &r.caller_id, &r.owner_id))
+                    .await?;
+            }
             no_content()
         }
         "links/revoke" => {
             let r: MembersLink = members_request(bytes)?;
-            browser.store(move |s| s.revoke_member_link(ActorProof::Service { session_token: &r.session_token }, &r.caller_id, &r.owner_id)).await?;
+            let draft = link_is_draft(r.product.as_deref())?;
+            if !draft && r.acknowledged.is_some() {
+                return Err(Some(AuthError::InvalidRequest));
+            }
+            if draft {
+                browser
+                    .store(move |s| s.revoke_draft_link(ActorProof::Service { session_token: &r.session_token }, &r.caller_id, &r.owner_id))
+                    .await?;
+            } else {
+                browser
+                    .store(move |s| s.revoke_member_link(ActorProof::Service { session_token: &r.session_token }, &r.caller_id, &r.owner_id))
+                    .await?;
+            }
             no_content()
         }
         _ => StatusCode::NOT_FOUND.into_response(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AuthError, MembersLink, MembersOwner, members_request};
+
+    #[test]
+    fn supplied_null_acknowledgement_is_not_an_absent_field() {
+        let mut body = serde_json::json!({
+            "session_token": "a".repeat(64), "caller_id": "b".repeat(32), "owner_id": "c".repeat(32), "product": "sign",
+        });
+        let absent: MembersLink = members_request(&serde_json::to_vec(&body).unwrap()).unwrap();
+        assert!(absent.acknowledged.is_none());
+        body["acknowledged"] = serde_json::Value::Null;
+        assert!(matches!(members_request::<MembersLink>(&serde_json::to_vec(&body).unwrap()), Err(Some(AuthError::InvalidRequest))));
+        body["acknowledged"] = serde_json::json!("all_client_files");
+        let supplied: MembersLink = members_request(&serde_json::to_vec(&body).unwrap()).unwrap();
+        assert_eq!(supplied.acknowledged.as_deref(), Some("all_client_files"));
+    }
+
+    #[test]
+    fn a_null_product_does_not_mean_sign() {
+        let mut link = serde_json::json!({
+            "session_token": "a".repeat(64), "caller_id": "b".repeat(32), "owner_id": "c".repeat(32),
+        });
+        assert!(members_request::<MembersLink>(&serde_json::to_vec(&link).unwrap()).unwrap().product.is_none());
+        link["product"] = serde_json::Value::Null;
+        assert!(matches!(members_request::<MembersLink>(&serde_json::to_vec(&link).unwrap()), Err(Some(AuthError::InvalidRequest))));
+        let list = serde_json::json!({"session_token": "a".repeat(64), "owner_id": "c".repeat(32), "product": null});
+        assert!(matches!(members_request::<MembersOwner>(&serde_json::to_vec(&list).unwrap()), Err(Some(AuthError::InvalidRequest))));
+    }
 }
