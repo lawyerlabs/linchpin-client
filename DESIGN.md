@@ -72,7 +72,7 @@ Ask these questions in order. Stop at the first yes.
 | Sign | New request, Drafts, Filed records | Tabs: Request (title, message, recipients, order) and Document (pages) | PDF | Field type, assigned recipient, selected field |
 | Share | New share, Sent | Tabs: Share setup (message, recipients or link audience, link settings) and Files | File preview | None |
 | Draft (proposed) | Documents | Documents in the task, and the details they share: court file, parties, lawyer | Editor | Details for this document, such as the deponent |
-| Capture (proposed) | New recording, Recordings | Recording setup and consent | Recorder, or transcript with playback | Details of the open recording |
+| Capture | Transcripts | None | Transcript with playback | Record is an app-wide tool, with its consent |
 | Settings | Sections | None | Form | None |
 | Bookkeeping (example of a larger app) | Areas, with saved views below each | None | Bill or invoice | Fields and files |
 
@@ -85,12 +85,14 @@ Ask these questions in order. Stop at the first yes.
   the workspace header. A change to what will go out still invalidates the
   review. Each send needs its own review; there is no bulk send.
 - **The workspace header has one main action.** Other actions look secondary.
-- **The Assistant is the last tab on the right, once it works.** It is the one
-  exception to the placement test, because it can help with the task and the
-  open item. Do not show a placeholder tab before then.
+- **The right strip has two groups.** App-wide tools, such as Record and later the
+  Assistant, are above the separator and stay the same everywhere. Tools for the
+  open task or document, such as Fields, are below it. Show a tool only when it
+  works.
 - **No content means no panel.** Do not fill a side for symmetry.
-- **A collapsed side panel leaves no icon strip.** Its reopen button, with a
-  visible name, is in the workspace header.
+- **A collapsed side panel leaves an icon strip.** Each icon opens its tab. The
+  [staff workspace prototype](linchpin/plans/prototypes/current/staff-web-workspace.html)
+  shows both strips.
 - **Unfinished work is never hidden, reopened or cleared by surprise.** When it is
   out of view, the rail marks its app and Home lists it under Continue. A command
   that starts new work asks first: continue the named item, or start new. A page
