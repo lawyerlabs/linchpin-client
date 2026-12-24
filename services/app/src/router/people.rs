@@ -299,7 +299,6 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
     let status_msg = q.done.as_deref().and_then(done_message).map(|msg| format!("<p role=\"status\">{}</p>", html_escape(msg))).unwrap_or_default();
 
     let email_warning = super::sign_in_email_warning(&s).await;
-    let nav = super::admin_nav("/app/admin/people");
 
     let mut rows = String::new();
     for m in &members {
@@ -320,7 +319,7 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
     }
 
     let body = format!(
-        "<h1>People</h1>{nav}\
+        "<h1>People</h1>\
          {status_msg}{email_warning}\
          <section class=\"card\" aria-labelledby=\"h-members\">\
          <h2 id=\"h-members\">Members</h2>\
@@ -355,7 +354,7 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
          </form>\
          </section>"
     );
-    page(StatusCode::OK, "People", "admin", &shell, &body)
+    page(StatusCode::OK, "People", "/app/admin/people", &shell, &body)
 }
 
 // ── Strict new-device policy: confirm page and POST ──────────────────────────
@@ -393,7 +392,7 @@ pub async fn policy_confirm(State(s): State<AppState>, headers: HeaderMap, Query
          </form>"
     );
     let shell = admin_shell(&s).await;
-    page(StatusCode::OK, "Confirm", "admin", &shell, &body)
+    page(StatusCode::OK, "Confirm", "/app/admin/people", &shell, &body)
 }
 
 #[derive(Deserialize)]
@@ -741,7 +740,7 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
          <p><a href=\"/app/admin/people\">Back to People</a></p>\
           {role_section}{state_section}{devices_section}{passkeys_section}{recovery_section}{links_section}{share_section}"
     );
-    page(StatusCode::OK, &format!("People: {name_e}"), "admin", &shell, &body)
+    page(StatusCode::OK, &format!("People: {name_e}"), "/app/admin/people", &shell, &body)
 }
 
 // ── Confirm pages (destructive actions) ──────────────────────────────────────
@@ -783,7 +782,7 @@ pub async fn state_confirm(State(s): State<AppState>, Path(user_id): Path<String
         "<h1>Confirm state change</h1>{}<p>State: <strong>{from} → {to}</strong></p><p>{effect}</p>{form}",
         member_identity("Member", &member)
     );
-    page(StatusCode::OK, "Confirm", "admin", &shell, &body)
+    page(StatusCode::OK, "Confirm", "/app/admin/people", &shell, &body)
 }
 
 pub async fn role_confirm(State(s): State<AppState>, Path(user_id): Path<String>, headers: HeaderMap) -> Response {
@@ -817,7 +816,7 @@ pub async fn role_confirm(State(s): State<AppState>, Path(user_id): Path<String>
         "<h1>Confirm role change</h1>{}<p>Role: <strong>Administrator → Staff</strong></p><p>This member loses access to administration.</p><p>You cannot remove or disable the last active administrator. Make another member an administrator first.</p>{form}",
         member_identity("Member", &member)
     );
-    page(StatusCode::OK, "Confirm", "admin", &shell, &body)
+    page(StatusCode::OK, "Confirm", "/app/admin/people", &shell, &body)
 }
 
 #[derive(Deserialize)]
@@ -873,7 +872,7 @@ pub async fn link_confirm(
         html_escape(&caller.display_name),
         html_escape(&caller.email)
     );
-    page(StatusCode::OK, "Confirm", "admin", &shell, &body)
+    page(StatusCode::OK, "Confirm", "/app/admin/people", &shell, &body)
 }
 
 pub async fn device_confirm(State(s): State<AppState>, Path((user_id, device_id)): Path<(String, String)>, headers: HeaderMap) -> Response {
@@ -915,7 +914,7 @@ pub async fn device_confirm(State(s): State<AppState>, Path((user_id, device_id)
         member_identity("Member", &member),
         html_escape(&device.name)
     );
-    page(StatusCode::OK, "Confirm", "admin", &shell, &body)
+    page(StatusCode::OK, "Confirm", "/app/admin/people", &shell, &body)
 }
 
 // ── POST /app/admin/people/{id}/role ─────────────────────────────────────────
@@ -1098,7 +1097,7 @@ pub async fn passkey_confirm(State(s): State<AppState>, Path((user_id, passkey_i
         member_identity("Member", &member),
         html_escape(&passkey.rp_id)
     );
-    page(StatusCode::OK, "Confirm", "admin", &shell, &body)
+    page(StatusCode::OK, "Confirm", "/app/admin/people", &shell, &body)
 }
 
 pub async fn remove_passkey(
@@ -1347,7 +1346,7 @@ pub async fn share_sender_confirm(
         "<h1>{heading}</h1>{}{sender_detail}<p>State: <strong>{transition}</strong></p><p>{effect}</p>{form}",
         member_identity("Member", &member)
     );
-    page(StatusCode::OK, "Confirm", "admin", &shell, &body)
+    page(StatusCode::OK, "Confirm", "/app/admin/people", &shell, &body)
 }
 
 #[derive(Deserialize)]
@@ -1484,7 +1483,7 @@ pub async fn share_device_confirm(State(s): State<AppState>, Path((user_id, devi
         member_identity("Member", &member),
         html_escape(&device.name)
     );
-    page(StatusCode::OK, "Confirm", "admin", &shell, &body)
+    page(StatusCode::OK, "Confirm", "/app/admin/people", &shell, &body)
 }
 
 pub async fn revoke_share_device(

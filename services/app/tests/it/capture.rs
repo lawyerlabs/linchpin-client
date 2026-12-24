@@ -76,14 +76,15 @@ async fn configured_capture_shares_the_tools_panel_without_replacing_home() {
     let home = app_page(&app, "/app/").await;
     let (workspace, tools) = home.split_once("aria-label=\"Tools\"").unwrap();
     assert!(workspace.contains("What do you want to do?"));
-    assert!(tools.contains("Ask Assistant") && tools.contains("Record a meeting") && tools.contains("<summary>Capture</summary>"));
+    assert!(workspace.contains("Record a meeting") && workspace.contains("data-panel-tab=\"tools-capture-tab\""));
+    assert!(tools.contains("<summary>Capture</summary>") && !home.contains("Ask Assistant"));
     if cfg!(feature = "capture-webm-trial") {
         assert!(tools.contains("I have permission to record this conversation.") && tools.contains("Open transcript"));
         assert!(!workspace.contains("Open transcript"));
     } else {
         assert!(tools.contains("Recording in the browser is not available yet."));
     }
-    assert!(tools.contains("data-panel-id=\"capture\"") && tools.contains("data-panel-tab=\"tools-capture-tab\""));
+    assert!(tools.contains("data-panel-id=\"capture\""));
     assert!(!home.contains("tools-view-1-tab"));
     assert!(!home.contains("capture-retention.js"));
 
@@ -91,7 +92,7 @@ async fn configured_capture_shares_the_tools_panel_without_replacing_home() {
     let (workspace, tools) = capture.split_once("aria-label=\"Tools\"").unwrap();
     assert!(workspace.contains("<h1>Capture</h1>") && !workspace.contains("id=\"capture-retention\""));
     assert!(tools.contains("id=\"capture-retention\""));
-    assert!(tools.contains("data-panel-id=\"capture\"") && tools.contains("data-panel-tab=\"tools-capture-tab\""));
+    assert!(tools.contains("data-panel-id=\"capture\""));
     assert!(!capture.contains("tools-view-1-tab"));
 }
 

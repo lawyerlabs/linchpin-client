@@ -5,7 +5,7 @@
 //! never rendered.
 
 use super::confirm::{confirm_form, mint_confirm, spend_confirm};
-use super::{AppState, Shell, admin_gate, admin_nav, exact_origin, html_escape, navigation, page, session_tag};
+use super::{AppState, Shell, admin_gate, exact_origin, html_escape, navigation, page, session_tag};
 use crate::catalogue::{Catalogue, Index, Unavailable};
 use crate::plugins::{PluginExchange, PluginForward, Upstream};
 use crate::share::{ForwardError, Method, Reply};
@@ -299,12 +299,11 @@ impl Admin {
 
 fn framed(status: StatusCode, title: &str, heading: &str, shell: &Shell, body: &str, headers: &HeaderMap, session: &str) -> Response {
     let main = format!(
-        "<h1>{}</h1>{}<nav aria-label=\"External Plugins\"><ul><li><a href=\"{HOME}\">Installed</a></li>\
+        "<h1>{}</h1><nav aria-label=\"External Plugins\"><ul><li><a href=\"{HOME}\">Installed</a></li>\
          <li><a href=\"{AVAILABLE}\">Available</a></li><li><a href=\"{UPLOAD}\">Upload</a></li></ul></nav>{body}",
-        html_escape(heading),
-        admin_nav(HOME)
+        html_escape(heading)
     );
-    navigation(page(status, title, "admin", shell, &main), headers, &session_tag(session))
+    navigation(page(status, title, HOME, shell, &main), headers, &session_tag(session))
 }
 
 pub(super) fn alert(message: &str) -> String {

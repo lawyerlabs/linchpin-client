@@ -105,19 +105,15 @@
   // First-party glyph geometry from the approved workspace prototype.
   var railGlyphs = {
     panel: 'M3 4h18v16H3zM9 4v16',
-    info: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM12 11v6M12 7v1',
     Request: 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
     Document: 'M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6',
     Files: 'M8 3h8l4 4v12H8zM16 3v4h4M4 7v15h12',
     Fields: 'm4 20 2-6L17 3l4 4L10 18zM14 6l4 4',
     Review: 'M9 5h9v16H6V5h3m0-2h6v4H9zM9 14l2 2 4-4',
     'Link settings': 'M10 13.5a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 4.8l-1.7 1.7m2.7 4a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.7-1.7',
-    'Ask Assistant': 'M5 5h14v11H9l-4 4zM9 10h6M9 13h3',
     Capture: 'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6',
     'Share setup': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
-    Sent: 'M22 2 11 13M22 2l-7 20-4-9-9-4z',
-    'Start a task': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
-    'Go to': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1'
+    Sent: 'M22 2 11 13M22 2l-7 20-4-9-9-4z'
   };
   function railIcon(button, glyph) {
     var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -133,126 +129,83 @@
     button.setAttribute('aria-label', label);
     button.title = label;
   }
-  function railContext(slot, group, panel) {
-    if (!panel.classList.contains('product-tools')) { return function () {}; }
-    var source = panel.querySelector('#sign-tool-context, #share-tool-context');
-    if (!source) { return function () {}; }
-    var button = document.createElement('button');
-    var tip = document.createElement('div');
-    tip.id = group.dataset.productTabs + '-rail-info';
-    tip.className = 'product-context-tip';
-    tip.setAttribute('role', 'tooltip');
-    button.type = 'button';
-    railIcon(button, railGlyphs.info);
-    railLabel(button, 'Tools context');
-    button.setAttribute('aria-describedby', tip.id);
-    function describe() { tip.textContent = source.textContent.trim(); }
-    var hovered = false;
-    var dismissed = false;
-    function update() {
-      describe();
-      tip.hidden = dismissed || !tip.textContent || !(hovered || document.activeElement === button);
-    }
-    function reset() { dismissed = false; hovered = false; tip.hidden = true; }
-    new MutationObserver(describe).observe(source, {childList: true, characterData: true, subtree: true});
-    describe();
-    tip.hidden = true;
-    button.addEventListener('focus', update);
-    button.addEventListener('blur', update);
-    slot.addEventListener('pointerenter', function () { hovered = true; update(); });
-    slot.addEventListener('pointerleave', function () { hovered = false; dismissed = false; update(); });
-    button.addEventListener('click', function () { dismissed = false; update(); });
-    document.addEventListener('keydown', function (event) {
-      if (event.key === 'Escape' && tip.isConnected && !tip.hidden) {
-        event.stopPropagation(); dismissed = true; update();
-      }
-    });
-    slot.append(button, tip);
-    return reset;
-  }
   function productPanels(root) {
     var compact = matchMedia(COMPACT_QUERY);
     var narrow = matchMedia(NARROW_QUERY);
     root.querySelectorAll('.product-grid').forEach(function (grid) {
-      var setters = [];
-      grid.querySelectorAll(':scope > .product-panel').forEach(function (panel, index) {
+      var setters = new Map();
+      var preview = grid.querySelector(':scope > .product-preview');
+      var bar = preview.querySelector(':scope > .product-taskbar');
+      grid.querySelectorAll(':scope > .product-panel').forEach(function (panel) {
         var heading = panel.querySelector('h2');
-        var name = heading.textContent;
-        if (panel.classList.contains('product-workspace') && grid.dataset.workspaceName) {
-          heading.textContent = grid.dataset.workspaceName;
-        }
+        var name = panel.dataset.panelName || heading.textContent;
+        var setup = panel.classList.contains('product-workspace');
+        if (setup && grid.dataset.workspaceName) { heading.textContent = grid.dataset.workspaceName; }
         var title = document.createElement('div');
         var body = document.createElement('div');
-        var shortcuts = document.createElement('div');
-        var context = document.createElement('div');
         var toggle = document.createElement('button');
+        var opener = document.createElement('button');
         var group = panel.querySelector('[data-product-tabs]') || panel;
         var tabs = Array.from(group.querySelectorAll('[role="tab"]'));
         if (!tabs.length) { return; }
         body.id = group.dataset.productTabs + '-body';
         body.append(...Array.from(panel.children).filter(function (child) { return child !== heading; }));
         title.className = 'product-panel-heading';
-        shortcuts.className = 'product-shortcuts';
-        context.className = 'product-rail-context';
         toggle.type = 'button';
         railIcon(toggle, railGlyphs.panel);
+        railLabel(toggle, 'Close ' + name);
         toggle.setAttribute('aria-controls', body.id);
+        toggle.setAttribute('aria-expanded', 'true');
         heading.replaceWith(title);
         title.append(heading, toggle);
-        panel.append(body, context, shortcuts);
-        var hideContext = railContext(context, group, panel);
-        var buttons = tabs.map(function (tab) {
-          var button = document.createElement('button');
-          button.type = 'button';
-          var label = tab.textContent;
-          railIcon(button, railGlyphs[label] || railGlyphs.Request);
-          railLabel(button, 'Open ' + label);
-          button.addEventListener('click', function () {
-            setOpen(true, false);
-            tab.click();
-            tab.focus();
-          });
-          shortcuts.append(button);
-          return button;
-        });
-        function setOpen(open, focus, adapting) {
-          var selected = Math.max(0, tabs.findIndex(function (tab) { return tab.getAttribute('aria-selected') === 'true'; }));
-          if ((!open && body.contains(document.activeElement)) ||
-              (open && (context.contains(document.activeElement) || shortcuts.contains(document.activeElement)))) { focus = true; }
-          if (open && (compact.matches || narrow.matches) && !adapting) {
-            setters.forEach(function (set, i) { if (i !== index) { set(false, false, true); } });
-          }
-          body.hidden = !open;
-          context.hidden = open;
-          shortcuts.hidden = open;
-          hideContext();
-          panel.dataset.collapsed = open ? 'no' : 'yes';
-          toggle.setAttribute('aria-expanded', String(open));
-          railLabel(toggle, (open ? 'Collapse ' : 'Expand ') + name);
-          if (focus) { (open ? tabs[selected] : buttons[selected]).focus(); }
+        panel.append(body);
+        // A closed panel leaves no strip; its named button waits in the workspace header.
+        opener.type = 'button';
+        opener.className = 'product-panel-open';
+        opener.textContent = name;
+        opener.setAttribute('aria-controls', body.id);
+        opener.setAttribute('aria-expanded', 'false');
+        if (!bar) {
+          bar = document.createElement('header');
+          bar.className = 'product-taskbar product-taskbar-panels';
+          preview.prepend(bar);
         }
-        setters[index] = setOpen;
+        if (setup) { bar.prepend(opener); } else { bar.append(opener); }
+        function setOpen(open, focus, adapting) {
+          if (!open && body.contains(document.activeElement)) { focus = true; }
+          if (open && (compact.matches || narrow.matches) && !adapting) {
+            setters.forEach(function (set, other) { if (other !== panel) { set(false, false, true); } });
+          }
+          panel.hidden = !open;
+          opener.hidden = open;
+          panel.dataset.collapsed = open ? 'no' : 'yes';
+          if (bar.classList.contains('product-taskbar-panels')) {
+            bar.hidden = !Array.from(bar.children).some(function (child) { return !child.hidden; });
+          }
+          if (focus) {
+            (open ? tabs.find(function (tab) { return tab.getAttribute('aria-selected') === 'true'; }) || tabs[0] : opener).focus();
+          }
+        }
+        setters.set(panel, setOpen);
         var preferred = grid.querySelector('[data-panel-open]');
-        setOpen(panel === preferred || (index === 0 && !narrow.matches && (!preferred || !compact.matches)), false, true);
-        toggle.addEventListener('click', function () { setOpen(body.hidden, true); });
+        setOpen(panel === preferred || (setup && !narrow.matches && (!preferred || !compact.matches)), false, true);
+        toggle.addEventListener('click', function () { setOpen(panel.hidden, true); });
+        opener.addEventListener('click', function () { setOpen(true, true); });
       });
       grid.querySelectorAll('[data-panel-tab]').forEach(function (action) {
         var tab = grid.querySelector('#' + action.dataset.panelTab);
         if (!tab) { return; }
         action.hidden = false;
         action.addEventListener('click', function () {
-          var panel = tab.closest('.product-panel');
-          var index = Array.from(grid.querySelectorAll(':scope > .product-panel')).indexOf(panel);
-          setters[index](true, false);
+          setters.get(tab.closest('.product-panel'))(true, false);
           tab.click();
           var target = action.dataset.panelFocus && grid.querySelector('#' + action.dataset.panelFocus);
           (target || tab).focus();
         });
       });
       var tools = grid.querySelector(':scope > .product-tools');
-      var preview = grid.querySelector(':scope > .product-preview');
       function arrange() {
-        if (!tools || !preview) { return; }
+        if (!tools) { return; }
         // Keep reading and focus order in sync with the visual mobile layout.
         var active = document.activeElement;
         if (narrow.matches) { grid.insertBefore(tools, preview); }
@@ -265,10 +218,44 @@
         arrange();
       });
       compact.addEventListener('change', function () {
-        if (compact.matches && setters[1]) { setters[1](false, false, true); }
+        var open = Array.from(setters.keys()).filter(function (panel) { return !panel.hidden; });
+        if (compact.matches && open.length > 1) { setters.get(tools)(false, false, true); }
       });
     });
   }
+  // The rail opens to show names. The server picks the first state; a choice the
+  // person makes stays for this tab's session. It is a layout preference only.
+  function setupRail() {
+    var rail = document.querySelector('.app-rail');
+    var toggle = rail && rail.querySelector('.rail-toggle');
+    if (!toggle) { return; }
+    var narrow = matchMedia(NARROW_QUERY);
+    var key = 'linchpin-rail-' + rail.dataset.railKind;
+    function choice() { try { return sessionStorage.getItem(key); } catch (_) { return null; } }
+    function set(open) {
+      rail.dataset.rail = open ? 'open' : 'closed';
+      toggle.setAttribute('aria-expanded', String(open));
+      // The open phone rail covers the page, so the page behind it takes no focus.
+      document.getElementById('main').inert = open && narrow.matches;
+    }
+    function settle() { set(narrow.matches ? false : (choice() || rail.dataset.railDefault) === 'open'); }
+    rail.dataset.railDefault = rail.dataset.railDefault || rail.dataset.rail;
+    rail.dataset.railReady = '';
+    toggle.hidden = false;
+    settle();
+    toggle.addEventListener('click', function () {
+      var open = rail.dataset.rail !== 'open';
+      set(open);
+      if (narrow.matches) { return; }
+      try { sessionStorage.setItem(key, open ? 'open' : 'closed'); } catch (_) { /* The default stays. */ }
+    });
+    return {settle: settle, close: function () {
+      if (narrow.matches && rail.dataset.rail === 'open') { set(false); toggle.focus(); }
+    }};
+  }
+  var railState = setupRail();
+  matchMedia(NARROW_QUERY).addEventListener('change', function () { if (railState) { railState.settle(); } });
+  document.addEventListener('keydown', function (event) { if (event.key === 'Escape' && railState) { railState.close(); } });
   // Ordinary buttons remain individually tabbable. Arrow keys move focus only;
   // Enter/Space activate, so inspection never changes merely by moving focus.
   function previewNavigator(container) {
@@ -630,12 +617,10 @@
         swapped = true;
         current = path;
         document.title = view.title;
-        rail.querySelectorAll('a').forEach(function (link) {
-          var href = link.getAttribute('href');
-          if (Array.from(nextRail.querySelectorAll('a[aria-current]')).some(function (nextLink) { return nextLink.getAttribute('href') === href; })) {
-            link.setAttribute('aria-current', 'page');
-          } else { link.removeAttribute('aria-current'); }
-        });
+        rail.replaceChildren(...Array.from(nextRail.children).map(function (child) { return document.importNode(child, true); }));
+        rail.dataset.rail = rail.dataset.railDefault = nextRail.dataset.rail;
+        rail.dataset.railKind = nextRail.dataset.railKind;
+        railState = setupRail();
         if (push) { history.pushState(null, '', path); }
         if (boot) {
           try { await import('/app/sign/boot.js'); }

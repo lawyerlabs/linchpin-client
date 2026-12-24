@@ -677,7 +677,7 @@ async fn navigation_shows_plugins_only_when_staff_pages_are_configured() {
         staff: None,
         forward: desk.wire.clone() as Arc<dyn PluginForward>,
     }));
-    for (state, links) in [(make_staff_state(), 0), (admin_only.clone(), 0), (desk.state(make_staff_state()), 2)] {
+    for (state, links) in [(make_staff_state(), 0), (admin_only.clone(), 0), (desk.state(make_staff_state()), 1)] {
         for path in ["/app/", "/app/profile", "/app/settings"] {
             let seen = send(state.clone(), "GET", path, "", None).await;
             assert_eq!(seen.body.matches("href=\"/app/plugins\"").count(), links, "{path}");
