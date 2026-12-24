@@ -8,7 +8,8 @@ services:
       TS_STATE_DIR: /var/lib/tailscale
       TS_SOCKET: /run/linchpin-tailscale/tailscaled.sock
       TS_AUTH_ONCE: "true"
-      TS_BOOT_TIMEOUT: 5m
+      # At this limit the container restarts and the approval page changes. Give a person time to approve.
+      TS_BOOT_TIMEOUT: 24h
       TS_USERSPACE: "true"
       TS_ACCEPT_DNS: "false"
       TS_SERVE_CONFIG: /etc/linchpin/serve.json
