@@ -37,6 +37,9 @@ output.
    docker compose run --rm init
    ```
 
+   Approve the Tailscale page once, then return to the terminal. Wait until
+   setup says `Setup is complete`.
+
 3. Start Linchpin:
 
    ```sh

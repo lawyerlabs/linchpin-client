@@ -126,5 +126,14 @@ class PromptTests(unittest.TestCase):
         self.assertIn("https://login.example.invalid/a", str(shown.mock_calls))
 
 
+class StartHereTests(unittest.TestCase):
+    def test_a_person_can_type_each_command(self):
+        text = (Path(__file__).parents[1] / "pilot-start-here.txt").read_text()
+        commands = [line.split() for line in text.splitlines() if line.startswith(" " * 7)]
+        self.assertTrue(commands)
+        for command in commands:
+            self.assertIn(command[0], ("docker", "gh"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -18,15 +18,16 @@ INSTALL
 
   2. Start the setup and answer the questions:
 
-       "/home/romeshh/.local/bin/snip" run -- docker compose run --rm init
+       docker compose run --rm init
 
      Setup shows a page where you add Linchpin to your Tailscale network.
-     At the end it prints a sign-in link. The link is like a password.
-     Do not share it.
+     Approve the page once, then return to the terminal. Wait until setup
+     says "Setup is complete". It then prints a sign-in link. The link is
+     like a password. Do not share it.
 
   3. Start Linchpin:
 
-       "/home/romeshh/.local/bin/snip" run -- docker compose up -d
+       docker compose up -d
 
   4. Open the sign-in link and select "Create passkey and sign in".
 
@@ -34,12 +35,12 @@ INSTALL
 
 IF THE LINK EXPIRED (after 15 minutes)
 
-       "/home/romeshh/.local/bin/snip" run -- docker compose run --rm admin-link
+       docker compose run --rm admin-link
 
 STOP AND START
 
-       "/home/romeshh/.local/bin/snip" run -- docker compose stop
-       "/home/romeshh/.local/bin/snip" run -- docker compose up -d
+       docker compose stop
+       docker compose up -d
 
 WARNING: "docker compose down -v" deletes all Linchpin data.
 
@@ -50,4 +51,4 @@ LICENCES
 
 CHECK THE DOWNLOAD (optional, needs the GitHub command line tool)
 
-       "/home/romeshh/.local/bin/snip" run -- gh attestation verify linchpin-staff-@VERSION@.zip --repo lawyerlabs/linchpin-client
+       gh attestation verify linchpin-staff-@VERSION@.zip --repo lawyerlabs/linchpin-client
