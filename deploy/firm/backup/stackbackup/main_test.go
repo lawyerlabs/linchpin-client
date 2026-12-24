@@ -283,6 +283,61 @@ func TestInterruptedRestoreStartsAgain(t *testing.T) {
 	}
 }
 
+// Auth, the app and Share do not start without their configuration, so an incomplete restore must
+// never leave configuration beside incomplete data.
+func TestInterruptedRestoreLeavesNoConfiguration(t *testing.T) {
+	source, key := backedUp(t)
+	identity, err := age.ParseX25519Identity(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extract := func(target *stack, cut int64) error {
+		file, err := os.OpenFile(archivePath(t, source), os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = file.Truncate(info.Size() - cut); err != nil {
+			t.Fatal(err)
+		}
+		return target.extract(file, identity)
+	}
+	check := func(t *testing.T, target *stack) {
+		t.Helper()
+		got := tree(t, target.data)
+		if _, ok := got["auth-config/auth.json"]; ok {
+			t.Error("the configuration is there, but the data is not complete")
+		}
+		if _, ok := got["setup-data/"+marker]; !ok {
+			t.Error("the marker is not there")
+		}
+	}
+	t.Run("while it removes the earlier attempt", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can remove each file")
+		}
+		target := restoreTarget(t, source, key)
+		put(t, target, "auth-config/auth.json", "{}", 0o600)
+		put(t, target, "auth-state/folder/file", "earlier", 0o600)
+		folder := filepath.Join(target.data, "auth-state/folder")
+		if err := os.Chmod(folder, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+		fails(t, extract(target, 0), "permission denied")
+		check(t, target)
+	})
+	t.Run("while it writes the data", func(t *testing.T) {
+		target := restoreTarget(t, source, key)
+		fails(t, extract(target, 70_000), "damaged")
+		check(t, target)
+	})
+}
+
 func TestFailedBackupLeavesNoFile(t *testing.T) {
 	source, _ := backedUp(t)
 	source.backups = t.TempDir()

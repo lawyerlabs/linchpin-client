@@ -26,10 +26,12 @@ const (
 	maxManifest  = 64 << 10
 )
 
-// volumes are the stack's data folders, in archive order. The Tailscale devices come last: after
-// an interrupted restore, no half-restored stack can come online with the firm's address.
-var volumes = []string{"setup-data", "auth-state", "auth-config", "app-config", "app-state",
-	"share-config", "share-state", "tailnet-state", "share-tailnet-state"}
+// volumes are the stack's data folders, in archive order. A restore writes them in this order and
+// removes an earlier attempt in the opposite order. Auth, the app and Share do not start without
+// their configuration, so it comes after all the data: no program can start on half-restored data.
+// The Tailscale devices come last, so an incomplete stack never gets the firm's address.
+var volumes = []string{"setup-data", "auth-state", "app-state", "share-state",
+	"auth-config", "app-config", "share-config", "tailnet-state", "share-tailnet-state"}
 
 // appStateFiles are the only files of app-state that a backup has. Sign drafts, their key and the
 // pending sends stay out (ADR 0017, decision 1).
@@ -191,7 +193,7 @@ func readArchive(in io.Reader, identity age.Identity, target *os.Root) (manifest
 	if err != nil {
 		var wrongKey *age.NoIdentityMatchError
 		if errors.As(err, &wrongKey) {
-			return m, nil, errors.New("this recovery key does not open this backup")
+			return m, nil, errors.New("this recovery key does not open this backup, or the start of the file is damaged")
 		}
 		return m, nil, fmt.Errorf("the backup is damaged: %w", err)
 	}
