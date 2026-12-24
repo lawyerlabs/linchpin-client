@@ -200,7 +200,7 @@ ownership: the product journal does.
 The 429/`rate_limited` response was added in #291 (previously 503).
 Browser sessions have a separate ceiling of 32 live delegated tokens per
 registered audience. Shell, management and Share activity do not consume the
-Sign status-recovery budget. Native delegation retains its per-device ceiling.
+Sign status-recovery budget.
 At the ceiling, Auth refuses a product audience with `RateLimited`. For the
 page check audience `linchpin:app:session`, Auth ends the oldest token and
 issues the new one, because the app needs one token for each page. The

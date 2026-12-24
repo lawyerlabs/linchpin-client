@@ -1,7 +1,7 @@
 //! Member administration seam for the People pages (#385).
 //! Production uses `MembersClient`; tests inject a fake so no network is called.
 
-pub use linchpin_auth_client::members::{Member, MemberDevice, MemberLink, MemberPasskey};
+pub use linchpin_auth_client::members::{Member, MemberLink, MemberPasskey};
 use linchpin_auth_client::{Result as AuthResult, Secret, members::MembersClient};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -13,8 +13,6 @@ pub trait Members: Send + Sync + 'static {
     fn add(&self, session: &Secret, email: &str, display_name: &str, is_admin: bool) -> AuthResult<String>;
     fn set_active(&self, session: &Secret, user_id: &str, active: bool) -> AuthResult<()>;
     fn set_admin(&self, session: &Secret, user_id: &str, is_admin: bool) -> AuthResult<()>;
-    fn devices(&self, session: &Secret, user_id: &str) -> AuthResult<Vec<MemberDevice>>;
-    fn revoke_device(&self, session: &Secret, device_id: &str) -> AuthResult<()>;
     fn recovery(&self, session: &Secret, user_id: &str) -> AuthResult<Secret>;
     fn links(&self, session: &Secret, owner_id: &str) -> AuthResult<Vec<MemberLink>>;
     fn grant_link(&self, session: &Secret, caller_id: &str, owner_id: &str) -> AuthResult<()>;
@@ -37,12 +35,6 @@ impl Members for MembersClient {
     }
     fn set_admin(&self, session: &Secret, user_id: &str, is_admin: bool) -> AuthResult<()> {
         MembersClient::set_admin(self, session, user_id, is_admin)
-    }
-    fn devices(&self, session: &Secret, user_id: &str) -> AuthResult<Vec<MemberDevice>> {
-        MembersClient::devices(self, session, user_id)
-    }
-    fn revoke_device(&self, session: &Secret, device_id: &str) -> AuthResult<()> {
-        MembersClient::revoke_device(self, session, device_id)
     }
     fn recovery(&self, session: &Secret, user_id: &str) -> AuthResult<Secret> {
         MembersClient::recovery(self, session, user_id)

@@ -10,13 +10,13 @@ server.
 
 ## Responsibilities
 
-- Establish the signed-in person and bind sessions/devices to the firm's deployment.
-- Support firm-admin onboarding, user membership, disablement and session/device
+- Establish the signed-in person and bind sessions to the firm's deployment.
+- Support firm-admin onboarding, user membership, disablement and session
   revocation as those flows are implemented.
 - Provide an explicit authentication contract for Sign and Share, with separately
   scoped access to each API.
 - Keep user credentials, tokens, code-delivery keys and signing keys server-side
-  where applicable; desktop session secrets belong in OS-protected storage.
+  where applicable.
 - Keep authentication operational independently of product licensing. Firms must
   be able to configure their own email delivery.
 
@@ -48,12 +48,10 @@ for another proxy. See the
 
 The staff PWA reuses Auth's browser session over the firm's private HTTPS
 origin. Linchpin browser application exchanges it for request-scoped delegated credentials on
-the server. Existing desktop clients use the separate browser-to-loopback
-device flow. External recipients use separate product-specific public routes.
+the server. There is no desktop sign-in: ADR 0028 removed it. External recipients use separate product-specific public routes.
 
 The [ADR index](../../docs/adr/linchpin/INDEX.md) points to the sign-in,
-private network, admission and deployment details. See [native Auth](../../docs/auth-native.md)
-for the device flow and [RP recovery](../../docs/auth-rp-recovery.md) for
+private network, admission and deployment details. See [RP recovery](../../docs/auth-rp-recovery.md) for
 passkey recovery. The firm-stack target uses the mail relay in ADR 0015.
 Auth retains its configured sendmail interface and owns the staff limit
 independently of the licensing authority.
@@ -71,13 +69,6 @@ numbers refer to the private LawyerLabs development repository.
 Use synthetic fixtures. Keep real credentials, client records, runtime databases
 and generated keys outside Git. No live delivery, deployment or production
 authentication is established by creating this folder.
-
-The native administrator directory at `GET /native/admin/users` returns
-bounded pages of active firm members (ID, display name and email). A live
-native device session and the current firm-administrator role are checked in
-the same transaction as each read. The response is private and `no-store`;
-it grants no permission in a product service. Admin uses it to select an
-existing person for Share sender management.
 
 Both Free and paid deployments allow up to ten active firm staff, including
 administrators, shared across Sign and Share. Auth checks that limit inside

@@ -1,4 +1,4 @@
-//! People pages: member list, record, role, state, devices, recovery, sign links (#385, phase A).
+//! People pages: member list, record, role, state, recovery, sign links (#385, phase A).
 //! No translation system; English only.
 
 use super::confirm::{confirm_form, mint_confirm, spend_confirm};
@@ -12,14 +12,14 @@ use axum::{
 };
 use linchpin_auth_client::{
     Error as AuthError, Secret,
-    members::{Member, MemberDevice, MemberLink, MemberPasskey},
+    members::{Member, MemberLink, MemberPasskey},
 };
 use serde::Deserialize;
 use std::sync::Arc;
 
 use crate::people::{Members, ShareAdd, ShareDevice, ShareManagement, ShareManagementError, ShareSender};
 
-/// 32 lowercase hex chars (Auth user/device id).
+/// 32 lowercase hex chars (Auth user id).
 fn valid_id(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -67,17 +67,6 @@ async fn load_member(s: &AppState, shell: &Shell, token: &str, user_id: &str) ->
         Ok(Err(error)) => Err(Box::new(members_error(error, shell))),
         Err(_) => Err(Box::new(members_error(AuthError::Unavailable, shell))),
     }
-}
-
-async fn find_device(members: Arc<dyn Members>, token: &str, user_id: &str, device_id: &str) -> Result<Option<MemberDevice>, AuthError> {
-    let session = token.to_owned();
-    let user_id = user_id.to_owned();
-    let device_id = device_id.to_owned();
-    tokio::task::spawn_blocking(move || {
-        members.devices(&Secret::from_string(session), &user_id).map(|devices| devices.into_iter().find(|device| device.id == device_id))
-    })
-    .await
-    .unwrap_or(Err(AuthError::Unavailable))
 }
 
 async fn find_passkey(members: Arc<dyn Members>, token: &str, user_id: &str, passkey_id: &str) -> Result<Option<MemberPasskey>, AuthError> {
@@ -178,7 +167,6 @@ fn done_message(key: &str) -> Option<&'static str> {
         "role_saved" => Some("Role saved."),
         "member_added" => Some("Member added."),
         "state_saved" => Some("Member state updated."),
-        "device_revoked" => Some("Device signed out."),
         "passkey_removed" => Some("Passkey removed."),
         "policy_saved" => Some("New-device policy saved."),
         "link_granted" => Some("Sign link granted."),
@@ -220,7 +208,7 @@ fn members_error(e: AuthError, shell: &Shell) -> Response {
             "People",
             "admin",
             shell,
-            "<h1>Not found</h1><p>That member or device does not exist.</p>\
+            "<h1>Not found</h1><p>That member or item does not exist.</p>\
              <p><a href=\"/app/admin/people\">Back to People</a></p>",
         ),
         AuthError::Conflict(r) => page(
@@ -478,27 +466,20 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
         Ok(m) => m,
         Err(r) => return *r,
     };
-    // Fetch list to find this member, devices and links in one blocking task.
+    // Fetch the member list, links and passkeys in one blocking task.
     let uid = user_id.clone();
     let session = token.clone();
-    let m2 = m.clone();
     let m3 = m.clone();
-    let uid2 = uid.clone();
     let uid3 = uid.clone();
-    let session2 = session.clone();
     let session3 = session.clone();
     let m4 = m.clone();
     let uid4 = uid.clone();
     let session4 = session.clone();
 
-    let (member_res, devices_res, links_res, passkeys_res) = tokio::join!(
+    let (member_res, links_res, passkeys_res) = tokio::join!(
         tokio::task::spawn_blocking(move || {
             let s = Secret::from_string(session);
             m.list(&s).map(|v| v.into_iter().find(|x| x.id == uid))
-        }),
-        tokio::task::spawn_blocking(move || {
-            let s = Secret::from_string(session2);
-            m2.devices(&s, &uid2)
         }),
         tokio::task::spawn_blocking(move || {
             let s = Secret::from_string(session3);
@@ -522,11 +503,6 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
              <p><a href=\"/app/admin/people\">Back to People</a></p>",
             );
         }
-        Ok(Err(e)) => return members_error(e, &shell),
-        Err(_) => return members_error(AuthError::Unavailable, &shell),
-    };
-    let devices = match devices_res {
-        Ok(Ok(d)) => d,
         Ok(Err(e)) => return members_error(e, &shell),
         Err(_) => return members_error(AuthError::Unavailable, &shell),
     };
@@ -619,36 +595,7 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
          </section>"
     );
 
-    // Devices section.
-    let mut device_rows = String::new();
-    for d in &devices {
-        let did_e = html_escape(&d.id);
-        let dname_e = html_escape(&d.name);
-        device_rows.push_str(&format!(
-            "<tr>\
-             <td>{dname_e}</td>\
-             <td><a href=\"/app/admin/people/{id_e}/devices/{did_e}/confirm?action=revoke\">Sign out</a></td>\
-             </tr>"
-        ));
-    }
-    let devices_section = format!(
-        "<section class=\"card\" aria-labelledby=\"h-devices\">\
-         <h2 id=\"h-devices\">Devices</h2>\
-         {}\
-         </section>",
-        if devices.is_empty() {
-            "<p>No devices.</p>".to_owned()
-        } else {
-            format!(
-                "<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"h-devices\" tabindex=\"0\"><table>\
-                 <thead><tr><th scope=\"col\">Device</th><th scope=\"col\">Actions</th></tr></thead>\
-                 <tbody>{device_rows}</tbody>\
-                 </table></div>"
-            )
-        }
-    );
-
-    // Passkeys section. Removal goes through a confirm page, like device sign-out.
+    // Passkeys section. Removal goes through a confirm page.
     let mut passkey_rows = String::new();
     for p in &passkeys {
         let pid_e = html_escape(&p.id);
@@ -738,7 +685,7 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
          <p class=\"muted\">{email_e}</p>\
          {status_msg}\
          <p><a href=\"/app/admin/people\">Back to People</a></p>\
-          {role_section}{state_section}{devices_section}{passkeys_section}{recovery_section}{links_section}{share_section}"
+          {role_section}{state_section}{passkeys_section}{recovery_section}{links_section}{share_section}"
     );
     page(StatusCode::OK, &format!("People: {name_e}"), "/app/admin/people", &shell, &body)
 }
@@ -875,48 +822,6 @@ pub async fn link_confirm(
     page(StatusCode::OK, "Confirm", "/app/admin/people", &shell, &body)
 }
 
-pub async fn device_confirm(State(s): State<AppState>, Path((user_id, device_id)): Path<(String, String)>, headers: HeaderMap) -> Response {
-    if !valid_id(&user_id) || !valid_id(&device_id) {
-        return missing_member(&Shell::guest());
-    }
-    let token = match admin_gate(&s, &headers).await {
-        Ok((token, _)) => token,
-        Err(response) => return *response,
-    };
-    let shell = admin_shell(&s).await;
-    let member = match load_member(&s, &shell, &token, &user_id).await {
-        Ok(member) => member,
-        Err(response) => return *response,
-    };
-    let members = match members_or_503(&s, &shell) {
-        Ok(members) => members,
-        Err(response) => return *response,
-    };
-    let device = match find_device(members, &token, &user_id, &device_id).await {
-        Ok(Some(device)) => device,
-        Ok(None) => return members_error(AuthError::NotFound, &shell),
-        Err(error) => return members_error(error, &shell),
-    };
-    let Some(confirm) = mint_confirm("device", &user_id, &device_id, &token) else {
-        return members_error(AuthError::Unavailable, &shell);
-    };
-    let id_e = html_escape(&user_id);
-    let did_e = html_escape(&device_id);
-    let form = confirm_form(
-        &format!("/app/admin/people/{id_e}/devices/{did_e}/revoke"),
-        "",
-        &confirm,
-        "Sign out device",
-        &format!("/app/admin/people/{id_e}"),
-    );
-    let body = format!(
-        "<h1>Confirm sign out</h1>{}<p>Device: <strong>{}</strong></p><p><code>{did_e}</code></p><p>State: <strong>Signed in → Signed out</strong></p><p>This is permanent: the device must sign in again.</p>{form}",
-        member_identity("Member", &member),
-        html_escape(&device.name)
-    );
-    page(StatusCode::OK, "Confirm", "/app/admin/people", &shell, &body)
-}
-
 // ── POST /app/admin/people/{id}/role ─────────────────────────────────────────
 
 #[derive(Deserialize)]
@@ -1011,49 +916,9 @@ pub async fn set_state(State(s): State<AppState>, Path(user_id): Path<String>, h
     }
 }
 
-// ── POST /app/admin/people/{id}/devices/{did}/revoke ─────────────────────────
-
 #[derive(Deserialize)]
 pub struct ConfirmForm {
     confirm: Option<String>,
-}
-
-pub async fn revoke_device(
-    State(s): State<AppState>,
-    Path((user_id, device_id)): Path<(String, String)>,
-    headers: HeaderMap,
-    Form(form): Form<ConfirmForm>,
-) -> Response {
-    if !valid_id(&user_id) || !valid_id(&device_id) {
-        return missing_member(&Shell::guest());
-    }
-    let token = match admin_gate(&s, &headers).await {
-        Ok((token, _)) => token,
-        Err(response) => return *response,
-    };
-    if !origin_ok(&headers, &s.expected_hostname) {
-        return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
-    }
-    let shell = admin_shell(&s).await;
-    if !form.confirm.as_deref().is_some_and(|confirm| spend_confirm(confirm, "device", &user_id, &device_id, &token)) {
-        return confirm_refused(&shell);
-    }
-    let members = match members_or_503(&s, &shell) {
-        Ok(members) => members,
-        Err(response) => return *response,
-    };
-    match find_device(members.clone(), &token, &user_id, &device_id).await {
-        Ok(Some(_)) => {}
-        Ok(None) => return confirm_refused(&shell),
-        Err(error) => return members_error(error, &shell),
-    }
-    let session = Secret::from_string(token);
-    let uid = user_id.clone();
-    match tokio::task::spawn_blocking(move || members.revoke_device(&session, &device_id)).await {
-        Ok(Ok(())) => redirect(&format!("/app/admin/people/{}?done=device_revoked", html_escape(&uid))),
-        Ok(Err(error)) => members_error(error, &shell),
-        Err(_) => members_error(AuthError::Unavailable, &shell),
-    }
 }
 
 // ── Passkey removal: confirm page and POST ───────────────────────────────────
@@ -1629,8 +1494,6 @@ pub fn routes() -> Router<AppState> {
         .route("/app/admin/people/{user_id}/state/confirm", get(state_confirm))
         .route("/app/admin/people/{user_id}/role/confirm", get(role_confirm))
         .route("/app/admin/people/{user_id}/links/confirm", get(link_confirm))
-        .route("/app/admin/people/{user_id}/devices/{device_id}/confirm", get(device_confirm))
-        .route("/app/admin/people/{user_id}/devices/{device_id}/revoke", post(revoke_device))
         .route("/app/admin/people/{user_id}/passkeys/{passkey_id}/confirm", get(passkey_confirm))
         .route("/app/admin/people/{user_id}/passkeys/{passkey_id}/remove", post(remove_passkey))
         .route("/app/admin/people/{user_id}/recovery", post(recovery))

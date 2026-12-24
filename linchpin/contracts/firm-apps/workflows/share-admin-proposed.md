@@ -1,5 +1,11 @@
 # Share administration contract
 
+> **Changed by ADR 0028.** Auth no longer has a native sign-in, `POST /native/delegate`,
+> `GET /native/session` or `GET /native/admin/users`. The browser application gets each
+> delegated token through `POST /internal/v1/session/delegate`. In admission replies,
+> `device_id` is the browser session and `device_revoked` means that it was signed out.
+> Share's own sender devices do not change.
+
 For #219. **Status: agreed by the operator on 2026-12-14; implementation pending.** Nothing in this file is implemented unless
 the [current pilot](#current-implemented-pilot) section says so. The
 operator chose online Auth admission (Option A in

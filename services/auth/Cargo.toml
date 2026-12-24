@@ -32,13 +32,6 @@ zeroize = { workspace = true }
 linchpin-sendmail = { path = "../../crates/sendmail" }
 # Notice message `Date` header and body timestamps (calendar math, rule 12).
 chrono = { workspace = true }
-# Desktop refresh retry grace (#186): successor pairs sealed with AES-256-GCM
-# under an HKDF key from the old refresh token, the Share pattern. Both are
-# already resolved in the workspace (RustCrypto, MIT OR Apache-2.0).
-aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
-hkdf = "0.13"
-# S256 code challenge encoding (unpadded base64url).
-base64 = { workspace = true }
 # WebAuthn (MPL-2.0, unmodified; plan D5): defaults off, no attestation trust
 # chain. `danger-allow-state-serialisation` persists short-lived ceremony state
 # server-side; `conditional-ui` exposes the discoverable (username-less) finish
@@ -54,6 +47,7 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring
 rustls-pki-types = { version = "1", features = ["std"] }
 
 [dev-dependencies]
+base64 = { workspace = true }
 # Tests exercise the schema constraints directly through an independent connection.
 rusqlite = { version = "0.37", features = ["bundled"] }
 tempfile = "3"

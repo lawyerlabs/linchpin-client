@@ -1,25 +1,23 @@
 //! Online admission for product management operations (ADR 0013).
 //!
-//! Auth owns identity, device validity, the administrator role and operation
-//! policy. A signed-in native device obtains a short-lived delegated credential
-//! for exactly one audience. A product installation then asks Auth, with its
+//! Auth owns identity, session validity, the administrator role and operation
+//! policy. linchpin-app exchanges a live browser session for a short-lived
+//! delegated credential for exactly one audience. A product installation then asks Auth, with its
 //! own service credential, to decide one operation for one typed target in one
 //! phase. The model is product-neutral: only the [`Registry`] differs per
 //! audience. Every decision is one read transaction and nothing is cached.
 
 use super::Store;
 use super::challenge::sha256_hex;
-use super::native::{is_token, lookup_access};
 use crate::error::AuthError;
 use crate::ids;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-/// Delegated credential lifetime in seconds, capped by the device family.
+/// Delegated credential lifetime in seconds, capped by the browser session.
 pub const DELEGATED_TTL: i64 = 300;
-/// Live delegated credentials one device may hold; bounds table growth.
-const DELEGATED_PER_DEVICE: i64 = 32;
+/// Live delegated credentials one session may hold for one audience; bounds table growth.
 const DELEGATED_PER_SESSION_AUDIENCE: i64 = 32;
 /// Expired delegated rows are purgeable a day after expiry.
 const RETENTION: i64 = 86_400;
@@ -293,6 +291,7 @@ pub enum DenyReason {
     NotAuthenticated,
     WrongAudience,
     Expired,
+    /// The browser session was signed out. The wire name predates ADR 0028.
     DeviceRevoked,
     AccountDisabled,
     UnknownOperation,
@@ -314,6 +313,7 @@ pub struct Decision {
     /// Set only when the caller acts through a member link: the owner.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_user_id: Option<String>,
+    /// The browser session. The wire name predates ADR 0028.
     pub device_id: Option<String>,
     pub audience: String,
     pub product_installation_id: String,
@@ -338,17 +338,17 @@ pub enum CheckOutcome {
 struct Subject {
     audience: String,
     expires_at: i64,
-    device_id: String,
-    device_revoked: bool,
-    family_expires_at: i64,
+    session_id: String,
+    session_revoked: bool,
+    session_expires_at: i64,
     user_id: String,
     active: bool,
     is_admin: bool,
-    browser_session: bool,
 }
 
-fn plugins_browser_only(audience: &str) -> bool {
-    matches!(audience, PLUGINS_AUDIENCE | PLUGINS_STAFF_AUDIENCE)
+/// The shape of every bearer value: exactly 64 lowercase hex characters.
+fn is_token(value: &str) -> bool {
+    lower_hex(value, 64)
 }
 
 fn lower_hex(value: &str, len: usize) -> bool {
@@ -390,41 +390,9 @@ impl Store {
         Ok(self.conn.query_row("SELECT auth_installation_id FROM installation WHERE id = 1", [], |r| r.get(0)).optional()?)
     }
 
-    /// Issues a delegated credential for one registered audience to the device
-    /// behind a live native access token. Only its hash is stored.
-    pub fn native_delegate(&mut self, access_token: &str, audience: &str) -> Result<Delegated, AuthError> {
-        let Some(installation) = self.installation_id()? else { return Err(AuthError::AdmissionUnavailable) };
-        if !self.registry.has_audience(audience) || plugins_browser_only(audience) {
-            return Err(AuthError::InvalidRequest);
-        }
-        let token = Zeroizing::new(ids::random_token()?);
-        let now = self.clock.now();
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (principal, family) = lookup_access(&tx, access_token, now)?;
-        tx.execute("DELETE FROM delegated_tokens WHERE expires_at + ?2 <= ?1", params![now, RETENTION])?;
-        let live: i64 =
-            tx.query_row("SELECT COUNT(*) FROM delegated_tokens WHERE device_id = ?1 AND expires_at > ?2", params![principal.device_id, now], |r| {
-                r.get(0)
-            })?;
-        if live >= DELEGATED_PER_DEVICE {
-            return Err(AuthError::RateLimited);
-        }
-        let expires_at = (now + DELEGATED_TTL).min(family);
-        tx.execute(
-            "INSERT INTO delegated_tokens (hash, device_id, user_id, audience, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![sha256_hex(token.as_bytes()), principal.device_id, principal.user_id, audience, expires_at, now],
-        )?;
-        tx.execute(
-            "INSERT INTO audit_events (at, event, outcome, actor_id, subject_id) VALUES (?1, 'delegation_issued', 'succeeded', ?2, ?3)",
-            params![now, principal.device_id, principal.user_id],
-        )?;
-        tx.commit()?;
-        Ok(Delegated { token, audience: audience.to_owned(), auth_installation_id: installation, expires_at })
-    }
-
     /// Issues a delegated credential for one registered audience from a live
-    /// browser session token (ADR 0014). Like `native_delegate`, but keyed on
-    /// `sessions`; expiry is capped by the session's absolute expiry.
+    /// browser session token (ADR 0014). Only its hash is stored. Expiry is
+    /// capped by the session's absolute expiry.
     pub fn session_delegate(&mut self, session_token: &str, audience: &str) -> Result<SessionDelegated, AuthError> {
         let Some(installation) = self.installation_id()? else { return Err(AuthError::AdmissionUnavailable) };
         if !self.registry.has_audience(audience) || !is_token(session_token) {
@@ -479,8 +447,8 @@ impl Store {
         }
         let expires_at = (now + DELEGATED_TTL).min(abs_exp);
         tx.execute(
-            "INSERT INTO delegated_tokens (hash, device_id, session_id, user_id, audience, expires_at, created_at) \
-             VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO delegated_tokens (hash, session_id, user_id, audience, expires_at, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![sha256_hex(token.as_bytes()), session_id, user_id, audience, expires_at, now],
         )?;
         tx.execute(
@@ -564,9 +532,8 @@ impl Store {
 
     /// Decides one check in one read transaction. The order of the denials is
     /// the contract's, except that a disabled account is reported before a
-    /// revoked or expired device: disabling a user revokes the user's devices
-    /// in the same transaction, and `/native/session` reports that case as
-    /// `account_disabled` too.
+    /// revoked or expired session: disabling a user revokes the user's sessions
+    /// in the same transaction.
     pub fn admission_check(&mut self, service_token: &str, request: &CheckRequest) -> Result<CheckOutcome, AuthError> {
         let Some(installation) = self.installation_id()? else { return Err(AuthError::AdmissionUnavailable) };
         if request.version != PROTOCOL_VERSION
@@ -594,16 +561,13 @@ impl Store {
         if subject.audience != bound_audience {
             return deny(DenyReason::WrongAudience);
         }
-        if plugins_browser_only(&bound_audience) && !subject.browser_session {
-            return deny(DenyReason::NotPermitted);
-        }
         if !subject.active {
             return deny(DenyReason::AccountDisabled);
         }
-        if subject.device_revoked {
+        if subject.session_revoked {
             return deny(DenyReason::DeviceRevoked);
         }
-        if now >= subject.expires_at || now >= subject.family_expires_at {
+        if now >= subject.expires_at || now >= subject.session_expires_at {
             return deny(DenyReason::Expired);
         }
         let Some(operation) = registry.operation(&bound_audience, &request.operation) else { return deny(DenyReason::UnknownOperation) };
@@ -676,7 +640,7 @@ impl Store {
                     params![now, link_event, subject.user_id, owner, link_admin, link_id],
                 )?;
                 tx.commit()?;
-                let mut linked = decision(request, &installation, Ok((&subject.user_id, &subject.device_id)), millis);
+                let mut linked = decision(request, &installation, Ok((&subject.user_id, &subject.session_id)), millis);
                 linked.owner_user_id = Some(owner);
                 return Ok(CheckOutcome::Decided(Box::new(linked)));
             }
@@ -688,7 +652,7 @@ impl Store {
         if !subject.is_admin && !staff_audience {
             return deny(DenyReason::NotPermitted);
         }
-        Ok(CheckOutcome::Decided(Box::new(decision(request, &installation, Ok((&subject.user_id, &subject.device_id)), millis))))
+        Ok(CheckOutcome::Decided(Box::new(decision(request, &installation, Ok((&subject.user_id, &subject.session_id)), millis))))
     }
 
     /// Read-only: ACTIVE owners with a live Draft link to the delegated-token
@@ -715,9 +679,9 @@ impl Store {
         let Some(subject) = subject else { return Err(AuthError::NotAuthorized) };
         if subject.audience != DRAFT_STAFF_AUDIENCE
             || !subject.active
-            || subject.device_revoked
+            || subject.session_revoked
             || now >= subject.expires_at
-            || now >= subject.family_expires_at
+            || now >= subject.session_expires_at
         {
             return Err(AuthError::NotAuthorized);
         }
@@ -747,22 +711,19 @@ fn service_binding(tx: &rusqlite::Transaction, service_token: &str) -> Result<Op
 
 fn load_subject(tx: &rusqlite::Transaction, subject_token: &str) -> Result<Option<Subject>, AuthError> {
     tx.query_row(
-        "SELECT t.audience, t.expires_at, COALESCE(d.id, s.id), COALESCE(d.revoked, s.revoked), \
-                COALESCE(d.family_expires_at, s.absolute_expires_at), u.id, u.active, u.is_admin, s.id IS NOT NULL \
-         FROM delegated_tokens t LEFT JOIN devices d ON d.id = t.device_id LEFT JOIN sessions s ON s.id = t.session_id \
-         JOIN users u ON u.id = t.user_id WHERE t.hash = ?1",
+        "SELECT t.audience, t.expires_at, s.id, s.revoked, s.absolute_expires_at, u.id, u.active, u.is_admin \
+         FROM delegated_tokens t JOIN sessions s ON s.id = t.session_id JOIN users u ON u.id = t.user_id WHERE t.hash = ?1",
         params![sha256_hex(subject_token.as_bytes())],
         |r| {
             Ok(Subject {
                 audience: r.get(0)?,
                 expires_at: r.get(1)?,
-                device_id: r.get(2)?,
-                device_revoked: r.get::<_, i64>(3)? != 0,
-                family_expires_at: r.get(4)?,
+                session_id: r.get(2)?,
+                session_revoked: r.get::<_, i64>(3)? != 0,
+                session_expires_at: r.get(4)?,
                 user_id: r.get(5)?,
                 active: r.get::<_, i64>(6)? != 0,
                 is_admin: r.get::<_, i64>(7)? != 0,
-                browser_session: r.get(8)?,
             })
         },
     )
@@ -772,7 +733,7 @@ fn load_subject(tx: &rusqlite::Transaction, subject_token: &str) -> Result<Optio
 
 fn decision(request: &CheckRequest, installation: &str, outcome: Result<(&str, &str), DenyReason>, millis: i64) -> Decision {
     let (decision, deny_reason, firm_id, user_id, device_id) = match outcome {
-        Ok((user, device)) => ("allow", None, Some(FIRM_KEY.to_owned()), Some(user.to_owned()), Some(device.to_owned())),
+        Ok((user, session)) => ("allow", None, Some(FIRM_KEY.to_owned()), Some(user.to_owned()), Some(session.to_owned())),
         Err(reason) => ("deny", Some(reason), None, None, None),
     };
     Decision {

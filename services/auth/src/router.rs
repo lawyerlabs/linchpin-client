@@ -13,7 +13,7 @@ use crate::{
     config::StaffProxy,
     error::AuthError,
     ids, mail,
-    store::{Store, membership::ActorProof, native, passkey::StartedCeremony},
+    store::{Store, membership::ActorProof, passkey::StartedCeremony},
 };
 use axum::{
     Router,
@@ -208,7 +208,7 @@ pub fn routes(browser: Browser) -> Router {
     Router::new().fallback(any(handle)).with_state(browser)
 }
 
-/// Browser and native clients only; service-to-service endpoints remain private.
+/// Browser clients only; service-to-service endpoints remain private.
 /// This constructor does not itself configure a listener or network boundary.
 pub fn staff_routes(mut browser: Browser) -> Router {
     browser.bootstrap = true;
@@ -240,21 +240,9 @@ fn serve_client(headers: &HeaderMap, peer: SocketAddr) -> SocketAddr {
 
 fn staff_allowed(method: &Method, path: &str) -> bool {
     if method == Method::GET || method == Method::HEAD {
-        matches!(
-            path,
-            "/auth.js"
-                | "/auth.css"
-                | "/"
-                | "/login"
-                | "/native/authorize"
-                | "/native/session"
-                | "/native/admin/users"
-                | "/passkeys"
-                | "/admin"
-                | "/bootstrap"
-        )
+        matches!(path, "/auth.js" | "/auth.css" | "/" | "/login" | "/passkeys" | "/admin" | "/bootstrap")
     } else if method == Method::POST {
-        browser_post(path) || matches!(path, "/native/delegate" | "/native/exchange" | "/native/refresh" | "/native/revoke")
+        browser_post(path)
     } else {
         false
     }
@@ -279,8 +267,6 @@ fn browser_post(path: &str) -> bool {
             | "/passkeys/login/start"
             | "/passkeys/login/finish"
             | "/passkeys/remove"
-            | "/native/authorize"
-            | "/devices/revoke"
             | "/bootstrap/start"
             | "/bootstrap/finish"
     )
@@ -314,9 +300,6 @@ async fn page_for(browser: &Browser, path: &str, uri: &axum::http::Uri, headers:
             Some(next) => staff_login(browser, headers, &next).await,
             None => page(browser, headers, None, signed_out_notice(uri.query())).await,
         },
-        "/native/authorize" => native_authorize_page(browser, headers, uri.query().unwrap_or_default()).await,
-        "/native/session" => native_session(browser, headers).await,
-        "/native/admin/users" => native_staff_directory(browser, headers, uri.query()).await,
         // Admin lives in linchpin-app now (#405). Anonymous and staff requests get the same redirect; the target enforces admin_gate.
         "/admin" | "/admin/links" => (StatusCode::SEE_OTHER, [(header::LOCATION, "/app/admin/people")]).into_response(),
         "/passkeys" => passkeys_page(browser, headers).await,
@@ -332,8 +315,6 @@ async fn route(browser: &Browser, peer: SocketAddr, method: &Method, uri: &axum:
         page_for(browser, path, uri, headers).await
     } else if method != Method::POST {
         StatusCode::METHOD_NOT_ALLOWED.into_response()
-    } else if path == "/native/delegate" {
-        native_delegate(browser, headers, body).await
     } else if path == "/internal/v1/admission/check" {
         admission_check(browser, headers, body).await
     } else if path == "/internal/v1/draft/linked-owners" {
@@ -346,10 +327,6 @@ async fn route(browser: &Browser, peer: SocketAddr, method: &Method, uri: &axum:
         mail_status_handler(browser, headers, body).await
     } else if let Some(operation) = path.strip_prefix("/internal/v1/members/") {
         members_handler(browser, operation, headers, body).await
-    } else if matches!(path, "/native/exchange" | "/native/refresh" | "/native/revoke") {
-        // Native client calls: no browser cookies or Origin; proof is the
-        // code/verifier or the refresh token in the bounded JSON body.
-        native_json(browser, path, headers, body).await
     } else {
         browser_form_post(browser, peer, path, headers, body).await
     }
@@ -451,7 +428,7 @@ fn escape(value: &str) -> String {
     value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
-/// A plain native form. `extra` is trusted markup written here (data attributes
+/// A plain HTML form. `extra` is trusted markup written here (data attributes
 /// for the script), never user input.
 fn form_with(action: &str, csrf: &str, fields: &str, label: &str, extra: &str) -> String {
     format!("<form method=\"post\" action=\"{action}\" data-csrf=\"{}\"{extra}>{fields}<button type=\"submit\">{label}</button></form>", escape(csrf))
@@ -493,8 +470,8 @@ fn signed_out_notice(query: Option<&str>) -> &'static str {
     if signed_out { "<p role=\"status\">You're signed out.</p>" } else { "" }
 }
 
-/// The sign-in page. `continuation` is a same-origin path built only from validated native
-/// parameters or a validated staff app path; every sign-in form returns there afterwards.
+/// The sign-in page. `continuation` is a same-origin path a validated staff
+/// app path; every sign-in form returns there afterwards.
 async fn page(browser: &Browser, headers: &HeaderMap, continuation: Option<&str>, notice: &str) -> Response {
     let back = continuation.map(|path| format!(" data-redirect=\"{}\"", escape(path))).unwrap_or_default();
     let back = back.as_str();
@@ -503,12 +480,11 @@ async fn page(browser: &Browser, headers: &HeaderMap, continuation: Option<&str>
         match browser.store(move |s| s.authorize_session(&token)).await {
             Ok(Some(session)) => {
                 let notices = account_notices(browser, &session).await;
-                let devices = device_list(browser, &session.user_id, &session.csrf_token, "/").await;
                 let sign_out = form_with("/sign-out", &session.csrf_token, "", "Sign out", " data-redirect=\"/login?signed_out=1\"");
                 return signed_in_document(
                     "Signed in",
                     &format!(
-                        "<p>Welcome, {}.</p><p><a href=\"/app/\">Back to Linchpin</a></p>{notices}{devices}<div class=\"account-sign-out\">{sign_out}</div>",
+                        "<p>Welcome, {}.</p><p><a href=\"/app/\">Back to Linchpin</a></p>{notices}<div class=\"account-sign-out\">{sign_out}</div>",
                         escape(&session.display_name),
                     ),
                     "/",
@@ -974,19 +950,6 @@ async fn mutate(browser: &Browser, peer: SocketAddr, path: &str, headers: &Heade
     if path == "/passkeys/remove" {
         return passkey_remove(browser, headers, bytes).await;
     }
-    if path == "/native/authorize" {
-        return native_authorize(browser, headers, bytes).await;
-    }
-    if path == "/devices/revoke" {
-        let Some(token) = cookie(headers, SESSION) else { return StatusCode::FORBIDDEN.into_response() };
-        let Some(id) = field(bytes, "id") else { return StatusCode::BAD_REQUEST.into_response() };
-        return match browser.store(move |s| s.revoke_device(&token, &csrf, &id)).await {
-            Ok(()) => "Device signed out.".into_response(),
-            Err(AuthError::NotAuthorized) => StatusCode::FORBIDDEN.into_response(),
-            Err(AuthError::DeviceNotFound) => StatusCode::NOT_FOUND.into_response(),
-            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        };
-    }
     let Some(binding) = cookie(headers, PREAUTH) else { return StatusCode::FORBIDDEN.into_response() };
     if path == "/login" {
         let Ok(permit) = browser.admission().await else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
@@ -1062,239 +1025,19 @@ async fn mutate(browser: &Browser, peer: SocketAddr, path: &str, headers: &Heade
     }
 }
 
-/// The signed-in member's own desktop devices, for the account page.
-async fn device_list(browser: &Browser, user_id: &str, csrf: &str, redirect: &str) -> String {
-    let owner = user_id.to_owned();
-    let Ok(devices) = browser.store(move |s| s.list_devices_for(&owner)).await else {
-        return "<p>Devices are unavailable right now.</p>".to_string();
-    };
-    if devices.is_empty() {
-        return "<h2 id=\"signed-in-devices\">Signed-in devices</h2><p>No desktop devices are signed in.</p>".to_string();
-    }
-    let rows: String = devices
-        .iter()
-        .map(|device| {
-            let id = format!("<input type=\"hidden\" name=\"id\" value=\"{}\">", escape(&device.id));
-            format!(
-                "<tr><td data-label=\"Device\">{}</td><td data-label=\"Signed in\">{}</td><td data-label=\"Action\">{}</td></tr>",
-                escape(&device.name),
-                date(device.created_at),
-                form_with("/devices/revoke", csrf, &id, "Sign out this device", &format!(" data-redirect=\"{redirect}\"")),
-            )
-        })
-        .collect();
-    format!(
-        "<h2 id=\"signed-in-devices\">Signed-in devices</h2><div class=\"table-scroll\"><table aria-labelledby=\"signed-in-devices\"><thead><tr><th scope=\"col\">Device</th><th scope=\"col\">Signed in</th><th scope=\"col\">Action</th></tr></thead><tbody>{rows}</tbody></table></div>"
-    )
-}
-
-/// The three validated parameters of a desktop authorization request.
-struct NativeParams {
-    redirect_uri: String,
-    state: String,
-    code_challenge: String,
-}
-
-/// Parses exactly one of each known parameter and nothing else.
-fn native_params(raw: &[u8]) -> Option<NativeParams> {
-    let (mut redirect_uri, mut state, mut code_challenge) = (None, None, None);
-    for (key, value) in url::form_urlencoded::parse(raw) {
-        let slot = match key.as_ref() {
-            "redirect_uri" => &mut redirect_uri,
-            "state" => &mut state,
-            "code_challenge" => &mut code_challenge,
-            _ => return None,
-        };
-        if slot.replace(value.into_owned()).is_some() {
-            return None;
-        }
-    }
-    let params = NativeParams { redirect_uri: redirect_uri?, state: state?, code_challenge: code_challenge? };
-    native::valid_authorize_request(&params.redirect_uri, &params.state, &params.code_challenge).then_some(params)
-}
-
-/// GET/HEAD: never issues a code. Signed out, it renders the ordinary sign-in
-/// forms with this request as their continuation; signed in, an explicit
-/// approval form whose protected POST issues the code.
-async fn native_authorize_page(browser: &Browser, headers: &HeaderMap, query: &str) -> Response {
-    let mut restart_seen = false;
-    let mut pairs = Vec::new();
-    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
-        if key == "restart" {
-            if restart_seen || value != "1" {
-                return StatusCode::BAD_REQUEST.into_response();
-            }
-            restart_seen = true;
-        } else {
-            pairs.push((key, value));
-        }
-    }
-    let query = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(pairs).finish();
-    let Some(params) = native_params(query.as_bytes()) else {
-        return (StatusCode::BAD_REQUEST, "This desktop sign-in request is not valid. Start again from the app.").into_response();
-    };
-    let session = match cookie(headers, SESSION) {
-        Some(token) => match browser.store(move |s| s.authorize_session(&token)).await {
-            Ok(found) => found,
-            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        },
-        None => None,
-    };
-    let Some(session) = session else {
-        // Validated values contain only URL-safe characters, so the query can
-        // be re-serialized verbatim as a same-origin path.
-        let continuation: String = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("redirect_uri", &params.redirect_uri)
-            .append_pair("state", &params.state)
-            .append_pair("code_challenge", &params.code_challenge)
-            .finish();
-        return page(browser, headers, Some(&format!("/native/authorize?{continuation}")), "").await;
-    };
-    let fields = format!(
-        "<input type=\"hidden\" name=\"redirect_uri\" value=\"{}\"><input type=\"hidden\" name=\"state\" value=\"{}\">\
-         <input type=\"hidden\" name=\"code_challenge\" value=\"{}\">",
-        escape(&params.redirect_uri),
-        escape(&params.state),
-        escape(&params.code_challenge),
-    );
-    document(
-        "Sign in a desktop app",
-        &format!(
-            "<p>Signed in as {}. A desktop app on this computer asked to sign in to your account. \
-             Continue only if you just started sign-in from the app.</p>{}<p><a href=\"/\">Cancel</a></p>",
-            escape(&session.display_name),
-            form_with("/native/authorize", &session.csrf_token, &fields, "Allow desktop sign-in", " data-native=\"1\""),
-        ),
-    )
-}
-
-/// Protected POST: the outer handler required the exact Origin and a CSRF
-/// header; the store re-authorizes the session and CSRF in the issuing
-/// transaction. The body is the loopback URL the script navigates to; the
-/// browser never fetch-follows a cross-origin redirect.
-async fn native_authorize(browser: &Browser, headers: &HeaderMap, bytes: &[u8]) -> Response {
-    let Some(token) = cookie(headers, SESSION) else { return StatusCode::FORBIDDEN.into_response() };
-    let csrf = single_header(headers, "x-csrf-token").unwrap_or_default().to_owned();
-    let Some(params) = native_params(bytes) else { return StatusCode::BAD_REQUEST.into_response() };
-    let NativeParams { redirect_uri, state, code_challenge } = params;
-    let (uri, bound_state) = (redirect_uri.clone(), state.clone());
-    match browser.store(move |s| s.native_authorize(&token, &csrf, &uri, &state, &code_challenge)).await {
-        Ok(code) => {
-            let code = Zeroizing::new(code);
-            let target = format!("{redirect_uri}?code={}&state={bound_state}", code.as_str());
-            ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], target).into_response()
-        }
-        Err(AuthError::NotAuthorized) => StatusCode::FORBIDDEN.into_response(),
-        Err(AuthError::InvalidRequest) => StatusCode::BAD_REQUEST.into_response(),
-        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    }
-}
-
-const NATIVE_BODY_LIMIT: usize = 4096;
+const API_BODY_LIMIT: usize = 4096;
 const ADMISSION_BODY_LIMIT: usize = 4096;
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExchangeRequest {
-    code: String,
-    state: String,
-    redirect_uri: String,
-    code_verifier: String,
-    device_name: String,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RefreshRequest {
-    refresh_token: String,
-}
-
 /// Fixed JSON error bodies; the client keys on `error` only.
-fn native_error(error: &AuthError) -> Response {
+fn api_error(error: &AuthError) -> Response {
     let (status, code) = match error {
         AuthError::InvalidRequest => (StatusCode::BAD_REQUEST, "invalid_request"),
         AuthError::ChallengeRejected => (StatusCode::UNAUTHORIZED, "rejected"),
-        AuthError::AccountDisabled => (StatusCode::FORBIDDEN, "account_disabled"),
         AuthError::AdminRequired => (StatusCode::FORBIDDEN, "admin_required"),
-        AuthError::DeviceRevoked => (StatusCode::UNAUTHORIZED, "device_revoked"),
-        AuthError::Expired => (StatusCode::UNAUTHORIZED, "expired"),
         AuthError::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
         _ => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     };
     (status, [(header::CONTENT_TYPE, "application/json")], serde_json::json!({ "error": code }).to_string()).into_response()
-}
-
-fn token_reply(pair: &native::DeviceTokens) -> Response {
-    let body = serde_json::json!({
-        "device_id": pair.device_id,
-        "access_token": pair.access_token,
-        "refresh_token": pair.refresh_token,
-        "access_expires_at": pair.access_expires_at,
-    });
-    ([(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
-}
-
-async fn native_json(browser: &Browser, path: &str, headers: &HeaderMap, body: Body) -> Response {
-    if single_header(headers, "content-type") != Some("application/json") {
-        return native_error(&AuthError::InvalidRequest);
-    }
-    let bytes = match tokio::time::timeout(Duration::from_secs(5), to_bytes(body, NATIVE_BODY_LIMIT)).await {
-        Ok(Ok(bytes)) => Zeroizing::new(bytes.to_vec()),
-        _ => return native_error(&AuthError::InvalidRequest),
-    };
-    let result = if path == "/native/exchange" {
-        let Ok(request) = serde_json::from_slice::<ExchangeRequest>(&bytes) else { return native_error(&AuthError::InvalidRequest) };
-        browser
-            .store(move |s| {
-                s.native_exchange(&request.code, &request.state, &request.redirect_uri, &request.code_verifier, &request.device_name).map(Some)
-            })
-            .await
-    } else {
-        let Ok(request) = serde_json::from_slice::<RefreshRequest>(&bytes) else { return native_error(&AuthError::InvalidRequest) };
-        let token = Zeroizing::new(request.refresh_token);
-        if path == "/native/refresh" {
-            browser.store(move |s| s.native_refresh(&token).map(Some)).await
-        } else {
-            browser.store(move |s| s.native_revoke(&token).map(|()| None)).await
-        }
-    };
-    match result {
-        Ok(Some(pair)) => token_reply(&pair),
-        Ok(None) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => native_error(&error),
-    }
-}
-
-async fn native_session(browser: &Browser, headers: &HeaderMap) -> Response {
-    let Some(token) = single_header(headers, "authorization").and_then(|value| value.strip_prefix("Bearer ")).map(str::to_owned) else {
-        return native_error(&AuthError::ChallengeRejected);
-    };
-    let token = Zeroizing::new(token);
-    match browser.store(move |s| s.native_session(&token)).await {
-        Ok(principal) => {
-            let body = serde_json::json!({ "user_id": principal.user_id, "display_name": principal.display_name, "device_id": principal.device_id });
-            ([(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
-        }
-        Err(error) => native_error(&error),
-    }
-}
-
-async fn native_staff_directory(browser: &Browser, headers: &HeaderMap, query: Option<&str>) -> Response {
-    let Some(token) = bearer(headers) else { return native_error(&AuthError::ChallengeRejected) };
-    let after = url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
-        .find(|(key, _)| key == "after")
-        .map_or_else(String::new, |(_, value)| value.into_owned());
-    match browser.store(move |store| store.native_staff_directory(&token, &after)).await {
-        Ok((users, next)) => {
-            let entries: Vec<_> = users
-                .into_iter()
-                .map(|(user_id, display_name, email)| serde_json::json!({"user_id": user_id, "display_name": display_name, "email": email}))
-                .collect();
-            json_reply(StatusCode::OK, serde_json::json!({"users": entries, "next_after": next}).to_string())
-        }
-        Err(AuthError::NotAuthorized) => json_reply(StatusCode::FORBIDDEN, serde_json::json!({"error":"not_permitted"}).to_string()),
-        Err(error) => native_error(&error),
-    }
 }
 
 fn bearer(headers: &HeaderMap) -> Option<Zeroizing<String>> {
@@ -1305,7 +1048,7 @@ fn json_reply(status: StatusCode, body: String) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
-/// Reads a bounded JSON body from a native-style caller.
+/// Reads a bounded JSON body from a service caller.
 async fn json_body(headers: &HeaderMap, body: Body, limit: usize) -> Option<Zeroizing<Vec<u8>>> {
     if single_header(headers, "content-type") != Some("application/json") {
         return None;
@@ -1316,57 +1059,28 @@ async fn json_body(headers: &HeaderMap, body: Body, limit: usize) -> Option<Zero
     }
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DelegateRequest {
-    audience: String,
-}
-
-/// `POST /native/delegate`: a delegated credential for one audience, issued to
-/// the device that holds a live native access token.
-async fn native_delegate(browser: &Browser, headers: &HeaderMap, body: Body) -> Response {
-    if !browser.admission {
-        return native_error(&AuthError::AdmissionUnavailable);
-    }
-    let Some(token) = bearer(headers) else { return native_error(&AuthError::ChallengeRejected) };
-    let Some(bytes) = json_body(headers, body, NATIVE_BODY_LIMIT).await else { return native_error(&AuthError::InvalidRequest) };
-    let Ok(request) = serde_json::from_slice::<DelegateRequest>(&bytes) else { return native_error(&AuthError::InvalidRequest) };
-    match browser.store(move |s| s.native_delegate(&token, &request.audience)).await {
-        Ok(delegated) => {
-            let reply = serde_json::json!({
-                "delegated_token": delegated.token.as_str(),
-                "audience": delegated.audience,
-                "auth_installation_id": delegated.auth_installation_id,
-                "expires_at": delegated.expires_at,
-            });
-            json_reply(StatusCode::OK, Zeroizing::new(reply.to_string()).to_string())
-        }
-        Err(error) => native_error(&error),
-    }
-}
-
 /// `POST /internal/v1/draft/linked-owners`: ACTIVE owners with a live Draft
 /// link to the delegated-token subject. Read-only; grants no access.
 async fn draft_linked_owners(browser: &Browser, headers: &HeaderMap, body: Body) -> Response {
     if !browser.admission {
-        return native_error(&AuthError::AdmissionUnavailable);
+        return api_error(&AuthError::AdmissionUnavailable);
     }
     let Some(service) = bearer(headers) else { return json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()) };
-    let Some(bytes) = json_body(headers, body, ADMISSION_BODY_LIMIT).await else { return native_error(&AuthError::InvalidRequest) };
+    let Some(bytes) = json_body(headers, body, ADMISSION_BODY_LIMIT).await else { return api_error(&AuthError::InvalidRequest) };
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Request {
         product_installation_id: String,
         subject_token: String,
     }
-    let Ok(request) = serde_json::from_slice::<Request>(&bytes) else { return native_error(&AuthError::InvalidRequest) };
+    let Ok(request) = serde_json::from_slice::<Request>(&bytes) else { return api_error(&AuthError::InvalidRequest) };
     match browser.store(move |s| s.draft_linked_owners(&service, &request.product_installation_id, &request.subject_token)).await {
         Ok(owners) => {
             let owners: Vec<_> = owners.into_iter().map(|(id, name)| serde_json::json!({ "user_id": id, "display_name": name })).collect();
             json_reply(StatusCode::OK, serde_json::json!({ "owners": owners }).to_string())
         }
         Err(AuthError::NotAuthorized) => json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()),
-        Err(error) => native_error(&error),
+        Err(error) => api_error(&error),
     }
 }
 
@@ -1375,21 +1089,21 @@ async fn draft_linked_owners(browser: &Browser, headers: &HeaderMap, body: Body)
 /// decision; every other failure is a non-200 the product treats as unavailable.
 async fn admission_check(browser: &Browser, headers: &HeaderMap, body: Body) -> Response {
     if !browser.admission {
-        return native_error(&AuthError::AdmissionUnavailable);
+        return api_error(&AuthError::AdmissionUnavailable);
     }
     let Some(service) = bearer(headers) else { return json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()) };
-    let Some(bytes) = json_body(headers, body, ADMISSION_BODY_LIMIT).await else { return native_error(&AuthError::InvalidRequest) };
+    let Some(bytes) = json_body(headers, body, ADMISSION_BODY_LIMIT).await else { return api_error(&AuthError::InvalidRequest) };
     let Ok(request) = serde_json::from_slice::<crate::store::admission::CheckRequest>(&bytes) else {
-        return native_error(&AuthError::InvalidRequest);
+        return api_error(&AuthError::InvalidRequest);
     };
     match browser.store(move |s| s.admission_check(&service, &request)).await {
         Ok(crate::store::admission::CheckOutcome::Decided(decision)) => match serde_json::to_string(&decision) {
             Ok(text) if text.len() <= ADMISSION_BODY_LIMIT => json_reply(StatusCode::OK, text),
-            _ => native_error(&AuthError::AdmissionUnavailable),
+            _ => api_error(&AuthError::AdmissionUnavailable),
         },
         Ok(crate::store::admission::CheckOutcome::Forbidden) => json_reply(StatusCode::FORBIDDEN, r#"{"error":"forbidden"}"#.into()),
         Ok(crate::store::admission::CheckOutcome::Unauthenticated) => json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()),
-        Err(error) => native_error(&error),
+        Err(error) => api_error(&error),
     }
 }
 
@@ -1407,12 +1121,12 @@ struct SessionDelegateRequest {
 /// server-side and forwards only the resulting delegated token (or a 401).
 async fn session_delegate_handler(browser: &Browser, headers: &HeaderMap, body: Body) -> Response {
     if !browser.admission {
-        return native_error(&AuthError::AdmissionUnavailable);
+        return api_error(&AuthError::AdmissionUnavailable);
     }
     // Service-credential bearer required (same gate as admission_check).
     let Some(service) = bearer(headers) else { return json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()) };
-    let Some(bytes) = json_body(headers, body, NATIVE_BODY_LIMIT).await else { return native_error(&AuthError::InvalidRequest) };
-    let Ok(request) = serde_json::from_slice::<SessionDelegateRequest>(&bytes) else { return native_error(&AuthError::InvalidRequest) };
+    let Some(bytes) = json_body(headers, body, API_BODY_LIMIT).await else { return api_error(&AuthError::InvalidRequest) };
+    let Ok(request) = serde_json::from_slice::<SessionDelegateRequest>(&bytes) else { return api_error(&AuthError::InvalidRequest) };
     // Verify the service credential is bound to the requested audience.
     match browser
         .store(move |s| {
@@ -1443,7 +1157,7 @@ async fn session_delegate_handler(browser: &Browser, headers: &HeaderMap, body: 
             json_reply(StatusCode::OK, Zeroizing::new(reply.to_string()).to_string())
         }
         Ok(None) => json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()),
-        Err(error) => native_error(&error),
+        Err(error) => api_error(&error),
     }
 }
 
@@ -1458,11 +1172,11 @@ struct AudienceRequest {
 /// the requested audience (the session-delegate gate). Carries no paths or keys.
 async fn tls_mode_handler(browser: &Browser, headers: &HeaderMap, body: Body) -> Response {
     if !browser.admission {
-        return native_error(&AuthError::AdmissionUnavailable);
+        return api_error(&AuthError::AdmissionUnavailable);
     }
     let Some(service) = bearer(headers) else { return json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()) };
-    let Some(bytes) = json_body(headers, body, NATIVE_BODY_LIMIT).await else { return native_error(&AuthError::InvalidRequest) };
-    let Ok(request) = serde_json::from_slice::<AudienceRequest>(&bytes) else { return native_error(&AuthError::InvalidRequest) };
+    let Some(bytes) = json_body(headers, body, API_BODY_LIMIT).await else { return api_error(&AuthError::InvalidRequest) };
+    let Ok(request) = serde_json::from_slice::<AudienceRequest>(&bytes) else { return api_error(&AuthError::InvalidRequest) };
     match browser
         .store(move |s| {
             if !s.service_credential_bound(&service, &request.audience)? {
@@ -1479,7 +1193,7 @@ async fn tls_mode_handler(browser: &Browser, headers: &HeaderMap, body: Body) ->
             json_reply(StatusCode::OK, reply.to_string())
         }
         Ok(None) => json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()),
-        Err(error) => native_error(&error),
+        Err(error) => api_error(&error),
     }
 }
 
@@ -1487,11 +1201,11 @@ async fn tls_mode_handler(browser: &Browser, headers: &HeaderMap, body: Body) ->
 /// to a service credential bound to the requested audience.
 async fn mail_status_handler(browser: &Browser, headers: &HeaderMap, body: Body) -> Response {
     if !browser.admission {
-        return native_error(&AuthError::AdmissionUnavailable);
+        return api_error(&AuthError::AdmissionUnavailable);
     }
     let Some(service) = bearer(headers) else { return json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()) };
-    let Some(bytes) = json_body(headers, body, NATIVE_BODY_LIMIT).await else { return native_error(&AuthError::InvalidRequest) };
-    let Ok(request) = serde_json::from_slice::<AudienceRequest>(&bytes) else { return native_error(&AuthError::InvalidRequest) };
+    let Some(bytes) = json_body(headers, body, API_BODY_LIMIT).await else { return api_error(&AuthError::InvalidRequest) };
+    let Ok(request) = serde_json::from_slice::<AudienceRequest>(&bytes) else { return api_error(&AuthError::InvalidRequest) };
     match browser.store(move |s| s.service_credential_bound(&service, &request.audience)).await {
         Ok(true) => {
             // Past outcomes say nothing about future sends once the worker has stopped.
@@ -1507,7 +1221,7 @@ async fn mail_status_handler(browser: &Browser, headers: &HeaderMap, body: Body)
             json_reply(StatusCode::OK, reply.to_string())
         }
         Ok(false) => json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()),
-        Err(error) => native_error(&error),
+        Err(error) => api_error(&error),
     }
 }
 
@@ -1549,13 +1263,6 @@ struct MembersSetAdmin {
 struct MembersUser {
     session_token: String,
     user_id: String,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MembersDevice {
-    session_token: String,
-    device_id: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -1616,13 +1323,13 @@ fn members_error(error: &AuthError) -> Response {
     let (status, code) = match error {
         AuthError::NotAuthorized => (StatusCode::FORBIDDEN, "not_permitted"),
         AuthError::LastActiveAdmin => (StatusCode::CONFLICT, "last_active_admin"),
-        AuthError::UserNotFound | AuthError::DeviceNotFound => (StatusCode::NOT_FOUND, "not_found"),
+        AuthError::UserNotFound => (StatusCode::NOT_FOUND, "not_found"),
         AuthError::EmailInUse => (StatusCode::CONFLICT, "email_in_use"),
         AuthError::StaffLimitReached => (StatusCode::CONFLICT, "staff_limit_reached"),
         AuthError::DraftLinkLimitReached => (StatusCode::CONFLICT, "draft_link_limit_reached"),
         AuthError::PasskeyNotFound => (StatusCode::NOT_FOUND, "not_found"),
         AuthError::RecoveryNotReady => (StatusCode::CONFLICT, "recovery_not_ready"),
-        _ => return native_error(error),
+        _ => return api_error(error),
     };
     json_reply(status, serde_json::json!({ "error": code }).to_string())
 }
@@ -1633,10 +1340,10 @@ fn members_error(error: &AuthError) -> Response {
 /// each transaction, so the service credential alone grants nothing.
 async fn members_handler(browser: &Browser, operation: &str, headers: &HeaderMap, body: Body) -> Response {
     if !browser.admission {
-        return native_error(&AuthError::AdmissionUnavailable);
+        return api_error(&AuthError::AdmissionUnavailable);
     }
     let Some(service) = bearer(headers) else { return json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()) };
-    let Some(bytes) = json_body(headers, body, NATIVE_BODY_LIMIT).await else { return native_error(&AuthError::InvalidRequest) };
+    let Some(bytes) = json_body(headers, body, API_BODY_LIMIT).await else { return api_error(&AuthError::InvalidRequest) };
     let members = Members { browser, service: Arc::new(service) };
     match members_operation(&members, operation, &bytes).await {
         Ok(response) => response,
@@ -1709,17 +1416,6 @@ async fn members_operation(browser: &Members<'_>, operation: &str, bytes: &[u8])
         "set-admin" => {
             let r: MembersSetAdmin = members_request(bytes)?;
             browser.store(move |s| s.set_user_admin(ActorProof::Service { session_token: &r.session_token }, &r.user_id, r.is_admin)).await?;
-            no_content()
-        }
-        "devices" => {
-            let r: MembersUser = members_request(bytes)?;
-            let devices = browser.store(move |s| s.list_member_devices(ActorProof::Service { session_token: &r.session_token }, &r.user_id)).await?;
-            let devices: Vec<_> = devices.iter().map(|d| serde_json::json!({ "id": d.id, "name": d.name, "created_at": d.created_at })).collect();
-            ok(serde_json::json!({ "devices": devices }))
-        }
-        "revoke-device" => {
-            let r: MembersDevice = members_request(bytes)?;
-            browser.store(move |s| s.revoke_member_device(ActorProof::Service { session_token: &r.session_token }, &r.device_id)).await?;
             no_content()
         }
         "recovery" => {

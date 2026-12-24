@@ -402,7 +402,7 @@ async fn browser_sign_in_and_out_with_exact_origin_and_csrf() {
     let page = home(&router, addr, &session).await;
     assert!(page.contains("Welcome, Ada"));
     assert!(page.contains("href=\"/app/\">Back to Linchpin"), "account page returns to the staff app");
-    assert!(page.contains("No desktop devices are signed in."));
+    assert!(!page.contains("/devices/revoke") && !page.contains("Signed-in devices"), "desktop sign-in is gone");
     let csrf = form_csrf(&page);
     let cookie = format!("__Host-auth-session={session}");
     let signout = with_peer(request("POST", "/sign-out", Some(&cookie), Some(&csrf), Some(ORIGIN), ""), addr);
