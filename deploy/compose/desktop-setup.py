@@ -559,7 +559,9 @@ def configure_plugins():
     }
     if keys:
         wanted["receipt_keys"] = keys
-    draft_config = {
+    draft_path = DRAFT / "draft.json"
+    current_draft = json.loads(draft_path.read_text()) if draft_path.is_file() else {}
+    wanted_draft = {
         **connection,
         "listen": f"{LOOPBACK}:8785",
         "state_dir": "/instance/state",
@@ -567,6 +569,7 @@ def configure_plugins():
         "auth_credential_file": credential(DRAFT / "staff.credential", draft_staff, draft),
         "plugins_origin": plugins_origin,
         "plugins_credential_file": f"/instance/config/{access.name}",
+        **current_draft,
     }
     # The app asks Auth about its own installation, not about the product.
     update_app(
@@ -580,7 +583,8 @@ def configure_plugins():
     # Publish these last. The services restart until they find them.
     if wanted != current:
         write_json(path, wanted)
-    write_json(DRAFT / "draft.json", draft_config)
+    if wanted_draft != current_draft:
+        write_json(draft_path, wanted_draft)
 
 
 def enrol(origin, deployment_id, secret):

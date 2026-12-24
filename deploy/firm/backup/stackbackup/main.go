@@ -8,6 +8,7 @@ package main
 import (
 	"archive/tar"
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -207,6 +209,31 @@ func (s *stack) exists(name string) bool {
 	return err == nil
 }
 
+// checkVaultKey refuses a stack that keeps the vault key outside its own folder: a backup would have
+// the saved plugin keys and the key that opens them.
+func (s *stack) checkVaultKey() error {
+	config, err := os.ReadFile(filepath.Join(s.data, "plugins-config/plugins.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var places struct {
+		VaultKeyFile string `json:"vault_key_file"`
+	}
+	if err = json.Unmarshal(config, &places); err != nil {
+		return fmt.Errorf("data/plugins-config/plugins.json: %w", err)
+	}
+	// Without a value, the plugin service keeps the key beside its database.
+	folder, _ := path.Split(places.VaultKeyFile)
+	if folder != "/instance/vault-key/" {
+		return errors.New("in data/plugins-config/plugins.json, vault_key_file must name a file directly in /instance/vault-key. " +
+			"In another place, the key could get into the backup with the plugin keys that it opens")
+	}
+	return nil
+}
+
 func (s *stack) create() error {
 	if s.exists("setup-data/" + marker) {
 		return errors.New("a restore or a move of data did not finish. Run that command again")
@@ -219,6 +246,9 @@ func (s *stack) create() error {
 		return err
 	}
 	defer release()
+	if err = s.checkVaultKey(); err != nil {
+		return err
+	}
 	line, err := os.ReadFile(filepath.Join(s.data, recipientFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		if err = s.saveNewKey(); err != nil {

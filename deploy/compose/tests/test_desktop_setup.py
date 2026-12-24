@@ -288,6 +288,14 @@ class ShareAndSignTests(unittest.TestCase):
                 self.plugins(LINCHPIN_LICENCE_KEYS=wrong)
         self.assertEqual(json.loads(path.read_text()), wanted)
 
+    def test_a_later_run_keeps_the_draft_settings_of_the_operator(self):
+        self.plugins()
+        path = desktop_setup.DRAFT / "draft.json"
+        wanted = {**json.loads(path.read_text()), "state_dir": "/instance/state/other"}
+        path.write_text(json.dumps(wanted))
+        self.plugins()
+        self.assertEqual(json.loads(path.read_text()), wanted)
+
     def test_an_earlier_stack_gets_the_new_product_identifiers(self):
         earlier = {"deployment_id": "d", "share_installation_id": "s", "sign_installation_id": "g"}
         (desktop_setup.SETUP / "deployment.json").write_text(json.dumps(earlier))

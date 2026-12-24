@@ -213,6 +213,24 @@ func TestReadsTheEarlierVersion(t *testing.T) {
 	}
 }
 
+func TestRefusesAVaultKeyInTheBackup(t *testing.T) {
+	s, _ := newStack(t, t.TempDir())
+	useStack(t, s)
+	config := "plugins-config/plugins.json"
+	for _, place := range []string{`{}`, `{"vault_key_file": "/instance/state/plugin-vault.key"}`, `{"vault_key_file": "/instance/config/vault-key/a"}`,
+		`{"vault_key_file": "/instance/vault-key/../state/a"}`} {
+		put(t, s, config, place, 0o600)
+		fails(t, s.run([]string{"create"}), "vault_key_file must name a file")
+	}
+	if files, err := os.ReadDir(s.backups); err != nil || len(files) != 0 {
+		t.Fatalf("a refused backup left files: %v %v", files, err)
+	}
+	put(t, s, config, `{"vault_key_file": "/instance/vault-key/plugin-vault.key"}`, 0o600)
+	if err := s.run([]string{"create"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLaterBackupsNeedNoKey(t *testing.T) {
 	source, key := backedUp(t)
 	source.secret = func(string) (string, error) { t.Fatal("asked for the key"); return "", nil }
