@@ -38,6 +38,10 @@
 //!   Both listeners must bind distinct loopback addresses; operators must
 //!   provide private HTTPS proxying and keep the full listener private.
 //!   Omitting the field preserves the legacy single-listener behavior.
+//! - `staff_proxy: "tailscale_serve"` says that only Tailscale Serve connects to
+//!   the staff listener. The sign-in limits then count the tailnet device that
+//!   Serve names in `X-Forwarded-For`. Without the setting, the header is ignored
+//!   and all people behind the proxy share one limit.
 //! - `email_delivery.executable` is the absolute path to an operator-owned,
 //!   local sendmail-compatible executable. The service runs it directly with
 //!   a fixed argv (no shell) and hands the message to its standard input.
@@ -115,6 +119,14 @@ pub enum Tls {
     PrivateFirm,
 }
 
+/// The proxy in front of the staff listener, when Auth may trust its client address.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum StaffProxy {
+    /// Serve replaces any `X-Forwarded-For` from the client with the device's tailnet address.
+    TailscaleServe,
+}
+
 /// Operator-provisioned PEM files for the private full-router listener.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -168,6 +180,9 @@ pub struct Config {
     /// Optional loopback-only listener exposing only browser and native routes.
     #[serde(default, deserialize_with = "optional_address")]
     pub staff_bind_address: Option<String>,
+    /// See [`StaffProxy`]. Needs `staff_bind_address`.
+    #[serde(default)]
+    pub staff_proxy: Option<StaffProxy>,
     /// Absolute path to the private service state directory.
     pub data_directory: String,
     /// The mail transport, or mail explicitly off; see [`EmailSetting`].
@@ -248,6 +263,9 @@ impl Config {
                 Ok(address)
             })
             .transpose()?;
+        if self.staff_proxy.is_some() && staff_bind.is_none() {
+            return Err(ConfigError::Invalid("staff_proxy requires staff_bind_address"));
+        }
         match (&self.tls, &self.private_tls) {
             (Tls::ReverseProxy, None) => {}
             (Tls::PrivateFirm, Some(tls))
