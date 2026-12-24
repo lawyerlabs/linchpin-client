@@ -3,11 +3,14 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // earlierStack is a used stack in Docker volumes, and a new stack that has only the parent data folder.
@@ -98,6 +101,68 @@ func TestInterruptedMoveStartsAgain(t *testing.T) {
 	if got := tree(t, s.data)["auth-state/auth.db"]; !strings.HasSuffix(got, "people") || s.exists("setup-data/"+marker) {
 		t.Error("the second move is not complete")
 	}
+}
+
+// The person started Linchpin after an interruption in the last step, and its data changed.
+func TestMoveContinuesAndKeepsNewerData(t *testing.T) {
+	s := earlierStack(t)
+	if err := s.run([]string{"move"}); err != nil {
+		t.Fatal(err)
+	}
+	want := tree(t, s.data)
+	back := func(name string) {
+		if err := os.Rename(filepath.Join(s.data, name), filepath.Join(s.data, staging, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(s.data, staging, "setup-data"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, s.data, checked)
+	write(t, s.data, "setup-data/"+marker)
+	back("share-config")
+	back("tailnet-state")
+	put(t, s, "auth-state/auth.db", "one more person", 0o600)
+	put(t, s, "tailnet-state/tailscaled.state", "unused device", 0o600)
+	if err := s.run([]string{"move"}); err != nil {
+		t.Fatal(err)
+	}
+	got := tree(t, s.data)
+	if !strings.HasSuffix(got["auth-state/auth.db"], "one more person") {
+		t.Error("the move removed newer data")
+	}
+	delete(want, "auth-state/auth.db")
+	delete(got, "auth-state/auth.db")
+	if !maps.Equal(got, want) {
+		t.Error("the move is not complete")
+	}
+}
+
+// A restore after an incomplete move makes the copy of the move old.
+func TestAnOldCopyIsNotUsed(t *testing.T) {
+	s := earlierStack(t)
+	put(t, s, "auth-state/auth.db", "restored", 0o600)
+	put(t, s, checked, "", 0o600)
+	put(t, s, staging+"/auth-state/auth.db", "old copy", 0o600)
+	fails(t, s.run([]string{"move"}), "already has data")
+}
+
+func TestMoveFindsAShareThatRuns(t *testing.T) {
+	s := earlierStack(t)
+	path := filepath.Join(s.earlier, "share-state/share.sqlite-shm")
+	if err := os.WriteFile(path, make([]byte, 200), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	// The byte that each SQLite connection locks. This kind of lock is not the one of this process.
+	if err = unix.FcntlFlock(file.Fd(), unix.F_OFD_SETLK, &unix.Flock_t{Type: unix.F_RDLCK, Start: 128, Len: 1}); err != nil {
+		t.Fatal(err)
+	}
+	fails(t, s.run([]string{"move"}), "is running")
 }
 
 func TestProgramsGetTheUserOfTheStack(t *testing.T) {

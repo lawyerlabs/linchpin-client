@@ -39,8 +39,6 @@ SHARE_SERVER = "/opt/linchpin/bin/share-server"
 # listen there, so that Tailscale Serve, which names the device, is the only way in.
 LOOPBACK = "127.0.0.2"
 AUTH_ORIGIN = f"https://{LOOPBACK}:8443"
-SIGN_MODULE = "/opt/linchpin/staff-sign-module"
-SHARE_MODULE = "/opt/linchpin/staff-share-module"
 
 
 def write(path, value):
@@ -137,7 +135,7 @@ def main():
         except BlockingIOError:
             sys.exit("Another Linchpin setup is running.")
         if (SETUP / ".restore-incomplete").exists():
-            sys.exit("A restore did not finish. Run it again: docker compose run --rm restore")
+            sys.exit("A restore or a move of data did not finish. Run that command again.")
         try:
             guide()
         except (KeyboardInterrupt, EOFError):
@@ -388,17 +386,13 @@ def configure(settings):
         remove_old_passwords(AUTH, email)
     # Firm details need a private writable directory. Without the hosted Sign
     # settings, this block turns nothing else on, and the app does not read module_dir.
-    sign = {"module_dir": SIGN_MODULE, "state_dir": str(APP_STATE)}
+    sign = {"module_dir": "/opt/linchpin/sign", "state_dir": str(APP_STATE)}
     if app_config.exists():
         # A stack from an earlier release has no firm details. Keep every other setting.
         current = json.loads(app_config.read_text())
         wanted = {"sign": sign, **current}
         for key in ("listen", "auth_origin"):
             move_listener(wanted, key)
-        # An earlier image has the browser modules in other folders.
-        for part, earlier, module in (("sign", "/opt/linchpin/sign", SIGN_MODULE), ("share", "/opt/linchpin/share", SHARE_MODULE)):
-            if (wanted.get(part) or {}).get("module_dir") == earlier:
-                wanted[part] = {**wanted[part], "module_dir": module}
         if "smtp" in settings and "mail" in wanted["sign"]:
             wanted["sign"] = dict(wanted["sign"])
             mail = json.loads(auth_config.read_text())["email_delivery"]
@@ -493,7 +487,7 @@ def configure_share(host):
             "staff_origin": f"http://{LOOPBACK}:8095",
             "credential_file": credential(APP / "share-staff.credential", staff, share),
             "public_origin": origin,
-            "module_dir": SHARE_MODULE,
+            "module_dir": "/opt/linchpin/share",
         },
     )
     # Publish this last. The Share containers wait for it.

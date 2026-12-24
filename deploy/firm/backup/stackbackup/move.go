@@ -14,9 +14,13 @@ import (
 	"syscall"
 )
 
+// staging has the copy until it is complete and checked. The programs do not see it.
+const staging, checked = ".moving", ".moving/complete"
+
 // move copies the whole data of an earlier stack from its Docker volumes to the data folders. The
-// volumes do not change, so a person can go back to them. A person who runs it again after an
-// interruption starts it from the beginning.
+// volumes do not change, so a person can go back to them. After an interruption, the same command
+// makes a new copy, or puts the rest of a complete copy in its place. It never removes data that a
+// program can have changed.
 func (s *stack) move() error {
 	in := func(name string) bool { _, err := os.Lstat(filepath.Join(s.earlier, name)); return err == nil }
 	if in("setup-data/" + marker) {
@@ -36,7 +40,7 @@ func (s *stack) move() error {
 		return err
 	}
 	defer release()
-	if !s.exists("setup-data/" + marker) {
+	if !s.exists("setup-data/"+marker) || !s.exists(checked) {
 		used, err := s.used()
 		if err != nil {
 			return err
@@ -44,20 +48,112 @@ func (s *stack) move() error {
 		if used {
 			return errors.New("the folder data/ already has data, and a move never replaces data")
 		}
+		err = s.copyEarlier()
+		if err != nil {
+			return fmt.Errorf("the move did not finish, and the earlier data did not change. Run the same command again: %w", err)
+		}
 	}
-	earlier, err := os.OpenRoot(s.earlier)
-	if err != nil {
-		return err
-	}
-	defer earlier.Close()
-	if err = s.replace(func(root *os.Root) (contents, error) { return copyData(earlier, root, s.owner) }); err != nil {
-		return fmt.Errorf("the move did not finish, and the earlier data did not change. Run the same command again: %w", err)
+	if err = s.place(); err != nil {
+		return fmt.Errorf("the copy is complete, but it is not in its place. Run the same command again: %w", err)
 	}
 	fmt.Fprint(s.out, "\nThe data is in the folder data/. Each file was compared with the earlier one.\n"+
 		"Now run setup, then start Linchpin:\n  docker compose run --rm init\n  docker compose up -d\n\n"+
 		"The earlier Docker volumes still have a copy of all data. Never start the earlier version again:\n"+
 		"both have the same Tailscale identity.\n")
 	return nil
+}
+
+// copyEarlier makes a complete and checked copy beside the data folders. The marker keeps setup from
+// starting until the end of the move.
+func (s *stack) copyEarlier() error {
+	if err := os.RemoveAll(filepath.Join(s.data, staging)); err != nil {
+		return err
+	}
+	if err := errors.Join(os.WriteFile(filepath.Join(s.data, "setup-data", marker), nil, 0o600), os.Mkdir(filepath.Join(s.data, staging), 0o700),
+		s.sync("setup-data"), s.sync(".")); err != nil {
+		return err
+	}
+	from, err := os.OpenRoot(s.earlier)
+	if err != nil {
+		return err
+	}
+	defer from.Close()
+	to, err := os.OpenRoot(filepath.Join(s.data, staging))
+	if err != nil {
+		return err
+	}
+	defer to.Close()
+	written, err := copyData(from, to, s.owner)
+	if err != nil {
+		return err
+	}
+	if err = syncFolders(to, written); err != nil {
+		return err
+	}
+	return errors.Join(os.WriteFile(filepath.Join(s.data, checked), nil, 0o600), s.sync(staging))
+}
+
+// place renames each folder of the copy, in the order of volumes: no program can start before all its
+// data is in place. A folder that is not in the copy any more is already in its place.
+func (s *stack) place() error {
+	replace := func(name string) error {
+		from, to := filepath.Join(s.data, staging, name), filepath.Join(s.data, name)
+		if _, err := os.Lstat(from); errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return errors.Join(os.RemoveAll(to), os.Rename(from, to), s.sync(filepath.Dir(name)))
+	}
+	// setup-data keeps the marker, so only its content moves.
+	folder := filepath.Join(s.data, staging, "setup-data")
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err = replace(filepath.Join("setup-data", entry.Name())); err != nil {
+			return err
+		}
+	}
+	info, err := os.Stat(folder)
+	if err != nil {
+		return err
+	}
+	header, err := headerOf("setup-data", info)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(s.data)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err = makeFolder(root, "setup-data", header); err != nil {
+		return err
+	}
+	for _, volume := range volumes {
+		if volume != "setup-data" {
+			if err = replace(volume); err != nil {
+				return err
+			}
+		}
+	}
+	// The marker goes first. Without it, what remains of the copy is not used again.
+	if err = os.Remove(filepath.Join(s.data, "setup-data", marker)); err == nil {
+		err = s.sync("setup-data")
+	}
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(filepath.Join(s.data, staging))
+}
+
+// sync makes the names in this data folder durable.
+func (s *stack) sync(name string) error {
+	folder, err := os.Open(filepath.Join(s.data, name))
+	if err != nil {
+		return err
+	}
+	return errors.Join(folder.Sync(), folder.Close())
 }
 
 // all includes each file, also the Sign drafts that a backup leaves out.

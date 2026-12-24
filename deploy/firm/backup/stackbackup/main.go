@@ -166,7 +166,30 @@ func (s *stack) lock() (release func(), err error) {
 			return nil, err
 		}
 	}
+	// Share has no lock of its own, but an open SQLite database in WAL mode has one. This also finds
+	// a Share that runs in another network.
+	for _, folder := range []string{s.data, s.earlier} {
+		if used, err := inUse(filepath.Join(folder, "share-state/share.sqlite-shm")); used || err != nil {
+			release()
+			return nil, errors.Join(err, running)
+		}
+	}
 	return release, nil
+}
+
+// inUse reports whether another process has a lock on a part of the file.
+func inUse(path string) (bool, error) {
+	file, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	lock := unix.Flock_t{Type: unix.F_WRLCK}
+	err = unix.FcntlFlock(file.Fd(), unix.F_GETLK, &lock)
+	return lock.Type != unix.F_UNLCK, err
 }
 
 func (s *stack) locks() []string {
@@ -186,7 +209,7 @@ func (s *stack) exists(name string) bool {
 
 func (s *stack) create() error {
 	if s.exists("setup-data/" + marker) {
-		return errors.New("a restore did not finish. Run it again:\n  docker compose run --rm restore")
+		return errors.New("a restore or a move of data did not finish. Run that command again")
 	}
 	if !s.exists("auth-config/auth.json") {
 		return errors.New("there is nothing to back up. Setup is not complete")
@@ -428,18 +451,6 @@ func (s *stack) restore(name string) error {
 }
 
 func (s *stack) extract(file *os.File, identity age.Identity) error {
-	return s.replace(func(root *os.Root) (contents, error) {
-		if _, err := file.Seek(0, io.SeekStart); err != nil {
-			return nil, err
-		}
-		_, restored, err := readArchive(file, identity, root, s.owner)
-		return restored, err
-	})
-}
-
-// replace removes an earlier attempt and writes the data again. The marker stays until all of it is
-// on the disk.
-func (s *stack) replace(write func(*os.Root) (contents, error)) error {
 	root, err := os.OpenRoot(s.data)
 	if err != nil {
 		return err
@@ -466,7 +477,10 @@ func (s *stack) replace(write func(*os.Root) (contents, error)) error {
 			}
 		}
 	}
-	restored, err := write(root)
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	_, restored, err := readArchive(file, identity, root, s.owner)
 	if err != nil {
 		return err
 	}

@@ -148,7 +148,9 @@ cannot turn email off again. The mail server must support STARTTLS.
 **Warning:** After `git pull`, do not start the stack before you run setup. The
 staff address does not work until setup has updated the stack's settings.
 
-To update an earlier setup, use these commands:
+If `docker volume ls` shows `linchpin-staff_auth-state` and `data/auth-config` is
+empty, first [move the data](#move-the-data-of-an-earlier-setup). For all other
+setups, use these commands:
 
 ```sh
 git pull
@@ -199,7 +201,7 @@ starts an empty Linchpin.
 
 The move copies each file and compares it with the earlier one. It includes the
 Sign drafts. It refuses to run while the earlier stack runs, or if `data/`
-already has data. If it stops, run it again.
+already has data. If it stops, run it again before you start Linchpin.
 
 The Docker volumes do not change. They still have a copy of all data and
 credentials. Keep them until you have signed in and looked at your files.

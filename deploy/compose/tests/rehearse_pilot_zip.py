@@ -176,6 +176,19 @@ def move_earlier_stack(stack, project):
         find /earlier -mindepth 1 -uid {os.getuid()} -exec chown 10001:10001 {{}} +
         find /data -mindepth 1 -delete""", *(f"{project}_{name}:/earlier/{name}" for name in EARLIER))
     move = ["-f", "compose.yaml", "-f", "compose.desktop.yaml", "-f", "compose.move.yaml", "run", "--rm", "-T", "move"]
+    # A Share that still runs has its database open, but its network is not visible to the move.
+    image = re.search(r"(?m)^LINCHPIN_IMAGE=(.*)$", (stack / ".env").read_text())[1]
+    busy = "import signal, sqlite3; signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM]); c = sqlite3.connect('/s/share.sqlite'); " \
+           "c.execute('SELECT * FROM sqlite_master').fetchall(); print('open', flush=True); signal.sigwait([signal.SIGTERM]); c.close()"
+    with subprocess.Popen(["docker", "run", "--rm", "--name", f"{project}-busy", "--network", "none", "--user", "10001:10001",
+                           "-v", f"{project}_share-state:/s", "--entrypoint", "python3", image, "-c", busy], stdout=subprocess.PIPE) as share:
+        try:
+            share.stdout.readline()
+            refused = subprocess.run(["docker", "compose", *move], cwd=stack, capture_output=True, text=True)
+        finally:
+            subprocess.run(["docker", "stop", f"{project}-busy"], capture_output=True)
+    if not refused.returncode or "Linchpin is running" not in refused.stderr:
+        sys.exit(f"a move beside a running Share was not refused:\n{refused.stdout}{refused.stderr}")
     compose(stack, *move)
     if changes := set(before) ^ set(inventory(stack)):
         sys.exit("the moved data is different:\n" + "\n".join(sorted(changes)))
