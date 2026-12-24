@@ -3,5 +3,6 @@
   {"slug": "on-court-statement-of-defence", "template_version": 1, "file_sha256": "d376f6d74c6567e712f6c71cd9c513c48b0d138f0c25821a8484cfda2912ba09", "layout": {"court_heading": 1, "signature_block": 1, "backsheet": 1}, "offered": true},
   {"slug": "on-court-notice-of-motion", "template_version": 2, "file_sha256": "8f81713a79dfcf24749bb8d47934dddf9795a376bddc30ac85507d6f9c2b4abf", "layout": {"court_heading": 1, "signature_block": 1, "backsheet": 1}, "offered": true},
   {"slug": "on-court-notice-of-application", "template_version": 2, "file_sha256": "f6bfbfd564ab2bf8513bae558836332394ef35e1f5ad0020b31aea7cedbff381", "layout": {"court_heading": 1, "signature_block": 1, "backsheet": 1}, "offered": true},
-  {"slug": "on-court-affidavit", "template_version": 2, "file_sha256": "4eeaff59534df303490a3b303ef73e361117a4eb75a8cf8682d54bb69b22dbcb", "layout": {"court_heading": 1, "jurat": 1, "backsheet": 1}, "offered": true}
+  {"slug": "on-court-affidavit", "template_version": 2, "file_sha256": "4eeaff59534df303490a3b303ef73e361117a4eb75a8cf8682d54bb69b22dbcb", "layout": {"court_heading": 1, "jurat": 1, "backsheet": 1}, "offered": true},
+  {"slug": "on-court-factum", "template_version": 3, "file_sha256": "d8db41c60a4d7db03dedfdfcae5254ad1ffa9bead1fcc7e73024ee8d64f14da3", "layout": {"court_heading": 1, "signature_block": 1, "backsheet": 1}, "offered": true}
 ]}
