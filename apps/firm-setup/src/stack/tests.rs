@@ -297,10 +297,15 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
         assert_eq!(result.err(), Some(Error::Stack("the data folders and .release must be separate folders")), "{source}");
     }
     // SAVE would delete the only vault key, or a file that another service uses.
+    fs::copy(fixture.path("auth-config/auth.json"), fixture.path("auth.json")).unwrap();
     let separate = "the data folders and .release must be separate folders";
-    for (from, to) in
-        [("@STACK@/plugins-vault-key", "@STACK@/.release/rollback/data/auth"), ("@STACK@/edge.conf", "@STACK@/.release/rollback/data/auth")]
-    {
+    for (from, to) in [
+        ("@STACK@/plugins-vault-key", "@STACK@/.release/rollback/data/auth"),
+        ("@STACK@/edge.conf", "@STACK@/.release/rollback/data/auth"),
+        // The configuration can be in the copy, below the mounted folder.
+        ("@STACK@/auth-config", "@STACK@"),
+        ("@STACK@/edge.conf", "@STACK@/.."),
+    ] {
         fixture.write("fake.project.json", &project.replace(from, to));
         refused(&fixture, Error::Stack(separate), true);
     }
@@ -552,6 +557,7 @@ fn an_image_line_in_a_value_of_more_than_one_line_is_not_deleted() {
         format!("STATE: \"/srv\n{image}\n\"\n"),
         format!("export STATE = 'a\n{image}\n'\n"),
         format!("STATE='a\\'\n{image}\n'\n"),
+        format!("STATE=\"a\\\\\\\"\n{image}\n\"\n"),
         format!("ONE='a' STATE='\n{image}\n'\n"),
     ] {
         let fixture = Fixture::new();
@@ -563,7 +569,7 @@ fn an_image_line_in_a_value_of_more_than_one_line_is_not_deleted() {
     }
 
     let fixture = Fixture::new();
-    let kept = "# it's: 'a comment\nONE='a # b' # it's\nTWO=\"a\\\"b\"\nTHREE=it's\nFOUR=\nFIVE=''\nSIX\n";
+    let kept = "# it's: 'a comment\nONE='a # b' # it's\nTWO=\"a\\\"b\"\nFOLDER=\"C:\\\\\"\nTHREE=it's\nFOUR=\nFIVE=''\nSIX\n";
     fixture.write(".env", &format!("{kept}{image}\n"));
     assert_eq!(fixture.install(1), Ok(()));
     assert!(fixture.read(".env").starts_with(&format!("{kept}LINCHPIN_RELEASE_APP_IMAGE=")));

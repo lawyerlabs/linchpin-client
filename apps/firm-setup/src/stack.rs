@@ -556,6 +556,10 @@ impl Stack {
         project.check_data_places()?;
         let key_volume = project.check_key_places(&records)?;
         project.check_mounts(key_volume)?;
+        // A service could also use a file in the copy through a folder that contains .release.
+        if project.sources().any(|source| source.canonicalize().is_ok_and(|source| records.starts_with(source))) {
+            return Err(separate);
+        }
         if let Some(volume) = key_volume {
             self.check_memory(volume)?;
         }
@@ -724,7 +728,7 @@ fn other_lines(environment: &str) -> Result<Vec<String>, Error> {
 }
 
 /// Compose continues a value on the next line only if it starts with a quote that is still open. A
-/// quote after a backslash does not close it. Only a comment can follow the closing quote.
+/// quote after an odd number of backslashes does not close it. Only a comment can follow the closing quote.
 fn ends_on_its_line(line: &str) -> bool {
     let Some((name, value)) = line.split_once(['=', ':']) else { return true };
     let value = value.trim_start();
@@ -733,7 +737,10 @@ fn ends_on_its_line(line: &str) -> bool {
         return true;
     }
     let text = &value[1..];
-    let end = text.match_indices(quote).map(|(index, _)| index).find(|index| !text[..*index].ends_with('\\'));
+    let end = text
+        .match_indices(quote)
+        .map(|(index, _)| index)
+        .find(|index| text[..*index].bytes().rev().take_while(|byte| *byte == b'\\').count() % 2 == 0);
     end.is_some_and(|end| {
         let rest = text[end + 1..].trim_start();
         rest.is_empty() || rest.starts_with('#')
