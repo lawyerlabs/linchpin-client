@@ -10,13 +10,19 @@ each item. It takes precedence where the prototype places an item differently.
 
 ## App rail and workspace
 
-- The far-left rail switches apps and stays available when the Workspace panel
-  folds away. The reference shows Home, Sign and Share, with Settings directly
-  above Profile at the bottom. Plan & usage and firm administration belong
-  under Profile, with access determined by the responsible service.
-- Workspace shows the active app and firm name. A workspace selector needs
-  actual choices. A single firm is shown as text. When available, app-local
-  Search sits above the horizontal icon tabs.
+- The far-left rail holds every destination. It opens to show names and closes
+  to app icons with short visible names. It starts open for lists and closed
+  for an open item, and keeps the user's choice for the session.
+- The rail order is Home, Search, the apps, then Settings directly above Profile
+  at the bottom. Show Search only when it works. Sign out is in Profile. Plan &
+  usage and firm administration are Settings sections, with access determined
+  by the responsible service.
+- The open rail shows the active app's areas and views below its name, such as
+  Drafts and Filed records in Sign. The closed rail shows apps only.
+- The open rail shows the firm name. A workspace selector needs actual choices.
+  A single firm is shown as text.
+- A list view uses the full workspace without side panels. Comparable items use
+  a table with a readable name, state and date, and with sort and filter.
 - Sign orders its tabs **Request**, then **Document**. Request contains the
   Recipients disclosure, message and optional local destination note. Document
   contains page thumbnails.
@@ -37,37 +43,30 @@ each item. It takes precedence where the prototype places an item differently.
   draft state and selected field when present.
 - Sign Tools includes field placement and assignment. Share has no Tools panel
   until it has content for one. An app without Tools content shows no Tools
-  panel and no collapsed Tools rail.
+  panel.
 - Review is a step in the centre, not a Tools tab. The user starts it
   explicitly for the current draft. The centre shows exactly what will be sent
   or shared, and the panels stay visible and read-only. When available, the
   final send or publish action is in the centre header. Changing what will be
   sent or shared invalidates the prior review.
 - **Ask Assistant** is the last Tools tab in each app that supports it. Do not
-  show the tab or its rail icon before it works. Once enabled, switching apps, tabs or panels preserves
-  the conversation and draft within the signed-in session. Indicate what the
+  show the tab before it works. Once enabled, switching apps, tabs or panels
+  preserves the conversation and draft within the signed-in session. Indicate what the
   Assistant follows and what is attached as separate states. Persistent
   conversation history requires its own product and data decision.
 
 ## Collapse, focus and width
 
-- Expanded panels use matching headers, context areas and horizontal icon tab
-  rows. The tab centres align across the two panels. The collapse buttons sit
-  in the panel headers.
-- A collapsed rail starts with its expand control. Workspace places Search
-  below it. Tools places an info icon in the corresponding position. The
-  info tooltip shows the current context on hover, focus or tap, with Escape
-  dismissal. A divider precedes each set of tab icons. Both rails omit visible
-  panel labels and align their first tab icons on wide screens.
-- Expanding a panel restores its last eligible tab. An icon opens its own
-  tab directly. Collapse restores focus to that tab's rail icon, or the
-  expand control when no tab is available. Search opens Workspace to its
-  searchable content and focuses the field. Hidden controls leave the focus
-  order. Switching apps restores that app's panel and draft state in the
-  active session.
+- Expanded panels use matching headers, context areas and horizontal tab rows
+  with visible names. The collapse buttons sit in the panel headers.
+- A collapsed panel leaves no icon strip. A named button in the workspace header
+  opens it again and restores its last eligible tab. Collapse moves focus to
+  that button. Hidden controls leave the focus order. Switching apps restores
+  that app's panel and draft state in the active session.
 - Wide layouts can dock both columns. Intermediate layouts show one docked
-  panel when the centre would otherwise be cramped. Narrow layouts put rail
-  shortcuts above the work area and open one panel at a time. Selecting a
+  panel when the centre would otherwise be cramped. On a phone, the rail
+  becomes a bottom bar with at most five destinations, and **More** opens the
+  full rail. One panel opens at a time. Selecting a
   page or file, or returning from review, restores the relevant centre view
   and focus. The prototype breakpoints illustrate these transitions.
 
