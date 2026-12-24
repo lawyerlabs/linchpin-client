@@ -33,8 +33,8 @@ async fn sent_shows_dates_size_state_and_opens_without_the_address() {
         "2026-12-17 10:00 UTC",
         "2.5 MB",
         "Opened by the recipient",
-        "Expires 2026-12-24",
-        "Opened 2026-12-17 11:30 UTC · completed",
+        "Expires <time datetime=\"2026-12-24T10:00:00Z\"",
+        "Opened <time datetime=\"2026-12-17T11:30:00Z\" data-local>2026-12-17 11:30 UTC</time> · completed",
         "2 older shares not shown.",
     ] {
         assert!(body.contains(text), "missing {text}");

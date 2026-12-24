@@ -53,11 +53,12 @@ button { min-height: var(--size-control-md); padding: 8px 12px; }
     font: inherit;
     font-size: var(--type-caption-size);
     overflow: hidden;
-    padding: 0 4px;
+    padding: 0 1px;
     text-align: center;
-    /* Small boxes show one line; the full label stays in the accessible name. */
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    /* The label wraps to fill the box. The tooltip and the accessible name have all of it. */
+    line-height: 1.1;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 /* Sign overlay boxes are sized over the page raster; keep them out of the 44px control floor. */
 .sign-field { min-height: 0; touch-action: none; }
@@ -94,7 +95,11 @@ button { min-height: var(--size-control-md); padding: 8px 12px; }
 .app-rail .firm-name { margin: 0; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
 .app-rail li nav ul { gap: 0; margin: 4px 0 4px 1.1rem; padding-inline-start: 8px; border-inline-start: 1px solid var(--line-border); }
 .app-rail li nav ul a { min-height: 2.25rem; }
-.app-rail[data-rail="closed"] li nav { display: none; }
+/* The closed rail keeps the open app's places one click away. The Settings page lists its own. The phone bar has no room. */
+.app-rail[data-rail="closed"] li nav[aria-label="Admin sections"] { display: none; }
+.app-rail[data-rail="closed"] li nav ul { margin: 2px 0; padding: 0; border: 0; }
+.app-rail[data-rail="closed"] li nav ul a { min-height: 1.75rem; }
+@media (max-width: 700px) { .app-rail[data-rail="closed"] li nav { display: none; } }
 .app-rail[data-rail="closed"] .rail-head { justify-content: center; }
 .app-rail[data-rail="closed"] :is(a, .rail-toggle) { flex-direction: column; justify-content: center; gap: 2px; padding: 4px 0; font-size: var(--type-caption-size); text-align: center; }
 .app-rail[data-rail="closed"] .rail-active { border-color: var(--accent-strong); background: var(--state-selected); color: var(--text-on-selected); }
@@ -217,7 +222,7 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
 .product-taskbar-panels { justify-content: flex-end; }
 .product-taskbar p { margin: 0; color: var(--text-muted); font-size: var(--type-caption-size); }
 .product-taskbar button, #share-empty-add { border: 1px solid var(--line-control-edge); border-radius: var(--radius-control); background: var(--surface-page); color: var(--accent-strong); font: inherit; cursor: pointer; }
-.product-taskbar :is(#share-review, #share-publish, #sign-save, #sign-review, #sign-send) { background: var(--accent-strong); color: var(--text-on-strong); border-color: var(--accent-strong); font-weight: 600; }
+.product-taskbar :is(#share-review, #share-publish, #sign-review, #sign-send) { background: var(--accent-strong); color: var(--text-on-strong); border-color: var(--accent-strong); font-weight: 600; }
 .share-preview-content h2 { font-size: var(--type-title-size); }
 .share-preview-content p { color: var(--text-muted); }
 /* Panels pin to the viewport and scroll inside, so their headings and collapse buttons stay reachable in short or zoomed windows (#405). Stacked layouts keep natural height. */
@@ -234,7 +239,16 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
  .product-panel { border: 0; border-bottom: 1px solid var(--line-border); }
  .product-preview { min-height: 60vh; flex: 1; }
  .product-taskbar { flex-wrap: wrap; padding: 8px 16px; }
- .product-taskbar > div { flex-basis: 100%; }
+ .product-taskbar { justify-content: flex-start; }
+ /* The title has its own row; the buttons share the next one. */
+ .product-taskbar > div:first-of-type { order: -1; flex-basis: 100%; }
+ .product-taskbar { gap: 4px; }
+ .product-taskbar button { padding: 8px 4px; }
+ .product-taskbar .product-actions { gap: 4px; }
+ .product-preview-content { padding: 12px 16px; }
+ #sign-viewer > p { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 8px; }
+ /* Previous, Next and the page list in Request setup reach every page. */
+ #sign-page-numbers { display: none; }
  /* The rail becomes a bottom bar. Menu opens the full rail over the page. */
  .app-rail, .app-rail[data-rail="open"] { position: fixed; z-index: 4; inset: auto 0 0; height: auto; max-height: 100dvh; border-right: 0; border-top: 1px solid var(--line-border); }
  .app-rail[data-rail="open"][data-rail-ready] { inset: 0; height: 100dvh; }

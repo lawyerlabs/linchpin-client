@@ -2911,7 +2911,7 @@ mod destination_shell {
         let (_, body) = send(app, admin_get()).await;
         assert!(body.contains("<dt>Destination ID (Shown)</dt><dd><code>synthetic-dest</code></dd>"), "{body}");
         assert!(body.contains("<dt>Destination name (Shown)</dt><dd>Synthetic Destination</dd>"), "{body}");
-        assert!(body.contains("Firm mail configured (Status)</dt><dd>Ready Checked 20"), "{body}");
+        assert!(body.contains("Firm mail configured (Status)</dt><dd>Ready Checked <time datetime=\"20"), "{body}");
     }
 
     #[tokio::test]

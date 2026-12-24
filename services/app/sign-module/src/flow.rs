@@ -68,6 +68,12 @@ impl Flow {
         !self.signed_out && !self.busy && !self.dirty && self.saved_is_sendable()
     }
 
+    /// The next step is review: the request is new, changed, or saved and ready to send.
+    pub fn review_is_next(&self) -> bool {
+        let changeable = self.saved.as_ref().is_none_or(|s| matches!(s.status.as_str(), "draft" | "not_sent" | "rejected" | "allowance_exhausted"));
+        !self.unopened && if self.dirty || self.saved.is_none() { changeable } else { self.saved_is_sendable() }
+    }
+
     pub fn review(&mut self, destination: String, complete: bool) -> bool {
         self.reviewed = None;
         let Some(saved) = &self.saved else { return false };
@@ -295,6 +301,27 @@ mod tests {
         assert_eq!(mail_state(200, &json!({"status":"send_accepted","mail":"pending"})), Some("pending"));
         assert_eq!(mail_state(200, &json!({"status":"draft","mail":"pending"})), None);
         assert_eq!(mail_state(503, &json!({"status":"send_accepted","mail":"pending"})), None);
+    }
+
+    #[test]
+    fn review_is_offered_only_when_a_send_may_follow() {
+        let mut state = Flow::default();
+        assert!(state.review_is_next(), "a new request");
+        for (status, unchanged, changed) in [
+            ("draft", true, true),
+            ("not_sent", true, true),
+            ("rejected", false, true),
+            ("allowance_exhausted", false, true),
+            ("outcome_unknown", false, false),
+            ("send_accepted", false, false),
+        ] {
+            state.saved("id".into(), "rev".into(), status.into());
+            assert_eq!(state.review_is_next(), unchanged, "{status}");
+            state.edited();
+            assert_eq!(state.review_is_next(), changed, "{status}, changed");
+        }
+        let failed = Flow { unopened: true, ..Flow::default() };
+        assert!(!failed.review_is_next(), "a draft that did not open");
     }
 
     #[test]

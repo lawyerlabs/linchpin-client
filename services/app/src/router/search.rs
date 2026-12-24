@@ -6,7 +6,7 @@ use super::{
         Access, Fault, failure,
         lists::{self, DRAFT_LIST, List, RECORD_LIST, Row},
     },
-    signed_out, utc,
+    signed_out, time_html,
 };
 use axum::{
     Form,
@@ -187,7 +187,7 @@ async fn transcripts(s: &AppState, user_id: String, set_up: bool, q: &str) -> Op
         .iter()
         .take(SHOWN)
         .map(|hit| {
-            let at = chrono::DateTime::parse_from_rfc3339(&hit.started_at).map_or_else(|_| "unknown time".to_owned(), |at| utc(at.timestamp()));
+            let at = chrono::DateTime::parse_from_rfc3339(&hit.started_at).map_or_else(|_| "unknown time".to_owned(), |at| time_html(at.timestamp()));
             format!(
                 "<li><a href=\"/app/capture?session={}\">Recording of {at}</a><br>{}</li>",
                 html_escape(&hit.session_id),

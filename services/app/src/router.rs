@@ -194,10 +194,13 @@ pub fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// Unix seconds as a UTC time that a person can read.
-fn utc(seconds: impl TryInto<i64>) -> String {
+/// Unix seconds as a `<time>` element. It reads in UTC until the shell script shows the person's own time.
+pub(crate) fn time_html(seconds: impl TryInto<i64>) -> String {
     let time = seconds.try_into().ok().and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0));
-    time.map_or_else(|| "unavailable".to_owned(), |time| time.format("%Y-%m-%d %H:%M UTC").to_string())
+    time.map_or_else(
+        || "unavailable".to_owned(),
+        |time| format!("<time datetime=\"{}\" data-local>{}</time>", time.format("%Y-%m-%dT%H:%M:%SZ"), time.format("%Y-%m-%d %H:%M UTC")),
+    )
 }
 
 /// Startup credential metadata for the admin page. Only successful reads are recorded.
@@ -983,7 +986,7 @@ type Observation = Result<PlanSnapshot, PlanBridgeError>;
 /// that URL, so `/app/settings` and `/app/admin` never mark each other's link.
 async fn render_admin_directory(s: &AppState, headers: &HeaderMap, token: String, current: &str, personal: &str) -> Response {
     let firm = read_firm_name(s).await;
-    let main = format!("<h1>Settings</h1>{}{personal}", settings_directory(s, &firm));
+    let main = format!("<h1>Settings</h1>{personal}{}", settings_directory(s, &firm));
     navigation(page(StatusCode::OK, "Settings", current, &Shell::new(s, firm).signed_in(&token), &main), headers, &session_tag(&token))
 }
 
@@ -1847,7 +1850,7 @@ fn sign_section_html(
         ),
     };
     let checked = match checked_at {
-        Some(t) => format!(" Checked {}.", utc(t)),
+        Some(t) => format!(" Checked {}.", time_html(t)),
         None => String::new(),
     };
     let invite = invite_html(invite, None, None);
@@ -1928,7 +1931,7 @@ fn invite_html(read: &Result<crate::firm_settings::FirmSettings, InviteReadError
 fn security_section_html(s: &AppState) -> String {
     let row = |check: &Option<CredentialCheck>| -> String {
         match check {
-            Some(c) => format!("Set (Status). Read at startup, {}", utc(c.checked_at)),
+            Some(c) => format!("Set (Status). Read at startup, {}", time_html(c.checked_at)),
             None => "Not checked (Status)".to_owned(),
         }
     };
@@ -2049,7 +2052,7 @@ fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Opt
         match &lic.result {
             None => {}
             Some(Ok(r)) => {
-                let exp = utc(r.expires_at);
+                let exp = time_html(r.expires_at);
                 let applied = |i: usize| results.as_ref().is_some_and(|r| r[i].is_ok());
                 let msg = match (applied(0), applied(1)) {
                     (true, true) => format!("Licence applied to Sign and Share. Revision {}. Expires {exp}.", r.revision),

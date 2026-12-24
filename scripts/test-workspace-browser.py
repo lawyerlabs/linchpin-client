@@ -53,6 +53,8 @@ def render(path, state, query=""):
         main += ITEM
     if path == "/app/search":
         main += f"<form method='post' action='/app/search' class='list-filter'><input name='q'><button>Search</button></form><p id='found'>{query}</p>"
+    if path == "/app/share/sent":
+        main += "<time datetime='2026-12-17T23:30:00Z' data-local>2026-12-17 23:30 UTC</time>"
     if path == "/app/settings":
         main += "<form data-guard><input id='setting'></form>"
     return (f"<!doctype html><html lang='en'><head><title>{PLACES[path]}</title><script src='/app/shell.js' defer></script></head><body>"
@@ -83,6 +85,8 @@ def serve(state):
         def do_GET(self):
             if self.path == "/app/shell.js":
                 return self.reply(200, (ROOT / "services/app/assets/shell.js").read_text(), "text/javascript")
+            if self.path == "/app/shell.css":
+                return self.reply(200, (ROOT / "services/app/assets/shell.css").read_text(), "text/css")
             if self.path == "/app/capture/tool.js":
                 return self.reply(200, "export const mountRecorder = (tool, shell) => { tool.querySelector('p').textContent = 'mounted'; "
                                   "shell.button.firstChild.textContent = 'Recording 0:01'; document.body.dataset.captureBusy = 'true'; "
@@ -246,6 +250,36 @@ def new_work_asks_first(page, origin, _state):
     assert dialog.count() == 0 and not asked
 
 
+def times_are_local(page, origin, _state):
+    # The test browser is in Tokyo, where this time is already the next day.
+    page.goto(origin + "/app/share/sent")
+    shown = page.locator("time").inner_text()
+    assert "18" in shown and "8:30" in shown and page.locator("time").get_attribute("title") == "2026-12-17 23:30 UTC", shown
+    go(page, "Home")
+    go(page, "Sent")
+    assert page.locator("time").inner_text() == shown, "a switch in memory shows the same time"
+
+
+def closed_rail_has_places(page, origin, _state):
+    page.set_viewport_size({"width": 1366, "height": 768})
+    page.goto(origin + "/app/sign")
+    page.add_style_tag(url="/app/shell.css")
+    page.locator(".rail-toggle").click()
+    page.locator(".app-rail[data-rail=closed]").wait_for()
+    place = page.locator(".app-rail li nav a")
+    assert place.is_visible(), "an app's places are one click away"
+    # The label that the server gives the Settings places. There are too many for the closed rail.
+    label = "(nav, label) => nav.setAttribute('aria-label', label)"
+    page.locator(".app-rail li nav").evaluate(label, "Admin sections")
+    place.wait_for(state="hidden")
+    page.locator(".app-rail li nav").evaluate(label, "Sign")
+    place.wait_for()
+    page.set_viewport_size({"width": 390, "height": 844})
+    place.wait_for(state="hidden")
+    # The rail choice is not work. Remove it, so that the storage check after each case stays strict.
+    page.evaluate("sessionStorage.removeItem('linchpin-rail-list')")
+
+
 def right_strip(page, origin, state):
     state.tools = True
     page.goto(origin + "/app/")
@@ -277,7 +311,7 @@ def right_strip(page, origin, state):
 
 
 CASES = [unfinished_work_is_visible, new_work_asks_first, each_start_page, search_keeps_work, ended_session_discards_work, lost_connection_shows_nothing,
-         other_forms_block_a_switch, failed_start_offers_a_new_tab, right_strip]
+         other_forms_block_a_switch, failed_start_offers_a_new_tab, times_are_local, closed_rail_has_places, right_strip]
 
 
 def main():
@@ -289,7 +323,7 @@ def main():
         for case in CASES:
             state = State()
             server = serve(state)
-            context = browser.new_context()
+            context = browser.new_context(timezone_id="Asia/Tokyo", locale="en-CA")
             page = context.new_page()
             page.set_default_timeout(30000)
             errors = []

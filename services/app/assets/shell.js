@@ -49,6 +49,18 @@
     if (link) { link.focus(); }
   });
 
+  // The server writes times in UTC, because it does not know where the person is.
+  function localTimes(root) {
+    root.querySelectorAll('time[data-local]').forEach(function (time) {
+      var at = new Date(time.dateTime);
+      if (isNaN(at)) { return; }
+      time.title = time.textContent;
+      time.textContent = at.toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'});
+      time.removeAttribute('data-local');
+    });
+  }
+  localTimes(document);
+
   function productTabs(root) {
     root.querySelectorAll('[data-product-tabs]').forEach(function (group) {
       var sections = Array.from(group.querySelectorAll(':scope > details[data-product-tab]'));
@@ -859,6 +871,7 @@
         if (current === '/app/share' || current === '/app/sign') { retained.set(current, main); }
         else { main.querySelectorAll('form[data-guard]').forEach(function (form) { dirty.delete(form); }); }
         var replacement = saved || document.importNode(next, true);
+        localTimes(replacement);
         main.replaceWith(replacement);
         main = replacement;
         retained.delete(path);
