@@ -44,6 +44,12 @@ class DevSetupTests(unittest.TestCase):
         overlay = (SCRIPT.parent / "compose.dev.yaml").read_text()
         self.assertIn('- "api.canlii.org:127.0.0.1"', overlay)
 
+    def test_the_plain_canlii_key_is_in_memory_only(self):
+        overlay = (SCRIPT.parent / "compose.dev.yaml").read_text()
+        self.assertNotIn("./canlii-key", overlay)
+        self.assertIn("      type: tmpfs\n", overlay)
+        self.assertNotIn("canlii-key", dev_setup.FOLDERS)
+
 
 if __name__ == "__main__":
     unittest.main()
