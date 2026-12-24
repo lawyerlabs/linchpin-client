@@ -504,7 +504,7 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
-    let shell = Shell::read(&s).await;
+    let shell = Shell::read(&s).await.signed_in(&token);
     let mut tasks = String::new();
     let mut missing = String::new();
     for (set_up, href, label, hint, name) in [
@@ -548,7 +548,7 @@ async fn profile(State(s): State<AppState>, headers: HeaderMap) -> Response {
     };
     // shortcut: Auth returns no display name to the session bridge; show the
     // state and send the person to Auth for account, passkeys and sign-out.
-    let shell = Shell::read(&s).await;
+    let shell = Shell::read(&s).await.signed_in(&token);
     let response = page(
         StatusCode::OK,
         "Profile",
@@ -577,7 +577,7 @@ async fn settings(State(s): State<AppState>, headers: HeaderMap) -> Response {
         // so the session exchange runs exactly once.
         return render_admin_directory(&s, &headers, token, "/app/settings", &recordings).await;
     }
-    let shell = Shell::read(&s).await;
+    let shell = Shell::read(&s).await.signed_in(&token);
     let personal = if recordings.is_empty() { "<p>Workspace settings are not available yet.</p>" } else { &recordings };
     let response = page(StatusCode::OK, "Settings", "settings", &shell, &format!("<h1>Settings</h1>{personal}"));
     navigation(response, &headers, &session_tag(&token))
@@ -591,7 +591,7 @@ async fn sign_frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
-    let shell = Shell::read(&s).await;
+    let shell = Shell::read(&s).await.signed_in(&token);
     let response = match &s.sign {
         None => page(StatusCode::OK, "Sign", "sign", &shell, SIGN_UNAVAILABLE),
         Some(_) => page(StatusCode::OK, "Sign", "sign", &shell, SIGN_WORKSPACE),
@@ -670,20 +670,16 @@ async fn share_frame(State(s): State<AppState>, headers: HeaderMap) -> Response 
         Err(r) => return *r,
     };
     let tag = session_tag(&token);
-    let shell = Shell::read(&s).await;
+    let shell = Shell::read(&s).await.signed_in(&token);
     let response = match &s.share {
         None => page(StatusCode::OK, "Share", "share", &shell, SHARE_UNAVAILABLE),
-        Some(share) => {
-            let mut page = page(StatusCode::OK, "Share", "share", &shell, &share_compose(&share.public_origin, &tag));
-            page.headers_mut().insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static(SHARE_CSP));
-            page
-        }
+        Some(share) => page(StatusCode::OK, "Share", "share", &shell, &share_compose(&share.public_origin)),
     };
     navigation(response, &headers, &tag)
 }
 
 /// The page contract for `/app/share`. Element ids are the contract with the WASM module.
-fn share_compose(public_origin: &str, tag: &str) -> String {
+fn share_compose(public_origin: &str) -> String {
     use linchpin_share_workflow::wire::{DEFAULT_EXPIRY, EXPIRY_CHOICES, EXPIRY_LABELS};
     let origin = html_escape(public_origin);
     let expiry_options: String = EXPIRY_CHOICES
@@ -697,7 +693,7 @@ fn share_compose(public_origin: &str, tag: &str) -> String {
     format!(
         "<h1>Share</h1>\
          <p id=\"share-needs-js\">Share needs JavaScript and WebAssembly. Turn them on to continue.</p>\
-         <section id=\"share-compose\" hidden data-public-origin=\"{origin}\" data-session-tag=\"{tag}\">\
+         <section id=\"share-compose\" hidden data-public-origin=\"{origin}\">\
          <form id=\"share-form\" data-guard data-review-form>\
          <div class=\"product-grid\" data-workspace-name=\"Share\">\
          <section class=\"product-panel product-workspace\" data-panel-name=\"Share setup\" aria-label=\"Share workspace\" data-product-tabs=\"share-workspace\"><h2>Workspace</h2>\
@@ -725,7 +721,7 @@ fn share_compose(public_origin: &str, tag: &str) -> String {
          <h2 id=\"share-preview-heading\">Add files to preview</h2>\
          <p id=\"share-file-description\" role=\"status\" tabindex=\"-1\">Select the files you want to share. Choose a file to preview it here.</p>\
          <button type=\"button\" id=\"share-empty-add\">Add files</button>\
-         <img id=\"share-file-preview\" alt=\"\" hidden>\
+         <canvas id=\"share-file-preview\" role=\"img\" hidden></canvas>\
          <p id=\"share-file-navigation\" hidden><button type=\"button\" id=\"share-file-prev\">Previous file</button> \
          <button type=\"button\" id=\"share-file-next\">Next file</button></p>\
          </div>\
@@ -988,7 +984,7 @@ type Observation = Result<PlanSnapshot, PlanBridgeError>;
 async fn render_admin_directory(s: &AppState, headers: &HeaderMap, token: String, current: &str, personal: &str) -> Response {
     let firm = read_firm_name(s).await;
     let main = format!("<h1>Settings</h1>{}{personal}", settings_directory(s, &firm));
-    navigation(page(StatusCode::OK, "Settings", current, &Shell::new(s, firm), &main), headers, &session_tag(&token))
+    navigation(page(StatusCode::OK, "Settings", current, &Shell::new(s, firm).signed_in(&token), &main), headers, &session_tag(&token))
 }
 
 async fn admin_directory(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -1012,7 +1008,11 @@ async fn admin_firm(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let details = firm_details::section(&s).await;
     let body = format!("{}{}{}", firm_settings_section_html(&firm, None, ""), details, firm_info_section_html(&s));
     let main = format!("<h1>Firm details</h1>{body}");
-    navigation(page(StatusCode::OK, "Firm details", "/app/admin/firm", &Shell::new(&s, firm), &main), &headers, &session_tag(&token))
+    navigation(
+        page(StatusCode::OK, "Firm details", "/app/admin/firm", &Shell::new(&s, firm).signed_in(&token), &main),
+        &headers,
+        &session_tag(&token),
+    )
 }
 
 async fn admin_plan(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -1034,6 +1034,8 @@ async fn admin_plan(State(s): State<AppState>, headers: HeaderMap) -> Response {
 /// Read-only admin page state, read off the async thread. Nothing is inferred from presence.
 pub struct PageState {
     firm: FirmName,
+    /// The session token, for the page's session tag.
+    session: Option<String>,
 }
 
 /// Filing destination for the admin Sign section. Same admission and disclosure path as `/app/sign/api/destination`.
@@ -1057,11 +1059,13 @@ struct Shell {
     drafts: bool,
     records: bool,
     capture: bool,
+    /// The page's session tag. The browser may keep unfinished work only on a page that has one.
+    tag: Option<String>,
 }
 
 impl Shell {
     fn guest() -> Self {
-        Self { firm: FirmName::NotConfigured, plugins: false, share: false, sign: false, drafts: false, records: false, capture: false }
+        Self { firm: FirmName::NotConfigured, plugins: false, share: false, sign: false, drafts: false, records: false, capture: false, tag: None }
     }
 
     fn new(s: &AppState, firm: FirmName) -> Self {
@@ -1073,7 +1077,13 @@ impl Shell {
             drafts: s.sign.as_ref().is_some_and(|sign| sign.drafts.is_some()),
             records: s.sign.as_ref().is_some_and(|sign| sign.records.is_some()),
             capture: s.capture.is_some(),
+            tag: None,
         }
+    }
+
+    fn signed_in(mut self, token: &str) -> Self {
+        self.tag = Some(session_tag(token));
+        self
     }
 
     async fn read(s: &AppState) -> Self {
@@ -1140,8 +1150,8 @@ async fn read_destination(s: &AppState, headers: &HeaderMap) -> (DestinationStat
     }
 }
 
-async fn page_state(s: &AppState, _headers: &HeaderMap) -> PageState {
-    PageState { firm: read_firm_name(s).await }
+async fn page_state(s: &AppState, headers: &HeaderMap) -> PageState {
+    PageState { firm: read_firm_name(s).await, session: session_cookie(headers) }
 }
 
 fn onboarding_checklist_html(s: &AppState, firm: &FirmName) -> String {
@@ -1162,7 +1172,7 @@ async fn admin_onboarding(State(s): State<AppState>, headers: HeaderMap) -> Resp
         Ok(token) => token,
         Err(response) => return *response,
     };
-    let shell = Shell::read(&s).await;
+    let shell = Shell::read(&s).await.signed_in(&token);
     let response = page(StatusCode::OK, "Get started", "/app/admin/onboarding", &shell, &onboarding_checklist_html(&s, &read_firm_name(&s).await));
     navigation(response, &headers, &session_tag(&token))
 }
@@ -1187,7 +1197,7 @@ async fn admin_section(s: AppState, headers: HeaderMap, current: &str, title: &s
         Ok(t) => t,
         Err(r) => return *r,
     };
-    let shell = Shell::read(&s).await;
+    let shell = Shell::read(&s).await.signed_in(&token);
     let main = format!("<h1>{title}</h1>{body}");
     navigation(page(StatusCode::OK, title, current, &shell, &main), &headers, &session_tag(&token))
 }
@@ -1198,7 +1208,7 @@ async fn admin_signing(State(s): State<AppState>, headers: HeaderMap) -> Respons
         Ok(t) => t,
         Err(r) => return *r,
     };
-    let shell = Shell::read(&s).await;
+    let shell = Shell::read(&s).await.signed_in(&token);
     let (destination, destination_checked_at) = read_destination(&s, &headers).await;
     let invite = read_invite_settings(&s).await;
     let body = sign_section_html(&s, &destination, destination_checked_at, &invite);
@@ -1232,7 +1242,7 @@ async fn admin_email(State(s): State<AppState>, headers: HeaderMap) -> Response 
     let main = format!(
         "<h1>Email</h1><section class=\"card\" aria-labelledby=\"h-email\"><h2 id=\"h-email\">Email</h2>{warning}<p>{mail_state}</p><p>Email settings are not shown or changed on this page.</p></section>"
     );
-    navigation(page(StatusCode::OK, "Email", "/app/admin/email", &Shell::read(&s).await, &main), &headers, &session_tag(&token))
+    navigation(page(StatusCode::OK, "Email", "/app/admin/email", &Shell::read(&s).await.signed_in(&token), &main), &headers, &session_tag(&token))
 }
 
 async fn admin_audit(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -1246,7 +1256,7 @@ async fn admin_system(State(s): State<AppState>, headers: HeaderMap) -> Response
         Ok(t) => t,
         Err(r) => return *r,
     };
-    let shell = Shell::read(&s).await;
+    let shell = Shell::read(&s).await.signed_in(&token);
     let tls = read_tls(&s).await;
     let tls_state = match &tls {
         TlsStatus::Known(_) => "Auth TLS mode is shown from the current service check.",
@@ -2024,6 +2034,11 @@ fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Opt
     // Plan and licence only. Firm details, Sign, Security and TLS live in
     // their owning sections (/app/admin/firm, /app/admin/signing, /app/admin/system).
     let mut body = String::from("<h1>Plan and usage</h1>");
+    let shell = Shell::new(s, view.firm.clone());
+    let shell = match &view.session {
+        Some(token) => shell.signed_in(token),
+        None => shell,
+    };
 
     // Licence section.
     body.push_str("<section class=\"card\" aria-labelledby=\"h-licence\"><h2 id=\"h-licence\">Licence</h2>");
@@ -2064,7 +2079,7 @@ fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Opt
 
     let Some(results) = results else {
         body.push_str("<p>Plan and usage are not configured for this deployment.</p>");
-        return page(status, "Plan and usage", "/app/admin/plan", &Shell::new(s, view.firm.clone()), &body);
+        return page(status, "Plan and usage", "/app/admin/plan", &shell, &body);
     };
     for (product, result) in PRODUCTS.into_iter().zip(results) {
         let name = product_name(product);
@@ -2080,16 +2095,13 @@ fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Opt
              <p><button type=\"submit\">Activate {name} receipt</button></p></form></section>"
         ));
     }
-    page(status, "Plan and usage", "/app/admin/plan", &Shell::new(s, view.firm.clone()), &body)
+    page(status, "Plan and usage", "/app/admin/plan", &shell, &body)
 }
 
 // ── layout ───────────────────────────────────────────────────────────────────
 
 const NOSNIFF: HeaderName = header::X_CONTENT_TYPE_OPTIONS;
 const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
-// The Share document retains its policy while switching apps in memory. Local
-// preview objects are images only; the script/connect/frame rules are unchanged.
-const SHARE_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 fn html(status: StatusCode, body: String) -> Response {
     (
@@ -2168,6 +2180,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
         FirmName::Set(name) => format!("<p class=\"firm-name\">{}</p>", html_escape(name)),
         FirmName::Unavailable => "<p class=\"firm-name\">Firm name unavailable</p>".to_owned(),
     };
+    let tag = shell.tag.as_ref().map(|tag| format!(" data-session-tag=\"{tag}\"")).unwrap_or_default();
     let body = if main.contains("class=\"product-grid") { main.to_owned() } else { product_grid(main) };
     html(
         status,
@@ -2184,7 +2197,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <a class=\"skip\" href=\"#main\">Skip to content</a>\
              <p id=\"update\" role=\"status\" hidden>A new version is ready. <button type=\"button\" id=\"update-now\">Update now</button></p>\
              <p id=\"net\" role=\"status\"></p>\
-             <div class=\"staff-shell\">\
+             <div class=\"staff-shell\"{tag}>\
              <nav class=\"app-rail\" aria-label=\"Linchpin apps\" data-rail=\"{rail}\" data-rail-kind=\"{kind}\"><div class=\"rail-head\"><img class=\"brand\" src=\"/app/linchpin-favicon.svg\" alt=\"\" aria-hidden=\"true\">\
              {firm_label}</div><button type=\"button\" class=\"rail-toggle\" hidden><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M4 6h16M4 12h16M4 18h16\"/></svg><span class=\"rail-label\">Menu</span></button>\
              <ul>{}{}{}{}{}{}</ul><ul class=\"rail-account\">{}{}</ul></nav>\

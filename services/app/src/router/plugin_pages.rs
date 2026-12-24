@@ -55,7 +55,7 @@ impl Staff {
     /// Checks in order: session, origin (for a submitted form), configuration.
     async fn open(s: &AppState, headers: HeaderMap, change: bool) -> Result<Self, Stop> {
         let (session, _) = gate(s, &headers).await.map_err(Stop)?;
-        let shell = Shell::read(s).await;
+        let shell = Shell::read(s).await.signed_in(&session);
         if change && !exact_origin(&headers, &s.expected_hostname) {
             let body = format!("<h1>Plugins</h1>{}", alert("Request refused. Cross-origin requests are not accepted."));
             return Err(Stop(Box::new(page(StatusCode::FORBIDDEN, "Plugins", "plugins", &shell, &body))));

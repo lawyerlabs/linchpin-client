@@ -111,7 +111,7 @@ pub(super) async fn list(State(s): State<AppState>, headers: HeaderMap) -> Respo
         Ok(identity) => identity,
         Err(r) => return *r,
     };
-    let shell = Shell::read(&s).await;
+    let shell = Shell::read(&s).await.signed_in(&token);
     let (status, body) = match own_shares(&s, &headers).await {
         Ok(list) => (StatusCode::OK, list_html(&list)),
         Err(r) => match problem(&r, "Sent") {
@@ -164,7 +164,7 @@ pub(super) async fn delete_confirm(State(s): State<AppState>, Path(id): Path<Str
         Ok(identity) => identity,
         Err(r) => return *r,
     };
-    let shell = Shell::read(&s).await;
+    let shell = Shell::read(&s).await.signed_in(&token);
     let found = own_shares(&s, &headers)
         .await
         .and_then(|list| list.rows.into_iter().find(|row| row.id == id).ok_or_else(|| Box::new(StatusCode::NOT_FOUND.into_response())));

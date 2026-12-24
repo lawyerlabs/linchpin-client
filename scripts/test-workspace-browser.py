@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Check that the staff shell keeps unfinished Share and Sign work from any start page (ADR 0027).
+
+Runs the real shell.js against loopback pages with small stand-ins for the Share and Sign modules.
+It does not test the modules, Auth or any network. Requires external Playwright and Chromium.
+"""
+
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import threading
+from urllib.parse import parse_qs
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+PLACES = {
+    "/app/": "Home", "/app/search": "Search", "/app/sign": "Sign", "/app/sign/drafts": "Drafts",
+    "/app/share": "Share", "/app/share/sent": "Sent", "/app/settings": "Settings", "/app/profile": "Profile",
+}
+APPS = {"/app/share": "share", "/app/sign": "sign"}
+# The policy that the app sends with every page. services/app/tests/it/main.rs checks the app's copy.
+CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; "
+       "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+
+
+class State:
+    session = "first"
+    signed_in = True
+    broken_boot = False
+
+
+def render(path, state, query=""):
+    links = "".join(f"<li><a href='{href}'>{name}</a></li>" for href, name in PLACES.items())
+    main = f"<h1>{PLACES[path]}</h1>"
+    if path in APPS:
+        app = APPS[path]
+        main += (f"<form data-guard><input id='{app}-note'></form><p id='{app}-booted'></p>"
+                 f"<script type='module' src='{path}/boot.js'></script>")
+    if path == "/app/search":
+        main += f"<form method='post' action='/app/search' class='list-filter'><input name='q'><button>Search</button></form><p id='found'>{query}</p>"
+    if path == "/app/settings":
+        main += "<form data-guard><input id='setting'></form>"
+    return (f"<!doctype html><html lang='en'><head><title>{PLACES[path]}</title><script src='/app/shell.js' defer></script></head><body>"
+            f"<p id='update' hidden><button id='update-now'></button></p><p id='net' role='status'></p>"
+            f"<div class='staff-shell' data-session-tag='{state.session}'><nav class='app-rail' data-rail='open' data-rail-kind='list'>"
+            f"<button type='button' class='rail-toggle' hidden>Menu</button><ul>{links}</ul></nav>"
+            f"<main id='main' tabindex='-1'>{main}</main></div></body></html>")
+
+
+def serve(state):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def reply(self, code, body, kind="text/html; charset=utf-8"):
+            body = body.encode()
+            self.send_response(code)
+            self.send_header("Content-Type", kind)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", CSP)
+            if self.headers.get("X-Linchpin-Navigation") == "1":
+                self.send_header("X-Linchpin-Session-Tag", state.session)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path == "/app/shell.js":
+                return self.reply(200, (ROOT / "services/app/assets/shell.js").read_text(), "text/javascript")
+            if self.path == "/app/sw.js":
+                return self.reply(200, "// The worker's own behaviour is not under test.", "text/javascript")
+            for path, app in APPS.items():
+                if self.path == path + "/boot.js":
+                    if state.broken_boot:
+                        return self.reply(503, "", "text/javascript")
+                    return self.reply(200, f"document.getElementById('{app}-booted').textContent += 'booted';", "text/javascript")
+            if self.path not in PLACES:
+                return self.reply(404, "")
+            if not state.signed_in:
+                return self.reply(401, "<!doctype html><h1>Sign in to Linchpin</h1>")
+            self.reply(200, render(self.path, state))
+
+        def do_POST(self):
+            form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            assert self.path == "/app/search", self.path
+            self.reply(200, render(self.path, state, form["q"][0]))
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def go(page, name):
+    page.get_by_role("link", name=name, exact=True).click()
+    page.get_by_role("heading", level=1, name=name, exact=True).wait_for()
+
+
+def note(page, app):
+    return page.locator(f"#{app}-note").input_value()
+
+
+def unfinished(page, origin, start="/app/"):
+    """Unfinished Share and Sign work, reached from `start` without a page load."""
+    page.goto(origin + start)
+    page.evaluate("window.sameDocument = true")
+    for name, app in (("Share", "share"), ("Sign", "sign")):
+        if page.locator("h1").inner_text() != name:
+            go(page, name)
+        page.locator(f"#{app}-booted").get_by_text("booted", exact=True).wait_for()
+        page.locator(f"#{app}-note").fill(f"{app} work")
+
+
+def each_start_page(page, origin, _state):
+    for start in PLACES:
+        unfinished(page, origin, start)
+        for name, app in (("Share", "share"), ("Sign", "sign"), ("Share", "share")):
+            go(page, name)
+            assert page.locator("#main").evaluate("e => e === document.activeElement"), f"focus after a switch from {start}"
+            assert note(page, app) == f"{app} work", f"{app} from {start}"
+            assert page.locator(f"#{app}-booted").inner_text() == "booted", "a module starts once"
+        go(page, "Home")
+        page.go_back()
+        page.get_by_role("heading", level=1, name="Share", exact=True).wait_for()
+        assert note(page, "share") == "share work" and page.evaluate("window.sameDocument")
+        # A reload would lose the work, so the browser must ask.
+        assert page.evaluate("!dispatchEvent(new Event('beforeunload', {cancelable: true}))")
+
+
+def search_keeps_work(page, origin, _state):
+    unfinished(page, origin)
+    go(page, "Search")
+    page.locator("[name=q]").fill("synthetic client")
+    page.keyboard.press("Enter")
+    page.locator("#found").get_by_text("synthetic client").wait_for()
+    assert page.url == origin + "/app/search", "the search text must not be in the URL"
+    go(page, "Sign")
+    assert note(page, "sign") == "sign work"
+
+
+def ended_session_discards_work(page, origin, state):
+    for change in ("replaced", "signed out"):
+        state.session, state.signed_in = "first", True
+        unfinished(page, origin)
+        if change == "replaced":
+            state.session = "second"
+        else:
+            state.signed_in = False
+        page.get_by_role("link", name="Share", exact=True).click()
+        page.wait_for_function("!window.sameDocument && document.readyState === 'complete'")
+        assert page.locator("#share-note").count() == 0 or note(page, "share") == "", change
+
+
+def lost_connection_shows_nothing(page, origin, _state):
+    unfinished(page, origin)
+    page.context.set_offline(True)
+    page.get_by_role("link", name="Share", exact=True).click()
+    page.locator("#net").get_by_text("Cannot open that workspace.", exact=False).wait_for()
+    assert page.locator("h1").inner_text() == "Sign" and note(page, "sign") == "sign work"
+    page.context.set_offline(False)
+    go(page, "Share")
+    assert note(page, "share") == "share work"
+
+
+def other_forms_block_a_switch(page, origin, _state):
+    page.goto(origin + "/app/settings")
+    page.locator("#setting").fill("changed")
+    page.get_by_role("link", name="Share", exact=True).click()
+    page.locator("#net").get_by_text("Finish or discard the current form", exact=False).wait_for()
+    assert page.locator("#setting").input_value() == "changed"
+
+
+def failed_start_offers_a_new_tab(page, origin, state):
+    state.broken_boot = True
+    page.goto(origin + "/app/")
+    page.get_by_role("link", name="Share", exact=True).click()
+    link = page.get_by_role("link", name="Open Share in a new tab")
+    link.wait_for()
+    assert link.get_attribute("href") == "/app/share"
+
+
+CASES = [each_start_page, search_keeps_work, ended_session_discards_work, lost_connection_shows_nothing,
+         other_forms_block_a_switch, failed_start_offers_a_new_tab]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--chromium", required=True)
+    args = parser.parse_args()
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=args.chromium)
+        for case in CASES:
+            state = State()
+            server = serve(state)
+            context = browser.new_context()
+            page = context.new_page()
+            page.set_default_timeout(8000)
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on("dialog", lambda dialog: dialog.accept())
+            case(page, f"http://127.0.0.1:{server.server_port}", state)
+            assert not errors, errors
+            stored = page.evaluate("async () => localStorage.length + sessionStorage.length + (await caches.keys()).length")
+            assert stored == 0, "work must not reach browser storage"
+            context.close()
+            server.shutdown()
+            print(f"ok {case.__name__}")
+        browser.close()
+
+
+if __name__ == "__main__":
+    main()
