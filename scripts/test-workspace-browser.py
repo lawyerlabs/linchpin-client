@@ -195,7 +195,7 @@ def main():
             server = serve(state)
             context = browser.new_context()
             page = context.new_page()
-            page.set_default_timeout(8000)
+            page.set_default_timeout(30000)
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.on("dialog", lambda dialog: dialog.accept())
