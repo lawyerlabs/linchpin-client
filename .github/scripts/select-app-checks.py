@@ -12,6 +12,7 @@ GROUPS = {
     "mcp": ["linchpin-mcp-http-transport", "linchpin-mcp-admission", "linchpin-canlii-plugin", "capture-mcp"],
     "plugins": ["linchpin-plugins-service"],
     "draft": ["linchpin-draft-service"],
+    "firm-setup": ["linchpin-firm-setup"],
 }
 
 EE_CRATES_GROUP = "ee-crates"
