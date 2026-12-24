@@ -23,13 +23,13 @@ use std::sync::Arc;
 pub(super) mod lists;
 
 const JSON: &str = "application/json";
-type Fault = Box<Response>;
+pub(super) type Fault = Box<Response>;
 
-fn failure(status: StatusCode, code: &str) -> Fault {
+pub(super) fn failure(status: StatusCode, code: &str) -> Fault {
     Box::new(api_error(status, code))
 }
 
-struct Access {
+pub(super) struct Access {
     sign: Arc<SignState>,
     store: Arc<DraftStore>,
     identity: SignIdentity,

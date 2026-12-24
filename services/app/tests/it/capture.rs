@@ -83,6 +83,9 @@ async fn capture_is_a_rail_place_with_setup_on_the_left() {
     assert!(!home.contains("product-tools") && !home.contains("data-capture"), "Home has no open item, so no tools");
     assert_eq!(home.contains("Record a meeting"), cfg!(feature = "capture-webm-trial"));
 
+    // Search names transcripts only when there is a page to open them on.
+    assert_eq!(app_page(&app, "/app/search").await.contains("the words in your transcripts"), cfg!(feature = "capture-webm-trial"));
+
     let capture = app_page(&app, "/app/capture").await;
     assert!(capture.contains("href=\"/app/capture\" aria-current=\"page\"") && !capture.contains("product-tools"));
     assert!(!capture.contains("capture-retention"), "retention is in Settings");

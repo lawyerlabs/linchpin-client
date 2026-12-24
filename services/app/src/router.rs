@@ -59,6 +59,7 @@ pub(crate) mod firm_details;
 mod people;
 mod plugin_pages;
 mod plugins;
+mod search;
 mod share_sent;
 mod sign;
 
@@ -258,6 +259,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/app/fonts/Geist-Medium.woff2", get(public))
         .route("/app/fonts/Geist-SemiBold.woff2", get(public))
         .route("/app/", get(home))
+        .route("/app/search", get(search::form).post(search::results).layer(DefaultBodyLimit::max(4096)))
         .route("/app/profile", get(profile))
         .route("/app/settings", get(settings))
         .route("/app/admin", get(admin))
@@ -1077,6 +1079,18 @@ impl Shell {
     async fn read(s: &AppState) -> Self {
         Self::new(s, read_firm_name(s).await)
     }
+
+    /// Sign's places on this server. Without saved drafts there is only the request page.
+    fn sign_places(&self) -> Vec<(&'static str, &'static str)> {
+        let mut places = vec![("/app/sign", "New request")];
+        if self.drafts {
+            places.push(("/app/sign/drafts", "Drafts"));
+            if self.records {
+                places.push(("/app/sign/records", "Filed records"));
+            }
+        }
+        places
+    }
 }
 
 /// Saved firm name for the shell header, read off the async thread. A corrupt store is `Unavailable`, not unset.
@@ -1153,27 +1167,20 @@ async fn admin_onboarding(State(s): State<AppState>, headers: HeaderMap) -> Resp
     navigation(response, &headers, &session_tag(&token))
 }
 
-/// Settings sections, shown below Settings in the open rail. Only pages behind `admin_gate` render it.
-fn admin_nav(current: &str) -> String {
-    let link = |href: &str, label: &str| {
-        let here = if href == current { " aria-current=\"page\"" } else { "" };
-        format!("<li><a href=\"{href}\"{here}>{label}</a></li>")
-    };
-    format!(
-        "<nav aria-label=\"Admin sections\"><ul>{}{}{}{}{}{}{}{}{}{}{}</ul></nav>",
-        link("/app/admin", "All settings"),
-        link("/app/admin/onboarding", "Get started"),
-        link("/app/admin/firm", "Firm details"),
-        link("/app/admin/people", "People"),
-        link("/app/admin/signing", "Signing"),
-        link("/app/admin/sharing", "Sharing"),
-        link("/app/admin/email", "Email"),
-        link("/app/admin/plugins", "External Plugins"),
-        link("/app/admin/plan", "Plan and usage"),
-        link("/app/admin/audit", "Audit"),
-        link("/app/admin/system", "System"),
-    )
-}
+/// Settings sections, shown below Settings in the open rail. Only pages behind `admin_gate` render them.
+const ADMIN_PLACES: [(&str, &str); 11] = [
+    ("/app/admin", "All settings"),
+    ("/app/admin/onboarding", "Get started"),
+    ("/app/admin/firm", "Firm details"),
+    ("/app/admin/people", "People"),
+    ("/app/admin/signing", "Signing"),
+    ("/app/admin/sharing", "Sharing"),
+    ("/app/admin/email", "Email"),
+    ("/app/admin/plugins", "External Plugins"),
+    ("/app/admin/plan", "Plan and usage"),
+    ("/app/admin/audit", "Audit"),
+    ("/app/admin/system", "System"),
+];
 
 async fn admin_section(s: AppState, headers: HeaderMap, current: &str, title: &str, body: String) -> Response {
     let (token, _) = match admin_gate(&s, &headers).await {
@@ -2098,6 +2105,8 @@ fn html(status: StatusCode, body: String) -> Response {
         .into_response()
 }
 
+const SHARE_PLACES: [(&str, &str); 2] = [("/app/share", "New share"), ("/app/share/sent", "Sent")];
+
 /// An app's places, shown below its name in the open rail. The app link itself marks the open item.
 fn places_nav(app: &str, current: &str, places: &[(&str, &str)]) -> String {
     let links: String = places
@@ -2115,24 +2124,16 @@ fn places_nav(app: &str, current: &str, places: &[(&str, &str)]) -> String {
 /// that also opens the Settings sections. A page behind `admin_gate` passes its
 /// path; an access error passes `admin`, which shows no sections.
 fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &str) -> Response {
-    let sections = if current.starts_with("/app/admin") || current == "/app/settings" { admin_nav(current) } else { String::new() };
+    let sections = if current.starts_with("/app/admin") || current == "/app/settings" {
+        places_nav("Admin sections", current, &ADMIN_PLACES)
+    } else {
+        String::new()
+    };
     let in_settings = !sections.is_empty() || current == "admin";
     let in_sign = current == "sign" || current.starts_with("/app/sign/");
-    let sign_places = if in_sign && shell.drafts {
-        let mut places = vec![("/app/sign", "New request"), ("/app/sign/drafts", "Drafts")];
-        if shell.records {
-            places.push(("/app/sign/records", "Filed records"));
-        }
-        places_nav("Sign", current, &places)
-    } else {
-        String::new()
-    };
+    let sign_places = if in_sign && shell.drafts { places_nav("Sign", current, &shell.sign_places()) } else { String::new() };
     let in_share = current == "share" || current.starts_with("/app/share/");
-    let share_places = if in_share && shell.share {
-        places_nav("Share", current, &[("/app/share", "New share"), ("/app/share/sent", "Sent")])
-    } else {
-        String::new()
-    };
+    let share_places = if in_share && shell.share { places_nav("Share", current, &SHARE_PLACES) } else { String::new() };
     // The rail starts open where people look for work, and closed around an open item.
     let (rail, kind) = if matches!(current, "sign" | "share" | "capture") { ("closed", "item") } else { ("open", "list") };
     let link = |id: &str, href: &str, label: &str, places: &str| {
@@ -2144,10 +2145,11 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
             ""
         };
         // The phone bar keeps five destinations; the rest are behind Menu.
-        let extra = if matches!(id, "capture" | "plugins" | "profile") { " class=\"rail-extra\"" } else { "" };
+        let extra = if matches!(id, "capture" | "plugins" | "settings" | "profile") { " class=\"rail-extra\"" } else { "" };
         // First-party rail glyphs from the approved staff-workspace reference (#338).
         let glyph = match id {
             "home" => r#"<path d="m3 11 9-8 9 8M5 10v11h14V10M10 21v-6h4v6"/>"#,
+            "search" => r#"<circle cx="11" cy="11" r="7"/><path d="m16 16 5 5"/>"#,
             "sign" => r#"<path d="m4 20 2-6L17 3l4 4L10 18zM14 6l4 4"/>"#,
             "share" => r#"<path d="m8 12 8-5m-8 5 8 5"/><circle cx="5" cy="12" r="3"/><circle cx="19" cy="5" r="3"/><circle cx="19" cy="19" r="3"/>"#,
             "capture" => r#"<path d="M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6"/>"#,
@@ -2185,10 +2187,11 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <div class=\"staff-shell\">\
              <nav class=\"app-rail\" aria-label=\"Linchpin apps\" data-rail=\"{rail}\" data-rail-kind=\"{kind}\"><div class=\"rail-head\"><img class=\"brand\" src=\"/app/linchpin-favicon.svg\" alt=\"\" aria-hidden=\"true\">\
              {firm_label}</div><button type=\"button\" class=\"rail-toggle\" hidden><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M4 6h16M4 12h16M4 18h16\"/></svg><span class=\"rail-label\">Menu</span></button>\
-             <ul>{}{}{}{}{}</ul><ul class=\"rail-account\">{}{}</ul></nav>\
+             <ul>{}{}{}{}{}{}</ul><ul class=\"rail-account\">{}{}</ul></nav>\
              <main id=\"main\" class=\"product-main\" tabindex=\"-1\">{body}</main>\
              </div></body></html>",
             link("home", "/app/", "Home", ""),
+            link("search", "/app/search", "Search", ""),
             link("sign", "/app/sign", "Sign", &sign_places),
             link("share", "/app/share", "Share", &share_places),
             if shell.capture { link("capture", "/app/capture", "Capture", "") } else { String::new() },

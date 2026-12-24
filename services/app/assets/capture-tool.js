@@ -204,6 +204,9 @@ export function mount(tool) {
     }
   }
   open.addEventListener('click', () => showTranscript(savedId, open));
+  // A Search result opens this page with the recording to show.
+  const wanted = new URLSearchParams(location.search).get('session');
+  if (wanted) showTranscript(wanted, form.elements.phrase);
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();

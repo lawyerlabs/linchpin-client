@@ -23,25 +23,25 @@ pub(in crate::router) struct Filter {
 }
 
 /// One list row. `cells` is finished HTML for every column after the title.
-struct Row {
+pub(in crate::router) struct Row {
     title: String,
     href: Option<String>,
     at: Option<DateTime<Utc>>,
     cells: String,
 }
 
-struct List {
+pub(in crate::router) struct List {
     path: &'static str,
-    heading: &'static str,
+    pub(in crate::router) heading: &'static str,
     /// The items in plain words, such as "drafts".
     items: &'static str,
     empty: &'static str,
     columns: &'static [&'static str],
 }
 
-const DRAFT_LIST: List =
+pub(in crate::router) const DRAFT_LIST: List =
     List { path: DRAFTS, heading: "Drafts", items: "drafts", empty: "No saved drafts yet.", columns: &["Title", "State", "Saved"] };
-const RECORD_LIST: List = List {
+pub(in crate::router) const RECORD_LIST: List = List {
     path: RECORDS,
     heading: "Filed records",
     items: "filed records",
@@ -88,7 +88,7 @@ async fn show(s: &AppState, headers: &HeaderMap, list: &'static List, filter: Fi
     navigation(page(status, list.heading, list.path, &shell, &body), headers, &session_tag(&token))
 }
 
-async fn blocking<T: Send + 'static>(
+pub(in crate::router) async fn blocking<T: Send + 'static>(
     s: &AppState,
     headers: &HeaderMap,
     write: bool,
@@ -111,7 +111,7 @@ pub(in crate::router) fn problem(response: &Response, heading: &str) -> Option<(
 }
 
 /// The person's own drafts, after the same admission and disclosure checks as the JSON list.
-fn draft_rows(a: &Access) -> Result<Vec<Row>, Fault> {
+pub(in crate::router) fn draft_rows(a: &Access) -> Result<Vec<Row>, Fault> {
     let (id, owner, op) = (&a.sign.installation_id, &a.identity.user_id, SignOperation::DraftList);
     let first = a.check(op, Phase::Admission, id, Some(owner))?;
     let drafts = a.store.list(&[owner]).map_err(store_error)?;
@@ -136,7 +136,7 @@ fn draft_rows(a: &Access) -> Result<Vec<Row>, Fault> {
         .collect())
 }
 
-fn record_rows(a: &Access) -> Result<Vec<Row>, Fault> {
+pub(in crate::router) fn record_rows(a: &Access) -> Result<Vec<Row>, Fault> {
     let store = record_store(a)?;
     let (id, owner, op) = (&a.sign.installation_id, &a.identity.user_id, SignOperation::RecordList);
     let first = a.check(op, Phase::Admission, id, Some(owner))?;
@@ -163,22 +163,15 @@ fn record_rows(a: &Access) -> Result<Vec<Row>, Fault> {
         .collect())
 }
 
-fn list_html(list: &List, mut rows: Vec<Row>, filter: &Filter) -> String {
-    let total = rows.len();
-    if total == 0 {
-        return format!("<h1>{}</h1><p>{}</p>", list.heading, list.empty);
-    }
-    let query = filter.q.trim();
+/// Keeps the rows whose title contains `query`, newest first.
+pub(in crate::router) fn matching(rows: &mut Vec<Row>, query: &str) {
     let wanted = query.to_lowercase();
     rows.retain(|row| row.title.to_lowercase().contains(&wanted));
-    let by_title = filter.sort == "title";
-    if by_title {
-        rows.sort_by_cached_key(|row| (row.title.to_lowercase(), std::cmp::Reverse(row.at)));
-    } else {
-        rows.sort_by_key(|row| std::cmp::Reverse(row.at));
-    }
-    let items = list.items;
-    let count = if query.is_empty() { format!("Number of {items}: {total}.") } else { format!("{} of {total} {items} match.", rows.len()) };
+    rows.sort_by_key(|row| std::cmp::Reverse(row.at));
+}
+
+/// The table, in a scroll region that the element with ID `label` names.
+pub(in crate::router) fn table_html(list: &List, rows: &[Row], label: &str) -> String {
     let head: String = list.columns.iter().map(|column| format!("<th scope=\"col\">{column}</th>")).collect();
     let body: String = rows
         .iter()
@@ -188,6 +181,24 @@ fn list_html(list: &List, mut rows: Vec<Row>, filter: &Filter) -> String {
             format!("<tr><th scope=\"row\">{name}</th>{}</tr>", row.cells)
         })
         .collect();
+    format!(
+        "<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"{label}\" tabindex=\"0\"><table class=\"list-table\"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>"
+    )
+}
+
+fn list_html(list: &List, mut rows: Vec<Row>, filter: &Filter) -> String {
+    let total = rows.len();
+    if total == 0 {
+        return format!("<h1>{}</h1><p>{}</p>", list.heading, list.empty);
+    }
+    let query = filter.q.trim();
+    matching(&mut rows, query);
+    let by_title = filter.sort == "title";
+    if by_title {
+        rows.sort_by_cached_key(|row| (row.title.to_lowercase(), std::cmp::Reverse(row.at)));
+    }
+    let items = list.items;
+    let count = if query.is_empty() { format!("Number of {items}: {total}.") } else { format!("{} of {total} {items} match.", rows.len()) };
     let selected = if by_title { " selected" } else { "" };
     format!(
         "<h1 id=\"list-h\">{heading}</h1>\
@@ -196,10 +207,11 @@ fn list_html(list: &List, mut rows: Vec<Row>, filter: &Filter) -> String {
          <p><label for=\"list-sort\">Sort by</label> <select id=\"list-sort\" name=\"sort\"><option value=\"newest\">Newest first</option><option value=\"title\"{selected}>Title</option></select></p>\
          <p><button type=\"submit\">Apply</button></p></form>\
          <p role=\"status\">{count}</p>\
-         <div class=\"table-scroll\" role=\"region\" aria-labelledby=\"list-h\" tabindex=\"0\"><table class=\"list-table\"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>",
+         {table}",
         heading = list.heading,
         path = list.path,
         value = html_escape(query),
+        table = table_html(list, &rows, "list-h"),
     )
 }
 

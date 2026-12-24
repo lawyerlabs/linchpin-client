@@ -327,6 +327,23 @@ impl Store {
             .map_err(|e| e.to_string())
     }
 
+    /// Each recording whose transcript contains the words of `phrase` together, newest first.
+    fn find(&self, phrase: &str) -> rusqlite::Result<Vec<TranscriptHit>> {
+        let guard = self.conn();
+        // Quoted, so that FTS5 reads the text as words and never as query syntax.
+        let quoted = format!("\"{}\"", phrase.replace('"', "\"\""));
+        let mut stmt = guard.prepare(
+            "SELECT s.id, s.started_at, snippet(transcripts_fts, 0, '', '', '…', 24)
+             FROM transcripts_fts f JOIN transcripts t ON t.id = f.rowid JOIN sessions s ON s.id = t.session_id
+             WHERE transcripts_fts MATCH ?1 ORDER BY s.started_at DESC, s.id, t.id DESC",
+        )?;
+        let mut hits = stmt
+            .query_map([quoted], |row| Ok(TranscriptHit { session_id: row.get(0)?, started_at: row.get(1)?, excerpt: row.get(2)? }))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        hits.dedup_by(|a, b| a.session_id == b.session_id);
+        Ok(hits)
+    }
+
     pub fn get_transcript(&self, session_id: &str) -> Result<Option<String>, String> {
         self.conn()
             .query_row("SELECT text FROM transcripts WHERE session_id = ?1 ORDER BY id DESC LIMIT 1", params![session_id], |r| r.get(0))
@@ -745,7 +762,19 @@ async fn set_retention(Extension(s): Extension<CaptureSession>, axum::Json(setti
     .await
 }
 
+/// One recording that a search found.
+pub(crate) struct TranscriptHit {
+    pub(crate) session_id: String,
+    pub(crate) started_at: String,
+    pub(crate) excerpt: String,
+}
+
 impl CaptureSession {
+    /// This person's recordings whose transcript contains `phrase`.
+    pub(crate) fn find(&self, phrase: &str) -> Result<Vec<TranscriptHit>, String> {
+        self.store.find(phrase).map_err(|e| e.to_string())
+    }
+
     /// How long this person's audio is kept, in days. Zero keeps it until they delete it.
     pub(crate) fn retention_days(&self) -> Result<i64, String> {
         self.store.retention_days().map_err(|e| e.to_string())
@@ -860,6 +889,27 @@ mod tests {
         assert_eq!(wav_duration_ms(&wav), Some(1));
         wav.pop();
         assert_eq!(wav_duration_ms(&wav), None);
+    }
+
+    #[test]
+    fn find_reads_the_text_as_words_and_names_each_recording_once() {
+        let (_dir, store) = tmp_store();
+        for (id, at, text) in [
+            ("old", "2026-12-01T09:00:00Z", "The lease ends in \"March\" next year."),
+            ("new", "2026-12-20T09:00:00Z", "We agreed the lease ends soon."),
+        ] {
+            store.start_session(id, at, true, false).unwrap();
+            for _ in 0..2 {
+                store.conn().execute("INSERT INTO transcripts (session_id, text, created_at) VALUES (?1, ?2, ?3)", params![id, text, at]).unwrap();
+            }
+        }
+        let found = |phrase: &str| store.find(phrase).unwrap().into_iter().map(|hit| hit.session_id).collect::<Vec<_>>();
+        assert_eq!(found("LEASE ends"), ["new", "old"], "newest first, once each");
+        assert_eq!(found("in \"march"), ["old"]);
+        for syntax in ["\"", "lease OR", "NEAR(", "text:lease", "agreed NOT lease", "*", ""] {
+            assert!(found(syntax).is_empty(), "{syntax} is text, not a query");
+        }
+        assert!(store.find("agreed").unwrap()[0].excerpt.contains("We agreed"));
     }
 
     #[test]

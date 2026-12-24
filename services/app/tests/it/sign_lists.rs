@@ -177,3 +177,47 @@ async fn lists_need_a_session_and_a_configured_store() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(!body.contains("href=\"/app/sign/records\""), "the rail names only pages that exist");
 }
+
+#[tokio::test]
+async fn search_finds_only_the_persons_own_work_and_pages() {
+    let site = site();
+    let mine = site.draft(USER, "Smith <lease>");
+    let theirs = site.draft(OTHER, "Smith <lease>");
+    site.record(RECORD, USER, "SMITH agreement", "2026-12-17T10:00:00Z");
+    site.record(OTHER_RECORD, OTHER, "SMITH agreement", "2026-12-17T10:00:00Z");
+
+    let (status, empty) = site.get("/app/search").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(empty.contains("<a href=\"/app/search\" aria-current=\"page\">") && empty.contains("the titles of your filed records"));
+    assert!(!empty.contains("Smith"), "nothing is listed before a search");
+    let (home, search, sign) = (empty.find(">Home</span>").unwrap(), empty.find(">Search</span>").unwrap(), empty.find(">Sign</span>").unwrap());
+    assert!(home < search && search < sign, "Search is directly below Home");
+
+    let (status, body) = site.call("POST", "/app/search", Some(ORIGIN), "q=+smith+").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(&format!("<a href=\"/app/sign?draft={mine}\">Smith &lt;lease&gt;</a>")) && body.contains(RECORD));
+    assert!(!body.contains(&theirs) && !body.contains(OTHER_RECORD), "another person's work must not be found");
+    assert!(body.contains("Results: 2.") && body.contains("value=\"smith\""));
+
+    let (_, pages) = site.call("POST", "/app/search", Some(ORIGIN), "q=drafts").await;
+    assert!(pages.contains("<li><a href=\"/app/sign/drafts\">Sign: Drafts</a></li>") && pages.contains("Results: 1."));
+    let (_, nothing) = site.call("POST", "/app/search", Some(ORIGIN), "q=%3Cb%3Ezzz").await;
+    assert!(nothing.contains("Nothing matches.") && nothing.contains("value=\"&lt;b&gt;zzz\"") && !nothing.contains("<b>zzz"));
+    let (_, blank) = site.call("POST", "/app/search", Some(ORIGIN), "q=++").await;
+    assert!(blank.contains("Type the words") && !blank.contains("Smith"));
+}
+
+#[tokio::test]
+async fn search_needs_this_origin_and_names_a_source_that_fails() {
+    let site = site();
+    site.draft(USER, "Drafts lease");
+    for origin in [None, Some("https://other.example")] {
+        assert_eq!(site.call("POST", "/app/search", origin, "q=lease").await.0, StatusCode::FORBIDDEN);
+    }
+    *site.auth.refusal.lock().unwrap() = Some((SignOperation::DraftList, Phase::Disclosure, AdmissionError::Unavailable));
+    site.record(RECORD, USER, "Lease record", "2026-12-17T10:00:00Z");
+    let (status, body) = site.call("POST", "/app/search", Some(ORIGIN), "q=lease").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("<p role=\"alert\">Sign: Drafts could not be searched. Try again later.</p>"));
+    assert!(!body.contains("Drafts lease") && body.contains("Lease record"), "the other results stay");
+}
