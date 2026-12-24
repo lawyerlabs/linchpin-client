@@ -116,14 +116,14 @@ def recovery_key(output):
     return re.search(r"AGE-SECRET-KEY-1[A-Z0-9]+", output)[0]
 
 
-# Each stored file with its owner, mode and content, but not the setup lock, which is no data.
+# Each stored file with its owner, mode and content. The two lock files are empty and are not data.
 INVENTORY = """
 import hashlib, os
 for folder, _, files in os.walk("/data"):
     for path in [folder] + [os.path.join(folder, file) for file in files]:
         info = os.stat(path)
         content = hashlib.sha256(open(path, "rb").read()).hexdigest() if os.path.isfile(path) else ""
-        if not path.endswith("/.install.lock"): print(path, info.st_uid, info.st_gid, oct(info.st_mode), content)
+        if path not in ("/data/setup-data/.install.lock", "/data/app-state/lock"): print(path, info.st_uid, info.st_gid, oct(info.st_mode), content)
 """
 
 
@@ -146,8 +146,8 @@ def back_up_and_restore(stack):
     # An empty installation, as on another computer.
     compose(stack, "--profile", "setup", "down", "-v")
     in_terminal(stack, ["restore"], [("(not shown):", key), ("Type yes:", "yes")])
-    if inventory(stack) != before:
-        sys.exit("the restored data is different")
+    if changes := set(before) ^ set(inventory(stack)):
+        sys.exit("the restored data is different:\n" + "\n".join(sorted(changes)))
     compose(stack, "up", "-d")
 
 
