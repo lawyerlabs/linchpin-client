@@ -19,6 +19,7 @@ use linchpin_draft_document::{self as document, Input};
 use linchpin_sealed_store::{self as sealed, Cipher, StateLock};
 use sha2::{Digest, Sha256};
 
+use crate::apply_child::{ApplyInput, ApplyJob};
 use crate::audit::{self, AuditAction, AuditKind, AuditResult, AuditWriter};
 use crate::docx::check_docx;
 use crate::error::Error;
@@ -322,27 +323,6 @@ impl Store {
         let _ = std::fs::remove_file(self.contents_dir().join(file));
     }
 
-    fn resolve(&self, doc: &Document, proceeding: &Values, details: &Values, kept: &BTreeSet<String>) -> Result<Resolved, Error> {
-        self.contract.resolve(&doc.template, proceeding, details, kept).map_err(|_| Error::refused("values"))
-    }
-
-    /// Recorded layout wins over the current release entry. A template or
-    /// layout version the release lacks is a distinct Refused code.
-    fn recorded_document(&self, meta: &DraftMeta) -> Result<Document, Error> {
-        let Some(entry) = self.release.document(&meta.template_slug, meta.template_version) else {
-            return Err(Error::refused("template_version"));
-        };
-        for (part, version) in &meta.layout {
-            if self.contract.part(part).is_none_or(|p| p.version(*version).is_none()) {
-                return Err(Error::refused("layout_version"));
-            }
-        }
-        if !meta.layout.keys().eq(entry.layout.keys()) {
-            return Err(Error::refused("layout_version"));
-        }
-        Ok(Document { template: entry.template.clone(), layout: meta.layout.clone(), offered: entry.offered, approval: entry.approval.clone() })
-    }
-
     fn summary(meta: &DraftMeta) -> DraftSummary {
         DraftSummary {
             id: meta.id,
@@ -472,7 +452,7 @@ impl Store {
             let doc = self.release.offered().find(|d| d.template.slug == template_slug).ok_or_else(|| Error::refused("template"))?;
             let values = ContentValues { proceeding: proceeding.values, details, kept };
             values_bytes(&values)?;
-            let resolved = self.resolve(doc, &values.proceeding, &values.details, &values.kept)?;
+            let resolved = resolve(&self.contract, doc, &values)?;
             let docx = document::build(&Input { contract: &self.contract, document: doc, values: &resolved }).map_err(document_refused)?;
             check_docx(&docx)?;
             let now = self.now();
@@ -561,31 +541,43 @@ impl Store {
         })
     }
 
-    pub fn apply_draft(
-        &mut self,
-        person: &Id,
-        id: &Id,
-        expected: u64,
-        proceeding: Values,
-        details: Values,
-        kept: BTreeSet<String>,
-    ) -> Result<u64, Error> {
-        self.audited(person, AuditAction::Apply, AuditKind::Draft, id, true, || {
-            let meta = self.read_meta(id)?;
-            check_revision(&meta, expected)?;
-            let doc = self.recorded_document(&meta)?;
-            let (saved, docx) = self.read_content(id, meta.revision, &meta.current)?;
-            // Validate before the document library can expand or parse an upload.
-            check_docx(&docx)?;
-            let values = ContentValues { proceeding, details, kept };
-            values_bytes(&values)?;
-            let old = self.resolve(&doc, &saved.proceeding, &saved.details, &saved.kept)?;
-            let new = self.resolve(&doc, &values.proceeding, &values.details, &values.kept)?;
-            let rebuilt =
-                document::apply(&docx, &Input { contract: &self.contract, document: &doc, values: &old }, &new).map_err(document_refused)?;
-            check_docx(&rebuilt)?;
-            self.replace_content(meta, person, values, &rebuilt, true, true)
-        })
+    /// First step of Apply: reads the inputs and records Started. [`crate::ApplyRunner::apply`] is
+    /// the way to run a whole Apply; a caller that takes the steps alone must pass every job to
+    /// [`Store::apply_finish`], because that records the final result.
+    pub fn apply_prepare(&self, person: &Id, id: &Id, expected: u64, values: ContentValues) -> Result<ApplyJob, Error> {
+        self.audit.append(&self.apply_event(person, id, AuditResult::Started))?;
+        let job = self.read_apply_job(person, id, expected, values);
+        if let Err(e) = &job {
+            let _ = self.audit.append(&self.apply_event(person, id, audit::audit_result(e)));
+        }
+        job
+    }
+
+    fn read_apply_job(&self, person: &Id, id: &Id, expected: u64, values: ContentValues) -> Result<ApplyJob, Error> {
+        let meta = self.read_meta(id)?;
+        check_revision(&meta, expected)?;
+        values_bytes(&values)?;
+        let (saved, docx) = self.read_content(id, meta.revision, &meta.current)?;
+        let input = ApplyInput { template_slug: meta.template_slug, template_version: meta.template_version, layout: meta.layout, saved, values };
+        Ok(ApplyJob { person: *person, id: *id, expected, input, docx })
+    }
+
+    /// Last step of Apply: commits the rebuilt document if the draft is still the one that
+    /// [`Store::apply_prepare`] read, and records the final result.
+    pub fn apply_finish(&mut self, job: ApplyJob, rebuilt: Result<Vec<u8>, Error>) -> Result<u64, Error> {
+        let result = rebuilt.and_then(|docx| {
+            let meta = self.read_meta(&job.id)?;
+            check_revision(&meta, job.expected)?;
+            self.replace_content(meta, &job.person, job.input.values, &docx, true, true)
+        });
+        let outcome = result.as_ref().map(|_| AuditResult::Ok).unwrap_or_else(audit::audit_result);
+        // As in `audited`: a final append failure does not turn a durable save into a failed one.
+        let _ = self.audit.append(&self.apply_event(&job.person, &job.id, outcome));
+        result
+    }
+
+    fn apply_event(&self, person: &Id, id: &Id, result: AuditResult) -> audit::AuditEvent {
+        audit::AuditEvent { person: *person, at: self.now(), action: AuditAction::Apply, kind: AuditKind::Draft, record_id: *id, result }
     }
 
     fn replace_content(&self, mut meta: DraftMeta, person: &Id, values: ContentValues, docx: &[u8], manual: bool, apply: bool) -> Result<u64, Error> {
@@ -803,7 +795,26 @@ fn check_revision(meta: &DraftMeta, expected: u64) -> Result<(), Error> {
 fn next_revision(revision: u64) -> Result<u64, Error> {
     revision.checked_add(1).ok_or(Error::Damaged)
 }
-fn document_refused(r: document::Refused) -> Error {
+/// Recorded layout wins over the current release entry. A template or
+/// layout version the release lacks is a distinct Refused code.
+pub(crate) fn recorded_document(contract: &Contract, release: &Release, input: &ApplyInput) -> Result<Document, Error> {
+    let Some(entry) = release.document(&input.template_slug, input.template_version) else {
+        return Err(Error::refused("template_version"));
+    };
+    for (part, version) in &input.layout {
+        if contract.part(part).is_none_or(|p| p.version(*version).is_none()) {
+            return Err(Error::refused("layout_version"));
+        }
+    }
+    if !input.layout.keys().eq(entry.layout.keys()) {
+        return Err(Error::refused("layout_version"));
+    }
+    Ok(Document { template: entry.template.clone(), layout: input.layout.clone(), offered: entry.offered, approval: entry.approval.clone() })
+}
+pub(crate) fn resolve(contract: &Contract, doc: &Document, values: &ContentValues) -> Result<Resolved, Error> {
+    contract.resolve(&doc.template, &values.proceeding, &values.details, &values.kept).map_err(|_| Error::refused("values"))
+}
+pub(crate) fn document_refused(r: document::Refused) -> Error {
     Error::refused_at(r.code, r.at)
 }
 fn proceeding_summary(meta: &ProceedingMeta) -> ProceedingSummary {
@@ -882,7 +893,7 @@ fn content_files(dir: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
     Ok(files)
 }
 include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
-fn embedded_release() -> Result<Release, Error> {
+pub(crate) fn embedded_release() -> Result<Release, Error> {
     let contract = Contract::load().map_err(|_| Error::Unavailable)?;
     Release::read(&contract, RELEASE_JSON, |p| EMBEDDED.iter().find(|(key, _)| *key == p).map(|(_, bytes)| bytes.to_vec()))
         .map_err(|_| Error::Unavailable)

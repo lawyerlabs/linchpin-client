@@ -5103,6 +5103,7 @@ dependencies = [
  "linchpin-draft-service",
  "linchpin-sealed-store",
  "quick-xml 0.42.0",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2 0.11.3",

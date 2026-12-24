@@ -1,3 +1,4 @@
+mod apply_child;
 mod audit;
 mod boundaries;
 mod cleanup;
@@ -13,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{Duration, Utc};
 use linchpin_draft_contract::{FieldType, Values};
-use linchpin_draft_service::{Error, Id, SaveKind, Store, check_docx};
+use linchpin_draft_service::{ApplyRunner, ContentValues, Error, Id, SaveKind, Store, check_docx};
 use serde_json::Value;
 use zip::write::SimpleFileOptions;
 
@@ -59,6 +60,30 @@ fn kept_for(doc: &linchpin_draft_contract::Document) -> BTreeSet<String> {
         .filter(|b| matches!(b.include, linchpin_draft_contract::Include::Suggested | linchpin_draft_contract::Include::Optional))
         .map(|b| b.slug.clone())
         .collect()
+}
+fn runner() -> ApplyRunner {
+    let program = PathBuf::from(env!("CARGO_BIN_EXE_draft-test-child"));
+    ApplyRunner::new(program, std::time::Duration::from_secs(120), std::time::Duration::from_secs(5))
+}
+/// A whole Apply for tests that own the store without a mutex.
+trait ApplyDraft {
+    fn apply_draft(&mut self, person: &Id, id: &Id, expected: u64, proceeding: Values, details: Values, kept: BTreeSet<String>)
+    -> Result<u64, Error>;
+}
+impl ApplyDraft for Store {
+    fn apply_draft(
+        &mut self,
+        person: &Id,
+        id: &Id,
+        expected: u64,
+        proceeding: Values,
+        details: Values,
+        kept: BTreeSet<String>,
+    ) -> Result<u64, Error> {
+        let mut job = self.apply_prepare(person, id, expected, ContentValues { proceeding, details, kept })?;
+        let rebuilt = runner().run(&mut job);
+        self.apply_finish(job, rebuilt)
+    }
 }
 fn make_store(dir: &Path) -> Store {
     Store::open(&dir.join("state")).unwrap()

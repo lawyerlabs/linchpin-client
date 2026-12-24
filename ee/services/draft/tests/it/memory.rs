@@ -20,7 +20,7 @@ fn pictures() -> String {
     (0..2).map(|n| format!("<w:p><w:r><w:drawing xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><wp:inline><wp:extent cx=\"9525\" cy=\"9525\"/><wp:docPr id=\"{}\" name=\"Synthetic\"/><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"0\" name=\"Synthetic\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rStress{n}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"9525\" cy=\"9525\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>", 1000000+n)).collect()
 }
 
-fn append_body(bytes: &[u8], body: &str, extras: Vec<(String, Vec<u8>)>) -> Vec<u8> {
+pub fn append_body(bytes: &[u8], body: &str, extras: Vec<(String, Vec<u8>)>) -> Vec<u8> {
     let mut extras: std::collections::BTreeMap<_, _> = extras.into_iter().collect();
     let media = extras.contains_key("word/media/stress0.bmp");
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
@@ -48,15 +48,8 @@ fn append_body(bytes: &[u8], body: &str, extras: Vec<(String, Vec<u8>)>) -> Vec<
     zip_bytes(&entries.iter().map(|(n, b)| (n.as_str(), b.clone())).collect::<Vec<_>>())
 }
 
-#[test]
-fn apply_memory_child() {
-    let Ok(case) = std::env::var("DRAFT_MEMORY_CASE") else { return };
-    let tmp = tempfile::tempdir().unwrap();
-    let mut store = make_store(tmp.path());
-    let proc = make_proc(&mut store, OWNER);
-    let slug = first_slug(&store);
-    let id = make_draft(&mut store, &proc, &slug);
-    let current = store.read_draft(&pid(PERSON), &id).unwrap();
+/// The DOCX of a new draft with the content of one case added. It passes `check_docx`.
+pub fn stress_docx(current: &linchpin_draft_service::DraftContent, case: &str) -> Vec<u8> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&current.docx)).unwrap();
     let mut baseline_elements = 0;
     for i in 0..archive.len() {
@@ -78,7 +71,7 @@ fn apply_memory_child() {
     drop(archive);
     let mut extras = Vec::new();
     let available = linchpin_draft_service::docx::MAX_XML_ELEMENTS - baseline_elements;
-    let body = match case.as_str() {
+    let body = match case {
         "elements" => "<w:p/>".repeat(available),
         "elements_attributes" => "<w:p a=\"xxxxxxxxxxxxxxxxxxxx\" b=\"xxxxxxxxxxxxxxxxxxxx\"/>".repeat(available),
         "combined_budgets" | "combined_expanded" => {
@@ -132,6 +125,25 @@ fn apply_memory_child() {
                 .push(("word/_rels/document.xml.rels".into(), rels.replace("</Relationships>", &format!("{relation}</Relationships>")).into_bytes()));
             "<w:p><w:hyperlink xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"rStressLink\"><w:r><w:t>x</w:t></w:r></w:hyperlink></w:p>".repeat((available - 1) / 4)
         }
+        // The two files of the memory gate: the reader copies one long value into every run. The runs
+        // alternate, because the reader joins equal neighbours.
+        "link_field_runs" => format!(
+            "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText>HYPERLINK \"https://example.invalid/{}\"</w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>{}<w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>",
+            "x".repeat(100_000),
+            "<w:r><w:rPr><w:b/></w:rPr><w:t>x</w:t></w:r><w:r><w:t>x</w:t></w:r>".repeat((available - 100) / 6)
+        ),
+        "style_name_symbols" => {
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&current.docx)).unwrap();
+            let mut styles = String::new();
+            archive.by_name("word/styles.xml").unwrap().read_to_string(&mut styles).unwrap();
+            let name = "x".repeat(linchpin_draft_service::docx::MAX_XML_ATTRIBUTE_BYTES - 8);
+            let style = format!("<w:style w:type=\"character\" w:styleId=\"{name}\"><w:name w:val=\"{name}\"/></w:style></w:styles>");
+            extras.push(("word/styles.xml".into(), styles.replace("</w:styles>", &style).into_bytes()));
+            format!(
+                "<w:p><w:r><w:rPr><w:rStyle w:val=\"{name}\"/></w:rPr>{}</w:r></w:p>",
+                "<w:sym w:font=\"Symbol\" w:char=\"F0B7\"/><w:sym w:font=\"Wingdings\" w:char=\"F0B7\"/>".repeat((available - 100) / 2)
+            )
+        }
         "expanded_bytes" => pictures(),
         "200_pages" => (0..200)
             .map(|_| {
@@ -163,6 +175,19 @@ fn apply_memory_child() {
     }
     let docx = append_body(&current.docx, &body, extras);
     check_docx(&docx).unwrap();
+    docx
+}
+
+#[test]
+fn apply_memory_child() {
+    let Ok(case) = std::env::var("DRAFT_MEMORY_CASE") else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = make_store(tmp.path());
+    let proc = make_proc(&mut store, OWNER);
+    let slug = first_slug(&store);
+    let id = make_draft(&mut store, &proc, &slug);
+    let current = store.read_draft(&pid(PERSON), &id).unwrap();
+    let docx = stress_docx(&current, &case);
     let contract = linchpin_draft_contract::Contract::load().unwrap();
     let document = store.release().documents.iter().find(|d| d.template.slug == slug).unwrap();
     let resolved = contract.resolve(&document.template, &current.proceeding, &current.details, &current.kept).unwrap();
@@ -174,7 +199,7 @@ fn apply_memory_child() {
     println!("DRAFT_PEAK_KIB:{peak}");
 }
 
-// These are the known cases; the hard memory limit is a phase 2 gate in lawyerlabs/linchpin-ops#83.
+// The cases without a hard limit. `apply_child.rs` has the cases that need the limit.
 #[test]
 fn apply_memory_peaks_under_512_mib_in_child_processes() {
     for case in [

@@ -15,12 +15,20 @@ test-faults = []
 name = "linchpin_draft_service"
 path = "src/lib.rs"
 
+# The child side of Apply for the tests, and faulty children. Not in production builds.
+[[bin]]
+name = "draft-test-child"
+path = "tests/it/child.rs"
+test = false
+required-features = ["test-faults"]
+
 [dependencies]
 chrono = { workspace = true, features = ["clock", "serde"] }
 linchpin-draft-contract = { path = "../../crates/draft-contract" }
 linchpin-draft-document = { path = "../../crates/draft-document" }
 linchpin-sealed-store = { path = "../../../crates/sealed-store" }
 quick-xml = "0.42"
+rustix = { version = "1.1.6", features = ["process"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -33,6 +41,7 @@ serde_json = { workspace = true }
 craft-docx = { workspace = true }
 craft-wordmodel = { workspace = true }
 linchpin-draft-service = { path = ".", features = ["test-faults"] }
+rustix = { version = "1.1.6", features = ["stdio"] }
 tempfile = "3"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
