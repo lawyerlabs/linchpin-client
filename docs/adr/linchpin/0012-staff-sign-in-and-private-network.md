@@ -6,6 +6,8 @@
 
 **Amended:** 2026-12-23 — [first administrator link](#amendment-first-administrator-link-2026-12-23)
 
+**Proposed amendment:** 2026-12-24 — [sign-in limit for each device](#amendment-sign-in-limit-for-each-device-2026-12-24)
+
 **Issues:** Parent #117 (internal). Records the design for #165 (internal), which blocks #119 (internal). Send allowance policy from #79 (internal).
 
 [ADR 0014](0014-staff-browser-access.md) adds the shared browser session and PWA. [ADR 0015](0015-firm-container-stack.md) selects the firm-stack network, separate Share recipient hostname and hosted signing relay. [ADR 0016](0016-annual-licensing.md) governs the Free allowance and Paid terms.
@@ -111,3 +113,24 @@ Decision 1 makes the first sign-in depend on working mail. If the mail setting i
 ### Not included
 
 Mail settings in the app, links for other staff, and sign-in from network identity (decision 4 above).
+
+## Amendment: sign-in limit for each device (2026-12-24)
+
+**Status:** Proposed. The owner accepts it by approving the merge.
+
+### Context
+
+Auth allows 10 sign-in starts each hour for one client address. Tailscale Serve is the front door, so Auth sees one address, `127.0.0.1`, for all staff. The whole firm shares the 10 starts. On a pilot stack, the 11th start in an hour was refused. One person can also use up the limit and keep the other staff out.
+
+### Decision
+
+1. **An explicit setting.** `"staff_proxy": "tailscale_serve"` tells Auth that only Tailscale Serve connects to the staff listener. Without it, Auth ignores proxy headers, as before.
+2. **The device address counts.** With the setting, the sign-in limits use the address in `X-Forwarded-For`. Serve replaces any value from the client with the tailnet address of the device.
+3. **Safe for an unexpected header.** The header must be present once and hold one address. If not, Auth uses the socket address and the shared limit.
+4. **Limits only.** The address does not identify a person and gives no access. Decision 4 above already permits private-network addresses to key rate limits. The numbers of the limits do not change.
+5. **Guided setup turns it on.** The one-stack pilot always uses Tailscale Serve. A second `init` adds the setting to an earlier stack.
+
+### Consequences
+
+- A program on the server that can connect to the staff listener can choose the address, and so avoid the limit for one address. In the pilot stack, only the containers of the stack share that network. The limits for the subnet, the email address and wrong codes still apply.
+- Other proxies must not use this setting. Many of them add to the header and keep the value from the client.

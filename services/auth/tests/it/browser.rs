@@ -136,6 +136,55 @@ async fn rejected_passkey_preserves_the_page_proof_for_retry_and_email_fallback(
     assert_eq!(text(email).await, GENERIC);
 }
 
+/// Passkey starts through the staff listener, all from the proxy's own socket address.
+/// `forwarded` holds the `X-Forwarded-For` values of one request.
+async fn staff_passkey_start(staff: &Router, forwarded: &[&str]) -> StatusCode {
+    let proxy = SocketAddr::from(([127, 0, 0, 1], 40000));
+    let page = send(staff, with_peer(request("GET", "/login", None, None, None, ""), proxy)).await;
+    let preauth = cookie(&page, "__Host-auth-preauth");
+    let proof = form_csrf(&text(page).await);
+    let mut start = with_peer(request("POST", "/passkeys/login/start", Some(&preauth), Some(&proof), Some(ORIGIN), ""), proxy);
+    for value in forwarded {
+        start.headers_mut().append("x-forwarded-for", value.parse().unwrap());
+    }
+    send(staff, start).await.status()
+}
+
+fn staff_browser(proxy: Option<linchpin_auth_server::config::StaffProxy>) -> (Router, tempfile::TempDir) {
+    let dir = temp_root();
+    let mut store = Store::open(&dir.path().join("data"), Arc::new(ManualClock::new(T0))).unwrap();
+    store.bootstrap("ada@example.invalid", "Ada").unwrap();
+    let browser = router::Browser::new(store, ORIGIN.into(), "example.invalid".into(), Arc::new(FakeSink::new())).unwrap();
+    (router::staff_routes(browser.with_staff_proxy(proxy)), dir)
+}
+
+#[tokio::test]
+async fn one_device_behind_tailscale_serve_cannot_use_up_the_sign_in_limit_of_the_firm() {
+    let (staff, _dir) = staff_browser(Some(linchpin_auth_server::config::StaffProxy::TailscaleServe));
+    for _ in 0..10 {
+        assert_eq!(staff_passkey_start(&staff, &["100.64.0.1"]).await, StatusCode::OK);
+    }
+    assert_eq!(staff_passkey_start(&staff, &["100.64.0.1"]).await, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(staff_passkey_start(&staff, &["100.64.0.2"]).await, StatusCode::OK);
+    // Serve sends one plain address. Every other form shares the limit of the socket peer.
+    let unexpected: [&[&str]; 5] = [&[], &["100.64.0.3, 100.64.0.4"], &["100.64.0.5", "100.64.0.6"], &["unknown"], &["100.64.0.7:80"]];
+    for index in 0..10 {
+        assert_eq!(staff_passkey_start(&staff, unexpected[index % 5]).await, StatusCode::OK);
+    }
+    for form in unexpected {
+        assert_eq!(staff_passkey_start(&staff, form).await, StatusCode::TOO_MANY_REQUESTS, "{form:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_client_address_header_is_ignored_without_the_staff_proxy_setting() {
+    let (staff, _dir) = staff_browser(None);
+    for device in 1..=10 {
+        assert_eq!(staff_passkey_start(&staff, &[&format!("100.64.0.{device}")]).await, StatusCode::OK);
+    }
+    assert_eq!(staff_passkey_start(&staff, &["100.64.0.11"]).await, StatusCode::TOO_MANY_REQUESTS);
+}
+
 fn browser() -> (Router, Arc<FakeSink>, Arc<ManualClock>, tempfile::TempDir, std::path::PathBuf) {
     let dir = temp_root();
     let data = dir.path().join("data");

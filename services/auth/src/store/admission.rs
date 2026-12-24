@@ -444,7 +444,16 @@ impl Store {
             |r| r.get(0),
         )?;
         if live >= DELEGATED_PER_SESSION_AUDIENCE {
-            return Err(AuthError::RateLimited);
+            if audience != LINCHPIN_APP_SESSION_AUDIENCE {
+                return Err(AuthError::RateLimited);
+            }
+            // The app checks the session with one new token for each page. A refusal here would lock
+            // out a person who opens pages quickly, so the oldest tokens end early instead.
+            tx.execute(
+                "DELETE FROM delegated_tokens WHERE session_id = ?1 AND audience = ?2 AND rowid NOT IN \
+                 (SELECT rowid FROM delegated_tokens WHERE session_id = ?1 AND audience = ?2 ORDER BY rowid DESC LIMIT ?3)",
+                params![session_id, audience, DELEGATED_PER_SESSION_AUDIENCE - 1],
+            )?;
         }
         let expires_at = (now + DELEGATED_TTL).min(abs_exp);
         tx.execute(

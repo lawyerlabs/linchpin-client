@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 FIXTURE = HERE.parents[1] / "services/app/tests/it/plugin-activation-receipts.json"
 CONFIG = "/instance/config"
 FOLDERS = ("auth-config", "auth-state", "app-config", "plugins-config", "plugins-state/receipt",
-           "canlii-key", "canlii-token", "canlii-tls")
+           "plugins-vault-key", "canlii-token", "canlii-tls")
 
 
 def write_json(path, value):
@@ -78,6 +78,7 @@ def plugins_config(name, auth_id, product_id, receipts):
         "backends": {"firm.canlii": {"destination": f"https://{name}:8444/v2/action",
                                      "credential_file": "/instance/canlii-token/token"}},
         "canlii_key_mount": "/instance/canlii-key",
+        "vault_key_file": "/instance/vault-key/plugin-vault.key",
     }
 
 

@@ -1,19 +1,33 @@
 FROM rust@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS licence-tool
 RUN cargo install --locked cargo-about --version 0.9.3 --features cli
+RUN cargo install --locked wasm-bindgen-cli --version 0.2.129
 
 FROM rust@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS build
 WORKDIR /src
-ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true CARGO_TARGET_DIR=/src/target
+RUN rustup target add wasm32-unknown-unknown
+COPY --from=licence-tool /usr/local/cargo/bin/wasm-bindgen /usr/local/cargo/bin/
 COPY . .
-RUN cargo build --release --locked -p linchpin-auth-server -p linchpin-app
-# One licence list for each program, from the locked versions. An unlisted licence stops the build.
+# The programs, then the browser modules for Share, Sign and the recipient page.
+RUN cargo build --release --locked -p linchpin-auth-server -p linchpin-app -p linchpin-share-server \
+    && sh scripts/build-web-share-module.sh /modules/share \
+    && sh scripts/build-web-sign-module.sh /modules/sign \
+    && sh scripts/build-share-viewer.sh /modules/share-viewer
+# One licence list for each program and browser module, from the locked versions. An unlisted licence stops the build.
 COPY --from=licence-tool /usr/local/cargo/bin/cargo-about /usr/local/cargo/bin/
 RUN cargo fetch --locked && mkdir /notices \
-    && for part in auth:auth-server app:linchpin-app; do \
-         cargo about generate --locked --offline --fail -c deploy/compose/licences/about.toml \
-           --manifest-path "services/${part%%:*}/Cargo.toml" \
-           -o "/notices/RUST-LIBRARIES-${part#*:}.txt" deploy/compose/licences/about.hbs || exit 1; \
-       done \
+    && list() { \
+         name=$1 manifest=$2; shift 2; \
+         cargo about generate --locked --offline --fail -c deploy/compose/licences/about.toml "$@" \
+           --manifest-path "$manifest/Cargo.toml" \
+           -o "/notices/RUST-LIBRARIES-$name.txt" deploy/compose/licences/about.hbs; \
+       } \
+    && list auth-server services/auth \
+    && list linchpin-app services/app \
+    && list share-server ee/services/share \
+    && list share-module services/app/share-module --target wasm32-unknown-unknown \
+    && list sign-module services/app/sign-module --target wasm32-unknown-unknown \
+    && list share-viewer ee/services/share/viewer --target wasm32-unknown-unknown \
     && cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /notices/RUST-STANDARD-LIBRARY.html
 
 FROM ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
@@ -22,4 +36,5 @@ COPY LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md /opt/linchpin/notices/
 COPY ee/LICENSE /opt/linchpin/notices/EE-LICENSE
 COPY crates/linchpin-theme/licences/ /opt/linchpin/notices/
 COPY --from=build /notices/ /opt/linchpin/notices/
-COPY --from=build /src/target/release/auth-server /src/target/release/linchpin-app /opt/linchpin/bin/
+COPY --from=build /src/target/release/auth-server /src/target/release/linchpin-app /src/target/release/share-server /opt/linchpin/bin/
+COPY --from=build /modules/ /opt/linchpin/

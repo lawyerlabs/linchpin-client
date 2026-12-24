@@ -1,9 +1,14 @@
 # Install the staff app with the guided setup
 
-This runs Auth and the web app in Docker on Windows, Mac or Linux. A Tailscale
-container in the stack is the staff device, so the computer itself does not need
-Tailscale. One guided command does the setup and gives the
-first administrator a sign-in link.
+This runs Auth, the web app and Share in Docker on Windows, Mac or Linux. The
+stack has two Tailscale devices, so the computer itself does not need Tailscale:
+
+- The staff device. Only the firm's tailnet can open it.
+- The Share device. It has a public address for the people who receive files. It
+  serves only the recipient pages.
+
+One guided command does the setup and gives the first administrator a sign-in
+link.
 
 You need:
 
@@ -11,6 +16,8 @@ You need:
 - Docker Compose 2.24.4 or newer.
 - Git.
 - A Tailscale account that can add devices to the firm's tailnet.
+- For Share: a Tailscale Owner, Admin or Network admin. This person permits
+  [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) for the tailnet.
 - The first administrator's name and email.
 
 A mail server is optional. You can add it later. See
@@ -37,8 +44,13 @@ output.
    docker compose run --rm init
    ```
 
-   Approve the Tailscale page once, then return to the terminal. Wait until
-   setup says `Setup is complete`.
+   Setup shows one Tailscale page for each of the two devices. Approve each
+   page once, then return to the terminal. If the tailnet does not permit
+   Funnel, setup shows the page where you permit it. Wait until setup says
+   `Setup is complete`.
+
+   To install without Share, press Ctrl+C when setup waits for device 2. You can
+   run setup again later to add Share.
 
 3. Start Linchpin:
 
@@ -49,6 +61,8 @@ output.
 4. On a device in the firm's tailnet, open the link that setup printed. Select
    **Create passkey and sign in**.
 5. Open `/passkeys` and register a second passkey on another device.
+6. Open `/app/admin/onboarding`. Use the checklist to add the firm details and
+   the people.
 
 The link works once and expires after 15 minutes. To get a new link:
 
@@ -58,15 +72,48 @@ docker compose run --rm admin-link
 
 After the first completed sign-in, no command makes a link.
 
+## Use Share
+
+A signed-in person opens `/app/share`, publishes files and sends the link. To stop
+one person's sending, open **People**, select the person and select **Disable
+Share sender**.
+
+Recipients open the link in a browser. They do not need Tailscale. A new public
+address can take up to 10 minutes to work.
+
+The Free plan permits 5 publications in each calendar month (UTC) for the firm.
+
+## Add Sign
+
+**Warning:** Sign sends documents to services that Linchpin operates. Get the
+firm's approval first.
+
+Sign is in the image, but it stays off until this deployment is enrolled.
+
+1. Set up email. Sign cannot send invitations without it.
+2. Get the two service addresses from Linchpin. Add them to `.env`:
+
+   ```sh
+   LINCHPIN_LICENCE_ORIGIN=https://licence.example.invalid
+   LINCHPIN_SIGN_ORIGIN=https://sign.example.invalid
+   ```
+
+3. Run `docker compose run --rm init` again. Setup enrols this deployment and
+   prints its deployment ID.
+4. Run `docker compose restart app`.
+5. Give the deployment ID to Linchpin. Linchpin adds the firm to the signing
+   service. Until then, `/app/sign` opens but cannot send.
+
 ## What setup does
 
-1. It connects the Tailscale device. It shows the page where you add the device
-   to your tailnet. It also tells you if HTTPS is off in the tailnet.
+1. It connects the two Tailscale devices. It shows the page where you add each
+   device to your tailnet. It also tells you if HTTPS or Funnel is off in the
+   tailnet.
 2. It asks for the first administrator and, optionally, the mail server. It does
    not show the mail password or store it on this computer's disk outside
    Docker.
-3. It creates the certificates, the Auth store and the app credential in Docker
-   volumes.
+3. It creates the certificates, the Auth store, the service credentials, the
+   Share store and the storage for firm details in Docker volumes.
 4. It prints the link. Docker keeps no log of the setup output.
 
 If setup stops, run the same command again. It continues. If Auth initialization
@@ -75,26 +122,58 @@ was interrupted, give the same administrator name and email.
 ## Add email later
 
 Run `docker compose run --rm init` again and answer `y` to the email question.
-Then run `docker compose restart auth`.
+Then run `docker compose restart auth app`.
+
+## Update an earlier setup
+
+**Warning:** After `git pull`, do not start the stack before you run setup. The
+staff address does not work until setup has updated the stack's settings.
+
+To update an earlier setup, use these commands:
+
+```sh
+git pull
+docker compose build
+docker compose run --rm init
+docker compose up -d
+```
+
+Setup keeps the administrator, the passkeys and the settings. It adds the
+storage for firm details, and it shows the Tailscale page for the Share device.
+
+The stack's internal certificates are valid for 825 days. Setup replaces a
+certificate that has less than 90 days left. Run setup at least once each year.
 
 ## Check the stack
 
 ```sh
 docker compose ps
 docker compose exec edge tailscale --socket=/run/linchpin-tailscale/tailscaled.sock serve status
+docker compose exec share-edge tailscale --socket=/run/linchpin-tailscale/tailscaled.sock serve status
 ```
 
-The services `edge`, `auth` and `app` must be up. The second command must show
-`/` and `/app/` on the device's address, with no Funnel. The stack opens no
-ports on this computer.
+The services `edge`, `auth`, `app`, `share-edge`, `share` and `share-manage`
+must be up. The second command must show `/` and `/app/` on the staff address,
+with no Funnel. The third command must show `Funnel on`, and only `/s/`,
+`/v1/shares/` and `/assets/`. The stack opens no ports on this computer.
+
+If Docker reports that a network range overlaps, set `SHARE_NETWORK` in `.env`
+to the first three parts of a free range, for example `SHARE_NETWORK=10.198.7`.
 
 **Warning:** `docker compose down -v` deletes all Linchpin data. Do not use `-v`.
 
 ## Limitations
 
+- Sign needs the licensing and signing services that Linchpin operates. See
+  [Add Sign](#add-sign).
+- Sign can send to one signer, or to several signers at the same time. Signing in
+  sequence needs a Sign plan, and this setup cannot read one.
+- Share has the Free plan only. This setup has no keys to verify a paid licence.
+- This setup does not include the External Plugins service.
 - There is no released image. The first setup builds one from source.
 - One checkout runs one stack. For a second stack, use a second checkout with
   other names in `.env`.
-- Docker Desktop on Windows or Mac, a completed Tailscale enrolment, real mail delivery
+- Docker Desktop on Windows or Mac, a completed Tailscale enrolment, a real
+  public address (Funnel), the hosted Sign services, real mail delivery
   and recovery after a restart are not tested on this path. Test them on a pilot
   before you rely on it.

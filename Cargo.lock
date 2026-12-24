@@ -5239,6 +5239,7 @@ dependencies = [
  "linchpin-auth-client",
  "linchpin-canlii-plugin",
  "linchpin-plugin-contract",
+ "linchpin-sealed-store",
  "ring",
  "rusqlite",
  "serde",

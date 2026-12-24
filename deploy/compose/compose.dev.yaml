@@ -53,7 +53,8 @@ services:
     volumes:
       - ./plugins-config:/instance/config:ro
       - ./plugins-state:/instance/state
-      - ./canlii-key:/instance/canlii-key
+      - ./plugins-vault-key:/instance/vault-key
+      - canlii-key:/instance/canlii-key
       - ./canlii-token:/instance/canlii-token:ro
     healthcheck:
       <<: *health
@@ -68,7 +69,7 @@ services:
       CANLII_API_KEY_FILE: /run/plugin-keys/canlii
       CANLII_BACKEND_TOKEN_FILE: /run/plugin-token/token
     volumes:
-      - ./canlii-key:/run/plugin-keys:ro
+      - canlii-key:/run/plugin-keys:ro
       - ./canlii-token:/run/plugin-token:ro
     healthcheck:
       <<: *health
@@ -91,3 +92,11 @@ services:
   admin-link:
     image: ghcr.io/lawyerlabs/linchpin-dev/auth:${LINCHPIN_DEV_TAG:-dev}
     pull_policy: missing
+
+volumes:
+  # The plain-text copy of the CanLII key. It is in memory only, and the plugin service writes it again at each start.
+  canlii-key:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=1m,mode=0700,uid=${RUN_UID},gid=${RUN_GID}"

@@ -3,14 +3,14 @@
 This contract says which fields all documents share, which layout parts use them, and which LegalX
 content a release can hold. [ADR 0026](../../../docs/adr/linchpin/0026-draft-app-plugin.md) gives the reasons.
 
-**State:** The shipped release has no documents. The fixtures are synthetic and are not approved
-wording. A lawyer approved the shared field list on 2026-12-23 (lawyerlabs/linchpin-ops#82).
+**State:** `release/release.json` lists the shipped documents. No lawyer has approved their wording yet.
+The fixtures are synthetic. A lawyer approved the shared field list on 2026-12-23 (lawyerlabs/linchpin-ops#82).
 
 | File | Purpose |
 |---|---|
 | `contract-v1.json` | The only list of shared fields and layout parts |
 | `release/release.json` | The content in this Linchpin release |
-| `release/templates/` | Exact copies of LegalX files, when there are any |
+| `release/templates/` | Exact copies of LegalX files |
 | `fixtures/` | Synthetic content, one proceeding, and values that must be refused |
 | `ee/crates/draft-contract` | Reads these files and applies every rule below |
 
@@ -137,8 +137,9 @@ The JSON shape is `court-template/v1`, which LegalX defines. The first shape of 
 printed text. Draft adds these rules:
 
 1. The court level is `onsc`.
-2. A file in a release has a form version date and an `https` source, also when the document has no form
-   number.
+2. A file in a release has a version date and an `https` source. If the document has no official form,
+   they are those of the rule: `form.number` is `null`, and the date is when the current text of the rule
+   came into force. **Do not show it as the date of a form.**
 3. No number in the file has a fraction, because the two digest writers can differ.
 
 The digest covers the slug, the metadata without `review`, and the blocks. The library name, description

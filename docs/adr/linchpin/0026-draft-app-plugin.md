@@ -249,6 +249,8 @@ A court document has two sources:
   then approves the exact content, the layout parts that it uses and one finished
   example, against the current official form and rules.
 - Each document in a release must name its official source and form version date.
+  If there is no official form, the source is the rule, and the date is when its
+  current text came into force.
 - The record holds the template ID, version, form version, layout version and
   SHA-256 digests. It also holds the reviewer and approval date, if there is an
   approval. **The record must not claim a review that did not occur.** Draft refuses
