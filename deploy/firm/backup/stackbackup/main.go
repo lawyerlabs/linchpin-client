@@ -412,7 +412,7 @@ func (s *stack) extract(file *os.File, identity age.Identity) error {
 	if err = syncFolders(root, contents{"setup-data": string(rune(tar.TypeDir))}); err != nil {
 		return err
 	}
-	for _, volume := range volumes {
+	for _, volume := range slices.Backward(volumes) {
 		entries, err := os.ReadDir(filepath.Join(s.data, volume))
 		if err != nil {
 			return err

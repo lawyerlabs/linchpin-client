@@ -197,7 +197,8 @@ without data. It never replaces data. Use the same Linchpin version and the same
 **Warning:** Stop the original stack first and never start it again. Both have the same Tailscale
 identity. Access that was removed after the backup is active again after a restore.
 
-If a restore stops, run it again. Until it finishes, setup and backup refuse to run.
+If a restore stops, run it again. Until it finishes, setup and backup refuse to run. Linchpin does
+not start on half-restored data. If you ran `docker compose up -d`, run `docker compose stop` first.
 
 ## Limitations
 
