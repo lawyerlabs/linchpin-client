@@ -206,13 +206,14 @@ class ShareAndSignTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        for name in ("AUTH", "APP", "SETUP", "SHARE", "SHARE_STATE"):
+        for name in ("AUTH", "APP", "SETUP", "SHARE", "SHARE_STATE", "PLUGINS", "PLUGINS_STATE", "DRAFT"):
             directory = Path(self._tmp.name) / name
             directory.mkdir()
             self.patch(name, directory)
         self.app_config = desktop_setup.APP / "app.json"
         self.app_config.write_text(json.dumps({"listen": "x", "sign": {"module_dir": "/m", "state_dir": "/s"}}))
         (desktop_setup.APP / "auth-installation-id").write_text("lpa_test")
+        (desktop_setup.APP / "ca.pem").write_text("ca")
         self.auth(email_delivery="disabled")
         self.patch("renew_certificate", mock.Mock())
         self.minted = []
@@ -240,8 +241,68 @@ class ShareAndSignTests(unittest.TestCase):
 
     def sign(self, **environment):
         with mock.patch.dict(desktop_setup.os.environ, environment), mock.patch("builtins.print") as shown:
-            desktop_setup.configure_sign()
+            desktop_setup.configure_hosted()
         return str(shown.mock_calls)
+
+    def plugins(self, **environment):
+        with mock.patch.dict(desktop_setup.os.environ, environment):
+            desktop_setup.configure_plugins()
+        return json.loads((desktop_setup.PLUGINS / "plugins.json").read_text())
+
+    def test_the_plugin_services_work_without_share_and_a_repeated_run_changes_nothing(self):
+        plugins = self.plugins()
+        draft = json.loads((desktop_setup.DRAFT / "draft.json").read_text())
+        app = self.app()
+        self.assertEqual(plugins["receipt_keys"], {})
+        self.assertEqual(app["plugins"]["origin"], f"http://{plugins['listen']}")
+        self.assertEqual(draft["plugins_origin"], f"http://{plugins['listen']}")
+        self.assertEqual(app["draft"]["origin"], f"http://{draft['listen']}")
+        self.assertEqual(plugins["deployment_id"], desktop_setup.identifiers()["deployment_id"])
+        self.assertNotEqual(plugins["product_installation_id"], draft["product_installation_id"])
+        self.assertEqual((desktop_setup.PLUGINS / "draft-access.credential").read_text(),
+                         (desktop_setup.DRAFT / "draft-access.credential").read_text())
+        # Auth accepts a credential only for its own audience and installation.
+        minted = [(command[command.index("--audience") + 1], command[command.index("--product-installation-id") + 1])
+                  for command in self.minted]
+        self.assertEqual(sorted(minted), sorted(
+            [(f"linchpin:plugins:{role}", owner) for role in ("management", "staff")
+             for owner in ("lpa_test", plugins["product_installation_id"])]
+            + [("linchpin:draft:staff", owner) for owner in ("lpa_test", draft["product_installation_id"])]))
+        files = {path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}
+        self.plugins()
+        self.assertEqual({path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}, files)
+
+    def test_the_vault_key_is_apart_from_the_plugin_data(self):
+        self.assertTrue(self.plugins()["vault_key_file"].startswith("/instance/vault-key/"))
+
+    def test_a_later_run_adds_keys_and_keeps_the_backends_of_the_operator(self):
+        path = desktop_setup.PLUGINS / "plugins.json"
+        backends = {"firm.canlii": {"destination": "https://x.invalid/v2/action", "credential_file": "/c"}}
+        path.write_text(json.dumps({**self.plugins(), "backends": backends}))
+        key = "A" * 42 + "E"
+        wanted = self.plugins(LINCHPIN_LICENCE_KEYS=f"lm1-a:{key}, lm1-b:{key}")
+        self.assertEqual((wanted["receipt_keys"], wanted["backends"]), ({"lm1-a": key, "lm1-b": key}, backends))
+        self.assertEqual(self.plugins(), wanted)
+        for wrong in ("lm1-a", f":{key}", "lm1-a:AAAA", f"lm1-a:{key}=", "lm1-a:" + "!" * 43):
+            with self.assertRaises(SystemExit):
+                self.plugins(LINCHPIN_LICENCE_KEYS=wrong)
+        self.assertEqual(json.loads(path.read_text()), wanted)
+
+    def test_an_earlier_stack_gets_the_new_product_identifiers(self):
+        earlier = {"deployment_id": "d", "share_installation_id": "s", "sign_installation_id": "g"}
+        (desktop_setup.SETUP / "deployment.json").write_text(json.dumps(earlier))
+        ids = desktop_setup.identifiers()
+        self.assertEqual({**ids, **earlier}, ids)
+        self.assertEqual(ids, desktop_setup.identifiers())
+
+    def test_plugins_need_only_the_licensing_address(self):
+        self.plugins()
+        key = "A" * 43 + "="
+        self.sign(LINCHPIN_LICENCE_ORIGIN="https://licence.example.invalid", LINCHPIN_CATALOGUE_KEYS=f"c1:{key}")
+        self.assertEqual(self.app()["licence"]["deployment_id"], desktop_setup.identifiers()["deployment_id"])
+        self.assertEqual(self.app()["plugins"]["catalogue"],
+                         {"url": "https://licence.example.invalid/v1/plugins/catalogue", "keys": {"c1": key}})
+        self.assertNotIn("firm_origin", self.app()["sign"])
 
     def test_a_repeated_run_changes_nothing(self):
         desktop_setup.configure_share(self.HOST)

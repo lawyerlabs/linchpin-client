@@ -113,6 +113,28 @@ Sign is in the image, but it stays off until this deployment is enrolled.
 5. Give the deployment ID to Linchpin. Linchpin adds the firm to the signing
    service. Until then, `/app/sign` opens but cannot send.
 
+## Use External Plugins and Draft
+
+The plugin service and Draft run in the stack, but nobody can use them until an
+administrator activates them.
+
+1. Get these values from Linchpin, and add them to `.env`. The keys are public:
+
+   ```sh
+   LINCHPIN_LICENCE_ORIGIN=https://licence.example.invalid
+   LINCHPIN_LICENCE_KEYS=<key ID>:<key>
+   LINCHPIN_CATALOGUE_KEYS=<key ID>:<key>
+   ```
+
+2. Run `docker compose run --rm init` again. Setup enrols this deployment.
+3. Run `docker compose restart app plugins`.
+4. In **Settings**, open **External Plugins** and enter the activation code.
+
+Draft also needs its signed package. Put `manifest.json` and `manifest.sig` in
+`data/draft-package/`, then run `docker compose restart plugins`.
+
+A plugin backend, for example CanLII, is not in this setup.
+
 ## What setup does
 
 1. It connects the two Tailscale devices. It shows the page where you add each
@@ -122,7 +144,7 @@ Sign is in the image, but it stays off until this deployment is enrolled.
    not show the mail password. It stores the password in `data/auth-config`, in
    a file that only your user can read.
 3. It creates the certificates, the Auth store, the service credentials, the
-   Share store and the storage for firm details in the folder `data/`.
+   settings of the plugin service and Draft, the Share store and the storage for firm details in the folder `data/`.
 4. It prints the link. Docker keeps no log of the setup output.
 
 If setup stops, run the same command again. It continues. If Auth initialization
@@ -218,8 +240,8 @@ docker compose exec edge tailscale --socket=/run/linchpin-tailscale/tailscaled.s
 docker compose exec share-edge tailscale --socket=/run/linchpin-tailscale/tailscaled.sock serve status
 ```
 
-The services `net`, `edge`, `auth`, `app`, `share-edge`, `share` and
-`share-manage` must be up. The second command must show `/` and `/app/` on the staff address,
+The services `net`, `edge`, `auth`, `app`, `plugins`, `draft`, `share-edge`,
+`share` and `share-manage` must be up. The second command must show `/` and `/app/` on the staff address,
 with no Funnel. The third command must show `Funnel on`, and only `/s/`,
 `/v1/shares/` and `/assets/`. The stack opens no ports on this computer.
 
@@ -246,6 +268,10 @@ docker compose up -d
 - `docker compose run --rm backup check` proves that the saved key opens the newest backup.
 - `docker compose run --rm backup new-key` replaces the key for later backups.
 - Sign drafts and pending Sign requests are not included (ADR 0017, decision 1).
+- Draft documents and their key are included (ADR 0026).
+- Saved plugin keys are included, but they are encrypted. The key that opens them,
+  `data/plugins-vault-key/plugin-vault.key`, is not included. After a restore on another computer,
+  an administrator saves each plugin key again.
 - The file is an `age` file that holds a tar archive. The `age` tool can also open it.
 
 `docker compose run --rm restore` restores the newest file in `backups/` into an installation
@@ -264,7 +290,8 @@ not start on half-restored data. If you ran `docker compose up -d`, run `docker 
 - Sign can send to one signer, or to several signers at the same time. Signing in
   sequence needs a Sign plan, and this setup cannot read one.
 - Share has the Free plan only. This setup has no keys to verify a paid licence.
-- This setup does not include the External Plugins service.
+- Draft has no editor in the image from this repository. Staff can change the
+  details of a document and download the Word file.
 - There is no released image. The first setup builds one from source.
 - One checkout runs one stack. For a second stack, use a second checkout with
   other names in `.env`.

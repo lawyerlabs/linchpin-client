@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net"
 	"os"
@@ -32,7 +33,7 @@ func newStack(t *testing.T, backups string) (*stack, *bytes.Buffer) {
 		}
 	}
 	out := &bytes.Buffer{}
-	s := &stack{data: data, backups: backups, hostname: host, image: "image:1", out: out,
+	s := &stack{data: data, owner: owner{os.Getuid(), os.Getgid()}, backups: backups, hostname: host, image: "image:1", out: out,
 		in: bufio.NewReader(strings.NewReader("yes\n")), now: func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) }}
 	// The person enters the key that the program showed.
 	s.secret = func(string) (string, error) {
@@ -61,6 +62,8 @@ func useStack(t *testing.T, s *stack) {
 	put(t, s, "app-state/draft.key", "draft key", 0o600)
 	put(t, s, "app-state/drafts/one.bin", "draft", 0o600)
 	put(t, s, "share-state/blobs/ab/file", strings.Repeat("blob", 100_000), 0o640)
+	put(t, s, "plugins-state/plugin-keys/one", "sealed plugin key", 0o600)
+	put(t, s, "draft-state/key", "document key", 0o600)
 	put(t, s, "tailnet-state/tailscaled.state", "device key", 0o600)
 	put(t, s, "setup-data/.install.lock", "", 0o600)
 	if err := os.Mkdir(filepath.Join(s.data, "share-state/empty"), 0o750); err != nil {
@@ -164,8 +167,49 @@ func TestRestoreGivesTheSameStackWithoutSignDrafts(t *testing.T) {
 		}
 		delete(got, name)
 	}
+	if !strings.HasPrefix(got[vaultKey], "drwx------") {
+		t.Error("the plugin service cannot make its key")
+	}
+	delete(got, vaultKey)
 	for name := range got {
 		t.Errorf("the restore added %s", name)
+	}
+}
+
+// An archive of version 1 has no folders of External Plugins and Draft. Version 2 must have them.
+func TestReadsTheEarlierVersion(t *testing.T) {
+	identity, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for made, want := range map[int]string{1: "", 2: "plugins-state is missing", 3: "another version"} {
+		sealed := &bytes.Buffer{}
+		encrypted, err := age.Encrypt(sealed, identity.Recipient())
+		if err != nil {
+			t.Fatal(err)
+		}
+		archive := tar.NewWriter(encrypted)
+		head, _ := json.Marshal(manifest{Format: format, Version: made})
+		if err = archive.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: manifestName, Mode: 0o600, Size: int64(len(head))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = archive.Write(head); err != nil {
+			t.Fatal(err)
+		}
+		for _, volume := range firstVolumes {
+			if err = archive.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: volume + "/", Mode: 0o700}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err = errors.Join(archive.Close(), encrypted.Close()); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = readArchive(sealed, identity, nil, owner{})
+		if want == "" && err != nil {
+			t.Error(err)
+		} else if want != "" {
+			fails(t, err, want)
+		}
 	}
 }
 

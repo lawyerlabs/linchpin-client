@@ -573,6 +573,26 @@ impl Boundary for RuntimeDraft {
     }
 }
 
+/// A new stack has no public licence key. Its services start, and nothing can be activated.
+#[test]
+fn without_a_licence_key_the_service_starts_and_refuses_each_receipt() {
+    use linchpin_plugins_service::runtime::{Config, Runtime};
+    let d = tempfile::tempdir().unwrap();
+    let p = |n: &str| d.path().join(n).to_str().unwrap().to_owned();
+    let receipt = lm1_token(&Ed25519KeyPair::from_seed_unchecked(&[73; 32]).unwrap(), "external_plugins");
+    for (name, value) in [("m", "a".repeat(64)), ("s", "b".repeat(64)), ("r", receipt.clone())] {
+        std::fs::write(p(name), value).unwrap();
+    }
+    let config = json!({"listen":"127.0.0.2:8784","database":p("db"),"auth_origin":"https://auth.example.test",
+      "auth_installation_id":format!("lpa_{}","0".repeat(32)),"product_installation_id":format!("lps_{}","0".repeat(32)),
+      "management_credential_file":p("m"),"staff_credential_file":p("s"),"deployment_id":"33333333-3333-4333-8333-333333333333",
+      "receipt_file":p("r"),"receipt_keys":{},"backends":{}});
+    std::fs::write(p("config"), config.to_string()).unwrap();
+    let runtime = Config::read(&PathBuf::from(p("config"))).and_then(Runtime::new).unwrap();
+    assert!(runtime.require_active_module(ModuleId::ExternalPlugins).is_err());
+    assert!(runtime.install_receipt(ModuleId::ExternalPlugins, &receipt).is_err());
+}
+
 #[tokio::test]
 async fn startup_draft_faults_keep_external_plugins_and_make_draft_unavailable() {
     use linchpin_plugins_service::runtime::{Config, Runtime};

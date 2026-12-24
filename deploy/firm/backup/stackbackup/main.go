@@ -54,7 +54,7 @@ func main() {
 	in := bufio.NewReader(os.Stdin)
 	s := stack{
 		data: "/data", earlier: "/earlier", backups: "/backups", hostname: os.Getenv("TS_HOSTNAME"), image: os.Getenv("LINCHPIN_IMAGE"),
-		listeners: []string{"tcp 127.0.0.2:8080", "tcp 127.0.0.2:7000", "tcp 127.0.0.2:8081",
+		listeners: []string{"tcp 127.0.0.2:8080", "tcp 127.0.0.2:7000", "tcp 127.0.0.2:8081", "tcp 127.0.0.2:8784", "tcp 127.0.0.2:8785",
 			"unix /run/linchpin-tailscale/tailscaled.sock", "unix /run/linchpin-share-tailscale/tailscaled.sock",
 			"unix /run/earlier-tailscale/tailscaled.sock", "unix /run/earlier-share-tailscale/tailscaled.sock"},
 		in: in, out: os.Stdout, now: time.Now,
@@ -239,7 +239,7 @@ func (s *stack) create() error {
 	}
 	fmt.Fprintf(s.out, "\nThe backup is complete, and Linchpin read it back to check it:\n  backups/%s\n\n"+
 		"Copy this file to another computer or drive. It cannot help you if this computer is lost.\n"+
-		"It does not include Sign drafts.\n\nStart Linchpin again:\n  docker compose up -d\n", name)
+		"It does not include Sign drafts, or the key that opens the saved plugin keys.\n\nStart Linchpin again:\n  docker compose up -d\n", name)
 	return nil
 }
 
@@ -448,6 +448,9 @@ func (s *stack) restore(name string) error {
 	if err = s.extract(file, identity); err != nil {
 		return fmt.Errorf("the restore did not finish. Run the same command again: %w", err)
 	}
+	if m.Version == 1 {
+		fmt.Fprint(s.out, "\nThis backup is from before External Plugins and Draft. Run setup before you start Linchpin:\n  docker compose run --rm init\n")
+	}
 	fmt.Fprint(s.out, "\nThe restore is complete. Start Linchpin:\n  docker compose up -d\n\n"+
 		"Then look at the page People and at the files that you shared. Access that you removed after\n"+
 		"this backup is active again. Remove it again.\n")
@@ -489,6 +492,10 @@ func (s *stack) extract(file *os.File, identity age.Identity) error {
 		return err
 	}
 	if err = syncFolders(root, restored); err != nil {
+		return err
+	}
+	// Docker makes this folder for root. The plugin service must write a new key in it.
+	if err = makeFolder(root, vaultKey, &tar.Header{Mode: 0o700, Uid: s.owner.uid, Gid: s.owner.gid}); err != nil {
 		return err
 	}
 	return os.Remove(path)

@@ -30,6 +30,11 @@ STATE = Path("/instance/state")
 SETUP = Path("/instance/setup")
 SHARE = Path("/instance/share")
 SHARE_STATE = Path("/instance/share-state")
+PLUGINS = Path("/instance/plugins")
+PLUGINS_STATE = Path("/instance/plugins-state")
+DRAFT = Path("/instance/draft")
+# The services write to these. Setup only makes them private.
+SERVICE_FOLDERS = tuple(Path("/instance") / name for name in ("plugins-vault-key", "draft-state", "draft-package"))
 UID, GID = (int(os.environ.get(name, 10001)) for name in ("RUN_UID", "RUN_GID"))
 TAILNET_SOCKET = "/run/linchpin-tailscale/tailscaled.sock"
 SHARE_TAILNET_SOCKET = "/run/linchpin-share-tailscale/tailscaled.sock"
@@ -119,7 +124,7 @@ def main():
     if UID == 0 or owner not in (0, UID):
         # Only its owner can manage the stack folder, and linchpin-stack reads the settings in it.
         sys.exit(f"In .env, set RUN_UID and RUN_GID to the user that owns this folder{f': {owner}' if owner else ', not to root'}.")
-    for directory in (AUTH, APP, APP_STATE, STATE, SETUP, SHARE, SHARE_STATE):
+    for directory in (AUTH, APP, APP_STATE, STATE, SETUP, SHARE, SHARE_STATE, PLUGINS, PLUGINS_STATE, DRAFT, *SERVICE_FOLDERS):
         if directory.stat().st_uid == 0 and not any(directory.iterdir()):
             directory.chmod(0o700)
             os.chown(directory, UID, GID)
@@ -259,14 +264,15 @@ def guide():
     settings.update(ask_mail() if mail == "disabled" else ask_new_mail(mail["smtp"]))
     print()
     configure(settings)
+    configure_plugins()
     if share_host:
         configure_share(share_host)
-        configure_sign()
+    configure_hosted(sign=bool(share_host))
 
     print("\nSetup is complete. Start Linchpin with this command:\n  docker compose up -d")
     if configured:
         print("If Linchpin was already running, load the new settings:\n"
-              "  docker compose restart auth app share share-manage")
+              "  docker compose restart auth app share share-manage plugins draft")
     link = subprocess.run([AUTH_SERVER, "bootstrap-link", "--config", str(auth_config)],
                           capture_output=True, text=True)
     if link.returncode == 0:
@@ -426,11 +432,13 @@ def update_app(**blocks):
 def identifiers():
     """This deployment's own identifiers. They never change after the first setup."""
     path = SETUP / "deployment.json"
-    if not path.is_file():
-        write_json(path, {"deployment_id": str(uuid.uuid4()),
-                          "share_installation_id": f"lps_{uuid.uuid4().hex}",
-                          "sign_installation_id": f"lps_{uuid.uuid4().hex}"})
-    return json.loads(path.read_text())
+    current = json.loads(path.read_text()) if path.is_file() else {}
+    products = {f"{name}_installation_id": f"lps_{uuid.uuid4().hex}" for name in ("share", "sign", "plugins", "draft")}
+    # A stack from an earlier release does not have each product.
+    wanted = {"deployment_id": str(uuid.uuid4()), **products, **current}
+    if wanted != current:
+        write_json(path, wanted)
+    return wanted
 
 
 def credential(path, audience, installation):
@@ -494,6 +502,87 @@ def configure_share(host):
     write(public_url, origin.encode())
 
 
+def public_keys(name, decode):
+    """Linchpin's public keys from .env, as ID:KEY with a comma between them. They are not secret."""
+    keys = {}
+    for entry in filter(None, os.environ.get(name, "").strip().split(",")):
+        identity, _, key = entry.strip().partition(":")
+        try:
+            valid = identity and len(decode(key)) == 32
+        except ValueError:
+            valid = False
+        if not valid:
+            sys.exit(f"{name} in .env is not correct. Copy it again from Linchpin. Nothing was changed.")
+        keys[identity] = key
+    return keys
+
+
+def configure_plugins():
+    """Set up External Plugins and Draft. They do nothing until an administrator activates them."""
+    # The keys of licence receipts are base64url without padding.
+    keys = public_keys("LINCHPIN_LICENCE_KEYS", lambda key: base64.b64decode(key + "=", altchars=b"-_", validate=True))
+    ids = identifiers()
+    plugins, draft = ids["plugins_installation_id"], ids["draft_installation_id"]
+    auth = (APP / "auth-installation-id").read_text().strip()
+    for folder in (PLUGINS, DRAFT):
+        write(folder / "ca.pem", (APP / "ca.pem").read_bytes())
+    for name in ("receipt", "draft-receipt"):
+        (PLUGINS_STATE / name).mkdir(exist_ok=True)
+    # Only these two services know this credential. Auth does not.
+    access = PLUGINS / "draft-access.credential"
+    if not access.is_file():
+        write(access, os.urandom(32).hex().encode())
+    write(DRAFT / access.name, access.read_bytes())
+    connection = {"auth_origin": AUTH_ORIGIN, "auth_ca_file": "/instance/config/ca.pem", "auth_installation_id": auth}
+    management, staff, draft_staff = "linchpin:plugins:management", "linchpin:plugins:staff", "linchpin:draft:staff"
+    plugins_origin, draft_origin = f"http://{LOOPBACK}:8784", f"http://{LOOPBACK}:8785"
+    path = PLUGINS / "plugins.json"
+    # An operator can add a plugin backend here. Keep every setting that the file already has.
+    current = json.loads(path.read_text()) if path.is_file() else {}
+    wanted = {
+        **connection,
+        "listen": f"{LOOPBACK}:8784",
+        "database": "/instance/state/plugins.db",
+        "product_installation_id": plugins,
+        "management_credential_file": credential(PLUGINS / "management.credential", management, plugins),
+        "staff_credential_file": credential(PLUGINS / "staff.credential", staff, plugins),
+        "deployment_id": ids["deployment_id"],
+        "receipt_file": "/instance/state/receipt/module.lm1",
+        "receipt_keys": {},
+        "backends": {},
+        "vault_key_file": "/instance/vault-key/plugin-vault.key",
+        "draft": {"receipt_file": "/instance/state/draft-receipt/module.lm1",
+                  "manifest_file": "/instance/draft-package/manifest.json",
+                  "signature_file": "/instance/draft-package/manifest.sig",
+                  "access_credential_file": f"/instance/config/{access.name}"},
+        **current,
+    }
+    if keys:
+        wanted["receipt_keys"] = keys
+    draft_config = {
+        **connection,
+        "listen": f"{LOOPBACK}:8785",
+        "state_dir": "/instance/state",
+        "product_installation_id": draft,
+        "auth_credential_file": credential(DRAFT / "staff.credential", draft_staff, draft),
+        "plugins_origin": plugins_origin,
+        "plugins_credential_file": f"/instance/config/{access.name}",
+    }
+    # The app asks Auth about its own installation, not about the product.
+    update_app(
+        plugins={"origin": plugins_origin,
+                 "credential_file": credential(APP / "plugins-management.credential", management, auth),
+                 "staff_credential_file": credential(APP / "plugins-staff.credential", staff, auth)},
+        draft={"origin": draft_origin,
+               "credential_file": credential(APP / "draft-staff.credential", draft_staff, auth),
+               "editor_dir": "/opt/linchpin/draft-editor"},
+    )
+    # Publish these last. The services restart until they find them.
+    if wanted != current:
+        write_json(path, wanted)
+    write_json(DRAFT / "draft.json", draft_config)
+
+
 def enrol(origin, deployment_id, secret):
     """Bind this deployment's credential at the licensing service. A repeat is accepted."""
     request = urllib.request.Request(
@@ -503,22 +592,25 @@ def enrol(origin, deployment_id, secret):
         pass
 
 
-def configure_sign():
-    """Connect Sign to Linchpin's hosted services, if .env names them."""
+def configure_hosted(sign=True):
+    """Connect to Linchpin's hosted services, if .env names them: licensing for the plugins, and Sign."""
     licence_origin, sign_origin = (os.environ.get(name, "").strip().rstrip("/")
                                    for name in ("LINCHPIN_LICENCE_ORIGIN", "LINCHPIN_SIGN_ORIGIN"))
     path = APP / "app.json"
     current = json.loads(path.read_text())
     if not licence_origin and not sign_origin:
-        if "firm_origin" not in current["sign"]:
-            print("\nSign is not set up. It needs the addresses of Linchpin's hosted services. See DESKTOP.md.")
+        if "licence" not in current:
+            print("\nSign is not set up, and nobody can activate External Plugins or Draft.\n"
+                  "They need the addresses of Linchpin's hosted services. See DESKTOP.md.")
         return
-    if not all(re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?", origin) for origin in (licence_origin, sign_origin)):
-        sys.exit("Set both LINCHPIN_LICENCE_ORIGIN and LINCHPIN_SIGN_ORIGIN in .env. Each is https:// and a host name.")
+    if not all(re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?", origin) for origin in (licence_origin, sign_origin or licence_origin)):
+        sys.exit("LINCHPIN_LICENCE_ORIGIN and LINCHPIN_SIGN_ORIGIN in .env are https:// and a host name.\n"
+                 "Sign needs both. External Plugins and Draft need only the first.")
+    catalogue_keys = public_keys("LINCHPIN_CATALOGUE_KEYS", lambda key: base64.b64decode(key, validate=True))
     saved = (current.get("licence", {}).get("origin"), current["sign"].get("firm_origin"))
     if any(old and old != new for old, new in zip(saved, (licence_origin, sign_origin))):
         # A request that Linchpin's services already hold stays with them. Send nothing to another address.
-        sys.exit("Sign already uses other hosted addresses. Put the earlier values back in .env, or ask Linchpin.\n"
+        sys.exit("Linchpin already uses other hosted addresses. Put the earlier values back in .env, or ask Linchpin.\n"
                  "Nothing was changed.")
     ids = identifiers()
     secret_file = APP / "licence.credential"
@@ -528,12 +620,18 @@ def configure_sign():
         enrol(licence_origin, ids["deployment_id"], secret_file.read_text())
     except (OSError, http.client.HTTPException) as error:
         reason = f"HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else "no connection"
-        print(f"\nSign is not set up: the licensing service did not accept this deployment ({reason}).\n"
+        print(f"\nThe licensing service did not accept this deployment ({reason}).\n"
+              "Sign is not set up, and nobody can activate External Plugins or Draft.\n"
               "The other parts work. To try again, run this command again.")
         return
     update_app(licence={"origin": licence_origin, "deployment_id": ids["deployment_id"],
                         "credential_file": "/instance/config/licence.credential"})
     current = json.loads(path.read_text())
+    if catalogue_keys:
+        current["plugins"]["catalogue"] = {"url": f"{licence_origin}/v1/plugins/catalogue", "keys": catalogue_keys}
+        write_json(path, current)
+    if not sign_origin or not sign:
+        return
     sign = {
         "firm_origin": sign_origin,
         "credential_file": credential(APP / "sign-staff.credential", "linchpin:sign:staff", ids["sign_installation_id"]),

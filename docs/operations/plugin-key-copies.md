@@ -20,7 +20,7 @@ These rules apply to each server that runs the External Plugins service. Follow 
 3. Never copy the `canlii_key_mount` folder. The service makes it again at each start.
 4. Do not send a full copy of the stack folder to another person or service.
 
-The encrypted firm backup is not available as a command yet. Until it is, do not back up `plugin-keys/`. If the server is lost, the administrator saves the plugin keys again.
+The backup command of the [guided setup](../../deploy/compose/DESKTOP.md#back-up-and-restore) obeys rules 1 and 2. If you do not have a copy of the vault key after a restore, the administrator saves the plugin keys again. Other stacks have no backup command. For these, do not back up `plugin-keys/`.
 
 An update with [`linchpin-stack`](../../deploy/compose/RELEASE.md) copies `plugin-keys/` to `.release/rollback` in the stack folder. The copy never includes the vault key, and the tool deletes it after the update. If an update needs recovery, the copy stays until then. Exclude `.release/` from the same programs.
 

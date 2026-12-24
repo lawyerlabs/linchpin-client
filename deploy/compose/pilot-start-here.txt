@@ -95,8 +95,8 @@ BACK UP
 
        docker compose run --rm backup check
 
-  A backup has all Linchpin data except Sign drafts and Sign requests that wait
-  to be sent. If you lose the recovery key, make a new one, then a new backup:
+  A backup has all Linchpin data except Sign drafts, Sign requests that wait to
+  be sent, and the key that opens the saved plugin keys. If you lose the recovery key, make a new one, then a new backup:
 
        docker compose run --rm backup new-key
 

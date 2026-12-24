@@ -22,7 +22,7 @@ import (
 const (
 	manifestName = "linchpin-backup.json"
 	format       = "linchpin-staff-backup"
-	version      = 1
+	version      = 2
 	maxManifest  = 64 << 10
 )
 
@@ -30,7 +30,17 @@ const (
 // removes an earlier attempt in the opposite order. Auth, the app and Share do not start without
 // their configuration, so it comes after all the data: no program can start on half-restored data.
 // The Tailscale devices come last, so an incomplete stack never gets the firm's address.
-var volumes = []string{"setup-data", "auth-state", "app-state", "share-state",
+// The key of the saved plugin keys is in another folder. It is not here, because a copy that has
+// both opens each saved key.
+var volumes = []string{"setup-data", "auth-state", "app-state", "share-state", "plugins-state", "draft-state", "draft-package",
+	"auth-config", "app-config", "share-config", "plugins-config", "draft-config", "tailnet-state", "share-tailnet-state"}
+
+// vaultKey is the folder of that key.
+const vaultKey = "plugins-vault-key"
+
+// firstVolumes are the folders of an archive of version 1, and of a stack in Docker volumes. These
+// are from before External Plugins and Draft.
+var firstVolumes = []string{"setup-data", "auth-state", "app-state", "share-state",
 	"auth-config", "app-config", "share-config", "tailnet-state", "share-tailnet-state"}
 
 // appStateFiles are the only files of app-state that a backup has. Sign drafts, their key and the
@@ -62,7 +72,7 @@ func included(volume, name string) bool {
 }
 
 // walk calls visit for each included folder and regular file, and refuses every other file type.
-func walk(root *os.Root, included func(volume, name string) bool, visit func(name string, info fs.FileInfo) error) error {
+func walk(root *os.Root, volumes []string, included func(volume, name string) bool, visit func(name string, info fs.FileInfo) error) error {
 	for _, volume := range volumes {
 		err := fs.WalkDir(root.FS(), volume, func(name string, entry fs.DirEntry, err error) error {
 			if err != nil {
@@ -122,7 +132,7 @@ func writeArchive(out io.Writer, root *os.Root, m manifest, recipients ...age.Re
 		return nil, err
 	}
 	written, seen := contents{}, map[string]string{}
-	err = walk(root, included, func(name string, info fs.FileInfo) error {
+	err = walk(root, volumes, included, func(name string, info fs.FileInfo) error {
 		seen[name] = state(info)
 		owner, ok := info.Sys().(*syscall.Stat_t)
 		if !ok {
@@ -157,7 +167,7 @@ func writeArchive(out io.Writer, root *os.Root, m manifest, recipients ...age.Re
 		return nil, err
 	}
 	count := 0
-	err = walk(root, included, func(name string, info fs.FileInfo) error {
+	err = walk(root, volumes, included, func(name string, info fs.FileInfo) error {
 		count++
 		if seen[name] != state(info) {
 			return fmt.Errorf("%s changed during the backup", name)
@@ -211,7 +221,10 @@ func readArchive(in io.Reader, identity age.Identity, target *os.Root, to owner)
 	if err = json.Unmarshal(head, &m); err != nil || m.Format != format {
 		return m, nil, errors.New("this file is not a Linchpin backup")
 	}
-	if m.Version != version {
+	volumes := volumes
+	if m.Version == 1 {
+		volumes = firstVolumes
+	} else if m.Version != version {
 		return m, nil, errors.New("another version of Linchpin made this backup. Use the version that made it")
 	}
 	found := contents{}

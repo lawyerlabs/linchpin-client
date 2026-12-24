@@ -172,7 +172,7 @@ func all(volume, name string) bool {
 // copyData copies all data and then compares both sides. It fails if the source changed.
 func copyData(from, to *os.Root, user owner) (contents, error) {
 	written, seen := contents{}, map[string]string{}
-	err := walk(from, all, func(name string, info fs.FileInfo) error {
+	err := walk(from, firstVolumes, all, func(name string, info fs.FileInfo) error {
 		seen[name] = state(info)
 		header, err := headerOf(name, info)
 		if err != nil {
@@ -193,7 +193,7 @@ func copyData(from, to *os.Root, user owner) (contents, error) {
 	}
 	compare := func(root *os.Root, check func(name string, info fs.FileInfo) error) error {
 		count := 0
-		err := walk(root, all, func(name string, info fs.FileInfo) error { count++; return check(name, info) })
+		err := walk(root, firstVolumes, all, func(name string, info fs.FileInfo) error { count++; return check(name, info) })
 		if err == nil && count != len(written) {
 			err = errors.New("the number of files is different")
 		}
