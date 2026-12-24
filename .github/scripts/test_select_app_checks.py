@@ -23,7 +23,7 @@ class SelectionTests(unittest.TestCase):
             "linchpin-sign": "apps/sign", "linchpin-admin": "apps/admin",
             "linchpin-share": "apps/share", "linchpin-share-cli": "apps/share-cli",
             "linchpin-share-server": "ee/services/share", "linchpin-share-viewer": "ee/services/share/viewer",
-            "linchpin-plugins-service": "ee/services/plugins",
+            "linchpin-plugins-service": "ee/services/plugins", "capture-mcp": "apps/capture-mcp",
             "linchpin-web": "services/linchpin-web", "linchpin-web-share-module": "services/linchpin-web/share-module",
             "linchpin-app-sign-module": "services/app/sign-module",
         }
@@ -126,6 +126,9 @@ class SelectionTests(unittest.TestCase):
         for crate in ["mcp-admission", "mcp-http-transport", "canlii-plugin"]:
             with self.subTest(crate=crate):
                 self.assertEqual(self.selected([f"crates/{crate}/src/lib.rs"]), ["mcp"])
+        for path in ["apps/capture-mcp/src/main.rs", "linchpin/contracts/shared/mcp/session-admission/vectors/basic.json"]:
+            with self.subTest(path=path):
+                self.assertEqual(self.selected([path]), ["mcp"])
 
     def test_deleted_crate_unknown_to_current_graph_checks_all(self):
         self.assertEqual(self.selected(["crates/removed/src/lib.rs"]), self.all_groups())
