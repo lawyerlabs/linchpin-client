@@ -299,16 +299,23 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
         refused(&fixture, Error::Stack(separate), true);
     }
     let end = r#""volumes": {"canlii-key""#;
-    for (extra, reason) in [
-        (r#""secrets": {"s": {"file": "@STACK@/.release/rollback/data/auth"}}, "#, separate),
-        (r#""configs": {"c": {"file": "@STACK@/absent"}}, "#, "a file or folder that a service uses does not exist"),
+    let edge = r#""image": "nginx@DIGEST@", "volumes": ["#;
+    let known = "services can use only folders, tmpfs and the memory volume of the plugin key";
+    for (from, to, reason) in [
+        // These can replace the checked plugin configuration.
+        (end, format!(r#""secrets": {{"s": {{"file": "@STACK@/edge.conf"}}}}, {end}"#), known),
+        (end, format!(r#""configs": {{"c": {{"content": "x"}}}}, {end}"#), known),
+        (edge, format!(r#""volumes_from": ["auth"], {edge}"#), known),
+        // The volume can already exist with other options, or it can have no name.
+        (edge, format!(r#"{edge}{{"type": "volume", "source": "other", "target": "/x"}}, "#), known),
+        (edge, format!(r#"{edge}{{"type": "volume", "target": "/x"}}, "#), known),
+        ("@STACK@/edge.conf", "@STACK@/absent".to_owned(), "a file or folder that a service uses does not exist"),
     ] {
-        fixture.write("fake.project.json", &project.replace(end, &format!("{extra}{end}")));
+        assert!(project.contains(from));
+        let project = project.replace(from, &to).replace(end, r#""volumes": {"other": {"name": "o"}, "canlii-key""#);
+        fixture.write("fake.project.json", &project);
         refused(&fixture, Error::Stack(reason), true);
     }
-    let bind = r#""volumes": {"other": {"name": "o", "driver_opts": {"device": "/x", "o": "bind", "type": "none"}}, "canlii-key""#;
-    fixture.write("fake.project.json", &project.replace(end, bind));
-    refused(&fixture, Error::Stack("a Docker volume can have options only if it is in memory"), true);
     fixture.write("fake.project.json", &project.replace("@STACK@/plugins-vault-key", "@STACK@"));
     fixture.write("plugins-config/plugins.json", &KEYS.replace("vault-key/plugin", "vault-key/.release/rollback/data/plugin"));
     refused(&fixture, Error::Stack(inside), true);

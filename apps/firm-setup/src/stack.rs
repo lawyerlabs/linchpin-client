@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 
 use crate::{
     cutover::{
@@ -516,11 +516,10 @@ impl Stack {
         if folders.iter().enumerate().any(|(index, one)| folders[..index].iter().any(|other| one.starts_with(other) || other.starts_with(one))) {
             return Err(separate);
         }
-        if let Some(volume) = project.check_key_places(&records)? {
+        let key_volume = project.check_key_places(&records)?;
+        project.check_mounts(key_volume)?;
+        if let Some(volume) = key_volume {
             self.check_memory(volume)?;
-        }
-        if project.volumes.values().any(|volume| volume.driver_opts.as_ref().is_some_and(|options| !options.is_empty()) && !volume.is_memory()) {
-            return Err(Error::Stack("a Docker volume can have options only if it is in memory"));
         }
         Ok(project)
     }
@@ -727,15 +726,9 @@ struct Project {
     #[serde(default)]
     volumes: BTreeMap<String, NamedVolume>,
     #[serde(default)]
-    secrets: BTreeMap<String, SharedFile>,
+    secrets: BTreeMap<String, IgnoredAny>,
     #[serde(default)]
-    configs: BTreeMap<String, SharedFile>,
-}
-
-/// A secret or a configuration of the stack. Compose mounts its file in a service.
-#[derive(Deserialize)]
-struct SharedFile {
-    file: Option<PathBuf>,
+    configs: BTreeMap<String, IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -745,6 +738,8 @@ struct Service {
     command: Option<Vec<String>>,
     #[serde(default)]
     volumes: Vec<Volume>,
+    #[serde(default)]
+    volumes_from: Vec<IgnoredAny>,
 }
 
 /// The part of the plugin service configuration that says where the data and the keys are.
@@ -825,9 +820,23 @@ struct Container {
 impl Project {
     /// Each file and folder on this computer that a service uses.
     fn sources(&self) -> impl Iterator<Item = &Path> {
-        let mounts = self.services.values().flat_map(|service| &service.volumes).filter(|volume| volume.kind == "bind");
-        let files = self.secrets.values().chain(self.configs.values()).filter_map(|shared| shared.file.as_deref());
-        mounts.map(|volume| Path::new(&volume.source)).chain(files)
+        self.services.values().flat_map(|service| &service.volumes).filter(|volume| volume.kind == "bind").map(|volume| Path::new(&volume.source))
+    }
+
+    /// Only mounts with a known place are safe. A secret, a configuration or a mount of another
+    /// container can replace a checked file, and any other volume can be a second name of a folder.
+    fn check_mounts(&self, key_volume: Option<&str>) -> Result<(), Error> {
+        let known = |volume: &Volume| match volume.kind.as_str() {
+            "bind" | "tmpfs" => true,
+            "volume" => key_volume.is_some() && self.volumes.get(&volume.source).map(|volume| volume.name.as_str()) == key_volume,
+            _ => false,
+        };
+        let services = self.services.values().all(|service| service.volumes_from.is_empty() && service.volumes.iter().all(known));
+        if services && self.secrets.is_empty() && self.configs.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::Stack("services can use only folders, tmpfs and the memory volume of the plugin key"))
+        }
     }
 
     /// The writable data of the Linchpin services. Unknown writable data is refused, because a
