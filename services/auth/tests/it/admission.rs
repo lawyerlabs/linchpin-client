@@ -13,8 +13,8 @@ use linchpin_auth_server::{
     mail::{FakeSink, MailTransport},
     router,
     store::admission::{
-        AI_AUDIENCE, CheckOutcome, CheckRequest, DRAFT_STAFF_AUDIENCE, Decision, DenyReason, LINCHPIN_APP_SESSION_AUDIENCE, PLUGINS_AUDIENCE,
-        PLUGINS_STAFF_AUDIENCE, Phase, Registry, SHARE_AUDIENCE, SHARE_STAFF_AUDIENCE, SIGN_AUDIENCE, SIGN_STAFF_AUDIENCE, Target,
+        AI_AUDIENCE, CheckOutcome, CheckRequest, DRAFT_STAFF_AUDIENCE, Decision, DenyReason, FINANCE_STAFF_AUDIENCE, LINCHPIN_APP_SESSION_AUDIENCE,
+        PLUGINS_AUDIENCE, PLUGINS_STAFF_AUDIENCE, Phase, Registry, SHARE_AUDIENCE, SHARE_STAFF_AUDIENCE, SIGN_AUDIENCE, SIGN_STAFF_AUDIENCE, Target,
     },
 };
 use sha2::{Digest, Sha256};
@@ -990,6 +990,11 @@ mod session_bridge {
         w.store.session_delegate(&session, LINCHPIN_APP_SESSION_AUDIENCE).unwrap();
         let kept: i64 = raw(&w.data).query_row("SELECT COUNT(*) FROM delegated_tokens WHERE rowid >= ?1", [newest], |r| r.get(0)).unwrap();
         assert_eq!(kept, 2);
+        // Finance gets one token for each of its pages, so it has the same rule. Others are refused.
+        for _ in 0..40 {
+            w.store.session_delegate(&session, FINANCE_STAFF_AUDIENCE).unwrap();
+        }
+        assert_eq!((live(FINANCE_STAFF_AUDIENCE), live(LINCHPIN_APP_SESSION_AUDIENCE), live(SHARE_AUDIENCE)), (32, 32, 1));
         // Sign-out still ends the session at once.
         raw(&w.data).execute("UPDATE sessions SET revoked = 1", []).unwrap();
         assert!(w.store.session_delegate(&session, LINCHPIN_APP_SESSION_AUDIENCE).is_err());
@@ -2596,5 +2601,86 @@ mod members_http {
             let (status, _) = api(&m, op, Some(&m.svc), body).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{op}");
         }
+    }
+}
+
+/// The Finance audience: every active person can use it, and only an administrator can administer it.
+mod finance {
+    use super::*;
+
+    fn ask(w: &mut W, svc: &str, token: &str, operation: &str) -> Decision {
+        let mut request = req(token, operation, Phase::Admission, "finance_installation", PRODUCT, None);
+        request.audience = FINANCE_STAFF_AUDIENCE.into();
+        decide(w, svc, &request)
+    }
+
+    #[test]
+    fn only_an_administrator_can_administer_finance() {
+        let mut w = world();
+        let bob = add_member(&mut w.store, "bob@example.invalid", false);
+        let svc = service(&mut w, FINANCE_STAFF_AUDIENCE);
+        let [ada_token, bob_token] = ["ada@example.invalid", "bob@example.invalid"].map(|email| {
+            let session = signed_in(&mut w.store, email);
+            delegated(&mut w, &session, FINANCE_STAFF_AUDIENCE)
+        });
+        for operation in ["finance.use", "finance.administer"] {
+            assert_eq!(ask(&mut w, &svc, &ada_token, operation).decision, "allow", "{operation}");
+        }
+        assert_eq!(ask(&mut w, &svc, &bob_token, "finance.use").user_id, Some(bob.clone()));
+        denied(&ask(&mut w, &svc, &bob_token, "finance.administer"), DenyReason::NotPermitted);
+        // The next check sees a new administrator, and one who is not an administrator any more.
+        raw(&w.data).execute("UPDATE users SET is_admin = 1 - is_admin", []).unwrap();
+        assert_eq!(ask(&mut w, &svc, &bob_token, "finance.administer").decision, "allow");
+        denied(&ask(&mut w, &svc, &ada_token, "finance.administer"), DenyReason::NotPermitted);
+        raw(&w.data).execute("UPDATE users SET active = 0 WHERE id = ?1", [&bob]).unwrap();
+        denied(&ask(&mut w, &svc, &bob_token, "finance.use"), DenyReason::AccountDisabled);
+        // The target is always this installation.
+        let mut other = req(&ada_token, "finance.use", Phase::Admission, "finance_installation", "another", None);
+        other.audience = FINANCE_STAFF_AUDIENCE.into();
+        denied(&decide(&mut w, &svc, &other), DenyReason::InvalidTarget);
+    }
+
+    #[tokio::test]
+    async fn only_the_finance_service_gets_the_names_of_the_staff() {
+        let mut w = world();
+        let bob = add_member(&mut w.store, "bob@example.invalid", false);
+        raw(&w.data).execute("UPDATE users SET active = 0 WHERE id = ?1", [&bob]).unwrap();
+        let ada = user_id(&w, "ada@example.invalid");
+        let (svc, draft_svc) = (service(&mut w, FINANCE_STAFF_AUDIENCE), service(&mut w, DRAFT_STAFF_AUDIENCE));
+        let session = signed_in(&mut w.store, "ada@example.invalid");
+        let staff_token = delegated(&mut w, &session, FINANCE_STAFF_AUDIENCE);
+        let app = |admission| {
+            let store = Store::open(&w.data, w.clock.clone()).unwrap();
+            let transport: Arc<dyn MailTransport> = Arc::new(FakeSink::new());
+            router::routes(
+                router::Browser::new(store, "https://auth.example.invalid".into(), "example.invalid".into(), transport)
+                    .unwrap()
+                    .with_admission(admission),
+            )
+        };
+        let (on, off) = (app(true), app(false));
+        let ask = |bearer: Option<&str>, product: &str| {
+            let body = serde_json::json!({"product_installation_id": product}).to_string();
+            post("/internal/v1/finance/people", bearer, "application/json", body)
+        };
+        let (status, _, text) = call(&on, ask(Some(&svc), PRODUCT)).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            serde_json::json!({"people": [
+                {"user_id": ada, "display_name": "Ada", "active": true},
+                {"user_id": bob, "display_name": "Member", "active": false},
+            ]})
+        );
+        for (bearer, product) in [
+            (None, PRODUCT),
+            (Some(&draft_svc), PRODUCT),
+            // The token of a person is not a service credential.
+            (Some(&staff_token), PRODUCT),
+            (Some(&svc), "lps_00000000000000000000000000000002"),
+        ] {
+            assert_eq!(call(&on, ask(bearer.map(String::as_str), product)).await.0, StatusCode::UNAUTHORIZED);
+        }
+        assert_eq!(call(&off, ask(Some(&svc), PRODUCT)).await.0, StatusCode::SERVICE_UNAVAILABLE);
     }
 }

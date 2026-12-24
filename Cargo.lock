@@ -2401,7 +2401,7 @@ dependencies = [
 [[package]]
 name = "doc-convert"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=d88c25d30719d36688b0ce645d836427c2b77ea1#d88c25d30719d36688b0ce645d836427c2b77ea1"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=47f25d2a37051ca8ef4b0114795a1ecdb70014ac#47f25d2a37051ca8ef4b0114795a1ecdb70014ac"
 dependencies = [
  "image",
  "office_oxide",
@@ -4948,7 +4948,7 @@ dependencies = [
 [[package]]
 name = "linchpin-chat"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=d88c25d30719d36688b0ce645d836427c2b77ea1#d88c25d30719d36688b0ce645d836427c2b77ea1"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=47f25d2a37051ca8ef4b0114795a1ecdb70014ac#47f25d2a37051ca8ef4b0114795a1ecdb70014ac"
 dependencies = [
  "linchpin-guard",
  "linchpin-llm",
@@ -5070,22 +5070,22 @@ dependencies = [
 [[package]]
 name = "linchpin-guard"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=d88c25d30719d36688b0ce645d836427c2b77ea1#d88c25d30719d36688b0ce645d836427c2b77ea1"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=47f25d2a37051ca8ef4b0114795a1ecdb70014ac#47f25d2a37051ca8ef4b0114795a1ecdb70014ac"
 
 [[package]]
 name = "linchpin-html"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=d88c25d30719d36688b0ce645d836427c2b77ea1#d88c25d30719d36688b0ce645d836427c2b77ea1"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=47f25d2a37051ca8ef4b0114795a1ecdb70014ac#47f25d2a37051ca8ef4b0114795a1ecdb70014ac"
 
 [[package]]
 name = "linchpin-llm"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=d88c25d30719d36688b0ce645d836427c2b77ea1#d88c25d30719d36688b0ce645d836427c2b77ea1"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=47f25d2a37051ca8ef4b0114795a1ecdb70014ac#47f25d2a37051ca8ef4b0114795a1ecdb70014ac"
 
 [[package]]
 name = "linchpin-llm-openai"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=d88c25d30719d36688b0ce645d836427c2b77ea1#d88c25d30719d36688b0ce645d836427c2b77ea1"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=47f25d2a37051ca8ef4b0114795a1ecdb70014ac#47f25d2a37051ca8ef4b0114795a1ecdb70014ac"
 dependencies = [
  "linchpin-llm",
  "serde_json",
@@ -5095,7 +5095,7 @@ dependencies = [
 [[package]]
 name = "linchpin-mcp-access"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=d88c25d30719d36688b0ce645d836427c2b77ea1#d88c25d30719d36688b0ce645d836427c2b77ea1"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=47f25d2a37051ca8ef4b0114795a1ecdb70014ac#47f25d2a37051ca8ef4b0114795a1ecdb70014ac"
 
 [[package]]
 name = "linchpin-mcp-admission"
@@ -5111,7 +5111,7 @@ dependencies = [
 [[package]]
 name = "linchpin-mcp-client"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=d88c25d30719d36688b0ce645d836427c2b77ea1#d88c25d30719d36688b0ce645d836427c2b77ea1"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=47f25d2a37051ca8ef4b0114795a1ecdb70014ac#47f25d2a37051ca8ef4b0114795a1ecdb70014ac"
 dependencies = [
  "chrono",
  "serde",
@@ -5141,7 +5141,7 @@ dependencies = [
 [[package]]
 name = "linchpin-plugin-contract"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=d88c25d30719d36688b0ce645d836427c2b77ea1#d88c25d30719d36688b0ce645d836427c2b77ea1"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=47f25d2a37051ca8ef4b0114795a1ecdb70014ac#47f25d2a37051ca8ef4b0114795a1ecdb70014ac"
 dependencies = [
  "chrono",
  "ring",
@@ -5294,7 +5294,7 @@ dependencies = [
 [[package]]
 name = "linchpin-stt"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=d88c25d30719d36688b0ce645d836427c2b77ea1#d88c25d30719d36688b0ce645d836427c2b77ea1"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=47f25d2a37051ca8ef4b0114795a1ecdb70014ac#47f25d2a37051ca8ef4b0114795a1ecdb70014ac"
 dependencies = [
  "byteorder",
  "candle-core",

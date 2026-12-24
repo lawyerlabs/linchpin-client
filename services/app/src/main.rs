@@ -317,16 +317,16 @@ fn serve() -> ExitCode {
         Ok(convert) => convert.map(Arc::new),
         Err(message) => return fail(&message),
     };
+    let (draft, finance) = match build_apps(&config, &server, &auth_trust) {
+        Ok(apps) => apps,
+        Err(e) => return fail(&e),
+    };
     let capture = match config.capture.map(linchpin_app::capture::Capture::open).transpose() {
         Ok(capture) => capture,
         Err(e) => return fail(&format!("capture configuration: {e}")),
     };
     let plugins = match config.plugins.as_ref().map(|pc| build_plugins(pc, &server, &config.auth_installation_id, &auth_trust)).transpose() {
         Ok(plugins) => plugins,
-        Err(e) => return fail(&e),
-    };
-    let draft = match config.draft.as_ref().map(|dc| build_draft(dc, &server, &config.auth_installation_id, &auth_trust)).transpose() {
-        Ok(draft) => draft,
         Err(e) => return fail(&e),
     };
     let state = router::AppState {
@@ -350,6 +350,7 @@ fn serve() -> ExitCode {
         plugins,
         draft,
         convert,
+        finance,
     };
 
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime").block_on(async move {
@@ -467,6 +468,33 @@ fn build_draft(
     };
     let forward = share::HttpForward::with_limit(&dc.origin, draft::MAX_REPLY);
     draft::DraftState::new(Arc::new(bridge), Arc::new(forward), editor).map(Arc::new)
+}
+
+type Apps = (Option<Arc<linchpin_app::draft::DraftState>>, Option<Arc<linchpin_app::finance::FinanceState>>);
+
+/// The app plugins that the settings name.
+fn build_apps(config: &Config, server: &Server, trust: &Trust) -> Result<Apps, String> {
+    let installation = &config.auth_installation_id;
+    let draft = config.draft.as_ref().map(|dc| build_draft(dc, server, installation, trust)).transpose()?;
+    let finance = config.finance.as_ref().map(|fc| build_finance(fc, server, installation, trust)).transpose()?;
+    Ok((draft, finance))
+}
+
+/// Validates the `finance` block.
+fn build_finance(
+    fc: &linchpin_app::config::FinanceConfig,
+    server: &Server,
+    installation: &str,
+    trust: &Trust,
+) -> Result<Arc<linchpin_app::finance::FinanceState>, String> {
+    use linchpin_app::{finance, share};
+    if !share::is_loopback_origin(&fc.origin) {
+        return Err("finance.origin must be an http:// loopback IP address and port".to_owned());
+    }
+    let cred = read_cred(&fc.credential_file).map_err(|e| format!("cannot read finance.credential_file: {e}"))?;
+    let bridge = SessionBridge::new(server.clone(), trust, cred, finance::AUDIENCE, installation)
+        .map_err(|_| "cannot build finance session bridge".to_owned())?;
+    Ok(Arc::new(finance::FinanceState::new(Arc::new(bridge), &fc.origin)))
 }
 
 /// Validates the `share` block and loads its files. Errors name the field, never a secret.

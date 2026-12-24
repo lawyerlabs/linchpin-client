@@ -54,6 +54,8 @@ pub struct Operation {
     pub all_phases_user: bool,
     /// The target names the subject's own Auth user, required in every phase.
     pub owner: bool,
+    /// Only for administrators, also when the audience is for all staff.
+    pub admin: bool,
 }
 
 impl Operation {
@@ -65,6 +67,7 @@ impl Operation {
             target_user,
             all_phases_user,
             owner: false,
+            admin: false,
         }
     }
 
@@ -81,6 +84,12 @@ impl Operation {
     /// A read requiring an owner in every phase including Admission.
     pub fn read_user_all(name: &str, target_types: &[&str]) -> Self {
         Self::new(name, &[Phase::Admission, Phase::Disclosure], target_types, true, true)
+    }
+
+    /// Limits the operation to administrators.
+    fn admin_only(mut self) -> Self {
+        self.admin = true;
+        self
     }
 
     /// A mutation: all three phases, no owner.
@@ -180,6 +189,14 @@ impl Registry {
                 ],
             )
             .with_audience(
+                FINANCE_STAFF_AUDIENCE,
+                vec![
+                    Operation::read("finance.use", &["finance_installation"]),
+                    // Finance asks this to know whether the person is an administrator.
+                    Operation::read("finance.administer", &["finance_installation"]).admin_only(),
+                ],
+            )
+            .with_audience(
                 AI_AUDIENCE,
                 vec![
                     Operation::read("ai.activity.read", &["ai_installation"]),
@@ -225,6 +242,8 @@ pub const SHARE_STAFF_AUDIENCE: &str = "linchpin:share:staff";
 pub const SIGN_STAFF_AUDIENCE: &str = "linchpin:sign:staff";
 /// The audience of Draft staff operations.
 pub const DRAFT_STAFF_AUDIENCE: &str = "linchpin:draft:staff";
+/// The audience of Finance staff operations.
+pub const FINANCE_STAFF_AUDIENCE: &str = "linchpin:finance:staff";
 /// The audience of AI management (administrator operations, ADR 0023 T3).
 pub const AI_AUDIENCE: &str = "linchpin:ai:management";
 /// The administrator audience for plugin management.
@@ -435,10 +454,13 @@ impl Store {
             |r| r.get(0),
         )?;
         if live >= DELEGATED_PER_SESSION_AUDIENCE {
-            if !matches!(audience, LINCHPIN_APP_SESSION_AUDIENCE | SHARE_STAFF_AUDIENCE | SIGN_STAFF_AUDIENCE | PLUGINS_STAFF_AUDIENCE) {
+            if !matches!(
+                audience,
+                LINCHPIN_APP_SESSION_AUDIENCE | SHARE_STAFF_AUDIENCE | SIGN_STAFF_AUDIENCE | PLUGINS_STAFF_AUDIENCE | FINANCE_STAFF_AUDIENCE
+            ) {
                 return Err(AuthError::RateLimited);
             }
-            // The app takes one new token for each page check and each Share, Sign or plugin request.
+            // The app takes one new token for each page check, each Finance page and each Share, Sign or plugin request.
             // One publication, signing request or lookup is several requests. A refusal here would
             // stop a person who works quickly, so the oldest tokens end early instead.
             tx.execute(
@@ -589,7 +611,7 @@ impl Store {
             let user_phase = operation.all_phases_user || matches!(request.phase, Phase::Effect | Phase::Disclosure);
             let shape_ok = operation.target_types.contains(&target.kind)
                 && plain_id(&target.id)
-                && (target.kind != "plan_installation" || target.id == bound_product);
+                && (!matches!(target.kind.as_str(), "plan_installation" | "finance_installation") || target.id == bound_product);
             let user_ok = if operation.owner {
                 target.auth_user_id.as_deref() == Some(subject.user_id.as_str())
             } else {
@@ -649,9 +671,12 @@ impl Store {
         }
         // Policy version 2: management audiences require an administrator;
         // staff audiences allow any active firm member.
-        let staff_audience =
-            matches!(bound_audience.as_str(), SIGN_STAFF_AUDIENCE | DRAFT_STAFF_AUDIENCE | SHARE_STAFF_AUDIENCE | PLUGINS_STAFF_AUDIENCE);
-        if !subject.is_admin && !staff_audience {
+        // An administrator operation of a staff audience also requires one.
+        let staff_audience = matches!(
+            bound_audience.as_str(),
+            SIGN_STAFF_AUDIENCE | DRAFT_STAFF_AUDIENCE | SHARE_STAFF_AUDIENCE | PLUGINS_STAFF_AUDIENCE | FINANCE_STAFF_AUDIENCE
+        );
+        if !subject.is_admin && (!staff_audience || operation.admin) {
             return deny(DenyReason::NotPermitted);
         }
         Ok(CheckOutcome::Decided(Box::new(decision(request, &installation, Ok((&subject.user_id, &subject.session_id)), millis))))
@@ -698,6 +723,22 @@ impl Store {
             return Err(AuthError::AdmissionUnavailable);
         }
         Ok(owners)
+    }
+
+    /// Read-only: the ID, display name and active state of everybody in the firm, for the Finance
+    /// service. It includes people who left, because the change history of the books shows names.
+    pub fn finance_people(&self, service_token: &str, product_installation_id: &str) -> Result<Vec<(String, String, bool)>, AuthError> {
+        if !is_token(service_token) {
+            return Err(AuthError::InvalidRequest);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let binding = service_binding(&tx, service_token)?;
+        if binding != Some((FINANCE_STAFF_AUDIENCE.to_owned(), product_installation_id.to_owned())) {
+            return Err(AuthError::NotAuthorized);
+        }
+        let mut stmt = tx.prepare("SELECT id, display_name, active FROM users WHERE firm_id = ?1 ORDER BY display_name, id")?;
+        let rows = stmt.query_map(params![FIRM_KEY], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)))?;
+        rows.collect::<Result<_, _>>().map_err(AuthError::from)
     }
 }
 

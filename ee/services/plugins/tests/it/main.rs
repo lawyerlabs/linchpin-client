@@ -11,7 +11,8 @@ use linchpin_auth_client::{
     admission::{Phase, PluginOperation},
     entitlement::ModuleId,
 };
-use linchpin_plugins_service::{Boundary, Failure, KeyMount, Outcome, Service, routes};
+use linchpin_plugin_contract::app::AppPlugin;
+use linchpin_plugins_service::{AppState, Boundary, Failure, KeyMount, Outcome, Service, routes};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -53,6 +54,8 @@ struct Flags {
     moved: AtomicBool,
     /// Draft receipt: 0 missing, 1 current, 2 expired, 3 unverifiable.
     draft_receipt_mode: AtomicUsize,
+    /// The app under test is Finance, not Draft.
+    finance: AtomicBool,
     /// Shipped draft manifest (raw, signature) injected by tests.
     draft_shipped: Mutex<Option<(Vec<u8>, [u8; 64])>>,
     draft_credential: Mutex<[u8; 32]>,
@@ -90,10 +93,10 @@ impl Boundary for Synthetic {
     }
 
     fn install_receipt(&self, module: ModuleId, _: &str) -> Outcome<()> {
-        if module == ModuleId::Draft && self.0.draft_available.load(SeqCst) { Ok(()) } else { Err(Failure::Unavailable) }
+        if matches!(module, ModuleId::Draft | ModuleId::Finance) && self.0.draft_available.load(SeqCst) { Ok(()) } else { Err(Failure::Unavailable) }
     }
     fn require_active_module(&self, module: ModuleId) -> Outcome<()> {
-        if module == ModuleId::Draft {
+        if matches!(module, ModuleId::Draft | ModuleId::Finance) {
             return match self.0.draft_receipt_mode.load(SeqCst) {
                 1 => Ok(()),
                 2 => Err(Failure::Inactive),
@@ -123,26 +126,24 @@ impl Boundary for Synthetic {
         if self.0.healthy.load(SeqCst) { Ok(()) } else { Err(Failure::Unavailable) }
     }
 
-    fn draft_shipped(&self) -> Option<(Vec<u8>, [u8; 64])> {
-        self.0.draft_shipped.lock().unwrap().clone()
-    }
-    fn draft_configured(&self) -> bool {
-        self.0.draft_shipped.lock().unwrap().is_some()
-    }
-    fn draft_available(&self) -> bool {
-        self.0.draft_available.load(SeqCst) && self.0.draft_shipped.lock().unwrap().is_some()
-    }
-    fn draft_receipt_state(&self) -> linchpin_plugins_service::receipt::ReceiptState {
+    fn app(&self, app: AppPlugin) -> Option<AppState> {
         use linchpin_plugins_service::receipt::ReceiptState;
-        match self.0.draft_receipt_mode.load(SeqCst) {
+        let under_test = if self.0.finance.load(SeqCst) { AppPlugin::Finance } else { AppPlugin::Draft };
+        let shipped = self.0.draft_shipped.lock().unwrap().clone().filter(|_| app == under_test)?;
+        let receipt = match self.0.draft_receipt_mode.load(SeqCst) {
             1 => ReceiptState::Current,
             2 => ReceiptState::Expired,
             0 => ReceiptState::Missing,
             _ => ReceiptState::Unverifiable,
-        }
-    }
-    fn draft_access_credential(&self) -> Option<[u8; 32]> {
-        Some(*self.0.draft_credential.lock().unwrap())
+        };
+        Some(AppState {
+            shipped: Some(shipped),
+            available: self.0.draft_available.load(SeqCst),
+            receipt,
+            // 2027-02-01T00:00:00Z: the receipt is valid until the end of January.
+            expires_at: matches!(receipt, ReceiptState::Current | ReceiptState::Expired).then_some(1_801_440_000),
+            credential: Some(*self.0.draft_credential.lock().unwrap()),
+        })
     }
 
     fn post(&self, _: &str, raw: &[u8]) -> Outcome<(u16, Vec<u8>)> {
@@ -627,7 +628,11 @@ impl Boundary for CanliiBoundary {
         Synthetic(self.flags.clone()).authenticate(bearer, operation, phase)
     }
     fn install_receipt(&self, module: ModuleId, _: &str) -> Outcome<()> {
-        if module == ModuleId::Draft && self.flags.draft_available.load(SeqCst) { Ok(()) } else { Err(Failure::Unavailable) }
+        if matches!(module, ModuleId::Draft | ModuleId::Finance) && self.flags.draft_available.load(SeqCst) {
+            Ok(())
+        } else {
+            Err(Failure::Unavailable)
+        }
     }
     fn require_active_module(&self, module: ModuleId) -> Outcome<()> {
         Synthetic(self.flags.clone()).require_active_module(module)

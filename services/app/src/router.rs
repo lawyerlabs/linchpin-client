@@ -70,8 +70,10 @@ mod chat;
 mod confirm;
 mod convert;
 mod draft;
+mod finance;
 pub(crate) mod firm_details;
 pub(crate) mod icons;
+mod menu;
 mod onboarding;
 mod people;
 mod plugin_pages;
@@ -201,6 +203,8 @@ pub struct AppState {
     pub draft: Option<Arc<crate::draft::DraftState>>,
     /// `None` when Convert is off.
     pub convert: Option<Arc<crate::convert::Convert>>,
+    /// `None` when Finance is not configured.
+    pub finance: Option<Arc<crate::finance::FinanceState>>,
 }
 
 pub use plugins::PluginState;
@@ -364,11 +368,12 @@ pub fn routes_with_chat_pilot(state: AppState, enabled: bool) -> Router {
         .merge(people::routes())
         .merge(plugins::routes())
         .merge(plugin_pages::routes())
-        .merge(draft::routes());
+        .merge(draft::routes())
+        .merge(finance::routes());
     let app = if enabled { app.merge(chat::routes(&state)).layer(axum::middleware::from_fn_with_state(state.clone(), chat::menu)) } else { app };
     app.merge(convert::routes())
         .route("/app/{*path}", get(not_found))
-        .layer(axum::middleware::from_fn_with_state(state.clone(), draft::menu))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), menu::find))
         .with_state(state)
 }
 
@@ -1161,8 +1166,9 @@ struct Shell {
     /// Sign keeps saved drafts, and filed records, on this server.
     drafts: bool,
     records: bool,
-    /// This person can use Draft.
+    /// This person can use Draft, and Finance.
     draft: bool,
+    finance: bool,
     capture: bool,
     /// In-process first-party tools the staff admission layer has made available.
     app_tools: Vec<AppTool>,
@@ -1183,6 +1189,7 @@ impl Shell {
             drafts: false,
             records: false,
             draft: false,
+            finance: false,
             capture: false,
             app_tools: Vec::new(),
             app_destinations: Vec::new(),
@@ -1199,7 +1206,8 @@ impl Shell {
             sign: s.sign.is_some(),
             drafts: s.sign.as_ref().is_some_and(|sign| sign.drafts.is_some()),
             records: s.sign.as_ref().is_some_and(|sign| sign.records.is_some()),
-            draft: draft::in_menu(),
+            draft: menu::shown().draft,
+            finance: menu::shown().finance,
             capture: s.capture.is_some(),
             app_tools: Vec::new(),
             app_destinations: Vec::new(),
@@ -2311,6 +2319,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
             "sign" => r#"<path d="m4 20 2-6L17 3l4 4L10 18zM14 6l4 4"/>"#,
             "share" => r#"<path d="m8 12 8-5m-8 5 8 5"/><circle cx="5" cy="12" r="3"/><circle cx="19" cy="5" r="3"/><circle cx="19" cy="19" r="3"/>"#,
             "draft" => r#"<path d="M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6"/>"#,
+            "finance" => r#"<path d="M5 3h14v18l-3-2-2 2-2-2-2 2-2-2-3 2zM9 8h6M9 12h6"/>"#,
             "convert" => r#"<path d="M11 3H4v18h11v-5M11 3l4 4v2M11 3v4h4M9 12.5h12m-3.5-3.5 3.5 3.5-3.5 3.5"/>"#,
             "capture" => r#"<path d="M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1"/>"#,
             "first-party-app" | "plugins" => r#"<path d="M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3"/>"#,
@@ -2333,6 +2342,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
         .draft
         .then_some(&DRAFT_DESTINATION)
         .into_iter()
+        .chain(shell.finance.then_some(&FINANCE_DESTINATION))
         .chain(shell.app_destinations.iter().filter(|_| shell.tag.is_some()))
         .map(|app| link(app.id, app.href, &html_escape(app.label), ""))
         .collect();
@@ -2399,6 +2409,7 @@ struct AppDestination {
 }
 
 const DRAFT_DESTINATION: AppDestination = AppDestination { id: "draft", href: "/app/draft", label: "Draft" };
+const FINANCE_DESTINATION: AppDestination = AppDestination { id: "finance", href: "/app/finance", label: "Finance" };
 
 /// App tools are compiled into the host. Never fill these fields from a manifest or an
 /// upstream response. The owning route must independently check access on every request.
