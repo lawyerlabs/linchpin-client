@@ -292,10 +292,9 @@ impl Stack {
             return Err(Error::Unhealthy);
         }
         let project = self.project(&candidate)?;
-        // A rollback must stop the services that the candidate started.
-        let installed = self.project(&previous)?;
-        if installed.name != project.name || !installed.services.keys().eq(project.services.keys()) {
-            return Err(Error::Stack("its name or its services change with the release"));
+        // A rollback must stop the services that the candidate started, and find the same data folders.
+        if self.project(&previous)?.fixed != project.fixed {
+            return Err(Error::Stack("it changes more than the Linchpin images with the release"));
         }
         self.prepare(&envelope, &candidate, engine)?;
 
@@ -519,7 +518,8 @@ impl Stack {
         let output = self
             .compose(release, &["--profile", "*", "config", "--format", "json"], HEALTH)
             .map_err(|_| Error::Stack("Docker Compose cannot read it with these images"))?;
-        let project: Project = serde_json::from_slice(&output).map_err(|_| Error::Stack("its Compose configuration is not supported"))?;
+        let mut project: Project = serde_json::from_slice(&output).map_err(|_| Error::Stack("its Compose configuration is not supported"))?;
+        project.fixed = fixed_part(&output).ok_or(Error::Stack("its Compose configuration is not supported"))?;
         for (role, services) in SERVICES {
             for name in services {
                 match (project.services.get(*name), image(release, role)) {
@@ -722,6 +722,20 @@ fn is_image_line(line: &str) -> bool {
     line.trim_start().starts_with(VARIABLE_PREFIX)
 }
 
+/// A Compose project without the images of the Linchpin services and without the `x-` fields, which
+/// Compose does not use.
+fn fixed_part(project: &[u8]) -> Option<serde_json::Value> {
+    let mut project: serde_json::Value = serde_json::from_slice(project).ok()?;
+    project.as_object_mut()?.retain(|name, _| !name.starts_with("x-"));
+    let services = project.get_mut("services")?.as_object_mut()?;
+    for name in SERVICES.iter().flat_map(|(_, services)| *services) {
+        if let Some(service) = services.get_mut(*name) {
+            service.as_object_mut()?.remove("image");
+        }
+    }
+    Some(project)
+}
+
 struct Cutover<'a> {
     stack: &'a Stack,
     candidate: &'a VerifiedRelease,
@@ -768,6 +782,9 @@ impl ReleaseFeed for Envelope<'_> {
 
 #[derive(Deserialize)]
 struct Project {
+    /// All that must be the same for each release.
+    #[serde(skip)]
+    fixed: serde_json::Value,
     name: String,
     services: BTreeMap<String, Service>,
     #[serde(default)]

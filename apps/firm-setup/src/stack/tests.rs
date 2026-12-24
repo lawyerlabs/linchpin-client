@@ -15,7 +15,7 @@ const PROJECT: &str = r#"{"name": "test-stack", "services": {
     {"type": "bind", "source": "@STACK@/plugins-state", "target": "/instance/state"},
     {"type": "bind", "source": "@STACK@/plugins-vault-key", "target": "/instance/vault-key"},
     {"type": "volume", "source": "canlii-key", "target": "/instance/canlii-key"}]}
-}, "volumes": {"canlii-key": {"name": "test-stack_canlii-key",
+}, "x-auth": {"image": "@AUTH@"}, "volumes": {"canlii-key": {"name": "test-stack_canlii-key",
   "driver_opts": {"device": "tmpfs", "o": "size=1m,mode=0700", "type": "tmpfs"}}}}"#;
 
 const KEYS: &str = r#"{"database": "/instance/state/plugins.db", "receipt_file": "/instance/state/receipt/module.lm1",
@@ -510,9 +510,19 @@ fn a_project_that_changes_with_the_release_is_refused() {
 
     let project = fixture.read("fake.project.json");
     let extra = format!(r#""for-{}": {{"image": "extra@DIGEST@"}}, "init": {{"#, "@APP@");
-    for (from, to) in [(r#""name": "test-stack""#, r#""name": "stack-@APP@""#), (r#""init": {"#, extra.as_str())] {
+    // Both data folders exist, and each release alone passes all other checks.
+    for revision in [1, 2] {
+        fs::create_dir_all(fixture.path(&format!("state-{}", app(revision)))).unwrap();
+    }
+    let changes = [
+        (r#""name": "test-stack""#, r#""name": "stack-@APP@""#),
+        (r#""init": {"#, extra.as_str()),
+        ("@STACK@/auth-state", "@STACK@/state-@APP@"),
+        (r#""restart": "unless-stopped""#, r#""restart": "unless-stopped", "environment": {"RELEASE": "@APP@"}"#),
+    ];
+    for (from, to) in changes {
         fixture.write("fake.project.json", &project.replace(from, to));
-        assert_eq!(fixture.update(2), Err(Error::Stack("its name or its services change with the release")));
+        assert_eq!(fixture.update(2), Err(Error::Stack("it changes more than the Linchpin images with the release")));
     }
     assert!(!fixture.read("fake.log").contains("stop"));
     fixture.write("fake.project.json", &project);

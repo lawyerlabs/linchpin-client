@@ -22,7 +22,7 @@ Run the tool as the owner of the stack folder.
 
 > **Warning:** The release signature covers only the Linchpin services. You select the other images in the stack files.
 
-The tool adds the `LINCHPIN_RELEASE_` lines to `.env`. Do not edit them. It writes them again before each start. No other line in `.env` can use these variables, and the project name and the services must be the same for each release. The tool refuses a stack that does not obey this rule.
+The tool adds the `LINCHPIN_RELEASE_` lines to `.env`. Do not edit them. It writes them again before each start. No other line in `.env` can use these variables, and only the images of the Linchpin services can change with the release. The tool refuses a stack that does not obey this rule.
 
 ## Install
 
