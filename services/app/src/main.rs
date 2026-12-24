@@ -35,6 +35,48 @@ impl log::Log for StderrLogger {
 }
 static LOGGER: StderrLogger = StderrLogger;
 
+/// Directory for the firm settings store, or `None` when unconfigured.
+/// An explicit `firm_settings` block wins; absent, fall back to
+/// `sign.state_dir` exactly as before. When the explicit directory differs
+/// from `sign.state_dir` and a record exists only in the Sign directory,
+/// refuse: starting would silently lose the firm's settings.
+fn resolve_firm_settings_dir(config: &Config) -> Result<Option<PathBuf>, String> {
+    let Some(explicit) = config.firm_settings.as_ref().map(|c| c.state_dir.clone()) else {
+        return Ok(config.sign.as_ref().map(|sc| sc.state_dir.clone()));
+    };
+    let exists = |dir: &std::path::Path| {
+        linchpin_app::firm_settings::settings_record_exists(dir).map_err(|e| format!("cannot check for firm settings: {}", e.kind()))
+    };
+    if let Some(sign_dir) = config.sign.as_ref().map(|sc| sc.state_dir.clone())
+        && !same_path(&explicit, &sign_dir)
+        && exists(&sign_dir)?
+        && !exists(&explicit)?
+    {
+        return Err("firm_settings.state_dir differs from sign.state_dir but firm settings exist only in sign.state_dir; move firm-settings.bin and firm.key to firm_settings.state_dir first".to_owned());
+    }
+    Ok(Some(explicit))
+}
+
+type FirmSettings = (Option<Arc<linchpin_app::firm_settings::FirmSettingsStore>>, Option<linchpin_sealed_store::StateLock>);
+
+/// Opens the firm settings. Keep the lock while the store is in use.
+fn open_firm_settings(config: &Config, sign_drafts_open: bool) -> Result<FirmSettings, String> {
+    use linchpin_app::firm_settings::{FirmSettingsStore, lock_state_dir};
+    let Some(dir) = resolve_firm_settings_dir(config)? else { return Ok((None, None)) };
+    let failed = |e| format!("firm settings folder: {e}");
+    // An open Sign draft store already holds the lock of its folder.
+    let locked = sign_drafts_open && config.sign.as_ref().is_some_and(|sc| same_path(&dir, &sc.state_dir));
+    let lock = if locked { None } else { Some(lock_state_dir(&dir).map_err(failed)?) };
+    Ok((Some(Arc::new(FirmSettingsStore::open(&dir).map_err(failed)?)), lock))
+}
+
+fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
 fn build_assistant(config: &Config) -> Result<Option<std::sync::Arc<linchpin_app::assistant::AssistantState>>, String> {
     let Some(a) = config.assistant.as_ref() else { return Ok(None) };
     if a.mock {
@@ -224,12 +266,9 @@ fn main() -> ExitCode {
         .as_ref()
         .map(|s| (Some(s.firm.clone() as std::sync::Arc<dyn linchpin_app::firm_sign::FirmForward>), s.mail.clone()))
         .unwrap_or((None, None));
-    let firm_settings = match config.sign.as_ref() {
-        Some(sc) => match linchpin_app::firm_settings::FirmSettingsStore::open(&sc.state_dir) {
-            Ok(store) => Some(Arc::new(store)),
-            Err(e) => return fail(&format!("sign.state_dir (firm settings): {e}")),
-        },
-        None => None,
+    let (firm_settings, _firm_settings_lock) = match open_firm_settings(&config, sign_drafts.is_some()) {
+        Ok(opened) => opened,
+        Err(msg) => return fail(&msg),
     };
     let assistant = match build_assistant(&config) {
         Ok(a) => a,
@@ -480,6 +519,54 @@ fn is_hex64(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cfg_with(sign: Option<&str>, firm: Option<&str>) -> Config {
+        let mut s = r#"{"listen":"127.0.0.1:7000","auth_origin":"https://localhost:8443","auth_installation_id":"lpa_test","audience":"linchpin:app:session","service_credential_file":"unused","expected_hostname":"localhost""#.to_owned();
+        if let Some(d) = sign {
+            s.push_str(&format!(r#","sign":{{"module_dir":"m","state_dir":"{d}"}}"#));
+        }
+        if let Some(d) = firm {
+            s.push_str(&format!(r#","firm_settings":{{"state_dir":"{d}"}}"#));
+        }
+        s.push('}');
+        serde_json::from_str(&s).unwrap()
+    }
+
+    #[test]
+    fn firm_settings_resolution_fallback_and_explicit() {
+        assert_eq!(resolve_firm_settings_dir(&cfg_with(None, None)).unwrap(), None);
+        assert_eq!(resolve_firm_settings_dir(&cfg_with(Some("/sign"), None)).unwrap(), Some(PathBuf::from("/sign")));
+        assert_eq!(resolve_firm_settings_dir(&cfg_with(None, Some("/firm"))).unwrap(), Some(PathBuf::from("/firm")));
+        assert_eq!(resolve_firm_settings_dir(&cfg_with(Some("/sign"), Some("/sign"))).unwrap(), Some(PathBuf::from("/sign")));
+    }
+
+    #[test]
+    fn firm_settings_open_without_sign_and_only_once() {
+        let dir = std::env::temp_dir().join(format!("linchpin-firm-alone-{}", std::process::id()));
+        let config = cfg_with(None, dir.to_str());
+        let first = open_firm_settings(&config, false).unwrap();
+        assert!(first.0.is_some());
+        assert!(open_firm_settings(&config, false).is_err(), "a second process cannot use the folder");
+        drop(first);
+        assert!(open_firm_settings(&config, false).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn firm_settings_relocation_with_existing_record_refuses() {
+        let base = std::env::temp_dir().join(format!("linchpin-firm-reloc-{}", std::process::id()));
+        let sign_dir = base.join("sign");
+        let firm_dir = base.join("firm");
+        std::fs::create_dir_all(&sign_dir).unwrap();
+        std::fs::write(sign_dir.join("firm-settings.bin"), b"synthetic").unwrap();
+        let err = resolve_firm_settings_dir(&cfg_with(Some(sign_dir.to_str().unwrap()), Some(firm_dir.to_str().unwrap()))).unwrap_err();
+        assert!(err.contains("firm_settings.state_dir"), "{err}");
+        // Once the record exists in the new directory too, startup proceeds.
+        std::fs::create_dir_all(&firm_dir).unwrap();
+        std::fs::write(firm_dir.join("firm-settings.bin"), b"synthetic").unwrap();
+        assert_eq!(resolve_firm_settings_dir(&cfg_with(Some(sign_dir.to_str().unwrap()), Some(firm_dir.to_str().unwrap()))).unwrap(), Some(firm_dir));
+        std::fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn legacy_sign_config_leaves_the_other_workspaces_available() {

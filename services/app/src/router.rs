@@ -155,7 +155,7 @@ pub struct AppState {
     pub sign: Option<Arc<SignState>>,
     /// `None` when licence delivery is not configured.
     pub licence: Option<Arc<LicenceState>>,
-    /// `None` when Sign (and its state_dir) is not configured.
+    /// `None` when neither `firm_settings` nor `sign` is configured.
     pub firm_settings: Option<Arc<crate::firm_settings::FirmSettingsStore>>,
     /// Pending firm-name reviews; each one is used once, then removed.
     pub firm_reviews: Arc<FirmNameReviews>,
