@@ -88,7 +88,7 @@ If the power loss was during the first installation, `recover` restores the data
 - The tool starts each service in the stack files, for example the CanLII backend. It updates only the Linchpin services.
 - It does not use the backup, init or Tailscale images of the release. It only downloads and checks them.
 - Services can use only folders, `tmpfs` and one Docker volume: the CanLII key in memory, as in the test stack. A `tmpfs` cannot be in a mounted folder. The tool refuses other volumes, `secrets`, `configs` and each Compose service field that it does not know.
-- No data folder can be in another one. No service can use a file in `.release` or mount a folder that contains `.release`, for example the stack folder. Each file and folder that a service uses must exist.
+- No data folder can be in another one, and no other mount can be inside a data folder. No service can use a file in `.release` or mount a folder that contains `.release`, for example the stack folder. Each file and folder that a service uses must exist.
 - `auth`, `app`, `plugins` and `draft` must have the same commands as in the test stack, and keep their data in their data folders. The tool does not support a `share` service. The data must not contain symbolic links.
 - It does not make the encrypted firm backup before an update.
 - It does not install WSL or Docker. It does not start WSL after a Windows restart.

@@ -502,6 +502,15 @@ fn draft_data_must_be_in_the_copied_folder() {
         fixture.write("fake.project.json", &project.replace(from, &to));
         refused(reason);
     }
+    // The service would use a key that is not in the copy.
+    fixture.write("separate.key", "other key");
+    for service in ["auth", "plugins", "draft"] {
+        let state = format!(r#"{{"type": "bind", "source": "@STACK@/{service}-state", "target": "/instance/state"}}"#);
+        let key = r#"{"type": "bind", "source": "@STACK@/separate.key", "target": "/instance/state/key", "read_only": true}"#;
+        assert!(project.contains(&state));
+        fixture.write("fake.project.json", &project.replace(&state, &format!("{state}, {key}")));
+        refused("a mount is inside a data folder, so an update does not copy it");
+    }
     fixture.write("fake.project.json", &project);
     assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
 }

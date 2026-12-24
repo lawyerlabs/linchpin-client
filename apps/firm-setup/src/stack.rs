@@ -995,6 +995,11 @@ impl Project {
         for (name, _) in DATA {
             for volume in self.services.get(name).map(|service| service.volumes.as_slice()).unwrap_or_default() {
                 let place = (name, volume.target.as_str());
+                // The service reads this mount in place of the file or folder that is copied.
+                let inside = |(service, data): &(&str, &str)| *service == name && Path::new(&volume.target).starts_with(data);
+                if volume.read_only && !DATA.contains(&place) && DATA.iter().any(inside) {
+                    return Err(Error::Stack("a mount is inside a data folder, so an update does not copy it"));
+                }
                 if volume.read_only || volume.kind == "tmpfs" || NOT_COPIED.contains(&place) {
                     continue;
                 }
