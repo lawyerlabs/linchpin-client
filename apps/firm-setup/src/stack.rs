@@ -62,18 +62,37 @@ const REMOVE: Duration = Duration::from_secs(60);
 const COPY: Duration = Duration::from_secs(1800);
 
 /// The Compose services that run each image role. The other roles have no service yet.
-const SERVICES: [(&str, &[&str]); 4] =
-    [("app", &["app"]), ("auth", &["auth", "init", "admin-link"]), ("plugins", &["plugins"]), ("draft", &["draft"])];
+const SERVICES: [(&str, &[&str]); 5] =
+    [("app", &["app"]), ("auth", &["auth", "init", "admin-link"]), ("share", &["share"]), ("plugins", &["plugins"]), ("draft", &["draft"])];
 /// These must be in the stack, and Compose must report them as healthy.
 const REQUIRED: [&str; 4] = ["app", "auth", "plugins", "draft"];
+/// A firm can have a stack without Share. If the service is in the stack, it must also be healthy.
+const SHARE: &str = "share";
 /// The data that a rollback restores. The Draft data includes the key of the documents, because
 /// they cannot be read without it.
-const DATA: [(&str, &str); 4] =
-    [("app", "/instance/app-state"), ("auth", "/instance/state"), ("plugins", "/instance/state"), ("draft", "/instance/state")];
+const DATA: [(&str, &str); 5] = [
+    ("app", "/instance/app-state"),
+    ("auth", "/instance/state"),
+    (SHARE, "/instance/share-state"),
+    ("plugins", "/instance/state"),
+    ("draft", "/instance/state"),
+];
 /// The arguments of `auth` and `app` in the stack files. `CONFIG` is the path of the configuration.
 const CONFIG: &str = "CONFIG";
 const AUTH: [&str; 5] = ["/opt/linchpin/bin/auth-server", "serve", "--config", CONFIG, "--admission"];
 const APP: [&str; 3] = ["/opt/linchpin/bin/linchpin-app", "--config", CONFIG];
+/// The start command of `share` in `compose.desktop.yaml`. The places of its data are only in this
+/// text, so each other text is refused.
+const SHARE_START: &str = r#"until [ -s /instance/config/public-url ]; do sleep 2; done
+exec /opt/linchpin/bin/share-server serve \
+  --db /instance/share-state/share.sqlite --blobs /instance/share-state/blobs \
+  --listen 127.0.0.2:8081 --recipient-listen "$RECIPIENT_ADDRESS:8082" \
+  --trusted-proxy "$PUBLIC_DEVICE_ADDRESS" --public-url "$(cat /instance/config/public-url)" \
+  --viewer-dir /opt/linchpin/share-viewer --plan-config /instance/config/plan.json \
+  --plan-management-config /instance/config/plan-management.json \
+  --sender-management-config /instance/config/senders.json \
+  --staff-config /instance/config/staff.json
+"#;
 /// Writable, but never copied: the vault key must not be beside the keys that it opens, and the
 /// other folder holds a plain-text key in memory.
 const NOT_COPIED: [(&str, &str); 2] = [("plugins", "/instance/vault-key"), ("plugins", "/instance/canlii-key")];
@@ -530,10 +549,6 @@ impl Stack {
                 }
             }
         }
-        // Its data place is only in a shell command, so the tool cannot check it.
-        if project.services.contains_key("share") {
-            return Err(Error::Stack("the share service is not supported"));
-        }
         // The signature does not cover the other services, for example the edge. The stack files must pin them.
         if project.services.values().any(|service| service.image.as_deref().is_none_or(|image| !image.contains("@sha256:"))) {
             return Err(Error::Stack("each other service must have an image with a sha256 digest"));
@@ -631,7 +646,7 @@ impl Stack {
                 running.iter().any(|container| {
                     container.service == name
                         && container.state == "running"
-                        && (container.health == "healthy" || (container.health.is_empty() && !REQUIRED.contains(&name)))
+                        && (container.health == "healthy" || (container.health.is_empty() && !REQUIRED.contains(&name) && name != SHARE))
                         && signed.is_none_or(|image| image == Some(container.image.as_str()))
                 })
             }))
@@ -1012,14 +1027,15 @@ impl Project {
                 folders.push((name.to_owned(), folder.ok_or(Error::Stack("the data of a service is not in a folder"))?.to_owned()));
             }
         }
-        if ["auth", "plugins", "draft"].iter().all(|name| folders.iter().any(|(service, _)| service == name)) {
+        let share = self.services.contains_key(SHARE).then_some(SHARE);
+        if ["auth", "plugins", "draft"].into_iter().chain(share).all(|name| folders.iter().any(|(service, _)| service == name)) {
             Ok(Data { project: self.name.clone(), folders })
         } else {
             Err(Error::Stack("the data of a service was not found"))
         }
     }
 
-    /// `auth`, `app` and `draft` must keep their data in the folders that an update copies.
+    /// `auth`, `app`, `share` and `draft` must keep their data in the folders that an update copies.
     fn check_data_places(&self) -> Result<(), Error> {
         let (Some(auth), Some(app), Some(draft)) = (self.services.get("auth"), self.services.get("app"), self.services.get("draft")) else {
             return Err(Error::Stack("a Linchpin service is absent"));
@@ -1033,6 +1049,9 @@ impl Project {
         let state = [app_places.sign, app_places.firm_settings].into_iter().flatten().map(|place| place.state_dir);
         if state.chain(app_places.capture.map(|place| place.data_dir)).any(|path| !copied("app", app, &path)) {
             return Err(Error::Stack("the app data is not in the data that an update copies"));
+        }
+        if self.services.get(SHARE).is_some_and(|share| !share.starts_share()) {
+            return Err(Error::Stack("the share service does not have the start command of the guided setup"));
         }
         let draft_state: DraftState = draft
             .configuration(&[CONFIG])
@@ -1104,6 +1123,12 @@ impl Service {
         }
         let path = command[expected.iter().position(|part| *part == CONFIG)?];
         serde_json::from_slice(&fs::read(self.place(Path::new(path))?.1).ok()?).ok()
+    }
+
+    fn starts_share(&self) -> bool {
+        let command: Vec<&String> = self.entrypoint.iter().chain(&self.command).flatten().collect();
+        // Compose writes each `$` of the text as `$$`.
+        matches!(command.as_slice(), [shell, option, text] if *shell == "/bin/sh" && *option == "-c" && text.replace("$$", "$") == SHARE_START)
     }
 
     /// The mount that a container path uses. Docker uses the most specific mount.
