@@ -2013,6 +2013,112 @@ mod draft_links {
         assert!(w.store.draft_linked_owners(&sign_svc, PRODUCT, &token).is_err());
         assert!(w.store.draft_linked_owners(&svc, PRODUCT, &"0".repeat(64)).is_err());
     }
+
+    #[test]
+    fn linked_owners_refuses_inactive_revoked_and_expired() {
+        let (mut w, bob, carol, token, svc) = setup();
+        let sess = admin_session(&mut w);
+        grant(&mut w, &sess, &carol, &bob);
+        // Inactive owner drops out of the reply.
+        w.store.set_user_active(ActorProof::Browser { token: &sess.0, csrf: &sess.1 }, &bob, false).unwrap();
+        assert!(w.store.draft_linked_owners(&svc, PRODUCT, &token).unwrap().is_empty());
+        w.store.set_user_active(ActorProof::Browser { token: &sess.0, csrf: &sess.1 }, &bob, true).unwrap();
+        // Inactive caller is refused.
+        w.store.set_user_active(ActorProof::Browser { token: &sess.0, csrf: &sess.1 }, &carol, false).unwrap();
+        assert!(w.store.draft_linked_owners(&svc, PRODUCT, &token).is_err());
+        w.store.set_user_active(ActorProof::Browser { token: &sess.0, csrf: &sess.1 }, &carol, true).unwrap();
+        // Revoked device is refused. Vary the login IP: signed_in's fixed IP
+        // would hit the peer hourly limit after setup's logins.
+        let login = |w: &mut W, email: &str, n: u8| -> native::DeviceTokens {
+            // Step past the hourly issuance window so repeated logins as the
+            // same member do not hit the per-email limit.
+            w.clock.advance(3601);
+            let started = w.store.start_login(email, IpAddr::V4(Ipv4Addr::new(10, 9, 4, n))).unwrap();
+            let s = w.store.verify_code(&started.transaction_id, &started.csrf_token, &started.code.unwrap()).unwrap();
+            let code = w.store.native_authorize(&s.token, &s.csrf_token, URI, STATE, &challenge()).unwrap();
+            w.store.native_exchange(&code, STATE, URI, VERIFIER, "laptop").unwrap()
+        };
+        let pair = login(&mut w, "carol@example.invalid", 1);
+        let started = w.store.start_login("carol@example.invalid", IpAddr::V4(Ipv4Addr::new(10, 9, 5, 1))).unwrap();
+        let sess2 = w.store.verify_code(&started.transaction_id, &started.csrf_token, &started.code.unwrap()).unwrap();
+        let token2 = delegated(&mut w, &pair, DRAFT_STAFF_AUDIENCE);
+        assert_eq!(w.store.draft_linked_owners(&svc, PRODUCT, &token2).unwrap().len(), 1);
+        w.store.revoke_device(&sess2.token, &sess2.csrf_token, &pair.device_id).unwrap();
+        assert!(w.store.draft_linked_owners(&svc, PRODUCT, &token2).is_err());
+        // Expired token is refused.
+        let pair3 = login(&mut w, "carol@example.invalid", 2);
+        let token3 = delegated(&mut w, &pair3, DRAFT_STAFF_AUDIENCE);
+        w.clock.advance(1200);
+        assert!(w.store.draft_linked_owners(&svc, PRODUCT, &token3).is_err());
+    }
+
+    #[test]
+    fn linked_owners_without_installation_is_unavailable() {
+        let dir = temp_root();
+        let data = dir.path().join("data");
+        let clock = Arc::new(ManualClock::new(T0));
+        let mut store = Store::open(&data, clock).unwrap();
+        store.bootstrap("ada@example.invalid", "Ada").unwrap();
+        // No init_installation: no installation identity.
+        assert!(matches!(store.draft_linked_owners(&"0".repeat(64), PRODUCT, &"0".repeat(64)), Err(AuthError::AdmissionUnavailable)));
+    }
+
+    #[test]
+    fn draft_link_grant_is_capped_at_the_linked_owners_maximum() {
+        let mut w = world();
+        let sess = admin_session(&mut w);
+        let caller = add_member(&mut w.store, "caller@example.invalid", false);
+        // Insert owners directly: 32 logins would hit the peer hourly limit.
+        let mut owners = Vec::new();
+        {
+            let mut conn = raw(&w.data);
+            let tx = conn.transaction().unwrap();
+            for i in 0..32 {
+                let id = format!("{i:032x}");
+                tx.execute(
+                    "INSERT INTO users (id, firm_id, email, display_name, active, is_admin, created_at) VALUES (?1, 'firm', ?2, 'Owner', 1, 0, 0)",
+                    rusqlite::params![id, format!("owner{i}@example.invalid")],
+                )
+                .unwrap();
+                owners.push(id);
+            }
+            tx.commit().unwrap();
+        }
+        for owner in &owners {
+            grant(&mut w, &sess, &caller, owner);
+        }
+        let svc = service(&mut w, DRAFT_STAFF_AUDIENCE);
+        let pair = signed_in(&mut w.store, "caller@example.invalid");
+        let token = delegated(&mut w, &pair, DRAFT_STAFF_AUDIENCE);
+        assert_eq!(w.store.draft_linked_owners(&svc, PRODUCT, &token).unwrap().len(), 32);
+        // The 33rd new link is refused: no row, no granted audit event.
+        let extra = "ff".repeat(16);
+        raw(&w.data)
+            .execute(
+                "INSERT INTO users (id, firm_id, email, display_name, active, is_admin, created_at) VALUES (?1, 'firm', 'extra@example.invalid', 'Extra', 1, 0, 0)",
+                rusqlite::params![extra],
+            )
+            .unwrap();
+        let before: i64 = raw(&w.data).query_row("SELECT COUNT(*) FROM draft_links", [], |r| r.get(0)).unwrap();
+        let events_before: i64 =
+            raw(&w.data).query_row("SELECT COUNT(*) FROM audit_events WHERE event = 'draft_link_granted'", [], |r| r.get(0)).unwrap();
+        assert!(matches!(
+            w.store.grant_draft_link(ActorProof::Browser { token: &sess.0, csrf: &sess.1 }, &caller, &extra),
+            Err(AuthError::StaffLimitReached)
+        ));
+        assert_eq!(raw(&w.data).query_row("SELECT COUNT(*) FROM draft_links", [], |r| r.get::<_, i64>(0)).unwrap(), before);
+        assert_eq!(
+            raw(&w.data).query_row("SELECT COUNT(*) FROM audit_events WHERE event = 'draft_link_granted'", [], |r| r.get::<_, i64>(0)).unwrap(),
+            events_before
+        );
+        // Regranting an existing live link still works at the cap.
+        grant(&mut w, &sess, &caller, &owners[0]);
+        // After one revoke a new grant works again.
+        w.store.revoke_draft_link(ActorProof::Browser { token: &sess.0, csrf: &sess.1 }, &caller, &owners[0]).unwrap();
+        grant(&mut w, &sess, &caller, &extra);
+        // A Sign link is unaffected by the Draft cap.
+        w.store.grant_member_link(ActorProof::Browser { token: &sess.0, csrf: &sess.1 }, &caller, &extra).unwrap();
+    }
 }
 
 mod members_http {
@@ -2237,6 +2343,54 @@ mod members_http {
         let sign: i64 = conn.query_row("SELECT COUNT(*) FROM member_links WHERE revoked_at IS NULL", [], |r| r.get(0)).unwrap();
         let draft: i64 = conn.query_row("SELECT COUNT(*) FROM draft_links WHERE revoked_at IS NULL", [], |r| r.get(0)).unwrap();
         assert_eq!((sign, draft), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn draft_linked_owners_over_http() {
+        let mut w = world();
+        let bob = add_member(&mut w.store, "bob@example.invalid", false);
+        let carol = add_member(&mut w.store, "carol@example.invalid", false);
+        let started = w.store.start_login("ada@example.invalid", IpAddr::V4(Ipv4Addr::new(10, 9, 6, 1))).unwrap();
+        let admin = w.store.verify_code(&started.transaction_id, &started.csrf_token, &started.code.unwrap()).unwrap();
+        w.store.grant_draft_link(ActorProof::Browser { token: &admin.token, csrf: &admin.csrf_token }, &carol, &bob).unwrap();
+        w.clock.advance(3601);
+        let carol_pair = signed_in(&mut w.store, "carol@example.invalid");
+        let token = delegated(&mut w, &carol_pair, DRAFT_STAFF_AUDIENCE);
+        let svc = service(&mut w, DRAFT_STAFF_AUDIENCE);
+        let sign_svc = service(&mut w, SIGN_STAFF_AUDIENCE);
+        let body = serde_json::json!({"product_installation_id": PRODUCT, "subject_token": token});
+        let build = |admission: bool| {
+            let store = Store::open(&w.data, w.clock.clone()).unwrap();
+            let transport: Arc<dyn MailTransport> = Arc::new(FakeSink::new());
+            router::Browser::new(store, "https://auth.example.invalid".into(), "example.invalid".into(), transport).unwrap().with_admission(admission)
+        };
+        let app = router::routes(build(true));
+        let (status, _, text) = call(&app, post("/internal/v1/draft/linked-owners", Some(&svc), "application/json", body.to_string())).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed, serde_json::json!({"owners": [{"user_id": bob, "display_name": "Member"}]}));
+        // No bearer, Sign credential, wrong installation: 401.
+        let (status, _, _) = call(&app, post("/internal/v1/draft/linked-owners", None, "application/json", body.to_string())).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _, _) = call(&app, post("/internal/v1/draft/linked-owners", Some(&sign_svc), "application/json", body.to_string())).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let mut wrong = body.clone();
+        wrong["product_installation_id"] = serde_json::json!("lps_00000000000000000000000000000002");
+        let (status, _, _) = call(&app, post("/internal/v1/draft/linked-owners", Some(&svc), "application/json", wrong.to_string())).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // Unknown body field: 4xx.
+        let mut extra = body.clone();
+        extra["surprise"] = serde_json::json!(1);
+        let (status, _, _) = call(&app, post("/internal/v1/draft/linked-owners", Some(&svc), "application/json", extra.to_string())).await;
+        assert!(status.is_client_error(), "{status}");
+        // Admission disabled: unavailable reply.
+        let off = router::routes(build(false));
+        let (status, _, _) = call(&off, post("/internal/v1/draft/linked-owners", Some(&svc), "application/json", body.to_string())).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        // GET is refused.
+        let get = Request::builder().method("GET").uri("/internal/v1/draft/linked-owners").body(Body::empty()).unwrap();
+        let (status, _, _) = call(&app, get).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "GET is refused");
     }
 
     #[tokio::test]

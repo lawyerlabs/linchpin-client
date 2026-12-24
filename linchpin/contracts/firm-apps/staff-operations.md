@@ -119,7 +119,8 @@ link to the caller — never Sign links, the caller, or emails. It grants no
 access: each list still passes its own admission check with the owner. The
 reply is capped (`MAX_LINKED_OWNERS`); over the cap the call is refused, never
 truncated. An Auth without this route yields `Unavailable`, never an empty
-list.
+list. A caller may hold at most 32 live Draft links: granting a new link beyond
+that is refused (regranting a live link is unaffected).
 
 ### `linchpin:share:staff`
 

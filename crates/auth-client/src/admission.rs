@@ -509,6 +509,26 @@ pub struct LinkedOwner {
     pub display_name: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkedOwnersWire {
+    owners: Vec<LinkedOwnerWire>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkedOwnerWire {
+    user_id: String,
+    display_name: String,
+}
+
+fn validate_linked_owners(reply: LinkedOwnersWire) -> Result<Vec<LinkedOwner>, AdmissionError> {
+    if reply.owners.len() > MAX_LINKED_OWNERS || reply.owners.iter().any(|o| !user_id(&o.user_id) || o.display_name.is_empty()) {
+        return Err(AdmissionError::Unavailable);
+    }
+    Ok(reply.owners.into_iter().map(|o| LinkedOwner { user_id: o.user_id, display_name: o.display_name }).collect())
+}
+
 staff_admission!(DraftAdmission, "linchpin:draft:staff");
 impl DraftAdmission {
     pub fn check(
@@ -529,27 +549,13 @@ impl DraftAdmission {
         if !crate::secret::is_hex64(subject.expose()) {
             return Err(AdmissionError::Denied);
         }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Wire {
-            owners: Vec<WireOwner>,
-        }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct WireOwner {
-            user_id: String,
-            display_name: String,
-        }
-        let reply: Wire = self
+        let reply: LinkedOwnersWire = self
             .inner
             .transport
             .draft_linked_owners(&self.inner.credential, &self.inner.installation, subject)
             .map_err(|_| AdmissionError::Unavailable)?
             .ok_or(AdmissionError::Unavailable)?;
-        if reply.owners.len() > MAX_LINKED_OWNERS || reply.owners.iter().any(|o| !user_id(&o.user_id) || o.display_name.is_empty()) {
-            return Err(AdmissionError::Unavailable);
-        }
-        Ok(reply.owners.into_iter().map(|o| LinkedOwner { user_id: o.user_id, display_name: o.display_name }).collect())
+        validate_linked_owners(reply)
     }
 }
 
@@ -684,6 +690,22 @@ fn request_id() -> Result<String, AdmissionError> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn linked_owners_reply_validation() {
+        let owner = |id: &str, name: &str| LinkedOwnerWire { user_id: id.into(), display_name: name.into() };
+        let good = validate_linked_owners(LinkedOwnersWire { owners: vec![owner(&"a".repeat(32), "Ada")] }).unwrap();
+        assert_eq!(good, vec![LinkedOwner { user_id: "a".repeat(32), display_name: "Ada".into() }]);
+        assert!(matches!(validate_linked_owners(LinkedOwnersWire { owners: vec![owner("not-hex", "Ada")] }), Err(AdmissionError::Unavailable)));
+        assert!(matches!(validate_linked_owners(LinkedOwnersWire { owners: vec![owner(&"a".repeat(32), "")] }), Err(AdmissionError::Unavailable)));
+        assert!(matches!(
+            validate_linked_owners(LinkedOwnersWire { owners: (0..33).map(|_| owner(&"a".repeat(32), "Ada")).collect() }),
+            Err(AdmissionError::Unavailable)
+        ));
+        // Unknown fields are rejected at deserialization (deny_unknown_fields).
+        assert!(serde_json::from_str::<LinkedOwnersWire>(r#"{"owners":[],"extra":1}"#).is_err());
+        assert!(serde_json::from_str::<LinkedOwnersWire>(r#"{"owners":[{"user_id":"a","display_name":"Ada","email":"x"}]}"#).is_err());
+    }
 
     #[test]
     fn draft_operations_have_the_contract_wire_names_and_targets() {
