@@ -1130,6 +1130,8 @@ dependencies = [
 name = "capture-mcp"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "craft-mcp-server",
  "linchpin-mcp-access",
  "rusqlite",
  "serde_json",

@@ -8,9 +8,11 @@ publish = false
 description = "Capture read-only MCP entry point (stdio, admission-gated)"
 
 [dependencies]
+chrono = { workspace = true, features = ["clock"] }
+craft-mcp-server = { workspace = true }
 linchpin-mcp-access = { workspace = true }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde_json = { workspace = true }
 
-[dev-dependencies]
-rusqlite = { version = "0.37", features = ["bundled"] }
+[lints]
+workspace = true
