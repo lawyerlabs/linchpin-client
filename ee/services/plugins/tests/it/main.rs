@@ -1382,6 +1382,23 @@ async fn startup_removes_a_key_that_is_plain_text() {
     assert_eq!(std::fs::read_to_string(mount.join("canlii")).unwrap(), "again-fake");
 }
 
+#[cfg(unix)]
+#[test]
+fn startup_keeps_other_files_when_the_vault_is_a_link_to_the_state_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    std::os::unix::fs::symlink(&state, state.join("plugin-keys")).unwrap();
+    std::fs::write(state.join("module-receipt"), "receipt").unwrap();
+    let (db, key) = (state.join("plugins.sqlite"), dir.path().join("vault-key/key"));
+    let open = || Service::open_with_folders(&db, Synthetic(Arc::new(Flags::default())), None, Some(&key)).is_ok();
+    assert!(open());
+    let size = std::fs::metadata(&db).unwrap().len();
+    assert!(size > 0 && open());
+    assert_eq!(std::fs::metadata(&db).unwrap().len(), size);
+    assert_eq!(std::fs::read_to_string(state.join("module-receipt")).unwrap(), "receipt");
+}
+
 #[tokio::test]
 async fn a_lost_vault_key_needs_the_plugin_key_again() {
     let mut f = Fixture::new();

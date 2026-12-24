@@ -18,7 +18,7 @@ use linchpin_plugin_contract::sha256_hex;
 use linchpin_sealed_store::{Cipher, StoreError, load_or_create_key, read_capped, remove_leftovers};
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -139,6 +139,15 @@ pub(crate) fn default_key_file(database: &Path) -> PathBuf {
     parent_of(database).join("plugin-vault.key")
 }
 
+/// True for `<sha256>-<sha256>`, the only names that `FileKeyVault::file` makes.
+fn is_record_name(path: &Path) -> bool {
+    let hash = |part: &str| part.len() == 64 && part.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.split_once('-'))
+        .is_some_and(|(package, secret)| hash(package) && hash(secret))
+}
+
 /// The file name is the hash of the package and the secret, so a record opens only in its own place.
 fn record_context(path: &Path) -> Vec<u8> {
     let mut context = b"linchpin-plugin-key-v1\0".to_vec();
@@ -185,10 +194,13 @@ impl FileKeyVault {
     /// Plain text is never accepted: a person who can write here but does not have the vault key could replace a key.
     pub(crate) fn check_records(&self) -> Outcome<()> {
         for path in self.entries()? {
-            if path.is_dir() || path.file_name().is_some_and(|name| name == "service.lock") || !has_content(&path)? {
+            // The folder can be a link to a folder with other files, so only names that this vault writes count.
+            if !is_record_name(&path) || path.is_dir() || !has_content(&path)? {
                 continue;
             }
-            if fs::read(&path).map_err(|_| Failure::Unavailable)?.first() != Some(&SEALED) {
+            let mut first = [0u8];
+            fs::File::open(&path).and_then(|mut file| file.read_exact(&mut first)).map_err(|_| Failure::Unavailable)?;
+            if first != [SEALED] {
                 remove_file(&path)?;
                 eprintln!("a plugin key that was not encrypted was removed: save the plugin key again");
             } else if self.read(&path)?.is_none() {
