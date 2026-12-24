@@ -20,6 +20,7 @@ on:
       - "assets/**"
       - "scripts/**"
       - "deploy/firm/Dockerfile*"
+      - "deploy/firm/backup/**"
       - "linchpin/contracts/draft/**"
       - ".github/workflows/dev-images.yml"
   pull_request:
@@ -27,6 +28,7 @@ on:
     paths:
       - "crates/canlii-plugin/Dockerfile*"
       - "deploy/firm/Dockerfile*"
+      - "deploy/firm/backup/**"
       - ".github/workflows/dev-images.yml"
   workflow_dispatch:
 
@@ -47,7 +49,7 @@ jobs:
       packages: write
     env:
       REGISTRY: ghcr.io/lawyerlabs/linchpin-dev
-      ROLES: app auth plugins draft canlii
+      ROLES: app auth plugins draft canlii share init backup
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,10 +69,22 @@ jobs:
         run: |
           for role in $ROLES; do
             image="$REGISTRY/$role:sha-$GITHUB_SHA"
-            program="$(docker image inspect --format '{{index .Config.Entrypoint 0}}' "$image")"
-            out="$(docker run --rm --network none --read-only --entrypoint ldd "$image" "$program" 2>&1)"
-            printf '%s\n%s\n' "$role: $program" "$out"
-            if grep -q 'not found\|No such file' <<< "$out"; then exit 1; fi
+            entry="$(docker image inspect --format '{{index .Config.Entrypoint 0}}' "$image")"
+            # init starts Python, which then runs other programs of the image.
+            others="$(docker run --rm --network none --read-only --entrypoint /bin/sh "$image" -c \
+              'for file in /opt/linchpin/bin/*; do if [ -f "$file" ]; then echo "$file"; fi; done')"
+            for program in $(printf '%s\n' "$entry" "$others" | sort -u); do
+              code=0
+              out="$(docker run --rm --network none --read-only --entrypoint ldd "$image" "$program" 2>&1)" || code=$?
+              printf '%s\n%s\n' "$role: $program" "$out"
+              if grep -q 'not found\|No such file' <<< "$out"; then exit 1; fi
+              if [ "$code" = 0 ]; then continue; fi
+              # A static program has no libraries to check. Docker gives 125 to 127 if it cannot start.
+              if ! grep -q 'not a dynamic executable' <<< "$out"; then exit 1; fi
+              code=0
+              timeout 30 docker run --rm --network none --read-only --entrypoint "$program" "$image" || code=$?
+              if [ "$code" -ge 124 ]; then exit 1; fi
+            done
           done
       - name: Publish
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/dev'

@@ -9,6 +9,9 @@ The workflow `.github/workflows/dev-images.yml` builds these images from `dev`. 
 | `ghcr.io/lawyerlabs/linchpin-dev/plugins` | Plugin service | `FILE` |
 | `ghcr.io/lawyerlabs/linchpin-dev/canlii` | CanLII backend | None. It uses environment variables. |
 | `ghcr.io/lawyerlabs/linchpin-dev/draft` | Draft service | `FILE` |
+| `ghcr.io/lawyerlabs/linchpin-dev/share` | Share service | See `deploy/compose/compose.desktop.yaml`. |
+| `ghcr.io/lawyerlabs/linchpin-dev/init` | Python, for the guided setup scripts | See `deploy/compose/compose.desktop.yaml`. |
+| `ghcr.io/lawyerlabs/linchpin-dev/backup` | Backup and restore | See `deploy/compose/compose.desktop.yaml`. |
 
 Tags:
 
@@ -17,11 +20,13 @@ Tags:
 
 ## Use in Compose
 
-[The test stack](../../deploy/compose/DEV.md) runs all five images, with configuration, credentials and a mail catcher.
+[The test stack](../../deploy/compose/DEV.md) runs the app, Auth, plugin service, Draft service and CanLII images, with configuration, credentials and a mail catcher.
 
 For your own Compose file: Auth's private address, the app, the plugin service and the Draft service all use loopback addresses, so they must share one network namespace. `deploy/compose/compose.dev.yaml` shows the images, commands and network.
 
-By default, all five images use user 10001. The plugin service and the CanLII backend must use the same user, because the key file is owner-only.
+The guided setup also uses `share`, `init` and `backup`. It does not use `canlii`. `linchpin-stack` does not install these images, because they are not signed.
+
+By default, all images use user 10001. The plugin service and the CanLII backend must use the same user, because the key file is owner-only.
 
 > **Warning:** The CanLII backend always uses the real CanLII address. A lookup needs separate approval, also with a synthetic key. The test stack blocks this address.
 
