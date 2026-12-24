@@ -27,6 +27,18 @@ An owner does these steps. The workflow publishes nothing before step 2.
 
 A published version never changes. To correct it, publish a new version.
 
+## Licences
+
+The image has these files in `/opt/linchpin/notices`:
+
+- Linchpin's own licences, `NOTICE`, `ATTRIBUTION.md`, and `EE-LICENSE` for the code from `ee/`.
+- `RUST-LIBRARIES-auth-server.txt` and `RUST-LIBRARIES-linchpin-app.txt`: each library, its version, source address and licence text.
+- `RUST-STANDARD-LIBRARY.html`, and the licence of the Geist font.
+
+Ubuntu keeps the licences of its own packages in `/usr/share/doc`.
+
+Each build makes the two library lists again from `Cargo.lock`. The build stops if a library has a licence that is not in `deploy/compose/licences/about.toml`. Follow `standards/licences.md` before you add one there.
+
 ## Check a download
 
 ```sh

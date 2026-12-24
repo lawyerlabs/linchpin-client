@@ -43,6 +43,11 @@ STOP AND START
 
 WARNING: "docker compose down -v" deletes all Linchpin data.
 
+LICENCES
+
+  Linchpin's licences are in this folder. The licences of all parts of the
+  image are inside it, in /opt/linchpin/notices and /usr/share/doc.
+
 CHECK THE DOWNLOAD (optional, needs the GitHub command line tool)
 
        "/home/romeshh/.local/bin/snip" run -- gh attestation verify linchpin-staff-@VERSION@.zip --repo lawyerlabs/linchpin-client
