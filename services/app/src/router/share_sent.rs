@@ -96,12 +96,12 @@ fn date_time(wire: &str) -> String {
 const SENT: &str = "/app/share/sent";
 
 /// The person's own shares, through the same proxy route the browser module's API uses.
-async fn own_shares(s: &AppState, headers: &HeaderMap) -> Result<List, Response> {
+async fn own_shares(s: &AppState, headers: &HeaderMap) -> Result<List, Box<Response>> {
     let reply = share_list(State(s.clone()), headers.clone()).await;
     if reply.status() != StatusCode::OK {
-        return Err(reply);
+        return Err(Box::new(reply));
     }
-    let unreadable = || StatusCode::BAD_GATEWAY.into_response();
+    let unreadable = || Box::new(StatusCode::BAD_GATEWAY.into_response());
     let body = axum::body::to_bytes(reply.into_body(), MAX_SHARE_LIST_BYTES).await.map_err(|_| unreadable())?;
     parse(&body).ok_or_else(unreadable)
 }
@@ -167,7 +167,7 @@ pub(super) async fn delete_confirm(State(s): State<AppState>, Path(id): Path<Str
     let shell = Shell::read(&s).await;
     let found = own_shares(&s, &headers)
         .await
-        .and_then(|list| list.rows.into_iter().find(|row| row.id == id).ok_or_else(|| StatusCode::NOT_FOUND.into_response()));
+        .and_then(|list| list.rows.into_iter().find(|row| row.id == id).ok_or_else(|| Box::new(StatusCode::NOT_FOUND.into_response())));
     let (status, body) = match found {
         Ok(row) => (
             StatusCode::OK,
