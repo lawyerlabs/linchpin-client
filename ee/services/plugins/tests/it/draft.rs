@@ -587,6 +587,7 @@ async fn startup_draft_faults_keep_external_plugins_and_make_draft_unavailable()
     w("c", &"c".repeat(64));
     w("ok", CRED_HEX);
     w("bad", "junk");
+    w("copy", &"a".repeat(64));
     let raw = manifest("1.0.0");
     std::fs::write(p("man"), &raw).unwrap();
     w("sig", &URL_SAFE_NO_PAD.encode(sign(&ak, &raw)));
@@ -644,6 +645,7 @@ async fn startup_draft_faults_keep_external_plugins_and_make_draft_unavailable()
     run("cred is directory", &r, &dr, "man", "sig", "sub", false).await;
     run("malformed cred", &r, &dr, "man", "sig", "bad", false).await;
     run("clash management", &r, &dr, "man", "sig", "m", false).await;
+    run("same value as management in another file", &r, &dr, "man", "sig", "copy", false).await;
     run("clash staff", &r, &dr, "man", "sig", "s", false).await;
     run("clash backend", &r, &dr, "man", "sig", "c", false).await;
     run("same path", &r, &r, "man", "sig", "ok", false).await;

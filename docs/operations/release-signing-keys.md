@@ -66,7 +66,7 @@ requires a separate key for its manifest. Draft is the only app plugin.
 | Id | `app-plugin-<yyyymmdd>-<first 4 bytes of sha256(public key), hex>` |
 | Private key | Owner's Bitwarden only. Never in GitHub, CI, a firm stack or this repository. |
 | Public key | Compiled into `ee/services/plugins`. No setting can change it. |
-| Signed files | The manifest and its signature are in this repository and ship in the plugin service image. |
+| Signed files | The manifest and its signature will be in this repository and ship in the plugin service image. |
 
 The owner signs by hand, because the manifest changes only when the firm must approve
 something new. A normal release does not change it and needs no new signature. A changed
