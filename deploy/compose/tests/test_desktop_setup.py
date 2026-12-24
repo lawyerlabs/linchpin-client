@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -110,12 +111,48 @@ class EmailSettingTests(unittest.TestCase):
             self.configure()
         self.assertEqual(self.configure(email="disabled"), "disabled")
 
-    def test_a_relay_can_be_added_later_but_never_replaced(self):
+    def passwords(self, name="AUTH"):
+        return {path.name: path.read_text() for path in getattr(desktop_setup, name).glob("smtp-password*")}
+
+    def test_a_relay_can_be_added_and_changed_but_not_turned_off(self):
         self.configure(email="disabled")
         self.assertEqual(self.configure(), "disabled")
         self.assertEqual(self.configure(smtp=self.SMTP), {"smtp": self.SMTP})
-        self.assertEqual(self.configure(smtp={**self.SMTP, "host": "other.invalid"}), {"smtp": self.SMTP})
-        self.assertEqual(self.configure(email="disabled"), {"smtp": self.SMTP})
+        other = {**self.SMTP, "host": "other.invalid"}
+        self.assertEqual(self.configure(smtp=other), {"smtp": other})
+        self.assertEqual(self.configure(), {"smtp": other})
+        self.assertEqual(self.configure(email="disabled"), {"smtp": other})
+
+    def test_a_changed_password_replaces_the_old_one_for_auth_and_sign(self):
+        first = self.configure(smtp={**self.SMTP, "username": "u", "password": "wrong"})
+        # An earlier stack uses this name. The app has its own copy.
+        for directory in (desktop_setup.AUTH, desktop_setup.APP):
+            (directory / "smtp-password").write_text("wrong")
+        first["smtp"]["password_file"] = "/instance/config/smtp-password"
+        for path, change in ((desktop_setup.AUTH / "auth.json", {"email_delivery": first}),
+                             (desktop_setup.APP / "app.json", {"sign": {"firm_origin": "x", "mail": first}})):
+            path.write_text(json.dumps({**json.loads(path.read_text()), **change}))
+        self.configure()
+        self.assertEqual(self.passwords(), {"smtp-password": "wrong"})
+
+        changed = self.configure(smtp={**self.SMTP, "username": "u", "password": "right"})
+        name = Path(changed["smtp"]["password_file"]).name
+        self.assertEqual(self.passwords(), {name: "right"})
+        self.assertEqual(self.passwords("APP"), {name: "right"})
+        sign = json.loads((desktop_setup.APP / "app.json").read_text())["sign"]
+        self.assertEqual(sign, {"firm_origin": "x", "mail": changed})
+
+        self.configure(smtp=self.SMTP)
+        self.assertEqual((self.passwords(), self.passwords("APP")), ({}, {}))
+
+    def test_refused_mail_settings_leave_the_working_ones(self):
+        working = self.configure(smtp={**self.SMTP, "username": "u", "password": "right"})
+        kept = self.passwords()
+        with mock.patch.object(desktop_setup, "check", side_effect=subprocess.CalledProcessError(1, "check")), \
+             self.assertRaises(subprocess.CalledProcessError):
+            self.configure(smtp={**self.SMTP, "host": "bad", "username": "u", "password": "new"})
+        self.assertEqual(self.passwords(), kept)
+        self.assertEqual(self.configure(), working)
 
     def test_an_earlier_stack_gets_a_sign_in_limit_for_each_device(self):
         self.configure(email="disabled")
@@ -284,6 +321,15 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(settings["smtp"], {
             "host": "smtp.example.invalid", "port": 587, "tls": "starttls",
             "from": "auth@example.invalid", "username": "auth", "password": 'p@ss"w\\ord'})
+
+    def test_mail_settings_change_only_on_request(self):
+        current = {"host": "old.invalid", "port": 587, "from": "a@example.invalid", "password_file": "/secret"}
+        with mock.patch("builtins.input", return_value=""), mock.patch("builtins.print") as shown:
+            self.assertEqual(desktop_setup.ask_new_mail(current), {})
+        self.assertIn("old.invalid", str(shown.mock_calls))
+        with mock.patch("builtins.input", side_effect=["y", "new.invalid", "", "b@example.invalid", ""]), \
+             mock.patch("builtins.print"):
+            self.assertEqual(desktop_setup.ask_new_mail(current)["smtp"]["host"], "new.invalid")
 
     def test_the_public_device_waits_for_funnel_and_can_be_left_for_later(self):
         ready = {"BackendState": "Running", "CertDomains": ["node-share.example.ts.net"], "Self": {"CapMap": None}}

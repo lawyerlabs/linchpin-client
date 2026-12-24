@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use craft_wordmodel::control::walk_controls;
+use craft_wordmodel::props::CharProps;
 use craft_wordmodel::{Block, Blocks, Document as Word, InlineObject, Paragraph, SectionProps};
 use linchpin_draft_contract::{BODY, Block as ContentBlock, BlockKind, Numbering, Piece, Resolved};
 
@@ -273,6 +274,42 @@ fn visible(p: &Paragraph) -> String {
     p.text.chars().filter(|c| *c != '\u{fffc}').collect()
 }
 
+/// The start and end of each Draft control and of each control in one, as places in the visible text.
+/// Ids and hidden bookmarks do not count, and neither does a control that staff put around them.
+fn control_boundaries(p: &Paragraph) -> Vec<(usize, Option<&str>)> {
+    let (mut out, mut depth) = (Vec::new(), 0usize);
+    for (i, (off, obj)) in p.objects_with_offsets().enumerate() {
+        let start = match obj {
+            InlineObject::ControlStart { control } if depth > 0 || draft_tag(&control.tag) => Some(control.tag.as_str()),
+            InlineObject::ControlEnd if depth > 0 => None,
+            _ => continue,
+        };
+        out.push((off - i * MARKER, start));
+        depth = if start.is_some() { depth + 1 } else { depth - 1 };
+    }
+    out
+}
+
+/// Whether a paragraph has the formatting that Draft wrote on it. It compares each character,
+/// because a save can split a run. A changed style or default of the document is not a change to
+/// the paragraph.
+fn same_format(p: &Paragraph, expected: &Paragraph, prompt: bool) -> bool {
+    // Word sets the spelling language on its own. Word and the editor give a placeholder a style of
+    // their own when they show it again.
+    let own = |c: &CharProps| CharProps {
+        style: c.style.clone().filter(|_| !prompt),
+        lang: None,
+        lang_ea: None,
+        lang_bidi: None,
+        no_proof: None,
+        ..c.clone()
+    };
+    let chars = |p: &Paragraph| -> Vec<CharProps> {
+        p.run_ranges().flat_map(|(range, props)| p.text[range].chars().filter(|c| *c != '\u{fffc}').map(move |_| own(props))).collect()
+    };
+    p.props == expected.props && own(&p.mark) == own(&expected.mark) && chars(p) == chars(expected)
+}
+
 /// The place of a content block in the file: its own paragraph, with the text that Draft wrote. A
 /// block without a tag counts only if exactly one paragraph has its text.
 fn locate(block: &ContentBlock, body: &[Arc<Block>], content: &Range<usize>, recs: &[Rec], saved: &Resolved) -> Option<usize> {
@@ -292,13 +329,16 @@ fn place(n: usize, located: &[Option<usize>], content: &Range<usize>) -> usize {
     if after.0 < before.0 { after.1 } else { before.1 }
 }
 
+/// Whether a list has the number format that Draft writes.
+fn draft_list(doc: &Word, num: u32, numbering: Numbering) -> bool {
+    let [(format, label), ..] = formats(numbering);
+    doc.numbering.level(num, 0).is_some_and(|l| l.format == format && l.text == label)
+}
+
 /// The list that numbers the paragraphs around a place, if it is one that Draft made.
 fn list_at(doc: &Word, at: usize, content: &Range<usize>, numbering: Numbering) -> Option<u32> {
-    let [(format, label), ..] = formats(numbering);
     let ours = |b: &Arc<Block>| match &**b {
-        Block::Para(p) => {
-            p.props.numbering.map(|n| n.num).filter(|num| doc.numbering.level(*num, 0).is_some_and(|l| l.format == format && l.text == label))
-        }
+        Block::Para(p) => p.props.numbering.map(|n| n.num).filter(|num| draft_list(doc, *num, numbering)),
         Block::Table(_) => None,
     };
     let heading = |b: &Arc<Block>| matches!(&**b, Block::Para(p) if p.props.style.as_deref().is_some_and(|s| s.starts_with("Heading")));
@@ -317,22 +357,56 @@ fn block_changes<'a>(
 ) -> Result<(BTreeSet<usize>, Added<'a>), Refused> {
     let template = &saved.document.template;
     let find = |b: &ContentBlock| if saved.values.blocks.contains(&b.slug) { locate(b, &doc.body, content, recs, saved.values) } else { None };
-    let located: Vec<Option<usize>> = template.blocks.iter().map(find).collect();
+    let mut located: Vec<Option<usize>> = template.blocks.iter().map(find).collect();
+    // Apply kept a paragraph for its formatting when staff took the block out. If staff select the
+    // block again, that paragraph is the block, unless some of its text is deleted.
+    for (n, block) in template.blocks.iter().enumerate() {
+        if !saved.values.blocks.contains(&block.slug) && values.blocks.contains(&block.slug) {
+            let kept = locate(block, &doc.body, content, recs, saved.values);
+            if !located.contains(&kept)
+                && kept.is_some_and(|at| matches!(&*doc.body[at], Block::Para(p) if p.run_ranges().all(|(_, r)| r.del.is_none())))
+            {
+                located[n] = kept;
+            }
+        }
+    }
     let mut removed: BTreeSet<usize> = BTreeSet::new();
     let mut added: Added = BTreeMap::new();
     let mut new_list: Option<u32> = None;
     for (n, block) in template.blocks.iter().enumerate() {
         match (saved.values.blocks.contains(&block.slug), values.blocks.contains(&block.slug)) {
             (true, false) => {
-                let Some(at) = located[n] else { continue };
+                let Some(at) = located[n] else {
+                    // Locked wording is in the file, so it is outside the content. It must not stay.
+                    if block.locked {
+                        return Err(Refused::new("block_changed", block.slug.clone()));
+                    }
+                    continue;
+                };
+                let Block::Para(p) = &*doc.body[at] else { continue };
                 // A comment, a tracked change or the end of a section would go with the block.
-                let section = matches!(&*doc.body[at], Block::Para(p) if p.section.is_some());
-                if section || has_more_than_text(&doc.body[at..=at]) {
+                if p.section.is_some() || has_more_than_text(&doc.body[at..=at]) {
                     return Err(Refused::new("block_changed", block.slug.clone()));
+                }
+                // A paragraph that staff only formatted is also theirs. Locked text never is.
+                if !block.locked {
+                    let list = p.props.numbering.map_or(0, |n| n.num);
+                    let expected = block_paragraph(block, Some(list), saved, saved.values, &mut Ids(0))?;
+                    let same_list = !block.numbered || draft_list(doc, list, template.numbering);
+                    if !same_list || !same_format(p, &expected, block.kind == BlockKind::Prompt) {
+                        // The paragraph stays, so a value that does not apply any more would too.
+                        if let Some(key) = block.fields().find(|key| !values.text.contains_key(*key)) {
+                            return Err(Refused::new("field_not_used", key));
+                        }
+                        continue;
+                    }
                 }
                 removed.insert(at);
             }
             (false, true) => {
+                if located[n].is_some() {
+                    continue;
+                }
                 let at = place(n, &located, content);
                 let here = added.entry(at).or_default();
                 let mut list = None;
@@ -431,20 +505,6 @@ pub fn apply(docx: &[u8], saved: &Input, values: &Resolved) -> Result<Vec<u8>, R
         }
     }
     let known_block_tags: HashSet<&str> = template.blocks.iter().filter_map(|b| b.tag.as_deref()).collect();
-    for rec in &recs {
-        let known = if let Some(name) = rec.tag.strip_prefix("part:") {
-            parts.iter().any(|p| p == name)
-        } else if let Some(key) = rec.tag.strip_prefix("field:") {
-            known_fields.contains(key)
-        } else if rec.tag.starts_with("fixed:") || rec.tag.starts_with("prompt:") {
-            known_block_tags.contains(rec.tag.as_str())
-        } else {
-            true
-        };
-        if draft_tag(&rec.tag) && !known {
-            return Err(Refused::new("unknown_tag", "file"));
-        }
-    }
 
     // Parts: missing and repeated for all parts first, then order and nesting.
     let mut ranges: BTreeMap<String, (usize, usize)> = BTreeMap::new();
@@ -506,16 +566,31 @@ pub fn apply(docx: &[u8], saved: &Input, values: &Resolved) -> Result<Vec<u8>, R
             return Err(Refused::new("block_repeated", block.slug.clone()));
         }
         let rec = found[0];
-        let expected = block_text(block, saved.values)?;
+        let expected = block_paragraph(block, None, saved, saved.values, &mut Ids(0))?;
         let actual = match (rec.start_top, rec.end_block, rec.end_top) {
             (true, Some(end), true) if end == rec.start_block => match doc.body.get(rec.start_block).map(|b| &**b) {
-                Some(Block::Para(p)) if !tracked_paragraph(p) => visible(p),
+                Some(Block::Para(p)) if !tracked_paragraph(p) => p,
                 _ => return Err(Refused::new("block_changed", block.slug.clone())),
             },
             _ => return Err(Refused::new("block_changed", block.slug.clone())),
         };
-        if actual != expected {
+        if visible(actual) != visible(&expected) || control_boundaries(actual) != control_boundaries(&expected) {
             return Err(Refused::new("block_changed", block.slug.clone()));
+        }
+    }
+
+    for rec in &recs {
+        let known = if let Some(name) = rec.tag.strip_prefix("part:") {
+            parts.iter().any(|p| p == name)
+        } else if let Some(key) = rec.tag.strip_prefix("field:") {
+            known_fields.contains(key)
+        } else if rec.tag.starts_with("fixed:") || rec.tag.starts_with("prompt:") {
+            known_block_tags.contains(rec.tag.as_str())
+        } else {
+            true
+        };
+        if draft_tag(&rec.tag) && !known {
+            return Err(Refused::new("unknown_tag", "file"));
         }
     }
 

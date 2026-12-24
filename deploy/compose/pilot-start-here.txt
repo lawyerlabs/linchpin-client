@@ -48,12 +48,50 @@ IF THE LINK EXPIRED (after 15 minutes)
 
        docker compose run --rm admin-link
 
+ADD OR CHANGE THE MAIL SERVER
+
+  WARNING: Keep a passkey that works. Setup does not send a test email.
+
+  1. Run the setup again. Answer "y" to the question about email:
+
+       docker compose run --rm init
+
+  2. Load the new settings:
+
+       docker compose restart auth app
+
+  3. Sign in with an emailed code to test them.
+
 STOP AND START
 
        docker compose stop
        docker compose up -d
 
 WARNING: "docker compose down -v" deletes all Linchpin data.
+
+IF LINCHPIN DOES NOT OPEN
+
+  1. See which parts run:
+
+       docker compose ps
+
+  2. Start the parts again:
+
+       docker compose restart
+
+  3. If it still does not open, read the last messages:
+
+       docker compose logs --tail 50 edge auth app
+
+  Tailscale signs a device out after a time, normally 180 days. To prevent
+  this, open https://login.tailscale.com/admin/machines and disable key expiry
+  for the Linchpin devices.
+
+NEWER VERSIONS
+
+  WARNING: Do not go back to an older version after you start a newer one.
+  A newer version can change the stored data. The older version then does not
+  start, and nobody can sign in until you start the newer version again.
 
 LICENCES
 
@@ -62,4 +100,4 @@ LICENCES
 
 CHECK THE DOWNLOAD (optional, needs the GitHub command line tool)
 
-       gh attestation verify linchpin-staff-@VERSION@.zip --repo lawyerlabs/linchpin-client
+       gh attestation verify linchpin-staff-@VERSION@.zip --repo lawyerlabs/linchpin-client --signer-workflow lawyerlabs/linchpin-client/.github/workflows/staff-pilot.yml

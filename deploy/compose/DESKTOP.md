@@ -119,10 +119,20 @@ Sign is in the image, but it stays off until this deployment is enrolled.
 If setup stops, run the same command again. It continues. If Auth initialization
 was interrupted, give the same administrator name and email.
 
-## Add email later
+## Add or change email
 
-Run `docker compose run --rm init` again and answer `y` to the email question.
-Then run `docker compose restart auth app`.
+**Warning:** Setup does not send a test email. Keep a passkey that works until
+you have signed in with an emailed code. Without it, wrong mail settings can
+stop your sign-in.
+
+1. Run `docker compose run --rm init` again.
+2. Answer `y` to the email question. Setup shows the mail server in use, but not
+   its password. Enter all the mail settings again.
+3. Run `docker compose restart auth app`.
+4. Sign in with an emailed code to test the settings.
+
+If Linchpin refuses the new settings, the earlier settings stay in use. Setup
+cannot turn email off again. The mail server must support STARTTLS.
 
 ## Update an earlier setup
 
@@ -152,8 +162,8 @@ docker compose exec edge tailscale --socket=/run/linchpin-tailscale/tailscaled.s
 docker compose exec share-edge tailscale --socket=/run/linchpin-tailscale/tailscaled.sock serve status
 ```
 
-The services `edge`, `auth`, `app`, `share-edge`, `share` and `share-manage`
-must be up. The second command must show `/` and `/app/` on the staff address,
+The services `net`, `edge`, `auth`, `app`, `share-edge`, `share` and
+`share-manage` must be up. The second command must show `/` and `/app/` on the staff address,
 with no Funnel. The third command must show `Funnel on`, and only `/s/`,
 `/v1/shares/` and `/assets/`. The stack opens no ports on this computer.
 

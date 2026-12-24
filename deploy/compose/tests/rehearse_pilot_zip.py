@@ -133,6 +133,11 @@ def main():
             compose(stack, "up", "-d")
             compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
             compose(stack, "exec", "-T", "share-edge", "python3", "-c", SHARE_PROBE)
+            # The staff device can restart alone, for example after a network fault. Compose would
+            # also restart the programs, so use Docker directly.
+            device = compose(stack, "ps", "-q", "edge").strip()
+            subprocess.run(["docker", "restart", "-t", "1", device], check=True, capture_output=True)
+            compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
             second = token(compose(stack, "run", "--rm", "admin-link"))
             logs = compose(stack, "logs")
             if first == second or first in logs or second in logs:

@@ -2,8 +2,8 @@
 
 It connects the Tailscale devices, asks for the settings, prepares the
 Docker-owned volumes, reuses the offline Auth bootstrap, sets up Share and
-prints the first administrator's link. A repeated run continues, or adds Share,
-Sign or the mail settings.
+prints the first administrator's link. A repeated run continues, adds Share or
+Sign, or adds or changes the mail settings.
 """
 
 import base64
@@ -204,6 +204,18 @@ def ask_mail():
           "and a lost passkey cannot be replaced.")
     if input("Set up email now? [y/N]: ").strip().lower() not in ("y", "yes"):
         return {"email": "disabled"}
+    return ask_relay()
+
+
+def ask_new_mail(smtp):
+    """Show the mail server in use, and ask for another one only if the person wants to change it."""
+    print(f"\nLinchpin sends mail from {smtp['from']} through {smtp['host']}, port {smtp['port']}.")
+    if input("Change the mail settings? [y/N]: ").strip().lower() not in ("y", "yes"):
+        return {}
+    return ask_relay()
+
+
+def ask_relay():
     smtp = {"host": ask("Mail server (SMTP host)"), "tls": "starttls"}
     while not (port := input("Port [587]: ").strip() or "587").isdecimal():
         print("The port must be a number.")
@@ -226,8 +238,8 @@ def guide():
     if not (APP / "auth-installation-id").is_file():
         settings["admin_name"] = ask("\nFirst administrator's name")
         settings["admin_email"] = ask("First administrator's email")
-    if not configured or json.loads(auth_config.read_text())["email_delivery"] == "disabled":
-        settings.update(ask_mail())
+    mail = json.loads(auth_config.read_text())["email_delivery"] if configured else "disabled"
+    settings.update(ask_mail() if mail == "disabled" else ask_new_mail(mail["smtp"]))
     print()
     configure(settings)
     if share_host:
@@ -262,9 +274,30 @@ def email_setting(settings):
         password = settings["smtp"].get("password")
         if not password:
             sys.exit("An SMTP password is required with an SMTP username.")
-        write(AUTH / "smtp-password", password.encode())
-        smtp.update(username=settings["smtp"]["username"], password_file="/instance/config/smtp-password")
+        # A new name for each password: the settings in use keep theirs until the new ones replace them.
+        name = f"smtp-password-{uuid.uuid4().hex}"
+        write(AUTH / name, password.encode())
+        smtp.update(username=settings["smtp"]["username"], password_file=f"/instance/config/{name}")
     return {"smtp": smtp}
+
+
+def password_name(mail):
+    """The name of the password file that a mail setting uses, or None."""
+    path = None if mail == "disabled" else mail["smtp"].get("password_file")
+    return Path(path).name if path else None
+
+
+def remove_old_passwords(directory, mail):
+    for path in directory.glob("smtp-password*"):
+        if path.name != password_name(mail):
+            path.unlink()
+
+
+def give_mail_to_sign(sign, mail):
+    """Give the app Auth's mail setting, with its own copy of the password."""
+    if (name := password_name(mail)) and (AUTH / name).is_file():
+        write(APP / name, (AUTH / name).read_bytes())
+    sign["mail"] = mail
 
 
 def check(value):
@@ -292,11 +325,16 @@ def configure(settings):
         renew_certificate(AUTH, "auth")
         for key in ("bind_address", "staff_bind_address"):
             move_listener(wanted, key)
-        # Only a stack that runs with email off takes a relay later.
-        if current["email_delivery"] == "disabled" and "smtp" in settings:
-            wanted["email_delivery"] = email_setting(settings)
-        if wanted != current:
-            check(wanted).replace(auth_config)
+        try:
+            # A repeated run never turns email off: that could lock people out.
+            if "smtp" in settings:
+                wanted["email_delivery"] = email_setting(settings)
+            if wanted != current:
+                check(wanted).replace(auth_config)
+                current = wanted
+        finally:
+            # After a refusal, this keeps the password in use and removes the new one.
+            remove_old_passwords(AUTH, current["email_delivery"])
     else:
         email = email_setting(settings)
         prepare_tls()
@@ -328,6 +366,7 @@ def configure(settings):
     # it finds its configuration, and it must not open the store before this point.
     if candidate:
         candidate.replace(auth_config)
+        remove_old_passwords(AUTH, email)
     # Firm details need a private writable directory. Without the hosted Sign
     # settings, this block turns nothing else on, and the app does not read module_dir.
     sign = {"module_dir": "/opt/linchpin/sign", "state_dir": str(APP_STATE)}
@@ -337,8 +376,14 @@ def configure(settings):
         wanted = {"sign": sign, **current}
         for key in ("listen", "auth_origin"):
             move_listener(wanted, key)
+        if "smtp" in settings and "mail" in wanted["sign"]:
+            wanted["sign"] = dict(wanted["sign"])
+            mail = json.loads(auth_config.read_text())["email_delivery"]
+            give_mail_to_sign(wanted["sign"], mail)
         if wanted != current:
             write_json(app_config, wanted)
+        if "mail" in wanted["sign"]:
+            remove_old_passwords(APP, wanted["sign"]["mail"])
     else:
         write_json(app_config, {
             "listen": f"{LOOPBACK}:7000",
@@ -480,9 +525,7 @@ def configure_sign():
     }
     mail = json.loads((AUTH / "auth.json").read_text())["email_delivery"]
     if mail != "disabled" and "mail" not in sign:
-        if (AUTH / "smtp-password").is_file():
-            write(APP / "smtp-password", (AUTH / "smtp-password").read_bytes())
-        sign["mail"] = mail
+        give_mail_to_sign(sign, mail)
     write_json(path, {**current, "sign": sign})
     print(f"\nSign is connected. Linchpin must add your firm before you can send. Give Linchpin this\n"
           f"deployment ID. It is not a secret:\n  {ids['deployment_id']}")

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use craft_wordmodel::control::ControlKind;
+use craft_wordmodel::numbering::ListKind;
 use craft_wordmodel::props::CharProps;
 use craft_wordmodel::{Block, Comment, ContentControl, Document as Word, InlineObject, Paragraph, PartKind, Revision, RevisionKind};
 use linchpin_draft_document::{Refused, apply, build};
@@ -23,6 +24,407 @@ fn changed(case: &Case) -> Case {
 fn run(case: &Case, new: &Case, doc: &Word) -> Result<Word, Refused> {
     let docx = craft_docx::write(doc).unwrap();
     apply(&docx, &case.input(&case.values()), &new.values()).map(|b| read(&b))
+}
+
+/// Remove a control's two markers, keeping all of its text and outer controls.
+pub(super) fn remove_control(p: &mut Paragraph, tag: &str) {
+    let mut open = Vec::new();
+    let mut remove = Vec::new();
+    for (off, obj) in p.objects_with_offsets() {
+        match obj {
+            InlineObject::ControlStart { control } => open.push((off, control.tag.as_str())),
+            InlineObject::ControlEnd => {
+                let (start, name) = open.pop().unwrap();
+                if name == tag {
+                    remove.extend([start, off]);
+                }
+            }
+            _ => {}
+        }
+    }
+    remove.sort_unstable();
+    for off in remove.into_iter().rev() {
+        p.delete(off, off + '\u{fffc}'.len_utf8()).unwrap();
+    }
+}
+
+#[test]
+fn a_missing_field_in_fixed_wording_is_refused() {
+    let case = Case::new("notice_of_motion");
+    let new = changed(&case);
+    let mut doc = case.built();
+    let at = position(&doc, "will make a motion");
+    let before = text(para(&mut doc, at));
+    remove_control(para(&mut doc, at), "field:moving_party");
+    assert_eq!(text(para(&mut doc, at)), before);
+    match run(&case, &new, &doc) {
+        Ok(mut after) => {
+            assert_eq!(text(para(&mut after, at)), before, "reproduction: Apply kept the old party");
+            panic!("Apply returned Ok with the old moving_party in fixed wording");
+        }
+        Err(e) => assert_eq!((e.code, e.at), ("block_changed", case.slug("opening"))),
+    }
+}
+
+#[test]
+fn a_formatting_only_staff_change_is_not_removed() {
+    for change in ["bold", "spacing", "mark", "level", "no number", "bullet"] {
+        let case = Case::new("notice_of_motion");
+        let mut new = Case::new("notice_of_motion");
+        new.kept.remove(&new.slug("costs"));
+        let mut doc = case.built();
+        let at = position(&doc, "The costs of this motion;");
+        let p = para(&mut doc, at);
+        match change {
+            "bold" => p.format(0, p.len(), &|c| c.bold = Some(true)).unwrap(),
+            "spacing" => p.props.space_after = Some(29.0),
+            "mark" => p.mark.italic = Some(true),
+            "level" => p.props.numbering.as_mut().unwrap().level = 1,
+            "no number" => p.props.numbering = None,
+            "bullet" => {
+                let num = Arc::make_mut(&mut doc.numbering).add_list(ListKind::Bullet);
+                para(&mut doc, at).props.numbering.as_mut().unwrap().num = num;
+            }
+            _ => unreachable!(),
+        }
+        let before = outside_parts(&doc);
+        let after = run(&case, &new, &doc).unwrap();
+        assert!(outside_parts(&after) == before, "{change}: staff formatting must stay");
+    }
+}
+
+#[test]
+fn a_kept_formatted_paragraph_is_not_added_again() {
+    let on = Case::new("notice_of_motion");
+    let mut off = Case::new("notice_of_motion");
+    off.kept.remove(&off.slug("costs"));
+    let mut doc = on.built();
+    let at = position(&doc, "The costs of this motion;");
+    let p = para(&mut doc, at);
+    p.format(0, p.len(), &|c| c.bold = Some(true)).unwrap();
+    let before = outside_parts(&doc);
+    for (from, to) in [(&on, &off), (&off, &on), (&on, &off)] {
+        doc = run(from, to, &doc).unwrap();
+        assert!(outside_parts(&doc) == before, "the one bold paragraph stays");
+    }
+}
+
+/// The notice of motion with and without its costs and pleadings. The pleadings come directly after
+/// the costs in the template, and are not closer to the evidence heading than to the relief.
+fn relief() -> (Case, Case) {
+    let case = || {
+        let mut case = Case::new("notice_of_motion");
+        let (costs, pleadings, affidavit) = (case.slug("costs"), case.slug("pleadings"), case.slug("affidavit"));
+        let blocks = &mut case.document.template.blocks;
+        let from = blocks.iter().position(|b| b.slug == pleadings).unwrap();
+        let block = blocks.remove(from);
+        let at = blocks.iter().position(|b| b.slug == costs).unwrap();
+        blocks.insert(at + 1, block);
+        case.kept.remove(&affidavit);
+        case.kept.insert(pleadings);
+        case.details.remove("affidavit_deponent");
+        case
+    };
+    let (on, mut off) = (case(), case());
+    off.kept.clear();
+    (on, off)
+}
+
+#[test]
+fn a_block_goes_after_the_kept_paragraph_before_it() {
+    let (on, off) = relief();
+    let mut doc = on.built();
+    let costs = position(&doc, "The costs of this motion;");
+    let p = para(&mut doc, costs);
+    p.format(0, p.len(), &|c| c.bold = Some(true)).unwrap();
+    let doc = run(&off, &on, &run(&on, &off, &doc).unwrap()).unwrap();
+    assert!(position(&doc, "The costs of this motion;") < position(&doc, "The pleadings;"));
+}
+
+#[test]
+fn a_kept_paragraph_with_a_tracked_deletion_is_added_again() {
+    let (on, off) = relief();
+    let mut doc = on.built();
+    let costs = position(&doc, "The costs of this motion;");
+    let p = para(&mut doc, costs);
+    p.format(0, p.len(), &|c| c.bold = Some(true)).unwrap();
+    let mut doc = run(&on, &off, &doc).unwrap();
+    doc.revisions.push(Revision::new(RevisionKind::Delete, "Synthetic", "2026-12-24T00:00:00Z"));
+    let costs = position(&doc, "The costs of this motion;");
+    let p = para(&mut doc, costs);
+    p.format(0, p.len(), &|c| c.del = Some(0)).unwrap();
+    let doc = run(&off, &on, &doc).unwrap();
+    assert_eq!(doc.body.iter().filter(|b| matches!(&***b, Block::Para(p) if text(p).contains("The costs of this motion;"))).count(), 2);
+}
+
+#[test]
+fn a_kept_paragraph_with_a_tracked_mark_is_not_added_again() {
+    let (on, off) = relief();
+    let mut doc = on.built();
+    let costs = position(&doc, "The costs of this motion;");
+    let p = para(&mut doc, costs);
+    p.format(0, p.len(), &|c| c.bold = Some(true)).unwrap();
+    let mut doc = run(&on, &off, &doc).unwrap();
+    doc.revisions.push(Revision::new(RevisionKind::Insert, "Synthetic", "2026-12-24T00:00:00Z"));
+    let costs = position(&doc, "The costs of this motion;");
+    para(&mut doc, costs).mark.ins = Some(0);
+    let doc = run(&off, &on, &doc).unwrap();
+    assert_eq!(doc.body.iter().filter(|b| matches!(&***b, Block::Para(p) if text(p).contains("The costs of this motion;"))).count(), 1);
+}
+
+#[test]
+fn moved_locked_wording_that_does_not_apply_is_refused() {
+    let (person, writing) = (motion("in_person"), motion("writing"));
+    let mut doc = person.built();
+    let at = position(&doc, "In person, at");
+    let moved = doc.body.remove(at);
+    doc.body.insert(0, moved);
+    let e = run(&person, &writing, &doc).map(drop).unwrap_err();
+    assert_eq!((e.code, e.at), ("block_changed", person.slug("in-person")));
+}
+
+#[test]
+fn fixed_wording_requires_the_original_control_boundaries_and_tags() {
+    let case = Case::new("notice_of_motion");
+    let new = changed(&case);
+    let good = case.built();
+    let at = position(&good, "will make a motion");
+    let mut failures = Vec::new();
+    for damage in ["missing", "relabelled", "unknown label", "swapped", "extra", "start moved", "end moved", "nested"] {
+        let mut doc = good.clone();
+        let p = para(&mut doc, at);
+        let before = text(p);
+        let (start, control) = p
+            .objects_with_offsets()
+            .find_map(|(off, o)| match o {
+                InlineObject::ControlStart { control } if control.tag == "field:moving_party" => Some((off, (**control).clone())),
+                _ => None,
+            })
+            .unwrap();
+        let end = p.objects_with_offsets().find(|(off, o)| *off > start && matches!(o, InlineObject::ControlEnd)).unwrap().0;
+        let marker = '\u{fffc}'.len_utf8();
+        match damage {
+            "missing" => remove_control(p, "field:moving_party"),
+            "relabelled" | "unknown label" | "swapped" => {
+                for obj in &mut p.objects {
+                    if let InlineObject::ControlStart { control } = obj {
+                        if control.tag == "field:moving_party" {
+                            control.tag = if damage == "unknown label" { "field:unknown" } else { "field:hearing_time" }.into();
+                        } else if damage == "swapped" && control.tag == "field:hearing_time" {
+                            control.tag = "field:moving_party".into();
+                        }
+                    }
+                }
+            }
+            "extra" | "nested" => {
+                let off = if damage == "extra" { end + marker } else { start + marker };
+                let close = if damage == "extra" { off } else { end };
+                p.insert_object(close, InlineObject::ControlEnd, &CharProps::default()).unwrap();
+                p.insert_object(off, InlineObject::ControlStart { control: Box::new(control) }, &CharProps::default()).unwrap();
+            }
+            "start moved" => {
+                p.delete(start, start + marker).unwrap();
+                p.insert_object(start - 1, InlineObject::ControlStart { control: Box::new(control) }, &CharProps::default()).unwrap();
+            }
+            "end moved" => {
+                p.delete(end, end + marker).unwrap();
+                p.insert_object(end + 1, InlineObject::ControlEnd, &CharProps::default()).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(text(p), before, "{damage} changes only controls");
+        let result = run(&case, &new, &doc).map(drop).map_err(|e| (e.code, e.at));
+        if result != Err(("block_changed", case.slug("opening"))) {
+            failures.push((damage, result));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn layout_rebuild_restores_missing_field_markers_with_new_values() {
+    let case = Case::new("affidavit");
+    let new = changed(&case);
+    let mut doc = case.built();
+    let mut removed = 0;
+    fn strip(block: &mut Block, removed: &mut usize) {
+        match block {
+            Block::Para(p) => {
+                let tags: Vec<_> = p
+                    .objects
+                    .iter()
+                    .filter_map(|o| match o {
+                        InlineObject::ControlStart { control } if control.tag.starts_with("field:") => Some(control.tag.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                for tag in tags {
+                    remove_control(p, &tag);
+                    *removed += 1;
+                }
+            }
+            Block::Table(t) => {
+                for b in t.rows.iter_mut().flat_map(|r| &mut r.cells).flat_map(|c| &mut c.blocks) {
+                    strip(Arc::make_mut(b), removed);
+                }
+            }
+        }
+    }
+    // Remove fields only from layout parts, including their table cells.
+    let mut in_part = false;
+    for b in &mut doc.body {
+        let (starts, ends) = match &**b {
+            Block::Para(p) => (
+                p.objects.iter().any(|o| matches!(o, InlineObject::ControlStart { control } if control.tag.starts_with("part:"))),
+                p.objects.iter().filter(|o| matches!(o, InlineObject::ControlEnd)).count()
+                    > p.objects.iter().filter(|o| matches!(o, InlineObject::ControlStart { .. })).count(),
+            ),
+            _ => (false, false),
+        };
+        in_part |= starts;
+        if in_part {
+            strip(Arc::make_mut(b), &mut removed);
+        }
+        if ends {
+            in_part = false;
+        }
+    }
+    assert!(removed > 0);
+    let after = run(&case, &new, &doc).unwrap();
+    let rebuilt = run(&case, &new, &case.built()).unwrap();
+    let fields = |doc: &Word| controls(doc).into_iter().map(|(c, t)| (c.tag, t)).collect::<Vec<_>>();
+    assert_eq!(fields(&after), fields(&rebuilt));
+}
+
+#[test]
+fn a_kept_staff_paragraph_without_field_markers_keeps_its_old_text() {
+    let case = Case::new("affidavit");
+    let mut new = changed(&case);
+    new.details.insert("source_name".into(), json!("Replacement Source"));
+    for prompt in [false, true] {
+        let mut doc = case.built();
+        let at = position(&doc, "Synthetic Source");
+        if prompt {
+            let mut control = controls(&doc).into_iter().find(|(c, _)| c.tag == "prompt:facts").unwrap().0;
+            control.showing_placeholder = false;
+            control.temporary = false;
+            let p = para(&mut doc, at);
+            p.insert_object(0, InlineObject::ControlStart { control: Box::new(control) }, &CharProps::default()).unwrap();
+            p.push_object(InlineObject::ControlEnd, &CharProps::default());
+        }
+        let before = text(para(&mut doc, at));
+        remove_control(para(&mut doc, at), "field:source_name");
+        let mut after = run(&case, &new, &doc).unwrap();
+        assert_eq!(text(para(&mut after, at)), before, "prompt: {prompt}");
+        assert!(tagged(&after, "field:source_name").is_empty());
+    }
+}
+
+/// The changes that a save in Word can make when staff change nothing: new control ids, `rsid`
+/// attributes, runs split in two, a spelling language and more document defaults.
+pub(super) fn word_save(docx: &[u8]) -> Word {
+    let mut xml = String::from_utf8(craft_docx::write_flat(&read(docx)).unwrap()).unwrap();
+    for (from, to) in [
+        ("<w:id w:val=\"", "<w:id w:val=\"9"),
+        ("<w:p>", "<w:p w:rsidR=\"00112233\" w:rsidRPr=\"44556677\"><w:proofErr w:type=\"spellStart\"/>"),
+        ("w:hAnsi=\"Times New Roman\"/>", "w:hAnsi=\"Times New Roman\" w:eastAsia=\"Times New Roman\" w:cs=\"Times New Roman\"/>"),
+        ("<w:lang w:val=\"en-CA\"/>", "<w:lang w:val=\"en-CA\" w:eastAsia=\"en-US\" w:bidi=\"ar-SA\"/>"),
+    ] {
+        assert!(xml.contains(from), "{from}");
+        xml = xml.replace(from, to);
+    }
+    let run = "<w:r><w:t xml:space=\"preserve\">";
+    let mut pieces = xml.split(run);
+    let mut out = pieces.next().unwrap().to_string();
+    for piece in pieces {
+        out += run;
+        let first = piece.chars().next().unwrap();
+        if !matches!(first, '&' | '<') {
+            out.push(first);
+            out += "</w:t></w:r><w:r w:rsidR=\"00112233\"><w:rPr><w:noProof/><w:lang w:val=\"en-US\"/></w:rPr><w:t xml:space=\"preserve\">";
+        }
+        out += &piece[if matches!(first, '&' | '<') { 0 } else { first.len_utf8() }..];
+    }
+    craft_docx::read_xml(out.as_bytes()).unwrap()
+}
+
+#[test]
+fn a_changed_document_style_or_restored_prompt_is_not_a_changed_paragraph() {
+    let mut case = Case::new("statement_of_claim");
+    case.kept.insert(case.slug("detail"));
+    let mut new = Case::new("statement_of_claim");
+    new.kept.remove(&new.slug("interest"));
+    let mut doc = case.built();
+    Arc::make_mut(&mut doc.styles).default_chr.size = Some(13.0);
+    let at = position(&doc, "Give the details.");
+    let p = para(&mut doc, at);
+    p.format(0, p.len(), &|c| c.style = Some("PlaceholderText".into())).unwrap();
+    let after = run(&case, &new, &doc).unwrap();
+    let all: String = paragraphs(&after.body).iter().map(text).collect();
+    assert!(!all.contains("interest at") && !all.contains("Give the details."));
+}
+
+/// Its value does not apply any more, and without the markers nothing else would show that it stays.
+#[test]
+fn a_formatted_paragraph_with_a_value_that_does_not_apply_is_refused() {
+    let case = Case::new("notice_of_motion");
+    let mut new = Case::new("notice_of_motion");
+    new.kept.remove(&new.slug("affidavit"));
+    for markers in [true, false] {
+        let mut doc = case.built();
+        let at = position(&doc, "The affidavit of");
+        let p = para(&mut doc, at);
+        p.format(0, p.len(), &|c| c.bold = Some(true)).unwrap();
+        if !markers {
+            remove_control(p, "field:affidavit_deponent");
+        }
+        let e = run(&case, &new, &doc).map(drop).unwrap_err();
+        assert_eq!((e.code, e.at.as_str()), ("field_not_used", "affidavit_deponent"), "markers: {markers}");
+    }
+}
+
+/// A field with no value yet has no text, so only its markers show that it is beside the wording.
+#[test]
+fn an_empty_field_beside_fixed_wording_is_refused() {
+    let mut case = Case::new("notice_of_motion");
+    case.details.remove("affidavit_deponent");
+    let mut doc = case.built();
+    let control = controls(&doc).into_iter().find(|(c, _)| c.tag == "field:affidavit_deponent").unwrap().0;
+    let at = position(&doc, "THE MOTION IS FOR");
+    let p = para(&mut doc, at);
+    p.push_object(InlineObject::ControlStart { control: Box::new(control) }, &CharProps::default());
+    p.push_object(InlineObject::ControlEnd, &CharProps::default());
+    let e = run(&case, &Case::new("notice_of_motion"), &doc).map(drop).unwrap_err();
+    assert_eq!((e.code, e.at), ("block_changed", case.slug("relief")));
+}
+
+#[test]
+fn a_tracked_change_stops_the_removal_of_its_paragraph() {
+    let case = Case::new("notice_of_motion");
+    let mut new = Case::new("notice_of_motion");
+    new.kept.remove(&new.slug("costs"));
+    let mut doc = case.built();
+    doc.revisions.push(Revision::new(RevisionKind::Delete, "Synthetic", "2026-12-23T00:00:00Z"));
+    let at = position(&doc, "The costs of this motion;");
+    let p = para(&mut doc, at);
+    p.format(0, p.len(), &|c| c.del = Some(0)).unwrap();
+    let e = run(&case, &new, &doc).map(drop).unwrap_err();
+    assert_eq!((e.code, e.at), ("block_changed", case.slug("costs")));
+}
+
+#[test]
+fn a_staff_control_around_fixed_wording_is_kept() {
+    let case = Case::new("notice_of_motion");
+    let new = changed(&case);
+    let mut doc = case.built();
+    let at = position(&doc, "will make a motion");
+    let mut control = ContentControl::new(ControlKind::RichText);
+    (control.tag, control.block) = ("client note".into(), true);
+    para(&mut doc, at).insert_object(0, InlineObject::ControlStart { control: Box::new(control) }, &CharProps::default()).unwrap();
+    para(&mut doc, at + 1).push_object(InlineObject::ControlEnd, &CharProps::default());
+    let after = run(&case, &new, &doc).unwrap();
+    assert_eq!(tagged(&after, "client note").len(), 1);
+    assert_eq!(tagged(&after, "field:moving_party"), [new.values().text["moving_party"].clone()]);
 }
 
 /// Top-level blocks that are not in a layout part, after one save.

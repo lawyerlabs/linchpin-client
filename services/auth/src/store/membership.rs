@@ -17,6 +17,7 @@
 
 use super::{
     Store, UserRecord,
+    admission::MAX_LINKED_OWNERS,
     challenge::{authorize_session_tx, lookup_and_slide_session},
     user_from_row,
 };
@@ -34,13 +35,14 @@ fn users(conn: &rusqlite::Connection) -> Result<Vec<UserRecord>, AuthError> {
     rows.collect::<Result<Vec<_>, _>>().map_err(AuthError::from)
 }
 
-fn links_for_owner(conn: &rusqlite::Connection, owner_id: &str) -> Result<Vec<MemberLink>, AuthError> {
-    let mut stmt = conn.prepare(
-        "SELECT ml.caller_id, u.display_name, u.email, ml.created_at \
-         FROM member_links ml JOIN users u ON u.id = ml.caller_id \
-         WHERE ml.owner_id = ?1 AND ml.revoked_at IS NULL \
-         ORDER BY ml.created_at, ml.id",
-    )?;
+fn links_for_owner_in(conn: &rusqlite::Connection, table: &str, owner_id: &str) -> Result<Vec<MemberLink>, AuthError> {
+    // Table is a fixed internal literal ("member_links" or "draft_links").
+    let mut stmt = conn.prepare(&format!(
+        "SELECT l.caller_id, u.display_name, u.email, l.created_at \
+         FROM {table} l JOIN users u ON u.id = l.caller_id \
+         WHERE l.owner_id = ?1 AND l.revoked_at IS NULL \
+         ORDER BY l.created_at, l.id"
+    ))?;
     let rows = stmt.query_map(params![owner_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
     rows.collect::<Result<Vec<_>, _>>().map_err(AuthError::from)
 }
@@ -181,11 +183,35 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    /// Grants a Draft link so `caller_id` may act for `owner_id` on the
+    /// draft:staff audience only. Idempotent, as `grant_member_link`.
+    pub fn grant_draft_link(&mut self, proof: ActorProof<'_>, caller_id: &str, owner_id: &str) -> Result<(), AuthError> {
+        self.grant_link_in(proof, caller_id, owner_id, "draft_links", "draft_link")
+    }
+
+    pub fn revoke_draft_link(&mut self, proof: ActorProof<'_>, caller_id: &str, owner_id: &str) -> Result<(), AuthError> {
+        self.revoke_link_in(proof, caller_id, owner_id, "draft_links", "draft_link")
+    }
+
+    pub fn list_draft_links(&mut self, proof: ActorProof<'_>, owner_id: &str) -> Result<Vec<MemberLink>, AuthError> {
+        let now = self.clock.now();
+        let key = Zeroizing::new(self.hmac_key.clone());
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        authorize_admin_proof(&tx, &key, proof, now)?;
+        let links = links_for_owner_in(&tx, "draft_links", owner_id)?;
+        tx.commit()?;
+        Ok(links)
+    }
+
     /// Grants a member-to-member auth link so `caller_id` may act for
     /// `owner_id` on the sign:staff audience. Idempotent: a live link already
     /// exists → no-op (the link's created_by and created_at are not updated).
     /// Self-links and links to inactive or non-firm users are refused.
     pub fn grant_member_link(&mut self, proof: ActorProof<'_>, caller_id: &str, owner_id: &str) -> Result<(), AuthError> {
+        self.grant_link_in(proof, caller_id, owner_id, "member_links", "member_link")
+    }
+
+    fn grant_link_in(&mut self, proof: ActorProof<'_>, caller_id: &str, owner_id: &str, table: &str, event: &str) -> Result<(), AuthError> {
         if caller_id == owner_id {
             return Err(AuthError::SelfLink);
         }
@@ -203,22 +229,41 @@ impl Store {
                 return Err(AuthError::UserNotFound);
             }
         }
+        // Draft grants are capped per caller (the linked-owners reply cap):
+        // refuse a NEW live link once the caller already holds the maximum.
+        // An already-live pair is an idempotent regrant and is not capped.
+        if table == "draft_links" {
+            let existing: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM draft_links WHERE caller_id = ?1 AND owner_id = ?2 AND revoked_at IS NULL",
+                params![caller_id, owner_id],
+                |r| r.get(0),
+            )?;
+            if existing == 0 {
+                let live: i64 =
+                    tx.query_row("SELECT COUNT(*) FROM draft_links WHERE caller_id = ?1 AND revoked_at IS NULL", params![caller_id], |r| r.get(0))?;
+                if live as usize >= MAX_LINKED_OWNERS {
+                    return Err(AuthError::DraftLinkLimitReached);
+                }
+            }
+        }
         // INSERT OR IGNORE: the partial unique index covers only live rows, so
         // a previously-revoked pair inserts a fresh row; an already-live pair
         // is silently skipped (idempotent grant).
         tx.execute(
-            "INSERT OR IGNORE INTO member_links (id, caller_id, owner_id, firm_id, created_by, created_at) \
-             VALUES (?1, ?2, ?3, 'firm', ?4, ?5)",
+            &format!(
+                "INSERT OR IGNORE INTO {table} (id, caller_id, owner_id, firm_id, created_by, created_at) \
+             VALUES (?1, ?2, ?3, 'firm', ?4, ?5)"
+            ),
             params![id, caller_id, owner_id, actor, now],
         )?;
         // Only write an audit row when a row was actually inserted.
         let was_inserted: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM member_links WHERE caller_id = ?1 AND owner_id = ?2 AND id = ?3",
+            &format!("SELECT COUNT(*) FROM {table} WHERE caller_id = ?1 AND owner_id = ?2 AND id = ?3"),
             params![caller_id, owner_id, id],
             |r| r.get(0),
         )?;
         if was_inserted == 1 {
-            write_link_audit(&tx, now, "member_link_granted", &actor, owner_id, caller_id)?;
+            write_link_audit(&tx, now, &format!("{event}_granted"), &actor, owner_id, caller_id, (table == "draft_links").then_some(id.as_str()))?;
         }
         tx.commit()?;
         Ok(())
@@ -228,16 +273,30 @@ impl Store {
     /// no live link exists (idempotent revoke). The audit event is only written
     /// when a row was actually changed.
     pub fn revoke_member_link(&mut self, proof: ActorProof<'_>, caller_id: &str, owner_id: &str) -> Result<(), AuthError> {
+        self.revoke_link_in(proof, caller_id, owner_id, "member_links", "member_link")
+    }
+
+    fn revoke_link_in(&mut self, proof: ActorProof<'_>, caller_id: &str, owner_id: &str, table: &str, event: &str) -> Result<(), AuthError> {
         let now = self.clock.now();
         let key = Zeroizing::new(self.hmac_key.clone());
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let actor = authorize_admin_proof(&tx, &key, proof, now)?;
+        let link_id: Option<String> = if table == "draft_links" {
+            tx.query_row(
+                "SELECT id FROM draft_links WHERE caller_id = ?1 AND owner_id = ?2 AND revoked_at IS NULL",
+                params![caller_id, owner_id],
+                |r| r.get(0),
+            )
+            .optional()?
+        } else {
+            None
+        };
         let changed = tx.execute(
-            "UPDATE member_links SET revoked_at = ?3 WHERE caller_id = ?1 AND owner_id = ?2 AND revoked_at IS NULL",
+            &format!("UPDATE {table} SET revoked_at = ?3 WHERE caller_id = ?1 AND owner_id = ?2 AND revoked_at IS NULL"),
             params![caller_id, owner_id, now],
         )?;
         if changed > 0 {
-            write_link_audit(&tx, now, "member_link_revoked", &actor, owner_id, caller_id)?;
+            write_link_audit(&tx, now, &format!("{event}_revoked"), &actor, owner_id, caller_id, link_id.as_deref())?;
         }
         tx.commit()?;
         Ok(())
@@ -246,7 +305,7 @@ impl Store {
     /// All live links whose owner is `owner_id`, for the admin page. Each entry
     /// is (caller_id, caller display_name, caller email, created_at).
     pub fn list_member_links_for_owner(&self, owner_id: &str) -> Result<Vec<MemberLink>, AuthError> {
-        links_for_owner(&self.conn, owner_id)
+        links_for_owner_in(&self.conn, "member_links", owner_id)
     }
 
     /// Admin-authorized `list_member_links_for_owner` for internal/service callers.
@@ -255,7 +314,7 @@ impl Store {
         let key = Zeroizing::new(self.hmac_key.clone());
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         authorize_admin_proof(&tx, &key, proof, now)?;
-        let links = links_for_owner(&tx, owner_id)?;
+        let links = links_for_owner_in(&tx, "member_links", owner_id)?;
         tx.commit()?;
         Ok(links)
     }
@@ -379,10 +438,18 @@ fn write_audit(tx: &rusqlite::Transaction<'_>, now: i64, event: &str, actor: &st
 }
 
 /// A link audit row: the administrator, the owner and the caller.
-fn write_link_audit(tx: &rusqlite::Transaction<'_>, now: i64, event: &str, actor: &str, owner: &str, caller: &str) -> Result<(), AuthError> {
+fn write_link_audit(
+    tx: &rusqlite::Transaction<'_>,
+    now: i64,
+    event: &str,
+    actor: &str,
+    owner: &str,
+    caller: &str,
+    link_id: Option<&str>,
+) -> Result<(), AuthError> {
     tx.execute(
-        "INSERT INTO audit_events (at, event, outcome, actor_id, subject_id, related_id) VALUES (?1, ?2, 'succeeded', ?3, ?4, ?5)",
-        params![now, event, actor, owner, caller],
+        "INSERT INTO audit_events (at, event, outcome, actor_id, subject_id, related_id, link_id) VALUES (?1, ?2, 'succeeded', ?3, ?4, ?5, ?6)",
+        params![now, event, actor, owner, caller, link_id],
     )?;
     Ok(())
 }
