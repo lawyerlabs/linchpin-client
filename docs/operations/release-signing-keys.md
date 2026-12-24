@@ -66,7 +66,7 @@ requires a separate key for its manifest. Draft is the only app plugin.
 | Id | `app-plugin-<yyyymmdd>-<first 4 bytes of sha256(public key), hex>` |
 | Private key | Owner's Bitwarden only. Never in GitHub, CI, a firm stack or this repository. |
 | Public key | Compiled into `ee/services/plugins`. No setting can change it. |
-| Signed files | The manifest and its signature will be in this repository and ship in the plugin service image. |
+| Signed files | The manifest and its signature are in `ee/services/plugins/draft-package/` and ship in the plugin service image at `/opt/linchpin/draft-package/`. |
 
 The owner signs by hand, because the manifest changes only when the firm must approve
 something new. A normal release does not change it and needs no new signature. A changed
@@ -75,8 +75,17 @@ staff of that firm cannot use Draft.
 
 **First key.** The private key is only in the owner's Bitwarden since 2026-12-23. An agent
 made it on the development server at the owner's request, and the server copy was deleted.
-No signed manifest exists yet, so Draft stays unavailable until one ships and verifies
-against this public key.
+
+**Sign.** Run this from the repository root. Paste the seed from Bitwarden, then press Enter.
+The seed does not show, and it does not enter the shell history:
+
+    (cd deploy/firm/release-signer && go build -o /dev/shm/release-signer .) && \
+    (read -rs LINCHPIN_RELEASE_SIGNING_KEY; export LINCHPIN_RELEASE_SIGNING_KEY; \
+      /dev/shm/release-signer -app-plugin -key-id app-plugin-20261223-f1f677a0 \
+      ee/services/plugins/draft-package/manifest.json > ee/services/plugins/draft-package/manifest.sig)
+
+`the_shipped_manifest_verifies_with_the_operator_key` checks the result. The signer adds no
+newline, and the service refuses a signature file that has one.
 
 **Rotate.** Make a new key, sign the same manifest bytes, and replace the public key and the
 signature in one release. The manifest digest does not change, so firms do not approve again.
