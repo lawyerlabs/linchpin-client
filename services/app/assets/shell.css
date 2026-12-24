@@ -388,7 +388,8 @@ td.draft-actions form { display: inline-block; margin-inline-end: 8px; }
 #draft-apply { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--text-on-strong); font-weight: 600; }
 #draft-fields[hidden] { display: none; }
 #draft-fields .product-preview { display: flex; flex-direction: column; height: 100dvh; min-height: 0; }
-#draft-canvas { position: relative; flex: 1; min-height: 20rem; }
+/* The text field of the editor follows the cursor, also below the window. */
+#draft-canvas { position: relative; overflow: clip; flex: 1; min-height: 20rem; }
 #draft-canvas[hidden] { display: none; }
 #draft-loading { position: absolute; inset: 40% 16px auto; margin: 0; text-align: center; pointer-events: none; }
 #wordcraft_canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; max-width: none; }

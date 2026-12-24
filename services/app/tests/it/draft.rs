@@ -228,6 +228,7 @@ impl Desk {
         let body = self.create_form(owner, &proceeding).await;
         let page = self.post_form("/app/draft/new", body).await;
         page.says(200, "id=\"draft-editor\"");
+        page.says(200, "class=\"strip-item-tools\"");
         page
     }
 }
@@ -406,7 +407,8 @@ async fn a_repeated_form_creates_one_item_and_the_way_out_works() {
     let body = desk.create_form(ADA, &proceeding).await;
     let page = desk.post_form("/app/draft/new", body.clone()).await;
     let id = data(&page, "id").to_owned();
-    desk.post_form("/app/draft/new", body).await.says(200, "This was already saved.");
+    let again = desk.post_form("/app/draft/new", body.clone()).await;
+    assert_eq!((again.status, data(&again, "id")), (StatusCode::OK, id.as_str()), "a reload opens the same document");
     assert_eq!(desk.calls("documents/create").len(), 1);
 
     let ask = desk.post("/app/draft/delete", &[("kind", "document"), ("id", &id)]).await;
@@ -416,6 +418,7 @@ async fn a_repeated_form_creates_one_item_and_the_way_out_works() {
     let item = [("kind", "document"), ("id", id.as_str()), ("owner", ADA)];
     let sure = [&item[..], &[("confirm", confirm.as_str())]].concat();
     desk.post("/app/draft/delete/confirm", &sure).await.says(200, "Deleted items");
+    desk.post_form("/app/draft/new", body).await.says(200, "This was already saved.");
     desk.post("/app/draft/delete/confirm", &sure).await.says(409, "Nothing was changed by this request.");
     assert_eq!(desk.calls("documents/delete").len(), 1);
     let back = desk.post("/app/draft/recover", &item).await;
@@ -505,6 +508,9 @@ async fn the_editor_calls_save_apply_and_report_a_conflict() {
     let saved = desk.api("save", &tag, JSON, save.clone()).await;
     assert_eq!((saved.status, saved.json()["revision"].clone()), (StatusCode::OK, json!(2)));
     assert_eq!(saved.header("cache-control"), "no-store");
+    let list = saved.json()["versions"].as_str().unwrap().to_owned();
+    assert!(list.contains("data-draft-restore=\"1\"") && !list.contains("Time not known"), "{list}");
+    assert_eq!(desk.api("open", &tag, JSON, json!({"id": id, "version": null, "read_only": false}).to_string()).await.json()["versions"], list);
     let late = desk.api("save", &tag, JSON, save).await;
     assert_eq!((late.status, late.json()["error"].clone()), (StatusCode::CONFLICT, json!("conflict")));
     // The first version is in the list now, and has its own page and file.

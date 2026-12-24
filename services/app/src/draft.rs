@@ -92,8 +92,9 @@ impl Menu {
 }
 
 /// Lets a browser send a create form only once, so a page reload does not make a second document.
+/// It also keeps which document the form made, so the reload opens that document again.
 #[derive(Default)]
-pub struct Once(Mutex<HashMap<String, Instant>>);
+pub struct Once(Mutex<HashMap<String, (Instant, Option<String>)>>);
 
 impl Once {
     const KEPT: Duration = Duration::from_secs(24 * 60 * 60);
@@ -113,12 +114,27 @@ impl Once {
         }
         let mut spent = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if spent.len() >= Self::MOST {
-            spent.retain(|_, at| at.elapsed() < Self::KEPT);
+            spent.retain(|_, (at, _)| at.elapsed() < Self::KEPT);
             if spent.len() >= Self::MOST {
                 return false;
             }
         }
-        spent.insert(token.to_owned(), Instant::now()).is_none()
+        if spent.contains_key(token) {
+            return false;
+        }
+        spent.insert(token.to_owned(), (Instant::now(), None));
+        true
+    }
+
+    /// The form with this token made this document.
+    pub fn made(&self, token: &str, id: &str) {
+        if let Some((_, made)) = self.0.lock().unwrap_or_else(|e| e.into_inner()).get_mut(token) {
+            *made = Some(id.to_owned());
+        }
+    }
+
+    pub fn made_by(&self, token: &str) -> Option<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).get(token)?.1.clone()
     }
 
     /// The request did nothing, so the same form can be sent again.
@@ -219,6 +235,9 @@ mod tests {
         let once = Once::default();
         let token = once.issue().unwrap();
         assert!(once.spend(&token) && !once.spend(&token));
+        assert_eq!(once.made_by(&token), None);
+        once.made(&token, "a");
+        assert_eq!((once.spend(&token), once.made_by(&token).as_deref()), (false, Some("a")));
         once.give_back(&token);
         assert!(once.spend(&token));
         assert!(!once.spend(""));

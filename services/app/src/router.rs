@@ -2209,7 +2209,12 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
         FirmName::Unavailable => "<p class=\"firm-name\">Firm name unavailable</p>".to_owned(),
     };
     let tag = shell.tag.as_ref().map(|tag| format!(" data-session-tag=\"{tag}\"")).unwrap_or_default();
-    let tools = if shell.tag.is_some() { tool_strip(shell) } else { String::new() };
+    let tools = match current {
+        _ if shell.tag.is_some() => tool_strip(shell.capture),
+        // The Draft editor loads as its own page, so it has only the tools of the document.
+        "draft-item" => tool_strip(false),
+        _ => String::new(),
+    };
     let body = if main.contains("class=\"product-grid") { main.to_owned() } else { product_grid(main) };
     html(
         status,
@@ -2247,8 +2252,8 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
 
 /// The right strip and its app-wide tools. They are outside `<main>`, so they stay when the
 /// browser changes the page. The script adds the open item's tools below the separator.
-fn tool_strip(shell: &Shell) -> String {
-    let (panel, button) = if shell.capture {
+fn tool_strip(record: bool) -> String {
+    let (panel, button) = if record {
         (
             include_str!("../assets/record-tool.html"),
             "<li><button type=\"button\" class=\"product-rail-icon strip-button\" aria-controls=\"tool-record\" aria-expanded=\"false\">\

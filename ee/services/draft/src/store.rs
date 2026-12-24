@@ -561,6 +561,11 @@ impl Store {
         })
     }
 
+    /// The kept versions, newest first, and when each was saved. The caller has access to the draft.
+    pub fn draft_versions(&self, id: &Id) -> Result<(Vec<u64>, Vec<Option<DateTime<Utc>>>), Error> {
+        Ok(self.read_meta(id)?.versions.iter().map(|v| (v.revision, v.saved)).unzip())
+    }
+
     /// The saved file of exactly the revision that the person sees. The audit event names it.
     pub fn export_draft(&self, person: &Id, id: &Id, expected: u64, action: AuditAction) -> Result<Vec<u8>, Error> {
         self.audited_at(person, action, AuditKind::Draft, id, Some(expected), false, |_| {

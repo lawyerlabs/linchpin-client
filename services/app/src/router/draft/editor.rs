@@ -130,16 +130,15 @@ fn panels(draft: &DraftState, document: Option<&Document>, entered: &Entered, fo
     }
 }
 
-fn versions(document: &Draft, read_only: bool) -> String {
-    if document.versions.is_empty() {
+fn versions(versions: &[u64], saved: &[Option<String>], read_only: bool) -> String {
+    if versions.is_empty() {
         return "<p>There are no earlier versions. Linchpin keeps the last 20. Automatic saves do not count.</p>".to_owned();
     }
-    let rows: String = document
-        .versions
+    let rows: String = versions
         .iter()
         .enumerate()
         .map(|(i, version)| {
-            let saved = document.saved.get(i).and_then(Option::as_deref).map_or_else(|| "Time not known".to_owned(), when);
+            let saved = saved.get(i).and_then(Option::as_deref).map_or_else(|| "Time not known".to_owned(), when);
             let restore = if read_only {
                 String::new()
             } else {
@@ -230,7 +229,7 @@ fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>) -> Resp
         template_version_field = hidden("template_version", &document.template_version.to_string()),
         shared = panels.shared,
         details = panels.details,
-        versions = versions(document, read_only),
+        versions = versions(&document.versions, &document.saved, read_only),
         title = html_escape(titled(&document.title)),
         kind = html_escape(&kind),
         incomplete = if document.incomplete {
@@ -417,7 +416,7 @@ pub(super) async fn api(State(s): State<AppState>, Path(name): Path<String>, hea
         "open" => return open_document(&caller, &body).await,
         "panels" => return update_panels(&caller, &body).await,
         "apply" => return apply(&caller, &body).await,
-        "save" => "documents/save",
+        "save" => return save(&caller, body).await,
         "copy" => "documents/copy",
         "export" => "documents/export",
         "restore" => "documents/versions/restore",
@@ -429,6 +428,28 @@ pub(super) async fn api(State(s): State<AppState>, Path(name): Path<String>, hea
             Err(_) => failed(&caller.draft, None, &Fail::Unexpected),
         },
         Err(fail) => failed(&caller.draft, None, &fail),
+    }
+}
+
+/// The answer has the new version list, so the panel shows a version as soon as it exists.
+async fn save(caller: &Call, body: Bytes) -> Response {
+    #[derive(Deserialize)]
+    struct Saved {
+        revision: u64,
+        /// None if the service saved the text but could not read the list.
+        versions: Option<Vec<u64>>,
+        saved: Option<Vec<Option<String>>>,
+    }
+    let draft = &caller.draft;
+    match call_raw(draft, &caller.token, "documents/save", body).await {
+        Ok(reply) => match serde_json::from_slice::<Saved>(&reply) {
+            Ok(done) => {
+                let list = done.versions.map(|kept| versions(&kept, &done.saved.unwrap_or_default(), false));
+                answer(StatusCode::OK, &json!({"revision": done.revision, "versions": list}))
+            }
+            Err(_) => failed(draft, None, &Fail::Unexpected),
+        },
+        Err(fail) => failed(draft, None, &fail),
     }
 }
 
@@ -453,7 +474,7 @@ async fn open_document(caller: &Call, body: &Bytes) -> Response {
         &json!({
             "revision": document.revision, "updated": document.updated, "title": titled(&document.title), "incomplete": document.incomplete,
             "name": file_name(&document.name(draft)), "docx": open.docx,
-            "shared": panels.shared, "details": panels.details, "versions": versions(document, wanted.read_only),
+            "shared": panels.shared, "details": panels.details, "versions": versions(&document.versions, &document.saved, wanted.read_only),
         }),
     )
 }
