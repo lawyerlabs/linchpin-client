@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -321,6 +322,30 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(settings["smtp"], {
             "host": "smtp.example.invalid", "port": 587, "tls": "starttls",
             "from": "auth@example.invalid", "username": "auth", "password": 'p@ss"w\\ord'})
+
+    def test_setup_does_not_start_again_beside_the_data_of_an_earlier_stack(self):
+        with tempfile.TemporaryDirectory() as directory:
+            auth, state = Path(directory) / "auth", Path(directory) / "state"
+            auth.mkdir()
+            state.mkdir()
+            with mock.patch.multiple(desktop_setup, AUTH=auth, STATE=state), mock.patch("builtins.print") as shown:
+                for answer in ("", "n"):
+                    with mock.patch("builtins.input", return_value=answer), self.assertRaises(SystemExit):
+                        desktop_setup.confirm_new()
+                self.assertIn("Move the data of an earlier setup", str(shown.mock_calls))
+                with mock.patch("builtins.input", return_value="y"):
+                    desktop_setup.confirm_new()
+                (auth / "auth.json").write_text("{}")
+                with mock.patch("builtins.input", side_effect=AssertionError):
+                    desktop_setup.confirm_new()
+
+    def test_setup_runs_only_as_the_owner_of_the_folder(self):
+        with tempfile.NamedTemporaryFile() as script, mock.patch.object(desktop_setup, "__file__", script.name):
+            owner = os.stat(script.name).st_uid
+            for user in (0, owner + 1):
+                with mock.patch.object(desktop_setup, "UID", user), self.assertRaises(SystemExit) as caught:
+                    desktop_setup.main()
+                self.assertIn("RUN_UID", str(caught.exception))
 
     def test_mail_settings_change_only_on_request(self):
         current = {"host": "old.invalid", "port": 587, "from": "a@example.invalid", "password_file": "/secret"}

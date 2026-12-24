@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Install a pilot download in real containers, with synthetic Tailscale devices. Then make a
-backup, delete the installation and restore it.
+backup, delete the installation and restore it. Last, move the data of an earlier stack.
 
 Usage: rehearse_pilot_zip.py ZIP. It needs Docker, and removes its containers and data.
 """
@@ -18,7 +18,7 @@ import zipfile
 
 HOST = "test-node.example.ts.net"
 SHARE_HOST = "test-node-share.example.ts.net"
-ANSWERS = [("administrator's name:", "Test Admin"), ("administrator's email:", "admin@example.invalid"),
+ANSWERS = [("new installation?", "y"), ("administrator's name:", "Test Admin"), ("administrator's email:", "admin@example.invalid"),
            ("[y/N]:", "")]
 OVERLAY = """
 services:
@@ -145,9 +145,43 @@ def back_up_and_restore(stack):
     in_terminal(stack, ["backup", "check"], [("(not shown):", key)])
     # An empty installation, as on another computer.
     compose(stack, "--profile", "setup", "down", "-v")
+    in_folder(stack, "find /data -mindepth 1 -delete")
     in_terminal(stack, ["restore"], [("(not shown):", key), ("Type yes:", "yes")])
     if changes := set(before) ^ set(inventory(stack)):
         sys.exit("the restored data is different:\n" + "\n".join(sorted(changes)))
+    compose(stack, "up", "-d")
+
+
+def in_folder(stack, script, *mounts):
+    """Run a shell script as root on the data folder, because other users own its files."""
+    image = re.search(r"(?m)^LINCHPIN_IMAGE=(.*)$", (stack / ".env").read_text())[1]
+    volumes = [part for mount in (f"{stack / 'data'}:/data", *mounts) for part in ("-v", mount)]
+    subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "sh", *volumes, image, "-ec", script],
+                   check=True, stdout=subprocess.DEVNULL)
+
+
+EARLIER = ("setup-data", "auth-state", "auth-config", "app-config", "app-state", "share-config", "share-state",
+           "tailnet-state", "share-tailnet-state", "tailnet-socket", "share-tailnet-socket")
+
+
+def move_earlier_stack(stack, project):
+    """Put the data in Docker volumes of user 10001, as an earlier version did, and move it back."""
+    compose(stack, "stop")
+    in_folder(stack, "echo draft > /data/app-state/draft; chown --reference=/data/app-state /data/app-state/draft; chmod 600 /data/app-state/draft")
+    before = inventory(stack)
+    compose(stack, "--profile", "setup", "down", "-v")
+    for name in EARLIER:
+        subprocess.run(["docker", "volume", "create", f"{project}_{name}"], check=True, stdout=subprocess.DEVNULL)
+    in_folder(stack, f"""cp -a /data/. /earlier/
+        find /earlier -mindepth 1 -uid {os.getuid()} -exec chown 10001:10001 {{}} +
+        find /data -mindepth 1 -delete""", *(f"{project}_{name}:/earlier/{name}" for name in EARLIER))
+    move = ["-f", "compose.yaml", "-f", "compose.desktop.yaml", "-f", "compose.move.yaml", "run", "--rm", "-T", "move"]
+    compose(stack, *move)
+    if changes := set(before) ^ set(inventory(stack)):
+        sys.exit("the moved data is different:\n" + "\n".join(sorted(changes)))
+    again = subprocess.run(["docker", "compose", *move], cwd=stack, capture_output=True, text=True)
+    if not again.returncode or "already has data" not in again.stderr:
+        sys.exit(f"a second move was not refused:\n{again.stdout}{again.stderr}")
     compose(stack, "up", "-d")
 
 
@@ -162,7 +196,10 @@ def main():
             archive.extractall(directory)
         (stack,) = Path(directory).iterdir()
         settings = (stack / ".env").read_text()
-        settings = re.sub(r"(?m)^COMPOSE_PROJECT_NAME=.*$", f"COMPOSE_PROJECT_NAME=pilot-rehearsal-{os.getpid()}", settings)
+        project = f"pilot-rehearsal-{os.getpid()}"
+        settings = re.sub(r"(?m)^COMPOSE_PROJECT_NAME=.*$", f"COMPOSE_PROJECT_NAME={project}", settings)
+        settings = re.sub(r"(?m)^RUN_UID=.*$", f"RUN_UID={os.getuid()}", settings)
+        settings = re.sub(r"(?m)^RUN_GID=.*$", f"RUN_GID={os.getgid()}", settings)
         settings = re.sub(r"(?m)^(COMPOSE_FILE=.*)$", r"\1:rehearsal.yaml", settings)
         (stack / ".env").write_text(settings)
         (stack / "rehearsal.yaml").write_text(OVERLAY)
@@ -180,15 +217,18 @@ def main():
             subprocess.run(["docker", "restart", "-t", "1", device], check=True, capture_output=True)
             compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
             second = token(compose(stack, "run", "--rm", "admin-link"))
-            back_up_and_restore(stack)
-            compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
-            compose(stack, "exec", "-T", "share-edge", "python3", "-c", SHARE_PROBE)
+            for change in (back_up_and_restore, lambda stack: move_earlier_stack(stack, project)):
+                change(stack)
+                compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
+                compose(stack, "exec", "-T", "share-edge", "python3", "-c", SHARE_PROBE)
             logs = compose(stack, "logs")
             if first == second or first in logs or second in logs:
                 sys.exit("a link was repeated or is in the container logs")
         finally:
             compose(stack, "--profile", "setup", "down", "-v")
-    print("The pilot download installs, starts, prints a sign-in link, and comes back from a backup.")
+            subprocess.run(["docker", "volume", "rm", "-f", *(f"{project}_{name}" for name in EARLIER)], stdout=subprocess.DEVNULL)
+            in_folder(stack, "find /data -mindepth 1 -delete")
+    print("The pilot download installs, starts, prints a sign-in link, comes back from a backup, and takes the data of an earlier stack.")
 
 
 if __name__ == "__main__":

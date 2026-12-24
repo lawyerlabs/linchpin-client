@@ -1,6 +1,6 @@
 # Install the staff app with the guided setup
 
-This runs Auth, the web app and Share in Docker on Windows, Mac or Linux. The
+This runs Auth, the web app and Share in Docker on Linux. On Windows, it runs in WSL. The
 stack has two Tailscale devices, so the computer itself does not need Tailscale:
 
 - The staff device. Only the firm's tailnet can open it.
@@ -12,7 +12,8 @@ link.
 
 You need:
 
-- Windows or Mac: Docker Desktop with Linux containers. Linux: Docker Engine.
+- Linux: Docker Engine. Windows: WSL, with Docker Engine in it or Docker Desktop.
+  Mac: Docker Desktop. Mac is not tested.
 - Docker Compose 2.24.4 or newer.
 - Git.
 - A Tailscale account that can add devices to the firm's tailnet.
@@ -29,13 +30,21 @@ A mail server is optional. You can add it later. See
 your own terminal. Do not run it through an agent or a tool that keeps the
 output.
 
-1. Get the files. The commands are the same in PowerShell, macOS and Linux:
+**Warning:** On Windows, use a WSL terminal for all commands. Keep the folder in
+the WSL home folder, not below `/mnt/c`. Linchpin's data is in this folder, and
+a Windows drive does not keep the owners of the files.
+
+1. Get the files:
 
    ```sh
    git clone https://github.com/lawyerlabs/linchpin-client.git
    cd linchpin-client/deploy/compose
    cp desktop.env .env
+   mkdir data backups
    ```
+
+   Run `id -u` and `id -g`. If a result is not `1000`, set `RUN_UID` and
+   `RUN_GID` in `.env` to the results.
 
 2. Run setup and answer the questions. The first run builds Linchpin from
    source, which can take a long time:
@@ -110,10 +119,10 @@ Sign is in the image, but it stays off until this deployment is enrolled.
    device to your tailnet. It also tells you if HTTPS or Funnel is off in the
    tailnet.
 2. It asks for the first administrator and, optionally, the mail server. It does
-   not show the mail password or store it on this computer's disk outside
-   Docker.
+   not show the mail password. It stores the password in `data/auth-config`, in
+   a file that only your user can read.
 3. It creates the certificates, the Auth store, the service credentials, the
-   Share store and the storage for firm details in Docker volumes.
+   Share store and the storage for firm details in the folder `data/`.
 4. It prints the link. Docker keeps no log of the setup output.
 
 If setup stops, run the same command again. It continues. If Auth initialization
@@ -154,6 +163,50 @@ storage for firm details, and it shows the Tailscale page for the Share device.
 The stack's internal certificates are valid for 825 days. Setup replaces a
 certificate that has less than 90 days left. Run setup at least once each year.
 
+## Move the data of an earlier setup
+
+Earlier versions kept the data in Docker volumes. This version keeps it in the
+folder `data/`. If `docker volume ls` shows `linchpin-staff_auth-state`, move the
+data once.
+
+**Warning:** Do not answer `y` to `Is this a new installation?`. That answer
+starts an empty Linchpin.
+
+1. With the earlier version, stop Linchpin and make a backup:
+
+   ```sh
+   docker compose stop
+   docker compose run --rm backup
+   ```
+
+2. Get the new version:
+
+   ```sh
+   git pull
+   mkdir -p data
+   docker compose build
+   ```
+
+3. In `.env`, set `RUN_UID` and `RUN_GID` to the results of `id -u` and `id -g`.
+   Do not change `COMPOSE_PROJECT_NAME` or `TS_HOSTNAME`.
+4. Move the data, then run setup and start Linchpin:
+
+   ```sh
+   docker compose -f compose.yaml -f compose.desktop.yaml -f compose.move.yaml run --rm move
+   docker compose run --rm init
+   docker compose up -d
+   ```
+
+The move copies each file and compares it with the earlier one. It includes the
+Sign drafts. It refuses to run while the earlier stack runs, or if `data/`
+already has data. If it stops, run it again.
+
+The Docker volumes do not change. They still have a copy of all data and
+credentials. Keep them until you have signed in and looked at your files.
+
+**Warning:** After the move, do not start the earlier version. Both have the same
+Tailscale identity, and changes in one are not in the other.
+
 ## Check the stack
 
 ```sh
@@ -170,7 +223,8 @@ with no Funnel. The third command must show `Funnel on`, and only `/s/`,
 If Docker reports that a network range overlaps, set `SHARE_NETWORK` in `.env`
 to the first three parts of a free range, for example `SHARE_NETWORK=10.198.7`.
 
-**Warning:** `docker compose down -v` deletes all Linchpin data. Do not use `-v`.
+**Warning:** The folder `data/` has all Linchpin data and credentials. Do not
+delete it, and do not copy it while Linchpin runs. Use [a backup](#back-up-and-restore).
 
 ## Back up and restore
 

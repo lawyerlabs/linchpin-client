@@ -1,7 +1,7 @@
-"""Guided Docker Desktop setup. Run it with `docker compose run --rm init`.
+"""Guided setup. Run it with `docker compose run --rm init`.
 
 It connects the Tailscale devices, asks for the settings, prepares the
-Docker-owned volumes, reuses the offline Auth bootstrap, sets up Share and
+data folders, reuses the offline Auth bootstrap, sets up Share and
 prints the first administrator's link. A repeated run continues, adds Share or
 Sign, or adds or changes the mail settings.
 """
@@ -30,7 +30,7 @@ STATE = Path("/instance/state")
 SETUP = Path("/instance/setup")
 SHARE = Path("/instance/share")
 SHARE_STATE = Path("/instance/share-state")
-UID = 10001
+UID, GID = (int(os.environ.get(name, 10001)) for name in ("RUN_UID", "RUN_GID"))
 TAILNET_SOCKET = "/run/linchpin-tailscale/tailscaled.sock"
 SHARE_TAILNET_SOCKET = "/run/linchpin-share-tailscale/tailscaled.sock"
 AUTH_SERVER = "/opt/linchpin/bin/auth-server"
@@ -39,6 +39,8 @@ SHARE_SERVER = "/opt/linchpin/bin/share-server"
 # listen there, so that Tailscale Serve, which names the device, is the only way in.
 LOOPBACK = "127.0.0.2"
 AUTH_ORIGIN = f"https://{LOOPBACK}:8443"
+SIGN_MODULE = "/opt/linchpin/staff-sign-module"
+SHARE_MODULE = "/opt/linchpin/staff-share-module"
 
 
 def write(path, value):
@@ -115,12 +117,16 @@ def move_listener(current, key):
 
 def main():
     os.umask(0o077)
+    owner = Path(__file__).stat().st_uid
+    if UID == 0 or owner not in (0, UID):
+        # Only its owner can manage the stack folder, and linchpin-stack reads the settings in it.
+        sys.exit(f"In .env, set RUN_UID and RUN_GID to the user that owns this folder{f': {owner}' if owner else ', not to root'}.")
     for directory in (AUTH, APP, APP_STATE, STATE, SETUP, SHARE, SHARE_STATE):
         if directory.stat().st_uid == 0 and not any(directory.iterdir()):
             directory.chmod(0o700)
-            os.chown(directory, UID, UID)
+            os.chown(directory, UID, GID)
     os.setgroups([])
-    os.setgid(UID)
+    os.setgid(GID)
     os.setuid(UID)
 
     if not sys.stdin.isatty():
@@ -228,7 +234,18 @@ def ask_relay():
     return {"smtp": smtp}
 
 
+def confirm_new():
+    """An earlier stack has its data in Docker volumes. Setup cannot see them, and must not start again."""
+    if (AUTH / "auth.json").is_file() or any(STATE.iterdir()):
+        return
+    print("This folder has no Linchpin data yet.\nIf you already use Linchpin on this computer, do not continue. "
+          "First move its data. See\n\"Move the data of an earlier setup\" in the instructions.")
+    if input("Is this a new installation? [y/N]: ").strip().lower() not in ("y", "yes"):
+        sys.exit("Nothing was changed.")
+
+
 def guide():
+    confirm_new()
     print("Connecting to Tailscale.\nDevice 1 of 2: the staff device. Only your firm's tailnet can open it.", flush=True)
     settings = {"hostname": wait_for_tailnet()}
     print(f"\nLinchpin's address is https://{settings['hostname']}", flush=True)
@@ -371,13 +388,17 @@ def configure(settings):
         remove_old_passwords(AUTH, email)
     # Firm details need a private writable directory. Without the hosted Sign
     # settings, this block turns nothing else on, and the app does not read module_dir.
-    sign = {"module_dir": "/opt/linchpin/sign", "state_dir": str(APP_STATE)}
+    sign = {"module_dir": SIGN_MODULE, "state_dir": str(APP_STATE)}
     if app_config.exists():
         # A stack from an earlier release has no firm details. Keep every other setting.
         current = json.loads(app_config.read_text())
         wanted = {"sign": sign, **current}
         for key in ("listen", "auth_origin"):
             move_listener(wanted, key)
+        # An earlier image has the browser modules in other folders.
+        for part, earlier, module in (("sign", "/opt/linchpin/sign", SIGN_MODULE), ("share", "/opt/linchpin/share", SHARE_MODULE)):
+            if (wanted.get(part) or {}).get("module_dir") == earlier:
+                wanted[part] = {**wanted[part], "module_dir": module}
         if "smtp" in settings and "mail" in wanted["sign"]:
             wanted["sign"] = dict(wanted["sign"])
             mail = json.loads(auth_config.read_text())["email_delivery"]
@@ -472,7 +493,7 @@ def configure_share(host):
             "staff_origin": f"http://{LOOPBACK}:8095",
             "credential_file": credential(APP / "share-staff.credential", staff, share),
             "public_origin": origin,
-            "module_dir": "/opt/linchpin/share",
+            "module_dir": SHARE_MODULE,
         },
     )
     # Publish this last. The Share containers wait for it.

@@ -397,7 +397,7 @@ func TestRefusesHostileArchives(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer root.Close()
-			_, _, err = readArchive(&sealed, identity, root)
+			_, _, err = readArchive(&sealed, identity, root, owner{})
 			fails(t, err, "not permitted")
 		})
 	}

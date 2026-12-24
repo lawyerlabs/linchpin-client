@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -37,6 +38,8 @@ const (
 
 type stack struct {
 	data      string // one folder for each volume
+	earlier   string // the Docker volumes of a stack from before the data folders
+	owner     owner
 	backups   string
 	hostname  string
 	image     string
@@ -50,12 +53,25 @@ type stack struct {
 func main() {
 	in := bufio.NewReader(os.Stdin)
 	s := stack{
-		data: "/data", backups: "/backups", hostname: os.Getenv("TS_HOSTNAME"), image: os.Getenv("LINCHPIN_IMAGE"),
+		data: "/data", earlier: "/earlier", backups: "/backups", hostname: os.Getenv("TS_HOSTNAME"), image: os.Getenv("LINCHPIN_IMAGE"),
 		listeners: []string{"tcp 127.0.0.2:8080", "tcp 127.0.0.2:7000", "tcp 127.0.0.2:8081",
-			"unix /run/linchpin-tailscale/tailscaled.sock", "unix /run/linchpin-share-tailscale/tailscaled.sock"},
+			"unix /run/linchpin-tailscale/tailscaled.sock", "unix /run/linchpin-share-tailscale/tailscaled.sock",
+			"unix /run/earlier-tailscale/tailscaled.sock", "unix /run/earlier-share-tailscale/tailscaled.sock"},
 		in: in, out: os.Stdout, now: time.Now,
 	}
 	s.secret = func(prompt string) (string, error) { return readHidden(in, s.out, prompt) }
+	for name, id := range map[string]*int{"RUN_UID": &s.owner.uid, "RUN_GID": &s.owner.gid} {
+		value, err := strconv.Atoi(os.Getenv(name))
+		if err != nil || value <= 0 {
+			fmt.Fprintf(os.Stderr, "\nset %s in the file .env to the user that owns this folder, not to root\n", name)
+			os.Exit(1)
+		}
+		*id = value
+	}
+	if err := s.owner.check("/stack.yaml"); err != nil {
+		fmt.Fprintf(os.Stderr, "\n%v\n", err)
+		os.Exit(1)
+	}
 	if err := s.run(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "\n%v\n", err)
 		os.Exit(1)
@@ -79,8 +95,10 @@ func (s *stack) run(arguments []string) error {
 		return s.check(name)
 	case command == "restore" && len(arguments) <= 2:
 		return s.restore(name)
+	case command == "move" && len(arguments) == 1:
+		return s.move()
 	}
-	return errors.New("use one of these commands: backup, backup check [FILE], backup new-key, restore [FILE]")
+	return errors.New("use one of these commands: backup, backup check [FILE], backup new-key, restore [FILE], move")
 }
 
 // readHidden reads one line from the terminal and does not show it.
@@ -131,8 +149,8 @@ func (s *stack) lock() (release func(), err error) {
 		}
 	}
 	// desktop-setup.py locks its file. Auth locks its data folder for as long as it runs.
-	for _, name := range []string{"setup-data/" + setupLock, "auth-state"} {
-		file, err := os.Open(filepath.Join(s.data, name))
+	for _, path := range s.locks() {
+		file, err := os.Open(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -149,6 +167,16 @@ func (s *stack) lock() (release func(), err error) {
 		}
 	}
 	return release, nil
+}
+
+func (s *stack) locks() []string {
+	paths := []string{filepath.Join(s.data, "setup-data", setupLock), filepath.Join(s.data, "auth-state")}
+	if s.earlier != "" {
+		paths = append(paths, filepath.Join(s.earlier, "setup-data", setupLock), filepath.Join(s.earlier, "auth-state"),
+			// The app locks this file while it runs.
+			filepath.Join(s.earlier, "app-state", "lock"))
+	}
+	return paths
 }
 
 func (s *stack) exists(name string) bool {
@@ -232,7 +260,7 @@ func (s *stack) writeBackup(recipient age.Recipient) (name string, err error) {
 	if _, err = file.Seek(0, io.SeekStart); err != nil {
 		return "", err
 	}
-	_, found, err := readArchive(file, once, nil)
+	_, found, err := readArchive(file, once, nil, owner{})
 	if err != nil {
 		return "", err
 	}
@@ -318,7 +346,7 @@ func (s *stack) open(name string) (*os.File, *age.X25519Identity, manifest, erro
 	if err != nil {
 		return nil, nil, manifest{}, errors.Join(err, file.Close())
 	}
-	m, _, err := readArchive(file, identity, nil)
+	m, _, err := readArchive(file, identity, nil, owner{})
 	if err != nil {
 		return nil, nil, manifest{}, errors.Join(err, file.Close())
 	}
@@ -400,6 +428,18 @@ func (s *stack) restore(name string) error {
 }
 
 func (s *stack) extract(file *os.File, identity age.Identity) error {
+	return s.replace(func(root *os.Root) (contents, error) {
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+		_, restored, err := readArchive(file, identity, root, s.owner)
+		return restored, err
+	})
+}
+
+// replace removes an earlier attempt and writes the data again. The marker stays until all of it is
+// on the disk.
+func (s *stack) replace(write func(*os.Root) (contents, error)) error {
 	root, err := os.OpenRoot(s.data)
 	if err != nil {
 		return err
@@ -426,10 +466,7 @@ func (s *stack) extract(file *os.File, identity age.Identity) error {
 			}
 		}
 	}
-	if _, err = file.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	_, restored, err := readArchive(file, identity, root)
+	restored, err := write(root)
 	if err != nil {
 		return err
 	}
