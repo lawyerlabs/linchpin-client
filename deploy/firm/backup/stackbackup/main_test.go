@@ -1,0 +1,349 @@
+//go:build linux
+
+package main
+
+import (
+	"archive/tar"
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"filippo.io/age"
+)
+
+const host = "linchpin-test"
+
+// newStack makes an installation with empty volumes, as Docker does.
+func newStack(t *testing.T, backups string) (*stack, *bytes.Buffer) {
+	t.Helper()
+	data := t.TempDir()
+	for _, volume := range volumes {
+		if err := os.Mkdir(filepath.Join(data, volume), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := &bytes.Buffer{}
+	s := &stack{data: data, backups: backups, hostname: host, image: "image:1", out: out,
+		in: bufio.NewReader(strings.NewReader("yes\n")), now: func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) }}
+	// The person enters the key that the program showed.
+	s.secret = func(string) (string, error) {
+		return regexp.MustCompile(`AGE-SECRET-KEY-1[A-Z0-9]+`).FindString(out.String()), nil
+	}
+	return s, out
+}
+
+func put(t *testing.T, s *stack, name, content string, mode fs.FileMode) {
+	t.Helper()
+	path := filepath.Join(s.data, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func useStack(t *testing.T, s *stack) {
+	t.Helper()
+	put(t, s, "auth-config/auth.json", "{}", 0o600)
+	put(t, s, "auth-state/auth.db", "people", 0o600)
+	put(t, s, "app-state/firm-settings.bin", "firm", 0o600)
+	put(t, s, "app-state/firm.key", "firm key", 0o600)
+	put(t, s, "app-state/draft.key", "draft key", 0o600)
+	put(t, s, "app-state/drafts/one.bin", "draft", 0o600)
+	put(t, s, "share-state/blobs/ab/file", strings.Repeat("blob", 100_000), 0o640)
+	put(t, s, "tailnet-state/tailscaled.state", "device key", 0o600)
+	put(t, s, "setup-data/.install.lock", "", 0o600)
+	if err := os.Mkdir(filepath.Join(s.data, "share-state/empty"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// tree gives each path with its mode and content.
+func tree(t *testing.T, directory string) map[string]string {
+	t.Helper()
+	found := map[string]string{}
+	err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		var content []byte
+		if info.Mode().IsRegular() {
+			if content, err = os.ReadFile(path); err != nil {
+				return err
+			}
+		}
+		name, _ := filepath.Rel(directory, path)
+		found[name] = info.Mode().String() + string(content)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+func fails(t *testing.T, err error, want string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("want an error with %q, got %v", want, err)
+	}
+}
+
+func backedUp(t *testing.T) (source *stack, key string) {
+	t.Helper()
+	source, out := newStack(t, t.TempDir())
+	useStack(t, source)
+	if err := source.run([]string{"create"}); err != nil {
+		t.Fatal(err)
+	}
+	return source, regexp.MustCompile(`AGE-SECRET-KEY-1[A-Z0-9]+`).FindString(out.String())
+}
+
+func restoreTarget(t *testing.T, source *stack, key string) *stack {
+	t.Helper()
+	target, _ := newStack(t, source.backups)
+	target.secret = func(string) (string, error) { return key, nil }
+	return target
+}
+
+func archivePath(t *testing.T, s *stack) string {
+	t.Helper()
+	path, err := s.find("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestRestoreGivesTheSameStackWithoutSignDrafts(t *testing.T) {
+	source, key := backedUp(t)
+	sealed, err := os.ReadFile(archivePath(t, source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range tree(t, source.data) {
+		if strings.Contains(content, key) {
+			t.Errorf("%s has the recovery key", name)
+		}
+	}
+	if bytes.Contains(sealed, []byte("device key")) {
+		t.Error("the backup is not encrypted")
+	}
+
+	target := restoreTarget(t, source, key)
+	// A person started the new installation too early, so a Tailscale device made its own state.
+	put(t, target, "tailnet-state/tailscaled.state", "unused device", 0o600)
+	put(t, target, "tailnet-state/other", "unused", 0o600)
+	if err := target.run([]string{"restore"}); err != nil {
+		t.Fatal(err)
+	}
+	want, got := tree(t, source.data), tree(t, target.data)
+	for _, name := range []string{"app-state/draft.key", "app-state/drafts", "app-state/drafts/one.bin", "setup-data/.install.lock"} {
+		if _, ok := want[name]; !ok {
+			t.Fatalf("the source has no %s", name)
+		}
+		delete(want, name)
+	}
+	for name := range want {
+		if got[name] != want[name] {
+			t.Errorf("%s is different after the restore", name)
+		}
+		delete(got, name)
+	}
+	for name := range got {
+		t.Errorf("the restore added %s", name)
+	}
+}
+
+func TestLaterBackupsNeedNoKey(t *testing.T) {
+	source, key := backedUp(t)
+	source.secret = func(string) (string, error) { t.Fatal("asked for the key"); return "", nil }
+	source.now = func() time.Time { return time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC) }
+	put(t, source, "auth-state/auth.db", "more people", 0o600)
+	if err := source.run([]string{"create"}); err != nil {
+		t.Fatal(err)
+	}
+	target := restoreTarget(t, source, key)
+	if err := target.run([]string{"restore"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := tree(t, target.data)["auth-state/auth.db"]; !strings.HasSuffix(got, "more people") {
+		t.Errorf("the restore did not use the newest backup: %s", got)
+	}
+}
+
+func TestRefusesWhileLinchpinRuns(t *testing.T) {
+	source, key := backedUp(t)
+	source.backups = t.TempDir()
+	target := restoreTarget(t, source, key)
+	for _, s := range []*stack{source, target} {
+		command := []string{"create"}
+		if s == target {
+			command = []string{"restore"}
+		}
+		before := tree(t, s.data)
+		auth, err := os.Open(filepath.Join(s.data, "auth-state"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = syscall.Flock(int(auth.Fd()), syscall.LOCK_SH); err != nil {
+			t.Fatal(err)
+		}
+		fails(t, s.run(command), "is running")
+		_ = auth.Close()
+
+		device, err := net.Listen("unix", filepath.Join(t.TempDir(), "s"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.listeners = []string{"unix " + device.Addr().String()}
+		fails(t, s.run(command), "is running")
+		_ = device.Close()
+		if len(tree(t, s.data)) != len(before) || len(tree(t, s.backups)) != 1 {
+			t.Error("a refused command changed something")
+		}
+	}
+}
+
+func TestRestoreRefusalsChangeNothing(t *testing.T) {
+	source, key := backedUp(t)
+	path := archivePath(t, source)
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	damaged := bytes.Clone(good)
+	damaged[len(damaged)-100] ^= 1
+	for name, c := range map[string]struct {
+		change func(*stack)
+		file   []byte
+		want   string
+	}{
+		"existing data": {func(s *stack) { put(t, s, "share-state/share.sqlite", "files", 0o600) }, good, "already has data"},
+		"other name":    {func(s *stack) { s.hostname = "other" }, good, "TS_HOSTNAME"},
+		"wrong key":     {func(s *stack) { s.secret = func(string) (string, error) { return other.String(), nil } }, good, "does not open"},
+		"no answer":     {func(s *stack) { s.in = bufio.NewReader(strings.NewReader("\n")) }, good, "nothing was restored"},
+		"damaged":       {func(*stack) {}, damaged, "damaged"},
+		"cut short":     {func(*stack) {}, good[:len(good)-70_000], "damaged"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			target := restoreTarget(t, source, key)
+			c.change(target)
+			if err := os.WriteFile(path, c.file, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before := tree(t, target.data)
+			fails(t, target.run([]string{"restore"}), c.want)
+			after := tree(t, target.data)
+			for file := range after {
+				if before[file] != after[file] {
+					t.Errorf("the refused restore changed %s", file)
+				}
+			}
+			if len(after) != len(before) {
+				t.Error("the refused restore added or removed a file")
+			}
+		})
+	}
+}
+
+func TestInterruptedRestoreStartsAgain(t *testing.T) {
+	source, key := backedUp(t)
+	target := restoreTarget(t, source, key)
+	put(t, target, "setup-data/"+marker, "", 0o600)
+	put(t, target, "auth-state/auth.db", "half", 0o600)
+	fails(t, target.run([]string{"create"}), "did not finish")
+	if err := target.run([]string{"restore"}); err != nil {
+		t.Fatal(err)
+	}
+	got := tree(t, target.data)
+	if !strings.HasSuffix(got["auth-state/auth.db"], "people") {
+		t.Error("the second restore kept the half-restored file")
+	}
+	if _, ok := got["setup-data/"+marker]; ok {
+		t.Error("the marker is still there")
+	}
+}
+
+func TestFailedBackupLeavesNoFile(t *testing.T) {
+	source, _ := backedUp(t)
+	source.backups = t.TempDir()
+	if err := os.Symlink("/etc/passwd", filepath.Join(source.data, "auth-state/link")); err != nil {
+		t.Fatal(err)
+	}
+	fails(t, source.run([]string{"create"}), "not a file or a folder")
+	if left := tree(t, source.backups); len(left) != 1 {
+		t.Errorf("the failed backup left a file: %d entries", len(left))
+	}
+}
+
+// Anyone who has the public key can make an archive that decrypts.
+func TestRefusesHostileArchives(t *testing.T) {
+	identity, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := tar.Header{Typeflag: tar.TypeDir, Name: "auth-state/", Mode: 0o700, Uid: os.Getuid(), Gid: os.Getgid()}
+	for name, bad := range map[string]tar.Header{
+		"parent folder":  {Typeflag: tar.TypeReg, Name: "auth-state/../../escape", Mode: 0o600},
+		"absolute":       {Typeflag: tar.TypeReg, Name: "/auth-state/escape", Mode: 0o600},
+		"unknown volume": {Typeflag: tar.TypeDir, Name: "elsewhere/", Mode: 0o700},
+		"link":           {Typeflag: tar.TypeSymlink, Name: "auth-state/link", Linkname: "/etc", Mode: 0o600},
+		"setuid":         {Typeflag: tar.TypeReg, Name: "auth-state/tool", Mode: 0o4755},
+		"twice":          folder,
+		"sign draft":     {Typeflag: tar.TypeReg, Name: "app-state/draft.key", Mode: 0o600},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var sealed bytes.Buffer
+			encrypted, err := age.Encrypt(&sealed, identity.Recipient())
+			if err != nil {
+				t.Fatal(err)
+			}
+			archive := tar.NewWriter(encrypted)
+			head, _ := json.Marshal(manifest{Format: format, Version: version})
+			headers := []tar.Header{{Typeflag: tar.TypeReg, Name: manifestName, Mode: 0o600, Size: int64(len(head))}, folder, bad}
+			for i := range headers {
+				if err := archive.WriteHeader(&headers[i]); err != nil {
+					t.Fatal(err)
+				}
+				if i == 0 {
+					if _, err := archive.Write(head); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if err := archive.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := encrypted.Close(); err != nil {
+				t.Fatal(err)
+			}
+			target, _ := newStack(t, t.TempDir())
+			root, err := os.OpenRoot(target.data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			_, _, err = readArchive(&sealed, identity, root)
+			fails(t, err, "not permitted")
+		})
+	}
+}

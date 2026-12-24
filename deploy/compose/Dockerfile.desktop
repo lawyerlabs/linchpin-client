@@ -30,6 +30,13 @@ RUN cargo fetch --locked && mkdir /notices \
     && list share-viewer ee/services/share/viewer --target wasm32-unknown-unknown \
     && cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /notices/RUST-STANDARD-LIBRARY.html
 
+FROM golang@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 AS backup
+WORKDIR /src
+COPY deploy/firm/backup/ .
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=readonly go build -trimpath -o /linchpin-backup ./stackbackup \
+    && mkdir /notices && cp /usr/local/go/LICENSE /notices/GO-STANDARD-LIBRARY.txt \
+    && for file in licenses/*.txt; do cp "$file" "/notices/GO-LIBRARY-$(basename "$file")"; done
+
 FROM ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates openssl python3     && rm -rf /var/lib/apt/lists/*
 COPY LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md /opt/linchpin/notices/
@@ -37,4 +44,6 @@ COPY ee/LICENSE /opt/linchpin/notices/EE-LICENSE
 COPY crates/linchpin-theme/licences/ /opt/linchpin/notices/
 COPY --from=build /notices/ /opt/linchpin/notices/
 COPY --from=build /src/target/release/auth-server /src/target/release/linchpin-app /src/target/release/share-server /opt/linchpin/bin/
+COPY --from=backup /linchpin-backup /opt/linchpin/bin/
+COPY --from=backup /notices/ /opt/linchpin/notices/
 COPY --from=build /modules/ /opt/linchpin/

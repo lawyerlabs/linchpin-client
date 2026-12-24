@@ -172,6 +172,33 @@ to the first three parts of a free range, for example `SHARE_NETWORK=10.198.7`.
 
 **Warning:** `docker compose down -v` deletes all Linchpin data. Do not use `-v`.
 
+## Back up and restore
+
+`backup` makes one encrypted file of the whole stack in `backups/`. It includes the Tailscale
+devices, so a restored stack keeps its address and its passkeys. The stack must be stopped:
+
+```sh
+docker compose stop
+docker compose run --rm backup
+docker compose up -d
+```
+
+- The first backup shows the recovery key once and asks for it again. The stack keeps only the
+  public half, so later backups ask nothing and `run --rm -T backup` works in a script.
+- Each backup is read back and compared before it gets its name.
+- `docker compose run --rm backup check` proves that the saved key opens the newest backup.
+- `docker compose run --rm backup new-key` replaces the key for later backups.
+- Sign drafts and pending Sign requests are not included (ADR 0017, decision 1).
+- The file is an `age` file that holds a tar archive. The `age` tool can also open it.
+
+`docker compose run --rm restore` restores the newest file in `backups/` into an installation
+without data. It never replaces data. Use the same Linchpin version and the same `TS_HOSTNAME`.
+
+**Warning:** Stop the original stack first and never start it again. Both have the same Tailscale
+identity. Access that was removed after the backup is active again after a restore.
+
+If a restore stops, run it again. Until it finishes, setup and backup refuse to run.
+
 ## Limitations
 
 - Sign needs the licensing and signing services that Linchpin operates. See

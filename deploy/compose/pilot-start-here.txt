@@ -1,6 +1,6 @@
 LINCHPIN STAFF APP - PILOT @VERSION@
 
-This is a pilot. Use it only with test data. It has no backup or update tool yet.
+This is a pilot. Use it only with test data. It has no update tool yet.
 
 YOU NEED
   - Windows or Mac: Docker Desktop, installed and running.
@@ -68,6 +68,50 @@ STOP AND START
        docker compose up -d
 
 WARNING: "docker compose down -v" deletes all Linchpin data.
+
+BACK UP
+
+  Linchpin does not make backups by itself. Nobody can use it during a backup.
+
+  1. Stop Linchpin, make the backup and start Linchpin:
+
+       docker compose stop
+       docker compose run --rm backup
+       docker compose up -d
+
+     The first backup shows your firm's recovery key. Save it in a password
+     manager or print it. Without the key, nobody can open the backups. With
+     it, anyone can. Linchpin does not keep it.
+
+  2. Copy the new file from the folder "backups" to another computer or drive.
+
+  3. Make sure that your saved key opens the backup:
+
+       docker compose run --rm backup check
+
+  A backup has all Linchpin data except Sign drafts and Sign requests that wait
+  to be sent. If you lose the recovery key, make a new one, then a new backup:
+
+       docker compose run --rm backup new-key
+
+RESTORE ON A NEW COMPUTER
+
+  WARNING: Stop the original Linchpin first, and never start it again. The
+  restored Linchpin uses the same name and address.
+
+  1. On the new computer, unzip the same version of this download. Do not run
+     the setup.
+  2. If you changed the file .env on the original, make the same changes.
+  3. Copy the backup into the folder "backups". Restore uses the newest file:
+
+       docker compose run --rm restore
+
+  4. Start Linchpin. Passkeys and the address stay the same:
+
+       docker compose up -d
+
+  5. Look at the page People and at the files that you shared. Access that you
+     removed after the backup is active again. Remove it again.
 
 IF LINCHPIN DOES NOT OPEN
 

@@ -7,7 +7,7 @@ The workflow `.github/workflows/staff-pilot.yml` makes the pilot for Docker on W
 
 The two containers are one Compose stack. Tailscale stays in its own container, so the Linchpin programs cannot read its device key.
 
-> **Warning:** This is a pilot for test data. It has no backup or update tool. It is not the signed firm-stack release, which reserves `ghcr.io/lawyerlabs/linchpin/<role>` and has its own signing key.
+> **Warning:** This is a pilot for test data. It has no update tool. Backups are manual: see [DESKTOP.md](../../deploy/compose/DESKTOP.md#back-up-and-restore). It is not the signed firm-stack release, which reserves `ghcr.io/lawyerlabs/linchpin/<role>` and has its own signing key.
 
 ## Prepare once
 

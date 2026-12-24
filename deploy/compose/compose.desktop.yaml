@@ -25,6 +25,27 @@ x-share: &share
   restart: unless-stopped
   network_mode: service:net
 
+# Backup and restore. See DESKTOP.md. Both refuse to run while the stack runs. They are root,
+# because the Tailscale devices and Linchpin's programs own their files as different users.
+x-backup: &backup
+  image: ${LINCHPIN_IMAGE:?set LINCHPIN_IMAGE}
+  pull_policy: ${LINCHPIN_PULL_POLICY:-never}
+  profiles: [setup]
+  user: "0:0"
+  read_only: true
+  cap_drop: [ALL]
+  cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+  security_opt: [no-new-privileges:true]
+  restart: "no"
+  # They see a running program at its address on this network. They send nothing.
+  network_mode: service:net
+  # The output can have the recovery key, so no log keeps it.
+  logging: {driver: none}
+  environment:
+    TS_HOSTNAME: ${TS_HOSTNAME:?set TS_HOSTNAME}
+    LINCHPIN_IMAGE: ${LINCHPIN_IMAGE:?set LINCHPIN_IMAGE}
+  entrypoint: [/opt/linchpin/bin/linchpin-backup]
+
 services:
   # Holds the network that the staff device and the programs share. It does nothing else, so it
   # does not restart. If the staff device held this network, its restart would leave the programs
@@ -160,6 +181,41 @@ services:
     volumes: !override
       - auth-config:/instance/config:ro
       - auth-state:/instance/state
+
+  # The volume names here are the names in linchpin-backup.
+  backup:
+    <<: *backup
+    command: [create]
+    volumes:
+      - ./backups:/backups
+      - setup-data:/data/setup-data
+      - auth-state:/data/auth-state:ro
+      - auth-config:/data/auth-config:ro
+      - app-config:/data/app-config:ro
+      - app-state:/data/app-state:ro
+      - share-config:/data/share-config:ro
+      - share-state:/data/share-state:ro
+      - tailnet-state:/data/tailnet-state:ro
+      - share-tailnet-state:/data/share-tailnet-state:ro
+      - tailnet-socket:/run/linchpin-tailscale:ro
+      - share-tailnet-socket:/run/linchpin-share-tailscale:ro
+
+  restore:
+    <<: *backup
+    entrypoint: [/opt/linchpin/bin/linchpin-backup, restore]
+    volumes:
+      - ./backups:/backups:ro
+      - setup-data:/data/setup-data
+      - auth-state:/data/auth-state
+      - auth-config:/data/auth-config
+      - app-config:/data/app-config
+      - app-state:/data/app-state
+      - share-config:/data/share-config
+      - share-state:/data/share-state
+      - tailnet-state:/data/tailnet-state
+      - share-tailnet-state:/data/share-tailnet-state
+      - tailnet-socket:/run/linchpin-tailscale:ro
+      - share-tailnet-socket:/run/linchpin-share-tailscale:ro
 
 networks:
   setup: {}

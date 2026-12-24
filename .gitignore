@@ -12,6 +12,7 @@
 
 # Local Compose settings
 /deploy/compose/.env
+/deploy/compose/backups/
 
 # Python bytecode
 __pycache__/
