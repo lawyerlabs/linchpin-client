@@ -529,8 +529,8 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
     if shell.draft {
         tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/draft\"><strong>Draft a court document</strong><span>Fill in the details, then write in the editor</span></a></li>");
     }
-    if shell.capture && capture::BROWSER_RECORDING {
-        tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/capture\"><strong>Record a meeting</strong><span>Record, transcribe and find what was said</span></a></li>");
+    if shell.capture {
+        tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/capture\" data-open-tool=\"record\"><strong>Record a meeting</strong><span>Record, transcribe and find what was said</span></a></li>");
     }
     let tasks = if tasks.is_empty() { tasks } else { format!("<ul class=\"workspace-items\">{tasks}</ul>") };
     let main = format!("<h1>Linchpin</h1><h2>What do you want to do?</h2>{tasks}{missing}");
@@ -1203,13 +1203,14 @@ async fn admin_onboarding(State(s): State<AppState>, headers: HeaderMap) -> Resp
 }
 
 /// Settings sections, shown below Settings in the open rail. Only pages behind `admin_gate` render them.
-const ADMIN_PLACES: [(&str, &str); 11] = [
+const ADMIN_PLACES: [(&str, &str); 12] = [
     ("/app/admin", "All settings"),
     ("/app/admin/onboarding", "Get started"),
     ("/app/admin/firm", "Firm details"),
     ("/app/admin/people", "People"),
     ("/app/admin/signing", "Signing"),
     ("/app/admin/sharing", "Sharing"),
+    ("/app/admin/recording", "Recording"),
     ("/app/admin/email", "Email"),
     ("/app/admin/plugins", "External Plugins"),
     ("/app/admin/plan", "Plan and usage"),
@@ -1999,7 +2000,7 @@ struct LicenceOutcome {
 /// from local configuration already read for the page; configured is not verified.
 /// External Plugins shows its activation and key states on its own pages, so no
 /// page that lists these waits for the plugin service.
-fn settings_items(s: &AppState, firm: &FirmName) -> [(&'static str, &'static str, &'static str); 9] {
+fn settings_items(s: &AppState, firm: &FirmName) -> [(&'static str, &'static str, &'static str); 10] {
     let pick = |configured: bool, yes, no| if configured { yes } else { no };
     let firm_status = match firm {
         FirmName::Set(_) => "Firm name set",
@@ -2013,6 +2014,7 @@ fn settings_items(s: &AppState, firm: &FirmName) -> [(&'static str, &'static str
         ("/app/admin/people", "People", "Manage people and access"),
         ("/app/admin/signing", "Signing", pick(s.sign.is_some(), "Sign configured", "Sign not configured")),
         ("/app/admin/sharing", "Sharing", pick(s.share_management.is_some(), "Share management configured", "Share management not configured")),
+        ("/app/admin/recording", "Recording", pick(s.capture.is_some(), "Record configured", "Record not configured")),
         ("/app/admin/email", "Email", pick(mail, "Firm mail configured", "Firm mail not configured")),
         ("/app/admin/plugins", "External Plugins", pick(s.plugins.is_some(), "Configured", "Not configured")),
         ("/app/admin/plan", "Plan and usage", pick(s.plan.is_some(), "Plan configured", "Plan not configured")),
@@ -2039,8 +2041,8 @@ fn settings_directory(s: &AppState, firm: &FirmName) -> String {
          <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2><ul>{}</ul></section>\
          <section class=\"card\" aria-labelledby=\"h-settings-plan\"><h2 id=\"h-settings-plan\">Plan and operations</h2><ul>{}</ul></section>",
         list(&items[..2]),
-        list(&items[2..6]),
-        list(&items[6..]),
+        list(&items[2..7]),
+        list(&items[7..]),
     )
 }
 
@@ -2207,6 +2209,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
         FirmName::Unavailable => "<p class=\"firm-name\">Firm name unavailable</p>".to_owned(),
     };
     let tag = shell.tag.as_ref().map(|tag| format!(" data-session-tag=\"{tag}\"")).unwrap_or_default();
+    let tools = if shell.tag.is_some() { tool_strip(shell) } else { String::new() };
     let body = if main.contains("class=\"product-grid") { main.to_owned() } else { product_grid(main) };
     html(
         status,
@@ -2227,7 +2230,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <nav class=\"app-rail\" aria-label=\"Linchpin apps\" data-rail=\"{rail}\" data-rail-kind=\"{kind}\"><div class=\"rail-head\"><img class=\"brand\" src=\"/app/linchpin-favicon.svg\" alt=\"\" aria-hidden=\"true\">\
              {firm_label}</div><button type=\"button\" class=\"rail-toggle\" hidden><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M4 6h16M4 12h16M4 18h16\"/></svg><span class=\"rail-label\">Menu</span></button>\
              <ul>{}{}{}{}{}{}{}</ul><ul class=\"rail-account\">{}{}</ul></nav>\
-             <main id=\"main\" class=\"product-main\" tabindex=\"-1\">{body}</main>\
+             <main id=\"main\" class=\"product-main\" tabindex=\"-1\">{body}</main>{tools}\
              </div></body></html>",
             link("home", "/app/", "Home", ""),
             link("search", "/app/search", "Search", ""),
@@ -2239,6 +2242,26 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
             link("settings", "/app/settings", "Settings", &sections),
             link("profile", "/app/profile", "Profile", ""),
         ),
+    )
+}
+
+/// The right strip and its app-wide tools. They are outside `<main>`, so they stay when the
+/// browser changes the page. The script adds the open item's tools below the separator.
+fn tool_strip(shell: &Shell) -> String {
+    let (panel, button) = if shell.capture {
+        (
+            include_str!("../assets/record-tool.html"),
+            "<li><button type=\"button\" class=\"product-rail-icon strip-button\" aria-controls=\"tool-record\" aria-expanded=\"false\">\
+             <svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6\"/></svg>\
+             <span>Record</span></button></li>",
+        )
+    } else {
+        ("", "")
+    };
+    format!(
+        "{panel}<aside class=\"tool-strip\" aria-label=\"Tools\" hidden>\
+         <button type=\"button\" class=\"product-rail-icon strip-toggle\"><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M3 4h18v16H3zM15 4v16\"/></svg></button>\
+         <ul class=\"strip-app-tools\">{button}</ul><div class=\"strip-item-tools\" role=\"group\" aria-label=\"Tools for the open item\"></div></aside>"
     )
 }
 

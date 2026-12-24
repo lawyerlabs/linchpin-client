@@ -29,7 +29,11 @@ The browser warns about the loss, but staff cannot predict it.
    without caching and rechecks authorization and session equality. A rejected
    or changed session discards all kept work. A missing connection does not
    permit the shell to show it.
-6. An active recording still blocks a switch.
+6. An active recording continues during a switch. The recorder is in the shell, not
+   in a page, and the right strip shows that it is active. A recording ends when the
+   shell loads a new document or finds another session. *Amended 2026-12-24 on the
+   operator's request for Record on the right of every page. It was "An active
+   recording still blocks a switch."*
 
 All other limits in ADR 0018 stay. Do not store files, keys, notes, identity or
 protected pages in browser storage or caches. Do not promise recovery after a

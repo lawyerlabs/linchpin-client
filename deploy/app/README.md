@@ -309,6 +309,32 @@ Never resend an uncertain invitation without reconciliation. Multiple sequential
 signers and completion emails are unavailable pending verified provider
 contracts. These settings are not installed-Windows qualification evidence.
 
+## Record (optional)
+
+Record saves staff recordings on this server and makes transcripts here. No audio or text leaves
+the server. Without a `capture` block, staff do not see Record.
+
+```json
+"capture": {
+  "data_dir": "/var/lib/linchpin/linchpin-app-capture",
+  "model_dir": "/opt/linchpin/whisper"
+}
+```
+
+- `data_dir`: a private, writable, persistent directory for this process only. It holds encrypted
+  recordings and `capture.key`. Keep them together: without the key, the recordings cannot be read.
+- `model_dir`: a read-only directory with `config.json`, `tokenizer.json` and `model.safetensors` of a
+  multilingual [OpenAI Whisper](https://huggingface.co/openai) model. The English-only `.en` models do
+  not work. Linchpin does not download or include a model. Compare the SHA-256 of `model.safetensors`
+  with the value that the publisher shows. The app does not start if a file is missing.
+- Staff need HTTPS and a current Chrome or Edge.
+- **Backup:** the firm backup must not include `data_dir`. If its disk is lost, the recordings are lost.
+- **Space:** about 15 MB for each hour, until the audio expires. Transcripts stay until staff delete
+  them.
+- **Notice:** set the firm's own text in Settings, under Recording.
+- **Trial data:** startup refuses a `data_dir` with a `capture.sqlite` file from the trial, because it is
+  not encrypted. Move it to a safe place first.
+
 ## Firm settings without Sign (optional)
 
 The firm name, address, lawyers and invitation text are in two files: `firm-settings.bin` and its key,

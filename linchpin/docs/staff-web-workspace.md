@@ -64,9 +64,9 @@ each item.
 
 - Expanded panels use matching headers, context areas and horizontal tab rows
   with visible names. The collapse buttons sit in the panel headers.
-- A collapsed panel leaves no icon strip. A named button in the workspace header
-  opens it again and restores its last eligible tab. Collapse moves focus to
-  that button. Hidden controls leave the focus order. Switching apps restores
+- A collapsed panel leaves an icon strip. Each icon has a name and opens its tab.
+  Collapse moves focus to the strip. On the right, app-wide tools are above a
+  separator and tools for the open task or document are below it. Hidden controls leave the focus order. Switching apps restores
   that app's panel and draft state in the active session.
 - Wide layouts can dock both columns. Intermediate layouts show one docked
   panel when the centre would otherwise be cramped. On a phone, the rail
