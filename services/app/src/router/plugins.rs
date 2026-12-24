@@ -97,7 +97,9 @@ impl NotActivated {
 
     fn learn_draft(&self, installs: u64, draft: Option<bool>) {
         let mut state = self.state();
-        if state.changes == installs {
+        // A late failure says less than an answer that is still in date.
+        let known = state.draft.is_some_and(|(until, draft)| draft.is_some() && Instant::now() < until);
+        if state.changes == installs && (draft.is_some() || !known) {
             let keep = if draft.is_some() { DRAFT_KNOWN_FOR } else { DRAFT_UNKNOWN_FOR };
             state.draft = Some((Instant::now() + keep, draft));
         }

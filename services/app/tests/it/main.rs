@@ -4204,6 +4204,48 @@ mod people {
         }
     }
 
+    /// Holds the first inventory read until the test releases it. Every other read gets `rest`.
+    struct HeldInventory {
+        first: Mutex<Option<(std::sync::mpsc::SyncSender<()>, std::sync::mpsc::Receiver<()>, &'static str)>>,
+        rest: &'static str,
+    }
+    impl linchpin_app::plugins::PluginForward for HeldInventory {
+        fn forward(&self, request: linchpin_app::plugins::Upstream) -> Result<linchpin_app::share::Reply, linchpin_app::share::ForwardError> {
+            if request.path != "/management/v1/packages" {
+                return Err(linchpin_app::share::ForwardError::Unknown);
+            }
+            let first = self.first.lock().unwrap().take();
+            let Some((held, released, install)) = first else { return DraftInventory(self.rest).forward(request) };
+            held.send(()).unwrap();
+            released.recv().unwrap();
+            DraftInventory(install).forward(request)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_inventory_reply_does_not_replace_a_newer_draft_state() {
+        let path = format!("/app/admin/people/{UID}");
+        let grant = "/draft-links/grant/confirm\"";
+        for (late, rest, disable, granted) in [("ready", "disabled", true, false), ("unreachable", "ready", false, true)] {
+            let ((held, is_held), (release, released)) = (std::sync::mpsc::sync_channel(1), std::sync::mpsc::channel());
+            let mut state = state_with_draft(&Arc::new(Fake::default()), rest);
+            let mut plugins = Arc::try_unwrap(state.plugins.unwrap()).ok().unwrap();
+            plugins.forward = Arc::new(HeldInventory { first: Mutex::new(Some((held, released, late))), rest });
+            state.plugins = Some(Arc::new(plugins));
+            let slow = tokio::spawn(send(state.clone(), call("GET", &path, "", None)));
+            tokio::task::spawn_blocking(move || is_held.recv().unwrap()).await.unwrap();
+            if disable {
+                let url = "/app/admin/plugins/packages/linchpin.draft/disable";
+                send(state.clone(), call("POST", url, "", Some("https://firm.example.ts.net"))).await;
+            } else {
+                assert!(send(state.clone(), call("GET", &path, "", None)).await.1.contains(grant));
+            }
+            release.send(()).unwrap();
+            slow.await.unwrap();
+            assert_eq!(send(state, call("GET", &path, "", None)).await.1.contains(grant), granted, "late {late}");
+        }
+    }
+
     #[tokio::test]
     async fn failed_draft_links_read_keeps_the_member_page() {
         let fake = Arc::new(Fake { draft_links_fail: Mutex::new(true), ..Default::default() });
