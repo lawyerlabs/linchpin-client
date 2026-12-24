@@ -30,13 +30,20 @@ These tools can make a copy without a warning. Exclude the four items above from
 
 Disk and virtual machine snapshots cannot exclude a folder. This includes an export of a WSL distribution. Do not make one on a server with a real key, unless the snapshot is encrypted and its key is stored in another place.
 
-The update steps of a test stack can copy the full folder. Do this only with synthetic keys.
+The update steps of a test stack can copy the full folder. Do this only if no real key is saved in the stack.
 
 ## Encrypt the disk
 
 Full-disk encryption is recommended. It protects a lost or stolen disk. It does not protect a copy that a program makes while the server runs.
 
-- **Linux:** use LUKS. Select disk encryption when you install the system.
+- **Linux:** use LUKS. Select disk encryption when you install the system. To check it, find the disk that holds the plugin database, then list its layers:
+
+  ```sh
+  findmnt -n -v -o SOURCE -T <database folder>
+  lsblk -s -o NAME,TYPE <disk from the first command>
+  ```
+
+  A line of type `crypt` means that the disk is encrypted. This check does not apply inside WSL.
 - **Windows, also with WSL or Docker Desktop:** use BitLocker on the drive that holds the virtual disk files. Linux tools inside WSL cannot show this. In an administrator terminal on Windows, run `manage-bde -status`.
 
 Keep the recovery key away from the server.
@@ -64,7 +71,8 @@ Do these checks on each server before a real key is saved. Record the result, th
    The type must be `tmpfs`.
 
 2. The swap is off or encrypted. `swapon --show` must show nothing, or only an encrypted device.
-3. No backup, sync or snapshot program includes the four items.
+3. The disk encryption is on or off. Record which.
+4. No backup, sync or snapshot program includes the four items.
 
 ## If you find a copy
 
