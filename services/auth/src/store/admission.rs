@@ -232,6 +232,9 @@ pub const AI_AUDIENCE: &str = "linchpin:ai:management";
 pub const PLUGINS_AUDIENCE: &str = "linchpin:plugins:management";
 /// The staff audience for plugin discovery and dispatch.
 pub const PLUGINS_STAFF_AUDIENCE: &str = "linchpin:plugins:staff";
+/// Cap on the linked-owners reply; over the cap the call is refused, never truncated.
+pub const MAX_LINKED_OWNERS: usize = 32;
+
 /// The audience linchpin-app exchanges a browser session for, to check it is live (ADR 0014).
 pub const LINCHPIN_APP_SESSION_AUDIENCE: &str = "linchpin:app:session";
 
@@ -704,6 +707,76 @@ impl Store {
             return deny(DenyReason::NotPermitted);
         }
         Ok(CheckOutcome::Decided(Box::new(decision(request, &installation, Ok((&subject.user_id, &subject.device_id)), millis))))
+    }
+
+    /// Read-only: ACTIVE owners with a live Draft link to the delegated-token
+    /// subject. Same service-credential and subject checks as an admission
+    /// check for `draft.document.list`; grants no access by itself.
+    pub fn draft_linked_owners(
+        &mut self,
+        service_token: &str,
+        product_installation_id: &str,
+        subject_token: &str,
+    ) -> Result<Vec<(String, String)>, AuthError> {
+        self.installation_id()?;
+        if !is_token(service_token) || !is_installation_id(product_installation_id, "lps_") || !is_token(subject_token) {
+            return Err(AuthError::InvalidRequest);
+        }
+        let now = self.clock.now();
+        let tx = self.conn.transaction()?;
+        let binding: Option<(String, String)> = tx
+            .query_row(
+                "SELECT audience, product_installation_id FROM service_credentials WHERE hash = ?1 AND revoked_at IS NULL",
+                params![sha256_hex(service_token.as_bytes())],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((bound_audience, bound_product)) = binding else { return Err(AuthError::NotAuthorized) };
+        if bound_audience != DRAFT_STAFF_AUDIENCE || bound_product != product_installation_id {
+            return Err(AuthError::NotAuthorized);
+        }
+        let subject: Option<Subject> = tx
+            .query_row(
+                "SELECT t.audience, t.expires_at, COALESCE(d.id, s.id), COALESCE(d.revoked, s.revoked), \
+                        COALESCE(d.family_expires_at, s.absolute_expires_at), u.id, u.active, u.is_admin, s.id IS NOT NULL \
+                 FROM delegated_tokens t LEFT JOIN devices d ON d.id = t.device_id LEFT JOIN sessions s ON s.id = t.session_id \
+                 JOIN users u ON u.id = t.user_id WHERE t.hash = ?1",
+                params![sha256_hex(subject_token.as_bytes())],
+                |r| {
+                    Ok(Subject {
+                        audience: r.get(0)?,
+                        expires_at: r.get(1)?,
+                        device_id: r.get(2)?,
+                        device_revoked: r.get::<_, i64>(3)? != 0,
+                        family_expires_at: r.get(4)?,
+                        user_id: r.get(5)?,
+                        active: r.get::<_, i64>(6)? != 0,
+                        is_admin: r.get::<_, i64>(7)? != 0,
+                        browser_session: r.get(8)?,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(subject) = subject else { return Err(AuthError::NotAuthorized) };
+        if subject.audience != DRAFT_STAFF_AUDIENCE
+            || !subject.active
+            || subject.device_revoked
+            || now >= subject.expires_at
+            || now >= subject.family_expires_at
+        {
+            return Err(AuthError::NotAuthorized);
+        }
+        let mut stmt = tx.prepare(
+            "SELECT u.id, u.display_name FROM draft_links l JOIN users u ON u.id = l.owner_id \
+             WHERE l.caller_id = ?1 AND l.revoked_at IS NULL AND u.active = 1 AND u.firm_id = 'firm' AND u.id != ?1 \
+             ORDER BY l.created_at, l.id",
+        )?;
+        let rows = stmt.query_map(params![subject.user_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let owners: Vec<(String, String)> = rows.collect::<Result<Vec<_>, _>>().map_err(AuthError::from)?;
+        if owners.len() > MAX_LINKED_OWNERS {
+            return Err(AuthError::AdmissionUnavailable);
+        }
+        Ok(owners)
     }
 }
 

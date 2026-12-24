@@ -182,10 +182,8 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
-    /// Grants a member-to-member auth link so `caller_id` may act for
-    /// `owner_id` on the sign:staff audience. Idempotent: a live link already
-    /// exists → no-op (the link's created_by and created_at are not updated).
-    /// Self-links and links to inactive or non-firm users are refused.
+    /// Grants a Draft link so `caller_id` may act for `owner_id` on the
+    /// draft:staff audience only. Idempotent, as `grant_member_link`.
     pub fn grant_draft_link(&mut self, proof: ActorProof<'_>, caller_id: &str, owner_id: &str) -> Result<(), AuthError> {
         self.grant_link_in(proof, caller_id, owner_id, "draft_links", "draft_link")
     }
@@ -204,6 +202,10 @@ impl Store {
         Ok(links)
     }
 
+    /// Grants a member-to-member auth link so `caller_id` may act for
+    /// `owner_id` on the sign:staff audience. Idempotent: a live link already
+    /// exists → no-op (the link's created_by and created_at are not updated).
+    /// Self-links and links to inactive or non-firm users are refused.
     pub fn grant_member_link(&mut self, proof: ActorProof<'_>, caller_id: &str, owner_id: &str) -> Result<(), AuthError> {
         self.grant_link_in(proof, caller_id, owner_id, "member_links", "member_link")
     }

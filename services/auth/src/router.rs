@@ -312,6 +312,8 @@ async fn route(browser: &Browser, peer: SocketAddr, method: &Method, uri: &axum:
         native_delegate(browser, headers, body).await
     } else if path == "/internal/v1/admission/check" {
         admission_check(browser, headers, body).await
+    } else if path == "/internal/v1/draft/linked-owners" {
+        draft_linked_owners(browser, headers, body).await
     } else if path == "/internal/v1/session/delegate" {
         session_delegate_handler(browser, headers, body).await
     } else if path == "/internal/v1/tls/mode" {
@@ -772,28 +774,22 @@ async fn admin_mutate(browser: &Browser, path: &str, headers: &HeaderMap, bytes:
             let (Some(caller), Some(owner)) = (field(bytes, "caller"), field(bytes, "owner")) else {
                 return StatusCode::BAD_REQUEST.into_response();
             };
+            // This form route manages Sign links only; Draft links use the
+            // service-proof JSON route. Accept no product value, or exactly
+            // one "sign"; anything else (incl. "draft" or a repeat) is 400.
+            let products: Vec<String> = url::form_urlencoded::parse(bytes).filter(|(k, _)| k == "product").map(|(_, v)| v.into_owned()).collect();
+            if !(products.is_empty() || products == ["sign"]) {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
             let grant = path.ends_with("/grant");
-            let draft = match field(bytes, "product").as_deref() {
-                None | Some("sign") => false,
-                Some("draft") => true,
-                Some(_) => return StatusCode::BAD_REQUEST.into_response(),
-            };
             let result = if grant {
-                if draft {
-                    browser.store(move |s| s.grant_draft_link(ActorProof::Browser { token: &token, csrf: &csrf }, &caller, &owner)).await
-                } else {
-                    browser.store(move |s| s.grant_member_link(ActorProof::Browser { token: &token, csrf: &csrf }, &caller, &owner)).await
-                }
-            } else if draft {
-                browser.store(move |s| s.revoke_draft_link(ActorProof::Browser { token: &token, csrf: &csrf }, &caller, &owner)).await
+                browser.store(move |s| s.grant_member_link(ActorProof::Browser { token: &token, csrf: &csrf }, &caller, &owner)).await
             } else {
                 browser.store(move |s| s.revoke_member_link(ActorProof::Browser { token: &token, csrf: &csrf }, &caller, &owner)).await
             };
             match result {
                 Ok(()) => {
-                    if grant && draft {
-                        "Draft access link granted. This opens ALL of the owner's client files; access is not by matter.".into_response()
-                    } else if grant {
+                    if grant {
                         "Access link granted.".into_response()
                     } else {
                         "Access link revoked.".into_response()
@@ -1325,6 +1321,31 @@ async fn native_delegate(browser: &Browser, headers: &HeaderMap, body: Body) -> 
     }
 }
 
+/// `POST /internal/v1/draft/linked-owners`: ACTIVE owners with a live Draft
+/// link to the delegated-token subject. Read-only; grants no access.
+async fn draft_linked_owners(browser: &Browser, headers: &HeaderMap, body: Body) -> Response {
+    if !browser.admission {
+        return native_error(&AuthError::AdmissionUnavailable);
+    }
+    let Some(service) = bearer(headers) else { return json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()) };
+    let Some(bytes) = json_body(headers, body, ADMISSION_BODY_LIMIT).await else { return native_error(&AuthError::InvalidRequest) };
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        product_installation_id: String,
+        subject_token: String,
+    }
+    let Ok(request) = serde_json::from_slice::<Request>(&bytes) else { return native_error(&AuthError::InvalidRequest) };
+    match browser.store(move |s| s.draft_linked_owners(&service, &request.product_installation_id, &request.subject_token)).await {
+        Ok(owners) => {
+            let owners: Vec<_> = owners.into_iter().map(|(id, name)| serde_json::json!({ "user_id": id, "display_name": name })).collect();
+            json_reply(StatusCode::OK, serde_json::json!({ "owners": owners }).to_string())
+        }
+        Err(AuthError::NotAuthorized) => json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()),
+        Err(error) => native_error(&error),
+    }
+}
+
 /// `POST /internal/v1/admission/check`. Only a product installation's service
 /// credential may call it. A binding mismatch or an unknown credential gets no
 /// decision; every other failure is a non-200 the product treats as unavailable.
@@ -1544,6 +1565,8 @@ struct MembersLink {
     owner_id: String,
     #[serde(default)]
     product: Option<String>,
+    #[serde(default)]
+    acknowledged: Option<String>,
 }
 
 /// `product` absent or "sign" keeps the Sign meaning; "draft" selects Draft links.
@@ -1714,6 +1737,14 @@ async fn members_operation(browser: &Members<'_>, operation: &str, bytes: &[u8])
         "links/grant" => {
             let r: MembersLink = members_request(bytes)?;
             let draft = link_is_draft(r.product.as_deref())?;
+            // Draft grants require the caller to have shown the all-client-files
+            // warning; Sign grants must not carry the field at all.
+            if draft && r.acknowledged.as_deref() != Some("all_client_files") {
+                return Err(Some(AuthError::InvalidRequest));
+            }
+            if !draft && r.acknowledged.is_some() {
+                return Err(Some(AuthError::InvalidRequest));
+            }
             if draft {
                 browser
                     .store(move |s| s.grant_draft_link(ActorProof::Service { session_token: &r.session_token }, &r.caller_id, &r.owner_id))
