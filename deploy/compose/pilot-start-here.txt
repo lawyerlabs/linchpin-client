@@ -6,7 +6,8 @@ YOU NEED
   - Windows or Mac: Docker Desktop, installed and running.
     Linux: Docker Engine with Docker Compose 2.24.4 or newer. If Docker asks
     for permission, put "sudo" before each command.
-  - A Tailscale account that can add devices to your firm's network.
+  - A Tailscale account that can add devices to your firm's network. To let
+    people outside the firm receive files, it must be an administrator account.
   - The Tailscale app, signed in, on the computer that you will use to sign in.
   - The name and email of the first administrator.
 
@@ -20,10 +21,11 @@ INSTALL
 
        docker compose run --rm init
 
-     Setup shows a page where you add Linchpin to your Tailscale network.
-     Approve the page once, then return to the terminal. Wait until setup
-     says "Setup is complete". It then prints a sign-in link. The link is
-     like a password. Do not share it.
+     Setup shows two pages where you add Linchpin to your Tailscale network.
+     The first is for your staff. The second gives Share a public address for
+     the people who receive files. Approve each page once, then return to the
+     terminal. Wait until setup says "Setup is complete". It then prints a
+     sign-in link. The link is like a password. Do not share it.
 
   3. Start Linchpin:
 
@@ -32,6 +34,15 @@ INSTALL
   4. Open the sign-in link and select "Create passkey and sign in".
 
   5. Add a second passkey on another device, on the page /passkeys.
+
+TO SEND FILES WITH SHARE
+
+  Open the page /app/share. The people who receive your files do not need
+  Tailscale. A new public address can take 10 minutes to work.
+
+SIGN
+
+  Sign is off until Linchpin connects your firm to its signing service.
 
 IF THE LINK EXPIRED (after 15 minutes)
 

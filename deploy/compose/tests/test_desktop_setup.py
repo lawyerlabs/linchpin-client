@@ -53,6 +53,28 @@ class PrepareTlsGuardTests(unittest.TestCase):
         self.assertEqual((desktop_setup.AUTH / "auth-key.pem").read_text(), "existing")
 
 
+class CertificateTests(unittest.TestCase):
+    def test_a_certificate_is_replaced_only_when_it_does_not_fit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            patches = {name: Path(directory) / name for name in ("AUTH", "APP", "SETUP")}
+            for path in patches.values():
+                path.mkdir()
+            with mock.patch.multiple(desktop_setup, **patches):
+                certificate = patches["AUTH"] / "auth-cert.pem"
+                with mock.patch.object(desktop_setup, "LOOPBACK", "127.0.0.1"):
+                    desktop_setup.prepare_tls()
+                earlier, ca = certificate.read_bytes(), (patches["AUTH"] / "ca.pem").read_bytes()
+                desktop_setup.renew_certificate(patches["AUTH"], "auth")
+                moved = certificate.read_bytes()
+                self.assertNotEqual(moved, earlier)
+                desktop_setup.renew_certificate(patches["AUTH"], "auth")
+                self.assertEqual(certificate.read_bytes(), moved)
+                with mock.patch.object(desktop_setup.time, "time", return_value=desktop_setup.time.time() + 800 * 86400):
+                    desktop_setup.renew_certificate(patches["AUTH"], "auth")
+                self.assertNotEqual(certificate.read_bytes(), moved)
+                self.assertEqual((patches["AUTH"] / "ca.pem").read_bytes(), ca)
+
+
 class EmailSettingTests(unittest.TestCase):
     HOST = "node.example.ts.net"
     SMTP = {"host": "smtp.example.invalid", "port": 587, "tls": "starttls", "from": "auth@example.invalid"}
@@ -69,6 +91,7 @@ class EmailSettingTests(unittest.TestCase):
             self.addCleanup(patch.stop)
         (desktop_setup.APP / "auth-installation-id").write_text("lpa_test")
         for target in (mock.patch.object(desktop_setup, "prepare_tls"),
+                       mock.patch.object(desktop_setup, "renew_certificate"),
                        mock.patch.object(desktop_setup.subprocess, "run", side_effect=self.run_command)):
             target.start()
             self.addCleanup(target.stop)
@@ -103,6 +126,20 @@ class EmailSettingTests(unittest.TestCase):
         self.configure()
         self.assertEqual(json.loads(path.read_text()), created)
 
+    def test_no_listener_is_on_the_address_that_tailscale_opens(self):
+        # Tailscale passes each port of a userspace device to 127.0.0.1.
+        self.configure(email="disabled")
+        files = (desktop_setup.AUTH / "auth.json", desktop_setup.APP / "app.json")
+        created = [path.read_text() for path in files]
+        self.assertNotIn("127.0.0.1", "".join(created))
+        for path, text in zip(files, created):
+            path.write_text(text.replace("127.0.0.2", "127.0.0.1"))
+        self.configure()
+        self.assertEqual([json.loads(path.read_text()) for path in files], [json.loads(text) for text in created])
+        for name in ("serve.json", "share-manage.conf", "share-serve.json", "compose.desktop.yaml"):
+            lines = (Path(__file__).parents[1] / name).read_text().splitlines()
+            self.assertNotIn("127.0.0.1", "\n".join(line for line in lines if not line.lstrip().startswith("#")))
+
     def test_auth_gets_its_configuration_only_after_the_store_exists(self):
         self.configure(email="disabled")
         self.assertIs(self.configured_at_bootstrap, False)
@@ -123,6 +160,114 @@ class EmailSettingTests(unittest.TestCase):
         self.assertEqual(json.loads(app_config.read_text()), custom)
 
 
+class ShareAndSignTests(unittest.TestCase):
+    HOST = "node-share.example.ts.net"
+    HOSTED = {"LINCHPIN_LICENCE_ORIGIN": "https://licence.example.invalid",
+              "LINCHPIN_SIGN_ORIGIN": "https://sign.example.invalid"}
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        for name in ("AUTH", "APP", "SETUP", "SHARE", "SHARE_STATE"):
+            directory = Path(self._tmp.name) / name
+            directory.mkdir()
+            self.patch(name, directory)
+        self.app_config = desktop_setup.APP / "app.json"
+        self.app_config.write_text(json.dumps({"listen": "x", "sign": {"module_dir": "/m", "state_dir": "/s"}}))
+        (desktop_setup.APP / "auth-installation-id").write_text("lpa_test")
+        self.auth(email_delivery="disabled")
+        self.patch("renew_certificate", mock.Mock())
+        self.minted = []
+        run = mock.patch.object(desktop_setup.subprocess, "run", side_effect=self.run_command)
+        run.start()
+        self.addCleanup(run.stop)
+        self.enrol = mock.Mock()
+        self.patch("enrol", self.enrol)
+
+    def patch(self, name, value):
+        patch = mock.patch.object(desktop_setup, name, value)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def auth(self, **settings):
+        (desktop_setup.AUTH / "auth.json").write_text(json.dumps(settings))
+
+    def run_command(self, command, **_):
+        if "credential" in command:
+            self.minted.append(command)
+            Path(command[-1]).write_text(f"{len(self.minted):064x}")
+
+    def app(self):
+        return json.loads(self.app_config.read_text())
+
+    def sign(self, **environment):
+        with mock.patch.dict(desktop_setup.os.environ, environment), mock.patch("builtins.print") as shown:
+            desktop_setup.configure_sign()
+        return str(shown.mock_calls)
+
+    def test_a_repeated_run_changes_nothing(self):
+        desktop_setup.configure_share(self.HOST)
+        files = {path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}
+        minted = len(self.minted)
+        desktop_setup.configure_share(self.HOST)
+        self.assertEqual({path: path.read_bytes() for path in files}, files)
+        self.assertEqual(len(self.minted), minted)
+
+    def test_an_interrupted_run_uses_the_credential_that_auth_already_has(self):
+        (desktop_setup.APP / "share-staff.pending").write_text("a" * 64)
+        desktop_setup.configure_share(self.HOST)
+        self.assertEqual((desktop_setup.APP / "share-staff.credential").read_text(), "a" * 64)
+
+    def test_the_app_and_share_have_different_credentials(self):
+        desktop_setup.configure_share(self.HOST)
+        self.assertNotEqual((desktop_setup.APP / "share-staff.credential").read_text(),
+                            (desktop_setup.SHARE / "staff.credential").read_text())
+
+    def test_share_keeps_its_first_address_and_other_app_settings(self):
+        desktop_setup.configure_share(self.HOST)
+        self.assertEqual(self.app()["listen"], "x")
+        with self.assertRaises(SystemExit):
+            desktop_setup.configure_share("other.example.ts.net")
+
+    def test_sign_stays_off_without_both_hosted_addresses(self):
+        desktop_setup.configure_share(self.HOST)
+        before = self.app()
+        self.assertIn("Sign is not set up", self.sign())
+        with self.assertRaises(SystemExit):
+            self.sign(LINCHPIN_SIGN_ORIGIN="https://sign.example.invalid")
+        self.assertEqual(self.app(), before)
+
+    def test_sign_stays_off_when_enrolment_fails(self):
+        desktop_setup.configure_share(self.HOST)
+        before = self.app()
+        self.enrol.side_effect = OSError
+        self.assertIn("did not accept", self.sign(**self.HOSTED))
+        self.assertEqual(self.app(), before)
+
+    def test_other_hosted_addresses_are_refused_before_the_secret_is_sent(self):
+        desktop_setup.configure_share(self.HOST)
+        self.sign(**self.HOSTED)
+        before = self.app()
+        self.enrol.reset_mock()
+        for name in self.HOSTED:
+            with self.assertRaises(SystemExit):
+                self.sign(**{**self.HOSTED, name: "https://other.example.invalid"})
+        self.enrol.assert_not_called()
+        self.assertEqual(self.app(), before)
+
+    def test_sign_uses_one_enrolled_secret_and_takes_mail_later(self):
+        desktop_setup.configure_share(self.HOST)
+        shown = self.sign(**self.HOSTED)
+        self.assertIn(self.app()["licence"]["deployment_id"], shown)
+        self.assertNotIn(self.enrol.call_args.args[2], shown)
+        self.assertNotIn("mail", self.app()["sign"])
+        self.auth(email_delivery={"smtp": {"host": "smtp.example.invalid"}})
+        self.sign(**self.HOSTED)
+        self.assertEqual(self.app()["sign"]["mail"], {"smtp": {"host": "smtp.example.invalid"}})
+        first, second = self.enrol.call_args_list
+        self.assertEqual(first, second)
+
+
 class PromptTests(unittest.TestCase):
     def ask_mail(self, *answers):
         with mock.patch("builtins.input", side_effect=answers), mock.patch("builtins.print"), \
@@ -139,6 +284,16 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(settings["smtp"], {
             "host": "smtp.example.invalid", "port": 587, "tls": "starttls",
             "from": "auth@example.invalid", "username": "auth", "password": 'p@ss"w\\ord'})
+
+    def test_the_public_device_waits_for_funnel_and_can_be_left_for_later(self):
+        ready = {"BackendState": "Running", "CertDomains": ["node-share.example.ts.net"], "Self": {"CapMap": None}}
+        answers = [ready, {**ready, "Self": {"CapMap": {"funnel": None}}}]
+        with mock.patch.object(desktop_setup, "tailnet_status", side_effect=answers) as status, \
+             mock.patch.object(desktop_setup.time, "sleep"), mock.patch("builtins.print") as shown:
+            self.assertEqual(desktop_setup.wait_for_share(), "node-share.example.ts.net")
+            self.assertIn("Add Funnel to policy", str(shown.mock_calls))
+            status.side_effect = KeyboardInterrupt
+            self.assertIsNone(desktop_setup.wait_for_share())
 
     def test_waits_until_the_device_has_https(self):
         answers = [None, {"BackendState": "NeedsLogin", "AuthURL": "https://login.example.invalid/a"},
