@@ -382,7 +382,11 @@ fn serve(args: &[std::ffi::OsString]) -> ExitCode {
     if admission && !matches!(browser_has_installation(&validated.config.data_directory), Ok(true)) {
         return failure("admission needs an installation identity; run `installation init` first");
     }
-    let browser = browser.with_admission(admission).with_private_tls(validated.config.tls == Tls::PrivateFirm).with_email_off(transport.is_none());
+    let browser = browser
+        .with_admission(admission)
+        .with_private_tls(validated.config.tls == Tls::PrivateFirm)
+        .with_email_off(transport.is_none())
+        .with_staff_proxy(validated.config.staff_proxy);
     let listener = match std::net::TcpListener::bind(validated.bind) {
         Ok(listener) => listener,
         Err(_) => return failure("cannot bind the configured address"),

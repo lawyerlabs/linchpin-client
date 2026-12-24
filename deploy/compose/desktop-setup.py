@@ -221,9 +221,12 @@ def configure(settings):
         current = json.loads(auth_config.read_text())
         if current["server_address"] != origin:
             sys.exit("Auth belongs to another hostname. Preserve the existing volumes.")
+        wanted = {**current, "staff_proxy": "tailscale_serve"}
         # Only a stack that runs with email off takes a relay later.
         if current["email_delivery"] == "disabled" and "smtp" in settings:
-            check({**current, "email_delivery": email_setting(settings)}).replace(auth_config)
+            wanted["email_delivery"] = email_setting(settings)
+        if wanted != current:
+            check(wanted).replace(auth_config)
     else:
         email = email_setting(settings)
         prepare_tls()
@@ -239,6 +242,7 @@ def configure(settings):
             },
             "bind_address": "127.0.0.1:8443",
             "staff_bind_address": "127.0.0.1:8080",
+            "staff_proxy": "tailscale_serve",
             "data_directory": "/instance/state",
             "email_delivery": email,
         })
