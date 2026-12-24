@@ -21,6 +21,8 @@ import sys
 import tempfile
 import time
 
+from rehearse_pilot_zip import forget_other_stacks
+
 COMPOSE = Path(__file__).resolve().parent.parent
 # Both values are in the synthetic-release feature of apps/firm-setup.
 REPOSITORY = "127.0.0.1:5055/linchpin-synthetic"
@@ -103,7 +105,8 @@ class Rehearsal:
                                 env={"LINCHPIN_RELEASE_SIGNING_KEY": SEED}) + "\n")
         return envelope, name
 
-    def assert_in_service(self, revision, before=None):
+    def assert_in_service(self, revision, before=None, omitted=lambda name: False):
+        """The release runs, and the data is the same as before, without the omitted files."""
         checked = self.tool("check", self.stack)
         assert f"Release rehearsal-{revision} " in checked
         for line in self.docker_compose("ps", "--format", "{{.Service}} {{.Image}}").splitlines():
@@ -118,6 +121,7 @@ class Rehearsal:
         # Draft writes the time of the start and a new audit file. Each earlier file must be the same.
         changed -= {name for name in changed if name == "draft-state/state/purge"
                     or name.startswith("draft-state/audit/") and name not in (before or {})}
+        changed = {name for name in changed if not omitted(name)}
         assert not changed, changed
         return after
 
@@ -267,6 +271,7 @@ def main(rehearsal=Rehearsal, description=__doc__):
     parser.add_argument("--share-network", default="10.197.9", help="only for the guided setup: a free network")
     parser.add_argument("--port", type=int, default=18560, help="first of three free ports")
     args = parser.parse_args()
+    forget_other_stacks()
     # A stop from outside must also run the cleanup.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))
     with tempfile.TemporaryDirectory(prefix="linchpin-release-", dir=Path.home()) as work:

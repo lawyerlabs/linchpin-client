@@ -55,6 +55,7 @@ class Guided(rehearse_release.Rehearsal):
     def steps(self):
         (release, name), before = super().steps()
         self.probe()
+        revision = int(name.rsplit("-", 1)[1])
         print("Backup, then restore on a new computer")
         self.tool("stop", self.stack)
         key = pilot.recovery_key(pilot.in_terminal(self.stack, ["backup"], [("(not shown):", pilot.recovery_key)]))
@@ -70,10 +71,8 @@ class Guided(rehearse_release.Rehearsal):
         pilot.in_terminal(self.stack, ["restore"], [("(not shown):", key), ("Type yes:", "yes")])
         self.tool("install", self.stack, release, "--approve", name)
         # A backup has only the firm settings of the app folder.
-        missing = {name for name in before if name.startswith("app-state/") and name not in ("app-state/firm-settings.bin", "app-state/firm.key")}
-        after = self.data()
-        assert set(before["auth-state/auth.db:users"]) == set(after["auth-state/auth.db:users"])
-        assert not {name for name in before if name.endswith("rehearsal-marker") and before[name] != after.get(name)} - missing
+        self.assert_in_service(revision, before, lambda name: name.startswith("app-state/")
+                               and name not in ("app-state/firm-settings.bin", "app-state/firm.key"))
         self.probe()
 
 

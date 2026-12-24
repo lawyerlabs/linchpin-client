@@ -24,6 +24,7 @@ OVERLAY = """
 services:
   edge: &device
     image: ${LINCHPIN_IMAGE}
+    user: "0:0"  # As the Tailscale image.
     init: true
     entrypoint: [python3, /device.py]
     volumes: [./device.py:/device.py:ro]
@@ -78,6 +79,13 @@ for port in (7000, 8080, 8081, 8095, 8096, 8097, 8098, 8443, 8784, 8785):
     except OSError: continue
     sys.exit(f"the public device can open port {port}")
 """
+
+
+def forget_other_stacks():
+    """A variable of the caller replaces a value in .env, and could select another stack."""
+    for name in list(os.environ):
+        if name.startswith(("COMPOSE_", "LINCHPIN_", "RUN_", "TS_", "SHARE_NETWORK", "AUTH_HOST_PORT", "APP_HOST_PORT", "MAIL_HOST_PORT")):
+            del os.environ[name]
 
 
 def compose(stack, *arguments):
@@ -212,6 +220,7 @@ def token(text):
 
 
 def main():
+    forget_other_stacks()
     with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
         with zipfile.ZipFile(sys.argv[1]) as archive:
             archive.extractall(directory)
