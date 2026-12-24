@@ -138,7 +138,19 @@ fn a_create_that_failed_is_cleaned_on_next_open() {
     assert!(store.create_draft(&pid(OWNER), &pid(PERSON), &proceeding, &slug, details_for(&doc), kept_for(&doc)).is_err());
     store.set_fault(None);
     drop(store);
-    assert_eq!(snapshot(&state.join("contents")).len(), 1);
+    let failed = snapshot(&state.join("contents"));
+    assert_eq!(failed.len(), 1);
+    // A crash leaves only the Started event. That proves nothing, so the content stays.
+    let segments = snapshot(&state.join("audit"));
+    let (path, bytes) = segments.last().unwrap();
+    let mut frames = vec![0];
+    while let Some(len) = bytes.get(*frames.last().unwrap()..).and_then(|b| b.first_chunk::<4>()) {
+        frames.push(frames.last().unwrap() + 4 + u32::from_be_bytes(*len) as usize);
+    }
+    std::fs::write(path, &bytes[..frames[frames.len() - 2]]).unwrap();
+    drop(Store::open(&state).unwrap());
+    assert_eq!(snapshot(&state.join("contents")), failed);
+    std::fs::write(path, bytes).unwrap();
     drop(Store::open(&state).unwrap());
     assert!(snapshot(&state.join("contents")).is_empty());
 }
@@ -155,11 +167,13 @@ fn absent_purge_state_purges_nothing_until_the_clock_is_trusted() {
     std::fs::remove_file(state.join("state/purge")).unwrap();
     *clock.lock().unwrap() += Duration::days(31);
     let mut store = open_at(&state, &clock);
-    assert_eq!(draft_count(&store), 1);
-    *clock.lock().unwrap() += Duration::hours(23);
-    store.purge_expired().unwrap();
-    assert_eq!(draft_count(&store), 1, "less than 24 hours");
-    *clock.lock().unwrap() += Duration::hours(1);
+    let trusted = *clock.lock().unwrap();
+    for day in 0..30 {
+        *clock.lock().unwrap() = trusted + Duration::days(day);
+        store.purge_expired().unwrap();
+        assert_eq!(draft_count(&store), 1, "day {day}");
+    }
+    *clock.lock().unwrap() = trusted + Duration::days(30);
     store.purge_expired().unwrap();
     assert_eq!(draft_count(&store), 0);
 }
@@ -180,13 +194,13 @@ fn a_clock_one_year_ahead_purges_nothing_and_purging_works_after_correction() {
     drop(store);
     let mut store = open_at(&state, &clock);
     assert_eq!(draft_count(&store), 1, "a reopen");
-    // The clock is put right. Daily passes must purge at 30 days, not a year later.
-    for day in 1..=29 {
+    // The clock is put right on day 1. Daily passes must purge 30 days after that, not a year later.
+    for day in 1..=30 {
         *clock.lock().unwrap() = start + Duration::days(day);
         store.purge_expired().unwrap();
         assert_eq!(draft_count(&store), 1, "day {day}");
     }
-    *clock.lock().unwrap() = start + Duration::days(30);
+    *clock.lock().unwrap() = start + Duration::days(31);
     store.purge_expired().unwrap();
     assert_eq!(draft_count(&store), 0);
 }
@@ -257,7 +271,7 @@ fn one_unreadable_record_does_not_stop_open_or_purge_and_skips_cleanup() {
         let unreadable = if kind == "drafts" { bad } else { proceeding };
         let path = state.join(kind).join(format!("{unreadable}.meta"));
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let orphan = state.join("contents").join(format!("{good}-99-{}.content", pid(PERSON2)));
+        let orphan = state.join("contents").join(format!("{good}-1-{}.content", pid(PERSON2)));
         std::fs::write(&orphan, b"synthetic orphan").unwrap();
         let mut store = open_at(&state, &clock);
         assert!(orphan.exists());
@@ -389,4 +403,209 @@ fn draft_and_proceeding_records_have_different_bindings() {
     serde_json::from_slice::<ProceedingMeta>(&reseal("proceedings", &proceeding, "proceeding", "draft")).unwrap();
     assert!(matches!(store.read_draft(&pid(PERSON), &id), Err(Error::Damaged)));
     assert!(matches!(store.read_proceeding(&pid(PERSON), &proceeding), Err(Error::Damaged)));
+}
+
+/// The records and the contents of a draft at revision 2, then after two more saves.
+fn two_times(tmp: &Path, second: SaveKind) -> (Id, [PathBuf; 2]) {
+    let state = tmp.join("state");
+    let mut store = make_store(tmp);
+    let (_, id) = draft(&mut store);
+    store.save_draft(&pid(PERSON), &id, 1, second, docx_with_text("text 2")).unwrap();
+    let copies = [tmp.join("older"), tmp.join("newer")];
+    copy_state(&state, &copies[0]);
+    store.save_draft(&pid(PERSON), &id, 2, SaveKind::Manual, docx_with_text("text 3")).unwrap();
+    store.save_draft(&pid(PERSON), &id, 3, SaveKind::Manual, docx_with_text("text 4")).unwrap();
+    drop(store);
+    copy_state(&state, &copies[1]);
+    (id, copies)
+}
+fn copy_state(from: &Path, to: &Path) {
+    let _ = std::fs::remove_dir_all(to);
+    sealed::ensure_private_dir(to).unwrap();
+    for (path, bytes) in snapshot(from) {
+        let path = to.join(path.strip_prefix(from).unwrap());
+        sealed::ensure_private_dir(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+}
+
+#[test]
+fn older_records_with_newer_contents_delete_nothing() {
+    // A later save drops an autosave, so then the older record also lacks a file that it names.
+    for kind in [SaveKind::Manual, SaveKind::Autosave] {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state");
+        let (id, [older, newer]) = two_times(tmp.path(), kind);
+        copy_state(&older.join("drafts"), &state.join("drafts"));
+        let before = snapshot(&state.join("contents"));
+        drop(Store::open(&state).unwrap());
+        assert_eq!(snapshot(&state.join("contents")), before, "{kind:?}");
+        copy_state(&newer.join("drafts"), &state.join("drafts"));
+        let store = Store::open(&state).unwrap();
+        assert_eq!(store.read_draft(&pid(PERSON), &id).unwrap().docx, docx_with_text("text 4"));
+        assert_eq!(store.read_version(&pid(PERSON), &id, 3).unwrap().docx, docx_with_text("text 3"));
+        assert!(store.read_version(&pid(PERSON), &id, 1).is_ok());
+    }
+}
+
+#[test]
+fn newer_records_with_older_contents_delete_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    let (id, [older, _]) = two_times(tmp.path(), SaveKind::Autosave);
+    copy_state(&older.join("contents"), &state.join("contents"));
+    let before = snapshot(&state.join("contents"));
+    assert_eq!(before.len(), 2);
+    drop(Store::open(&state).unwrap());
+    assert_eq!(snapshot(&state.join("contents")), before);
+    copy_state(&older.join("drafts"), &state.join("drafts"));
+    assert_eq!(Store::open(&state).unwrap().read_draft(&pid(PERSON), &id).unwrap().docx, docx_with_text("text 2"));
+}
+
+#[test]
+fn restoring_a_version_keeps_the_current_autosave_as_a_version() {
+    for manual in [0, 20] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = make_store(tmp.path());
+        let (_, id) = draft(&mut store);
+        for rev in 1..=manual {
+            store.save_draft(&pid(PERSON), &id, rev, SaveKind::Manual, docx_with_text(&format!("manual {rev}"))).unwrap();
+        }
+        let autosaved = docx_with_text("synthetic autosave");
+        let current = store.save_draft(&pid(PERSON), &id, manual + 1, SaveKind::Autosave, autosaved.clone()).unwrap();
+        let oldest = if manual == 0 { 1 } else { 2 };
+        let restored = store.read_version(&pid(PERSON), &id, oldest).unwrap().docx;
+        store.restore_version(&pid(PERSON), &id, current, oldest).unwrap();
+        assert_eq!(store.read_draft(&pid(PERSON), &id).unwrap().docx, restored);
+        assert_eq!(store.read_version(&pid(PERSON), &id, current).unwrap().docx, autosaved);
+        let versions = store.list_drafts(&pid(PERSON), &pid(OWNER)).unwrap().entries[0].version_count;
+        assert_eq!(versions, if manual == 0 { 2 } else { 20 });
+    }
+}
+
+#[test]
+fn a_draft_with_newer_content_than_its_record_is_not_purged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    let clock: Clock = Arc::new(Mutex::new(Utc::now()));
+    let mut store = open_at(&state, &clock);
+    let (_, old) = draft(&mut store);
+    let (_, other) = draft(&mut store);
+    store.delete_draft(&pid(PERSON), &old).unwrap();
+    store.delete_draft(&pid(PERSON), &other).unwrap();
+    let record = state.join("drafts").join(format!("{old}.meta"));
+    let deleted = std::fs::read(&record).unwrap();
+    store.recover_draft(&pid(PERSON), &old).unwrap();
+    store.save_draft(&pid(PERSON), &old, 1, SaveKind::Manual, good_docx()).unwrap();
+    let saved = std::fs::read(&record).unwrap();
+    std::fs::write(&record, deleted).unwrap();
+    for _ in 0..35 {
+        *clock.lock().unwrap() += Duration::days(1);
+        store.purge_expired().unwrap();
+    }
+    assert!(!state.join("drafts").join(format!("{other}.meta")).exists());
+    assert!(record.exists());
+    let of_old = format!("{old}-");
+    let left = snapshot(&state.join("contents"));
+    assert_eq!(left.len(), 2);
+    assert!(left.iter().all(|(path, _)| path.file_name().unwrap().to_str().unwrap().starts_with(&of_old)));
+    std::fs::write(&record, saved).unwrap();
+    assert_eq!(store.read_draft(&pid(PERSON), &old).unwrap().docx, good_docx());
+}
+
+#[cfg(feature = "test-faults")]
+#[test]
+fn a_failed_save_does_not_stop_the_purge_but_a_later_save_does() {
+    for saved_later in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state");
+        let clock: Clock = Arc::new(Mutex::new(Utc::now()));
+        let mut store = open_at(&state, &clock);
+        let (_, id) = draft(&mut store);
+        store.set_fault(Some("after_content"));
+        store.save_draft(&pid(PERSON), &id, 1, SaveKind::Manual, good_docx()).unwrap_err();
+        store.set_fault(None);
+        store.delete_draft(&pid(PERSON), &id).unwrap();
+        assert_eq!(snapshot(&state.join("contents")).len(), 2);
+        let record = state.join("drafts").join(format!("{id}.meta"));
+        if saved_later {
+            // The later save has the same revision as the failed one. Then the old record comes back.
+            let deleted = std::fs::read(&record).unwrap();
+            store.recover_draft(&pid(PERSON), &id).unwrap();
+            store.save_draft(&pid(PERSON), &id, 1, SaveKind::Manual, good_docx()).unwrap();
+            std::fs::write(&record, deleted).unwrap();
+        }
+        for _ in 0..35 {
+            *clock.lock().unwrap() += Duration::days(1);
+            store.purge_expired().unwrap();
+        }
+        assert_eq!(record.exists(), saved_later);
+        assert_eq!(snapshot(&state.join("contents")).len(), if saved_later { 3 } else { 0 });
+    }
+}
+
+#[test]
+fn a_delete_while_the_clock_was_behind_counts_from_the_correction() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    let right = Utc::now();
+    let clock: Clock = Arc::new(Mutex::new(right - Duration::days(300)));
+    let mut store = open_at(&state, &clock);
+    let (proceeding, id) = draft(&mut store);
+    store.delete_draft(&pid(PERSON), &id).unwrap();
+    store.delete_proceeding(&pid(PERSON), &proceeding).unwrap();
+    let left = |store: &Store| (draft_count(store), store.list_proceedings(&pid(PERSON), &pid(OWNER)).unwrap().entries.len());
+    for day in 0..30 {
+        *clock.lock().unwrap() = right + Duration::days(day);
+        store.purge_expired().unwrap();
+        assert_eq!(left(&store), (1, 1), "day {day}");
+    }
+    *clock.lock().unwrap() = right + Duration::days(30);
+    store.purge_expired().unwrap();
+    assert_eq!(left(&store), (0, 0));
+}
+
+#[test]
+fn daily_passes_and_restarts_purge_after_thirty_days() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    let start = Utc::now();
+    let clock: Clock = Arc::new(Mutex::new(start));
+    let mut store = open_at(&state, &clock);
+    let (_, id) = draft(&mut store);
+    *clock.lock().unwrap() = start + Duration::days(1);
+    store.delete_draft(&pid(PERSON), &id).unwrap();
+    for day in 1..=31 {
+        *clock.lock().unwrap() = start + Duration::days(day);
+        store.purge_expired().unwrap();
+        drop(store);
+        store = open_at(&state, &clock);
+        assert_eq!(draft_count(&store), usize::from(day < 31), "day {day}");
+    }
+}
+
+#[test]
+fn a_damaged_audit_segment_protects_content_without_a_record() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    let mut store = make_store(tmp.path());
+    let proceeding = make_proc(&mut store, OWNER);
+    let slug = first_slug(&store);
+    let doc = store.release().documents.iter().find(|d| d.template.slug == slug).unwrap().clone();
+    store.set_fault(Some("after_content"));
+    assert!(store.create_draft(&pid(OWNER), &pid(PERSON), &proceeding, &slug, details_for(&doc), kept_for(&doc)).is_err());
+    store.set_fault(None);
+    drop(store);
+    // The good events say that the create failed, but a lost event could say that the draft exists.
+    let damaged = state.join("audit/0000009999.log");
+    std::fs::write(&damaged, [0, 0, 0, 40].into_iter().chain([7; 80]).collect::<Vec<u8>>()).unwrap();
+    let before = snapshot(&state.join("contents"));
+    assert_eq!(before.len(), 1);
+    let store = Store::open(&state).unwrap();
+    assert_eq!(store.audit_log().unwrap().damaged, [9999]);
+    drop(store);
+    assert_eq!(snapshot(&state.join("contents")), before);
+    std::fs::remove_file(damaged).unwrap();
+    drop(Store::open(&state).unwrap());
+    assert!(snapshot(&state.join("contents")).is_empty());
 }

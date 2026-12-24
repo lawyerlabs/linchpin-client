@@ -47,6 +47,10 @@ pub struct DraftMeta {
     pub current: ContentRef,
     pub versions: Vec<VersionRef>,
     pub deleted_at: Option<DateTime<Utc>>,
+    /// Digest of the content files newer than `revision` at the delete: saves that never finished.
+    /// Any other newer file shows that this record is old.
+    #[serde(default)]
+    pub unfinished: Option<String>,
 }
 
 impl fmt::Debug for DraftMeta {

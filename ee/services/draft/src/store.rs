@@ -4,12 +4,15 @@
 //! steps leaves only an orphan content file; the old meta stays readable. A
 //! meta is never written before its content exists.
 //! Open refuses a state that has a key but lacks a directory. It then cleans
-//! orphans, but only if it can read every record. If a draft has content but
-//! no record, the audit log must show that it was purged or never completed:
-//! an empty or partly copied `drafts/` is not a reason to delete text.
+//! orphans, but only if it can read every record. A restore can mix records and
+//! contents of different times, so an orphan newer than its record stays, and so
+//! does every orphan of a draft that lacks a file its record names. If a draft
+//! has content but no record, the audit log must show that it was purged or that
+//! its create failed: an empty or partly copied `drafts/` is not a reason to
+//! delete text.
 //! An old valid record put back by someone with disk access is not detected.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -494,6 +497,7 @@ impl Store {
                 current: content,
                 versions: Vec::new(),
                 deleted_at: None,
+                unfinished: None,
             };
             self.commit_meta(&meta, 1)?;
             Ok(id)
@@ -557,7 +561,7 @@ impl Store {
             check_revision(&meta, expected)?;
             let version = meta.versions.iter().find(|v| v.revision == revision).ok_or(Error::NotFound)?;
             let (values, docx) = self.read_content(id, version.revision, &version.content)?;
-            self.replace_content(meta, person, values, &docx, true, false)
+            self.replace_content(meta, person, values, &docx, true, true)
         })
     }
 
@@ -588,7 +592,15 @@ impl Store {
         })
     }
 
-    fn replace_content(&self, mut meta: DraftMeta, person: &Id, values: ContentValues, docx: &[u8], manual: bool, apply: bool) -> Result<u64, Error> {
+    fn replace_content(
+        &self,
+        mut meta: DraftMeta,
+        person: &Id,
+        values: ContentValues,
+        docx: &[u8],
+        manual: bool,
+        keep_autosave: bool,
+    ) -> Result<u64, Error> {
         let revision = next_revision(meta.revision)?;
         let content = self.write_content(&meta.id, revision, &values, docx, manual)?;
         #[cfg(feature = "test-faults")]
@@ -597,7 +609,7 @@ impl Store {
         }
         let old = std::mem::replace(&mut meta.current, content);
         let mut retire = Vec::new();
-        if old.manual || apply {
+        if old.manual || keep_autosave {
             meta.versions.insert(0, VersionRef { revision: meta.revision, content: old });
             while meta.versions.len() > MAX_VERSIONS {
                 if let Some(version) = meta.versions.pop() {
@@ -636,9 +648,18 @@ impl Store {
             }
             meta.updated = self.now().max(meta.updated);
             meta.deleted_at = deleted.then_some(meta.updated);
+            meta.unfinished = if deleted { self.newer_files(&meta)? } else { None };
             meta.last_person = *person;
             self.commit_meta(&meta, meta.revision)
         })
+    }
+
+    /// Digest of the names of this draft's content files with a higher revision than its record.
+    fn newer_files(&self, meta: &DraftMeta) -> Result<Option<String>, Error> {
+        let files = content_files(&self.contents_dir())?.into_iter().map(|(name, _)| name);
+        let newer: BTreeSet<String> =
+            files.filter(|name| content_owner(name).is_some_and(|(id, rev)| id == meta.id && rev > meta.revision)).collect();
+        Ok((!newer.is_empty()).then(|| hex(&Sha256::digest(newer.into_iter().collect::<Vec<_>>().join("\n")))))
     }
 
     pub fn purge_expired(&mut self) -> Result<(), Error> {
@@ -661,17 +682,24 @@ impl Store {
         if now - trusted_since < Duration::hours(TRUST_CLOCK_AFTER_HOURS) {
             return Ok(());
         }
+        // A delete can have a wrong time if the clock was wrong then, so only trusted days count.
+        let expired = |deleted_at: Option<DateTime<Utc>>| deleted_at.is_some_and(|d| now - d.max(trusted_since) >= Duration::days(RETENTION_DAYS));
         for id in record_ids(&self.drafts_dir())? {
             // An unreadable record is kept, and does not stop the others.
             let Ok(meta) = self.read_meta(&id) else { continue };
-            if meta.deleted_at.is_some_and(|d| now - d >= Duration::days(RETENTION_DAYS)) {
+            if !expired(meta.deleted_at) {
+                continue;
+            }
+            // Content that was saved after this record: the record is old, so its delete is in doubt.
+            let newer = self.newer_files(&meta)?;
+            if newer.is_none() || newer == meta.unfinished {
                 self.audited(&Id::SYSTEM, AuditAction::Purge, AuditKind::Draft, &id, true, || self.purge_record(&id, &self.meta_path(&id), true))?;
             }
         }
         for id in record_ids(&self.proceedings_dir())? {
             // An unreadable record is kept, and does not stop the others.
             let Ok(meta) = self.read_proc(&id) else { continue };
-            if meta.deleted_at.is_some_and(|d| now - d >= Duration::days(RETENTION_DAYS)) {
+            if expired(meta.deleted_at) {
                 self.audited(&Id::SYSTEM, AuditAction::Purge, AuditKind::Proceeding, &id, true, || {
                     self.purge_record(&id, &self.proc_path(&id), false)
                 })?;
@@ -707,25 +735,29 @@ impl Store {
         // Collect every reference and directory entry before deleting anything.
         // One unreadable record prevents ALL cleanup, including temp files. Damaged
         // tells open to continue: that record gives its own error when it is read.
-        let mut records = BTreeSet::new();
+        let mut files = content_files(&self.contents_dir())?;
+        let present: BTreeSet<String> = files.iter().map(|(name, _)| name.clone()).collect();
+        // For each draft, the highest revision that an orphan may have to be deleted.
+        let mut limits = BTreeMap::new();
         let mut referenced = BTreeSet::new();
         check_record_names(&self.drafts_dir())?;
         check_record_names(&self.proceedings_dir())?;
         for id in record_ids(&self.drafts_dir())? {
             let meta = self.read_meta(&id).map_err(|_| Error::Damaged)?;
-            records.insert(id);
-            referenced.insert(meta.current.file);
-            referenced.extend(meta.versions.into_iter().map(|v| v.content.file));
+            let named: Vec<String> = std::iter::once(meta.current.file).chain(meta.versions.into_iter().map(|v| v.content.file)).collect();
+            limits.insert(id, if named.iter().all(|file| present.contains(file)) { meta.revision } else { 0 });
+            referenced.extend(named);
         }
         for id in record_ids(&self.proceedings_dir())? {
             self.read_proc(&id).map_err(|_| Error::Damaged)?;
         }
-        let mut files = content_files(&self.contents_dir())?;
         files.retain(|(name, _)| !referenced.contains(name));
-        if files.iter().any(|(name, _)| !owned_by(name, &records)) {
-            let gone = self.drafts_known_gone()?;
-            files.retain(|(name, _)| owned_by(name, &records) || owned_by(name, &gone));
+        if files.iter().filter_map(|(name, _)| content_owner(name)).any(|(id, _)| !limits.contains_key(&id)) {
+            for id in self.drafts_known_gone()? {
+                limits.entry(id).or_insert(u64::MAX);
+            }
         }
+        files.retain(|(name, _)| content_owner(name).is_some_and(|(id, revision)| limits.get(&id).is_some_and(|limit| revision <= *limit)));
         // Confirm the metadata that lacks an orphan is durable even after a
         // previous process returned Unconfirmed or failed during purge.
         for dir in [self.drafts_dir(), self.proceedings_dir()] {
@@ -746,7 +778,7 @@ impl Store {
         sealed::sync_dir(&self.contents_dir()).map_err(|_| Error::Unavailable)
     }
 
-    /// Drafts whose last audited state is a purge, or a create that did not complete.
+    /// Drafts whose last audited state is a purge, or a create with a final failure.
     fn drafts_known_gone(&self) -> Result<BTreeSet<Id>, Error> {
         let log = self.audit.read_all()?;
         let mut gone = BTreeSet::new();
@@ -756,10 +788,10 @@ impl Store {
         }
         for event in log.events.iter().filter(|e| e.kind == AuditKind::Draft) {
             match (event.action, event.result) {
-                (AuditAction::Purge, _) | (AuditAction::Create, AuditResult::Started) => {
+                (AuditAction::Purge, _) | (AuditAction::Create, AuditResult::Refused | AuditResult::NotFound | AuditResult::Unavailable) => {
                     gone.insert(event.record_id);
                 }
-                // Started alone can be a save whose final event was not written.
+                // Started alone can be a create or a save whose final event was not written.
                 (_, AuditResult::Started | AuditResult::Ok | AuditResult::Unconfirmed) => {
                     gone.remove(&event.record_id);
                 }
@@ -857,24 +889,23 @@ fn check_record_names(dir: &Path) -> Result<(), Error> {
     }
     Ok(())
 }
-fn is_content_name(name: &str) -> bool {
-    let Some(stem) = name.strip_suffix(".content") else { return false };
-    let mut parts = stem.split('-');
-    let (Some(id), Some(rev), Some(random), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return false };
-    Id::parse(id).is_ok() && rev.parse::<u64>().is_ok_and(|v| v > 0 && v.to_string() == rev) && Id::parse(random).is_ok()
-}
-fn owned_by(name: &str, ids: &BTreeSet<Id>) -> bool {
-    name.split('-').next().and_then(|id| Id::parse(id).ok()).is_some_and(|id| ids.contains(&id))
+/// The draft and the revision in the name of a content file. None for any other name.
+fn content_owner(name: &str) -> Option<(Id, u64)> {
+    let mut parts = name.strip_suffix(".content")?.split('-');
+    let (Some(id), Some(rev), Some(random), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return None };
+    let revision = rev.parse::<u64>().ok().filter(|v| *v > 0 && v.to_string() == rev)?;
+    Id::parse(random).ok()?;
+    Some((Id::parse(id).ok()?, revision))
 }
 fn valid_content_ref(id: &Id, revision: u64, content: &ContentRef) -> bool {
-    is_content_name(&content.file) && content.file.starts_with(&format!("{id}-{revision}-"))
+    content_owner(&content.file) == Some((*id, revision))
 }
 fn content_files(dir: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(|_| Error::Unavailable)? {
         let entry = entry.map_err(|_| Error::Unavailable)?;
         if let Some(name) = entry.file_name().to_str()
-            && is_content_name(name)
+            && content_owner(name).is_some()
         {
             files.push((name.to_owned(), entry.path()));
         }

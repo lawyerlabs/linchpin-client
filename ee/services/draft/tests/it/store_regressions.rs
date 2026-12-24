@@ -236,7 +236,7 @@ fn damaged_proceeding_stops_orphan_deletion_until_repaired() {
     let path = state.join("proceedings").join(format!("{proceeding}.meta"));
     let bytes = std::fs::read(&path).unwrap();
     std::fs::write(&path, b"damage").unwrap();
-    let orphan = state.join("contents").join(format!("{id}-99-{}.content", pid(PERSON2)));
+    let orphan = state.join("contents").join(format!("{id}-1-{}.content", pid(PERSON2)));
     std::fs::write(&orphan, b"synthetic orphan").unwrap();
     if let Ok(store) = Store::open(&state) {
         assert!(matches!(store.read_proceeding(&pid(PERSON), &proceeding), Err(Error::Damaged)));
@@ -308,8 +308,20 @@ fn fault_content_meta_and_unconfirmed_keep_referenced_files() {
         } else {
             assert_eq!(current.docx, original);
         }
-        let meta = draft_meta(&tmp.path().join("state"), &id);
-        assert_eq!(content_names(&tmp.path().join("state")).len(), 1 + meta.versions.len());
+        drop(restored);
+        // A failed save leaves newer content, which stays until a later save passes its revision.
+        let state = tmp.path().join("state");
+        let meta = draft_meta(&state, &id);
+        let orphans = usize::from(matches!(step, "after_content" | "meta"));
+        assert_eq!(content_names(&state).len(), 1 + meta.versions.len() + orphans, "{step}");
+        let mut store = Store::open(&state).unwrap();
+        let retried = docx_with_text("synthetic retry");
+        assert_eq!(store.save_draft(&pid(PERSON), &id, meta.revision, SaveKind::Manual, retried.clone()).unwrap(), meta.revision + 1);
+        drop(store);
+        let store = Store::open(&state).unwrap();
+        assert_eq!(store.read_draft(&pid(PERSON), &id).unwrap().docx, retried);
+        assert_eq!(store.read_version(&pid(PERSON), &id, 1).unwrap().docx, original);
+        assert_eq!(content_names(&state).len(), 2 + meta.versions.len(), "{step}");
     }
 }
 
@@ -532,7 +544,7 @@ fn purge_removes_all_owned_content_files_and_leaves_foreign_names() {
     let id = make_draft(&mut store, &proceeding, &slug);
     store.delete_draft(&pid(PERSON), &id).unwrap();
     store.delete_proceeding(&pid(PERSON), &proceeding).unwrap();
-    let orphan = state.join("contents").join(format!("{id}-999-{}.content", pid(PERSON2)));
+    let orphan = state.join("contents").join(format!("{id}-1-{}.content", pid(PERSON2)));
     let foreign = state.join("contents").join(format!("{id}-keep.txt"));
     std::fs::write(&orphan, b"synthetic orphan").unwrap();
     std::fs::write(&foreign, b"synthetic unrelated file").unwrap();

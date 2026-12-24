@@ -101,7 +101,7 @@ fn proceeding_directory_permission_error_stops_cleanup_until_repaired() {
     let id = make_draft(&mut store, &proceeding, &slug);
     let original = store.read_draft(&pid(PERSON), &id).unwrap().docx;
     drop(store);
-    let orphan = state.join("contents").join(format!("{id}-999-{}.content", pid(PERSON2)));
+    let orphan = state.join("contents").join(format!("{id}-1-{}.content", pid(PERSON2)));
     let leftover = state.join("contents/.tmp-synthetic");
     std::fs::write(&orphan, b"synthetic orphan").unwrap();
     std::fs::write(&leftover, b"synthetic interrupted write").unwrap();

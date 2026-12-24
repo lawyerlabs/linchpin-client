@@ -28,6 +28,7 @@ pub const MAX_XML_DEPTH: usize = 32;
 
 const WML: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const WML_STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+const MATH: [&str; 2] = ["http://schemas.openxmlformats.org/officeDocument/2006/math", "http://purl.oclc.org/ooxml/officeDocument/math"];
 const TYPES_NS: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
 const RELS_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const MAIN_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
@@ -215,8 +216,7 @@ fn check_relationship(attrs: &Types) -> Result<(), Error> {
     }
     match mode {
         "External" if link => {
-            let lower = target.to_ascii_lowercase();
-            if !["http://", "https://", "mailto:", "tel:"].iter().any(|s| lower.starts_with(s)) {
+            if !link_allowed(target) {
                 return Err(refused("link_not_allowed"));
             }
         }
@@ -236,160 +236,338 @@ fn expect_root(ns: &str, local: &str, want_ns: &str, want_local: &str) -> Result
 }
 
 /// Fields that read another file, start a program or query a database.
-const ACTIVE_FIELDS: [&str; 8] = ["DDE", "DDEAUTO", "LINK", "INCLUDETEXT", "INCLUDE", "INCLUDEPICTURE", "IMPORT", "DATABASE"];
+const ACTIVE_FIELDS: [&str; 9] = ["DDE", "DDEAUTO", "LINK", "INCLUDETEXT", "INCLUDE", "INCLUDEPICTURE", "IMPORT", "DATABASE", "RD"];
 
-/// The first word of a field instruction, collected from any number of text parts.
-#[derive(Default)]
-struct FieldName {
-    text: String,
-    done: bool,
-}
-
-impl FieldName {
-    fn push(&mut self, text: &str) -> Result<(), Error> {
-        for c in text.chars() {
-            if self.done {
-                return Ok(());
-            }
-            if c.is_alphanumeric() {
-                self.text.push(c);
-                self.done = self.text.len() > 32; // longer than every known name
-            } else if !self.text.is_empty() || !c.is_whitespace() {
-                self.done = true;
-                self.check()?;
-            }
-        }
-        Ok(())
-    }
-
-    /// No part of the name was read, or all of it.
-    fn can_nest(&self) -> bool {
-        self.done || self.text.is_empty()
-    }
-
-    fn check(&self) -> Result<(), Error> {
-        if ACTIVE_FIELDS.iter().any(|name| self.text.eq_ignore_ascii_case(name)) { Err(refused("active_field")) } else { Ok(()) }
-    }
-}
-
-/// A complex field between its begin and end marks.
+/// A field from its begin mark to its end mark.
 #[derive(Default)]
 struct Field {
-    name: FieldName,
-    /// The name with the text of tracked deletions, which is the name if they are rejected.
-    deleted: FieldName,
+    /// The instruction without the space before it.
+    instruction: String,
+    /// A part of the instruction is not certain: a nested field or another tracked change.
+    unsure: bool,
+    /// The tracked change that holds the begin mark.
+    change: usize,
+    /// Something of another change came after the last part of the instruction.
+    crossed: bool,
     in_result: bool,
 }
 
-/// Finds active fields in one XML part. A reader can skip an element that it does not know
-/// (such as an `mc:Choice`), and a text box is a text of its own. So the marks of a field must
-/// not cross the edge of such an element; if they do, the name is not certain and is refused.
-struct Fields {
-    /// The depth of the element that opened each scope, and the open fields in it.
-    scopes: Vec<(usize, Vec<Field>)>,
-    /// The depth of the open text element, and whether it is a tracked deletion.
-    reading: Option<(usize, bool)>,
+impl Field {
+    fn push(&mut self, text: &str) {
+        self.instruction.push_str(if self.instruction.is_empty() { text.trim_start() } else { text });
+    }
+
+    /// The first word, and whether it is complete.
+    fn name(&self) -> (&str, bool) {
+        // One character more than every known name is enough, and limits the work.
+        let len = self.instruction.chars().take(33).take_while(|c| c.is_alphanumeric()).map(char::len_utf8).sum();
+        (&self.instruction[..len], self.instruction.len() > len)
+    }
+
+    fn check_name(&self) -> Result<(), Error> {
+        let (name, _) = self.name();
+        if ACTIVE_FIELDS.iter().any(|active| name.eq_ignore_ascii_case(active)) { Err(refused("active_field")) } else { Ok(()) }
+    }
+
+    /// The instruction is complete: a link must have an allowed target.
+    fn check(&self) -> Result<(), Error> {
+        self.check_name()?;
+        let (name, _) = self.name();
+        if name.eq_ignore_ascii_case("HYPERLINK") && (self.unsure || !link_field_allowed(&self.instruction[name.len()..])) {
+            return Err(refused("link_not_allowed"));
+        }
+        Ok(())
+    }
 }
 
-impl Default for Fields {
-    fn default() -> Self {
-        Self { scopes: vec![(0, Vec::new())], reading: None }
+fn link_allowed(target: &str) -> bool {
+    let lower = target.to_ascii_lowercase();
+    ["http://", "https://", "mailto:", "tel:"].iter().any(|scheme| lower.starts_with(scheme))
+}
+
+/// Reads the text after the name HYPERLINK. False if the target is not allowed or not certain.
+fn link_field_allowed(mut rest: &str) -> bool {
+    let mut found = false;
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            return true; // no target, or an allowed one: a bookmark is in this document
+        }
+        if let Some(switch) = rest.strip_prefix('\\')
+            && let Some(c) = switch.chars().next().filter(|c| *c != '\\')
+        {
+            rest = &switch[c.len_utf8()..];
+            match c.to_ascii_lowercase() {
+                'h' | 'm' | 'n' => {}
+                'l' | 'o' | 't' | '*' => match field_word(rest.trim_start()) {
+                    Some((_, after)) => rest = after,
+                    None => return false,
+                },
+                _ => return false,
+            }
+            continue;
+        }
+        let Some((target, after)) = field_word(rest) else { return false };
+        if found || !(target.is_empty() || link_allowed(&target) && !target.contains(char::is_control)) {
+            return false;
+        }
+        found = true;
+        rest = after;
     }
+}
+
+/// One word of an instruction, with or without quotes, and the text after it. None if its end or
+/// an escape is not certain.
+fn field_word(text: &str) -> Option<(String, &str)> {
+    let quoted = text.starts_with('"');
+    let mut word = String::new();
+    let mut chars = text.char_indices().skip(usize::from(quoted));
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '"' if quoted => {
+                let after = &text[at + 1..];
+                return after.chars().next().is_none_or(|c| c.is_whitespace() || c == '\\').then_some((word, after));
+            }
+            '"' => return None,
+            '\\' => word.push(chars.next().map(|(_, c)| c).filter(|c| matches!(c, '\\' | '"'))?),
+            c if !quoted && c.is_whitespace() => return Some((word, &text[at..])),
+            c => word.push(c),
+        }
+    }
+    (!quoted && !word.is_empty()).then_some((word, ""))
+}
+
+/// An element that a reader can skip or that has a text of its own.
+struct Scope {
+    depth: usize,
+    /// The number of open instructions outside it.
+    instructions: usize,
+    fields: Vec<Field>,
+}
+
+/// An open tracked change.
+struct Change {
+    depth: usize,
+    /// Equal for all elements of one change: the same kinds, persons and times.
+    id: usize,
+    deleted: bool,
+}
+
+/// Finds active fields in one XML part. The name of a field must be certain, whichever parts a
+/// reader skips and whichever tracked changes a person accepts. Two rules give that:
+/// - A reader can skip an element that it does not know (such as an `mc:Choice`), and a text box
+///   is a text of its own. So a field must not cross the edge of such an element.
+/// - All marks of a field, and its text up to the end of the name, must be in one tracked change
+///   or in none. Then they are all there or all gone. `start` allows one harmless exception.
+#[derive(Default)]
+struct Fields {
+    /// The fields in no scope, then the open scopes.
+    fields: Vec<Field>,
+    scopes: Vec<Scope>,
+    /// The number of open fields that are not in their result.
+    instructions: usize,
+    changes: Vec<Change>,
+    change_ids: BTreeMap<(usize, String), usize>,
+    /// The depth of the open text element.
+    reading: Option<usize>,
 }
 
 impl Fields {
-    fn open(&mut self) -> Option<&mut Vec<Field>> {
-        self.scopes.last_mut().map(|(_, fields)| fields)
+    fn open(&mut self) -> &mut Vec<Field> {
+        self.scopes.last_mut().map_or(&mut self.fields, |scope| &mut scope.fields)
     }
 
-    /// The innermost open field. None is an error in an inner scope only: there the mark
-    /// can belong to a field outside it.
+    fn change(&self) -> usize {
+        self.changes.last().map_or(0, |change| change.id)
+    }
+
+    /// The innermost open field. None is an error in a scope only: there the mark can belong
+    /// to a field outside it.
     fn innermost(&mut self) -> Result<Option<&mut Field>, Error> {
-        let inner = self.scopes.len() > 1;
-        match self.open().and_then(|fields| fields.last_mut()) {
+        let inner = !self.scopes.is_empty();
+        match self.open().last_mut() {
             None if inner => Err(refused("active_field")),
             field => Ok(field),
         }
     }
 
+    /// Some readers take text in a scope as a part of the instruction around it, others do not.
+    fn not_in_outer_instruction(&self) -> Result<(), Error> {
+        if self.scopes.last().is_some_and(|scope| scope.instructions > 0) { Err(refused("active_field")) } else { Ok(()) }
+    }
+
     /// A field inside an instruction must come after the name, else its result is part of the name.
     fn nested(&mut self) -> Result<(), Error> {
-        if let Some(field) = self.open().and_then(|fields| fields.last_mut())
+        self.not_in_outer_instruction()?;
+        if let Some(field) = self.open().last_mut()
             && !field.in_result
-            && !(field.name.can_nest() && field.deleted.can_nest() && (field.name.done || field.deleted.done))
         {
+            field.unsure = true;
+            if !field.name().1 {
+                return Err(refused("active_field"));
+            }
+        }
+        Ok(())
+    }
+
+    fn cross(&mut self) {
+        let change = self.change();
+        if let Some(field) = self.open().last_mut() {
+            field.crossed |= field.change != change;
+        }
+    }
+
+    /// The instruction goes on. If something of another change is between its parts, a person
+    /// can accept one part and reject the other, so only a complete name is certain.
+    fn continued(&mut self) -> Result<(), Error> {
+        let change = self.change();
+        if let Some(field) = self.open().last_mut()
+            && !field.in_result
+            && (field.crossed || field.change != change)
+        {
+            field.unsure = true;
+            if !field.name().1 {
+                return Err(refused("active_field"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Something that is not text ends a word. In a name it is ignored, so that a name in
+    /// parts is still found; but after HYPERLINK the next word is the target.
+    fn divide(&mut self) {
+        if let Some(field) = self.open().last_mut()
+            && !field.in_result
+            && (field.name().1 || field.name().0.eq_ignore_ascii_case("HYPERLINK"))
+        {
+            field.push("\n");
+        }
+    }
+
+    fn start_change(&mut self, depth: usize, local: &str, attrs: &Types) {
+        let text = |key: &str| attrs.get(key).map_or("", String::as_str);
+        let key = (self.change(), format!("{local}\n{}\n{}", text("w:author"), text("w:date")));
+        let next = self.change_ids.len() + 1;
+        let id = *self.change_ids.entry(key).or_insert(next);
+        let deleted = local == "del" || self.changes.last().is_some_and(|change| change.deleted);
+        self.changes.push(Change { depth, id, deleted });
+    }
+
+    fn start_text(&mut self, depth: usize, deleted: bool) -> Result<(), Error> {
+        self.not_in_outer_instruction()?;
+        self.reading = Some(depth);
+        let in_deletion = self.changes.last().is_some_and(|change| change.deleted);
+        self.continued()?;
+        // Readers do not agree on deleted text outside a deletion, or the other way round.
+        if deleted != in_deletion && self.open().last().is_some_and(|field| !field.in_result) {
             return Err(refused("active_field"));
         }
         Ok(())
     }
 
     fn start(&mut self, depth: usize, ns: &str, local: &str, attrs: &Types) -> Result<(), Error> {
-        if !matches!(ns, WML | WML_STRICT) {
-            self.scopes.push((depth, Vec::new()));
+        // Word puts the marks of a field in the runs of an equation, so an equation is no scope.
+        let math = MATH.contains(&ns);
+        if math && !matches!(local, "r" | "t") {
+            return Ok(());
+        }
+        if !(math || matches!(ns, WML | WML_STRICT)) || local == "txbxContent" {
+            self.scopes.push(Scope { depth, instructions: self.instructions, fields: Vec::new() });
             return Ok(());
         }
         match local {
-            "txbxContent" => self.scopes.push((depth, Vec::new())),
             "mailMerge" => return Err(refused("active_field")),
+            // A person can delete a row or a cell with the part of an instruction that is in it.
+            "tbl" | "tr" | "tc" => self.nested()?,
+            "ins" | "del" | "moveFrom" | "moveTo" => self.start_change(depth, local, attrs),
             "fldSimple" => {
                 self.nested()?;
                 for instr in ["w:instr", "instr"].iter().filter_map(|key| attrs.get(*key)) {
-                    let mut name = FieldName::default();
-                    name.push(instr)?;
-                    name.check()?;
+                    let mut field = Field::default();
+                    field.push(instr);
+                    field.check()?;
                 }
             }
-            "fldChar" => match attrs.get("w:fldCharType").map(String::as_str) {
-                Some("begin") => {
-                    self.nested()?;
-                    if let Some(fields) = self.open() {
-                        fields.push(Field::default());
+            "fldChar" => {
+                let change = self.change();
+                match attrs.get("w:fldCharType").map(String::as_str) {
+                    Some("begin") => {
+                        self.nested()?;
+                        self.open().push(Field { change, ..Field::default() });
+                        self.instructions += 1;
                     }
-                }
-                Some("separate") => {
-                    if let Some(field) = self.innermost()? {
-                        field.in_result = true;
+                    Some(kind @ ("separate" | "end")) => {
+                        // Word writes the separator of an inserted field outside the insertion, and the
+                        // document library the end of a table of contents. If the rest goes, such a mark
+                        // changes nothing, but only if there is no field around it.
+                        let alone = self.scopes.is_empty() && self.fields.len() == 1;
+                        let Some(field) = self.innermost()? else { return Ok(()) };
+                        let (separate, in_result) = (kind == "separate", field.in_result);
+                        let stays = change == 0 && alone && separate != in_result;
+                        if (separate && in_result) || (field.change != change && !stays) {
+                            return Err(refused("active_field"));
+                        }
+                        if !in_result {
+                            if !stays {
+                                self.continued()?;
+                            }
+                            self.innermost()?.map_or(Ok(()), |field| field.check())?;
+                            self.instructions -= 1;
+                        }
+                        if separate {
+                            self.innermost()?.into_iter().for_each(|field| field.in_result = true);
+                        } else {
+                            self.open().pop();
+                        }
                     }
+                    _ => return Err(refused("active_field")),
                 }
-                Some("end") => {
-                    self.innermost()?;
-                    self.open().and_then(Vec::pop);
-                }
-                _ => return Err(refused("active_field")),
-            },
+            }
             "instrText" | "delInstrText" => {
                 self.innermost()?;
-                self.reading = Some((depth, local == "delInstrText"));
+                self.start_text(depth, local == "delInstrText")?;
             }
             // Word keeps ordinary text before the separator as part of the instruction.
-            "t" | "delText" => self.reading = Some((depth, local == "delText")),
+            "t" | "delText" => self.start_text(depth, local == "delText")?,
+            "r" => self.cross(),
+            "p" => {
+                self.cross();
+                self.divide();
+            }
+            "tab" | "br" | "cr" | "sym" | "noBreakHyphen" | "softHyphen" => self.divide(),
             _ => {}
         }
         Ok(())
     }
 
-    fn text(&mut self, text: &str) -> Result<(), Error> {
-        let Some((_, deleted)) = self.reading else { return Ok(()) };
-        match self.open().and_then(|fields| fields.last_mut()) {
-            Some(field) if !field.in_result => {
-                field.deleted.push(text)?;
-                if deleted { Ok(()) } else { field.name.push(text) }
-            }
-            _ => Ok(()),
+    fn text(&mut self, text: &str) {
+        if self.reading.is_some()
+            && let Some(field) = self.open().last_mut()
+            && !field.in_result
+        {
+            field.push(text);
         }
     }
 
     fn end(&mut self, depth: usize) -> Result<(), Error> {
-        if self.reading.is_some_and(|(at, _)| at == depth) {
+        if self.reading == Some(depth) {
             self.reading = None;
             // The next part may be in a new paragraph, which also ends a name.
-            if let Some(field) = self.open().and_then(|fields| fields.last_mut()) {
-                field.name.check()?;
-                field.deleted.check()?;
+            if let Some(field) = self.open().last_mut()
+                && !field.in_result
+            {
+                field.check_name()?;
             }
         }
-        if self.scopes.last().is_some_and(|(at, _)| *at == depth && depth > 0) && self.scopes.pop().is_some_and(|(_, fields)| !fields.is_empty()) {
+        if self.changes.last().is_some_and(|change| change.depth == depth) {
+            self.changes.pop();
+        }
+        if self.scopes.last().is_some_and(|scope| scope.depth == depth) && self.scopes.pop().is_some_and(|scope| !scope.fields.is_empty()) {
             return Err(refused("active_field"));
+        }
+        // An instruction that never ends.
+        if depth == 1 {
+            self.fields.iter().filter(|field| !field.in_result).try_for_each(Field::check)?;
         }
         Ok(())
     }
@@ -482,19 +660,25 @@ fn parse_xml(data: &[u8], budget: &mut Budget, mut element: impl FnMut(usize, &s
             }
             Event::Text(e) if depth == 0 && !e.as_ref().bytes().all(|b| b.is_ascii_whitespace()) => return Err(refused("bad_xml")),
             Event::CData(_) if depth == 0 => return Err(refused("bad_xml")),
-            Event::Text(e) => fields.text(e.as_ref())?,
-            Event::CData(e) => fields.text(e.as_ref())?,
+            Event::Text(e) => fields.text(e.as_ref()),
+            Event::CData(e) => fields.text(e.as_ref()),
             Event::GeneralRef(e) => {
                 let c = match e.resolve_char_ref() {
                     Ok(Some(c)) if legal_char(c) => c,
-                    // Each of the five named characters ends a field name, as '&' does.
-                    Ok(None) if matches!(e.as_ref(), "lt" | "gt" | "amp" | "apos" | "quot") => '&',
+                    Ok(None) => match e.as_ref() {
+                        "lt" => '<',
+                        "gt" => '>',
+                        "amp" => '&',
+                        "apos" => '\'',
+                        "quot" => '"',
+                        _ => return Err(refused("bad_xml")),
+                    },
                     _ => return Err(refused("bad_xml")),
                 };
                 if depth == 0 {
                     return Err(refused("bad_xml"));
                 }
-                fields.text(c.encode_utf8(&mut [0; 4]))?;
+                fields.text(c.encode_utf8(&mut [0; 4]));
             }
             Event::Eof => return if root && depth == 0 { Ok(()) } else { Err(refused("bad_xml")) },
             _ => {}

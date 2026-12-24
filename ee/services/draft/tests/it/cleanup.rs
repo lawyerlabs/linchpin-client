@@ -16,7 +16,7 @@ fn cleanup_preserves_noncanonical_content_names() {
     for path in &foreign {
         std::fs::write(path, b"synthetic foreign file").unwrap();
     }
-    let orphan = contents.join(format!("{id}-99-{}.content", pid(PERSON2)));
+    let orphan = contents.join(format!("{id}-1-{}.content", pid(PERSON2)));
     std::fs::write(&orphan, b"synthetic orphan").unwrap();
     let store = Store::open(&state).unwrap();
     for path in &foreign {
@@ -40,7 +40,7 @@ fn invalid_meta_filename_blocks_all_cleanup_until_repaired() {
     let original = state.join("drafts").join(format!("{renamed}.meta"));
     let damaged_name = state.join("drafts/corrupted.meta");
     std::fs::rename(&original, &damaged_name).unwrap();
-    let orphan = state.join("contents").join(format!("{healthy}-77-{}.content", pid(PERSON2)));
+    let orphan = state.join("contents").join(format!("{healthy}-1-{}.content", pid(PERSON2)));
     std::fs::write(&orphan, b"synthetic orphan").unwrap();
     let before = snapshot(&state.join("contents"));
     let mut leftovers = Vec::new();

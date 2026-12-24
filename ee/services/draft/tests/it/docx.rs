@@ -190,7 +190,7 @@ fn an_editor_save_with_a_comment_passes() {
     store.save_draft(&pid(PERSON), &id, draft.summary.revision, SaveKind::Manual, docx).unwrap();
 }
 
-const FIELDS: [&str; 8] = ["DDE", "DDEAUTO", "LINK", "INCLUDETEXT", "INCLUDE", "INCLUDEPICTURE", "IMPORT", "DATABASE"];
+const FIELDS: [&str; 9] = ["DDE", "DDEAUTO", "LINK", "INCLUDETEXT", "INCLUDE", "INCLUDEPICTURE", "IMPORT", "DATABASE", "RD"];
 
 fn mark(kind: &str) -> String {
     format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>")
@@ -209,7 +209,7 @@ fn body(runs: &str) -> Vec<u8> {
 fn active_fields_are_refused_in_every_form() {
     for name in FIELDS {
         let lower = name.to_lowercase();
-        let (a, b) = name.split_at(2);
+        let (a, b) = name.split_at(name.len() / 2);
         for runs in [
             format!("<w:fldSimple w:instr=\" {lower} synthetic\"><w:r><w:t>x</w:t></w:r></w:fldSimple>"),
             format!("<w:fldSimple w:instr=\"{name}\"/>"),
@@ -268,13 +268,13 @@ fn a_text_box_cannot_close_the_field_around_it() {
 fn other_fields_and_ordinary_text_pass() {
     let all = FIELDS.join(" ");
     let mut runs = format!("<w:r><w:t>{all}</w:t></w:r><w:fldSimple w:instr=\" DATE \\@ LINK\"/>");
-    for name in ["HYPERLINK", "PAGE", "NUMPAGES", "REF", "TOC", "DATE", "IF", "= 1 +"] {
+    for name in ["PAGE", "NUMPAGES", "REF", "TOC", "DATE", "IF", "= 1 +"] {
         runs += &field(&instr(&format!(" {name} {all} ")));
     }
     runs += &field(&instr("PAGE"));
     runs += &field(&format!("{}{}{}", instr(" = "), field(&instr("NUMPAGES")), instr(" - 1 LINK")));
     // A table of contents holds other fields in its result.
-    runs += &format!("{}{}{}{}{}", mark("begin"), instr("TOC"), mark("separate"), field(&instr("HYPERLINK LINK")), mark("end"));
+    runs += &format!("{}{}{}{}{}", mark("begin"), instr("TOC"), mark("separate"), field(&instr("HYPERLINK \\l LINK")), mark("end"));
     check_docx(&body(&runs)).unwrap();
 }
 
@@ -373,4 +373,178 @@ fn two_main_document_parts_are_refused() {
         zip_bytes(&[("[Content_Types].xml", types.into_bytes()), ("word/document.xml", document("")), ("word/document2.xml", document(""))]),
         "two_main_parts",
     );
+}
+
+fn tracked(kind: &str, runs: &str) -> String {
+    let runs = if kind == "del" { runs.replace("instrText", "delInstrText").replace("w:t>", "w:delText>") } else { runs.to_owned() };
+    format!("<w:{kind} w:id=\"1\" w:author=\"Synthetic\" w:date=\"2026-01-05T10:00:00Z\">{runs}</w:{kind}>")
+}
+
+#[test]
+fn whole_tracked_fields_and_changes_in_a_result_pass() {
+    let page = field(&instr(" PAGE "));
+    let result = "<w:r><w:t>LINK result</w:t></w:r>";
+    let open = |name: &str| format!("{}{}{}", mark("begin"), instr(name), mark("separate"));
+    for runs in [
+        tracked("ins", &page),
+        tracked("del", &page),
+        tracked("moveFrom", &page),
+        tracked("moveTo", &page),
+        format!("{}{}", tracked("del", &page), tracked("ins", &field(&instr(" NUMPAGES ")))),
+        tracked("ins", &tracked("del", &page)),
+        // Word and the document library write one change as many elements.
+        [mark("begin"), instr(" PA"), instr("GE "), mark("separate"), result.to_owned(), mark("end")].map(|run| tracked("del", &run)).concat(),
+        format!("{}{}{}{}", open("PAGE"), tracked("del", result), tracked("ins", result), mark("end")),
+        format!("{}{}{}", open("TOC"), tracked("ins", &field(&instr("HYPERLINK \\l \"a\""))), mark("end")),
+        // The document library writes the end of a tracked table of contents outside the change.
+        format!("{}</w:p><w:p>{result}{}", tracked("ins", &open("TOC \\h")), mark("end")),
+        // Word writes the separator of an inserted field outside the insertion.
+        format!("{}{}{}", tracked("ins", &format!("{}{}", mark("begin"), instr("PAGE"))), mark("separate"), tracked("ins", &mark("end"))),
+        format!(
+            "{}{}{}",
+            tracked("ins", &format!("{}{}", mark("begin"), instr("HYPERLINK https://example.invalid"))),
+            mark("separate"),
+            tracked("ins", &mark("end"))
+        ),
+        // The name does not change if the rest of the instruction does.
+        format!("{}{}{}{}{}", mark("begin"), instr("REF a "), tracked("ins", &instr("\\h")), mark("separate"), mark("end")),
+    ] {
+        check_docx(&body(&runs)).unwrap_or_else(|e| panic!("{e:?}: {runs}"));
+    }
+}
+
+#[test]
+fn a_field_that_a_tracked_change_divides_is_refused() {
+    let (begin, separate, end) = (mark("begin"), mark("separate"), mark("end"));
+    let (page, dde) = (instr("PAGE "), instr("DDE x"));
+    let other = |runs: &str| tracked("ins", runs).replace("Synthetic", "Other");
+    for runs in [
+        // Without the change, the instruction is the text after it.
+        format!("{begin}{}{dde}{separate}{end}", tracked("ins", &page)),
+        format!("{begin}{}{dde}{separate}{end}", tracked("del", &page)),
+        format!("{begin}{}{}{separate}{end}", instr("D"), tracked("ins", &instr("ATE"))),
+        format!("{}{page}{separate}{end}", tracked("del", &begin)),
+        format!("{begin}{page}{}{dde}{end}", tracked("del", &separate)),
+        format!("{begin}{page}{}", tracked("del", &end)),
+        format!("{begin}{page}{separate}{}", tracked("del", &end)),
+        format!("{begin}{page}{separate}{}", tracked("ins", &end)),
+        format!("{}{}{}", tracked("ins", &begin), other(&page), tracked("ins", &format!("{separate}{end}"))),
+        format!("{begin}<w:r>{}</w:r>{separate}{end}", tracked("ins", "<w:instrText>PAGE x</w:instrText>")),
+        // Two parts of one change that are not together can be accepted one at a time.
+        format!("{}<w:r/>{}{}", tracked("ins", &format!("{begin}{}", instr("D"))), tracked("ins", &instr("ATE")), tracked("ins", &end)),
+        format!("{}<w:r/>{}{dde}", tracked("ins", &format!("{begin}{}", instr("PAGE"))), tracked("ins", &format!("{separate}{end}"))),
+        // Without the inner field, its separator is one of the outer field.
+        format!("{begin}{page}{}{separate}{end}{dde}{end}", tracked("ins", &format!("{begin}{page}"))),
+        format!("{begin}{page}{separate}{}{separate}{}{end}", tracked("ins", &format!("{begin}{page}")), tracked("ins", &end)),
+        // The inner end goes with the change, and then the outer end closes the inner field.
+        format!("{begin}{page}{separate}{}{end}{end}", tracked("ins", &format!("{begin}{page}{separate}"))),
+        // Deleted text that is not in a deletion, and the other way round.
+        field(&page.replace("instrText", "delInstrText")),
+        format!("<w:del w:id=\"1\" w:author=\"Synthetic\">{}</w:del>", field(&page)),
+    ] {
+        code(body(&runs), "active_field");
+    }
+    let row = |runs: &str| format!("<w:tr><w:trPr><w:del w:id=\"1\"/></w:trPr><w:tc><w:p>{runs}</w:p></w:tc></w:tr>");
+    let table = format!("<w:tbl>{}{}</w:tbl>", row(&begin), row(&format!("{page}{separate}{end}")));
+    code(main_xml(document(&table)), "active_field");
+}
+
+#[test]
+fn a_second_separator_is_refused() {
+    let runs = format!("{}{}{}{}{}{}", mark("begin"), instr("PAGE"), mark("separate"), mark("separate"), instr("DDE x"), mark("end"));
+    code(body(&runs), "active_field");
+}
+
+#[test]
+fn text_in_an_inner_scope_of_an_instruction_is_refused() {
+    let wrap = |name: &str, runs: &str| format!("<mc:{name} xmlns:mc=\"urn:x\">{runs}</mc:{name}>");
+    for text in [instr("x"), instr("x").replace("instrText", "delInstrText"), "<w:r><w:t>x</w:t></w:r>".to_owned()] {
+        for name in ["Choice", "Fallback"] {
+            code(body(&field(&format!("{}{}", instr("REF a "), wrap(name, &text)))), "active_field");
+        }
+        code(body(&field(&format!("{}<w:txbxContent><w:p>{text}</w:p></w:txbxContent>", instr("REF a ")))), "active_field");
+    }
+    let whole = wrap("Choice", &format!("<w:r><w:t>x</w:t></w:r>{}", field(&instr("PAGE"))));
+    let runs = format!("{whole}{}{}{}{whole}{}", mark("begin"), instr("REF a"), mark("separate"), mark("end"));
+    check_docx(&body(&runs)).unwrap();
+}
+
+#[test]
+fn field_marks_in_separate_runs_of_one_equation_pass() {
+    for ns in ["http://schemas.openxmlformats.org/officeDocument/2006/math", "http://purl.oclc.org/ooxml/officeDocument/math"] {
+        let equation = |name: &str| {
+            let run = |inner: &str| format!("<m:r>{inner}</m:r>");
+            let char = |kind: &str| run(&format!("<w:fldChar w:fldCharType=\"{kind}\"/>"));
+            let code = run(&format!("<w:instrText> {name} Equation </w:instrText>"));
+            let runs = [char("begin"), code, char("separate"), run("<m:t>1</m:t>"), char("end")].concat();
+            body(&format!("<m:oMathPara xmlns:m=\"{ns}\"><m:oMath><m:d><m:e>{runs}</m:e></m:d></m:oMath></m:oMathPara>"))
+        };
+        check_docx(&equation("SEQ")).unwrap();
+        code(equation("DDE"), "active_field");
+    }
+}
+
+#[test]
+fn a_link_field_follows_the_same_scheme_list_as_a_relationship() {
+    let simple = |text: &str| body(&format!("<w:fldSimple w:instr=\"{}\"/>", text.replace('"', "&quot;")));
+    let complex = |text: &str| body(&field(&instr(&text.replace('"', "&quot;"))));
+    let unended = |text: &str| body(&format!("{}{}", mark("begin"), instr(text)));
+    for text in [
+        r#" HYPERLINK "https://example.invalid/a b" "#,
+        r#"hyperlink "HTTP://example.invalid""#,
+        r#"HYPERLINK"mailto:synthetic@example.invalid""#,
+        "HYPERLINK tel:+15555550100",
+        r#"HYPERLINK \l "bookmark""#,
+        r#"HYPERLINK \l bookmark \h"#,
+        r#"HYPERLINK \n \t "_blank" \o "a \"file:\" tip" "https://example.invalid" \l "part" \* MERGEFORMAT"#,
+        r#"HYPERLINK "https://example.invalid/\"q\"\\x""#,
+        r#"TOC \o "1-3" \h \z \u"#,
+    ] {
+        for bytes in [simple(text), complex(text)] {
+            check_docx(&bytes).unwrap_or_else(|e| panic!("{e:?}: {text}"));
+        }
+    }
+    for text in [
+        r#"HYPERLINK "file:///MARKER""#,
+        "HYPERLINK file:///MARKER",
+        "HYPERLINK MARKER.docx",
+        r#"HYPERLINK "\\\\server\\MARKER""#,
+        r"HYPERLINK \\server\MARKER",
+        r#"HYPERLINK "javascript:MARKER""#,
+        r#"HYPERLINK \o "https://example.invalid" "file:///MARKER""#,
+        r#"HYPERLINK \n "file:///MARKER""#,
+        r#"HYPERLINK \l "a" "file:///MARKER""#,
+        r#"HYPERLINK "https://example.invalid" "file:///MARKER""#,
+        r#"HYPERLINK "https://example.invalid" "https://example.invalid/MARKER""#,
+        // Not certain: no end, an unknown switch or escape, a quote in a word, no space.
+        r#"HYPERLINK "https://example.invalid"#,
+        r#"HYPERLINK \o"#,
+        r#"HYPERLINK \x "https://example.invalid""#,
+        r#"HYPERLINK "https://example.invalid/\x""#,
+        r#"HYPERLINK https://example.invalid"file:///MARKER""#,
+        r#"HYPERLINK "https://example.invalid"file:///MARKER"#,
+        r#"HYPERLINK \l "a"https://example.invalid/MARKER"#,
+        "HYPERLINK \u{201c}https://example.invalid\u{201d}",
+    ] {
+        for bytes in [simple(text), complex(text)] {
+            assert!(!format!("{:?}", check_docx(&bytes)).contains("MARKER"));
+            code(bytes, "link_not_allowed");
+        }
+    }
+    code(unended("HYPERLINK file:///x"), "link_not_allowed");
+    let quote = |text: &str| instr(&text.replace('"', "&quot;"));
+    // Text parts make one target. A nested field, a paragraph or a tracked change makes it uncertain.
+    check_docx(&body(&field(&format!("{}{}", quote("HYPERLINK \"htt"), quote("ps://example.invalid\""))))).unwrap();
+    code(body(&field(&format!("{}{}", quote("HYPERLINK \"fi"), quote("le:///x\"")))), "link_not_allowed");
+    for runs in [
+        format!("{}{}{}", quote("HYPERLINK \"https://"), field(&instr("REF a")), quote("\"")),
+        format!("{}</w:p><w:p>{}", quote("HYPERLINK \"https://a"), quote("b\"")),
+        format!("{}<w:r><w:tab/></w:r>{}", quote("HYPERLINK"), quote("file:///x")),
+        format!("{}{}{}", quote("HYPERLINK "), tracked("ins", &quote("\\o ")), quote("\"https://example.invalid\"")),
+    ] {
+        code(body(&field(&runs)), "link_not_allowed");
+    }
+    // If only the separator is rejected, the result text becomes a part of the instruction.
+    let start = tracked("ins", &format!("{}{}", mark("begin"), instr("HYPERLINK \\h ")));
+    code(body(&format!("{start}<w:r/>{}", tracked("ins", &format!("{}{}", mark("separate"), mark("end"))))), "link_not_allowed");
 }
