@@ -885,9 +885,11 @@ async fn new_document(State(s): State<AppState>, headers: HeaderMap, Form(pairs)
     let revision = open.proceeding.revision.to_string();
     let respond = |status: StatusCode, said: &str, body: &str| {
         let form = form_words(document);
-        let form = if form.is_empty() { form } else { format!(" {}.", html_escape(&form)) };
+        // A company name can end with a period.
+        let stop = if titled(&open.proceeding.title).ends_with('.') { "" } else { "." };
+        let form = if form.is_empty() { stop.to_owned() } else { format!("{stop} {}.", html_escape(&form)) };
         let main = format!(
-            "<h1>{}</h1><p>For {}.{form}</p>{said}<form method=\"post\" action=\"/app/draft/new\" class=\"draft-form\" autocomplete=\"off\" novalidate data-guard data-unsaved>\
+            "<h1>{}</h1><p>For {}{form}</p>{said}<form method=\"post\" action=\"/app/draft/new\" class=\"draft-form\" autocomplete=\"off\" novalidate data-guard data-unsaved>\
              {ENTER}{}{}{}{}{}{body}</form>{FORM_SCRIPT}",
             html_escape(&template.name),
             html_escape(titled(&open.proceeding.title)),

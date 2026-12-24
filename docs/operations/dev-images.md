@@ -27,7 +27,7 @@ By default, all five images use user 10001. The plugin service and the CanLII ba
 
 ## Draft editor
 
-The Draft editor is a separate program from the private `linchpinDocs` repository. The workflow cannot read that repository yet, so the published `app` image has an empty `/opt/linchpin/draft-editor/` folder.
+The Draft editor is a separate program from the public `linchpinDocs` repository. The workflow does not build or include it yet, so the published `app` image has an empty `/opt/linchpin/draft-editor/` folder.
 
 To build an app image with the editor:
 

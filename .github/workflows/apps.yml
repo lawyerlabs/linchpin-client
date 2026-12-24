@@ -76,6 +76,11 @@ jobs:
           read -ra packages <<< "$PACKAGES"
           args=()
           for package in "${packages[@]}"; do args+=(-p "$package"); done
+          # The runner can leave its own files open in this shell. The Draft Apply program refuses to run with one.
+          for file in /proc/$$/fd/*; do
+            number=${file##*/}
+            if [[ $number -gt 2 && $number -ne 255 && -e $file ]]; then echo "Closing $number: $(readlink "$file")"; exec {number}>&-; fi
+          done
           cargo test "${args[@]}" --locked
       # Default builds leave Share MCP out, so the steps above cover only its refusal.
       - name: Share MCP lint

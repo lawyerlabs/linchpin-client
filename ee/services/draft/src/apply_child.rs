@@ -285,7 +285,7 @@ fn confine() -> io::Result<()> {
 
 /// Rust opens every file with close-on-exec, but the service can itself have inherited a file
 /// without it. Safe code cannot close such a file here, so the child does not run.
-fn check_descriptors() -> io::Result<()> {
+pub fn check_descriptors() -> io::Result<()> {
     let own = PathBuf::from(format!("/proc/{}/fd", std::process::id()));
     for entry in std::fs::read_dir(&own)? {
         let entry = entry?;

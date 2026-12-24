@@ -3,7 +3,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use linchpin_draft_service::apply_child::{ApplyRunner, CHILD_ARG, child_main};
+use linchpin_draft_service::apply_child::{ApplyRunner, CHILD_ARG, check_descriptors, child_main};
 use linchpin_draft_service::config::Config;
 use linchpin_draft_service::http::{Service, log_panics_without_text, routes};
 use linchpin_draft_service::store::Store;
@@ -14,6 +14,11 @@ fn main() -> ExitCode {
     // First of all: the child must not have the threads, files or settings of the service.
     if std::env::args_os().nth(1).is_some_and(|argument| argument == CHILD_ARG) {
         return child_main();
+    }
+    if check_descriptors().is_err() {
+        eprintln!(
+            "Draft service: the program that started this service left a file open. Apply does not run until you start the service without it."
+        );
     }
     serve()
 }

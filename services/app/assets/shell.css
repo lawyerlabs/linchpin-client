@@ -331,6 +331,8 @@ td.draft-actions form { display: inline-block; margin-inline-end: 8px; }
 .draft-field > label { display: block; margin-bottom: 4px; font-weight: 500; }
 .draft-field > :is(input, select, textarea) { width: 100%; }
 .draft-field > p, .draft-list > p { margin: 4px 0; }
+.draft-field > button { margin-top: 8px; }
+.draft-list { margin: 0 0 16px; }
 .draft-list > h4 { margin: 0 0 4px; font-size: inherit; font-weight: 500; }
 .draft-row { padding: 0 0 8px 12px; margin: 0 0 12px; border-inline-start: 2px solid var(--line-border); }
 .draft-row > p { margin: 0; }

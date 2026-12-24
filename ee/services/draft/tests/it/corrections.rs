@@ -466,6 +466,27 @@ fn newer_records_with_older_contents_delete_nothing() {
     assert_eq!(Store::open(&state).unwrap().read_draft(&pid(PERSON), &id).unwrap().docx, docx_with_text("text 2"));
 }
 
+/// The log says that the draft is purged, and a copy brought its record back.
+#[test]
+fn a_record_from_a_copy_keeps_its_text_after_a_purge_in_the_log() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, copy) = (tmp.path().join("state"), tmp.path().join("copy"));
+    let clock: Clock = Arc::new(Mutex::new(Utc::now()));
+    let mut store = open_at(&state, &clock);
+    let (_, id) = draft(&mut store);
+    let docx = store.read_draft(&pid(PERSON), &id).unwrap().docx;
+    copy_state(&state, &copy);
+    store.delete_draft(&pid(PERSON), &id).unwrap();
+    pass_days(&mut store, &clock, 31);
+    assert!(store.audit_log().unwrap().events.iter().any(|e| e.record_id == id && e.action == AuditAction::Purge));
+    assert!(snapshot(&state.join("contents")).is_empty());
+    drop(store);
+    for dir in ["drafts", "contents"] {
+        copy_state(&copy.join(dir), &state.join(dir));
+    }
+    assert_eq!(open_at(&state, &clock).read_draft(&pid(PERSON), &id).unwrap().docx, docx);
+}
+
 #[test]
 fn restoring_a_version_keeps_the_current_autosave_as_a_version() {
     for manual in [0, 20] {
@@ -837,23 +858,25 @@ fn a_save_while_the_clock_was_ahead_does_not_delay_the_purge() {
 
 #[test]
 fn a_delete_during_a_short_clock_error_is_not_purged_early() {
-    let tmp = tempfile::tempdir().unwrap();
-    let state = tmp.path().join("state");
-    let right = Utc::now();
-    let clock: Clock = Arc::new(Mutex::new(right));
-    let mut store = open_at(&state, &clock);
-    let (proceeding, id) = draft(&mut store);
-    pass_days(&mut store, &clock, 40);
-    // The clock is wrong only between two passes, so no pass sees it.
-    *clock.lock().unwrap() = right - Duration::days(300);
-    store.delete_draft(&pid(PERSON), &id).unwrap();
-    store.delete_proceeding(&pid(PERSON), &proceeding).unwrap();
-    *clock.lock().unwrap() = right + Duration::days(40);
-    let left = |store: &Store| (draft_count(store), store.list_proceedings(&pid(PERSON), &pid(OWNER)).unwrap().entries.len());
-    pass_days(&mut store, &clock, 30);
-    assert_eq!(left(&store), (1, 1));
-    pass_days(&mut store, &clock, 1);
-    assert_eq!(left(&store), (0, 0));
+    // One delete at a time: each kind must show the wrong clock by itself.
+    for (kind, after) in [("draft", (0, 1)), ("proceeding", (1, 0))] {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state");
+        let right = Utc::now();
+        let clock: Clock = Arc::new(Mutex::new(right));
+        let mut store = open_at(&state, &clock);
+        let (proceeding, id) = draft(&mut store);
+        pass_days(&mut store, &clock, 40);
+        // The clock is wrong only between two passes, so no pass sees it.
+        *clock.lock().unwrap() = right - Duration::days(300);
+        if kind == "draft" { store.delete_draft(&pid(PERSON), &id) } else { store.delete_proceeding(&pid(PERSON), &proceeding) }.unwrap();
+        *clock.lock().unwrap() = right + Duration::days(40);
+        let left = |store: &Store| (draft_count(store), store.list_proceedings(&pid(PERSON), &pid(OWNER)).unwrap().entries.len());
+        pass_days(&mut store, &clock, 30);
+        assert_eq!(left(&store), (1, 1), "{kind}");
+        pass_days(&mut store, &clock, 1);
+        assert_eq!(left(&store), after, "{kind}");
+    }
 }
 
 #[test]

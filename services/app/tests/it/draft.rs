@@ -1,7 +1,8 @@
 //! Draft pages (ADR 0026) in front of the real Draft service. No network; synthetic data only.
 //!
 //! Auth and the plugin service are fakes. Apply starts a child program of the Draft service, so a
-//! fixed reply takes its place here. The Draft service has its own tests for Apply.
+//! fixed reply takes its place here. The Draft service has its own tests for Apply, and
+//! `scripts/test-draft-browser.py` uses the real program.
 
 use super::plugins::{ADA, encode, hidden, logs};
 use super::*;
@@ -67,6 +68,7 @@ impl Plugins for Fake {
 
 struct Wire {
     world: Arc<Mutex<World>>,
+    real_apply: bool,
     service: axum::Router,
 }
 
@@ -81,7 +83,7 @@ impl ShareForward for Wire {
         if let Some(error @ ForwardError::NotSent) = lost {
             return Err(error);
         }
-        if request.path.ends_with("/documents/apply") {
+        if !self.real_apply && request.path.ends_with("/documents/apply") {
             return Ok(Reply { status: 200, body: json!({"revision": 2}).to_string().into_bytes() });
         }
         let upstream = Request::post(&request.path)
@@ -150,15 +152,20 @@ fn bundle(dir: &std::path::Path) -> EditorFiles {
 
 impl Desk {
     fn new(editor: bool) -> Self {
-        logs();
         let dir = tempfile::tempdir().unwrap();
+        let editor = editor.then(|| bundle(&dir.path().join("editor")));
+        Self::start(dir, editor, None)
+    }
+    /// `program` is the Draft service program that does Apply.
+    fn start(dir: tempfile::TempDir, editor: Option<EditorFiles>, program: Option<std::path::PathBuf>) -> Self {
+        logs();
         let world = Arc::new(Mutex::new(World { person: Ok(ADA), linked: false, plugin: ACTIVE, lost: None, calls: vec![] }));
         let fake = Fake(world.clone());
         let store = Store::open(&dir.path().join("state")).unwrap();
-        let apply = ApplyRunner::new("/nonexistent".into(), Duration::from_secs(1), Duration::from_secs(1));
+        let real_apply = program.is_some();
+        let apply = ApplyRunner::new(program.unwrap_or("/nonexistent".into()), Duration::from_secs(60), Duration::from_secs(1));
         let service = Service::new(store, fake.clone(), fake.clone(), "lps_00000000000000000000000000000001".to_owned(), apply);
-        let wire = Wire { world: world.clone(), service: linchpin_draft_service::http::routes(Arc::new(service)) };
-        let editor = editor.then(|| bundle(&dir.path().join("editor")));
+        let wire = Wire { world: world.clone(), real_apply, service: linchpin_draft_service::http::routes(Arc::new(service)) };
         let draft = Arc::new(DraftState::new(Arc::new(fake), Arc::new(wire), editor).unwrap());
         Self { world, draft, _dir: dir }
     }
@@ -207,6 +214,7 @@ impl Desk {
         let start = [("owner", owner), ("proceeding", proceeding), ("template", slug.as_str())];
         let first = self.post("/app/draft/new", &[&start[..], &[("do", "continue")]].concat()).await;
         first.says(200, "Suggested paragraphs");
+        assert!(!first.text().contains(".."), "a name that ends with a period does not get another one");
         let (revision, once) = (hidden(first.text(), "revision"), hidden(first.text(), "once"));
         let sent = [&start[..], &[("revision", &revision), ("once", &once)]].concat();
         let review = self.post("/app/draft/new", &[&sent[..], &[("do", "review")]].concat()).await;
@@ -600,4 +608,24 @@ async fn editor_files_are_checked_code_and_the_word_file_does_not_need_them() {
     let word = desk.post("/app/draft/download", &word).await;
     assert!(word.body.starts_with(b"PK"));
     assert_eq!(word.header("cache-control"), "no-store");
+}
+
+/// The app for `scripts/test-draft-browser.py`: the real editor and the real Apply program, on a
+/// loopback port. The script stops it. Share has a small stand-in that only shows its page.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "scripts/test-draft-browser.py starts this"]
+async fn serve_the_browser_test() {
+    let set = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+    let editor = EditorFiles::load(std::path::Path::new(&set("DRAFT_BROWSER_EDITOR"))).unwrap();
+    let desk = Desk::start(tempfile::tempdir().unwrap(), Some(editor), Some(set("DRAFT_BROWSER_PROGRAM").into()));
+    let show = "export default () => { document.getElementById('share-compose').hidden = false; };";
+    let share = ShareState {
+        exchange: Arc::new(ShareAuth(Mutex::new(None))),
+        forward: Arc::new(ShareUp { calls: Mutex::new(vec![]), answer: Mutex::new(None) }),
+        public_origin: "https://share.firm.example".into(),
+        files: Arc::new(ModuleFiles { js: show.into(), wasm: "\0asm".into() }),
+    };
+    let state = AppState { draft: Some(desk.draft.clone()), share: Some(Arc::new(share)), ..make_staff_state() };
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", set("DRAFT_BROWSER_PORT").parse::<u16>().unwrap())).await.unwrap();
+    axum::serve(listener, routes(state)).await.unwrap();
 }
