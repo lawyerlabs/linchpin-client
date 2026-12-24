@@ -102,10 +102,24 @@ operation and a Draft link never satisfies a sign operation. The same
 one-way, non-transitive, revocable, both-members-active, no-implicit-
 administrator rules apply. Use of a Draft link writes a `draft_link_used`
 audit event (same shape as `member_link_used`) identifying the Draft product.
-Granting a Draft link through the browser page warns, before confirmation,
-that it opens ALL of the owner's client files and that access is not by
-matter. Link grant, revoke and list accept an explicit `product` value
-(`sign` or `draft`); a request without the value keeps the Sign meaning.
+Draft links are granted, revoked and listed only through the service-proof
+JSON route (`POST /internal/v1/members/links*` with `product: "draft"`); the
+Auth browser form route manages Sign links only. A Draft grant on the JSON
+route requires `"acknowledged": "all_client_files"`; the caller must have
+shown the warning first. The linchpin-app People page must show, before the
+administrator confirms, that a Draft link opens ALL of the owner's client
+files and that access is not by matter; that page is not built yet and is a
+Draft release gate. Link grant, revoke and list accept an explicit `product`
+value (`sign` or `draft`); a request without the value keeps the Sign meaning.
+
+**Linked owners for lists:** `POST /internal/v1/draft/linked-owners` (service
+credential bound to `linchpin:draft:staff`, plus the delegated staff token)
+returns the user id and display name of each ACTIVE owner with a live Draft
+link to the caller — never Sign links, the caller, or emails. It grants no
+access: each list still passes its own admission check with the owner. The
+reply is capped (`MAX_LINKED_OWNERS`); over the cap the call is refused, never
+truncated. An Auth without this route yields `Unavailable`, never an empty
+list.
 
 ### `linchpin:share:staff`
 
@@ -156,10 +170,13 @@ administrator. Non-administrators on a management audience receive
 administrator; that restriction is lifted for staff audiences by #285.
 
 Policy version 3 (#278) adds the member-link rule for `sign.draft.*`
-and other owned Sign operations. Callers accept versions 1 to 3.
+and other owned Sign operations. Callers accept versions 1 to 5.
 
 Policy version 5 adds the `linchpin:draft:staff` audience and the separate
-Draft-link rule. Callers accept versions 1 to 5.
+Draft-link rule. Callers accept versions 1 to 5. Upgrade every consumer
+before Auth, or together: an older consumer refuses policy version 5. An
+older Auth binary refuses a v11 database, so a rollback needs a restored
+backup.
 
 The Sign submission operations `sign.submission.send` and
 `sign.submission.read` are self-owned in every phase. Auth admits them
