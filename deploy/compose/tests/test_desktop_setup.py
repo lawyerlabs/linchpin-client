@@ -94,9 +94,33 @@ class EmailSettingTests(unittest.TestCase):
         self.assertEqual(self.configure(smtp={**self.SMTP, "host": "other.invalid"}), {"smtp": self.SMTP})
         self.assertEqual(self.configure(email="disabled"), {"smtp": self.SMTP})
 
+    def test_an_earlier_stack_gets_a_sign_in_limit_for_each_device(self):
+        self.configure(email="disabled")
+        path = desktop_setup.AUTH / "auth.json"
+        created = json.loads(path.read_text())
+        self.assertEqual(created["staff_proxy"], "tailscale_serve")
+        path.write_text(json.dumps({key: value for key, value in created.items() if key != "staff_proxy"}))
+        self.configure()
+        self.assertEqual(json.loads(path.read_text()), created)
+
     def test_auth_gets_its_configuration_only_after_the_store_exists(self):
         self.configure(email="disabled")
         self.assertIs(self.configured_at_bootstrap, False)
+
+
+    def test_firm_details_have_a_store_in_new_and_earlier_stacks(self):
+        app_config = desktop_setup.APP / "app.json"
+        self.configure(email="disabled")
+        created = json.loads(app_config.read_text())
+        self.assertEqual(created["sign"]["state_dir"], "/instance/app-state")
+        earlier = {key: value for key, value in created.items() if key != "sign"}
+        app_config.write_text(json.dumps({**earlier, "listen": "127.0.0.1:7001"}))
+        self.configure()
+        self.assertEqual(json.loads(app_config.read_text()), {**created, "listen": "127.0.0.1:7001"})
+        custom = {**created, "sign": {"module_dir": "/m", "state_dir": "/s"}}
+        app_config.write_text(json.dumps(custom))
+        self.configure()
+        self.assertEqual(json.loads(app_config.read_text()), custom)
 
 
 class PromptTests(unittest.TestCase):

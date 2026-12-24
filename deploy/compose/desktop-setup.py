@@ -20,6 +20,7 @@ import time
 
 AUTH = Path("/instance/config")
 APP = Path("/instance/app")
+APP_STATE = Path("/instance/app-state")
 STATE = Path("/instance/state")
 SETUP = Path("/instance/setup")
 UID = 10001
@@ -72,7 +73,7 @@ def prepare_tls():
 
 def main():
     os.umask(0o077)
-    for directory in (AUTH, APP, STATE, SETUP):
+    for directory in (AUTH, APP, APP_STATE, STATE, SETUP):
         if directory.stat().st_uid == 0 and not any(directory.iterdir()):
             directory.chmod(0o700)
             os.chown(directory, UID, UID)
@@ -220,9 +221,12 @@ def configure(settings):
         current = json.loads(auth_config.read_text())
         if current["server_address"] != origin:
             sys.exit("Auth belongs to another hostname. Preserve the existing volumes.")
+        wanted = {**current, "staff_proxy": "tailscale_serve"}
         # Only a stack that runs with email off takes a relay later.
         if current["email_delivery"] == "disabled" and "smtp" in settings:
-            check({**current, "email_delivery": email_setting(settings)}).replace(auth_config)
+            wanted["email_delivery"] = email_setting(settings)
+        if wanted != current:
+            check(wanted).replace(auth_config)
     else:
         email = email_setting(settings)
         prepare_tls()
@@ -238,6 +242,7 @@ def configure(settings):
             },
             "bind_address": "127.0.0.1:8443",
             "staff_bind_address": "127.0.0.1:8080",
+            "staff_proxy": "tailscale_serve",
             "data_directory": "/instance/state",
             "email_delivery": email,
         })
@@ -252,7 +257,15 @@ def configure(settings):
     # it finds its configuration, and it must not open the store before this point.
     if candidate:
         candidate.replace(auth_config)
-    if not app_config.exists():
+    # Firm details need a private writable directory. Without the hosted Sign
+    # settings, this block turns nothing else on, and the app does not read module_dir.
+    sign = {"module_dir": "/opt/linchpin/sign", "state_dir": str(APP_STATE)}
+    if app_config.exists():
+        # A stack from an earlier release has no firm details. Keep every other setting.
+        current = json.loads(app_config.read_text())
+        if "sign" not in current:
+            write_json(app_config, {**current, "sign": sign})
+    else:
         write_json(app_config, {
             "listen": "127.0.0.1:7000",
             "auth_origin": "https://127.0.0.1:8443",
@@ -261,6 +274,7 @@ def configure(settings):
             "audience": "linchpin:app:session",
             "service_credential_file": "/instance/config/app.credential",
             "expected_hostname": host,
+            "sign": sign,
         })
 
 

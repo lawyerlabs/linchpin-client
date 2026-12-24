@@ -194,6 +194,9 @@ fn conflict_message(reason: &str) -> &'static str {
         "email_in_use" => "That email address is already in use by another member.",
         "staff_limit_reached" => "The staff member limit has been reached. Contact support to increase it.",
         "draft_link_limit_reached" => "This member already has 32 live Draft links. Revoke an existing Draft link before granting another.",
+        "recovery_not_ready" => {
+            "This policy can lock out a sole administrator. First, another administrator must be signed in on their own account. Then try again."
+        }
         _ => "The change conflicts with current state.",
     }
 }
@@ -295,6 +298,9 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
 
     let status_msg = q.done.as_deref().and_then(done_message).map(|msg| format!("<p role=\"status\">{}</p>", html_escape(msg))).unwrap_or_default();
 
+    let email_warning = super::sign_in_email_warning(&s).await;
+    let nav = super::admin_nav("/app/admin/people");
+
     let mut rows = String::new();
     for m in &members {
         let name_e = html_escape(&m.display_name);
@@ -314,11 +320,11 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
     }
 
     let body = format!(
-        "<h1>People</h1>\
-         {status_msg}\
+        "<h1>People</h1>{nav}\
+         {status_msg}{email_warning}\
          <section class=\"card\" aria-labelledby=\"h-members\">\
          <h2 id=\"h-members\">Members</h2>\
-         <table>\
+         <div class=\"table-scroll\" role=\"region\" aria-labelledby=\"h-members\" tabindex=\"0\"><table>\
          <thead><tr>\
          <th scope=\"col\">Name</th>\
          <th scope=\"col\">Email</th>\
@@ -327,7 +333,7 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
          <th scope=\"col\">Actions</th>\
          </tr></thead>\
          <tbody>{rows}</tbody>\
-         </table>\
+         </table></div>\
          </section>\
          <section class=\"card\" aria-labelledby=\"h-policy\">\
          <h2 id=\"h-policy\">New-device policy</h2>\
@@ -370,7 +376,10 @@ pub async fn policy_confirm(State(s): State<AppState>, headers: HeaderMap, Query
         _ => return redirect("/app/admin/people"),
     };
     let (heading, effect) = if enabled == "1" {
-        ("Turn on new-device policy", "Members must confirm each new device before it can sign in.")
+        (
+            "Turn on new-device policy",
+            "Members must confirm each new device before it can sign in. Another administrator must be signed in on their own account.",
+        )
     } else {
         ("Turn off new-device policy", "Members can sign in from a new device without the extra confirmation.")
     };
@@ -563,7 +572,7 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
                                             format!("<tr><td>{name}</td><td>Active</td><td><a aria-label=\"Revoke active Share device {name}\" href=\"/app/admin/people/{id_e}/share/devices/{}/confirm\">Revoke</a></td></tr>", html_escape(&device.device_id))
                                         }
                                     }).collect::<String>();
-                                    if rows.is_empty() { "<p>No Share devices.</p>".to_owned() } else { format!("<table><thead><tr><th scope=\"col\">Device</th><th scope=\"col\">State</th><th scope=\"col\">Actions</th></tr></thead><tbody>{rows}</tbody></table>") }
+                                    if rows.is_empty() { "<p>No Share devices.</p>".to_owned() } else { format!("<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"h-share\" tabindex=\"0\"><table><thead><tr><th scope=\"col\">Device</th><th scope=\"col\">State</th><th scope=\"col\">Actions</th></tr></thead><tbody>{rows}</tbody></table></div>") }
                                 }
                                 _ => "<p role=\"status\">Share devices are unavailable.</p>".to_owned(),
                                 }
@@ -632,10 +641,10 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
             "<p>No devices.</p>".to_owned()
         } else {
             format!(
-                "<table>\
+                "<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"h-devices\" tabindex=\"0\"><table>\
                  <thead><tr><th scope=\"col\">Device</th><th scope=\"col\">Actions</th></tr></thead>\
                  <tbody>{device_rows}</tbody>\
-                 </table>"
+                 </table></div>"
             )
         }
     );
@@ -661,10 +670,10 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
             "<p>No passkeys.</p>".to_owned()
         } else {
             format!(
-                "<table>\
+                "<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"h-passkeys\" tabindex=\"0\"><table>\
                  <thead><tr><th scope=\"col\">Relying party</th><th scope=\"col\">Actions</th></tr></thead>\
                  <tbody>{passkey_rows}</tbody>\
-                 </table>"
+                 </table></div>"
             )
         }
     );
@@ -713,14 +722,14 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
             "<p>No sign links.</p>".to_owned()
         } else {
             format!(
-                "<table>\
+                "<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"h-links\" tabindex=\"0\"><table>\
                  <thead><tr>\
                  <th scope=\"col\">Member</th>\
                  <th scope=\"col\">Email</th>\
                  <th scope=\"col\">Actions</th>\
                  </tr></thead>\
                  <tbody>{link_rows}</tbody>\
-                 </table>"
+                 </table></div>"
             )
         }
     );
@@ -1634,4 +1643,12 @@ pub fn routes() -> Router<AppState> {
         .route("/app/admin/people/{user_id}/share/devices/{device_id}/revoke", post(revoke_share_device).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/people/{user_id}/links/grant", post(grant_link).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/people/{user_id}/links/revoke", post(revoke_link).layer(DefaultBodyLimit::max(4096)))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_refused_device_policy_says_what_to_do() {
+        assert!(super::conflict_message("recovery_not_ready").contains("another administrator must be signed in"));
+    }
 }

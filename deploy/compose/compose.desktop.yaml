@@ -29,6 +29,7 @@ services:
   app:
     volumes: !override
       - app-config:/instance/config:ro
+      - app-state:/instance/app-state
 
   # The guided setup. It asks its questions in the terminal and prints the first
   # administrator's link, so no log keeps its output.
@@ -44,6 +45,7 @@ services:
       - auth-state:/instance/state
       - auth-config:/instance/config
       - app-config:/instance/app
+      - app-state:/instance/app-state
       - setup-data:/instance/setup
       - tailnet-socket:/run/linchpin-tailscale:ro
 
@@ -58,4 +60,5 @@ volumes:
   auth-state: {}
   auth-config: {}
   app-config: {}
+  app-state: {}
   setup-data: {}

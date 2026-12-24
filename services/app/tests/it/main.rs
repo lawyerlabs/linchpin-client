@@ -435,6 +435,50 @@ async fn sign_frame_shows_unavailable() {
     let body = axum::body::to_bytes(r.into_body(), 65536).await.unwrap();
     // ADR 0014: an unavailable workspace says so.
     assert!(std::str::from_utf8(&body).unwrap().contains("not available yet"), "ADR 0014: frame must name unavailability");
+    assert!(!std::str::from_utf8(&body).unwrap().contains("desktop app"));
+}
+
+/// Home offers only the tasks that this server can do.
+#[tokio::test]
+async fn home_names_products_that_are_not_set_up() {
+    let get = |state| async move {
+        let cookie = format!("__Host-auth-session={SESSION}");
+        let request = Request::builder().uri("/app/").header(header::HOST, HOST).header(header::COOKIE, cookie).body(Body::empty()).unwrap();
+        let response = routes(state).oneshot(request).await.unwrap();
+        String::from_utf8(axum::body::to_bytes(response.into_body(), 65536).await.unwrap().to_vec()).unwrap()
+    };
+    let none = get(make_state(true)).await;
+    assert!(none.contains("Share is not set up on this server.") && none.contains("Sign is not set up on this server."));
+    assert_eq!(none.matches("<span>Not set up on this server</span>").count(), 2, "the task cards must agree");
+    assert!(!none.contains(">Share files</a>") && !none.contains(">Request signatures</a>"));
+    let sign = get(sign_relay::state(Ok(Reply { status: 200, body: b"{}".to_vec() })).0).await;
+    assert!(sign.contains(">Request signatures</a>") && !sign.contains("Sign is not set up"));
+}
+
+/// Without sign-in email a new member cannot sign in, so the pages say it.
+#[tokio::test]
+async fn email_page_warns_only_when_auth_reports_that_sign_in_email_is_off() {
+    struct Mail(AuthResult<bool>);
+    impl Exchange for Mail {
+        fn exchange(&self, _t: Secret) -> AuthResult<()> {
+            Ok(())
+        }
+        fn exchange_identity(&self, _t: Secret) -> AuthResult<(String, bool)> {
+            Ok((ADMIN_ID.to_owned(), true))
+        }
+        fn sign_in_email_works(&self) -> AuthResult<bool> {
+            self.0
+        }
+    }
+    for (state, warns) in [(Ok(false), true), (Ok(true), false), (Err(AuthError::Unavailable), false)] {
+        let app = AppState { bridge: Arc::new(Mail(state)), ..make_state(true) };
+        let cookie = format!("__Host-auth-session={SESSION}");
+        let request =
+            Request::builder().uri("/app/admin/email").header(header::HOST, HOST).header(header::COOKIE, cookie).body(Body::empty()).unwrap();
+        let response = routes(app).oneshot(request).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+        assert_eq!(std::str::from_utf8(&body).unwrap().contains("cannot send sign-in emails"), warns);
+    }
 }
 
 /// Configured Sign serves the workspace page and the module; the page uploads nothing.
@@ -593,22 +637,26 @@ async fn onboarding_requires_an_admin_session_and_lists_setup_destinations() {
     let body = std::str::from_utf8(&body).unwrap();
     let (_, checklist) = body.split_once("<ol aria-label=\"Firm setup checklist\">").expect("named firm setup checklist");
     let (checklist, _) = checklist.split_once("</ol>").expect("closed checklist");
-    for href in [
-        "/app/admin/people",
-        "/app/admin/signing",
-        "/app/admin/sharing",
-        "/app/admin/email",
-        "/app/admin/audit",
-        "/app/admin/system",
-        "/app/admin/plan",
+    for (href, status) in [
+        ("/app/admin/firm", "Not configured"),
+        ("/app/admin/people", "Manage people and access"),
+        ("/app/admin/signing", "Sign not configured"),
+        ("/app/admin/sharing", "Share management not configured"),
+        ("/app/admin/email", "Firm mail not configured"),
+        ("/app/admin/plugins", "Not configured"),
+        ("/app/admin/plan", "Plan not configured"),
+        ("/app/admin/audit", "Not available yet"),
+        ("/app/admin/system", "Connection and identifiers"),
     ] {
         assert!(
             checklist
                 .split("</li>")
-                .any(|item| item.contains(&format!("href=\"{href}\"")) && item.contains("<span class=\"status\">Not verified</span>")),
-            "missing unverified checklist item for {href}"
+                .any(|item| item.contains(&format!("href=\"{href}\"")) && item.contains(&format!("<span class=\"status\">{status}</span>"))),
+            "missing checklist item for {href}"
         );
     }
+    assert!(body.contains("It does not confirm that a service works."), "configuration must not look like verification");
+    assert!(body.contains("href=\"/app/admin/onboarding\" aria-current=\"page\""), "the checklist must keep the settings navigation");
     let admin = routes(make_state(true))
         .oneshot(Request::builder().uri("/app/admin").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
         .await
@@ -2294,7 +2342,8 @@ mod firm_name {
         std::fs::write(dir.join("firm-settings.bin"), b"not a record").unwrap();
         let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
         assert!(body.contains("Unavailable"));
-        assert!(!body.contains("Not set"));
+        assert!(body.contains("Firm name (Editable): <strong>Unavailable</strong>"));
+        assert!(!body.contains("Firm name not set"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2847,7 +2896,7 @@ mod destination_shell {
         let (_, body) = send(app, admin_get()).await;
         assert!(body.contains("<dt>Destination ID (Shown)</dt><dd><code>synthetic-dest</code></dd>"), "{body}");
         assert!(body.contains("<dt>Destination name (Shown)</dt><dd>Synthetic Destination</dd>"), "{body}");
-        assert!(body.contains("Firm mail configured (Status)</dt><dd>Ready Checked at Unix time "), "{body}");
+        assert!(body.contains("Firm mail configured (Status)</dt><dd>Ready Checked 20"), "{body}");
     }
 
     #[tokio::test]
@@ -2860,7 +2909,7 @@ mod destination_shell {
         assert!(body.contains("Not permitted for this account."), "{body}");
         assert!(!body.contains("synthetic-dest"), "denied destination must not be disclosed");
         assert!(!body.contains("Synthetic Destination"));
-        assert!(!body.contains("Checked at Unix time"));
+        assert!(!body.contains(" Checked 20"));
     }
 
     #[tokio::test]
@@ -2871,14 +2920,14 @@ mod destination_shell {
         let (_, body) = send(app, admin_get()).await;
         assert!(body.contains("<dd>Unavailable</dd>"), "{body}");
         assert!(!body.contains("synthetic-dest"));
-        assert!(!body.contains("Checked at Unix time"));
+        assert!(!body.contains(" Checked 20"));
     }
 
     #[tokio::test]
     async fn admin_sign_section_has_no_check_time_when_sign_is_not_configured() {
         let (_, body) = send(state(Arc::new(Stub(true)), None), admin_get()).await;
         assert!(body.contains("Sign is not configured."), "{body}");
-        assert!(!body.contains("Checked at Unix time"), "{body}");
+        assert!(!body.contains(" Checked 20"), "{body}");
     }
 
     #[tokio::test]
@@ -3211,6 +3260,7 @@ mod people {
     async fn admin_list_escapes_names() {
         let fake = Arc::new(Fake::default());
         let (s, body) = send(state(true, &fake), call("GET", "/app/admin/people", "", None)).await;
+        assert!(body.contains("tabindex=\"0\"><table>"), "the table must scroll inside the page on a phone");
         assert_eq!(s, StatusCode::OK);
         assert!(body.contains("a@example.invalid") && body.contains("Ada &lt;b&gt;") && !body.contains("Ada <b>"));
     }

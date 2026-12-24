@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 linchpin-auth-client = { path = "../../../crates/auth-client" }
 linchpin-plugin-contract.workspace = true
+linchpin-sealed-store = { workspace = true }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 base64.workspace = true
 chrono = { workspace = true, features = ["clock"] }
