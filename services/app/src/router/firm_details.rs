@@ -325,7 +325,8 @@ fn remove_form(id: &str, current: &LawyerDraft) -> String {
 fn render(view: &View) -> String {
     let banner = match &view.state {
         Err(StoreState::NotConfigured) => {
-            "<p role=\"alert\">Firm settings are not configured. Firm settings exist only when Sign is configured.</p>".to_owned()
+            "<p role=\"alert\">Firm settings are not configured. An operator must add <code>sign.state_dir</code> to the app configuration.</p>"
+                .to_owned()
         }
         Err(StoreState::Unavailable) => "<p role=\"alert\">Firm address and lawyers are unavailable.</p>".to_owned(),
         Ok(_) => String::new(),

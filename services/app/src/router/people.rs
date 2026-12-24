@@ -294,6 +294,9 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
 
     let status_msg = q.done.as_deref().and_then(done_message).map(|msg| format!("<p role=\"status\">{}</p>", html_escape(msg))).unwrap_or_default();
 
+    let email_warning = super::sign_in_email_warning(&s).await;
+    let nav = super::admin_nav("/app/admin/people");
+
     let mut rows = String::new();
     for m in &members {
         let name_e = html_escape(&m.display_name);
@@ -313,8 +316,8 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
     }
 
     let body = format!(
-        "<h1>People</h1>\
-         {status_msg}\
+        "<h1>People</h1>{nav}\
+         {status_msg}{email_warning}\
          <section class=\"card\" aria-labelledby=\"h-members\">\
          <h2 id=\"h-members\">Members</h2>\
          <table>\

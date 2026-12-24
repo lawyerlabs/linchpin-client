@@ -49,6 +49,8 @@ output.
 4. On a device in the firm's tailnet, open the link that setup printed. Select
    **Create passkey and sign in**.
 5. Open `/passkeys` and register a second passkey on another device.
+6. Open `/app/admin/onboarding`. Use the checklist to add the firm details and
+   the people.
 
 The link works once and expires after 15 minutes. To get a new link:
 
@@ -65,8 +67,8 @@ After the first completed sign-in, no command makes a link.
 2. It asks for the first administrator and, optionally, the mail server. It does
    not show the mail password or store it on this computer's disk outside
    Docker.
-3. It creates the certificates, the Auth store and the app credential in Docker
-   volumes.
+3. It creates the certificates, the Auth store, the app credential and the
+   storage for firm details in Docker volumes.
 4. It prints the link. Docker keeps no log of the setup output.
 
 If setup stops, run the same command again. It continues. If Auth initialization
@@ -76,6 +78,20 @@ was interrupted, give the same administrator name and email.
 
 Run `docker compose run --rm init` again and answer `y` to the email question.
 Then run `docker compose restart auth`.
+
+## Update an earlier setup
+
+A setup made before firm details were available needs these steps once:
+
+```sh
+git pull
+docker compose build
+docker compose run --rm init
+docker compose up -d
+```
+
+Setup keeps the administrator, the passkeys and the settings. It adds the
+storage for firm details.
 
 ## Check the stack
 
@@ -92,6 +108,8 @@ ports on this computer.
 
 ## Limitations
 
+- This setup does not include Sign, Share, plans or External Plugins. They need
+  hosted Linchpin services. The app says that they are not set up.
 - There is no released image. The first setup builds one from source.
 - One checkout runs one stack. For a second stack, use a second checkout with
   other names in `.env`.

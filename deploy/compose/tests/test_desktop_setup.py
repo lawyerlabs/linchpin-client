@@ -99,6 +99,21 @@ class EmailSettingTests(unittest.TestCase):
         self.assertIs(self.configured_at_bootstrap, False)
 
 
+    def test_firm_details_have_a_store_in_new_and_earlier_stacks(self):
+        app_config = desktop_setup.APP / "app.json"
+        self.configure(email="disabled")
+        created = json.loads(app_config.read_text())
+        self.assertEqual(created["sign"]["state_dir"], "/instance/app-state")
+        earlier = {key: value for key, value in created.items() if key != "sign"}
+        app_config.write_text(json.dumps({**earlier, "listen": "127.0.0.1:7001"}))
+        self.configure()
+        self.assertEqual(json.loads(app_config.read_text()), {**created, "listen": "127.0.0.1:7001"})
+        custom = {**created, "sign": {"module_dir": "/m", "state_dir": "/s"}}
+        app_config.write_text(json.dumps(custom))
+        self.configure()
+        self.assertEqual(json.loads(app_config.read_text()), custom)
+
+
 class PromptTests(unittest.TestCase):
     def ask_mail(self, *answers):
         with mock.patch("builtins.input", side_effect=answers), mock.patch("builtins.print"), \

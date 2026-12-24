@@ -72,6 +72,10 @@ pub trait Exchange: Send + Sync + 'static {
     fn tls_mode(&self) -> AuthResult<TlsMode> {
         Err(AuthError::Unavailable)
     }
+    /// Whether Auth can send sign-in email now. Fakes default to unavailable.
+    fn sign_in_email_works(&self) -> AuthResult<bool> {
+        Err(AuthError::Unavailable)
+    }
 }
 
 impl Exchange for SessionBridge {
@@ -85,6 +89,10 @@ impl Exchange for SessionBridge {
 
     fn tls_mode(&self) -> AuthResult<TlsMode> {
         SessionBridge::tls_mode(self)
+    }
+
+    fn sign_in_email_works(&self) -> AuthResult<bool> {
+        self.mail_status().map(|status| status.worker_running)
     }
 }
 
@@ -182,6 +190,12 @@ pub struct CredentialCheck {
 /// Current Unix time in seconds; 0 if the clock is before the epoch.
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Unix seconds as a UTC time that a person can read.
+fn utc(seconds: impl TryInto<i64>) -> String {
+    let time = seconds.try_into().ok().and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0));
+    time.map_or_else(|| "unavailable".to_owned(), |time| time.format("%Y-%m-%d %H:%M UTC").to_string())
 }
 
 /// Startup credential metadata for the admin page. Only successful reads are recorded.
@@ -483,9 +497,20 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
         Err(r) => return *r,
     };
     let shell = Shell::read(&s).await;
-    let main = "<h1>Linchpin</h1><h2>What do you want to do?</h2><p>\
-         <a href=\"/app/share\">Share files</a> <a href=\"/app/sign\">Request signatures</a></p>";
-    let main = product_grid("Start a task", main, &shell, s.capture.as_ref().map(|_| capture::Tool::Shortcut));
+    let mut tasks = String::new();
+    let mut missing = String::new();
+    for (set_up, link, name) in [
+        (s.share.is_some(), "<a href=\"/app/share\">Share files</a> ", "Share"),
+        (s.sign.is_some(), "<a href=\"/app/sign\">Request signatures</a>", "Sign"),
+    ] {
+        if set_up {
+            tasks.push_str(link);
+        } else {
+            missing.push_str(&format!("<p class=\"muted\">{name} is not set up on this server.</p>"));
+        }
+    }
+    let main = format!("<h1>Linchpin</h1><h2>What do you want to do?</h2><p>{tasks}</p>{missing}");
+    let main = product_grid("Start a task", &main, &shell, s.capture.as_ref().map(|_| capture::Tool::Shortcut));
     let response = page(StatusCode::OK, "Home", "home", &shell, &main);
     navigation(response, &headers, &session_tag(&token))
 }
@@ -545,8 +570,8 @@ async fn settings(State(s): State<AppState>, headers: HeaderMap) -> Response {
     navigation(response, &headers, &session_tag(&token))
 }
 
-const SIGN_UNAVAILABLE: &str = "<h1>Sign</h1><p>Sign is not available yet in the browser. Use the Sign desktop app.</p>";
-const SHARE_UNAVAILABLE: &str = "<h1>Share</h1><p>Share in the browser is not available yet. Use the Share desktop app.</p>";
+const SIGN_UNAVAILABLE: &str = "<h1>Sign</h1><p>Sign is not available yet. It is not set up on this server.</p>";
+const SHARE_UNAVAILABLE: &str = "<h1>Share</h1><p>Share is not available yet. It is not set up on this server.</p>";
 
 async fn sign_frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let (token, _) = match gate(&s, &headers).await {
@@ -658,7 +683,7 @@ fn share_compose(public_origin: &str, tag: &str) -> String {
         .collect();
     format!(
         "<h1>Share</h1>\
-         <p id=\"share-needs-js\">Share needs JavaScript and WebAssembly. Turn them on, or use the Share desktop app.</p>\
+         <p id=\"share-needs-js\">Share needs JavaScript and WebAssembly. Turn them on to continue.</p>\
          <section id=\"share-compose\" hidden data-public-origin=\"{origin}\" data-session-tag=\"{tag}\">\
          <form id=\"share-form\" data-guard data-review-form>\
          <div class=\"product-grid\" data-workspace-name=\"Share\">\
@@ -1092,25 +1117,16 @@ async fn page_state(s: &AppState, _headers: &HeaderMap) -> PageState {
     PageState { firm: read_firm_name(s).await }
 }
 
-const ONBOARDING_SECTIONS: [(&str, &str); 7] = [
-    ("/app/admin/people", "People & access"),
-    ("/app/admin/signing", "Signing setup"),
-    ("/app/admin/sharing", "Secure sharing"),
-    ("/app/admin/email", "Email delivery"),
-    ("/app/admin/audit", "Activity & audit"),
-    ("/app/admin/system", "System & backups"),
-    ("/app/admin/plan", "Plan & usage"),
-];
-
-fn onboarding_checklist_html() -> String {
-    // Configuration and links are not service confirmation. Until an owning
-    // service supplies explicit verification evidence, every item is unverified.
-    let items = ONBOARDING_SECTIONS
+fn onboarding_checklist_html(s: &AppState, firm: &FirmName) -> String {
+    let items: String = settings_items(s, firm)
         .iter()
-        .map(|(href, label)| format!("<li><a href=\"{href}\">{}</a> <span class=\"status\">Not verified</span></li>", html_escape(label)))
-        .collect::<String>();
+        .map(|(href, label, status)| format!("<li><a href=\"{href}\">{label}</a> <span class=\"status\">{status}</span></li>"))
+        .collect();
     format!(
-        "<h1>Get started with Linchpin</h1><p>This is the firm setup checklist. Each section is verified only by its owning service.</p><ol aria-label=\"Firm setup checklist\">{items}</ol>"
+        "<h1>Get started with Linchpin</h1>{}<p>Use this checklist to set up your firm. Start with Firm details and People.</p>\
+         <p class=\"muted\">Each status shows the settings on this server. It does not confirm that a service works.</p>\
+         <ol aria-label=\"Firm setup checklist\">{items}</ol>",
+        admin_nav("/app/admin/onboarding")
     )
 }
 
@@ -1120,7 +1136,8 @@ async fn admin_onboarding(State(s): State<AppState>, headers: HeaderMap) -> Resp
         Ok(token) => token,
         Err(response) => return *response,
     };
-    let response = page(StatusCode::OK, "Get started", "", &Shell::read(&s).await, &onboarding_checklist_html());
+    let shell = Shell::read(&s).await;
+    let response = page(StatusCode::OK, "Get started", "admin", &shell, &onboarding_checklist_html(&s, &read_firm_name(&s).await));
     navigation(response, &headers, &session_tag(&token))
 }
 
@@ -1186,9 +1203,17 @@ async fn admin_email(State(s): State<AppState>, headers: HeaderMap) -> Response 
         Some(sign) if sign.mail.is_some() => "Firm mail is configured for Sign. Delivery is not confirmed on this page.",
         Some(_) => "Firm mail is not configured for Sign.",
     };
-    admin_section(s, headers, "/app/admin/email", "Email", format!(
-        "<section class=\"card\" aria-labelledby=\"h-email\"><h2 id=\"h-email\">Email</h2><p>{mail_state}</p><p>Email settings are not shown or changed on this page.</p></section>"
-    )).await
+    // Gate first so denied sessions do not trigger the Auth read.
+    let (token, _) = match admin_gate(&s, &headers).await {
+        Ok(t) => t,
+        Err(r) => return *r,
+    };
+    let warning = sign_in_email_warning(&s).await;
+    let main = format!(
+        "<h1>Email</h1>{}<section class=\"card\" aria-labelledby=\"h-email\"><h2 id=\"h-email\">Email</h2>{warning}<p>{mail_state}</p><p>Email settings are not shown or changed on this page.</p></section>",
+        admin_nav("/app/admin/email")
+    );
+    navigation(page(StatusCode::OK, "Email", "admin", &Shell::read(&s).await, &main), &headers, &session_tag(&token))
 }
 
 async fn admin_audit(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -1792,7 +1817,7 @@ fn sign_section_html(
         ),
     };
     let checked = match checked_at {
-        Some(t) => format!(" Checked at Unix time {t}."),
+        Some(t) => format!(" Checked {}.", utc(t)),
         None => String::new(),
     };
     let invite = invite_html(invite, None, None);
@@ -1873,7 +1898,7 @@ fn invite_html(read: &Result<crate::firm_settings::FirmSettings, InviteReadError
 fn security_section_html(s: &AppState) -> String {
     let row = |check: &Option<CredentialCheck>| -> String {
         match check {
-            Some(c) => format!("Set (Status). Read at startup, checked at Unix time {}", c.checked_at),
+            Some(c) => format!("Set (Status). Read at startup, {}", utc(c.checked_at)),
             None => "Not checked (Status)".to_owned(),
         }
     };
@@ -1916,48 +1941,64 @@ struct LicenceOutcome {
     fingerprint: String,
 }
 
-/// Grouped Settings directory for `/app/admin`. Status comes only from local
-/// configuration already read for this page; configured is not verified, and
-/// every link stays usable regardless of status. External Plugins shows its
-/// activation and key states on its own pages, so this page never waits for
-/// the plugin service.
-fn settings_directory(s: &AppState, firm: &FirmName) -> String {
+/// Every settings destination with its status, in setup order. Status comes only
+/// from local configuration already read for the page; configured is not verified.
+/// External Plugins shows its activation and key states on its own pages, so no
+/// page that lists these waits for the plugin service.
+fn settings_items(s: &AppState, firm: &FirmName) -> [(&'static str, &'static str, &'static str); 9] {
+    let pick = |configured: bool, yes, no| if configured { yes } else { no };
     let firm_status = match firm {
         FirmName::Set(_) => "Firm name set",
         FirmName::Unset => "Firm name not set",
         FirmName::NotConfigured => "Not configured",
         FirmName::Unavailable => "Unavailable",
     };
-    let item = |href: &str, label: &str, status: &str| {
-        format!("<li><a href=\"{href}\" data-settings-destination>{label}</a> <span class=\"status\">{status}</span></li>")
+    let mail = s.sign.as_ref().is_some_and(|sign| sign.mail.is_some());
+    [
+        ("/app/admin/firm", "Firm details", firm_status),
+        ("/app/admin/people", "People", "Manage people and access"),
+        ("/app/admin/signing", "Signing", pick(s.sign.is_some(), "Sign configured", "Sign not configured")),
+        ("/app/admin/sharing", "Sharing", pick(s.share_management.is_some(), "Share management configured", "Share management not configured")),
+        ("/app/admin/email", "Email", pick(mail, "Firm mail configured", "Firm mail not configured")),
+        ("/app/admin/plugins", "External Plugins", pick(s.plugins.is_some(), "Configured", "Not configured")),
+        ("/app/admin/plan", "Plan and usage", pick(s.plan.is_some(), "Plan configured", "Plan not configured")),
+        ("/app/admin/audit", "Audit", "Not available yet"),
+        ("/app/admin/system", "System", "Connection and identifiers"),
+    ]
+}
+
+/// Grouped Settings directory for `/app/admin`. Every link stays usable regardless of status.
+fn settings_directory(s: &AppState, firm: &FirmName) -> String {
+    let items = settings_items(s, firm);
+    let list = |items: &[(&str, &str, &str)]| -> String {
+        items
+            .iter()
+            .map(|(href, label, status)| {
+                format!("<li><a href=\"{href}\" data-settings-destination>{label}</a> <span class=\"status\">{status}</span></li>")
+            })
+            .collect()
     };
     format!(
         "<section class=\"card\" aria-labelledby=\"h-get-started\"><h2 id=\"h-get-started\">Get started</h2>\
          <p><a href=\"/app/admin/onboarding\" data-settings-destination>Get started</a> — the firm setup checklist.</p></section>\
-         <section class=\"card\" aria-labelledby=\"h-settings-firm\"><h2 id=\"h-settings-firm\">Firm and access</h2><ul>\
-         {}{}</ul></section>\
-         <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2><ul>\
-         {}{}{}{}</ul></section>\
-         <section class=\"card\" aria-labelledby=\"h-settings-plan\"><h2 id=\"h-settings-plan\">Plan and operations</h2><ul>\
-         {}{}{}</ul></section>",
-        item("/app/admin/firm", "Firm details", firm_status),
-        item("/app/admin/people", "People", "Manage people and access"),
-        item("/app/admin/signing", "Signing", if s.sign.is_some() { "Sign configured" } else { "Sign not configured" }),
-        item(
-            "/app/admin/sharing",
-            "Sharing",
-            if s.share_management.is_some() { "Share management configured" } else { "Share management not configured" }
-        ),
-        item(
-            "/app/admin/email",
-            "Email",
-            if matches!(&s.sign, Some(sign) if sign.mail.is_some()) { "Firm mail configured" } else { "Firm mail not configured" }
-        ),
-        item("/app/admin/plugins", "External Plugins", if s.plugins.is_some() { "Configured" } else { "Not configured" }),
-        item("/app/admin/plan", "Plan and usage", if s.plan.is_some() { "Plan configured" } else { "Plan not configured" }),
-        item("/app/admin/audit", "Audit", "Not available yet"),
-        item("/app/admin/system", "System", "Connection and identifiers"),
+         <section class=\"card\" aria-labelledby=\"h-settings-firm\"><h2 id=\"h-settings-firm\">Firm and access</h2><ul>{}</ul></section>\
+         <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2><ul>{}</ul></section>\
+         <section class=\"card\" aria-labelledby=\"h-settings-plan\"><h2 id=\"h-settings-plan\">Plan and operations</h2><ul>{}</ul></section>",
+        list(&items[..2]),
+        list(&items[2..6]),
+        list(&items[6..]),
     )
+}
+
+/// A warning when Auth reports that it sends no sign-in email. Empty when it does, or when the state is unknown.
+async fn sign_in_email_warning(s: &AppState) -> &'static str {
+    let bridge = s.bridge.clone();
+    match tokio::task::spawn_blocking(move || bridge.sign_in_email_works()).await {
+        Ok(Ok(false)) => {
+            "<p role=\"alert\">Linchpin cannot send sign-in emails. A new person cannot sign in until an operator corrects the email setup.</p>"
+        }
+        _ => "",
+    }
 }
 
 fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Option<LicenceOutcome>, s: &AppState, view: &PageState) -> Response {
@@ -1972,8 +2013,7 @@ fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Opt
         match &lic.result {
             None => {}
             Some(Ok(r)) => {
-                let exp = chrono::DateTime::from_timestamp(r.expires_at, 0)
-                    .map_or_else(|| "unavailable".to_owned(), |t| t.format("%Y-%m-%d %H:%M UTC").to_string());
+                let exp = utc(r.expires_at);
                 let applied = |i: usize| results.as_ref().is_some_and(|r| r[i].is_ok());
                 let msg = match (applied(0), applied(1)) {
                     (true, true) => format!("Licence applied to Sign and Share. Revision {}. Expires {exp}.", r.revision),

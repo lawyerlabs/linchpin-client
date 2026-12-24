@@ -257,7 +257,8 @@ before enabling Sign. Deploy compatible Auth and linchpin-app builds together:
 older strict clients cannot read the updated internal delegation response.
 An older `sign` block with only `module_dir` and `state_dir` leaves Sign
 disabled without interrupting Admin or Share; add all three hosted binding
-settings together to enable it.
+settings together to enable it. Such a block still opens `state_dir` for the
+firm details. The guided Compose setup uses it for that purpose.
 
 - `module_dir`: `sign.js` and `sign_bg.wasm` from `scripts/build-web-sign-module.sh`.
 - `state_dir`: private writable directory for encrypted drafts and Send and
