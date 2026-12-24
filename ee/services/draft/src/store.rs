@@ -1,0 +1,830 @@
+//! The store. Synchronous, no Auth types. Write order for every save:
+//! (1) seal the new content file and write it atomically, (2) seal and
+//! atomically replace the meta record pointing at it. A crash between the
+//! steps leaves only an orphan content file, cleaned on open; the old meta
+//! stays readable. A meta is never written before its content exists.
+//! An old valid record put back by someone with disk access is not detected.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use chrono::{DateTime, Duration, Utc};
+use linchpin_draft_contract::{Contract, Document, Release, Resolved, Values};
+use linchpin_draft_document::{self as document, Input};
+use linchpin_sealed_store::{self as sealed, Cipher, StateLock};
+use sha2::{Digest, Sha256};
+
+use crate::audit::{self, AuditAction, AuditKind, AuditResult, AuditWriter};
+use crate::docx::check_docx;
+use crate::error::Error;
+use crate::ids::Id;
+use crate::records::{
+    ContentRef, ContentValues, DraftContent, DraftMeta, DraftSummary, ListOutcome, MAX_META_BYTES, MAX_VALUES_BYTES, ProceedingContent,
+    ProceedingMeta, ProceedingSummary, VersionContent, VersionRef, meta_bytes, values_bytes,
+};
+
+pub const MAX_VERSIONS: usize = 20;
+pub const RETENTION_DAYS: i64 = 30;
+const PURGE_INTERVAL_DAYS: i64 = 7;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveKind {
+    Manual,
+    Autosave,
+}
+
+pub struct Store {
+    dir: PathBuf,
+    cipher: Cipher,
+    contract: Contract,
+    release: Release,
+    now: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
+    _lock: StateLock,
+    audit: AuditWriter,
+    #[cfg(feature = "test-faults")]
+    fail_step: std::sync::Mutex<Option<&'static str>>,
+}
+
+impl Store {
+    pub fn open(dir: &Path) -> Result<Self, Error> {
+        Self::open_with_clock(dir, Arc::new(Utc::now))
+    }
+
+    pub fn open_with_clock(dir: &Path, now: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>) -> Result<Self, Error> {
+        // Key-missing check before anything is created.
+        if dir.exists() && !dir.join("key").exists() && any_state_file(dir)? {
+            return Err(Error::KeyMissing);
+        }
+        sealed::ensure_private_dir(dir).map_err(|_| Error::Unavailable)?;
+        let lock = sealed::acquire_state_lock(dir).map_err(|_| Error::Unavailable)?;
+        for sub in ["drafts", "contents", "proceedings", "audit", "state"] {
+            sealed::ensure_private_dir(&dir.join(sub)).map_err(|_| Error::Unavailable)?;
+        }
+        let key = sealed::load_or_create_key(&dir.join("key"), dir).map_err(|_| Error::Unavailable)?;
+        let mut store = Self {
+            dir: dir.to_path_buf(),
+            cipher: Cipher::new(&key),
+            contract: Contract::load().map_err(|_| Error::Unavailable)?,
+            release: embedded_release()?,
+            now,
+            _lock: lock,
+            audit: AuditWriter::new(dir.join("audit"), Cipher::new(&key)),
+            #[cfg(feature = "test-faults")]
+            fail_step: std::sync::Mutex::new(None),
+        };
+        match store.clean_orphans() {
+            Ok(()) | Err(Error::Damaged) => {}
+            Err(e) => return Err(e),
+        }
+        store.purge_expired()?;
+        Ok(store)
+    }
+
+    #[cfg(feature = "test-faults")]
+    pub fn set_fault(&self, step: Option<&'static str>) {
+        if let Ok(mut fault) = self.fail_step.lock() {
+            *fault = step;
+        }
+        let audit_step = match step {
+            Some("audit_started") => Some("started"),
+            Some("audit_final") => Some("final"),
+            other => other,
+        };
+        let _ = self.audit.set_fault(audit_step);
+    }
+
+    #[cfg(feature = "test-faults")]
+    fn fault(&self, step: &str) -> bool {
+        self.fail_step.lock().map(|f| *f == Some(step)).unwrap_or(false)
+    }
+
+    fn now(&self) -> DateTime<Utc> {
+        (self.now)()
+    }
+    fn drafts_dir(&self) -> PathBuf {
+        self.dir.join("drafts")
+    }
+    fn contents_dir(&self) -> PathBuf {
+        self.dir.join("contents")
+    }
+    fn proceedings_dir(&self) -> PathBuf {
+        self.dir.join("proceedings")
+    }
+    fn state_dir(&self) -> PathBuf {
+        self.dir.join("state")
+    }
+    fn meta_path(&self, id: &Id) -> PathBuf {
+        self.drafts_dir().join(format!("{id}.meta"))
+    }
+    fn proc_path(&self, id: &Id) -> PathBuf {
+        self.proceedings_dir().join(format!("{id}.meta"))
+    }
+    fn aad_draft(id: &Id) -> Vec<u8> {
+        format!("draft:{id}").into_bytes()
+    }
+    fn aad_proc(id: &Id) -> Vec<u8> {
+        format!("proceeding:{id}").into_bytes()
+    }
+    fn aad_content(id: &Id, revision: u64) -> Vec<u8> {
+        format!("content:{id}:{revision}").into_bytes()
+    }
+
+    /// All operations pass through this boundary: durable intent precedes a
+    /// mutation; reads cannot release content without a durable outcome.
+    fn audited<T>(
+        &self,
+        person: &Id,
+        action: AuditAction,
+        kind: AuditKind,
+        record: &Id,
+        write: bool,
+        operation: impl FnOnce() -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let event = |result| crate::audit::AuditEvent { person: *person, at: self.now(), action, kind, record_id: *record, result };
+        if write {
+            self.audit.append(&event(AuditResult::Started))?;
+        }
+        let result = operation();
+        let outcome = result.as_ref().map(|_| AuditResult::Ok).unwrap_or_else(audit::audit_result);
+        let appended = self.audit.append(&event(outcome));
+        if !write {
+            appended?;
+        }
+        // A final append failure cannot turn a durable save into a failed save;
+        // its durable Started event is the evidence of an interrupted outcome.
+        result
+    }
+
+    // ---- low-level records ----
+    fn write_content(&self, id: &Id, revision: u64, values: &ContentValues, docx: &[u8], manual: bool) -> Result<ContentRef, Error> {
+        let json = values_bytes(values)?;
+        let mut payload = Vec::with_capacity(4 + json.len() + docx.len());
+        payload.extend_from_slice(&(json.len() as u32).to_be_bytes());
+        payload.extend_from_slice(&json);
+        payload.extend_from_slice(docx);
+        if payload.len() > crate::docx::MAX_DOCX_BYTES + MAX_VALUES_BYTES + 4 {
+            return Err(Error::refused("content_too_large"));
+        }
+        #[cfg(feature = "test-faults")]
+        if self.fault("content") {
+            return Err(Error::Unavailable);
+        }
+        let file = format!("{id}-{revision}-{}.content", Id::new().map_err(|_| Error::Unavailable)?);
+        let sealed_bytes = self.cipher.seal(&payload, &Self::aad_content(id, revision)).map_err(|_| Error::Unavailable)?;
+        sealed::atomic_write(&self.contents_dir(), &self.contents_dir().join(&file), &sealed_bytes).map_err(|_| Error::Unavailable)?;
+        Ok(ContentRef { file, sha256: hex(&Sha256::digest(docx)), manual })
+    }
+
+    fn read_content(&self, id: &Id, revision: u64, content: &ContentRef) -> Result<(ContentValues, Vec<u8>), Error> {
+        if !valid_content_ref(id, revision, content) {
+            return Err(Error::Damaged);
+        }
+        let bytes = sealed::read_capped(&self.contents_dir().join(&content.file), crate::docx::MAX_DOCX_BYTES + MAX_VALUES_BYTES + 4096).map_err(
+            |e| match e {
+                sealed::StoreError::NotFound => Error::Damaged,
+                sealed::StoreError::TooLarge => Error::Damaged,
+                _ => Error::Unavailable,
+            },
+        )?;
+        let plain = self.cipher.open(&bytes, &Self::aad_content(id, revision)).map_err(|_| Error::Damaged)?;
+        if plain.len() < 4 {
+            return Err(Error::Damaged);
+        }
+        let len = u32::from_be_bytes([plain[0], plain[1], plain[2], plain[3]]) as usize;
+        if len > MAX_VALUES_BYTES || plain.len() < 4 + len {
+            return Err(Error::Damaged);
+        }
+        let values: ContentValues = serde_json::from_slice(&plain[4..4 + len]).map_err(|_| Error::Damaged)?;
+        let docx = plain[4 + len..].to_vec();
+        if docx.len() > crate::docx::MAX_DOCX_BYTES || hex(&Sha256::digest(&docx)) != content.sha256 {
+            return Err(Error::Damaged);
+        }
+        Ok((values, docx))
+    }
+
+    fn write_meta(&self, meta: &DraftMeta) -> Result<(), Error> {
+        let json = meta_bytes(meta)?;
+        let sealed_bytes = self.cipher.seal(&json, &Self::aad_draft(&meta.id)).map_err(|_| Error::Unavailable)?;
+        #[cfg(feature = "test-faults")]
+        if self.fault("meta") {
+            return Err(Error::Unavailable);
+        }
+        let result = sealed::atomic_write(&self.drafts_dir(), &self.meta_path(&meta.id), &sealed_bytes);
+        #[cfg(feature = "test-faults")]
+        if (self.fault("meta_unconfirmed") || self.fault("meta_unsynced")) && result.is_ok() {
+            return Err(Error::Unavailable); // simulate: rename landed, sync failed
+        }
+        result.map_err(|_| Error::Unavailable)
+    }
+
+    fn read_meta(&self, id: &Id) -> Result<DraftMeta, Error> {
+        let bytes = sealed::read_capped(&self.meta_path(id), MAX_META_BYTES + SEALED_OVERHEAD).map_err(|e| match e {
+            sealed::StoreError::NotFound => Error::NotFound,
+            sealed::StoreError::TooLarge => Error::Damaged,
+            _ => Error::Unavailable,
+        })?;
+        let plain = self.cipher.open(&bytes, &Self::aad_draft(id)).map_err(|_| Error::Damaged)?;
+        if plain.len() > MAX_META_BYTES {
+            return Err(Error::Damaged);
+        }
+        let meta: DraftMeta = serde_json::from_slice(&plain).map_err(|_| Error::Damaged)?;
+        if meta.id != *id
+            || meta.versions.len() > MAX_VERSIONS
+            || !valid_content_ref(id, meta.revision, &meta.current)
+            || meta.versions.iter().any(|v| !valid_content_ref(id, v.revision, &v.content))
+        {
+            return Err(Error::Damaged);
+        }
+        Ok(meta)
+    }
+
+    fn write_proc(&self, meta: &ProceedingMeta) -> Result<(), Error> {
+        let json = serde_json::to_vec(meta).map_err(|_| Error::Unavailable)?;
+        check_proceeding_values(&meta.values)?;
+        if json.len() > MAX_PROCEEDING_BYTES {
+            return Err(Error::refused("meta_too_large"));
+        }
+        let sealed_bytes = self.cipher.seal(&json, &Self::aad_proc(&meta.id)).map_err(|_| Error::Unavailable)?;
+        sealed::atomic_write(&self.proceedings_dir(), &self.proc_path(&meta.id), &sealed_bytes).map_err(|_| Error::Unavailable)
+    }
+
+    fn read_proc(&self, id: &Id) -> Result<ProceedingMeta, Error> {
+        let bytes = sealed::read_capped(&self.proc_path(id), MAX_PROCEEDING_BYTES + SEALED_OVERHEAD).map_err(|e| match e {
+            sealed::StoreError::NotFound => Error::NotFound,
+            sealed::StoreError::TooLarge => Error::Damaged,
+            _ => Error::Unavailable,
+        })?;
+        let plain = self.cipher.open(&bytes, &Self::aad_proc(id)).map_err(|_| Error::Damaged)?;
+        if plain.len() > MAX_PROCEEDING_BYTES {
+            return Err(Error::Damaged);
+        }
+        let meta: ProceedingMeta = serde_json::from_slice(&plain).map_err(|_| Error::Damaged)?;
+        if meta.id != *id || check_proceeding_values(&meta.values).is_err() {
+            return Err(Error::Damaged);
+        }
+        Ok(meta)
+    }
+
+    /// Commit a new meta after its content file exists. On meta-write
+    /// failure, re-read: if the new revision is already on disk, retry the
+    /// directory sync; success means saved, failure means Unconfirmed and
+    /// both content files stay.
+    fn commit_meta(&self, meta: &DraftMeta, expect_revision: u64) -> Result<(), Error> {
+        match self.write_meta(meta) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                if let Ok(on_disk) = self.read_meta(&meta.id)
+                    && on_disk.revision == expect_revision
+                    && serde_json::to_vec(&on_disk).ok() == serde_json::to_vec(meta).ok()
+                {
+                    #[cfg(feature = "test-faults")]
+                    if self.fault("meta_unsynced") {
+                        return Err(Error::Unconfirmed);
+                    }
+                    if sealed::sync_dir(&self.drafts_dir()).is_ok() {
+                        return Ok(());
+                    }
+                    return Err(Error::Unconfirmed);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    fn delete_content_file(&self, file: &str) {
+        // Never delete a content file unless the meta on disk that lacks it
+        // is known durable; callers only reach here after commit_meta Ok.
+        #[cfg(feature = "test-faults")]
+        if self.fault("retire") {
+            return;
+        }
+        let _ = std::fs::remove_file(self.contents_dir().join(file));
+    }
+
+    fn resolve(&self, doc: &Document, proceeding: &Values, details: &Values, kept: &BTreeSet<String>) -> Result<Resolved, Error> {
+        self.contract.resolve(&doc.template, proceeding, details, kept).map_err(|_| Error::refused("values"))
+    }
+
+    /// Recorded layout wins over the current release entry. A template or
+    /// layout version the release lacks is a distinct Refused code.
+    fn recorded_document(&self, meta: &DraftMeta) -> Result<Document, Error> {
+        let Some(entry) = self.release.document(&meta.template_slug, meta.template_version) else {
+            return Err(Error::refused("template_version"));
+        };
+        for (part, version) in &meta.layout {
+            if self.contract.part(part).is_none_or(|p| p.version(*version).is_none()) {
+                return Err(Error::refused("layout_version"));
+            }
+        }
+        if !meta.layout.keys().eq(entry.layout.keys()) {
+            return Err(Error::refused("layout_version"));
+        }
+        Ok(Document { template: entry.template.clone(), layout: meta.layout.clone(), offered: entry.offered, approval: entry.approval.clone() })
+    }
+
+    fn summary(meta: &DraftMeta) -> DraftSummary {
+        DraftSummary {
+            id: meta.id,
+            owner: meta.owner,
+            last_person: meta.last_person,
+            created: meta.created,
+            updated: meta.updated,
+            revision: meta.revision,
+            template_slug: meta.template_slug.clone(),
+            template_version: meta.template_version,
+            version_count: meta.versions.len(),
+            deleted_at: meta.deleted_at,
+        }
+    }
+
+    pub fn create_proceeding(&mut self, owner: &Id, person: &Id, values: Values) -> Result<Id, Error> {
+        let id = Id::new()?;
+        self.audited(person, AuditAction::Create, AuditKind::Proceeding, &id, true, || {
+            check_proceeding_values(&values)?;
+            self.contract.check_proceeding(&values).map_err(|_| Error::refused("values"))?;
+            let now = self.now();
+            let meta = ProceedingMeta { id, owner: *owner, last_person: *person, created: now, updated: now, revision: 1, values, deleted_at: None };
+            self.commit_proc(&meta)?;
+            Ok(id)
+        })
+    }
+
+    pub fn read_proceeding(&self, person: &Id, id: &Id) -> Result<ProceedingContent, Error> {
+        self.audited(person, AuditAction::Read, AuditKind::Proceeding, id, false, || {
+            let meta = self.read_proc(id)?;
+            if meta.deleted_at.is_some() {
+                return Err(Error::NotFound);
+            }
+            Ok(ProceedingContent { summary: proceeding_summary(&meta), values: meta.values })
+        })
+    }
+
+    pub fn save_proceeding(&mut self, person: &Id, id: &Id, expected: u64, values: Values) -> Result<u64, Error> {
+        self.audited(person, AuditAction::Save, AuditKind::Proceeding, id, true, || {
+            let mut meta = self.read_proc(id)?;
+            if meta.deleted_at.is_some() {
+                return Err(Error::NotFound);
+            }
+            if meta.revision != expected {
+                return Err(Error::Conflict);
+            }
+            check_proceeding_values(&values)?;
+            self.contract.check_proceeding(&values).map_err(|_| Error::refused("values"))?;
+            meta.revision = next_revision(meta.revision)?;
+            meta.values = values;
+            meta.last_person = *person;
+            meta.updated = self.now().max(meta.updated);
+            self.commit_proc(&meta)?;
+            Ok(meta.revision)
+        })
+    }
+
+    fn commit_proc(&self, meta: &ProceedingMeta) -> Result<(), Error> {
+        if let Err(error) = self.write_proc(meta) {
+            if let Ok(disk) = self.read_proc(&meta.id)
+                && serde_json::to_vec(&disk).ok() == serde_json::to_vec(meta).ok()
+            {
+                return sealed::sync_dir(&self.proceedings_dir()).map_err(|_| Error::Unconfirmed);
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub fn list_proceedings(&self, person: &Id, owner: &Id) -> Result<ListOutcome<ProceedingSummary>, Error> {
+        self.audited(person, AuditAction::List, AuditKind::Proceeding, owner, false, || {
+            let mut out = ListOutcome { entries: Vec::new(), damaged: Vec::new(), unavailable: Vec::new() };
+            for id in record_ids(&self.proceedings_dir())? {
+                match self.read_proc(&id) {
+                    Ok(meta) if meta.owner == *owner => out.entries.push(proceeding_summary(&meta)),
+                    Ok(_) => {}
+                    Err(Error::Damaged) => out.damaged.push(id),
+                    Err(_) => out.unavailable.push(id),
+                }
+            }
+            out.entries.sort_by_key(|e| e.id);
+            Ok(out)
+        })
+    }
+
+    pub fn delete_proceeding(&mut self, person: &Id, id: &Id) -> Result<(), Error> {
+        self.change_proceeding_deleted(person, id, true)
+    }
+
+    pub fn recover_proceeding(&mut self, person: &Id, id: &Id) -> Result<(), Error> {
+        self.change_proceeding_deleted(person, id, false)
+    }
+
+    fn change_proceeding_deleted(&self, person: &Id, id: &Id, deleted: bool) -> Result<(), Error> {
+        let action = if deleted { AuditAction::Delete } else { AuditAction::Recover };
+        self.audited(person, action, AuditKind::Proceeding, id, true, || {
+            let mut meta = self.read_proc(id)?;
+            if meta.deleted_at.is_some() == deleted {
+                return Err(Error::NotFound);
+            }
+            meta.updated = self.now().max(meta.updated);
+            meta.deleted_at = deleted.then_some(meta.updated);
+            meta.last_person = *person;
+            self.commit_proc(&meta)
+        })
+    }
+
+    pub fn create_draft(
+        &mut self,
+        owner: &Id,
+        person: &Id,
+        proceeding_id: &Id,
+        template_slug: &str,
+        details: Values,
+        kept: BTreeSet<String>,
+    ) -> Result<Id, Error> {
+        let id = Id::new()?;
+        self.audited(person, AuditAction::Create, AuditKind::Draft, &id, true, || {
+            let proceeding = self.read_proc(proceeding_id)?;
+            if proceeding.owner != *owner || proceeding.deleted_at.is_some() {
+                return Err(Error::NotFound);
+            }
+            let doc = self.release.offered().find(|d| d.template.slug == template_slug).ok_or_else(|| Error::refused("template"))?;
+            let values = ContentValues { proceeding: proceeding.values, details, kept };
+            values_bytes(&values)?;
+            let resolved = self.resolve(doc, &values.proceeding, &values.details, &values.kept)?;
+            let docx = document::build(&Input { contract: &self.contract, document: doc, values: &resolved }).map_err(document_refused)?;
+            check_docx(&docx)?;
+            let now = self.now();
+            let content = self.write_content(&id, 1, &values, &docx, true)?;
+            #[cfg(feature = "test-faults")]
+            if self.fault("after_content") {
+                return Err(Error::Unavailable);
+            }
+            let meta = DraftMeta {
+                id,
+                owner: *owner,
+                last_person: *person,
+                created: now,
+                updated: now,
+                revision: 1,
+                template_slug: doc.template.slug.clone(),
+                template_version: doc.template.version,
+                layout: doc.layout.clone(),
+                current: content,
+                versions: Vec::new(),
+                deleted_at: None,
+            };
+            self.commit_meta(&meta, 1)?;
+            Ok(id)
+        })
+    }
+
+    pub fn read_draft(&self, person: &Id, id: &Id) -> Result<DraftContent, Error> {
+        self.audited(person, AuditAction::Read, AuditKind::Draft, id, false, || {
+            let meta = self.read_meta(id)?;
+            if meta.deleted_at.is_some() {
+                return Err(Error::NotFound);
+            }
+            let (values, docx) = self.read_content(id, meta.revision, &meta.current)?;
+            Ok(DraftContent { summary: Self::summary(&meta), proceeding: values.proceeding, details: values.details, kept: values.kept, docx })
+        })
+    }
+
+    pub fn list_drafts(&self, person: &Id, owner: &Id) -> Result<ListOutcome<DraftSummary>, Error> {
+        self.audited(person, AuditAction::List, AuditKind::Draft, owner, false, || {
+            let mut out = ListOutcome { entries: Vec::new(), damaged: Vec::new(), unavailable: Vec::new() };
+            for id in record_ids(&self.drafts_dir())? {
+                match self.read_meta(&id) {
+                    Ok(meta) if meta.owner == *owner => out.entries.push(Self::summary(&meta)),
+                    Ok(_) => {}
+                    Err(Error::Damaged) => out.damaged.push(id),
+                    Err(_) => out.unavailable.push(id),
+                }
+            }
+            out.entries.sort_by_key(|e| e.id);
+            Ok(out)
+        })
+    }
+
+    /// Editor saves change only the DOCX, including when its locks were edited.
+    pub fn save_draft(&mut self, person: &Id, id: &Id, expected: u64, kind: SaveKind, docx: Vec<u8>) -> Result<u64, Error> {
+        self.audited(person, AuditAction::Save, AuditKind::Draft, id, true, || {
+            check_docx(&docx)?;
+            let meta = self.read_meta(id)?;
+            check_revision(&meta, expected)?;
+            let (values, _) = self.read_content(id, meta.revision, &meta.current)?;
+            self.replace_content(meta, person, values, &docx, kind == SaveKind::Manual, false)
+        })
+    }
+
+    pub fn read_version(&self, person: &Id, id: &Id, revision: u64) -> Result<VersionContent, Error> {
+        self.audited(person, AuditAction::VersionRead, AuditKind::Draft, id, false, || {
+            let meta = self.read_meta(id)?;
+            if meta.deleted_at.is_some() {
+                return Err(Error::NotFound);
+            }
+            let version = meta.versions.iter().find(|v| v.revision == revision).ok_or(Error::NotFound)?;
+            let (values, docx) = self.read_content(id, version.revision, &version.content)?;
+            Ok(VersionContent { revision, proceeding: values.proceeding, details: values.details, kept: values.kept, docx })
+        })
+    }
+
+    pub fn apply_draft(
+        &mut self,
+        person: &Id,
+        id: &Id,
+        expected: u64,
+        proceeding: Values,
+        details: Values,
+        kept: BTreeSet<String>,
+    ) -> Result<u64, Error> {
+        self.audited(person, AuditAction::Apply, AuditKind::Draft, id, true, || {
+            let meta = self.read_meta(id)?;
+            check_revision(&meta, expected)?;
+            let doc = self.recorded_document(&meta)?;
+            let (saved, docx) = self.read_content(id, meta.revision, &meta.current)?;
+            // Validate before the document library can expand or parse an upload.
+            check_docx(&docx)?;
+            let values = ContentValues { proceeding, details, kept };
+            values_bytes(&values)?;
+            let old = self.resolve(&doc, &saved.proceeding, &saved.details, &saved.kept)?;
+            let new = self.resolve(&doc, &values.proceeding, &values.details, &values.kept)?;
+            let rebuilt =
+                document::apply(&docx, &Input { contract: &self.contract, document: &doc, values: &old }, &new).map_err(document_refused)?;
+            check_docx(&rebuilt)?;
+            self.replace_content(meta, person, values, &rebuilt, true, true)
+        })
+    }
+
+    fn replace_content(&self, mut meta: DraftMeta, person: &Id, values: ContentValues, docx: &[u8], manual: bool, apply: bool) -> Result<u64, Error> {
+        let revision = next_revision(meta.revision)?;
+        let content = self.write_content(&meta.id, revision, &values, docx, manual)?;
+        #[cfg(feature = "test-faults")]
+        if self.fault("after_content") {
+            return Err(Error::Unavailable);
+        }
+        let old = std::mem::replace(&mut meta.current, content);
+        let mut retire = Vec::new();
+        if old.manual || apply {
+            meta.versions.insert(0, VersionRef { revision: meta.revision, content: old });
+            while meta.versions.len() > MAX_VERSIONS {
+                if let Some(version) = meta.versions.pop() {
+                    retire.push(version.content.file);
+                }
+            }
+        } else {
+            retire.push(old.file);
+        }
+        meta.revision = revision;
+        meta.last_person = *person;
+        meta.updated = self.now().max(meta.updated);
+        // Enforce all caps before metadata writes; old references remain durable
+        // until commit_meta succeeds, including an ambiguous directory sync.
+        self.commit_meta(&meta, revision)?;
+        for file in retire {
+            self.delete_content_file(&file);
+        }
+        Ok(revision)
+    }
+
+    pub fn delete_draft(&mut self, person: &Id, id: &Id) -> Result<(), Error> {
+        self.change_draft_deleted(person, id, true)
+    }
+
+    pub fn recover_draft(&mut self, person: &Id, id: &Id) -> Result<(), Error> {
+        self.change_draft_deleted(person, id, false)
+    }
+
+    fn change_draft_deleted(&self, person: &Id, id: &Id, deleted: bool) -> Result<(), Error> {
+        let action = if deleted { AuditAction::Delete } else { AuditAction::Recover };
+        self.audited(person, action, AuditKind::Draft, id, true, || {
+            let mut meta = self.read_meta(id)?;
+            if meta.deleted_at.is_some() == deleted {
+                return Err(Error::NotFound);
+            }
+            meta.updated = self.now().max(meta.updated);
+            meta.deleted_at = deleted.then_some(meta.updated);
+            meta.last_person = *person;
+            self.commit_meta(&meta, meta.revision)
+        })
+    }
+
+    pub fn purge_expired(&mut self) -> Result<(), Error> {
+        self.audited(&Id::SYSTEM, AuditAction::Purge, AuditKind::Draft, &Id::SYSTEM, true, || self.purge_pass())
+    }
+
+    fn purge_pass(&self) -> Result<(), Error> {
+        let now = self.now();
+        let previous = match audit::read_purge_state(&self.cipher, &self.state_dir().join("purge")) {
+            Ok(state) => state,
+            Err(Error::Damaged) => {
+                audit::write_purge_state(&self.cipher, &self.state_dir().join("purge"), now)?;
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        let highest = previous.as_ref().map(|s| s.last.max(now)).unwrap_or(now);
+        audit::write_purge_state(&self.cipher, &self.state_dir().join("purge"), highest)?;
+        if previous.is_some_and(|state| now < state.last || now - state.last > Duration::days(PURGE_INTERVAL_DAYS)) {
+            return Ok(());
+        }
+        for id in record_ids(&self.drafts_dir())? {
+            let meta = match self.read_meta(&id) {
+                Ok(meta) => meta,
+                Err(Error::Damaged) => continue,
+                Err(e) => return Err(e),
+            };
+            if meta.deleted_at.is_some_and(|d| now - d >= Duration::days(RETENTION_DAYS)) {
+                self.audited(&Id::SYSTEM, AuditAction::Purge, AuditKind::Draft, &id, true, || self.purge_record(&id, &self.meta_path(&id), true))?;
+            }
+        }
+        for id in record_ids(&self.proceedings_dir())? {
+            let meta = match self.read_proc(&id) {
+                Ok(meta) => meta,
+                Err(Error::Damaged) => continue,
+                Err(e) => return Err(e),
+            };
+            if meta.deleted_at.is_some_and(|d| now - d >= Duration::days(RETENTION_DAYS)) {
+                self.audited(&Id::SYSTEM, AuditAction::Purge, AuditKind::Proceeding, &id, true, || {
+                    self.purge_record(&id, &self.proc_path(&id), false)
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn purge_record(&self, id: &Id, path: &Path, draft: bool) -> Result<(), Error> {
+        let parent = path.parent().ok_or(Error::Unavailable)?;
+        std::fs::remove_file(path).map_err(|_| Error::Unavailable)?;
+        #[cfg(feature = "test-faults")]
+        if self.fault("purge_meta_sync") {
+            return Err(Error::Unavailable);
+        }
+        sealed::sync_dir(parent).map_err(|_| Error::Unavailable)?;
+        if draft {
+            for (name, path) in content_files(&self.contents_dir())? {
+                if name.starts_with(&format!("{id}-")) {
+                    #[cfg(feature = "test-faults")]
+                    if self.fault("purge_content") {
+                        return Err(Error::Unavailable);
+                    }
+                    std::fs::remove_file(path).map_err(|_| Error::Unavailable)?;
+                }
+            }
+            sealed::sync_dir(&self.contents_dir()).map_err(|_| Error::Unavailable)?;
+        }
+        Ok(())
+    }
+
+    fn clean_orphans(&self) -> Result<(), Error> {
+        // Collect every reference and directory entry before deleting anything.
+        // One unreadable record prevents ALL cleanup, including temp files.
+        let mut referenced = BTreeSet::new();
+        check_record_names(&self.drafts_dir())?;
+        check_record_names(&self.proceedings_dir())?;
+        for id in record_ids(&self.drafts_dir())? {
+            let meta = self.read_meta(&id)?;
+            referenced.insert(meta.current.file);
+            referenced.extend(meta.versions.into_iter().map(|v| v.content.file));
+        }
+        for id in record_ids(&self.proceedings_dir())? {
+            self.read_proc(&id)?;
+        }
+        let files = content_files(&self.contents_dir())?;
+        // Confirm the metadata that lacks an orphan is durable even after a
+        // previous process returned Unconfirmed or failed during purge.
+        for dir in [self.drafts_dir(), self.proceedings_dir()] {
+            sealed::sync_dir(&dir).map_err(|_| Error::Unavailable)?;
+        }
+        for dir in [&self.dir, &self.drafts_dir(), &self.contents_dir(), &self.proceedings_dir(), &self.audit_dir(), &self.state_dir()] {
+            // Preflight all directory entries before remove_leftovers can delete.
+            for entry in std::fs::read_dir(dir).map_err(|_| Error::Unavailable)? {
+                entry.map_err(|_| Error::Unavailable)?;
+            }
+        }
+        for dir in [&self.dir, &self.drafts_dir(), &self.contents_dir(), &self.proceedings_dir(), &self.audit_dir(), &self.state_dir()] {
+            sealed::remove_leftovers(dir, ".tmp-").map_err(|_| Error::Unavailable)?;
+        }
+        for (name, path) in files {
+            if !referenced.contains(&name) {
+                std::fs::remove_file(path).map_err(|_| Error::Unavailable)?;
+            }
+        }
+        sealed::sync_dir(&self.contents_dir()).map_err(|_| Error::Unavailable)
+    }
+
+    fn audit_dir(&self) -> PathBuf {
+        self.dir.join("audit")
+    }
+    pub fn release(&self) -> &Release {
+        &self.release
+    }
+    pub fn audit_log(&self) -> Result<Vec<crate::audit::AuditEvent>, Error> {
+        self.audit.read_all()
+    }
+}
+
+// AEAD framing is version(1) + nonce(12) + tag(16), outside plaintext caps.
+const SEALED_OVERHEAD: usize = 29;
+const MAX_PROCEEDING_BYTES: usize = MAX_VALUES_BYTES + MAX_META_BYTES;
+
+fn check_proceeding_values(values: &Values) -> Result<(), Error> {
+    let json = serde_json::to_vec(values).map_err(|_| Error::Unavailable)?;
+    if json.len() > MAX_VALUES_BYTES {
+        return Err(Error::refused("values_too_large"));
+    }
+    Ok(())
+}
+fn check_revision(meta: &DraftMeta, expected: u64) -> Result<(), Error> {
+    if meta.deleted_at.is_some() {
+        return Err(Error::NotFound);
+    }
+    if meta.revision != expected {
+        return Err(Error::Conflict);
+    }
+    Ok(())
+}
+fn next_revision(revision: u64) -> Result<u64, Error> {
+    revision.checked_add(1).ok_or(Error::Damaged)
+}
+fn document_refused(r: document::Refused) -> Error {
+    Error::refused_at(r.code, r.at)
+}
+fn proceeding_summary(meta: &ProceedingMeta) -> ProceedingSummary {
+    ProceedingSummary {
+        id: meta.id,
+        owner: meta.owner,
+        last_person: meta.last_person,
+        created: meta.created,
+        updated: meta.updated,
+        revision: meta.revision,
+        deleted_at: meta.deleted_at,
+    }
+}
+fn any_state_file(dir: &Path) -> Result<bool, Error> {
+    for sub in ["drafts", "contents", "proceedings", "audit", "state"] {
+        let entries = match std::fs::read_dir(dir.join(sub)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(Error::Unavailable),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|_| Error::Unavailable)?;
+            if entry.file_type().map_err(|_| Error::Unavailable)?.is_file() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+fn record_ids(dir: &Path) -> Result<Vec<Id>, Error> {
+    let mut ids = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|_| Error::Unavailable)? {
+        let entry = entry.map_err(|_| Error::Unavailable)?;
+        if let Some(name) = entry.file_name().to_str().and_then(|n| n.strip_suffix(".meta"))
+            && let Ok(id) = Id::parse(name)
+        {
+            ids.push(id);
+        }
+    }
+    ids.sort();
+    Ok(ids)
+}
+/// A record under a name that is not an id cannot be read, so what it refers to is unknown.
+fn check_record_names(dir: &Path) -> Result<(), Error> {
+    for entry in std::fs::read_dir(dir).map_err(|_| Error::Unavailable)? {
+        let path = entry.map_err(|_| Error::Unavailable)?.path();
+        let named = path.file_stem().and_then(|n| n.to_str()).is_some_and(|n| Id::parse(n).is_ok());
+        if path.extension().is_some_and(|e| e == "meta") && !named {
+            return Err(Error::Damaged);
+        }
+    }
+    Ok(())
+}
+fn is_content_name(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".content") else { return false };
+    let mut parts = stem.split('-');
+    let (Some(id), Some(rev), Some(random), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return false };
+    Id::parse(id).is_ok() && rev.parse::<u64>().is_ok_and(|v| v > 0 && v.to_string() == rev) && Id::parse(random).is_ok()
+}
+fn valid_content_ref(id: &Id, revision: u64, content: &ContentRef) -> bool {
+    is_content_name(&content.file) && content.file.starts_with(&format!("{id}-{revision}-"))
+}
+fn content_files(dir: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|_| Error::Unavailable)? {
+        let entry = entry.map_err(|_| Error::Unavailable)?;
+        if let Some(name) = entry.file_name().to_str()
+            && is_content_name(name)
+        {
+            files.push((name.to_owned(), entry.path()));
+        }
+    }
+    Ok(files)
+}
+include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
+fn embedded_release() -> Result<Release, Error> {
+    let contract = Contract::load().map_err(|_| Error::Unavailable)?;
+    Release::read(&contract, RELEASE_JSON, |p| EMBEDDED.iter().find(|(key, _)| *key == p).map(|(_, bytes)| bytes.to_vec()))
+        .map_err(|_| Error::Unavailable)
+}
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}

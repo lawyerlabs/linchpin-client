@@ -7,6 +7,10 @@ rust-version.workspace = true
 publish = false
 description = "Draft service storage: encrypted, versioned drafts and proceedings (ADR 0026)"
 
+[features]
+# Test-only fault injection. Never enabled in production builds.
+test-faults = []
+
 [lib]
 name = "linchpin_draft_service"
 path = "src/lib.rs"
@@ -16,12 +20,19 @@ chrono = { workspace = true, features = ["clock", "serde"] }
 linchpin-draft-contract = { path = "../../crates/draft-contract" }
 linchpin-draft-document = { path = "../../crates/draft-document" }
 linchpin-sealed-store = { path = "../../../crates/sealed-store" }
+quick-xml = "0.42"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
+[build-dependencies]
+serde_json = { workspace = true }
+
 [dev-dependencies]
+craft-docx = { workspace = true }
+craft-wordmodel = { workspace = true }
+linchpin-draft-service = { path = ".", features = ["test-faults"] }
 tempfile = "3"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
