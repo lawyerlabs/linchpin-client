@@ -20,6 +20,9 @@
 !ee/services/
 !ee/services/share/
 !ee/services/share/**
+!linchpin/
+!linchpin/contracts/
+!linchpin/contracts/**
 **/.git
 **/.env
 **/.env.*
