@@ -1,0 +1,31 @@
+<div class="product-grid" data-workspace-name="Capture" data-capture>
+  <section class="product-panel product-workspace" data-panel-name="Recording setup" aria-label="Workspace" data-product-tabs="capture-workspace"><h2>Workspace</h2>
+  <details open data-product-tab><summary>Recording setup</summary>
+    <p><label><input type="checkbox" data-consent> I have permission to record this conversation.</label></p>
+    <p>You confirm this again for each recording.</p>
+    <p>Settings controls how long the audio is kept. <a href="/app/settings">Open Settings</a></p>
+  </details>
+  </section>
+  <section class="product-preview" aria-label="Capture">
+    <header class="product-taskbar"><div><h1>New recording</h1></div>
+      <div class="product-actions">
+        <span data-elapsed aria-label="Elapsed recording time" hidden></span>
+        <button type="button" data-record disabled>Record</button>
+        <button type="button" data-stop disabled hidden>Stop</button>
+      </div>
+    </header>
+    <div class="product-preview-content">
+      <p data-consent-hint>To record, first confirm in Recording setup that you have permission.</p>
+      <p role="status" data-status></p>
+      <button type="button" data-open hidden>Open transcript</button>
+      <h2>Find a transcript</h2>
+      <form data-search role="search" aria-label="Search transcripts">
+        <label>Search transcripts <input type="search" name="phrase" required></label>
+        <button type="submit">Search</button>
+      </form>
+      <p role="status" data-search-status></p>
+      <ul data-results></ul>
+      <section data-transcript aria-label="Transcript"></section>
+    </div>
+  </section>
+</div>

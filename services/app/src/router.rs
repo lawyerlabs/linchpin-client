@@ -515,9 +515,11 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
             missing.push_str(&format!("<p class=\"muted\">{name} is not set up on this server.</p>"));
         }
     }
+    if shell.capture && capture::BROWSER_RECORDING {
+        tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/capture\"><strong>Record a meeting</strong><span>Record, transcribe and find what was said</span></a></li>");
+    }
     let tasks = if tasks.is_empty() { tasks } else { format!("<ul class=\"workspace-items\">{tasks}</ul>") };
     let main = format!("<h1>Linchpin</h1><h2>What do you want to do?</h2>{tasks}{missing}");
-    let main = product_grid(&main, s.capture.as_ref().map(|_| capture::Tool::Shortcut));
     let response = page(StatusCode::OK, "Home", "home", &shell, &main);
     navigation(response, &headers, &session_tag(&token))
 }
@@ -560,20 +562,22 @@ async fn profile(State(s): State<AppState>, headers: HeaderMap) -> Response {
 }
 
 async fn settings(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, is_admin) = match gate(&s, &headers).await {
+    let (token, user_id, is_admin) = match identity(&s, &headers).await {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
+    let recordings = capture::settings_section(&s, user_id).await;
     // Admins get the same Settings directory here (rendered, not redirected:
     // shell navigation fetches with redirect:error). Staff keep the ordinary
     // placeholder and gain no administrator access.
     if is_admin {
         // Already gated above with the verified is_admin flag; render directly
         // so the session exchange runs exactly once.
-        return render_admin_directory(&s, &headers, token, "/app/settings").await;
+        return render_admin_directory(&s, &headers, token, "/app/settings", &recordings).await;
     }
     let shell = Shell::read(&s).await;
-    let response = page(StatusCode::OK, "Settings", "settings", &shell, "<h1>Settings</h1><p>Workspace settings are not available yet.</p>");
+    let personal = if recordings.is_empty() { "<p>Workspace settings are not available yet.</p>" } else { &recordings };
+    let response = page(StatusCode::OK, "Settings", "settings", &shell, &format!("<h1>Settings</h1>{personal}"));
     navigation(response, &headers, &session_tag(&token))
 }
 
@@ -979,9 +983,9 @@ type Observation = Result<PlanSnapshot, PlanBridgeError>;
 /// Render the Settings directory after auth has already been resolved.
 /// `current` is the request path. The rail marks exactly one link current for
 /// that URL, so `/app/settings` and `/app/admin` never mark each other's link.
-async fn render_admin_directory(s: &AppState, headers: &HeaderMap, token: String, current: &str) -> Response {
+async fn render_admin_directory(s: &AppState, headers: &HeaderMap, token: String, current: &str, personal: &str) -> Response {
     let firm = read_firm_name(s).await;
-    let main = format!("<h1>Settings</h1>{}", settings_directory(s, &firm));
+    let main = format!("<h1>Settings</h1>{}{personal}", settings_directory(s, &firm));
     navigation(page(StatusCode::OK, "Settings", current, &Shell::new(s, firm), &main), headers, &session_tag(&token))
 }
 
@@ -990,7 +994,7 @@ async fn admin_directory(State(s): State<AppState>, headers: HeaderMap) -> Respo
         Ok(t) => t,
         Err(r) => return *r,
     };
-    render_admin_directory(&s, &headers, token, "/app/admin").await
+    render_admin_directory(&s, &headers, token, "/app/admin", "").await
 }
 
 async fn admin(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -1050,11 +1054,12 @@ struct Shell {
     /// Sign keeps saved drafts, and filed records, on this server.
     drafts: bool,
     records: bool,
+    capture: bool,
 }
 
 impl Shell {
     fn guest() -> Self {
-        Self { firm: FirmName::NotConfigured, plugins: false, share: false, sign: false, drafts: false, records: false }
+        Self { firm: FirmName::NotConfigured, plugins: false, share: false, sign: false, drafts: false, records: false, capture: false }
     }
 
     fn new(s: &AppState, firm: FirmName) -> Self {
@@ -1065,6 +1070,7 @@ impl Shell {
             sign: s.sign.is_some(),
             drafts: s.sign.as_ref().is_some_and(|sign| sign.drafts.is_some()),
             records: s.sign.as_ref().is_some_and(|sign| sign.records.is_some()),
+            capture: s.capture.is_some(),
         }
     }
 
@@ -2128,7 +2134,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
         String::new()
     };
     // The rail starts open where people look for work, and closed around an open item.
-    let (rail, kind) = if matches!(current, "sign" | "share") { ("closed", "item") } else { ("open", "list") };
+    let (rail, kind) = if matches!(current, "sign" | "share" | "capture") { ("closed", "item") } else { ("open", "list") };
     let link = |id: &str, href: &str, label: &str, places: &str| {
         let here = if id == current || href == current {
             " aria-current=\"page\""
@@ -2138,12 +2144,13 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
             ""
         };
         // The phone bar keeps five destinations; the rest are behind Menu.
-        let extra = if matches!(id, "plugins" | "profile") { " class=\"rail-extra\"" } else { "" };
+        let extra = if matches!(id, "capture" | "plugins" | "profile") { " class=\"rail-extra\"" } else { "" };
         // First-party rail glyphs from the approved staff-workspace reference (#338).
         let glyph = match id {
             "home" => r#"<path d="m3 11 9-8 9 8M5 10v11h14V10M10 21v-6h4v6"/>"#,
             "sign" => r#"<path d="m4 20 2-6L17 3l4 4L10 18zM14 6l4 4"/>"#,
             "share" => r#"<path d="m8 12 8-5m-8 5 8 5"/><circle cx="5" cy="12" r="3"/><circle cx="19" cy="5" r="3"/><circle cx="19" cy="19" r="3"/>"#,
+            "capture" => r#"<path d="M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6"/>"#,
             "plugins" => r#"<path d="M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3"/>"#,
             "settings" => r#"<circle cx="12" cy="12" r="3"/><path d="M10 3h4l1 3 3 1 3 3v4l-3 3-3 1-1 3h-4l-1-3-3-1-3-3v-4l3-3 3-1z"/>"#,
             _ => r#"<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>"#,
@@ -2159,7 +2166,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
         FirmName::Set(name) => format!("<p class=\"firm-name\">{}</p>", html_escape(name)),
         FirmName::Unavailable => "<p class=\"firm-name\">Firm name unavailable</p>".to_owned(),
     };
-    let body = if main.contains("class=\"product-grid") { main.to_owned() } else { product_grid(main, None) };
+    let body = if main.contains("class=\"product-grid") { main.to_owned() } else { product_grid(main) };
     html(
         status,
         format!(
@@ -2178,12 +2185,13 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <div class=\"staff-shell\">\
              <nav class=\"app-rail\" aria-label=\"Linchpin apps\" data-rail=\"{rail}\" data-rail-kind=\"{kind}\"><div class=\"rail-head\"><img class=\"brand\" src=\"/app/linchpin-favicon.svg\" alt=\"\" aria-hidden=\"true\">\
              {firm_label}</div><button type=\"button\" class=\"rail-toggle\" hidden><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M4 6h16M4 12h16M4 18h16\"/></svg><span class=\"rail-label\">Menu</span></button>\
-             <ul>{}{}{}{}</ul><ul class=\"rail-account\">{}{}</ul></nav>\
+             <ul>{}{}{}{}{}</ul><ul class=\"rail-account\">{}{}</ul></nav>\
              <main id=\"main\" class=\"product-main\" tabindex=\"-1\">{body}</main>\
              </div></body></html>",
             link("home", "/app/", "Home", ""),
             link("sign", "/app/sign", "Sign", &sign_places),
             link("share", "/app/share", "Share", &share_places),
+            if shell.capture { link("capture", "/app/capture", "Capture", "") } else { String::new() },
             if shell.plugins { link("plugins", "/app/plugins", "Plugins", "") } else { String::new() },
             link("settings", "/app/settings", "Settings", &sections),
             link("profile", "/app/profile", "Profile", ""),
@@ -2191,21 +2199,10 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
     )
 }
 
-/// The page frame for a view without its own grid. It has no side panels unless
-/// Capture supplies one; the body keeps the page's only `<h1>`.
-fn product_grid(body: &str, capture: Option<capture::Tool>) -> String {
-    let (action, tools) = capture.map_or((String::new(), String::new()), |tool| {
-        let (action, view, open) = tool.render();
-        (
-            format!("<p>{action}</p>"),
-            format!(
-                "<section class=\"product-panel product-tools\" aria-label=\"Tools\" data-product-tabs=\"tools\"{open}><h2>Tools</h2>{view}</section>"
-            ),
-        )
-    });
-    format!(
-        "<div class=\"product-grid\"><section class=\"product-preview\"><div class=\"product-preview-content\">{body}{action}</div></section>{tools}</div>"
-    )
+/// The page frame for a view without its own grid. It has no side panels; the
+/// body keeps the page's only `<h1>`.
+fn product_grid(body: &str) -> String {
+    format!("<div class=\"product-grid\"><section class=\"product-preview\"><div class=\"product-preview-content\">{body}</div></section></div>")
 }
 
 /// Bare page for views with no session: no switcher, no script.

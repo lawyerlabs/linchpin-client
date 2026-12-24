@@ -23,6 +23,7 @@ function element(tag, text) {
 export function mount(tool) {
   const read = (selector) => tool.querySelector(selector);
   const consent = read('[data-consent]');
+  const consentHint = read('[data-consent-hint]');
   const record = read('[data-record]');
   const stop = read('[data-stop]');
   const elapsed = read('[data-elapsed]');
@@ -41,7 +42,10 @@ export function mount(tool) {
   let openRequest = 0;
   let closePreview;
 
-  const refresh = () => { record.disabled = !supported || !consent.checked || !!document.body.dataset.captureBusy; };
+  const refresh = () => {
+    record.disabled = !supported || !consent.checked || !!document.body.dataset.captureBusy;
+    consentHint.hidden = !supported || consent.checked;
+  };
   const release = () => { stream?.getTracks().forEach((track) => track.stop()); };
   function finish(message) {
     clearInterval(timer);
@@ -52,6 +56,8 @@ export function mount(tool) {
     consent.disabled = false;
     consent.checked = false;
     stop.disabled = true;
+    stop.hidden = true;
+    record.hidden = false;
     elapsed.hidden = true;
     status.textContent = message;
     refresh();
@@ -107,7 +113,10 @@ export function mount(tool) {
       timer = setInterval(tick, 500);
       tick();
       elapsed.hidden = false;
+      record.hidden = true;
+      stop.hidden = false;
       stop.disabled = false;
+      stop.focus();
       status.textContent = 'Recording.';
     } catch (error) {
       failed(error);
@@ -128,8 +137,7 @@ export function mount(tool) {
       const [{transcript}, segments] = await Promise.all([json(session + '/transcript'), json(session + '/audio')]);
       if (request !== openRequest || !tool.isConnected) return;
       if (closePreview) closePreview(false);
-      const preview = tool.closest('.product-grid').querySelector('.product-preview-content');
-      const previous = Array.from(preview.childNodes);
+      const preview = read('[data-transcript]');
       const title = element('h2', 'Transcript');
       title.tabIndex = -1;
       const close = element('button', 'Close transcript');
@@ -185,7 +193,7 @@ export function mount(tool) {
         audio.pause();
         audio.removeAttribute('src');
         audio.load();
-        preview.replaceChildren(...previous);
+        preview.replaceChildren();
         if (focus) trigger.focus();
         closePreview = null;
       };
