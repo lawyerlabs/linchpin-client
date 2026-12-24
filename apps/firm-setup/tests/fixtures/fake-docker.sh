@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Stands in for Docker in the tests of src/stack.rs. State is in files in the stack folder:
 #   fake.running  the release that runs            fake.log  the calls
+#   fake.variables  the last word of each Compose call, and the app image that it got
 #   fake.bad      images that change data and fail fake.fail  calls that fail (one pattern a line)
 # The copy steps run for real, on the real folders.
 set -eu
@@ -36,14 +37,15 @@ fi
 
 shift
 echo "$*" >>fake.log
-if [ -e fake.fail ] && grep -qx "$*" fake.fail; then exit 1; fi
+echo "${*: -1} ${LINCHPIN_RELEASE_APP_IMAGE-none}" >>fake.variables
+if [ -e fake.fail ] && grep -qxF -- "$*" fake.fail; then exit 1; fi
 value() { sed -n "s/^LINCHPIN_RELEASE_$1_IMAGE=//p" .env; }
 case "$*" in
   "--profile * config --format json")
     sed -e "s|@STACK@|$PWD|g" -e "s|@APP@|${LINCHPIN_RELEASE_APP_IMAGE-}|g" -e "s|@AUTH@|${LINCHPIN_RELEASE_AUTH_IMAGE-}|g" \
       -e "s|@DIGEST@|@sha256:0|g" -e "s|@PLUGINS@|${LINCHPIN_RELEASE_PLUGINS_IMAGE-}|g" fake.project.json ;;
   "config --services") printf '%s\n' edge app auth plugins ;;
-  stop) rm -f fake.running ;;
+  "--profile * stop") rm -f fake.running ;;
   up\ *)
     app=$(value APP)
     echo "${LINCHPIN_RELEASE_APP_IMAGE-}" >>fake.up-images

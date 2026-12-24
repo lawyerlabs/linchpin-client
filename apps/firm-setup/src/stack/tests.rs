@@ -158,7 +158,7 @@ fn an_update_keeps_the_data_and_deletes_the_copy() {
     assert!(!fixture.copy_exists());
     let log = fixture.read("fake.log");
     let step = |name: &str| log.find(name).unwrap();
-    assert!(step("\nstop\n") < step("copy save") && step("copy save") < step("\nup "));
+    assert!(step(" stop\n") < step("copy save") && step("copy save") < step("\nup "));
     assert_eq!(fixture.update(2), Err(Error::Release));
     assert_eq!(fixture.update(1), Err(Error::Release));
 }
@@ -217,7 +217,7 @@ fn recover_after_a_power_loss_during_the_image_download_or_the_copy() {
 
 #[test]
 fn an_update_that_cannot_copy_the_data_starts_the_previous_release() {
-    for failure in ["stop\n", "copy save\n"] {
+    for failure in ["--profile * stop\n", "copy save\n"] {
         let fixture = Fixture::installed();
         fixture.write("fake.fail", failure);
         assert_eq!(fixture.update(2), Ok(Updated::NotStarted), "{failure}");
@@ -470,6 +470,56 @@ fn a_start_gives_the_signed_images_to_compose_directly() {
 }
 
 #[test]
+fn each_compose_command_gets_the_images_of_its_release() {
+    let fixture = Fixture::new();
+    assert_eq!(fixture.install(1), Ok(()));
+    assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
+    fixture.make_bad(3);
+    fixture.write("fake.variables", "");
+    assert_eq!(fixture.update(3), Ok(Updated::RolledBack));
+    let calls = fixture.read("fake.variables");
+    let stops: Vec<_> = calls.lines().filter(|line| line.starts_with("stop ")).collect();
+    assert_eq!(stops, vec![format!("stop {}", app(2)); 2]);
+    assert!(calls.contains(&format!("180 {}", app(3))));
+
+    fixture.write("fake.variables", "");
+    assert!(fixture.stack.check().is_ok());
+    assert_eq!(fixture.stack.stop(), Ok(()));
+    assert_eq!(fixture.stack.start_installed(), Ok(()));
+    assert_eq!(fixture.stack.recover(), Ok(Recovered::Installed));
+    let calls = fixture.read("fake.variables");
+    assert!(calls.contains("--services ") && calls.contains("json ") && calls.contains("stop ") && calls.contains("180 "));
+    assert!(calls.lines().all(|line| line.ends_with(&app(2))), "{calls}");
+}
+
+#[test]
+fn a_project_that_changes_with_the_release_is_refused() {
+    let line = "COMPOSE_PROJECT_NAME=${LINCHPIN_RELEASE_APP_IMAGE:+release-stack}\n";
+    let refused = || Error::Stack("a line in .env uses a LINCHPIN_RELEASE_ variable");
+    let fixture = Fixture::new();
+    fixture.write(".env", line);
+    assert_eq!(fixture.install(1), Err(refused()));
+    assert_eq!(fixture.read(".env"), line);
+
+    let fixture = Fixture::installed();
+    let environment = fixture.read(".env");
+    fixture.write(".env", &format!("{line}{environment}"));
+    assert_eq!(fixture.update(2), Err(refused()));
+    assert_eq!(fixture.stack.start_installed(), Err(refused()));
+    fixture.write(".env", &environment);
+
+    let project = fixture.read("fake.project.json");
+    let extra = format!(r#""for-{}": {{"image": "extra@DIGEST@"}}, "init": {{"#, "@APP@");
+    for (from, to) in [(r#""name": "test-stack""#, r#""name": "stack-@APP@""#), (r#""init": {"#, extra.as_str())] {
+        fixture.write("fake.project.json", &project.replace(from, to));
+        assert_eq!(fixture.update(2), Err(Error::Stack("its name or its services change with the release")));
+    }
+    assert!(!fixture.read("fake.log").contains("stop"));
+    fixture.write("fake.project.json", &project);
+    assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
+}
+
+#[test]
 fn a_start_never_uses_image_lines_that_were_changed() {
     let fixture = Fixture::installed();
     let changed = fixture.read(".env").replace(&app(1), "app:unsigned");
@@ -586,9 +636,9 @@ fn a_failed_first_installation_has_no_record_before_its_data_is_restored() {
     // The same, with a record that was written before the failure was found.
     fs::copy(fixture.path("release.json"), fixture.path(".release/installed-release.json")).unwrap();
     let project = fixture.stack.project(&fixture.stack.installed().unwrap().unwrap()).unwrap();
-    fixture.write("fake.fail", "stop\n");
+    fixture.write("fake.fail", "--profile * stop\n");
     let release = fixture.stack.installed().unwrap().unwrap();
-    assert_eq!(fixture.stack.undo_install(&project.data().unwrap(), image(&release, "auth").unwrap()), Err(Error::Interrupted));
+    assert_eq!(fixture.stack.undo_install(&release, &project.data().unwrap()), Err(Error::Interrupted));
     fixture.write("fake.fail", "");
     assert_eq!(fixture.stack.recover(), Ok(Recovered::NotInstalled));
     assert_eq!(fixture.read("auth-state/users.db"), "users");
@@ -598,8 +648,9 @@ fn a_failed_first_installation_has_no_record_before_its_data_is_restored() {
 fn a_command_that_does_not_end_keeps_the_lock_and_stops_all_later_steps() {
     let fixture = Fixture::installed();
     let lock = fixture.stack.lock().unwrap();
+    let release = fixture.stack.installed().unwrap().unwrap();
     fixture.stack.stuck.set(true);
-    assert!(fixture.stack.compose(&["stop"], START).is_err());
+    assert!(fixture.stack.stop_services(&release).is_err());
     drop(lock);
     let other = Stack::with(fixture.folder.path(), &fixture.stack.docker, verify_synthetic).unwrap();
     assert_eq!(other.stop(), Err(Error::Busy));

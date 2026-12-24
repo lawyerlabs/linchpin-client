@@ -242,7 +242,7 @@ impl Stack {
         let (live, image) = (project.data()?, image(&release, "auth").ok_or(Error::Release)?);
         self.pin(&release)?;
         // Setup already made data in this stack. A release that fails must not change it.
-        if self.compose(&["stop"], START).is_err() || self.save(&envelope, &live, image).is_err() {
+        if self.stop_services(&release).is_err() || self.save(&envelope, &live, image).is_err() {
             self.forget_copy()?;
             self.unpin()?;
             return Err(Error::Copy);
@@ -253,19 +253,20 @@ impl Stack {
             let _ = self.copy(DISCARD, &live, image);
             return Ok(());
         }
-        self.undo_install(&live, image)?;
+        self.undo_install(&release, &live)?;
         Err(Error::Start)
     }
 
     /// Put back the data from before the first installation. The services stay stopped.
-    fn undo_install(&self, live: &Data, image: &str) -> Result<(), Error> {
+    fn undo_install(&self, release: &VerifiedRelease, live: &Data) -> Result<(), Error> {
+        let image = image(release, "auth").ok_or(Error::Release)?;
         // With a record of the release, `recover` would start it on data that is not fully restored.
         // Thus the record must be gone from the disk first.
         match fs::remove_file(self.records().join(INSTALLED)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(Error::Interrupted),
             _ => File::open(self.records()).and_then(|records| records.sync_all()).map_err(|_| Error::Interrupted)?,
         }
-        self.compose(&["stop"], START).map_err(|_| Error::Interrupted)?;
+        self.stop_services(release).map_err(|_| Error::Interrupted)?;
         self.copy(RESTORE, live, image).map_err(|_| Error::Interrupted)?;
         self.forget_copy()?;
         self.unpin()?;
@@ -291,6 +292,11 @@ impl Stack {
             return Err(Error::Unhealthy);
         }
         let project = self.project(&candidate)?;
+        // A rollback must stop the services that the candidate started.
+        let installed = self.project(&previous)?;
+        if installed.name != project.name || !installed.services.keys().eq(project.services.keys()) {
+            return Err(Error::Stack("its name or its services change with the release"));
+        }
         self.prepare(&envelope, &candidate, engine)?;
 
         let image = image(&previous, "auth").ok_or(Error::Release)?.to_owned();
@@ -311,7 +317,7 @@ impl Stack {
             applied: false,
         };
         // Only a stopped service has data that is safe to copy.
-        let saved = self.compose(&["stop"], START).is_ok() && self.save(&previous_envelope, &live, &image).is_ok();
+        let saved = self.stop_services(&previous).is_ok() && self.save(&previous_envelope, &live, &image).is_ok();
         let outcome = if saved {
             let verified = |reference: &str| VerifiedIdentity { binding: binding.clone(), reference: reference.to_owned(), verified: true };
             Driver::new(self.records(), project.name.clone()).apply(
@@ -357,7 +363,7 @@ impl Stack {
             if copied {
                 let (_, release) = self.copied_release()?;
                 let project = self.project(&release)?;
-                self.undo_install(&self.copied_data(&project)?, image(&release, "auth").ok_or(Error::Release)?)?;
+                self.undo_install(&release, &self.copied_data(&project)?)?;
             } else {
                 self.unpin()?;
             }
@@ -426,7 +432,7 @@ impl Stack {
 
     /// Put back the copied data and the pinned images of a release, then start it.
     fn restore(&self, release: &VerifiedRelease, live: &Data, image: &str) -> Result<(), PullError> {
-        self.compose(&["stop"], START)?;
+        self.stop_services(release)?;
         self.copy(RESTORE, live, image)?;
         self.start(release)
     }
@@ -441,8 +447,8 @@ impl Stack {
 
     pub fn stop(&self) -> Result<(), Error> {
         let _lock = self.lock()?;
-        self.settled()?;
-        self.compose(&["stop"], START).map(drop).map_err(|_| Error::Stack("Docker could not stop the services"))
+        let release = self.settled()?;
+        self.stop_services(&release).map_err(|_| Error::Stack("Docker could not stop the services"))
     }
 
     /// Check that the installed release runs, is healthy and has the signed images.
@@ -505,9 +511,14 @@ impl Stack {
     /// Read the Compose project as it would be with this release, and refuse a project that
     /// would not run the signed images or that has data outside the rollback copy.
     fn project(&self, release: &VerifiedRelease) -> Result<Project, Error> {
-        let mut command = self.command();
-        command.envs(variables(release)).args(["--profile", "*", "config", "--format", "json"]);
-        let output = self.run(command, HEALTH).map_err(|_| Error::Stack("Docker Compose cannot read it with these images"))?;
+        // Such a line could give the project another name or other files with each release.
+        let environment = fs::read_to_string(self.environment()).map_err(|_| Error::Storage)?;
+        if environment.lines().any(|line| !is_image_line(line) && line.contains(VARIABLE_PREFIX)) {
+            return Err(Error::Stack("a line in .env uses a LINCHPIN_RELEASE_ variable"));
+        }
+        let output = self
+            .compose(release, &["--profile", "*", "config", "--format", "json"], HEALTH)
+            .map_err(|_| Error::Stack("Docker Compose cannot read it with these images"))?;
         let project: Project = serde_json::from_slice(&output).map_err(|_| Error::Stack("its Compose configuration is not supported"))?;
         for (role, services) in SERVICES {
             for name in services {
@@ -583,7 +594,7 @@ impl Stack {
     fn write_images(&self, images: Vec<(String, String)>) -> Result<(), Error> {
         let path = self.environment();
         let text = fs::read_to_string(&path).map_err(|_| Error::Storage)?;
-        let mut lines: Vec<String> = text.lines().filter(|line| !line.trim_start().starts_with(VARIABLE_PREFIX)).map(str::to_owned).collect();
+        let mut lines: Vec<String> = text.lines().filter(|line| !is_image_line(line)).map(str::to_owned).collect();
         lines.extend(images.into_iter().map(|(name, image)| format!("{name}={image}")));
         replace(&path, (lines.join("\n") + "\n").as_bytes())
     }
@@ -592,20 +603,22 @@ impl Stack {
         replace(&self.records().join(INSTALLED), envelope)
     }
 
-    /// Pin the images of the release first, and give them to Compose in the same way as for the
-    /// check. Thus another line in `.env` cannot select other images than the ones that were checked.
+    /// Pin the images of the release, then start its services.
     fn start(&self, release: &VerifiedRelease) -> Result<(), PullError> {
         self.pin(release).map_err(|_| PullError)?;
-        let mut command = self.command();
-        command.envs(variables(release)).args(["up", "--detach", "--no-build", "--pull", "missing", "--wait", "--wait-timeout", "180"]);
-        self.run(command, START).map(drop)
+        self.compose(release, &["up", "--detach", "--no-build", "--pull", "missing", "--wait", "--wait-timeout", "180"], START).map(drop)
+    }
+
+    /// Stop each service of the project, also one that a person started from a profile.
+    fn stop_services(&self, release: &VerifiedRelease) -> Result<(), PullError> {
+        self.compose(release, &["--profile", "*", "stop"], START).map(drop)
     }
 
     /// Every service must run. The required services must also be healthy and have the signed image.
     fn healthy(&self, release: &VerifiedRelease, deadline: Instant) -> Result<bool, PullError> {
         let limit = |deadline: Instant| deadline.checked_duration_since(Instant::now()).ok_or(PullError);
-        let expected = self.compose(&["config", "--services"], limit(deadline)?)?;
-        let output = self.compose(&["ps", "--all", "--format", "json"], limit(deadline)?)?;
+        let expected = self.compose(release, &["config", "--services"], limit(deadline)?)?;
+        let output = self.compose(release, &["ps", "--all", "--format", "json"], limit(deadline)?)?;
         let running: Vec<Container> = serde_json::Deserializer::from_slice(&output).into_iter().collect::<Result<_, _>>().map_err(|_| PullError)?;
         let expected = String::from_utf8(expected).map_err(|_| PullError)?;
         Ok(REQUIRED.iter().all(|name| expected.lines().any(|line| line == *name))
@@ -689,23 +702,24 @@ impl Stack {
         })
     }
 
-    fn compose(&self, arguments: &[&str], timeout: Duration) -> Result<Vec<u8>, PullError> {
-        let mut command = self.command();
-        command.args(arguments);
-        self.run(command, timeout)
-    }
-
-    /// `docker compose` for this folder. A variable of the caller must not replace a value in `.env`.
-    fn command(&self) -> Command {
+    /// Run `docker compose` for this folder. A variable of the caller must not replace a value in
+    /// `.env`. Each command gets the images of the release in the same way. Thus the project that was
+    /// checked is also the project that starts, stops and reports its health.
+    fn compose(&self, release: &VerifiedRelease, arguments: &[&str], timeout: Duration) -> Result<Vec<u8>, PullError> {
         let mut command = Command::new(&self.docker);
         for (name, _) in std::env::vars_os() {
             if name.to_str().is_some_and(|name| name.starts_with("COMPOSE_") || name.starts_with(VARIABLE_PREFIX)) {
                 command.env_remove(name);
             }
         }
-        command.current_dir(&self.directory).arg("compose");
-        command
+        command.current_dir(&self.directory).envs(variables(release)).arg("compose").args(arguments);
+        self.run(command, timeout)
     }
+}
+
+/// A line in `.env` that this tool writes and replaces.
+fn is_image_line(line: &str) -> bool {
+    line.trim_start().starts_with(VARIABLE_PREFIX)
 }
 
 struct Cutover<'a> {
