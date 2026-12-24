@@ -4,6 +4,9 @@
 
 **Date:** 2026-12-18
 
+**Amended (2026-12-24):** [ADR 0028](0028-browser-only-staff-app.md) excludes the optional desktop panel (milestone M4)
+and a desktop app. Capture's user interface is the browser application.
+
 ## Context
 
 Lawyers record client meetings in two ways today. They take notes by hand, or they use cloud meeting bots and note services. A cloud bot joins the call or uploads the audio to a third party. That conflicts with what clients expect of privileged conversations. Linchpin's products are local-first, and a capture tool should be too.

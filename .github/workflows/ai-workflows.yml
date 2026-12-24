@@ -5,30 +5,12 @@ on:
     branches: [dev]
     paths:
       - "ee/services/ai-workflows/**"
-      - "apps/admin/**"
-      - "crates/linchpin-theme/**"
-      - "crates/linchpin-workspace/**"
       - ".github/workflows/ai-workflows.yml"
-      - ".github/actions/prepare-apps/**"
-      - ".github/scripts/prepare-apps-cache.py"
-      - ".github/scripts/test_prepare_apps_cache.py"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".cargo/**"
   pull_request:
     branches: [dev]
     paths:
       - "ee/services/ai-workflows/**"
-      - "apps/admin/**"
-      - "crates/linchpin-theme/**"
-      - "crates/linchpin-workspace/**"
       - ".github/workflows/ai-workflows.yml"
-      - ".github/actions/prepare-apps/**"
-      - ".github/scripts/prepare-apps-cache.py"
-      - ".github/scripts/test_prepare_apps_cache.py"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".cargo/**"
   workflow_dispatch:
 
 permissions:
@@ -44,9 +26,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
-      CARGO_BUILD_JOBS: 2
       GOTOOLCHAIN: local
       GOWORK: "off"
     steps:
@@ -70,12 +49,3 @@ jobs:
       - name: Test AI admin module
         working-directory: ee/services/ai-workflows/adminui
         run: go test -mod=readonly -race -count=1 ./...
-      - uses: ./.github/actions/prepare-apps
-      - name: Build native Admin TLS probe
-        run: cargo build --locked -p linchpin-admin --example ai_activity_probe
-      - name: Exercise native Admin against the AI service over loopback TLS
-        working-directory: ee/services/ai-workflows/adminui
-        run: |
-          go test -mod=readonly -race -count=1 \
-            -run '^(TestSharedAIReadsEnforcePermissionsAcrossRestart|TestSyntheticRuntimeMux)$' . \
-            -args -native-activity-probe "$CARGO_TARGET_DIR/debug/examples/ai_activity_probe"

@@ -20,7 +20,7 @@ def main():
         parser.error("Use a source snapshot without ee/ or Git history")
 
     replace_once(root / "Cargo.toml", ', "ee/services/share", "ee/services/share/viewer"', '')
-    for package in ("apps/admin", "apps/share", "apps/share-cli", "crates/share-client"):
+    for package in ("apps/share-cli", "crates/share-client"):
         replace_once(
             root / package / "Cargo.toml",
             'linchpin-share-server = { path = "../../ee/services/share" }\n',
@@ -28,10 +28,7 @@ def main():
         )
 
     # These checks use the real private server and run in the private workspace.
-    replace_once(root / "apps/share/tests/it/main.rs", "mod commands;\n", "")
     for path in (
-        "apps/share/tests/it/commands.rs",
-        "apps/admin/examples/share_verification_fixture.rs",
         "apps/share-cli/tests/it/main.rs",
         "crates/share-client/tests/it/main.rs",
     ):

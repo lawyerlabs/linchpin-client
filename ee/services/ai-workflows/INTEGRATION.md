@@ -15,7 +15,7 @@ traffic.
 | Provider configuration and lifecycle | Keep the encrypted provider store and its installation lock. Its bounded lifecycle ledger is persisted atomically with connect, rotate and disconnect. The current bound is 1024 events. The encrypted snapshot is current state and bounded history. |
 | Model management | Keep the model policy and existing controller operations. Test, approve, grant and assign have different effects. The synthetic runtime keeps policy and grants in memory, and it is not a source of durable model history or production authorization. |
 | Prototype identity and pages | Preserve the existing WebAuthn, invitation and recovery console as first-party source. The new activity adapter does not open the console or serve its login routes. Its remaining uses are preservation and explicit synthetic testing. Do not use the prototype login as shared Auth. |
-| Native Admin | Extend the existing Rust workspace at Activity & audit → AI activity. Provider credentials and durable provider state stay with the Go service. There is no browser UI in the native app. |
+| Admin pages | The native Admin app and its AI pages are removed (ADR 0028). The browser application gets AI pages in separate work. Provider credentials and durable provider state stay with this service. |
 
 Keeping both Go modules preserves the tested commercial provider, policy,
 and storage boundaries without an FFI layer or a port of credential handling.
@@ -121,12 +121,9 @@ This exercise copied only the fixture's encrypted snapshot, installation
 marker and temporary key. It did not migrate a real installation or authorize
 changes to any binding.
 
-The native task displays unavailable until shared sign-in and service
-integration exist. Its explicit recovery fixture renders the same typed
-activity response used by the service contract. The native activity decoder
-rejects unknown fields, providers and actions, and bounds both the response
-size and its two activity record counts. Adding a new wire field or enum value requires
-coordinating the native decoder change with the service. It does not use the legacy cookie or a shared static key.
+No client reads this response now. The decoder and its TLS probe were in the
+removed native Admin app. A new client must reject unknown fields, providers and
+actions, and must bound the response size and the two record counts.
 
 ## Integration gates
 
@@ -153,8 +150,8 @@ The permission names and grants still require agreement with the Auth owners.
 The AI service needs an AI-audience staff principal carrying firm, user and a
 revocable session or device binding. A credential lookup failure is distinct
 from a revoked credential. Check product permission and membership during
-the AI service's admission step. Apply the same checks to native Admin and
-direct API calls.
+the AI service's admission step. Apply the same checks to the browser
+application and direct API calls.
 
 | Operation to authorize | Existing owner | Required behavior |
 | --- | --- | --- |
@@ -231,67 +228,12 @@ for module in services/ai-workflows services/ai-workflows/adminui; do
 done
 ```
 
-The archive check covers the Go packages. The Rust probe below exercises the
-synthetic composition separately. Shared production Auth, protected writes,
-Windows and macOS builds, and human screen-reader checks remain open.
+The archive check covers the Go packages. Shared production Auth, protected
+writes, Windows and macOS builds, and human screen-reader checks remain open.
 
-## Native activity TLS probe
-
-`AiReadClient` reads the fixed AI activity path using platform-trusted
-HTTPS. The eventual Auth host supplies the verified origin and a current
-ASCII AI-scoped bearer credential for each call. The client owns no credential store,
-uses no environment proxy or redirects, and bounds the body before decoding.
-It reports sign-in required, permission denied, service unavailability,
-transport failure, and invalid data separately. The native activity task
-accepts a reader bound to one staff session and runs each read off the UI
-thread. On sign-out, disablement, or a firm change, the Auth host must clear or
-replace that reader. This removes visible records and discards any pending
-result for the old session. The standard launch supplies no connected reader
-until shared Auth can provide the origin and current credential.
-
-To verify the client locally on Linux, from the repository root build the
-probe and invoke the Go test against it:
-
-```sh
-cargo build --locked -p linchpin-admin --example ai_activity_probe
-probe="$(pwd)/target/debug/examples/ai_activity_probe"
-(cd ee/services/ai-workflows/adminui &&
-  go test -race -count=1 -run '^(TestSharedAIReadsEnforcePermissionsAcrossRestart|TestSyntheticRuntimeMux)$' . \
-    -args -native-activity-probe "$probe")
-```
-
-Use the full example path inside `CARGO_TARGET_DIR` when using a custom Cargo
-target directory. The Go test binds a temporary loopback TLS listener and
-provides its certificate in the probe process's isolated trust environment.
-It exercises the actual activity handler with synthetic staff identities
-and temporary encrypted storage. Fault responses injected by the test
-cover redirects, oversized and unexpected JSON, and service unavailability.
-A second probe with empty trust verifies certificate rejection. The trusted
-probe also opens the native Admin task in its egui/AccessKit test harness,
-loads the real HTTPS response, and verifies that replacing the session during
-a read keeps its delayed result out of a denied session. It then clears the
-session and checks the unavailable state. The synthetic runtime probe also
-opens System & backups → AI model configuration and reads its existing model
-policy over HTTPS. It verifies connected and disconnected assignments and
-that replacing the staff session clears both activity and model results.
-The model-test scenario mounts the synthetic-only test route beside the model
-read route. Native Admin exposes the test control only when its host supplies
-a test operation and both the reader and the loaded configuration are
-synthetic. The operation posts the selected catalog ID to literal loopback
-HTTPS. The probe checks separate test authorization, a clearly labeled
-simulated result, unchanged model policy, and stale-result discard on reload.
-The default launch leaves synthetic tests unavailable. No system trust
-settings are changed.
-
-Native Admin shows provider names with current disclosure acknowledgment under System & backups → AI provider
-connections. Its session supplies a separate reader, and the service
-requires provider-read permission for each request. The response contains
-provider names only. Saved state does not assert current provider health.
-Replacing the staff session clears the names and disconnects the old worker.
-The TLS probe checks empty storage, recovery from unavailability, retained
-results during navigation, and denial after replacing the session.
+## Model test conflicts
 
 A synthetic model-test conflict returns HTTP 409 with a fixed JSON outcome.
 `target_unavailable` means the requested entry could not be admitted.
 `stale_result` means the service discarded the result after the approval or
-connection binding changed. Native Admin renders the outcomes separately.
+connection binding changed. A client must show the two outcomes separately.

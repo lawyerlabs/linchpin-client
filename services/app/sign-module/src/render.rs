@@ -1,5 +1,4 @@
-//! Open a PDF and rasterize one page. Mirrors the native Sign preview's limits and error texts
-//! (`apps/sign/src/preview/engine.rs`) with Signing's 10 MiB upload limit.
+//! Open a PDF and rasterize one page. Uses Signing's 10 MiB upload limit.
 //!
 //! [`PageCache`] holds a parsed document and an LRU cache of rendered pages (bound: 4 entries) so
 //! flipping between nearby pages does not re-render. The cache key is `(page_index, width_px)`.

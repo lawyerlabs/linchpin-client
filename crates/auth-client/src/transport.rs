@@ -148,44 +148,6 @@ mod private_roots_tests {
     }
 }
 
-#[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Tokens {
-    pub device_id: String,
-    pub access_token: Secret,
-    pub refresh_token: Secret,
-    /// Absolute server expiry; the client also caps its conservative local lifetime.
-    pub access_expires_at: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SessionInfo {
-    pub user_id: String,
-    pub display_name: String,
-    pub device_id: String,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StaffUser {
-    pub user_id: String,
-    pub display_name: String,
-    pub email: String,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct StaffPage {
-    pub users: Vec<StaffUser>,
-    #[serde(deserialize_with = "present_staff_cursor")]
-    pub next_after: Option<String>,
-}
-
-fn present_staff_cursor<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<String>, D::Error> {
-    <Option<String> as serde::Deserialize>::deserialize(deserializer)
-}
-
 /// A short-lived bearer for exactly one audience (ADR 0013). The app holds it
 /// in memory and sends it only to that audience's product, never to Auth.
 #[derive(Debug, serde::Deserialize)]
@@ -279,50 +241,6 @@ impl Transport {
             .tls_config(tls)
             .build();
         Ok(Self { agent: config.into(), server })
-    }
-
-    pub(crate) fn server(&self) -> &Server {
-        &self.server
-    }
-
-    /// A read-only reachability check before opening a browser or callback listener.
-    pub(crate) fn probe(&self, timeout: Duration) -> Result<()> {
-        let response = self
-            .agent
-            .head(self.server.endpoint("auth.js").as_str())
-            .config()
-            .timeout_global(Some(timeout.min(CALL_TIMEOUT)))
-            .build()
-            .call()
-            .map_err(|error| map_transport(&error))?;
-        match response.status().as_u16() {
-            200 => Ok(()),
-            502..=504 => Err(Error::Unavailable),
-            _ => Err(Error::Protocol),
-        }
-    }
-
-    pub(crate) fn post<T: serde::de::DeserializeOwned>(&self, path: &str, body: &serde_json::Value) -> Result<Option<T>> {
-        self.post_with_timeout(path, body, CALL_TIMEOUT)
-    }
-
-    pub(crate) fn post_with_timeout<T: serde::de::DeserializeOwned>(
-        &self,
-        path: &str,
-        body: &serde_json::Value,
-        timeout: Duration,
-    ) -> Result<Option<T>> {
-        let bytes = zeroize::Zeroizing::new(serde_json::to_vec(body).map_err(|_| Error::Protocol)?);
-        let response = self
-            .agent
-            .post(self.server.endpoint(path).as_str())
-            .header("Content-Type", "application/json")
-            .config()
-            .timeout_global(Some(timeout.min(CALL_TIMEOUT)))
-            .build()
-            .send(&bytes[..])
-            .map_err(|e| map_transport(&e))?;
-        answer(response)
     }
 
     pub(crate) fn product_plan(
@@ -503,42 +421,6 @@ impl Transport {
             .send(&bytes[..])
             .map_err(|e| map_transport(&e))?;
         answer(response)
-    }
-
-    pub(crate) fn delegate(&self, access: &Secret, audience: &str) -> Result<Delegated> {
-        let bearer = zeroize::Zeroizing::new(format!("Bearer {}", access.expose()));
-        let body = zeroize::Zeroizing::new(serde_json::to_vec(&serde_json::json!({ "audience": audience })).map_err(|_| Error::Protocol)?);
-        let response = self
-            .agent
-            .post(self.server.endpoint("native/delegate").as_str())
-            .header("Content-Type", "application/json")
-            .header("Authorization", bearer.as_str())
-            .send(&body[..])
-            .map_err(|e| map_transport(&e))?;
-        answer(response)?.ok_or(Error::Protocol)
-    }
-
-    pub(crate) fn session(&self, access: &Secret) -> Result<SessionInfo> {
-        let bearer = zeroize::Zeroizing::new(format!("Bearer {}", access.expose()));
-        let response = self
-            .agent
-            .get(self.server.endpoint("native/session").as_str())
-            .header("Authorization", bearer.as_str())
-            .call()
-            .map_err(|e| map_transport(&e))?;
-        answer(response)?.ok_or(Error::Protocol)
-    }
-
-    pub(crate) fn staff_page(&self, access: &Secret, after: &str) -> Result<StaffPage> {
-        let bearer = zeroize::Zeroizing::new(format!("Bearer {}", access.expose()));
-        let response = self
-            .agent
-            .get(self.server.endpoint("native/admin/users").as_str())
-            .query("after", after)
-            .header("Authorization", bearer.as_str())
-            .call()
-            .map_err(|e| map_transport(&e))?;
-        answer(response)?.ok_or(Error::Protocol)
     }
 }
 

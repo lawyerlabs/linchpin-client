@@ -13,7 +13,7 @@ on:
       product:
         description: Apps to check
         type: choice
-        options: [all, sign, share, admin, linchpin-web, mcp, plugins, ee-crates]
+        options: [all, share, linchpin-web, mcp, plugins, ee-crates]
         default: all
       rebuild:
         description: Discard this runner's app build output before compiling
@@ -52,7 +52,7 @@ jobs:
       - uses: ./.github/actions/prepare-apps
         if: steps.select.outputs.packages != ''
         with:
-          wasm: ${{ steps.select.outputs.sign == 'true' || steps.select.outputs.share == 'true' || steps.select.outputs.linchpin-web == 'true' }}
+          wasm: ${{ steps.select.outputs.share == 'true' || steps.select.outputs.linchpin-web == 'true' }}
           rebuild: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild }}
       - name: Formatting
         if: steps.select.outputs.packages != ''
@@ -93,9 +93,6 @@ jobs:
       - name: Graph evaluator tests
         if: steps.select.outputs.ee-crates == 'true'
         run: cargo test --manifest-path ee/crates/graph/eval/Cargo.toml --locked
-      - name: Sign library WASM compatibility
-        if: steps.select.outputs.sign == 'true'
-        run: cargo check -p linchpin-sign --lib --target wasm32-unknown-unknown --locked
       - name: Share browser modules
         if: steps.select.outputs.share == 'true'
         run: cargo check -p linchpin-share-workflow -p linchpin-share-viewer --target wasm32-unknown-unknown --locked

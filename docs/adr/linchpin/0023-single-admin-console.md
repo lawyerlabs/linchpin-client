@@ -14,6 +14,9 @@ for administration only. Supersedes the navigation and ownership sections of
 `apps/admin/README.md`. See the [ADR index](INDEX.md) and the
 [delivery plan](../../plans/single-admin-console.md).
 
+**Amended (2026-12-24):** [ADR 0028](0028-browser-only-staff-app.md) replaces decision 7. Native Admin is removed before
+full parity, and `crates/linchpin-workspace` is removed with it.
+
 ## Context
 
 Firm administration is split across four surfaces:

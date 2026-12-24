@@ -7,7 +7,7 @@
 # Linchpin
 
 Legal tools a law firm runs on its own private server: encrypted file
-sharing, PDF signing preparation, and firm sign-in and administration.
+sharing, PDF signing, and firm sign-in and administration.
 Staff use Linchpin in a browser over the firm's Tailscale network.
 
 <p align="center">
@@ -38,21 +38,17 @@ Staff use Linchpin in a browser over the firm's Tailscale network.
 > [Releases](https://github.com/lawyerlabs/linchpin-client/releases) or
 > [linchpinpractice.com](https://linchpinpractice.com).
 
-![Linchpin Sign preparing a synthetic three-page PDF: recipients on the left, the rendered page with a placed signature field in the centre, and field position controls on the right. Send is shown as not available.](apps/sign/evidence/workspace-260/dark-placement-verified.png)
-
-*Linchpin Sign preparing a synthetic test document locally. Nothing is uploaded.*
-
 ## Why Linchpin
 
 - **Your server, your data.** Share, sign-in, and administration run on
-the firm's own server. Browser Sign sends through a hosted signing
+the firm's own server. Sign sends through a hosted signing
 service once the firm configures it and mail.
 - **Encrypted before it leaves the sender.** The Share server never
 receives readable file contents or notes, the key in the link, or the
 share password. It keeps operational records such as expiry times and
 recipient IP addresses in the firm's audit log.
-- **Local preparation.** Native Sign opens, previews, and places fields
-on your machine; nothing is uploaded.
+- **One app, in the browser.** Staff install nothing. Drafts stay
+encrypted on the firm's own server.
 - **Open source outside `ee/`.** Read it, audit it, build it yourself.
 
 ## Quick start
@@ -127,40 +123,37 @@ The hash must match the line for that file in the same release's
 
 | Part                                             | Where it happens                                                                                                                                                                     |
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Share: encrypting files and notes                | The sender's device (native app, CLI or browser module)                                                                                                                              |
+| Share: encrypting files and notes                | The sender's device (browser module or CLI)                                                                                                                                          |
 | Share: storing encrypted shares                  | Your firm's Share server — encrypted files and notes plus operational records (expiry, token hashes, recipient IPs in audit events), never readable contents, link keys or passwords |
 | Share: opening a share                           | The recipient's browser, which decrypts locally. The key travels in the link fragment, which browsers do not send to the server                                                      |
-| Native Sign: opening, previewing, placing fields | Your machine. Nothing is uploaded                                                                                                                                                    |
-| Browser Sign (optional): drafts                  | Your firm's Linchpin browser application server, stored encrypted                                                                                                                    |
-| Sign: sending for signature                      | Native Sign has a development submission path only. Browser Sign (optional) sends through a hosted signing service once the firm configures it and mail                              |
-| Sign-in and administration                       | Your firm's Auth service and the native Admin console                                                                                                                                |
+| Sign: opening, previewing, placing fields        | The staff member's browser                                                                                                                                                           |
+| Sign: drafts                                     | Your firm's Linchpin browser application server, stored encrypted                                                                                                                    |
+| Sign: sending for signature                      | Sends through a hosted signing service once the firm configures it and mail                                                                                                          |
+| Sign-in and administration                       | Your firm's Auth service and the browser application                                                                                                                                 |
 
 
 Staff access is browser-only over the firm's Tailscale network, with
 sign-in. External Share recipients and Sign signers use scoped browser
-links without Tailscale. Native apps, CLI, and MCP are not customer
-access paths.
+links without Tailscale. The CLI and MCP are not customer access paths.
 
 ## Status
 
 Working today:
 
-- **Share** — native sender, CLI, browser sender module and a separate
-public recipient viewer are implemented. Sharing needs a firm-issued
-enrolment code; there is no built-in server.
-- **Sign** — local PDF preparation, rendered page preview and field
+- **Share** — browser sender module, CLI and a separate public recipient
+viewer are implemented. The CLI needs a firm-issued enrolment code; there
+is no built-in server.
+- **Sign** — PDF preparation in the browser, rendered page preview and field
 placement (placement is not yet verified as page-accurate). Sending is
 available only with a configured hosted service and mail. Multiple
 sequential signers and completion emails are unavailable.
-- **Auth and Admin** — firm sign-in and the native administration
-console.
+- **Auth and Admin** — firm sign-in, and administration pages in the
+browser application.
 
 In progress or deferred:
 
 - The Windows installer and the firm Setup flow are in progress; no
 production installer exists yet.
-- Native Sign has only a development submission path; sending from the
-app is not available yet.
 - Share MCP is deferred from default builds.
 - AI workflows are a local test fixture, not a production service.
 
@@ -181,10 +174,8 @@ evidence use synthetic data only.
 | ---------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
 | Linchpin browser application | [deploy/app/README.md](deploy/app/README.md)                             | PWA front door, Auth session bridge, Admin licence activation, and optional browser Sign and Share. |
 | Auth                         | [services/auth/README.md](services/auth/README.md)                       | Firm-operated sign-in, membership, sessions and product admission.                                  |
-| Admin                        | [apps/admin/README.md](apps/admin/README.md)                             | Native firm administration console (`linchpin-admin`).                                              |
 | Firm Setup                   | [apps/firm-setup/](apps/firm-setup/)                                     | Firm deployment setup (`linchpin-firm-setup`).                                                      |
-| Sign                         | [apps/sign/](apps/sign/)                                                 | Native PDF signing preparation (`linchpin-sign`). Local only.                                       |
-| Share                        | [apps/share/README.md](apps/share/README.md)                             | Native sender, CLI, server, browser module and public recipient viewer.                             |
+| Share                        | [apps/share-cli/README.md](apps/share-cli/README.md)                     | CLI, server, browser module and public recipient viewer.                                            |
 | AI workflows                 | [ee/services/ai-workflows/README.md](ee/services/ai-workflows/README.md) | A local test fixture service in Go. Not production.                                                 |
 
 
@@ -197,17 +188,17 @@ Requirements:
 
 - Rust 1.95 or newer, with `rustfmt`, `clippy` and the
 `wasm32-unknown-unknown` target.
-- Linux GUI development libraries (Wayland, X11, xkbcommon, D-Bus).
+- Linux GUI development libraries (Wayland, X11, xkbcommon, D-Bus), for
+Firm Setup.
 - A C toolchain for bundled SQLite.
 - Go 1.22 or newer, only for `ee/services/ai-workflows`.
 
-Build and run the open-source apps (this does not build `ee/`):
+Build and test open-source parts (this does not build `ee/`):
 
 ```sh
-cargo build --locked -p linchpin-sign -p linchpin-share -p linchpin-share-cli
-cargo test --locked -p linchpin-sign -p linchpin-share-workflow
-cargo run --locked -p linchpin-sign
-cargo run --locked -p linchpin-share
+cargo build --locked -p linchpin-share-cli
+cargo test --locked -p linchpin-share-workflow
+cargo run --locked -p linchpin-share-cli -- --help
 ```
 
 The full workspace checks that contributors run are in
@@ -232,7 +223,7 @@ or keys in a report. Synthetic pilot releases are test-only.
 
 
 Contributions outside `ee/` are accepted under MIT OR Apache-2.0.
-`--workspace` builds and the tests of Share, Share CLI, Admin and the
+`--workspace` builds and the tests of Share, Share CLI and the
 Share client also compile the `ee/` Share server; `ee/LICENSE` licenses
 `ee/` modules only in official LawyerLabs releases, so do not run or
 redistribute your own builds of `ee/` code. See [NOTICE](NOTICE) and
@@ -241,7 +232,7 @@ are not licensed.
 
 ## Repository layout
 
-- `apps/` — native apps and CLI: Sign, Share, Admin and Firm Setup.
+- `apps/` — Firm Setup and the command-line tools.
 - `services/` — Auth and Linchpin browser application services.
 - `crates/` — shared Rust crates (Share workflow, Auth client, theme).
 - `ee/` — source-available enterprise code and services (Share, AI workflows).

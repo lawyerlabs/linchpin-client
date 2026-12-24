@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/admin", "apps/convert-cli", "apps/firm-setup", "apps/share", "apps/share-cli", "apps/sign", "crates/auth-client", "crates/linchpin-theme", "crates/linchpin-windows-store", "crates/linchpin-workspace", "crates/sendmail", "crates/share-client", "crates/share-workflow", "crates/mcp-http-transport", "crates/canlii-plugin", "crates/mcp-admission", "crates/sealed-store", "services/auth", "ee/crates/graph", "ee/crates/graph-attachments", "ee/services/share", "ee/services/plugins", "ee/services/share/viewer", "services/app", "services/app/share-module", "services/app/sign-module", "ee/crates/assistant", "ee/crates/draft-contract", "ee/crates/draft-document", "apps/capture-mcp"]
+members = ["apps/convert-cli", "apps/firm-setup", "apps/share-cli", "crates/auth-client", "crates/linchpin-theme", "crates/linchpin-windows-store", "crates/sendmail", "crates/share-client", "crates/share-workflow", "crates/mcp-http-transport", "crates/canlii-plugin", "crates/mcp-admission", "crates/sealed-store", "services/auth", "ee/crates/graph", "ee/crates/graph-attachments", "ee/services/share", "ee/services/plugins", "ee/services/share/viewer", "services/app", "services/app/share-module", "services/app/sign-module", "ee/crates/assistant", "ee/crates/draft-contract", "ee/crates/draft-document", "apps/capture-mcp"]
 # The preview spike keeps its own manifest and lockfile when rebased onto this branch.
 exclude = ["investigations/shared-ui/sign-pdf-preview", "investigations/doc-convert-ocr-spike"]
 
@@ -22,15 +22,12 @@ linchpin-plugin-contract = { git = "https://github.com/lawyerlabs/linchpin-libs"
 linchpin-stt = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "e796e6f6bfdda898e0ee16f9db5a884d93e87acd", version = "=0.1.0" }
 
 craft-platform = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0", default-features = false }
-craft-settings = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
 craft-ui-shell = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
 craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
 craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0", default-features = false, features = ["raster"] }
-craft-window = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
 # The Draft editor in lawyerlabs/linchpinDocs must use the same craft-libs commit (ADR 0026 decision 8).
 craft-docx = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
 craft-wordmodel = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
-craft-host = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
 craft-mcp-server = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
 linchpin-sealed-store = { path = "crates/sealed-store" }
 linchpin-windows-store = { path = "crates/linchpin-windows-store" }
@@ -45,7 +42,6 @@ zeroize = "1"
 egui = "0.37"
 eframe = { version = "0.37", default-features = false }
 egui_kittest = "0.37"
-rfd = "0.18"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -78,7 +74,7 @@ codegen-units = 16
 debug = 0
 
 # Craft UI requires these pinned framework patches; Cargo does not inherit them
-# from dependencies. These also cover the native Sign raster dependency.
+# from dependencies. These also cover the browser Sign raster dependency.
 [patch.crates-io]
 linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320" }
 # craft-pdf's `raster` feature needs these patched along with linesweeper: crates.io vello_cpu

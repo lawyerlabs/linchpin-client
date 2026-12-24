@@ -20,14 +20,12 @@ class SelectionTests(unittest.TestCase):
         self.root = Path("/synthetic")
         names = set(package for group in selection.GROUPS.values() for package in group)
         locations = {
-            "linchpin-sign": "apps/sign", "linchpin-admin": "apps/admin",
-            "linchpin-share": "apps/share", "linchpin-share-cli": "apps/share-cli",
+            "linchpin-share-cli": "apps/share-cli",
             "linchpin-share-server": "ee/services/share", "linchpin-share-viewer": "ee/services/share/viewer",
             "linchpin-plugins-service": "ee/services/plugins", "capture-mcp": "apps/capture-mcp",
             "linchpin-web": "services/linchpin-web", "linchpin-web-share-module": "services/linchpin-web/share-module",
             "linchpin-app-sign-module": "services/app/sign-module",
         }
-        names.add("linchpin-theme")
         names.update({"linchpin-assistant", "linchpin-graph"})
         locations.update({
             "linchpin-assistant": "ee/crates/assistant",
@@ -36,13 +34,10 @@ class SelectionTests(unittest.TestCase):
         locations.update({name: "crates/" + name.removeprefix("linchpin-") for name in names if name not in locations})
         self.locations = locations
         graph = {name: [] for name in names}
-        graph["linchpin-sign"] = ["linchpin-workspace"]
-        graph["linchpin-admin"] = ["linchpin-workspace", "linchpin-share-client", "linchpin-share-server", "linchpin-assistant"]
         graph["linchpin-assistant"] = ["linchpin-graph"]
-        graph["linchpin-workspace"] = ["linchpin-theme"]
-        graph["linchpin-share"] = ["linchpin-theme", "linchpin-share-client"]
+        graph["linchpin-share-cli"] = ["linchpin-share-client"]
         graph["linchpin-share-client"] = ["linchpin-share-workflow"]
-        graph["linchpin-web"] = ["linchpin-auth-client"]
+        graph["linchpin-web"] = ["linchpin-auth-client", "linchpin-assistant"]
         graph["linchpin-web-share-module"] = ["linchpin-share-workflow"]
         graph["linchpin-plugins-service"] = ["linchpin-auth-client"]
         graph["linchpin-canlii-plugin"] = []
@@ -85,18 +80,17 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(selection.select(metadata, self.root, ["services/app/share-module/src/lib.rs"]), ["linchpin-web"])
 
     def test_local_edit_selects_only_its_app(self):
-        self.assertEqual(self.selected(["apps/sign/src/ui.rs"]), ["sign"])
-        self.assertEqual(self.selected(["apps/admin/src/ui.rs"]), ["admin"])
-        self.assertEqual(self.selected(["apps/share/src/ui.rs"]), ["share"])
+        self.assertEqual(self.selected(["apps/share-cli/src/main.rs"]), ["share"])
+        self.assertEqual(self.selected(["services/linchpin-web/src/main.rs"]), ["linchpin-web"])
 
-    def test_shared_theme_and_upstream_pin_changes_select_all(self):
-        for path in ["crates/linchpin-theme/src/lib.rs", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"]:
+    def test_toolchain_and_upstream_pin_changes_select_all(self):
+        for path in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"]:
             with self.subTest(path=path):
                 self.assertEqual(self.selected([path]), self.all_groups())
 
-    def test_transitive_dev_dependency_selects_admin_and_share(self):
-        self.assertEqual(self.selected(["crates/share-client/src/lib.rs"]), ["share", "admin"])
-        self.assertEqual(self.selected(["crates/share-workflow/src/lib.rs"]), ["share", "admin", "linchpin-web"])
+    def test_transitive_dependency_selects_each_dependent(self):
+        self.assertEqual(self.selected(["crates/share-client/src/lib.rs"]), ["share"])
+        self.assertEqual(self.selected(["crates/share-workflow/src/lib.rs"]), ["share", "linchpin-web"])
 
     def test_linchpin_web_and_its_share_module_select_linchpin_web(self):
         self.assertEqual(self.selected(["services/linchpin-web/src/router.rs"]), ["linchpin-web"])
@@ -138,7 +132,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.selected(paths), self.all_groups())
 
     def test_cross_app_move_checks_both_owners(self):
-        self.assertEqual(self.selected(["apps/sign/src/old.rs", "apps/admin/src/new.rs"]), ["sign", "admin"])
+        self.assertEqual(self.selected(["apps/share-cli/src/old.rs", "crates/mcp-admission/src/new.rs"]), ["share", "mcp"])
 
     def test_manual_scope_and_no_comparison_base(self):
         self.assertEqual(self.selected(None), self.all_groups())
@@ -156,8 +150,8 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(selection.ee_crates(self.metadata, self.root), ["linchpin-assistant", "linchpin-graph"])
 
     def test_ee_crate_change_selects_ee_crates_and_dependents(self):
-        self.assertEqual(self.selected(["ee/crates/assistant/src/lib.rs"]), ["admin", "ee-crates"])
-        self.assertEqual(self.selected(["ee/crates/graph/src/lib.rs"]), ["admin", "ee-crates"])
+        self.assertEqual(self.selected(["ee/crates/assistant/src/lib.rs"]), ["linchpin-web", "ee-crates"])
+        self.assertEqual(self.selected(["ee/crates/graph/src/lib.rs"]), ["linchpin-web", "ee-crates"])
 
     def test_draft_contract_data_selects_the_crate_that_checks_it(self):
         path = "linchpin/contracts/draft/release/release.json"
@@ -190,11 +184,11 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.selected(["Cargo.toml"], metadata=metadata), list(selection.GROUPS))
         self.assertEqual(self.selected(None, metadata=metadata), list(selection.GROUPS))
         self.assertEqual(self.selected(None, "ee-crates", metadata), [])
-        self.assertEqual(self.selected(["apps/sign/src/ui.rs"], metadata=metadata), ["sign"])
+        self.assertEqual(self.selected(["apps/share-cli/src/main.rs"], metadata=metadata), ["share"])
         self.assertEqual(self.selected(["ee/crates/assistant/src/lib.rs"], metadata=metadata), list(selection.GROUPS))
 
     def test_docs_only_does_not_claim_app_execution(self):
-        self.assertEqual(self.selected(["apps/admin/README.md"]), [])
+        self.assertEqual(self.selected(["docs/README.md"]), [])
 
 
 if __name__ == "__main__":
