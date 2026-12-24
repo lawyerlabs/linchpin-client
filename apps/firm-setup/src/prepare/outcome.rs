@@ -3,8 +3,8 @@
 //! Linux-only prototype for a caller-vetted, isolated local directory on a filesystem
 //! supporting atomic rename and file/directory fsync. It is not a production store or
 //! protection against an actor who can modify that directory. A persistent exclusive
-//! marker deliberately requires manual investigation after interruption or an uncertain
-//! write; there is no automatic recovery or resume. This is a trusted-caller
+//! marker stops all attempts after an interruption or an uncertain write. Only an explicit
+//! `clear` removes it; there is no automatic recovery or resume. This is a trusted-caller
 //! storage primitive, not evidence of confirmation or a pull by itself. The
 //! coordinator must call `begin_for` before any pull and publish the actual checked result.
 
@@ -144,6 +144,18 @@ pub(crate) fn begin_for(directory: &Path, release: &VerifiedRelease) -> Result<A
     };
     write_record(directory, &Record { format: 2, attempt: id, identity: identity.clone(), terminal: None })?;
     Ok(Attempt { directory: directory.to_owned(), id, identity, roles: release.image_roles() })
+}
+
+/// Forget all attempts. An image download changes no service, so a new attempt is safe. The
+/// caller must know that no other attempt is active. The marker goes last.
+pub(crate) fn clear(directory: &Path) -> Result<(), Error> {
+    for name in [RECORD, LOCK] {
+        match fs::remove_file(directory.join(name)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(Error::Storage),
+            _ => sync_directory(directory)?,
+        }
+    }
+    Ok(())
 }
 
 /// Read without creating files. The marker fences unconfirmed writes and abandoned owners.

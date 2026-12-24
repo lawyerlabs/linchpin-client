@@ -10,7 +10,8 @@ Mac and Linux, and has its own Tailscale device inside Compose. Use this sample
 if the Linux host already runs Tailscale and you want to use its address.
 
 To test the images built from `dev`, with External Plugins, use the
-[test stack](DEV.md).
+[test stack](DEV.md). To install or update from a signed release, see
+[RELEASE.md](RELEASE.md).
 
 ## Check the host
 

@@ -13,6 +13,8 @@ compose-rehearsal = []
 protected-store = []
 # Uses the non-pilot release verifier with protected enrolment; no pilot trust.
 production = ["protected-store"]
+# Trusts only the public test key and a registry on this computer. For rehearsals of the Linux stack.
+synthetic-release = []
 # Trusts only the dedicated synthetic Windows pilot release key.
 windows-pilot = ["protected-store"]
 

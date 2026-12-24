@@ -1,0 +1,20 @@
+# Runs the Linchpin services from the images of a signed release. See RELEASE.md.
+# Apply last. linchpin-stack writes the LINCHPIN_RELEASE_ lines in .env. Do not edit them.
+x-auth: &auth
+  image: ${LINCHPIN_RELEASE_AUTH_IMAGE:?install a release with linchpin-stack}
+  pull_policy: missing
+  # Without it, a service ignores the stop signal and an update waits 10 seconds for each one.
+  init: true
+
+services:
+  app:
+    image: ${LINCHPIN_RELEASE_APP_IMAGE:?install a release with linchpin-stack}
+    pull_policy: missing
+    init: true
+  auth: *auth
+  init: *auth
+  admin-link: *auth
+  plugins:
+    image: ${LINCHPIN_RELEASE_PLUGINS_IMAGE:?install a release with linchpin-stack}
+    pull_policy: missing
+    init: true
