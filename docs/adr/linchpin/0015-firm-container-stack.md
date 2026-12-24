@@ -9,6 +9,8 @@ Sign and Share owner review applies to each implementing change.
 
 **Engine amendment (lawyerlabs/linchpin-ops#122):** Accepted by the operator on 2026-12-24. Windows runs the stack with Docker Engine and Compose inside WSL. See the amendment at the end of this record.
 
+**Setup amendment (lawyerlabs/linchpin-ops#122):** Accepted by the operator on 2026-12-24. Linchpin has no Windows program. Windows is only a host for WSL. The Compose guided setup replaces the setup app in Decision 8. See the amendment at the end of this record.
+
 **Issues:** Epic #273 (internal).
 Sign PWA #278 (internal).
 Builds on [ADR 0012](0012-staff-sign-in-and-private-network.md),
@@ -226,6 +228,8 @@ signing service.
 
 ### 8. A setup app hides Docker and Tailscale
 
+> Replaced on 2026-12-24 by the setup amendment at the end of this record.
+
 The setup app runs on the firm PC. It installs or checks the container
 engine, signs in to Tailscale, enrols with the Linchpin API (Free status), saves the
 backup key, starts the stack and shows status, backups and updates.
@@ -345,7 +349,7 @@ Changing the schema-2 or schema-3 role list in place is not backward-compatible:
 - On Windows, the firm stack runs with Docker Engine and Docker Compose inside a WSL 2 distribution. The stack is the same as on Linux.
 - Install, update, health check and rollback run inside WSL. One Linux tool does these steps for both systems.
 - The tool verifies the signed release and pins each image by digest before it changes the stack. This rule does not change.
-- Windows keeps a small part. It installs WSL and Docker Engine, and starts the stack after a restart without a Windows sign-in.
+- Windows keeps a small part. It installs WSL and Docker Engine, and starts the stack after a restart without a Windows sign-in. The setup amendment below makes this part a guide, not a program.
 - New work does not use the `wslc.exe` start code. The synthetic Windows pilot stays until the new route replaces it.
 
 This replaces Docker Desktop and `wslc.exe` as the engine on Windows. It also replaces the part of Decision 8 that gives the engine steps to a Windows program.
@@ -363,3 +367,23 @@ This replaces Docker Desktop and `wslc.exe` as the engine on Windows. It also re
 - The WSL virtual disk holds the firm data. The backup rules in Decision 6 and the [plugin key rules](../../operations/plugin-key-copies.md) apply to it.
 - An update makes a data copy for rollback. This copy is on the same disk and does not replace the encrypted backup that Decision 7 requires before each update.
 - The release feed does not change. A change needs separate operator approval.
+
+## Amendment for lawyerlabs/linchpin-ops#122: no Windows program
+
+**Status:** Accepted by the operator on 2026-12-24. Not implemented.
+
+### Decision
+
+- Linchpin has no Windows program.
+- Windows is only a host for WSL.
+- The Compose guided setup replaces the setup app.
+
+This replaces Decision 8. Where this record gives a task to the setup app, the task moves to the Compose guided setup. The task and its rules do not change.
+
+### Consequences
+
+- A guide tells the firm how to install WSL and Docker Engine, and how to start the stack after a Windows restart without a sign-in. It uses only functions of Windows and WSL.
+- The restart test in the engine amendment stays necessary before a firm uses a Windows computer.
+- The guided setup says to use Docker Desktop on Windows. Correct that guide when the WSL steps are tested.
+- The old Windows setup code stays until the Compose guided setup replaces it. Then remove it in its own PR. This agrees with [ADR 0028](0028-browser-only-staff-app.md) decision 4.
+- Staff can continue to use a browser on Windows.
