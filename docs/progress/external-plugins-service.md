@@ -35,12 +35,12 @@ valid wire v2 action JSON and the backend bearer. The CanLII API key belongs
 in the separate backend mount. Keep the database, receipt and all bearer
 files in protected deployment state. Only one service process can use a
 database folder or a `canlii_key_mount` folder; a second process stops at
-startup. The locks are the empty files
+startup. The same is true for the folder of `vault_key_file`. The locks are the empty files
 `plugin-keys/service.lock`, beside the database, and `service.lock` in the
-`canlii_key_mount` folder. The database path must
+`canlii_key_mount` folder and in the folder of the vault key. The database path must
 not be a link.
 
-**Saved plugin keys are encrypted** (AES-256-GCM) with the key in `vault_key_file`. That file must not be in `plugin-keys/` or in the `canlii_key_mount` folder; the service refuses to start if it is. At startup, the service encrypts keys that an earlier version saved as plain text. This does not remove old copies from backups or from free disk space: replace a real key at the provider if that matters.
+**Saved plugin keys are encrypted** (AES-256-GCM) with the key in `vault_key_file`. That file must not be in `plugin-keys/` or in the `canlii_key_mount` folder; the service refuses to start if it is. At startup, the service removes a saved key that is plain text, and the administrator saves it again. Old copies can stay in backups or in free disk space.
 
 - Keep a separate copy of `vault_key_file`, for example in a password manager. Do not put it in the same backup as `plugin-keys/`.
 - If the file is lost, the service makes a new one, and each saved key shows as `missing`. The administrator saves the plugin keys again.

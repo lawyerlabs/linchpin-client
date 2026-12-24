@@ -148,7 +148,7 @@ impl Service {
         for package in store.removed_packages()? {
             vault.delete_package(&package)?;
         }
-        vault.seal_existing()?;
+        vault.check_records()?;
         if store.installed(vault::CANLII_PACKAGE)? && !store.key_changing(vault::CANLII_PACKAGE, vault::CANLII_SECRET)? {
             vault.project_existing()?;
         } else {

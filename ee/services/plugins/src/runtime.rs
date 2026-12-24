@@ -74,11 +74,12 @@ pub struct Runtime {
 
 /// Lets one process at a time use the key files and their database. Take it before
 /// opening the service: startup copies a key, and a second process could copy an old one.
-/// The locks are in the vault and mount folders, so every path to them finds the same lock.
+/// The locks are in the vault, mount and vault-key folders, so every path to them finds the same lock.
 /// They end when the returned files close.
-pub fn lock_state(database: &Path, mount: Option<&Path>) -> Outcome<Vec<File>> {
+pub fn lock_state(database: &Path, mount: Option<&Path>, key_file: Option<&Path>) -> Outcome<Vec<File>> {
     let vault = crate::vault::root_for(database)?;
-    [Some(vault.as_path()), mount]
+    let key_folder = crate::vault::parent_of(key_file.unwrap_or(database));
+    [Some(vault.as_path()), mount, Some(key_folder)]
         .into_iter()
         .flatten()
         .map(|folder| {

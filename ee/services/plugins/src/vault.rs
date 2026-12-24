@@ -131,6 +131,9 @@ pub struct FileKeyVault {
     cipher: Cipher,
 }
 
+/// Prefix of the temporary file that `load_or_create_key` writes.
+const KEY_LEFTOVER: &str = ".tmp-key-";
+
 /// The vault key beside the database, used when the configuration names no other file.
 pub(crate) fn default_key_file(database: &Path) -> PathBuf {
     parent_of(database).join("plugin-vault.key")
@@ -147,7 +150,11 @@ impl FileKeyVault {
     /// Loads the vault key, or makes it on the first start. The caller holds the state lock.
     pub(crate) fn open(root: PathBuf, mount: Option<PathBuf>, key_file: &Path) -> Outcome<Self> {
         let folder = parent_of(key_file);
-        remove_leftovers(folder, ".tmp-key-").map_err(|_| Failure::Unavailable)?;
+        // The cleanup below must never match the key itself.
+        if key_file.file_name().is_none_or(|name| name.as_encoded_bytes().starts_with(KEY_LEFTOVER.as_bytes())) {
+            return Err(Failure::Invalid);
+        }
+        remove_leftovers(folder, KEY_LEFTOVER).map_err(|_| Failure::Unavailable)?;
         let key = load_or_create_key(key_file, folder).map_err(|error| {
             eprintln!("plugin vault key: {error}");
             Failure::Unavailable
@@ -174,27 +181,18 @@ impl FileKeyVault {
         write_atomic(path, &record)
     }
 
-    /// Encrypts keys that an earlier version saved as plain text, and reports records that do not open.
-    pub(crate) fn seal_existing(&self) -> Outcome<()> {
+    /// Removes keys that an earlier version saved as plain text, and reports records that do not open.
+    /// Plain text is never accepted: a person who can write here but does not have the vault key could replace a key.
+    pub(crate) fn check_records(&self) -> Outcome<()> {
         for path in self.entries()? {
-            let saved = path.file_name().is_some_and(|name| name != "service.lock")
-                && fs::symlink_metadata(&path).is_ok_and(|file| file.is_file() && file.len() > 0);
-            if !saved {
+            if path.is_dir() || path.file_name().is_some_and(|name| name == "service.lock") || !has_content(&path)? {
                 continue;
             }
-            let raw = match read_capped(&path, RECORD_LIMIT) {
-                Ok(raw) => raw,
-                Err(StoreError::TooLarge) => continue,
-                Err(_) => return Err(Failure::Unavailable),
-            };
-            if raw.first() == Some(&SEALED) {
-                if self.read(&path)?.is_none() {
-                    eprintln!("a saved plugin key does not open with the vault key: save the plugin key again");
-                }
-            } else if let Some(value) = std::str::from_utf8(&raw).ok().map(|value| value.trim_end_matches(['\r', '\n']))
-                && validate_value(value).is_ok()
-            {
-                self.write(&path, value)?;
+            if fs::read(&path).map_err(|_| Failure::Unavailable)?.first() != Some(&SEALED) {
+                remove_file(&path)?;
+                eprintln!("a plugin key that was not encrypted was removed: save the plugin key again");
+            } else if self.read(&path)?.is_none() {
+                eprintln!("a saved plugin key does not open with the vault key: save the plugin key again");
             }
         }
         Ok(())
