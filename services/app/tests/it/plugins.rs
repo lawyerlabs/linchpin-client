@@ -207,6 +207,15 @@ impl Members for Directory {
     fn revoke_link(&self, _: &Secret, _: &str, _: &str) -> AuthResult<()> {
         unreachable!()
     }
+    fn draft_links(&self, _: &Secret, _: &str) -> AuthResult<Vec<MemberLink>> {
+        unreachable!()
+    }
+    fn grant_draft_link(&self, _: &Secret, _: &str, _: &str) -> AuthResult<()> {
+        unreachable!()
+    }
+    fn revoke_draft_link(&self, _: &Secret, _: &str, _: &str) -> AuthResult<()> {
+        unreachable!()
+    }
     fn passkeys(&self, _: &Secret, _: &str) -> AuthResult<Vec<MemberPasskey>> {
         unreachable!()
     }
@@ -223,8 +232,14 @@ impl Members for Directory {
 
 fn app(forward: Arc<dyn PluginForward>) -> AppState {
     let mut state = make_state(true);
-    state.plugins =
-        Some(Arc::new(PluginState { catalogue: None, not_activated: Default::default(), exchange: Arc::new(Exchange), staff: None, forward }));
+    state.plugins = Some(Arc::new(PluginState {
+        draft_seen: Default::default(),
+        catalogue: None,
+        not_activated: Default::default(),
+        exchange: Arc::new(Exchange),
+        staff: None,
+        forward,
+    }));
     state.members = Some(Arc::new(Directory));
     state
 }

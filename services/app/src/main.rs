@@ -387,6 +387,7 @@ fn build_plugins(
         None => None,
     };
     Ok(std::sync::Arc::new(router::PluginState {
+        draft_seen: Default::default(),
         exchange: std::sync::Arc::new(bridge("credential_file", &pc.credential_file, plugins::AUDIENCE)?),
         staff,
         forward: std::sync::Arc::new(linchpin_app::share::HttpForward::with_limit(&pc.origin, plugins::MAX_REPLY)),

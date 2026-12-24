@@ -17,10 +17,11 @@ use axum::{
     routing::{get, post},
 };
 use linchpin_auth_client::{Error as AuthError, Secret, members::Member};
-use linchpin_plugin_contract::{Backend, Effect, Manifest};
+use linchpin_plugin_contract::{Backend, Effect, Manifest, app::AppPlugin};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 const HOME: &str = "/app/admin/plugins";
 const RECEIPT: &str = "/management/v1/receipt";
@@ -52,7 +53,12 @@ pub struct PluginState {
     pub not_activated: NotActivated,
     /// The signed Linchpin catalogue; `None` when it is not configured.
     pub catalogue: Option<Arc<Catalogue>>,
+    /// When an inventory was last read, and whether it listed Draft as enabled.
+    pub draft_seen: Mutex<Option<(Instant, bool)>>,
 }
+
+/// Each inventory read uses one of the 32 short-lived tokens of a session, so member pages share a reply.
+const DRAFT_SEEN_FOR: Duration = Duration::from_secs(60);
 
 /// What the last reply said about a missing receipt, and the number of installs so far.
 /// A reply to a request from before an install says nothing about the state after it.
@@ -89,9 +95,17 @@ impl NotActivated {
 }
 
 impl PluginState {
+    fn draft_seen(&self) -> MutexGuard<'_, Option<(Instant, bool)>> {
+        self.draft_seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(super) fn observe(&self, installs: u64, path: &str, reply: &Reply) {
         let missing = if path == SERVICE && reply.status == 200 {
-            serde_json::from_slice::<Inventory>(&reply.body).ok().map(|inventory| inventory.activation == Activation::NotActivated)
+            serde_json::from_slice::<Inventory>(&reply.body).ok().map(|inventory| {
+                let draft = inventory.installed(AppPlugin::Draft.package_id()).is_some_and(|entry| entry.state == InstallState::Ready);
+                *self.draft_seen() = Some((Instant::now(), draft));
+                inventory.activation == Activation::NotActivated
+            })
         } else {
             match (reply.status, error_code(&reply.body).as_deref()) {
                 (503, Some("module_not_activated")) => Some(true),
@@ -109,6 +123,33 @@ impl PluginState {
     pub(super) fn staff_visible(&self) -> bool {
         self.staff.is_some() && !self.not_activated.known()
     }
+}
+
+/// Whether the plugin service lists Draft as installed and enabled. Any failure or a slow reply is `false`.
+/// The Draft receipt is not considered: after expiry, staff can still open and delete drafts (ADR 0026).
+pub(super) async fn draft_available(s: &AppState, session: &str) -> bool {
+    let Some(plugins) = &s.plugins else { return false };
+    let seen = *plugins.draft_seen();
+    if let Some((at, draft)) = seen
+        && at.elapsed() < DRAFT_SEEN_FOR
+    {
+        return draft;
+    }
+    let installs = plugins.not_activated.installs();
+    let request = Upstream {
+        method: Method::Get,
+        path: SERVICE.to_owned(),
+        content_type: "application/json",
+        bearer: String::new(),
+        headers: vec![],
+        body: vec![].into(),
+    };
+    let sent = deliver(&plugins.exchange, &plugins.forward, session, request);
+    let Ok(Ok(reply)) = tokio::time::timeout(Duration::from_secs(5), sent).await else { return false };
+    *plugins.draft_seen() = None;
+    plugins.observe(installs, SERVICE, &reply);
+    let seen = *plugins.draft_seen();
+    seen.is_some_and(|(_, draft)| draft)
 }
 
 pub fn routes() -> Router<AppState> {

@@ -21,7 +21,7 @@
 //! | `GET /app/sign/api/defaults` | session | Firm default message for new drafts (#384) |
 //! | `POST /app/admin/licence/code` | session | Activate by licence code (#311) |
 //! | `POST /app/admin/licence/check` | session | Fetch licence receipt (#311) |
-//! | `/app/admin/people/*` | admin | Member list, record, role, state, devices, recovery, Sign links (#385) |
+//! | `/app/admin/people/*` | admin | Member list, record, role, state, devices, recovery, Sign links, Draft access (#385) |
 //! | `GET /app/{sign,share}` | session | Workspace frame; Share renders the compose page when configured |
 //! | `GET /app/sign/{boot.js,sign.js,sign_bg.wasm}` | — | Sign module (404 when unconfigured) |
 //! | `GET /app/share/{boot.js,share.js,share_bg.wasm}` | — | Share module (404 when unconfigured) |

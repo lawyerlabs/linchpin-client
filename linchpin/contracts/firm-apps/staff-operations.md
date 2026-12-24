@@ -106,10 +106,9 @@ Draft links are granted, revoked and listed only through the service-proof
 JSON route (`POST /internal/v1/members/links*` with `product: "draft"`); the
 Auth browser form route manages Sign links only. A Draft grant on the JSON
 route requires `"acknowledged": "all_client_files"`; the caller must have
-shown the warning first. The linchpin-app People page must show, before the
+shown the warning first. The linchpin-app People page shows, before the
 administrator confirms, that a Draft link opens ALL of the owner's client
-files and that access is not by matter; that page is not built yet and is a
-Draft release gate. Link grant, revoke and list accept an explicit `product`
+files and that access is not by matter. Link grant, revoke and list accept an explicit `product`
 value (`sign` or `draft`); a request without the value keeps the Sign meaning.
 
 **Linked owners for lists:** `POST /internal/v1/draft/linked-owners` (service
