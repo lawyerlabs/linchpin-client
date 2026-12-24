@@ -1,6 +1,6 @@
 use super::*;
 use axum::{Router, body::to_bytes, http::Method};
-use linchpin_app::{capture::Capture, config::CaptureConfig};
+use linchpin_app::{capture::Capture, config::CaptureConfig, firm_settings::FirmSettingsStore};
 
 struct StaffIdentities;
 
@@ -155,6 +155,45 @@ async fn finished(app: &Router, id: &str) -> serde_json::Value {
         tokio::time::sleep(std::time::Duration::from_millis(40)).await;
     }
     panic!("transcription did not end");
+}
+
+#[tokio::test]
+async fn an_admin_sets_the_notice_that_staff_see_in_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut admin = make_state(true);
+    let mut staff = make_staff_state();
+    let store = Arc::new(FirmSettingsStore::open(&dir.path().join("firm")).unwrap());
+    admin.firm_settings = Some(store.clone());
+    staff.firm_settings = Some(store);
+    let (admin, staff) = (routes(admin), routes(staff));
+    let origin = format!("https://{HOST}");
+    let save = |app: &Router, origin: &str, notice: &str| {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/app/admin/recording")
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, origin)
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!("notice={notice}")))
+            .unwrap();
+        app.clone().oneshot(request)
+    };
+    let shown = || async {
+        let response = request(&staff, Method::GET, "/app/capture/notice", Some(SESSION), None).await;
+        String::from_utf8(to_bytes(response.into_body(), 4096).await.unwrap().to_vec()).unwrap()
+    };
+    assert_eq!(shown().await, r#"{"notice":null}"#);
+    assert_eq!(save(&staff, &origin, "No").await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(save(&admin, "https://other.example", "No").await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(save(&admin, &origin, &"a".repeat(1001)).await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(shown().await, r#"{"notice":null}"#, "a refused text is not shown");
+    assert_eq!(save(&admin, &origin, "Ask+everyone.%0D%0A%3Cb%3EFirst%3C/b%3E").await.unwrap().status(), StatusCode::OK);
+    assert_eq!(shown().await, r#"{"notice":"Ask everyone.\n<b>First</b>"}"#);
+    assert!(app_page(&admin, "/app/admin/recording").await.contains("&lt;b&gt;First"));
+    assert_eq!(request(&staff, Method::GET, "/app/capture/notice", None, None).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(save(&admin, &origin, "").await.unwrap().status(), StatusCode::OK);
+    assert_eq!(shown().await, r#"{"notice":null}"#);
 }
 
 #[tokio::test]

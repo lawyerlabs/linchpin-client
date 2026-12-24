@@ -1178,13 +1178,14 @@ async fn admin_onboarding(State(s): State<AppState>, headers: HeaderMap) -> Resp
 }
 
 /// Settings sections, shown below Settings in the open rail. Only pages behind `admin_gate` render them.
-const ADMIN_PLACES: [(&str, &str); 11] = [
+const ADMIN_PLACES: [(&str, &str); 12] = [
     ("/app/admin", "All settings"),
     ("/app/admin/onboarding", "Get started"),
     ("/app/admin/firm", "Firm details"),
     ("/app/admin/people", "People"),
     ("/app/admin/signing", "Signing"),
     ("/app/admin/sharing", "Sharing"),
+    ("/app/admin/recording", "Recording"),
     ("/app/admin/email", "Email"),
     ("/app/admin/plugins", "External Plugins"),
     ("/app/admin/plan", "Plan and usage"),
@@ -1974,7 +1975,7 @@ struct LicenceOutcome {
 /// from local configuration already read for the page; configured is not verified.
 /// External Plugins shows its activation and key states on its own pages, so no
 /// page that lists these waits for the plugin service.
-fn settings_items(s: &AppState, firm: &FirmName) -> [(&'static str, &'static str, &'static str); 9] {
+fn settings_items(s: &AppState, firm: &FirmName) -> [(&'static str, &'static str, &'static str); 10] {
     let pick = |configured: bool, yes, no| if configured { yes } else { no };
     let firm_status = match firm {
         FirmName::Set(_) => "Firm name set",
@@ -1988,6 +1989,7 @@ fn settings_items(s: &AppState, firm: &FirmName) -> [(&'static str, &'static str
         ("/app/admin/people", "People", "Manage people and access"),
         ("/app/admin/signing", "Signing", pick(s.sign.is_some(), "Sign configured", "Sign not configured")),
         ("/app/admin/sharing", "Sharing", pick(s.share_management.is_some(), "Share management configured", "Share management not configured")),
+        ("/app/admin/recording", "Recording", pick(s.capture.is_some(), "Record configured", "Record not configured")),
         ("/app/admin/email", "Email", pick(mail, "Firm mail configured", "Firm mail not configured")),
         ("/app/admin/plugins", "External Plugins", pick(s.plugins.is_some(), "Configured", "Not configured")),
         ("/app/admin/plan", "Plan and usage", pick(s.plan.is_some(), "Plan configured", "Plan not configured")),
@@ -2014,8 +2016,8 @@ fn settings_directory(s: &AppState, firm: &FirmName) -> String {
          <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2><ul>{}</ul></section>\
          <section class=\"card\" aria-labelledby=\"h-settings-plan\"><h2 id=\"h-settings-plan\">Plan and operations</h2><ul>{}</ul></section>",
         list(&items[..2]),
-        list(&items[2..6]),
-        list(&items[6..]),
+        list(&items[2..7]),
+        list(&items[7..]),
     )
 }
 

@@ -29,6 +29,8 @@ const SETTINGS_FILE: &str = "firm-settings.bin";
 /// 120 characters covers any real firm name; the form enforces `maxlength="120"`.
 pub const FIRM_NAME_MAX_CHARS: usize = 120;
 
+pub const RECORDING_NOTICE_MAX_CHARS: usize = 1000;
+
 /// Typed errors. Messages never include key or settings content.
 #[derive(Debug, PartialEq, Eq)]
 pub enum SettingsError {
@@ -98,6 +100,9 @@ pub struct FirmSettings {
     /// Lawyers on the firm roster.
     #[serde(default)]
     pub lawyers: Vec<Lawyer>,
+    /// What staff must do before they record a conversation. None = the built-in text only.
+    #[serde(default)]
+    pub recording_notice: Option<String>,
     /// Append-only audit of firm-details changes. Values are not stored here.
     #[serde(default)]
     pub details_history: Vec<FirmDetailsChange>,
@@ -283,6 +288,28 @@ impl FirmSettingsStore {
         next.firm_address = Some(address);
         next.details_history.push(FirmDetailsChange {
             action: "address_set".into(),
+            lawyer_id: None,
+            actor: actor.to_owned(),
+            changed_at: system_now()?,
+        });
+        self.commit(next)
+    }
+
+    /// Sets the text that staff see before they record, or removes it with an empty text.
+    pub fn set_recording_notice(&self, notice: &str, actor: &str) -> Result<FirmSettings, SettingsError> {
+        let notice = notice.replace("\r\n", "\n").trim().to_owned();
+        if notice.chars().count() > RECORDING_NOTICE_MAX_CHARS {
+            return Err(SettingsError::Invalid("The recording notice is too long."));
+        }
+        if notice.chars().any(|c| c.is_control() && c != '\n') {
+            return Err(SettingsError::Invalid("The recording notice has characters that cannot be shown."));
+        }
+        validate_actor(actor).map_err(SettingsError::Invalid)?;
+        let _guard = self.write.lock().map_err(|_| SettingsError::Io("settings lock poisoned".to_owned()))?;
+        let mut next = self.read()?;
+        next.recording_notice = Some(notice).filter(|notice| !notice.is_empty());
+        next.details_history.push(FirmDetailsChange {
+            action: "recording_notice_set".into(),
             lawyer_id: None,
             actor: actor.to_owned(),
             changed_at: system_now()?,

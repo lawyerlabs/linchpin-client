@@ -1,9 +1,16 @@
 <div class="product-grid" data-transcripts>
   <section class="product-preview" aria-label="Capture">
-    <header class="product-taskbar"><div><h1>Transcripts</h1></div>
+    <header class="product-taskbar"><div><h1>Recordings</h1></div>
       <div class="product-actions"><button type="button" data-open-tool="record">New recording</button></div>
     </header>
     <div class="product-preview-content">
+      <section data-transcript aria-label="Transcript"></section>
+      <h2>Your recordings</h2>
+      <p role="status" tabindex="-1" data-list-status>Loading…</p>
+      <div class="table-scroll"><table class="list-table" data-recordings aria-label="Your recordings" hidden>
+        <thead><tr><th scope="col">Recorded</th><th scope="col">Length</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
       <h2>Find a transcript</h2>
       <form data-search role="search" aria-label="Search transcripts">
         <label>Search transcripts <input type="search" name="phrase" required></label>
@@ -11,7 +18,6 @@
       </form>
       <p role="status" data-search-status></p>
       <ul data-results></ul>
-      <section data-transcript aria-label="Transcript"></section>
     </div>
   </section>
 </div>
