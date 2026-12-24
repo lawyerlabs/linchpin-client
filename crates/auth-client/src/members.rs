@@ -175,6 +175,19 @@ impl MembersClient {
         self.done("links/revoke", session_token, &json!({ "caller_id": caller_id, "owner_id": owner_id }))
     }
 
+    /// Draft links (product "draft"); the Sign methods above omit `product`
+    /// and the server defaults to Sign.
+    pub fn draft_links(&self, session_token: &Secret, owner_id: &str) -> Result<Vec<MemberLink>> {
+        let reply: Links = self.call("links", session_token, &json!({ "owner_id": owner_id, "product": "draft" }))?;
+        reply.links.iter().all(valid_link).then_some(reply.links).ok_or(Error::Protocol)
+    }
+    pub fn grant_draft_link(&self, session_token: &Secret, caller_id: &str, owner_id: &str) -> Result<()> {
+        self.done("links/grant", session_token, &json!({ "caller_id": caller_id, "owner_id": owner_id, "product": "draft" }))
+    }
+    pub fn revoke_draft_link(&self, session_token: &Secret, caller_id: &str, owner_id: &str) -> Result<()> {
+        self.done("links/revoke", session_token, &json!({ "caller_id": caller_id, "owner_id": owner_id, "product": "draft" }))
+    }
+
     fn call<T: serde::de::DeserializeOwned>(&self, operation: &str, session_token: &Secret, fields: &serde_json::Value) -> Result<T> {
         self.transport.members(&self.credential, operation, session_token, fields)?.ok_or(Error::Protocol)
     }

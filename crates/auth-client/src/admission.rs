@@ -78,6 +78,103 @@ impl SignOperation {
     fn submission(self) -> bool {
         matches!(self, Self::SubmissionSend | Self::SubmissionRead)
     }
+    fn create(self) -> bool {
+        matches!(self, Self::DraftCreate)
+    }
+    fn list(self) -> bool {
+        matches!(self, Self::DraftList | Self::RecordList)
+    }
+}
+
+impl StaffOp for SignOperation {
+    fn wire_op(self) -> &'static str {
+        self.wire()
+    }
+    fn kind(self) -> &'static str {
+        self.target_kind()
+    }
+    fn is_list(self) -> bool {
+        self.list()
+    }
+    fn is_create(self) -> bool {
+        self.create()
+    }
+    fn is_submission(self) -> bool {
+        self.submission()
+    }
+}
+
+/// Draft staff operations admitted for the browser PWA.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftOperation {
+    DocumentCreate,
+    DocumentSave,
+    DocumentRead,
+    DocumentList,
+    DocumentExport,
+    DocumentDelete,
+    DocumentRecover,
+    ProceedingCreate,
+    ProceedingSave,
+    ProceedingRead,
+    ProceedingList,
+    ProceedingDelete,
+}
+impl DraftOperation {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::DocumentCreate => "draft.document.create",
+            Self::DocumentSave => "draft.document.save",
+            Self::DocumentRead => "draft.document.read",
+            Self::DocumentList => "draft.document.list",
+            Self::DocumentExport => "draft.document.export",
+            Self::DocumentDelete => "draft.document.delete",
+            Self::DocumentRecover => "draft.document.recover",
+            Self::ProceedingCreate => "draft.proceeding.create",
+            Self::ProceedingSave => "draft.proceeding.save",
+            Self::ProceedingRead => "draft.proceeding.read",
+            Self::ProceedingList => "draft.proceeding.list",
+            Self::ProceedingDelete => "draft.proceeding.delete",
+        }
+    }
+    fn target_kind(self) -> &'static str {
+        match self {
+            Self::DocumentList | Self::ProceedingList => "draft_installation",
+            Self::ProceedingCreate | Self::ProceedingSave | Self::ProceedingRead | Self::ProceedingDelete => "draft_proceeding",
+            _ => "draft_document",
+        }
+    }
+    fn create(self) -> bool {
+        matches!(self, Self::DocumentCreate | Self::ProceedingCreate)
+    }
+    fn list(self) -> bool {
+        matches!(self, Self::DocumentList | Self::ProceedingList)
+    }
+}
+impl StaffOp for DraftOperation {
+    fn wire_op(self) -> &'static str {
+        self.wire()
+    }
+    fn kind(self) -> &'static str {
+        self.target_kind()
+    }
+    fn is_list(self) -> bool {
+        self.list()
+    }
+    fn is_create(self) -> bool {
+        self.create()
+    }
+    fn is_submission(self) -> bool {
+        false
+    }
+}
+
+trait StaffOp: Copy {
+    fn wire_op(self) -> &'static str;
+    fn kind(self) -> &'static str;
+    fn is_list(self) -> bool;
+    fn is_create(self) -> bool;
+    fn is_submission(self) -> bool;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,16 +189,17 @@ pub struct PlanGrant {
     device_id: String,
 }
 
-/// A validated Sign admission decision. Callers compare grants across phases.
-pub struct SignGrant {
+/// A validated staff admission decision. Callers compare grants across phases.
+pub struct OwnedGrant {
     pub deadline: Instant,
     pub user_id: String,
     pub device_id: String,
-    /// Present only when a draft operation used a member link.
+    /// Present only when an operation used a member/Draft link.
     pub owner_user_id: Option<String>,
 }
-
-impl SignGrant {
+pub type SignGrant = OwnedGrant;
+pub type DraftGrant = OwnedGrant;
+impl OwnedGrant {
     pub fn same_actor(&self, other: &Self) -> bool {
         self.user_id == other.user_id && self.device_id == other.device_id && self.owner_user_id == other.owner_user_id
     }
@@ -237,10 +335,9 @@ impl PlanAdmission {
     }
 
     fn validate(&self, response: Decision, request: &AuthCheck<'_>) -> Result<(String, String), AdmissionError> {
-        // Accept policy versions 1 to 3; v3 adds member links (#278).
-        // shortcut: extend this set when a v4 is published, audit grants first.
+        // Accept policy versions 1 to 5; v5 adds the Draft staff audience.
         if response.version != 1
-            || !matches!(response.policy_version, 1..=4)
+            || !matches!(response.policy_version, 1..=5)
             || response.decided_at <= 0
             || response.auth_installation_id != self.issuer
             || response.request_id != request.request_id
@@ -260,52 +357,60 @@ impl PlanAdmission {
     }
 }
 
-/// Auth admission client for `linchpin:sign:staff`.
-pub struct SignAdmission {
+struct StaffAdmission {
     transport: Transport,
     credential: Secret,
     issuer: String,
     installation: String,
+    audience: &'static str,
 }
-
-impl SignAdmission {
-    pub const AUDIENCE: &'static str = "linchpin:sign:staff";
-
-    pub fn new(server: Server, trust: &Trust, credential: Secret, issuer: String, installation: String) -> Result<Self, AdmissionError> {
+impl StaffAdmission {
+    fn new(
+        server: Server,
+        trust: &Trust,
+        credential: Secret,
+        issuer: String,
+        installation: String,
+        audience: &'static str,
+    ) -> Result<Self, AdmissionError> {
         let installation_id = |id: &str, prefix: &str| {
             id.strip_prefix(prefix).is_some_and(|suffix| suffix.len() == 32 && suffix.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
         };
         if !installation_id(&issuer, "lpa_") || !installation_id(&installation, "lps_") || !crate::secret::is_hex64(credential.expose()) {
             return Err(AdmissionError::Unavailable);
         }
-        let transport = Transport::new(server, trust).map_err(|_| AdmissionError::Unavailable)?;
-        Ok(Self { transport, credential, issuer, installation })
+        Ok(Self { transport: Transport::new(server, trust).map_err(|_| AdmissionError::Unavailable)?, credential, issuer, installation, audience })
     }
-
-    pub fn check(
+    fn check<O: StaffOp>(
         &self,
         subject: &Secret,
-        operation: SignOperation,
+        operation: O,
         phase: Phase,
         target_id: &str,
         owner: Option<&str>,
-    ) -> Result<SignGrant, AdmissionError> {
+    ) -> Result<OwnedGrant, AdmissionError> {
         if !crate::secret::is_hex64(subject.expose()) || !plain_id(target_id) || owner.is_some_and(|id| !user_id(id)) {
             return Err(AdmissionError::Denied);
         }
-        if matches!(operation, SignOperation::DraftList | SignOperation::RecordList) && target_id != self.installation {
+        if operation.is_list() && target_id != self.installation {
             return Err(AdmissionError::Denied);
         }
-        if operation.submission() && owner.is_none() {
+        if operation.is_submission() && owner.is_none() {
+            return Err(AdmissionError::Denied);
+        }
+        if !operation.is_create() && owner.is_none() {
+            return Err(AdmissionError::Denied);
+        }
+        if operation.is_create() && owner.is_none() && phase != Phase::Admission {
             return Err(AdmissionError::Denied);
         }
         let request_id = request_id()?;
-        let target = Target { kind: operation.target_kind().into(), id: target_id.into(), auth_user_id: owner.map(str::to_owned) };
+        let target = Target { kind: operation.kind().into(), id: target_id.into(), auth_user_id: owner.map(str::to_owned) };
         let request = AuthCheck {
             request_id: &request_id,
-            audience: Self::AUDIENCE,
+            audience: self.audience,
             product_installation_id: &self.installation,
-            operation: operation.wire(),
+            operation: operation.wire_op(),
             phase,
             target: &target,
             subject_token: subject.expose(),
@@ -318,17 +423,16 @@ impl SignAdmission {
         }
         self.validate(response, &request, operation, owner, deadline)
     }
-
-    fn validate(
+    fn validate<O: StaffOp>(
         &self,
         response: Decision,
         request: &AuthCheck<'_>,
-        operation: SignOperation,
+        operation: O,
         owner: Option<&str>,
         deadline: Instant,
-    ) -> Result<SignGrant, AdmissionError> {
+    ) -> Result<OwnedGrant, AdmissionError> {
         if response.version != 1
-            || !matches!(response.policy_version, 1..=4)
+            || !matches!(response.policy_version, 1..=5)
             || response.decided_at <= 0
             || response.auth_installation_id != self.issuer
             || response.request_id != request.request_id
@@ -344,7 +448,7 @@ impl SignAdmission {
             ("allow", None, Some(firm), Some(user), Some(device)) if firm == "firm" && user_id(&user) && !device.is_empty() => {
                 let linked_owner = response.owner_user_id;
                 let owner_ok = match owner {
-                    Some(owner) if operation.submission() => user == owner && linked_owner.is_none(),
+                    Some(owner) if operation.is_submission() => user == owner && linked_owner.is_none(),
                     Some(owner) if user == owner => linked_owner.is_none(),
                     Some(owner) => linked_owner.as_deref() == Some(owner),
                     None => linked_owner.is_none(),
@@ -352,11 +456,50 @@ impl SignAdmission {
                 if !owner_ok {
                     return Err(AdmissionError::Unavailable);
                 }
-                Ok(SignGrant { deadline, user_id: user, device_id: device, owner_user_id: linked_owner })
+                Ok(OwnedGrant { deadline, user_id: user, device_id: device, owner_user_id: linked_owner })
             }
             ("deny", Some(_), None, None, None) if response.owner_user_id.is_none() => Err(AdmissionError::Denied),
             _ => Err(AdmissionError::Unavailable),
         }
+    }
+}
+macro_rules! staff_admission {
+    ($name:ident, $aud:literal) => {
+        pub struct $name {
+            inner: StaffAdmission,
+        }
+        impl $name {
+            pub const AUDIENCE: &'static str = $aud;
+            pub fn new(server: Server, trust: &Trust, credential: Secret, issuer: String, installation: String) -> Result<Self, AdmissionError> {
+                Ok(Self { inner: StaffAdmission::new(server, trust, credential, issuer, installation, Self::AUDIENCE)? })
+            }
+        }
+    };
+}
+staff_admission!(SignAdmission, "linchpin:sign:staff");
+impl SignAdmission {
+    pub fn check(
+        &self,
+        subject: &Secret,
+        operation: SignOperation,
+        phase: Phase,
+        target_id: &str,
+        owner: Option<&str>,
+    ) -> Result<SignGrant, AdmissionError> {
+        self.inner.check(subject, operation, phase, target_id, owner)
+    }
+}
+staff_admission!(DraftAdmission, "linchpin:draft:staff");
+impl DraftAdmission {
+    pub fn check(
+        &self,
+        subject: &Secret,
+        operation: DraftOperation,
+        phase: Phase,
+        target_id: &str,
+        owner: Option<&str>,
+    ) -> Result<DraftGrant, AdmissionError> {
+        self.inner.check(subject, operation, phase, target_id, owner)
     }
 }
 
@@ -436,7 +579,7 @@ impl PluginAdmission {
         let response: Decision = self.transport.plan_check(credential, &request, BUDGET).map_err(|_| AdmissionError::Unavailable)?;
         if started.elapsed() >= BUDGET
             || response.version != 1
-            || !matches!(response.policy_version, 1..=4)
+            || !matches!(response.policy_version, 1..=5)
             || response.decided_at <= 0
             || response.auth_installation_id != self.issuer
             || response.request_id != request.request_id
@@ -532,6 +675,8 @@ mod tests {
         wire["policy_version"] = json!(4);
         assert!(client.validate(serde_json::from_value(wire.clone()).unwrap(), &request).is_ok());
         wire["policy_version"] = json!(5);
+        assert!(client.validate(serde_json::from_value(wire.clone()).unwrap(), &request).is_ok());
+        wire["policy_version"] = json!(6);
         assert_eq!(client.validate(serde_json::from_value(wire.clone()).unwrap(), &request), Err(AdmissionError::Unavailable));
         wire["policy_version"] = json!(1);
         for (field, bad) in [
