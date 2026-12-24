@@ -162,7 +162,7 @@ pub fn check_staff_origin(origin: &str) -> Result<(), &'static str> {
 }
 
 /// `http://` plus a literal loopback IP and port, root path only.
-pub(crate) fn is_loopback_origin(origin: &str) -> bool {
+pub fn is_loopback_origin(origin: &str) -> bool {
     // `SocketAddr` parses only literal IPs, so a hostname is refused here.
     origin
         .strip_prefix("http://")

@@ -19,6 +19,8 @@
     // Share intercepts submit for Review; only reset after Publish clears the draft.
     if (!event.target.hasAttribute('data-review-form')) { dirty.delete(event.target); }
   });
+  // The server sends a form back with values that are not saved yet.
+  document.querySelectorAll('form[data-unsaved]').forEach(function (form) { dirty.add(form); });
   document.addEventListener('reset', function (event) { dirty.delete(event.target); });
   // Set when the person has already agreed to lose the work, so the browser does not ask again.
   // This listener comes before those of the app modules.
@@ -114,6 +116,9 @@
     Files: 'M8 3h8l4 4v12H8zM16 3v4h4M4 7v15h12',
     Fields: 'm4 20 2-6L17 3l4 4L10 18zM14 6l4 4',
     Review: 'M9 5h9v16H6V5h3m0-2h6v4H9zM9 14l2 2 4-4',
+    'Shared details': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
+    Details: 'M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6',
+    Versions: 'M12 7v5l3 2M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5',
     'Recording setup': 'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6',
     'Share setup': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1'
   };
@@ -524,6 +529,23 @@
     [expiry, once, password].forEach(function (field) { field.addEventListener('change', linkContext); });
     files.form.addEventListener('reset', function () { queueMicrotask(function () { listFiles(0); linkContext(); }); });
     linkContext();
+    // Draft can open Share with one file. It arrives as a normal selection, so review stays the same.
+    if (window.opener) {
+      var ready = function () {
+        if (!share.hidden) { window.opener.postMessage('linchpin:share-ready', location.origin); return true; }
+        return false;
+      };
+      var takeFile = function (event) {
+        if (event.origin !== location.origin || event.source !== window.opener || !event.data ||
+            event.data.type !== 'linchpin:share-file' || !(event.data.file instanceof File) || files.files.length) { return; }
+        window.removeEventListener('message', takeFile);
+        replaceFiles([event.data.file]);
+      };
+      window.addEventListener('message', takeFile);
+      if (!ready()) {
+        new MutationObserver(function (_, observer) { if (ready()) { observer.disconnect(); } }).observe(share, {attributes: true, attributeFilter: ['hidden']});
+      }
+    }
   }
   shareFiles(document);
 

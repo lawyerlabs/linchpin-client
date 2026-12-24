@@ -3,7 +3,7 @@
 //! `LicenceAuthority` abstracts the two licensing operations so tests can stub
 //! them without touching the network.  The credential is a 32-byte random
 //! secret kept server-side in a Zeroizing buffer. Bundle activation sends its
-//! SHA-256 hex digest. Bundle fetch and both External Plugins module routes send
+//! SHA-256 hex digest. Bundle fetch and the module routes send
 //! its base64url encoding. Neither the credential nor the code is ever logged
 //! or included in a response body.
 //!
@@ -66,8 +66,25 @@ pub trait LicenceAuthority: Send + Sync + 'static {
     /// Fetch the current receipt using the deployment credential.
     fn fetch(&self) -> Result<Receipt, LicenceError>;
     /// Module routes send the base64url credential, including on activation.
-    fn activate_external_plugins(&self, code: &str) -> Result<Receipt, LicenceError>;
-    fn fetch_external_plugins(&self) -> Result<Receipt, LicenceError>;
+    fn activate_module(&self, module: Module, code: &str) -> Result<Receipt, LicenceError>;
+    fn fetch_module(&self, module: Module) -> Result<Receipt, LicenceError>;
+}
+
+/// The modules that an administrator can activate on the External Plugins pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Module {
+    ExternalPlugins,
+    Draft,
+}
+
+impl Module {
+    /// Name in the licensing service's routes.
+    fn name(self) -> &'static str {
+        match self {
+            Self::ExternalPlugins => "external_plugins",
+            Self::Draft => "draft",
+        }
+    }
 }
 
 // ── credential management ─────────────────────────────────────────────────────
@@ -256,23 +273,23 @@ impl LicenceAuthority for HttpLicenceAuthority {
             Err(_) => Err(LicenceError::Unavailable),
         }
     }
-    fn activate_external_plugins(&self, code: &str) -> Result<Receipt, LicenceError> {
-        self.module_request(Some(code))
+    fn activate_module(&self, module: Module, code: &str) -> Result<Receipt, LicenceError> {
+        self.module_request(module, Some(code))
     }
 
-    fn fetch_external_plugins(&self) -> Result<Receipt, LicenceError> {
-        self.module_request(None)
+    fn fetch_module(&self, module: Module) -> Result<Receipt, LicenceError> {
+        self.module_request(module, None)
     }
 }
 
 impl HttpLicenceAuthority {
-    fn module_request(&self, code: Option<&str>) -> Result<Receipt, LicenceError> {
+    fn module_request(&self, module: Module, code: Option<&str>) -> Result<Receipt, LicenceError> {
         let mut body = serde_json::json!({"deployment": self.deployment_id, "credential": self.credential.b64()});
         if let Some(code) = code {
             body["code"] = serde_json::json!(code);
         }
         let action = if code.is_some() { "activate" } else { "receipt" };
-        let url = format!("{}/v1/module/external_plugins/{action}", self.origin);
+        let url = format!("{}/v1/module/{}/{action}", self.origin, module.name());
         let mut response =
             self.agent.post(&url).header("Content-Type", "application/json").send(body.to_string()).map_err(|_| LicenceError::Unavailable)?;
         match response.status().as_u16() {

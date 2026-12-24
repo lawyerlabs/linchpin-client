@@ -54,6 +54,8 @@ tempfile = "3"
 ring = "0.17"
 # The admin pages run against the real plugin service in one test.
 linchpin-plugins-service = { path = "../../ee/services/plugins" }
+# The Draft pages run against the real Draft service.
+linchpin-draft-service = { path = "../../ee/services/draft" }
 linchpin-canlii-plugin = { path = "../../crates/canlii-plugin" }
 
 [[test]]

@@ -1,0 +1,603 @@
+//! Draft pages (ADR 0026) in front of the real Draft service. No network; synthetic data only.
+//!
+//! Auth and the plugin service are fakes. Apply starts a child program of the Draft service, so a
+//! fixed reply takes its place here. The Draft service has its own tests for Apply.
+
+use super::plugins::{ADA, encode, hidden, logs};
+use super::*;
+use axum::body::{Bytes, to_bytes};
+use linchpin_app::draft::{DraftExchange, DraftState, EditorFiles};
+use linchpin_app::share::{ForwardError, Reply, ShareForward, Upstream};
+use linchpin_auth_client::admission::{AdmissionError, DraftGrant, DraftOperation, LinkedOwner, OwnedGrant, Phase};
+use linchpin_draft_service::access::{Auth, PluginAccess, Plugins};
+use linchpin_draft_service::http::Service;
+use linchpin_draft_service::{ApplyRunner, Id, Store};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const BO: &str = "22222222222222222222222222222222";
+const TITLE: &str = "Synthetic Plaintiff One Inc.";
+const FORM: &str = "application/x-www-form-urlencoded";
+const JSON: &str = "application/json";
+
+struct World {
+    /// The person who is signed in to the browser.
+    person: Result<&'static str, fn() -> AuthError>,
+    /// Bo permits Ada to use Bo's documents.
+    linked: bool,
+    plugin: Option<PluginAccess>,
+    /// Calls whose path ends with this get no answer.
+    lost: Option<(&'static str, fn() -> ForwardError)>,
+    calls: Vec<(String, Value)>,
+}
+
+#[derive(Clone)]
+struct Fake(Arc<Mutex<World>>);
+
+impl DraftExchange for Fake {
+    fn delegate(&self, session: Secret) -> AuthResult<(Secret, String)> {
+        assert_eq!(session.expose(), SESSION);
+        let person = self.0.lock().unwrap().person.map_err(|error| error())?;
+        Ok((Secret::from_string(person.repeat(2)), person.to_owned()))
+    }
+}
+
+impl Auth for Fake {
+    fn check(&self, token: &Secret, _: DraftOperation, _: Phase, _: &str, owner: Option<&str>) -> Result<DraftGrant, AdmissionError> {
+        let user = token.expose()[..32].to_owned();
+        let other = owner.filter(|owner| *owner != user).map(str::to_owned);
+        if other.as_deref().is_some_and(|owner| !(self.0.lock().unwrap().linked && user == ADA && owner == BO)) {
+            return Err(AdmissionError::Denied);
+        }
+        Ok(OwnedGrant::new(Instant::now() + Duration::from_secs(20), user, "device".to_owned(), other, owner.map(str::to_owned)))
+    }
+    fn linked_owners(&self, token: &Secret) -> Result<Vec<LinkedOwner>, AdmissionError> {
+        let linked = self.0.lock().unwrap().linked && token.expose().starts_with(ADA);
+        Ok(if linked { vec![LinkedOwner { user_id: BO.to_owned(), display_name: "Bo <b>".to_owned() }] } else { vec![] })
+    }
+}
+
+impl Plugins for Fake {
+    fn access(&self, _: &Id) -> Option<PluginAccess> {
+        self.0.lock().unwrap().plugin
+    }
+}
+
+struct Wire {
+    world: Arc<Mutex<World>>,
+    service: axum::Router,
+}
+
+impl ShareForward for Wire {
+    fn forward(&self, request: Upstream) -> Result<Reply, ForwardError> {
+        let body = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+        let lost = {
+            let mut world = self.world.lock().unwrap();
+            world.calls.push((request.path.clone(), body));
+            world.lost.filter(|(end, _)| request.path.ends_with(end)).map(|(_, error)| error())
+        };
+        if let Some(error @ ForwardError::NotSent) = lost {
+            return Err(error);
+        }
+        if request.path.ends_with("/documents/apply") {
+            return Ok(Reply { status: 200, body: json!({"revision": 2}).to_string().into_bytes() });
+        }
+        let upstream = Request::post(&request.path)
+            .header(header::CONTENT_TYPE, request.content_type)
+            .header(header::AUTHORIZATION, format!("Bearer {}", request.bearer))
+            .body(Body::from(request.body))
+            .unwrap();
+        let reply = tokio::runtime::Handle::current().block_on(async {
+            let reply = self.service.clone().oneshot(upstream).await.unwrap();
+            let status = reply.status().as_u16();
+            Reply { status, body: to_bytes(reply.into_body(), usize::MAX).await.unwrap().to_vec() }
+        });
+        // The request arrived, and its answer did not.
+        lost.map_or(Ok(reply), Err)
+    }
+}
+
+struct Desk {
+    world: Arc<Mutex<World>>,
+    draft: Arc<DraftState>,
+    _dir: tempfile::TempDir,
+}
+
+struct Page {
+    status: StatusCode,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+}
+
+impl Page {
+    fn text(&self) -> &str {
+        std::str::from_utf8(&self.body).unwrap()
+    }
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+    fn header(&self, name: &str) -> &str {
+        self.headers.get(name).map_or("", |v| v.to_str().unwrap())
+    }
+    #[track_caller]
+    fn says(&self, status: u16, words: &str) {
+        assert_eq!(self.status.as_u16(), status, "{}", self.text());
+        assert!(self.text().contains(words), "no {words:?} in {}", self.text());
+    }
+}
+
+const ACTIVE: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: true });
+const EXPIRED: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: false });
+const NO_ACCESS: Option<PluginAccess> = Some(PluginAccess { access: false, licence_active: true });
+
+/// A small editor bundle.
+fn bundle(dir: &std::path::Path) -> EditorFiles {
+    std::fs::create_dir_all(dir).unwrap();
+    let files: Vec<Value> = ["editor-1.js.br", "editor-1_bg.wasm.br"]
+        .iter()
+        .map(|name| {
+            std::fs::write(dir.join(name), name).unwrap();
+            let sha256: String = Sha256::digest(name).iter().map(|b| format!("{b:02x}")).collect();
+            json!({"path": name, "bytes": name.len(), "sha256": sha256})
+        })
+        .collect();
+    let list = json!({"format": "linchpin-editor/v1", "commit": "c", "js": "editor-1.js", "wasm": "editor-1_bg.wasm", "files": files});
+    std::fs::write(dir.join("assets.json"), list.to_string()).unwrap();
+    EditorFiles::load(dir).unwrap()
+}
+
+impl Desk {
+    fn new(editor: bool) -> Self {
+        logs();
+        let dir = tempfile::tempdir().unwrap();
+        let world = Arc::new(Mutex::new(World { person: Ok(ADA), linked: false, plugin: ACTIVE, lost: None, calls: vec![] }));
+        let fake = Fake(world.clone());
+        let store = Store::open(&dir.path().join("state")).unwrap();
+        let apply = ApplyRunner::new("/nonexistent".into(), Duration::from_secs(1), Duration::from_secs(1));
+        let service = Service::new(store, fake.clone(), fake.clone(), "lps_00000000000000000000000000000001".to_owned(), apply);
+        let wire = Wire { world: world.clone(), service: linchpin_draft_service::http::routes(Arc::new(service)) };
+        let editor = editor.then(|| bundle(&dir.path().join("editor")));
+        let draft = Arc::new(DraftState::new(Arc::new(fake), Arc::new(wire), editor).unwrap());
+        Self { world, draft, _dir: dir }
+    }
+    fn world(&self) -> std::sync::MutexGuard<'_, World> {
+        self.world.lock().unwrap()
+    }
+    fn calls(&self, end: &str) -> Vec<Value> {
+        self.world().calls.iter().filter(|(path, _)| path.ends_with(end)).map(|(_, body)| body.clone()).collect()
+    }
+    async fn ask(&self, method: &str, uri: &str, body: String, headers: &[(&str, &str)]) -> Page {
+        ask(AppState { draft: Some(self.draft.clone()), ..make_staff_state() }, method, uri, body, headers).await
+    }
+    async fn get(&self, uri: &str) -> Page {
+        self.ask("GET", uri, String::new(), &SIGNED_IN).await
+    }
+    async fn post(&self, uri: &str, fields: &[(&str, &str)]) -> Page {
+        self.post_form(uri, form(fields)).await
+    }
+    async fn post_form(&self, uri: &str, body: String) -> Page {
+        self.ask("POST", uri, body, &[SIGNED_IN[0], SIGNED_IN[1], ("origin", ORIGIN), ("content-type", FORM)]).await
+    }
+    async fn api(&self, call: &str, person: &str, kind: &str, body: String) -> Page {
+        let headers = [SIGNED_IN[0], SIGNED_IN[1], ("origin", ORIGIN), ("content-type", kind), ("x-linchpin-person", person)];
+        self.ask("POST", &format!("/app/draft/api/{call}"), body, &headers).await
+    }
+    /// The body of a filled proceeding form.
+    async fn proceeding_form(&self, owner: &str, action: &str) -> String {
+        let blank = self.post("/app/draft/proceeding", &[("owner", owner)]).await;
+        blank.says(200, "New proceeding");
+        format!(
+            "{}&{}",
+            form(&[("owner", owner), ("id", ""), ("revision", ""), ("once", &hidden(blank.text(), "once")), ("do", action)]),
+            fixture_form()
+        )
+    }
+    /// Saves a proceeding, and gives its ID.
+    async fn proceeding(&self, owner: &str) -> String {
+        let body = self.proceeding_form(owner, "start").await;
+        let saved = self.post_form("/app/draft/proceeding/save", body).await;
+        saved.says(200, "The proceeding is saved.");
+        after(saved.text(), "name=\"proceeding\"><option value=\"")[..32].to_owned()
+    }
+    /// The first page of a new document, and the body of its create form.
+    async fn create_form(&self, owner: &str, proceeding: &str) -> String {
+        let slug = self.draft.release.offered().next().unwrap().template.slug.clone();
+        let start = [("owner", owner), ("proceeding", proceeding), ("template", slug.as_str())];
+        let first = self.post("/app/draft/new", &[&start[..], &[("do", "continue")]].concat()).await;
+        first.says(200, "Suggested paragraphs");
+        let (revision, once) = (hidden(first.text(), "revision"), hidden(first.text(), "once"));
+        let sent = [&start[..], &[("revision", &revision), ("once", &once)]].concat();
+        let review = self.post("/app/draft/new", &[&sent[..], &[("do", "review")]].concat()).await;
+        review.says(200, "Create document");
+        assert!(self.calls("documents/create").is_empty());
+        form(&[&sent[..], &[("do", "create")]].concat())
+    }
+    /// Creates a document, and gives its editor page.
+    async fn document(&self, owner: &str) -> Page {
+        let proceeding = self.proceeding(owner).await;
+        let body = self.create_form(owner, &proceeding).await;
+        let page = self.post_form("/app/draft/new", body).await;
+        page.says(200, "id=\"draft-editor\"");
+        page
+    }
+}
+
+const COOKIE: &str = "__Host-auth-session=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const SIGNED_IN: [(&str, &str); 2] = [("host", HOST), ("cookie", COOKIE)];
+const ORIGIN: &str = "https://firm.example.ts.net";
+
+async fn ask(state: AppState, method: &str, uri: &str, body: String, headers: &[(&str, &str)]) -> Page {
+    let mut request = Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = routes(state).oneshot(request.body(Body::from(body)).unwrap()).await.unwrap();
+    let (status, headers) = (response.status(), response.headers().clone());
+    Page { status, headers, body: to_bytes(response.into_body(), usize::MAX).await.unwrap() }
+}
+
+fn form(fields: &[(&str, &str)]) -> String {
+    fields.iter().map(|(name, value)| format!("{name}={}", encode(value))).collect::<Vec<_>>().join("&")
+}
+
+fn after<'a>(text: &'a str, mark: &str) -> &'a str {
+    &text[text.find(mark).unwrap_or_else(|| panic!("no {mark:?} in {text}")) + mark.len()..]
+}
+
+/// The value of an attribute of the editor.
+fn data<'a>(page: &'a Page, name: &str) -> &'a str {
+    after(page.text(), &format!(" data-{name}=\"")).split('"').next().unwrap()
+}
+
+/// The proceeding fixture of the contract, as the form sends it.
+fn fixture_form() -> String {
+    fn put(name: &str, value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::String(text) => out.push(format!("{name}={}", encode(text))),
+            Value::Array(rows) => rows.iter().enumerate().for_each(|(i, row)| put(&format!("{name}.{i}"), row, out)),
+            Value::Object(party) if party.contains_key("side") => {
+                let side = party["side"].as_str().unwrap();
+                let text = party.get("name").map_or(side.to_owned(), |name| format!("{side}:{}", name.as_str().unwrap()));
+                out.push(format!("{name}={}", encode(&text)));
+            }
+            Value::Object(cells) => cells.iter().for_each(|(key, cell)| put(&format!("{name}.{key}"), cell, out)),
+            _ => panic!("{name}"),
+        }
+    }
+    let values: Value = serde_json::from_str(include_str!("../../../../linchpin/contracts/draft/fixtures/proceeding.json")).unwrap();
+    let mut out = vec![];
+    values.as_object().unwrap().iter().for_each(|(key, value)| put(&format!("p.{key}"), value, &mut out));
+    out.join("&")
+}
+
+/// Every address that takes a form, with a body that it accepts.
+fn forms(id: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("/app/draft", form(&[("owner", ADA)])),
+        ("/app/draft/proceeding", form(&[("owner", ADA)])),
+        ("/app/draft/proceeding/save", form(&[("owner", ADA), ("id", ""), ("revision", ""), ("once", ""), ("do", "save")])),
+        ("/app/draft/new", form(&[("owner", ADA), ("proceeding", id), ("template", "x"), ("do", "continue")])),
+        ("/app/draft/open", form(&[("id", id)])),
+        ("/app/draft/version", form(&[("id", id), ("version", "1")])),
+        ("/app/draft/download", form(&[("id", id), ("revision", "1"), ("name", "x")])),
+        ("/app/draft/delete", form(&[("kind", "document"), ("id", id)])),
+        ("/app/draft/delete/confirm", form(&[("kind", "document"), ("id", id), ("owner", ADA), ("confirm", "x")])),
+        ("/app/draft/recover", form(&[("kind", "document"), ("id", id), ("owner", ADA)])),
+    ]
+}
+
+#[tokio::test]
+async fn each_page_needs_the_host_a_session_the_origin_and_draft_access() {
+    let desk = Desk::new(true);
+    let id = data(&desk.document(ADA).await, "id").to_owned();
+    desk.world().calls.clear();
+    let state = || AppState { draft: Some(desk.draft.clone()), ..make_staff_state() };
+    for (uri, body) in forms(&id) {
+        let ask = |headers: Vec<(&'static str, &'static str)>| ask(state(), "POST", uri, body.clone(), headers.leak());
+        let (host, cookie, origin, kind) = (("host", HOST), ("cookie", COOKIE), ("origin", ORIGIN), ("content-type", FORM));
+        assert_eq!(ask(vec![("host", "other.example"), cookie, origin, kind]).await.status, StatusCode::MISDIRECTED_REQUEST, "{uri}");
+        assert_eq!(ask(vec![host, origin, kind]).await.status, StatusCode::UNAUTHORIZED, "{uri}");
+        assert_eq!(ask(vec![host, cookie, kind]).await.status, StatusCode::FORBIDDEN, "{uri}");
+        assert_eq!(ask(vec![host, cookie, ("origin", "https://evil.example"), kind]).await.status, StatusCode::FORBIDDEN, "{uri}");
+    }
+    assert!(desk.world().calls.is_empty(), "nothing reached the Draft service");
+
+    let all: Vec<_> = forms(&id).into_iter().chain([("", String::new())]).collect();
+    let cases: [(Result<&str, fn() -> AuthError>, Option<PluginAccess>, u16); 5] = [
+        (Err(|| AuthError::Rejected), ACTIVE, 401),
+        (Err(|| AuthError::Denied), ACTIVE, 403),
+        (Err(|| AuthError::Unavailable), ACTIVE, 503),
+        (Ok(ADA), NO_ACCESS, 403),
+        (Ok(ADA), None, 503),
+    ];
+    for (person, plugin, status) in cases {
+        for (uri, body) in &all {
+            desk.world().person = person;
+            desk.world().plugin = plugin;
+            let page = if uri.is_empty() { desk.get("/app/draft").await } else { desk.post_form(uri, body.clone()).await };
+            assert_eq!(page.status.as_u16(), status, "{uri}");
+            assert!(!page.text().contains("Synthetic"), "{uri}");
+        }
+    }
+    // Only the access question was asked.
+    assert!(desk.world().calls.iter().all(|(path, _)| path.ends_with("/owners")));
+
+    let off = ask(make_staff_state(), "GET", "/app/draft", String::new(), &SIGNED_IN).await;
+    assert_eq!(off.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn another_person_gets_nothing_of_a_document() {
+    let desk = Desk::new(true);
+    let page = desk.document(ADA).await;
+    let (id, tag) = (data(&page, "id").to_owned(), data(&page, "person").to_owned());
+    desk.world().person = Ok(BO);
+    for (uri, body) in forms(&id) {
+        let seen = desk.post_form(uri, body).await;
+        assert!(!seen.status.is_success() && !seen.text().contains("Synthetic"), "{uri} {}", seen.status);
+    }
+    let list = desk.get("/app/draft").await;
+    list.says(200, "There are no documents.");
+    assert!(!list.text().contains(&id));
+    // A tab that Ada left open does nothing for Bo.
+    let before = desk.world().calls.len();
+    let seen = desk.api("open", &tag, JSON, json!({"id": id, "version": null, "read_only": false}).to_string()).await;
+    seen.says(403, "other_person");
+    assert_eq!(desk.world().calls.len(), before);
+}
+
+#[tokio::test]
+async fn a_draft_link_opens_the_documents_of_that_owner_only() {
+    let desk = Desk::new(true);
+    desk.world().person = Ok(BO);
+    let id = data(&desk.document(BO).await, "id").to_owned();
+    desk.world().person = Ok(ADA);
+    desk.post("/app/draft", &[("owner", BO)]).await.says(400, "Draft did not accept the request.");
+    desk.world().linked = true;
+    let list = desk.post("/app/draft", &[("owner", BO)]).await;
+    list.says(200, TITLE);
+    assert!(list.text().contains("Bo &lt;b&gt;") && !list.text().contains("Bo <b>"));
+    desk.post("/app/draft/open", &[("id", &id)]).await.says(200, "id=\"draft-editor\"");
+    assert!(!desk.get("/app/draft").await.text().contains(&id), "Ada's own list stays separate");
+}
+
+#[tokio::test]
+async fn the_menu_shows_draft_only_to_people_who_can_use_it() {
+    let link = "href=\"/app/draft\"";
+    let desk = Desk::new(true);
+    assert_eq!(desk.get("/app/").await.text().matches(link).count(), 2, "the menu and the home task");
+    // The answer is kept for a short time, so a page does not ask again.
+    let asked = desk.calls("/owners").len();
+    desk.get("/app/profile").await.says(200, link);
+    assert_eq!(desk.calls("/owners").len(), asked);
+    // A Draft page asks again and corrects the menu.
+    desk.world().plugin = NO_ACCESS;
+    assert_eq!(desk.get("/app/draft").await.status, StatusCode::FORBIDDEN);
+    assert!(!desk.get("/app/").await.text().contains(link));
+
+    for lost in [|| ForwardError::NotSent, || ForwardError::Unknown] as [fn() -> ForwardError; 2] {
+        let desk = Desk::new(true);
+        desk.world().lost = Some(("", lost));
+        let home = desk.get("/app/").await;
+        assert_eq!(home.status, StatusCode::OK, "Draft must not stop another page");
+        assert!(!home.text().contains(link));
+    }
+}
+
+#[tokio::test]
+async fn a_repeated_form_creates_one_item_and_the_way_out_works() {
+    let desk = Desk::new(true);
+    let body = desk.proceeding_form(ADA, "save").await;
+    desk.post_form("/app/draft/proceeding/save", body.clone()).await.says(200, "The proceeding is saved.");
+    desk.post_form("/app/draft/proceeding/save", body).await.says(200, "This was already saved.");
+    assert_eq!(desk.calls("proceedings/create").len(), 1);
+
+    let proceeding = desk.proceeding(ADA).await;
+    let body = desk.create_form(ADA, &proceeding).await;
+    let page = desk.post_form("/app/draft/new", body.clone()).await;
+    let id = data(&page, "id").to_owned();
+    desk.post_form("/app/draft/new", body).await.says(200, "This was already saved.");
+    assert_eq!(desk.calls("documents/create").len(), 1);
+
+    let ask = desk.post("/app/draft/delete", &[("kind", "document"), ("id", &id)]).await;
+    ask.says(200, "You can recover it for 30 days.");
+    assert!(desk.calls("documents/delete").is_empty(), "the first page changes nothing");
+    let confirm = hidden(ask.text(), "confirm");
+    let item = [("kind", "document"), ("id", id.as_str()), ("owner", ADA)];
+    let sure = [&item[..], &[("confirm", confirm.as_str())]].concat();
+    desk.post("/app/draft/delete/confirm", &sure).await.says(200, "Deleted items");
+    desk.post("/app/draft/delete/confirm", &sure).await.says(409, "Nothing was changed by this request.");
+    assert_eq!(desk.calls("documents/delete").len(), 1);
+    let back = desk.post("/app/draft/recover", &item).await;
+    back.says(200, "The item is recovered.");
+    assert!(!back.text().contains("Deleted items</summary>"));
+}
+
+#[tokio::test]
+async fn wrong_values_and_a_newer_proceeding_keep_what_staff_typed() {
+    let desk = Desk::new(true);
+    let body = desk.proceeding_form(ADA, "save").await;
+    let wrong = body.replace("p.lawyer_for=first", "p.lawyer_for=neither");
+    assert_ne!(wrong, body);
+    assert_eq!(desk.post_form("/app/draft/proceeding/save", wrong).await.status, StatusCode::BAD_REQUEST);
+    let long = format!("{}&p.first_parties.2={}", body, "x".repeat(5000));
+    let seen = desk.post_form("/app/draft/proceeding/save", long).await;
+    seen.says(422, "This text is too long.");
+    assert!(seen.text().contains(TITLE) && seen.text().contains("data-unsaved"));
+    assert!(desk.calls("proceedings/create").is_empty());
+
+    let id = desk.proceeding(ADA).await;
+    let change = form(&[("owner", ADA), ("id", &id), ("revision", "1"), ("once", ""), ("do", "save")]) + "&" + &fixture_form();
+    desk.post_form("/app/draft/proceeding/save", change.clone()).await.says(200, "The proceeding is saved.");
+    let late = desk.post_form("/app/draft/proceeding/save", change).await;
+    late.says(409, "Someone changed this proceeding after you opened it. Nothing was saved.");
+    assert!(late.text().contains(TITLE));
+    // The kept values can become a new proceeding.
+    assert!(!hidden(late.text(), "once").is_empty() && hidden(late.text(), "id") == id);
+}
+
+#[tokio::test]
+async fn an_unknown_result_is_never_called_a_failure_or_sent_twice() {
+    let desk = Desk::new(true);
+    let proceeding = desk.proceeding(ADA).await;
+    let body = desk.create_form(ADA, &proceeding).await;
+    // Nothing was sent: the same form can go again.
+    desk.world().lost = Some(("documents/create", || ForwardError::NotSent));
+    desk.post_form("/app/draft/new", body.clone()).await.says(503, "Nothing was changed.");
+    // It was sent: the person looks at the list, and the form does not go again.
+    desk.world().lost = Some(("documents/create", || ForwardError::Unknown));
+    let seen = desk.post_form("/app/draft/new", body.clone()).await;
+    seen.says(502, "Linchpin cannot confirm the result.");
+    assert!(!seen.text().contains("Nothing was changed"));
+    desk.world().lost = None;
+    desk.post_form("/app/draft/new", body).await.says(200, "This was already saved.");
+    assert_eq!(desk.calls("documents/create").len(), 2);
+}
+
+#[tokio::test]
+async fn an_expired_licence_leaves_read_download_delete_and_recover() {
+    let desk = Desk::new(true);
+    let page = desk.document(ADA).await;
+    let (id, tag) = (data(&page, "id").to_owned(), data(&page, "person").to_owned());
+    page.says(200, "id=\"draft-apply\"");
+    let proceeding = desk.proceeding(ADA).await;
+    desk.world().plugin = EXPIRED;
+    let words = "The Draft licence of your firm is not active.";
+    let list = desk.get("/app/draft").await;
+    list.says(200, words);
+    assert!(list.text().contains(TITLE) && !list.text().contains("/app/draft/new") && !list.text().contains("New proceeding"));
+    let open = desk.post("/app/draft/open", &[("id", &id)]).await;
+    open.says(200, words);
+    assert_eq!(data(&open, "read-only"), "true");
+    for absent in ["id=\"draft-apply\"", "id=\"draft-save\"", "share_word", "data-draft-restore"] {
+        assert!(!open.text().contains(absent), "{absent}");
+    }
+    let file = desk.post("/app/draft/download", &[("id", &id), ("revision", "1"), ("name", "A")]).await;
+    assert!(file.status.is_success() && file.body.starts_with(b"PK"));
+    let start = [("owner", ADA), ("proceeding", proceeding.as_str()), ("template", "x"), ("do", "continue")];
+    desk.post("/app/draft/new", &start).await.says(403, words);
+    desk.post("/app/draft/proceeding", &[("owner", ADA)]).await.says(403, words);
+    desk.api("copy", &tag, JSON, json!({"id": id, "revision": 1, "docx": "UEs="}).to_string()).await.says(403, "licence_inactive");
+    let item = [("kind", "document"), ("id", id.as_str()), ("owner", ADA)];
+    let confirm = hidden(desk.post("/app/draft/delete", &item[..2]).await.text(), "confirm");
+    desk.post("/app/draft/delete/confirm", &[&item[..], &[("confirm", &confirm)]].concat()).await.says(200, "The item is deleted.");
+    desk.post("/app/draft/recover", &item).await.says(200, "The item is recovered.");
+}
+
+#[tokio::test]
+async fn the_editor_calls_save_apply_and_report_a_conflict() {
+    let desk = Desk::new(true);
+    let page = desk.document(ADA).await;
+    let (id, tag) = (data(&page, "id").to_owned(), data(&page, "person").to_owned());
+    assert_eq!((data(&page, "js"), data(&page, "wasm"), data(&page, "revision")), ("editor-1.js", "editor-1_bg.wasm", "1"));
+    let open = desk.api("open", &tag, JSON, json!({"id": id, "version": null, "read_only": false}).to_string()).await.json();
+    let save = json!({"id": id, "revision": 1, "kind": "manual", "docx": open["docx"]}).to_string();
+    let saved = desk.api("save", &tag, JSON, save.clone()).await;
+    assert_eq!((saved.status, saved.json()["revision"].clone()), (StatusCode::OK, json!(2)));
+    assert_eq!(saved.header("cache-control"), "no-store");
+    let late = desk.api("save", &tag, JSON, save).await;
+    assert_eq!((late.status, late.json()["error"].clone()), (StatusCode::CONFLICT, json!("conflict")));
+    // The first version is in the list now, and has its own page and file.
+    let old = desk.post("/app/draft/version", &[("id", &id), ("version", "1")]).await;
+    old.says(200, "Version 1. You can read it.");
+    assert_eq!((data(&old, "version"), data(&old, "read-only")), ("1", "true"));
+    let file = desk.post("/app/draft/download", &[("id", &id), ("revision", "2"), ("version", "1"), ("name", "A/../b")]).await;
+    assert_eq!(
+        file.header("content-disposition"),
+        "attachment; filename=\"A .. b - version 1.docx\"; filename*=UTF-8''A%20..%20b%20-%20version%201.docx"
+    );
+    desk.post("/app/draft/download", &[("id", &id), ("revision", "1"), ("name", "A")]).await.says(409, "There is a newer version");
+
+    let fields = |more: &str| {
+        let template = desk.draft.release.offered().next().unwrap();
+        let version = template.template.version.to_string();
+        form(&[("id", &id), ("revision", "2"), ("template", &template.template.slug), ("template_version", &version), ("do", "refresh")])
+            + "&"
+            + &fixture_form()
+            + more
+    };
+    let wrong = desk.api("apply", &tag, FORM, fields(&format!("&p.first_parties.2={}", "x".repeat(5000)))).await;
+    assert_eq!((wrong.status, wrong.json()["error"].clone()), (StatusCode::UNPROCESSABLE_ENTITY, json!("values")));
+    assert_eq!(wrong.json()["field"], "f-p.first_parties.2");
+    assert_eq!(desk.api("apply", &tag, FORM, fields("&d.not_a_field=1")).await.status, StatusCode::BAD_REQUEST);
+    assert!(desk.calls("documents/apply").is_empty());
+    assert!(desk.api("panels", &tag, FORM, fields("")).await.json()["shared"].as_str().unwrap().contains(TITLE));
+    assert_eq!(desk.api("apply", &tag, FORM, fields("")).await.json(), json!({"revision": 2}));
+    let sent = &desk.calls("documents/apply")[0];
+    let fixture: Value = serde_json::from_str(include_str!("../../../../linchpin/contracts/draft/fixtures/proceeding.json")).unwrap();
+    assert_eq!((&sent["id"], &sent["revision"], &sent["proceeding"]), (&json!(id), &json!(2), &fixture));
+
+    desk.world().lost = Some(("documents/save", || ForwardError::Unknown));
+    let unsure = desk.api("save", &tag, JSON, "{}".to_owned()).await;
+    assert_eq!((unsure.status, unsure.json()["error"].clone()), (StatusCode::BAD_GATEWAY, json!("outcome_unknown")));
+    assert_eq!(desk.api("save", &tag, FORM, String::new()).await.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(desk.api("owners", &tag, JSON, "{}".to_owned()).await.status, StatusCode::NOT_FOUND);
+    let no_origin = [SIGNED_IN[0], SIGNED_IN[1], ("content-type", JSON), ("x-linchpin-person", tag.as_str())];
+    desk.ask("POST", "/app/draft/api/save", "{}".to_owned(), &no_origin).await.says(403, "forbidden_origin");
+}
+
+#[tokio::test]
+async fn no_address_header_or_log_line_has_an_id_or_client_text() {
+    let desk = Desk::new(true);
+    let first = desk.document(ADA).await;
+    let id = data(&first, "id").to_owned();
+    let proceeding = desk.proceeding(ADA).await;
+    let mut pages = vec![first, desk.get("/app/draft").await, desk.post("/app/draft/proceeding", &[("id", &proceeding)]).await];
+    for (uri, body) in forms(&id) {
+        pages.push(desk.post_form(uri, body).await);
+        if uri != "/app/draft" {
+            let get = desk.get(uri).await;
+            assert!(matches!(get.status.as_u16(), 404 | 405), "{uri} opens only from a form");
+        }
+    }
+    for page in &pages {
+        let headers = format!("{:?}", page.headers);
+        for secret in [id.as_str(), &proceeding, "Synthetic", ADA] {
+            assert!(!headers.contains(secret), "{headers}");
+        }
+        let Ok(text) = std::str::from_utf8(&page.body) else { continue };
+        for attribute in ["href=\"", "action=\"", "src=\""] {
+            for address in text.split(attribute).skip(1).map(|rest| rest.split('"').next().unwrap()) {
+                assert!(!address.contains(&id) && !address.contains(&proceeding), "{address}");
+            }
+        }
+    }
+    let log = logs().lock().unwrap();
+    for secret in [id.as_str(), &proceeding, TITLE] {
+        assert!(!log.contains(secret));
+    }
+}
+
+#[tokio::test]
+async fn editor_files_are_checked_code_and_the_word_file_does_not_need_them() {
+    let desk = Desk::new(true);
+    let file =
+        |uri: &'static str, coding: &'static str| desk.ask("GET", uri, String::new(), vec![("host", HOST), ("accept-encoding", coding)].leak());
+    let js = file("/app/draft/editor/editor-1.js", "gzip, br").await;
+    assert_eq!((js.status, js.text()), (StatusCode::OK, "editor-1.js.br"));
+    assert_eq!((js.header("content-encoding"), js.header("vary")), ("br", "accept-encoding"));
+    assert_eq!(js.header("cache-control"), "public, max-age=31536000, immutable");
+    assert_eq!(file("/app/draft/editor/editor-1_bg.wasm", "br").await.header("content-type"), "application/wasm");
+    assert_eq!(file("/app/draft/editor/editor-1.js", "gzip").await.status, StatusCode::NOT_ACCEPTABLE);
+    for path in ["/app/draft/editor/assets.json", "/app/draft/editor/editor-1.js.br", "/app/draft/editor/../state/key"] {
+        assert_eq!(file(path, "br").await.status, StatusCode::NOT_FOUND, "{path}");
+    }
+    for script in ["/app/draft/page.js", "/app/draft/form.js"] {
+        let seen = file(script, "br").await;
+        assert_eq!((seen.status, seen.header("cache-control")), (StatusCode::OK, "no-cache"));
+        assert_eq!(ask(make_staff_state(), "GET", script, String::new(), &SIGNED_IN).await.status, StatusCode::NOT_FOUND);
+    }
+    // The browser's stored copy of the app has no part of Draft.
+    let worker = include_str!("../../assets/sw.js");
+    assert!(!worker.contains("/app/draft"));
+
+    let desk = Desk::new(false);
+    let page = desk.document(ADA).await;
+    assert_eq!(data(&page, "js"), "");
+    let word = [("id", data(&page, "id")), ("revision", "1"), ("name", "A")];
+    let word = desk.post("/app/draft/download", &word).await;
+    assert!(word.body.starts_with(b"PK"));
+    assert_eq!(word.header("cache-control"), "no-store");
+}
