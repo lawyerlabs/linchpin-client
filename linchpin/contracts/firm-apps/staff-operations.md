@@ -72,6 +72,41 @@ owner's Auth user ID) in addition to `user_id` (the caller). Both
 parties are recorded in the `member_link_used` audit event along with
 the link row ID and the granting administrator's user ID.
 
+### `linchpin:draft:staff`
+
+| Operation | Kind | Target type | `auth_user_id` required? | Missing owner returns | Phases |
+|---|---|---|---|---|---|
+| `draft.document.create` | mutation | `draft_document` | no at Admission; yes at Effect/Disclosure | `invalid_target` | Admission, Effect, Disclosure |
+| `draft.document.save` | mutation | `draft_document` | yes (every phase) | `invalid_target` | Admission, Effect, Disclosure |
+| `draft.document.read` | read | `draft_document` | yes (every phase) | `invalid_target` | Admission, Disclosure |
+| `draft.document.list` | read | `draft_installation` | yes (every phase) | `invalid_target` | Admission, Disclosure |
+| `draft.document.export` | read | `draft_document` | yes (every phase) | `invalid_target` | Admission, Disclosure |
+| `draft.document.delete` | mutation | `draft_document` | yes (every phase) | `invalid_target` | Admission, Effect, Disclosure |
+| `draft.document.recover` | mutation | `draft_document` | yes (every phase) | `invalid_target` | Admission, Effect, Disclosure |
+| `draft.proceeding.create` | mutation | `draft_proceeding` | no at Admission; yes at Effect/Disclosure | `invalid_target` | Admission, Effect, Disclosure |
+| `draft.proceeding.save` | mutation | `draft_proceeding` | yes (every phase) | `invalid_target` | Admission, Effect, Disclosure |
+| `draft.proceeding.read` | read | `draft_proceeding` | yes (every phase) | `invalid_target` | Admission, Disclosure |
+| `draft.proceeding.list` | read | `draft_installation` | yes (every phase) | `invalid_target` | Admission, Disclosure |
+| `draft.proceeding.delete` | mutation | `draft_proceeding` | yes (every phase) | `invalid_target` | Admission, Effect, Disclosure |
+
+Owner, phase and link rules are exactly those of `sign.draft.*`: `create`
+operations do not need an owner at Admission and require it at Effect and
+Disclosure; every other operation requires the owner in every phase. The list
+operations name the installation as their target; the owner identifies whose
+documents or proceedings are listed.
+
+**Draft-link rule (policy v5):** a Draft link is stored apart from Sign
+member links (`draft_links`, schema v11) and satisfies only
+`linchpin:draft:staff` operations. A Sign link never satisfies a draft
+operation and a Draft link never satisfies a sign operation. The same
+one-way, non-transitive, revocable, both-members-active, no-implicit-
+administrator rules apply. Use of a Draft link writes a `draft_link_used`
+audit event (same shape as `member_link_used`) identifying the Draft product.
+Granting a Draft link through the browser page warns, before confirmation,
+that it opens ALL of the owner's client files and that access is not by
+matter. Link grant, revoke and list accept an explicit `product` value
+(`sign` or `draft`); a request without the value keeps the Sign meaning.
+
 ### `linchpin:share:staff`
 
 | Operation | Kind | Target type | Phases |
@@ -122,6 +157,9 @@ administrator; that restriction is lifted for staff audiences by #285.
 
 Policy version 3 (#278) adds the member-link rule for `sign.draft.*`
 and other owned Sign operations. Callers accept versions 1 to 3.
+
+Policy version 5 adds the `linchpin:draft:staff` audience and the separate
+Draft-link rule. Callers accept versions 1 to 5.
 
 The Sign submission operations `sign.submission.send` and
 `sign.submission.read` are self-owned in every phase. Auth admits them

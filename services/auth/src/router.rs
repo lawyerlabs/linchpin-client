@@ -773,13 +773,32 @@ async fn admin_mutate(browser: &Browser, path: &str, headers: &HeaderMap, bytes:
                 return StatusCode::BAD_REQUEST.into_response();
             };
             let grant = path.ends_with("/grant");
+            let draft = match field(bytes, "product").as_deref() {
+                None | Some("sign") => false,
+                Some("draft") => true,
+                Some(_) => return StatusCode::BAD_REQUEST.into_response(),
+            };
             let result = if grant {
-                browser.store(move |s| s.grant_member_link(ActorProof::Browser { token: &token, csrf: &csrf }, &caller, &owner)).await
+                if draft {
+                    browser.store(move |s| s.grant_draft_link(ActorProof::Browser { token: &token, csrf: &csrf }, &caller, &owner)).await
+                } else {
+                    browser.store(move |s| s.grant_member_link(ActorProof::Browser { token: &token, csrf: &csrf }, &caller, &owner)).await
+                }
+            } else if draft {
+                browser.store(move |s| s.revoke_draft_link(ActorProof::Browser { token: &token, csrf: &csrf }, &caller, &owner)).await
             } else {
                 browser.store(move |s| s.revoke_member_link(ActorProof::Browser { token: &token, csrf: &csrf }, &caller, &owner)).await
             };
             match result {
-                Ok(()) => if grant { "Access link granted." } else { "Access link revoked." }.into_response(),
+                Ok(()) => {
+                    if grant && draft {
+                        "Draft access link granted. This opens ALL of the owner's client files; access is not by matter.".into_response()
+                    } else if grant {
+                        "Access link granted.".into_response()
+                    } else {
+                        "Access link revoked.".into_response()
+                    }
+                }
                 Err(AuthError::NotAuthorized) => StatusCode::FORBIDDEN.into_response(),
                 Err(AuthError::UserNotFound) => StatusCode::NOT_FOUND.into_response(),
                 Err(AuthError::SelfLink) => (StatusCode::BAD_REQUEST, "A member cannot be linked to themselves.").into_response(),
@@ -1499,6 +1518,8 @@ struct MembersDevice {
 struct MembersOwner {
     session_token: String,
     owner_id: String,
+    #[serde(default)]
+    product: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1521,6 +1542,17 @@ struct MembersLink {
     session_token: String,
     caller_id: String,
     owner_id: String,
+    #[serde(default)]
+    product: Option<String>,
+}
+
+/// `product` absent or "sign" keeps the Sign meaning; "draft" selects Draft links.
+fn link_is_draft(product: Option<&str>) -> Result<bool, Option<AuthError>> {
+    match product {
+        None | Some("sign") => Ok(false),
+        Some("draft") => Ok(true),
+        Some(_) => Err(Some(AuthError::InvalidRequest)),
+    }
 }
 
 fn members_request<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Option<AuthError>> {
@@ -1644,7 +1676,12 @@ async fn members_operation(browser: &Members<'_>, operation: &str, bytes: &[u8])
         }
         "links" => {
             let r: MembersOwner = members_request(bytes)?;
-            let links = browser.store(move |s| s.list_member_links(ActorProof::Service { session_token: &r.session_token }, &r.owner_id)).await?;
+            let draft = link_is_draft(r.product.as_deref())?;
+            let links = if draft {
+                browser.store(move |s| s.list_draft_links(ActorProof::Service { session_token: &r.session_token }, &r.owner_id)).await?
+            } else {
+                browser.store(move |s| s.list_member_links(ActorProof::Service { session_token: &r.session_token }, &r.owner_id)).await?
+            };
             let links: Vec<_> = links
                 .iter()
                 .map(|(id, name, email, at)| serde_json::json!({ "caller_id": id, "display_name": name, "email": email, "created_at": at }))
@@ -1676,12 +1713,30 @@ async fn members_operation(browser: &Members<'_>, operation: &str, bytes: &[u8])
         }
         "links/grant" => {
             let r: MembersLink = members_request(bytes)?;
-            browser.store(move |s| s.grant_member_link(ActorProof::Service { session_token: &r.session_token }, &r.caller_id, &r.owner_id)).await?;
+            let draft = link_is_draft(r.product.as_deref())?;
+            if draft {
+                browser
+                    .store(move |s| s.grant_draft_link(ActorProof::Service { session_token: &r.session_token }, &r.caller_id, &r.owner_id))
+                    .await?;
+            } else {
+                browser
+                    .store(move |s| s.grant_member_link(ActorProof::Service { session_token: &r.session_token }, &r.caller_id, &r.owner_id))
+                    .await?;
+            }
             no_content()
         }
         "links/revoke" => {
             let r: MembersLink = members_request(bytes)?;
-            browser.store(move |s| s.revoke_member_link(ActorProof::Service { session_token: &r.session_token }, &r.caller_id, &r.owner_id)).await?;
+            let draft = link_is_draft(r.product.as_deref())?;
+            if draft {
+                browser
+                    .store(move |s| s.revoke_draft_link(ActorProof::Service { session_token: &r.session_token }, &r.caller_id, &r.owner_id))
+                    .await?;
+            } else {
+                browser
+                    .store(move |s| s.revoke_member_link(ActorProof::Service { session_token: &r.session_token }, &r.caller_id, &r.owner_id))
+                    .await?;
+            }
             no_content()
         }
         _ => StatusCode::NOT_FOUND.into_response(),

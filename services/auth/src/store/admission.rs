@@ -26,7 +26,7 @@ const RETENTION: i64 = 86_400;
 /// Live service credentials per binding: one in use, one for rotation.
 const CREDENTIALS_PER_BINDING: i64 = 2;
 pub const PROTOCOL_VERSION: u32 = 1;
-pub const POLICY_VERSION: u32 = 4;
+pub const POLICY_VERSION: u32 = 5;
 /// The local firm key. It never identifies a firm alone.
 const FIRM_KEY: &str = "firm";
 /// The only target allowed to disclose a fixed error code.
@@ -164,6 +164,23 @@ impl Registry {
                 ],
             )
             .with_audience(
+                DRAFT_STAFF_AUDIENCE,
+                vec![
+                    Operation::mutation("draft.document.create", &["draft_document"], true),
+                    Operation::mutation_user_all("draft.document.save", &["draft_document"]),
+                    Operation::read_user_all("draft.document.read", &["draft_document"]),
+                    Operation::read_user_all("draft.document.list", &["draft_installation"]),
+                    Operation::read_user_all("draft.document.export", &["draft_document"]),
+                    Operation::mutation_user_all("draft.document.delete", &["draft_document"]),
+                    Operation::mutation_user_all("draft.document.recover", &["draft_document"]),
+                    Operation::mutation("draft.proceeding.create", &["draft_proceeding"], true),
+                    Operation::mutation_user_all("draft.proceeding.save", &["draft_proceeding"]),
+                    Operation::read_user_all("draft.proceeding.read", &["draft_proceeding"]),
+                    Operation::read_user_all("draft.proceeding.list", &["draft_installation"]),
+                    Operation::mutation_user_all("draft.proceeding.delete", &["draft_proceeding"]),
+                ],
+            )
+            .with_audience(
                 AI_AUDIENCE,
                 vec![
                     Operation::read("ai.activity.read", &["ai_installation"]),
@@ -207,6 +224,8 @@ pub const SIGN_AUDIENCE: &str = "linchpin:sign:management";
 pub const SHARE_STAFF_AUDIENCE: &str = "linchpin:share:staff";
 /// The audience of Sign staff PWA submission operations.
 pub const SIGN_STAFF_AUDIENCE: &str = "linchpin:sign:staff";
+/// The audience of Draft staff operations.
+pub const DRAFT_STAFF_AUDIENCE: &str = "linchpin:draft:staff";
 /// The audience of AI management (administrator operations, ADR 0023 T3).
 pub const AI_AUDIENCE: &str = "linchpin:ai:management";
 /// The administrator audience for plugin management.
@@ -645,25 +664,31 @@ impl Store {
                 // link. An administrator has no implicit link. The link check
                 // runs whenever auth_user_id is validated (all phases for
                 // all_phases_user operations; Effect/Disclosure for others).
-                if bound_audience == SIGN_STAFF_AUDIENCE && *user != subject.user_id {
+                // Sign uses member_links; Draft uses draft_links. A link in
+                // one table never satisfies the other audience.
+                let (link_table, link_event) = match bound_audience.as_str() {
+                    SIGN_STAFF_AUDIENCE => ("member_links", "member_link_used"),
+                    DRAFT_STAFF_AUDIENCE => ("draft_links", "draft_link_used"),
+                    _ => ("", ""),
+                };
+                if !link_table.is_empty() && *user != subject.user_id {
                     let link: Option<(String, String)> = tx
                         .query_row(
-                            "SELECT id, created_by FROM member_links \
-                             WHERE caller_id = ?1 AND owner_id = ?2 AND revoked_at IS NULL",
+                            &format!("SELECT id, created_by FROM {link_table} WHERE caller_id = ?1 AND owner_id = ?2 AND revoked_at IS NULL"),
                             params![subject.user_id, user],
                             |r| Ok((r.get(0)?, r.get(1)?)),
                         )
                         .optional()?;
                     let Some((link_id, link_admin)) = link else { return deny(DenyReason::NotPermitted) };
-                    link_owner = Some((user.clone(), link_id, link_admin));
+                    link_owner = Some((user.clone(), link_id, link_admin, link_event));
                 }
             }
-            if let Some((owner, link_id, link_admin)) = link_owner {
+            if let Some((owner, link_id, link_admin, link_event)) = link_owner {
                 tx.execute(
                     "INSERT INTO audit_events \
                      (at, event, outcome, actor_id, subject_id, related_id, link_id) \
-                     VALUES (?1, 'member_link_used', 'succeeded', ?2, ?3, ?4, ?5)",
-                    params![now, subject.user_id, owner, link_admin, link_id],
+                     VALUES (?1, ?2, 'succeeded', ?3, ?4, ?5, ?6)",
+                    params![now, link_event, subject.user_id, owner, link_admin, link_id],
                 )?;
                 tx.commit()?;
                 let mut linked = decision(request, &installation, Ok((&subject.user_id, &subject.device_id)), millis);
@@ -673,7 +698,8 @@ impl Store {
         }
         // Policy version 2: management audiences require an administrator;
         // staff audiences allow any active firm member.
-        let staff_audience = matches!(bound_audience.as_str(), SIGN_STAFF_AUDIENCE | SHARE_STAFF_AUDIENCE | PLUGINS_STAFF_AUDIENCE);
+        let staff_audience =
+            matches!(bound_audience.as_str(), SIGN_STAFF_AUDIENCE | DRAFT_STAFF_AUDIENCE | SHARE_STAFF_AUDIENCE | PLUGINS_STAFF_AUDIENCE);
         if !subject.is_admin && !staff_audience {
             return deny(DenyReason::NotPermitted);
         }
