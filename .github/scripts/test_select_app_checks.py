@@ -22,7 +22,7 @@ class SelectionTests(unittest.TestCase):
         locations = {
             "linchpin-share-cli": "apps/share-cli",
             "linchpin-share-server": "ee/services/share", "linchpin-share-viewer": "ee/services/share/viewer",
-            "linchpin-plugins-service": "ee/services/plugins", "capture-mcp": "apps/capture-mcp",
+            "linchpin-plugins-service": "ee/services/plugins", "linchpin-draft-service": "ee/services/draft", "capture-mcp": "apps/capture-mcp",
             "linchpin-web": "services/linchpin-web", "linchpin-web-share-module": "services/linchpin-web/share-module",
             "linchpin-app-sign-module": "services/app/sign-module",
         }
@@ -40,6 +40,7 @@ class SelectionTests(unittest.TestCase):
         graph["linchpin-web"] = ["linchpin-auth-client", "linchpin-assistant"]
         graph["linchpin-web-share-module"] = ["linchpin-share-workflow"]
         graph["linchpin-plugins-service"] = ["linchpin-auth-client"]
+        graph["linchpin-draft-service"] = ["linchpin-auth-client", "linchpin-sealed-store"]
         graph["linchpin-canlii-plugin"] = []
         graph["linchpin-mcp-admission"] = ["linchpin-mcp-http-transport"]
         self.metadata = {"packages": [
@@ -96,10 +97,13 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.selected(["services/linchpin-web/src/router.rs"]), ["linchpin-web"])
         self.assertEqual(self.selected(["services/app/sign-module/src/render.rs"]), ["linchpin-web"])
         self.assertEqual(self.selected(["services/linchpin-web/share-module/src/lib.rs"]), ["linchpin-web"])
-        self.assertEqual(self.selected(["crates/auth-client/src/admission.rs"]), ["linchpin-web", "plugins"])
+        self.assertEqual(self.selected(["crates/auth-client/src/admission.rs"]), ["linchpin-web", "plugins", "draft"])
 
     def test_plugin_service_edit_selects_plugins(self):
         self.assertEqual(self.selected(["ee/services/plugins/src/lib.rs"]), ["plugins"])
+
+    def test_draft_service_edit_selects_draft(self):
+        self.assertEqual(self.selected(["ee/services/draft/src/store.rs"]), ["draft"])
 
     def test_workflow_starts_for_every_selectable_package(self):
         root = Path(__file__).resolve().parents[2]

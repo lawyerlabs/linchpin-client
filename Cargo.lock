@@ -4888,6 +4888,7 @@ dependencies = [
  "linchpin-auth-client",
  "linchpin-canlii-plugin",
  "linchpin-draft-contract",
+ "linchpin-draft-service",
  "linchpin-guard",
  "linchpin-llm",
  "linchpin-llm-openai",
@@ -5032,6 +5033,31 @@ dependencies = [
  "craft-wordmodel",
  "linchpin-draft-contract",
  "serde_json",
+]
+
+[[package]]
+name = "linchpin-draft-service"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "craft-docx",
+ "craft-wordmodel",
+ "linchpin-auth-client",
+ "linchpin-draft-contract",
+ "linchpin-draft-document",
+ "linchpin-draft-service",
+ "linchpin-sealed-store",
+ "quick-xml 0.42.0",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+ "ureq",
+ "zip",
 ]
 
 [[package]]

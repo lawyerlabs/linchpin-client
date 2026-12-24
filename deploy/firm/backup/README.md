@@ -109,6 +109,20 @@ caller stages them from `firm_settings.state_dir`, or from `sign.state_dir` if t
 Sign drafts and `draft.key` stay out (ADR 0017 decision 1); `firm.key` does not open them. No
 production caller exists yet, so **no backup includes these files today**.
 
+## Draft entries
+
+ADR 0026 requires that a firm backup includes documents, versions, proceedings and the key. The
+production backup must name every file in `state_dir` of the Draft service: `key`, `drafts/`,
+`contents/`, `proceedings/`, `audit/` and `state/`. Stop the service first. A copy without `key`
+cannot be opened, so the service refuses to start on it.
+
+To restore, put the whole folder back while the service is stopped, then start the service. A test
+in `ee/services/draft` does this with synthetic documents.
+
+The library in this folder holds at most 16 MiB in memory, and one document can be 10 MB. Thus
+Draft needs the streamed method of `stackbackup/`. The staff pilot does not run Draft, so **no
+backup includes these files today**. Add them before a firm uses Draft with client documents.
+
 ## Executable fixture experiment
 
 The separate Go module in this directory uses `filippo.io/age` v1.4.0 with

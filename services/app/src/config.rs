@@ -60,6 +60,21 @@ pub struct Config {
     /// External Plugins management. Without it, the pages say that it is not configured.
     #[serde(default)]
     pub plugins: Option<PluginsConfig>,
+    /// Draft in the browser (ADR 0026). Without it, the menu does not show Draft.
+    #[serde(default)]
+    pub draft: Option<DraftConfig>,
+}
+
+/// Browser Draft: the Draft service's loopback listener, its credential and the editor files.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftConfig {
+    /// The Draft service, e.g. `http://127.0.0.1:8098`.
+    pub origin: String,
+    /// Path to the service credential for `linchpin:draft:staff`.
+    pub credential_file: PathBuf,
+    /// The editor bundle: the folder with `assets.json`.
+    pub editor_dir: PathBuf,
 }
 
 /// Connection to the plugin service's loopback listener.

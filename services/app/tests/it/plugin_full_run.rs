@@ -51,11 +51,11 @@ impl LicenceAuthority for FullAuthority {
     fn fetch(&self) -> Result<Receipt, LicenceError> {
         panic!("bundle route called")
     }
-    fn activate_external_plugins(&self, code: &str) -> Result<Receipt, LicenceError> {
+    fn activate_module(&self, _: Module, code: &str) -> Result<Receipt, LicenceError> {
         assert_eq!(code, CODE);
         Ok(Receipt { receipt: self.receipts.lock().unwrap().remove(0), revision: 1, expires_at: 1924992000 })
     }
-    fn fetch_external_plugins(&self) -> Result<Receipt, LicenceError> {
+    fn fetch_module(&self, _: Module) -> Result<Receipt, LicenceError> {
         panic!("not part of this run")
     }
 }

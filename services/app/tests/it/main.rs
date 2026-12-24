@@ -5,7 +5,7 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use linchpin_app::{
-    licence::{LicenceAuthority, LicenceError, Receipt},
+    licence::{LicenceAuthority, LicenceError, Module, Receipt},
     plan::{PlanBridgeError, PlanExchange},
     router::{AppState, Exchange, LicenceState, routes},
 };
@@ -15,6 +15,7 @@ use tower::ServiceExt;
 
 mod assistant;
 mod capture;
+mod draft;
 mod firm_details;
 mod plugin_pages;
 mod plugins;
@@ -68,6 +69,7 @@ fn make_staff_state() -> AppState {
         assistant: None,
         capture: None,
         plugins: None,
+        draft: None,
     }
 }
 
@@ -90,6 +92,7 @@ fn make_staff_state_with_plan(plan: Arc<dyn PlanExchange>) -> AppState {
         assistant: None,
         capture: None,
         plugins: None,
+        draft: None,
     }
 }
 
@@ -112,6 +115,7 @@ fn make_state(accept: bool) -> AppState {
         assistant: None,
         capture: None,
         plugins: None,
+        draft: None,
     }
 }
 
@@ -134,6 +138,7 @@ fn make_state_with_plan(accept: bool, plan: Arc<dyn PlanExchange>) -> AppState {
         assistant: None,
         capture: None,
         plugins: None,
+        draft: None,
     }
 }
 
@@ -871,6 +876,7 @@ fn counting_state(is_admin: bool, tls_calls: Arc<std::sync::atomic::AtomicUsize>
         assistant: None,
         capture: None,
         plugins: None,
+        draft: None,
     }
 }
 
@@ -907,6 +913,7 @@ fn counting_identity_state(is_admin: bool, calls: Arc<std::sync::atomic::AtomicU
         assistant: None,
         capture: None,
         plugins: None,
+        draft: None,
     }
 }
 #[tokio::test]
@@ -1135,6 +1142,7 @@ fn share_state(auth: Option<AuthError>, answer: Result<Reply, ForwardError>, wit
         assistant: None,
         capture: None,
         plugins: None,
+        draft: None,
     };
     (state, up)
 }
@@ -1611,10 +1619,10 @@ impl StubLicence {
 }
 
 impl LicenceAuthority for StubLicence {
-    fn activate_external_plugins(&self, _: &str) -> Result<Receipt, LicenceError> {
+    fn activate_module(&self, _: Module, _: &str) -> Result<Receipt, LicenceError> {
         Err(LicenceError::Unavailable)
     }
-    fn fetch_external_plugins(&self) -> Result<Receipt, LicenceError> {
+    fn fetch_module(&self, _: Module) -> Result<Receipt, LicenceError> {
         Err(LicenceError::Unavailable)
     }
     fn activate_code(&self, _code: &str) -> Result<Receipt, LicenceError> {
@@ -1688,6 +1696,7 @@ fn lic_state(lic: Arc<dyn LicenceAuthority>, plan: Arc<dyn PlanExchange>) -> App
         assistant: None,
         capture: None,
         plugins: None,
+        draft: None,
     }
 }
 
@@ -1737,10 +1746,10 @@ async fn licence_refusals_show_a_message_and_apply_nothing() {
 /// Counts authority calls, to prove a refused admission never reaches it.
 struct CountingLicence(Mutex<u32>);
 impl LicenceAuthority for CountingLicence {
-    fn activate_external_plugins(&self, _: &str) -> Result<Receipt, LicenceError> {
+    fn activate_module(&self, _: Module, _: &str) -> Result<Receipt, LicenceError> {
         Err(LicenceError::Unavailable)
     }
-    fn fetch_external_plugins(&self) -> Result<Receipt, LicenceError> {
+    fn fetch_module(&self, _: Module) -> Result<Receipt, LicenceError> {
         Err(LicenceError::Unavailable)
     }
     fn activate_code(&self, _code: &str) -> Result<Receipt, LicenceError> {
@@ -1892,6 +1901,7 @@ mod firm_name {
             assistant: None,
             capture: None,
             plugins: None,
+            draft: None,
         }
     }
 
@@ -2546,6 +2556,7 @@ mod sign_relay {
             assistant: None,
             capture: None,
             plugins: None,
+            draft: None,
         };
         (app, auth, firm)
     }
@@ -2901,6 +2912,7 @@ mod destination_shell {
             assistant: None,
             capture: None,
             plugins: None,
+            draft: None,
         }
     }
 
@@ -3041,6 +3053,9 @@ mod people {
         extra_link: Mutex<bool>,
         no_passkeys: Mutex<bool>,
         no_links: Mutex<bool>,
+        draft_link: Mutex<bool>,
+        draft_links_fail: Mutex<bool>,
+        draft_limit: Mutex<bool>,
     }
     impl Fake {
         fn log(&self, s: String) {
@@ -3111,6 +3126,21 @@ mod people {
         }
         fn revoke_link(&self, _: &Secret, caller: &str, owner: &str) -> AuthResult<()> {
             self.log(format!("unlink {caller} {owner}"));
+            Ok(())
+        }
+        fn draft_links(&self, _: &Secret, owner: &str) -> AuthResult<Vec<MemberLink>> {
+            if *self.draft_links_fail.lock().unwrap() {
+                return Err(AuthError::Unavailable);
+            }
+            let link = MemberLink { caller_id: OTHER.into(), display_name: "Dee <i>".into(), email: "dee@example.invalid".into(), created_at: 0 };
+            Ok((owner == UID && *self.draft_link.lock().unwrap()).then_some(link).into_iter().collect())
+        }
+        fn grant_draft_link(&self, _: &Secret, caller: &str, owner: &str) -> AuthResult<()> {
+            self.log(format!("draft_grant {caller} {owner}"));
+            if *self.draft_limit.lock().unwrap() { Err(AuthError::Conflict("draft_link_limit_reached")) } else { Ok(()) }
+        }
+        fn revoke_draft_link(&self, _: &Secret, caller: &str, owner: &str) -> AuthResult<()> {
+            self.log(format!("draft_unlink {caller} {owner}"));
             Ok(())
         }
         fn passkeys(&self, _: &Secret, _: &str) -> AuthResult<Vec<MemberPasskey>> {
@@ -3906,6 +3936,283 @@ mod people {
         let (status, _) = send(state(true, &success), post_owned(&post, format!("caller_id={DID}&confirm={token}"))).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(success.mutations(), [format!("unlink {DID} {UID}")]);
+    }
+
+    /// The plugin service's inventory, with Draft in the given install state.
+    struct DraftInventory(&'static str);
+    impl linchpin_app::plugins::PluginForward for DraftInventory {
+        fn forward(&self, request: linchpin_app::plugins::Upstream) -> Result<linchpin_app::share::Reply, linchpin_app::share::ForwardError> {
+            if self.0 == "unreachable" {
+                return Err(linchpin_app::share::ForwardError::NotSent);
+            }
+            assert_eq!(request.path, "/management/v1/packages");
+            let digest = "a".repeat(64);
+            let body = serde_json::json!({
+                "activation": "not_activated",
+                "packages": [{"package": "linchpin.draft", "digest": digest, "state": self.0}, {"package": "firm.other", "digest": digest, "state": "ready"}],
+                "apps": [{"package": "linchpin.draft", "activation": "active"}],
+            });
+            Ok(linchpin_app::share::Reply { status: 200, body: body.to_string().into_bytes() })
+        }
+    }
+
+    fn state_with_draft(fake: &Arc<Fake>, install: &'static str) -> AppState {
+        let mut state = state(true, fake);
+        state.plugins = Some(Arc::new(linchpin_app::router::PluginState {
+            catalogue: None,
+            not_activated: Default::default(),
+            exchange: Arc::new(plugins::Exchange),
+            staff: None,
+            forward: Arc::new(DraftInventory(install)),
+        }));
+        state
+    }
+
+    fn two_members() -> Arc<Fake> {
+        Arc::new(Fake { extra_member: Mutex::new(true), ..Default::default() })
+    }
+
+    async fn draft_grant_token(fake: &Arc<Fake>, owner: &str, caller: &str) -> String {
+        let confirm = format!("/app/admin/people/{owner}/draft-links/grant/confirm?caller_id={caller}");
+        let (status, body) = send(state(true, fake), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        confirm_token(&body)
+    }
+
+    #[tokio::test]
+    async fn draft_grant_warns_then_grants_once_after_confirmation() {
+        let fake = two_members();
+        let confirm = format!("/app/admin/people/{UID}/draft-links/grant/confirm?caller_id={OTHER}");
+        let (status, body) = send(state(true, &fake), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Owner: <strong>Ada &lt;b&gt;</strong> (a@example.invalid)"));
+        assert!(body.contains("Caller: <strong>Other</strong> (other@example.invalid)"));
+        assert!(body.contains("Other can open, change and delete all of Ada &lt;b&gt;’s client files in Draft"));
+        assert!(body.contains("now") && body.contains("later") && body.contains("one matter"));
+        assert!(body.contains("data-guard") && body.contains("Cancel"));
+        assert!(fake.mutations().is_empty(), "the warning page grants nothing");
+
+        let post = format!("/app/admin/people/{UID}/draft-links/grant");
+        let form = format!("caller_id={OTHER}&confirm={}", confirm_token(&body));
+        let response = routes(state(true, &fake)).oneshot(post_owned(&post, form.clone())).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], format!("/app/admin/people/{UID}?done=draft_link_granted"));
+        assert_eq!(fake.mutations(), [format!("draft_grant {OTHER} {UID}")]);
+        let (status, _) = send(state(true, &fake), post_owned(&post, form)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "a used token must be refused");
+        assert_eq!(fake.mutations().len(), 1);
+
+        let swapped = format!("/app/admin/people/{OTHER}/draft-links/grant/confirm?caller_id={UID}");
+        let (_, body) = send(state(true, &fake), call("GET", &swapped, "", None)).await;
+        assert!(body.contains("Caller: <strong>Ada &lt;b&gt;</strong>") && !body.contains("Ada <b>"), "the caller name is escaped too");
+    }
+
+    #[tokio::test]
+    async fn draft_grant_refuses_every_other_confirm_token() {
+        let fake = two_members();
+        *fake.draft_link.lock().unwrap() = true;
+        *fake.extra_link.lock().unwrap() = true;
+        let post = format!("/app/admin/people/{UID}/draft-links/grant");
+        let page_token = async |path: &str| {
+            let (status, body) = send(state(true, &fake), call("GET", path, "", None)).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            confirm_token(&body)
+        };
+        let (status, _) = send(state(true, &fake), post_owned(&post, format!("caller_id={OTHER}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "missing token");
+        for (what, token) in [
+            ("Sign link", page_token(&format!("/app/admin/people/{UID}/links/confirm?caller_id={OTHER}")).await),
+            ("Draft revoke", page_token(&format!("/app/admin/people/{UID}/draft-links/confirm?caller_id={OTHER}")).await),
+            ("other caller and owner", draft_grant_token(&fake, OTHER, UID).await),
+        ] {
+            let (status, _) = send(state(true, &fake), post_owned(&post, format!("caller_id={OTHER}&confirm={token}"))).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{what} token");
+        }
+        let token = draft_grant_token(&fake, UID, OTHER).await;
+        let (status, _) = send(state(true, &fake), post_owned(&post, format!("caller_id={DID}&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "the token is bound to the caller");
+        let token = draft_grant_token(&fake, UID, OTHER).await;
+        let (status, _) = send(state(true, &fake), post_with_session(&post, format!("caller_id={OTHER}&confirm={token}"), OTHER_SESSION)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "the token is bound to the session");
+        // A Draft grant token does not revoke, for Draft or for Sign.
+        for revoke in ["draft-links/revoke", "links/revoke"] {
+            let token = draft_grant_token(&fake, UID, OTHER).await;
+            let (status, _) =
+                send(state(true, &fake), post_owned(&format!("/app/admin/people/{UID}/{revoke}"), format!("caller_id={OTHER}&confirm={token}")))
+                    .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{revoke}");
+        }
+        assert!(fake.mutations().is_empty(), "{:?}", fake.mutations());
+    }
+
+    #[tokio::test]
+    async fn draft_access_is_admin_only_same_origin_and_bounded() {
+        let fake = two_members();
+        *fake.draft_link.lock().unwrap() = true;
+        let base = format!("/app/admin/people/{UID}/draft-links");
+        for page in ["confirm", "grant/confirm"] {
+            let (status, _) = send(state(false, &fake), call("GET", &format!("{base}/{page}?caller_id={OTHER}"), "", None)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{page}");
+            let (status, _) = send(state(true, &fake), call("GET", &format!("{base}/{page}?caller_id=nope"), "", None)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{page}");
+        }
+        for (action, page) in [("grant", "grant/confirm"), ("revoke", "confirm")] {
+            let (_, body) = send(state(true, &fake), call("GET", &format!("{base}/{page}?caller_id={OTHER}"), "", None)).await;
+            let form = format!("caller_id={OTHER}&confirm={}", confirm_token(&body));
+            let post = format!("{base}/{action}");
+            let (status, _) = send(state(false, &fake), post_owned(&post, form.clone())).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "staff {action}");
+            let (status, _) = send(state(true, &fake), post_with_origin(&post, form.clone(), "https://evil.example")).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "cross-origin {action}");
+            let (status, _) = send(state(true, &fake), post_owned(&post, format!("{form}&pad={}", "x".repeat(4096)))).await;
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{action}");
+        }
+        assert!(fake.mutations().is_empty());
+    }
+
+    #[tokio::test]
+    async fn draft_grant_explains_refusals() {
+        let fake = two_members();
+        *fake.draft_limit.lock().unwrap() = true;
+        let token = draft_grant_token(&fake, UID, OTHER).await;
+        let post = format!("/app/admin/people/{UID}/draft-links/grant");
+        let (status, body) = send(state(true, &fake), post_owned(&post, format!("caller_id={OTHER}&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(body.contains("already has 32 live Draft links"));
+
+        *fake.inactive.lock().unwrap() = true;
+        for (caller, reason) in [(UID, "themselves"), (OTHER, "must be active")] {
+            let confirm = format!("/app/admin/people/{UID}/draft-links/grant/confirm?caller_id={caller}");
+            let (status, body) = send(state(true, &fake), call("GET", &confirm, "", None)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(body.contains(reason) && !body.contains("name=\"confirm\""), "{body}");
+        }
+        let (status, _) =
+            send(state(true, &fake), call("GET", &format!("/app/admin/people/{UID}/draft-links/grant/confirm?caller_id={DID}"), "", None)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "unknown caller");
+    }
+
+    #[tokio::test]
+    async fn draft_revoke_confirms_and_leaves_sign_links() {
+        let fake = Arc::new(Fake { draft_link: Mutex::new(true), extra_link: Mutex::new(true), ..Default::default() });
+        let confirm = format!("/app/admin/people/{UID}/draft-links/confirm?caller_id={OTHER}");
+        let (status, body) = send(state(true, &fake), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Caller: <strong>Dee &lt;i&gt;</strong>") && body.contains("Active → Revoked"));
+        assert!(body.contains("can no longer open Ada &lt;b&gt;’s client files in Draft"));
+        let post = format!("/app/admin/people/{UID}/draft-links/revoke");
+        let (_, sign) = send(state(true, &fake), call("GET", &format!("/app/admin/people/{UID}/links/confirm?caller_id={OTHER}"), "", None)).await;
+        for form in [format!("caller_id={OTHER}"), format!("caller_id={OTHER}&confirm={}", confirm_token(&sign))] {
+            let (status, _) = send(state(true, &fake), post_owned(&post, form)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+        assert!(fake.mutations().is_empty());
+        let response =
+            routes(state(true, &fake)).oneshot(post_owned(&post, format!("caller_id={OTHER}&confirm={}", confirm_token(&body)))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], format!("/app/admin/people/{UID}?done=draft_link_revoked"));
+        assert_eq!(fake.mutations(), [format!("draft_unlink {OTHER} {UID}")]);
+    }
+
+    #[tokio::test]
+    async fn draft_section_follows_the_plugin_state_and_live_links() {
+        let path = format!("/app/admin/people/{UID}");
+        let page = async |state: AppState| {
+            let (status, body) = send(state, call("GET", &path, "", None)).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(body.contains("Sign links") && body.contains("Recovery"));
+            body
+        };
+        let (section, grant) = ("id=\"h-draft-links\"", "/draft-links/grant/confirm\"");
+        let none = Arc::new(Fake::default());
+        assert!(!page(state(true, &none)).await.contains(section), "plugins not configured");
+        for install in ["approved", "disabled", "removed"] {
+            assert!(!page(state_with_draft(&none, install)).await.contains(section), "{install}");
+        }
+        let body = page(state_with_draft(&none, "ready")).await;
+        assert!(body.contains(section) && body.contains(grant) && body.contains("No Draft access."));
+
+        let unknown = page(state_with_draft(&none, "unreachable")).await;
+        assert!(unknown.contains("its status cannot be read") && !unknown.contains(grant));
+
+        // Member pages share one inventory reply, good or bad: a second read would use another session token.
+        let later = |first: AppState, install| {
+            let mut plugins = Arc::try_unwrap(first.plugins.unwrap()).ok().unwrap();
+            plugins.forward = Arc::new(DraftInventory(install));
+            let mut state = state(true, &none);
+            state.plugins = Some(Arc::new(plugins));
+            state
+        };
+        let first = state_with_draft(&none, "ready");
+        page(first.clone()).await;
+        let second = later(first, "unreachable");
+        assert!(page(second.clone()).await.contains(grant));
+        let failed = state_with_draft(&none, "unreachable");
+        page(failed.clone()).await;
+        assert!(!page(later(failed, "ready")).await.contains(grant));
+
+        // A change to a package ends the memory, also when its reply is lost.
+        send(second.clone(), call("POST", "/app/admin/plugins/packages/linchpin.draft/disable", "", Some("https://firm.example.ts.net"))).await;
+        assert!(!page(second).await.contains(grant));
+
+        let linked = Arc::new(Fake { draft_link: Mutex::new(true), ..Default::default() });
+        for state in [state(true, &linked), state_with_draft(&linked, "disabled")] {
+            let body = page(state).await;
+            assert!(body.contains(section) && body.contains(&format!("/draft-links/confirm?caller_id={OTHER}")), "live links can be revoked");
+            assert!(body.contains("Dee &lt;i&gt;") && !body.contains("Dee <i>"));
+            assert!(!body.contains(grant), "no new access while Draft is not enabled");
+        }
+    }
+
+    /// Holds the first inventory read until the test releases it. Every other read gets `rest`.
+    struct HeldInventory {
+        first: Mutex<Option<(std::sync::mpsc::SyncSender<()>, std::sync::mpsc::Receiver<()>, &'static str)>>,
+        rest: &'static str,
+    }
+    impl linchpin_app::plugins::PluginForward for HeldInventory {
+        fn forward(&self, request: linchpin_app::plugins::Upstream) -> Result<linchpin_app::share::Reply, linchpin_app::share::ForwardError> {
+            if request.path != "/management/v1/packages" {
+                return Err(linchpin_app::share::ForwardError::Unknown);
+            }
+            let first = self.first.lock().unwrap().take();
+            let Some((held, released, install)) = first else { return DraftInventory(self.rest).forward(request) };
+            held.send(()).unwrap();
+            released.recv().unwrap();
+            DraftInventory(install).forward(request)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_inventory_reply_does_not_replace_a_newer_draft_state() {
+        let path = format!("/app/admin/people/{UID}");
+        let grant = "/draft-links/grant/confirm\"";
+        for (late, rest, disable, granted) in [("ready", "disabled", true, false), ("unreachable", "ready", false, true)] {
+            let ((held, is_held), (release, released)) = (std::sync::mpsc::sync_channel(1), std::sync::mpsc::channel());
+            let mut state = state_with_draft(&Arc::new(Fake::default()), rest);
+            let mut plugins = Arc::try_unwrap(state.plugins.unwrap()).ok().unwrap();
+            plugins.forward = Arc::new(HeldInventory { first: Mutex::new(Some((held, released, late))), rest });
+            state.plugins = Some(Arc::new(plugins));
+            let slow = tokio::spawn(send(state.clone(), call("GET", &path, "", None)));
+            tokio::task::spawn_blocking(move || is_held.recv().unwrap()).await.unwrap();
+            if disable {
+                let url = "/app/admin/plugins/packages/linchpin.draft/disable";
+                send(state.clone(), call("POST", url, "", Some("https://firm.example.ts.net"))).await;
+            } else {
+                assert!(send(state.clone(), call("GET", &path, "", None)).await.1.contains(grant));
+            }
+            release.send(()).unwrap();
+            slow.await.unwrap();
+            assert_eq!(send(state, call("GET", &path, "", None)).await.1.contains(grant), granted, "late {late}");
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_draft_links_read_keeps_the_member_page() {
+        let fake = Arc::new(Fake { draft_links_fail: Mutex::new(true), ..Default::default() });
+        let (status, body) = send(state(true, &fake), call("GET", &format!("/app/admin/people/{UID}"), "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Draft access cannot be read") && !body.contains("No Draft access."));
+        assert!(body.contains("Sign links") && body.contains("bo@example.invalid") && body.contains("Recovery"));
     }
 
     #[tokio::test]

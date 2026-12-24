@@ -21,6 +21,10 @@ RUN cargo build --locked --release -p linchpin-auth-server -p linchpin-app \
     && mkdir -p /out/bin \
     && cp /target/release/auth-server /target/release/linchpin-app /out/bin/
 
+# The Draft editor comes from another repository. Give its bundle with
+# `--build-context draft-editor=FOLDER`. Without it, this stage is empty and the app has no editor.
+FROM scratch AS draft-editor
+
 FROM ${RUNTIME_IMAGE} AS app
 COPY LICENSE-MIT LICENSE-APACHE NOTICE /opt/linchpin/notices/
 # CA roots for SMTP certificate checks (#375); the runtime base ships none.
@@ -28,6 +32,7 @@ COPY --from=rust-build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-cert
 COPY --from=rust-build /out/bin/linchpin-app /opt/linchpin/bin/linchpin-app
 COPY --from=rust-build /out/staff-share-module/ /opt/linchpin/staff-share-module/
 COPY --from=rust-build /out/staff-sign-module/ /opt/linchpin/staff-sign-module/
+COPY --from=draft-editor / /opt/linchpin/draft-editor/
 USER 10001:10001
 ENTRYPOINT ["/opt/linchpin/bin/linchpin-app"]
 
@@ -50,6 +55,18 @@ COPY --from=rust-build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-cert
 COPY --from=plugins-build /target/release/linchpin-plugins-service /opt/linchpin/bin/linchpin-plugins-service
 USER 10001:10001
 ENTRYPOINT ["/opt/linchpin/bin/linchpin-plugins-service"]
+
+# Reuses the dependencies that rust-build compiled.
+FROM rust-build AS draft-build
+RUN cargo build --locked --release -p linchpin-draft-service --bin linchpin-draft-service
+
+FROM ${RUNTIME_IMAGE} AS draft
+COPY LICENSE-MIT LICENSE-APACHE NOTICE /opt/linchpin/notices/
+COPY ee/LICENSE /opt/linchpin/notices/EE-LICENSE
+COPY --from=rust-build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=draft-build /target/release/linchpin-draft-service /opt/linchpin/bin/linchpin-draft-service
+USER 10001:10001
+ENTRYPOINT ["/opt/linchpin/bin/linchpin-draft-service"]
 
 FROM build-tools AS share-build
 RUN cargo build --locked --release -p linchpin-share-server \

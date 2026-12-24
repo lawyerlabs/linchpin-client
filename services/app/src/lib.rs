@@ -3,6 +3,7 @@ pub mod assistant;
 pub mod capture;
 pub mod catalogue;
 pub mod config;
+pub mod draft;
 pub mod firm_settings;
 pub mod firm_sign;
 pub mod invite_template;

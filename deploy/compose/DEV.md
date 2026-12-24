@@ -1,6 +1,6 @@
 # Run the test stack with the dev images
 
-This stack runs Auth, the app, the plugin service and the CanLII backend from the [dev images](../../docs/operations/dev-images.md). It also runs a local mail catcher. Use it on a Linux computer, only for testing with synthetic data. It is not a release and not a firm installation.
+This stack runs Auth, the app, the plugin service, the CanLII backend and the Draft service from the [dev images](../../docs/operations/dev-images.md). It also runs a local mail catcher. Use it on a Linux computer, only for testing with synthetic data. It is not a release and not a firm installation.
 
 > **Warning:** Do not use real client data, a real CanLII key or a real mail server in this stack.
 
@@ -70,9 +70,25 @@ The certificate is valid for 90 days. Do both steps again before it expires.
 
 **Live CanLII calls are blocked.** In `compose.dev.yaml`, `api.canlii.org` points to `127.0.0.1`. A lookup thus shows "No result". Do not remove this line without approval for live calls and for a real key.
 
+## 5. Turn on Draft
+
+At first, Draft is off. The menu does not show it, and the plugin service writes `draft unavailable` in its log. This is correct. Draft needs a signed package and a Draft licence receipt.
+
+> **Warning:** Only the operator can sign a Draft package. The private key is not in this repository. Do not make a replacement key in the images.
+
+1. Put `manifest.json` and `manifest.sig` of the signed package in `draft-package/`.
+2. Put the Draft licence receipt in `plugins-state/draft-receipt/module.lm1`. It must name the deployment ID in `plugins-config/plugins.json`.
+3. Restart the stack: `docker compose restart`.
+4. In Settings, External Plugins, approve and enable Draft. Give access to one staff member.
+
+The dev app image has no editor files yet. Without them, the page says that the editor could not start. Staff can still change the details and download the Word file. [Dev images](../../docs/operations/dev-images.md#draft-editor) tells you how to build an app image with the editor.
+
+`draft-state/` holds all documents, versions, proceedings and their key. If you lose `draft-state/key`, nobody can read the documents.
+
 ## Update, stop and delete
 
 - Update: `docker compose pull && docker compose up -d --wait`. The `dev` tag moves with each successful build.
 - A stack from before the key encryption: make a new stack. The old `compose.dev.yaml` still keeps the plain-text CanLII key copy on the disk.
+- A stack from before Draft: make a new stack. The old one has no Draft configuration or credentials.
 - Stop: `docker compose down`. The data stays in the folder.
 - Delete: remove the Tailscale address, stop the stack, then delete the folder.

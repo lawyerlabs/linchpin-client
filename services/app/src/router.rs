@@ -21,7 +21,7 @@
 //! | `GET /app/sign/api/defaults` | session | Firm default message for new drafts (#384) |
 //! | `POST /app/admin/licence/code` | session | Activate by licence code (#311) |
 //! | `POST /app/admin/licence/check` | session | Fetch licence receipt (#311) |
-//! | `/app/admin/people/*` | admin | Member list, record, role, state, devices, recovery, Sign links (#385) |
+//! | `/app/admin/people/*` | admin | Member list, record, role, state, devices, recovery, Sign links, Draft access (#385) |
 //! | `GET /app/{sign,share}` | session | Workspace frame; Share renders the compose page when configured |
 //! | `GET /app/sign/{boot.js,sign.js,sign_bg.wasm}` | — | Sign module (404 when unconfigured) |
 //! | `GET /app/share/{boot.js,share.js,share_bg.wasm}` | — | Share module (404 when unconfigured) |
@@ -30,6 +30,10 @@
 //! | `POST /app/share/api/shares` | session | Proxy: create share (64 KiB body) |
 //! | `PUT /app/share/api/shares/{id}/objects/{o}/parts/{p}` | session | Proxy: upload part (8 MiB body) |
 //! | `POST /app/share/api/shares/{id}/commit` | session | Proxy: commit share (4 KiB body) |
+//! | `GET /app/draft` | session | Draft list (ADR 0026) |
+//! | `POST /app/draft/*` | session | Draft pages for one item; IDs are in the form, never in the address |
+//! | `POST /app/draft/api/{call}` | session | Calls of the editor page script |
+//! | `GET /app/draft/{page.js,form.js,editor/*}` | — | Editor script and program files (404 when unconfigured) |
 
 use crate::firm_sign::{FirmError, FirmForward};
 use crate::licence::{LicenceAuthority, LicenceError, Receipt, licence_error_message};
@@ -55,6 +59,7 @@ use std::sync::Arc;
 
 mod capture;
 mod confirm;
+mod draft;
 pub(crate) mod firm_details;
 mod people;
 mod plugin_pages;
@@ -177,6 +182,8 @@ pub struct AppState {
     pub assistant: Option<Arc<crate::assistant::AssistantState>>,
     /// External Plugins management; `None` when it is not configured.
     pub plugins: Option<Arc<PluginState>>,
+    /// `None` when browser Draft is not configured.
+    pub draft: Option<Arc<crate::draft::DraftState>>,
 }
 
 pub use plugins::PluginState;
@@ -324,7 +331,9 @@ pub fn routes(state: AppState) -> Router {
         .merge(people::routes())
         .merge(plugins::routes())
         .merge(plugin_pages::routes())
+        .merge(draft::routes())
         .route("/app/{*path}", get(not_found))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), draft::menu))
         .with_state(state)
 }
 
@@ -516,6 +525,9 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
         } else {
             missing.push_str(&format!("<p class=\"muted\">{name} is not set up on this server.</p>"));
         }
+    }
+    if shell.draft {
+        tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/draft\"><strong>Draft a court document</strong><span>Fill in the details, then write in the editor</span></a></li>");
     }
     if shell.capture {
         tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/capture\" data-open-tool=\"record\"><strong>Record a meeting</strong><span>Record, transcribe and find what was said</span></a></li>");
@@ -1058,6 +1070,8 @@ struct Shell {
     /// Sign keeps saved drafts, and filed records, on this server.
     drafts: bool,
     records: bool,
+    /// This person can use Draft.
+    draft: bool,
     capture: bool,
     /// The page's session tag. The browser may keep unfinished work only on a page that has one.
     tag: Option<String>,
@@ -1065,7 +1079,17 @@ struct Shell {
 
 impl Shell {
     fn guest() -> Self {
-        Self { firm: FirmName::NotConfigured, plugins: false, share: false, sign: false, drafts: false, records: false, capture: false, tag: None }
+        Self {
+            firm: FirmName::NotConfigured,
+            plugins: false,
+            share: false,
+            sign: false,
+            drafts: false,
+            records: false,
+            draft: false,
+            capture: false,
+            tag: None,
+        }
     }
 
     fn new(s: &AppState, firm: FirmName) -> Self {
@@ -1076,6 +1100,7 @@ impl Shell {
             sign: s.sign.is_some(),
             drafts: s.sign.as_ref().is_some_and(|sign| sign.drafts.is_some()),
             records: s.sign.as_ref().is_some_and(|sign| sign.records.is_some()),
+            draft: draft::in_menu(),
             capture: s.capture.is_some(),
             tag: None,
         }
@@ -2149,9 +2174,9 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
     let in_share = current == "share" || current.starts_with("/app/share/");
     let share_places = if in_share && shell.share { places_nav("Share", current, &SHARE_PLACES) } else { String::new() };
     // The rail starts open where people look for work, and closed around an open item.
-    let (rail, kind) = if matches!(current, "sign" | "share" | "capture") { ("closed", "item") } else { ("open", "list") };
+    let (rail, kind) = if matches!(current, "sign" | "share" | "capture" | "draft-item") { ("closed", "item") } else { ("open", "list") };
     let link = |id: &str, href: &str, label: &str, places: &str| {
-        let here = if id == current || href == current {
+        let here = if id == current || href == current || (id == "draft" && current == "draft-item") {
             " aria-current=\"page\""
         } else if (id == "settings" && in_settings) || (id == "sign" && in_sign) || (id == "share" && in_share) {
             " class=\"rail-active\""
@@ -2166,6 +2191,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
             "search" => r#"<circle cx="11" cy="11" r="7"/><path d="m16 16 5 5"/>"#,
             "sign" => r#"<path d="m4 20 2-6L17 3l4 4L10 18zM14 6l4 4"/>"#,
             "share" => r#"<path d="m8 12 8-5m-8 5 8 5"/><circle cx="5" cy="12" r="3"/><circle cx="19" cy="5" r="3"/><circle cx="19" cy="19" r="3"/>"#,
+            "draft" => r#"<path d="M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6"/>"#,
             "capture" => r#"<path d="M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6"/>"#,
             "plugins" => r#"<path d="M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3"/>"#,
             "settings" => r#"<circle cx="12" cy="12" r="3"/><path d="M10 3h4l1 3 3 1 3 3v4l-3 3-3 1-1 3h-4l-1-3-3-1-3-3v-4l3-3 3-1z"/>"#,
@@ -2203,13 +2229,14 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <div class=\"staff-shell\"{tag}>\
              <nav class=\"app-rail\" aria-label=\"Linchpin apps\" data-rail=\"{rail}\" data-rail-kind=\"{kind}\"><div class=\"rail-head\"><img class=\"brand\" src=\"/app/linchpin-favicon.svg\" alt=\"\" aria-hidden=\"true\">\
              {firm_label}</div><button type=\"button\" class=\"rail-toggle\" hidden><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M4 6h16M4 12h16M4 18h16\"/></svg><span class=\"rail-label\">Menu</span></button>\
-             <ul>{}{}{}{}{}{}</ul><ul class=\"rail-account\">{}{}</ul></nav>\
+             <ul>{}{}{}{}{}{}{}</ul><ul class=\"rail-account\">{}{}</ul></nav>\
              <main id=\"main\" class=\"product-main\" tabindex=\"-1\">{body}</main>{tools}\
              </div></body></html>",
             link("home", "/app/", "Home", ""),
             link("search", "/app/search", "Search", ""),
             link("sign", "/app/sign", "Sign", &sign_places),
             link("share", "/app/share", "Share", &share_places),
+            if shell.draft { link("draft", "/app/draft", "Draft", "") } else { String::new() },
             if shell.capture { link("capture", "/app/capture", "Capture", "") } else { String::new() },
             if shell.plugins { link("plugins", "/app/plugins", "Plugins", "") } else { String::new() },
             link("settings", "/app/settings", "Settings", &sections),

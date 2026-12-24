@@ -201,6 +201,15 @@ impl Members for Directory {
     fn revoke_link(&self, _: &Secret, _: &str, _: &str) -> AuthResult<()> {
         unreachable!()
     }
+    fn draft_links(&self, _: &Secret, _: &str) -> AuthResult<Vec<MemberLink>> {
+        unreachable!()
+    }
+    fn grant_draft_link(&self, _: &Secret, _: &str, _: &str) -> AuthResult<()> {
+        unreachable!()
+    }
+    fn revoke_draft_link(&self, _: &Secret, _: &str, _: &str) -> AuthResult<()> {
+        unreachable!()
+    }
     fn passkeys(&self, _: &Secret, _: &str) -> AuthResult<Vec<MemberPasskey>> {
         unreachable!()
     }
@@ -278,6 +287,8 @@ fn every_route(package: &str, digest: &str, secret: &str) -> Vec<(&'static str, 
         ("GET", "/app/admin/plugins/audit".into(), String::new()),
         post("/app/admin/plugins/activate".into(), "code=synthetic".into()),
         post("/app/admin/plugins/receipt".into(), String::new()),
+        post("/app/admin/plugins/draft/activate".into(), "code=synthetic".into()),
+        post("/app/admin/plugins/draft/receipt".into(), String::new()),
         post("/app/admin/plugins/upload".into(), format!("manifest={}", encode(&raw("existing_read")))),
         post("/app/admin/plugins/catalogue/add".into(), format!("digest={}", low())),
         ("GET", base.clone(), String::new()),

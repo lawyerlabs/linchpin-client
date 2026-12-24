@@ -74,6 +74,11 @@ auth-server admission credential \
    the real values.  `expected_hostname` must be the exact tailnet hostname
    the firm will use (e.g. `firm-server.tailXXXX.ts.net`).
 
+   The `draft` block is for the Draft plugin. Remove it if the firm does not run
+   the Draft service. `credential_file` is an Auth service credential for
+   `linchpin:draft:staff`. `editor_dir` is the folder of the editor files. If the
+   editor files are missing, staff can still change details and download Word files.
+
 2. Start `linchpin-app`:
 
 ```sh
