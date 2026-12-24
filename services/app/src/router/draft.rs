@@ -929,6 +929,12 @@ async fn new_document(State(s): State<AppState>, headers: HeaderMap, Form(pairs)
         "create" if !same => review(StatusCode::CONFLICT, &alert("Someone changed the proceeding. Nothing was created. Check the values again.")),
         "create" => {
             if !staff.draft.once.spend(&once) {
+                // The service decides if this person can open it. A document that is gone is not in the way of the list.
+                if let Some(id) = staff.draft.once.made_by(&once)
+                    && let Ok(page) = editor::show(&staff, &id).await
+                {
+                    return Ok(page);
+                }
                 return start_page(&staff, &owner, &note(REPEATED)).await;
             }
             #[derive(Deserialize)]
@@ -939,7 +945,10 @@ async fn new_document(State(s): State<AppState>, headers: HeaderMap, Form(pairs)
                 "owner": owner, "proceeding": open.proceeding.id, "template": template.slug, "details": sent.entered.details, "kept": sent.entered.kept,
             });
             match staff.call::<Created>("documents/create", request).await {
-                Ok(created) => editor::show(&staff, &created.id).await,
+                Ok(created) => {
+                    staff.draft.once.made(&once, &created.id);
+                    editor::show(&staff, &created.id).await
+                }
                 Err(fail) => {
                     if !fail.unsure() {
                         staff.draft.once.give_back(&once);

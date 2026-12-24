@@ -655,8 +655,13 @@ fn document_save(service: &Service, token: &Secret, body: SaveDocument) -> Outco
     let op = Op::DocumentSave;
     let (first, owner) = service.admit_record(token, AuditKind::Draft, op, &body.id)?;
     let person = service.admit_plugin(&first, Licence::Needed)?;
-    let revision = service.change(token, &first, op, &body.id, &owner, |store| store.save_draft(&person, &body.id, body.revision, kind, docx))?;
-    ok(json!({"id": body.id, "revision": revision}))
+    let (revision, kept) = service.change(token, &first, op, &body.id, &owner, |store| {
+        let revision = store.save_draft(&person, &body.id, body.revision, kind, docx)?;
+        // The text is saved. A problem with the list must not say that it is not.
+        Ok((revision, store.draft_versions(&body.id).ok()))
+    })?;
+    let (versions, saved) = kept.unzip();
+    ok(json!({"id": body.id, "revision": revision, "versions": versions, "saved": saved}))
 }
 
 fn document_apply(service: &Service, token: &Secret, body: ApplyDocument) -> Outcome<Reply> {

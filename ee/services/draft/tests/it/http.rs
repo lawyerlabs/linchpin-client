@@ -551,7 +551,11 @@ fn another_device_gets_the_same_bytes_and_a_second_tab_gets_a_conflict() {
     let (proceeding, draft) = site.draft(OWNER);
     let first = docx_with_text("first tab");
     let second = docx_with_text("second tab");
-    assert_eq!(site.save(OWNER, &draft, 1, &first).json(), json!({"id": draft, "revision": 2}));
+    let saved = site.save(OWNER, &draft, 1, &first).json();
+    assert_eq!((&saved["id"], &saved["revision"]), (&json!(draft), &json!(2)));
+    let listed = &site.good(OWNER, "documents/list", json!({"owner": OWNER}))["documents"][0];
+    assert_eq!((&saved["versions"], &saved["saved"]), (&listed["versions"], &listed["saved"]));
+    assert_eq!((&saved["versions"], saved["saved"].as_array().unwrap().len()), (&json!([1]), 1));
     let before = site.saved();
     site.save(OWNER, &draft, 1, &second).is(409, "conflict");
     assert_eq!(site.saved(), before);

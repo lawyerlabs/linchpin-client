@@ -21,6 +21,15 @@ There is no "Ask Assistant" tab and no document outline in Draft.
 The app sends the editor program files without a session check. They are public code
 with no client data. The app sends them only to a browser that accepts Brotli.
 
+`scripts/test-draft-browser.py` tests the pages in Chromium with the real editor, Draft
+service and Apply program. Auth, plugin access and Share are fakes. Each part has its own
+document: edit and Apply, restore and Share, an ended session, a conflict, a missing
+editor, and three window sizes, light and dark. CI does not run it, because CI does not
+have the editor bundle.
+
+Known editor defect: after Apply or Restore, Find can show "0 results" for the same words
+as before. Other words work. The cause is in `linchpinDocs`, and it needs its own issue.
+
 Not done:
 
 - The Draft package has no operator signature, so Draft stays off in every stack.

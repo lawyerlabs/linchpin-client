@@ -11,6 +11,7 @@ const AUTOSAVE_MS = 60000;
 const EDITOR_MS = 60000;
 
 let revision = Number(root.dataset.revision);
+let versionList = null;   // the version list on the page
 let fileName = 'Document';
 let savedAt = null;
 let ready = false;       // the editor runs
@@ -29,6 +30,9 @@ let waiting = null;      // the next file from the editor goes here
 class Fault extends Error {
   constructor(code, message, reply) { super(message || code); this.code = code; this.reply = reply || {}; }
 }
+
+// The editor puts its own text field next to the canvas, so that is inside the form of the panels.
+function inEditor(event) { return byId('draft-canvas').contains(event.target); }
 
 // ── state on the page ────────────────────────────────────────────────────────
 
@@ -227,7 +231,7 @@ function setPanels(reply) {
 async function openDocument() {
   const reply = await call('open', {id, version, read_only: readOnly});
   setPanels(reply);
-  byId('draft-versions').innerHTML = reply.versions;
+  setVersions(reply.versions);
   root.querySelector('.product-taskbar h1').textContent = reply.title;
   byId('draft-incomplete').hidden = !reply.incomplete;
   setRevision(reply.revision);
@@ -240,6 +244,13 @@ async function openDocument() {
     opened = true;
     byId('draft-loading').hidden = true;
   }
+}
+
+// An unchanged list keeps its buttons, so the keyboard focus stays on them.
+function setVersions(list) {
+  if (!list || list === versionList) { return; }
+  versionList = list;
+  byId('draft-versions').innerHTML = list;
 }
 
 function setRevision(next) {
@@ -262,11 +273,12 @@ async function save(kind) {
     } catch (fault) {
       if (fault.code !== 'conflict' || !unsure) { throw fault; }
       // The earlier save can have worked although its answer did not arrive.
-      const now = await call('open', {id, version: null, read_only: true});
+      const now = await call('open', {id, version: null, read_only: false});
       if (now.docx !== docx) { throw fault; }
       reply = now;
     }
     setRevision(reply.revision);
+    setVersions(reply.versions);
     if (pending === sent) { pending = null; }
     unsure = false;
     problem = '';
@@ -461,7 +473,7 @@ root.addEventListener('click', (event) => {
 
 if (!readOnly) {
   const changed = () => { unapplied = true; show(); };
-  fields.addEventListener('input', changed);
+  fields.addEventListener('input', (event) => { if (!inEditor(event)) { changed(); } });
   const update = (step, focus) => {
     changed();
     run('Updating…', async () => {
@@ -492,8 +504,7 @@ if (!readOnly) {
 // Ctrl+S outside the editor. Inside it, the editor sends the file itself.
 document.addEventListener('keydown', (event) => {
   if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 's') { return; }
-  const inEditor = event.target === canvas || (event.target.matches('input, textarea') && !root.contains(event.target));
-  if (inEditor) { return; }
+  if (inEditor(event)) { return; }
   event.preventDefault();
   if (!readOnly && !locked && !conflict && opened) { run('Saving…', () => save('manual')); }
 });
