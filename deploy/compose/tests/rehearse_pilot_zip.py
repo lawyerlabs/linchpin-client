@@ -49,15 +49,16 @@ server.serve_forever()
 """
 PROBE = f"""
 import socket, sys, time, urllib.request
-for url in ("http://127.0.0.2:8080/bootstrap", "http://127.0.0.2:7000/health"):
+for url in ("http://127.0.0.2:8080/bootstrap", "http://127.0.0.2:7000/health", "http://127.0.0.2:8784/", "http://127.0.0.2:8785/"):
     for attempt in range(30):
         try:
             urllib.request.urlopen(urllib.request.Request(url, headers={{"Host": "{HOST}"}}), timeout=5)
             break
+        except urllib.error.HTTPError: break  # The plugin services answer each unknown page so.
         except OSError: time.sleep(1)
     else: sys.exit(f"no answer from {{url}}")
 # Tailscale passes each port of the staff device to 127.0.0.1. Only serve.json may open the stack.
-for port in (7000, 8080, 8081, 8095, 8096, 8097, 8098, 8099, 8443):
+for port in (7000, 8080, 8081, 8095, 8096, 8097, 8098, 8099, 8443, 8784, 8785):
     try: socket.create_connection(("127.0.0.1", port), 2)
     except OSError: continue
     sys.exit(f"port {{port}} is open on 127.0.0.1")
@@ -71,7 +72,7 @@ for attempt in range(30):
         break
     except OSError: time.sleep(1)
 else: sys.exit("Share does not answer the public device")
-for port in (7000, 8080, 8081, 8095, 8096, 8097, 8098, 8443):
+for port in (7000, 8080, 8081, 8095, 8096, 8097, 8098, 8443, 8784, 8785):
     try: socket.create_connection(("share-recipients", port), 2)
     except OSError: continue
     sys.exit(f"the public device can open port {port}")
@@ -81,7 +82,8 @@ for port in (7000, 8080, 8081, 8095, 8096, 8097, 8098, 8443):
 def compose(stack, *arguments):
     result = subprocess.run(["docker", "compose", *arguments], cwd=stack, capture_output=True, text=True)
     if result.returncode:
-        sys.exit(f"docker compose {arguments[0]} failed:\n{result.stderr}")
+        state = subprocess.run("docker compose ps --all; docker compose logs --tail 5", shell=True, cwd=stack, capture_output=True, text=True)
+        sys.exit(f"docker compose {arguments[0]} failed:\n{result.stderr}\n{state.stdout}")
     return result.stdout + (result.stderr if arguments[0] == "logs" else "")
 
 
@@ -168,7 +170,10 @@ def move_earlier_stack(stack, project):
     """Put the data in Docker volumes of user 10001, as an earlier version did, and move it back."""
     compose(stack, "stop")
     in_folder(stack, "echo draft > /data/app-state/draft; chown --reference=/data/app-state /data/app-state/draft; chmod 600 /data/app-state/draft")
-    before = inventory(stack)
+    def earlier():
+        """The stack in volumes is from before External Plugins and Draft."""
+        return {line for line in inventory(stack) if re.match(r"/data/?([a-z-]*)", line)[1] in EARLIER}
+    before = earlier()
     compose(stack, "--profile", "setup", "down", "-v")
     for name in EARLIER:
         subprocess.run(["docker", "volume", "create", f"{project}_{name}"], check=True, stdout=subprocess.DEVNULL)
@@ -190,11 +195,13 @@ def move_earlier_stack(stack, project):
     if not refused.returncode or "Linchpin is running" not in refused.stderr:
         sys.exit(f"a move beside a running Share was not refused:\n{refused.stdout}{refused.stderr}")
     compose(stack, *move)
-    if changes := set(before) ^ set(inventory(stack)):
+    if changes := before ^ earlier():
         sys.exit("the moved data is different:\n" + "\n".join(sorted(changes)))
     again = subprocess.run(["docker", "compose", *move], cwd=stack, capture_output=True, text=True)
     if not again.returncode or "already has data" not in again.stderr:
         sys.exit(f"a second move was not refused:\n{again.stdout}{again.stderr}")
+    # Setup adds the plugin service and Draft. It does not ask for the administrator again.
+    in_terminal(stack, ["init"], [("[y/N]:", "")])
     compose(stack, "up", "-d")
 
 

@@ -155,6 +155,32 @@ services:
       - ./data/app-config:/instance/config:ro
       - ./data/app-state:/instance/app-state
 
+  # External Plugins. It starts after setup, and an administrator activates it in the app.
+  plugins:
+    <<: *share
+    image: ${LINCHPIN_RELEASE_PLUGINS_IMAGE:-${LINCHPIN_IMAGE}}
+    pull_policy: ${LINCHPIN_PULL_POLICY:-never}
+    entrypoint: [/opt/linchpin/bin/linchpin-plugins-service]
+    command: [/instance/config/plugins.json]
+    volumes:
+      - ./data/plugins-config:/instance/config:ro
+      - ./data/plugins-state:/instance/state
+      # The key of the saved plugin keys. It is never in a backup.
+      - ./data/plugins-vault-key:/instance/vault-key
+      - ./data/draft-package:/instance/draft-package:ro
+
+  draft:
+    <<: *share
+    image: ${LINCHPIN_RELEASE_DRAFT_IMAGE:-${LINCHPIN_IMAGE}}
+    pull_policy: ${LINCHPIN_PULL_POLICY:-never}
+    entrypoint: [/opt/linchpin/bin/linchpin-draft-service]
+    command: [/instance/config/draft.json]
+    # A document change runs in a child process. Both share this limit.
+    mem_limit: 2g
+    volumes:
+      - ./data/draft-config:/instance/config:ro
+      - ./data/draft-state:/instance/state
+
   # The guided setup. It asks its questions in the terminal and prints the first
   # administrator's link, so no log keeps its output.
   init:
@@ -163,7 +189,7 @@ services:
     logging: {driver: none}
     user: "0:0"
     cap_add: [CHOWN, SETUID, SETGID]
-    # Only the Sign enrolment uses the network, and only when both of these are set.
+    # Only the enrolment at the licensing service uses the network, and only when .env has its address.
     network_mode: !reset null
     networks: [setup]
     environment:
@@ -171,6 +197,8 @@ services:
       RUN_GID: ${RUN_GID:?set RUN_GID}
       LINCHPIN_LICENCE_ORIGIN: ${LINCHPIN_LICENCE_ORIGIN:-}
       LINCHPIN_SIGN_ORIGIN: ${LINCHPIN_SIGN_ORIGIN:-}
+      LINCHPIN_LICENCE_KEYS: ${LINCHPIN_LICENCE_KEYS:-}
+      LINCHPIN_CATALOGUE_KEYS: ${LINCHPIN_CATALOGUE_KEYS:-}
     entrypoint: [/usr/bin/python3, /instance/desktop-setup.py]
     volumes: !override
       - ./bootstrap.sh:/instance/bootstrap.sh:ro
@@ -181,6 +209,12 @@ services:
       - ./data/app-state:/instance/app-state
       - ./data/share-config:/instance/share
       - ./data/share-state:/instance/share-state
+      - ./data/plugins-config:/instance/plugins
+      - ./data/plugins-state:/instance/plugins-state
+      - ./data/plugins-vault-key:/instance/plugins-vault-key
+      - ./data/draft-config:/instance/draft
+      - ./data/draft-state:/instance/draft-state
+      - ./data/draft-package:/instance/draft-package
       - ./data/setup-data:/instance/setup
       - staff-socket:/run/linchpin-tailscale:ro
       - share-socket:/run/linchpin-share-tailscale:ro
@@ -205,6 +239,11 @@ services:
       - ./data/app-state:/data/app-state:ro
       - ./data/share-config:/data/share-config:ro
       - ./data/share-state:/data/share-state:ro
+      - ./data/plugins-config:/data/plugins-config:ro
+      - ./data/plugins-state:/data/plugins-state:ro
+      - ./data/draft-config:/data/draft-config:ro
+      - ./data/draft-state:/data/draft-state:ro
+      - ./data/draft-package:/data/draft-package:ro
       - ./data/tailnet-state:/data/tailnet-state:ro
       - ./data/share-tailnet-state:/data/share-tailnet-state:ro
       - staff-socket:/run/linchpin-tailscale:ro
@@ -223,6 +262,13 @@ services:
       - ./data/app-state:/data/app-state
       - ./data/share-config:/data/share-config
       - ./data/share-state:/data/share-state
+      - ./data/plugins-config:/data/plugins-config
+      - ./data/plugins-state:/data/plugins-state
+      # Not in a backup. Restore only gives the empty folder to the plugin service.
+      - ./data/plugins-vault-key:/data/plugins-vault-key
+      - ./data/draft-config:/data/draft-config
+      - ./data/draft-state:/data/draft-state
+      - ./data/draft-package:/data/draft-package
       - ./data/tailnet-state:/data/tailnet-state
       - ./data/share-tailnet-state:/data/share-tailnet-state
       - staff-socket:/run/linchpin-tailscale:ro

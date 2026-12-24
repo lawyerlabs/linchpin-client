@@ -30,6 +30,7 @@ pub struct Config {
     staff_credential_file: PathBuf,
     deployment_id: String,
     receipt_file: PathBuf,
+    /// Without a key, the service starts and refuses each receipt.
     receipt_keys: BTreeMap<String, String>,
     backends: BTreeMap<String, BackendConfig>,
     /// Operator-owned directory bind-mounted read-only into only the
@@ -102,7 +103,6 @@ impl Runtime {
     pub fn new(config: Config) -> Outcome<Self> {
         if !config.listen.ip().is_loopback()
             || !valid_installation_id(&config.deployment_id)
-            || config.receipt_keys.is_empty()
             || !config.backends.values().all(|backend| approved_url(&backend.destination).is_some())
         {
             return Err(Failure::Invalid);

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -19,6 +20,14 @@ func earlierStack(t *testing.T) *stack {
 	earlier, _ := newStack(t, t.TempDir())
 	useStack(t, earlier)
 	put(t, earlier, "app-state/lock", "", 0o600)
+	// It is from before External Plugins and Draft.
+	for _, volume := range volumes {
+		if !slices.Contains(firstVolumes, volume) {
+			if err := os.RemoveAll(filepath.Join(earlier.data, volume)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	s, _ := newStack(t, t.TempDir())
 	s.data, s.earlier = t.TempDir(), earlier.data
 	return s
@@ -37,7 +46,7 @@ func TestMoveCopiesAllDataAndKeepsTheVolumes(t *testing.T) {
 			t.Errorf("%s is different after the move", name)
 		}
 	}
-	if len(after) != len(before)-1 {
+	if len(after) != len(before)-1+len(volumes)-len(firstVolumes) {
 		t.Errorf("%d paths became %d", len(before), len(after))
 	}
 	if now := tree(t, s.earlier); len(now) != len(before) {

@@ -120,8 +120,7 @@ To restore, put the whole folder back while the service is stopped, then start t
 in `ee/services/draft` does this with synthetic documents.
 
 The library in this folder holds at most 16 MiB in memory, and one document can be 10 MB. Thus
-Draft needs the streamed method of `stackbackup/`. The staff pilot does not run Draft, so **no
-backup includes these files today**. Add them before a firm uses Draft with client documents.
+Draft needs the streamed method of `stackbackup/`. That program copies the whole `state_dir`.
 
 ## Executable fixture experiment
 
