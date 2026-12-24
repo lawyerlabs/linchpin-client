@@ -36,7 +36,7 @@ and browser Sign release still need qualification.
 | [0019 — Per-module entitlements](0019-per-module-entitlements.md) | Accepted by the owner 2026-12-20. One `LM1` receipt per module including `chat`; LP2 stays valid; capability-negotiated rollout. Not implemented. |
 | [0020 — Free local document conversion to Markdown](0020-local-document-conversion.md) | Proposed. Single-file PDF/DOCX to Markdown, local and free; batch is enterprise. |
 | [0021 — Firm-hosted redaction](0021-firm-hosted-redaction.md) | Proposed. Redaction runs only on firm-controlled infrastructure; free tier 5 documents/month. |
-| [0022 — Linchpin Capture, bot-free local meeting notes](0022-local-meeting-capture.md) | Proposed. Local recording and transcription; deferred until firm demand. |
+| [0022 — Linchpin Capture, bot-free local meeting notes](0022-local-meeting-capture.md) | Record in Linchpin Web is implemented (2026-12-24 amendment). The desktop app is proposed and deferred. |
 | [0023 — One Linchpin application and admin console](0023-single-admin-console.md) | Accepted. `/app` is the only Linchpin interface; native Admin retires; AI admin moves under Auth; Web-specific names retire. |
 | [0024 — Browser Sign completion lifecycle](0024-browser-sign-completion-lifecycle.md) | Accepted. Browser Sign is the Sign path: sequential signers, completion email, filing in the firm stack, linked members send for colleagues. Not implemented. |
 | [0025 — Sequential signing paid-tier gate](0025-sequential-signing-paid-tier-gate.md) | Accepted. Sequential multi-recipient signing is paid-tier only (`PlanKind::Active`), gated at Send, fail-closed; the poller is unchanged. Amends 0024 decision 2. |

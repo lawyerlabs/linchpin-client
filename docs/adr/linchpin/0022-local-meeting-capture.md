@@ -1,6 +1,8 @@
 # ADR 0022: Linchpin Capture, bot-free local meeting notes
 
-**Status:** Proposed. Not implemented; build deferred until firm demand.
+**Status:** Decisions 1–14 are proposed, for a desktop app that is not built. The
+[amendment for Linchpin Web](#amendment-record-in-linchpin-web-2026-12-24) is implemented.
+The operator accepted its key storage and backup rules on 2026-12-24.
 
 **Date:** 2026-12-18
 
@@ -89,3 +91,39 @@ This is the lowest-priority Phase 0 item. This ADR records the intended shape so
 5. **Consent notice.** What default text ships, and how does a firm configure it per jurisdiction?
 6. **CPU floor.** Do target firms' machines meet AVX2/FMA? What share would be excluded?
 7. **Retention.** Is there a default retention period, or only manual delete in v1?
+
+## Amendment: Record in Linchpin Web (2026-12-24)
+
+The operator asked for Record on the right of every staff page, ready for
+production. Staff use a browser, so the firm's own server records and
+transcribes. Decision 10's consent rules still apply. These rules replace
+decisions 4, 5, 7 and 8 for Linchpin Web.
+
+1. **Place.** Record is an app-wide tool in the shell. It continues while staff
+   use another app (ADR 0027 Decision 6). The strip shows an active recording at
+   all times.
+2. **Encryption at rest (open question 1).** Audio, words and transcripts are
+   AES-256-GCM records from `crates/sealed-store`. Each is bound to its
+   recording and part, so files cannot be exchanged. The key is
+   `capture.key`, in the recording folder, as `draft.key` is for Sign drafts. A
+   copied database or audio file is not readable. A copy of the whole folder is.
+   Times, lengths and states are not encrypted. Search opens the transcripts of
+   the person who searches; there is no plain index.
+3. **Backup.** The firm backup does not include recordings, as with Sign drafts.
+   A lost disk loses them.
+4. **Parts.** The browser sends a complete WebM Opus file each minute and
+   repeats an upload until the server has it. If the browser is lost, the server
+   keeps the parts that arrived, and says that the recording was interrupted. A
+   recording is at most four hours long.
+5. **Transcription.** One thread in the app transcribes for everyone, as parts
+   arrive. Stop does not wait for it. A restart continues the work. A failed part
+   does not lose the others and can be tried again. The words are English only.
+6. **Consent.** Staff confirm permission before each recording. A firm admin can
+   add the firm's own text in Settings, under Recording (open question 5).
+   Linchpin ships no legal text of its own.
+7. **Retention.** Each person chooses how long audio is kept. The default is 90
+   days. Transcripts stay until the person deletes the recording (open question
+   7).
+8. **Agents.** `capture-mcp` cannot read these encrypted recordings.
+9. **Trial data.** The app does not start if the recording folder holds the
+   unencrypted database of the trial. It does not delete or convert it.
