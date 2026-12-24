@@ -690,7 +690,7 @@ impl Workspace {
         let result = self.request("GET", &format!("{ROOT}/drafts/{}/status", saved.id), None).await;
         let code = result.as_ref().ok().and_then(|(http, value)| crate::flow::status_code(*http, value)).map(str::to_owned);
         let mail = result.as_ref().ok().and_then(|(http, value)| crate::flow::mail_state(*http, value));
-        if let Some((_, value)) = result.as_ref().ok() {
+        if let Ok((_, value)) = &result {
             if let Some(text) = crate::flow::lifecycle_text(value) {
                 self.lifecycle.set_text_content(Some(&text));
             }
