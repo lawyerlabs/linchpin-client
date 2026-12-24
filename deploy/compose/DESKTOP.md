@@ -108,8 +108,13 @@ ports on this computer.
 
 ## Limitations
 
-- This setup does not include Sign, Share, plans or External Plugins. They need
-  hosted Linchpin services. The app says that they are not set up.
+- The app has the Sign and Share pages, but this setup does not include the
+  services behind them. The app says that they are not set up.
+  - Share runs on the firm's own server. It needs the Share service, its browser
+    module and a public address for recipients.
+  - Sign needs its browser module, a licence enrolment and the signing service
+    that Linchpin operates.
+- This setup does not include the External Plugins service or licence delivery.
 - There is no released image. The first setup builds one from source.
 - One checkout runs one stack. For a second stack, use a second checkout with
   other names in `.env`.
