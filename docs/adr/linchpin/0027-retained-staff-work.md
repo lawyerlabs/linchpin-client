@@ -1,7 +1,6 @@
 # ADR 0027: Keep unfinished staff work from any start page
 
-**Status:** Proposed. The operator approved the direction on 2026-12-24. This
-text needs operator review. Amends only
+**Status:** Accepted by the operator on 2026-12-24. Not implemented. Amends only
 [ADR 0018](0018-staff-workspace-browser-enhancement.md) Decision 3.
 
 ## Context
