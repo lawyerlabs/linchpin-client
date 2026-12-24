@@ -3,7 +3,7 @@
 // callbacks only: no microphone, no network, no endpoint contract.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { createCaptureRecorder } = require('../assets/capture-recorder.js');
+const { createCaptureRecorder, createPartRecorder } = require('../assets/capture-recorder.js');
 
 const MIME = 'audio/webm;codecs=opus';
 
@@ -380,4 +380,66 @@ test('stop before start rejects and does not touch the recorder', async () => {
   });
   await assert.rejects(capture.stop(), /not recording/);
   assert.equal(recorder.stopCalls, 0);
+});
+
+// A row of recorders on one microphone, as the browser makes them.
+function parts(slicesPerPart, onEnded = () => assert.fail('the microphone did not stop')) {
+  const made = [];
+  const seen = [];
+  const recorder = createPartRecorder({
+    stream: { getTracks: () => [] },
+    slicesPerPart,
+    onEnded,
+    newRecorder: () => { const next = new FakeRecorder(); made.push(next); return next; }
+  });
+  recorder.addEventListener('dataavailable', (event) => seen.push(event.data));
+  recorder.addEventListener('stop', () => seen.push('stop'));
+  recorder.start(1000);
+  return { recorder, made, seen };
+}
+const bytes = async (blob) => [...new Uint8Array(await blob.arrayBuffer())];
+
+test('each part is one complete file, and the next recorder starts before the last one stops', async () => {
+  const { recorder, made, seen } = parts(2);
+  made[0].data(blobOf([1]));
+  assert.equal(made.length, 1);
+  const stop = made[0].stop;
+  made[0].stop = function () { assert.equal(made[1].state, 'recording'); stop.call(this); };
+  made[0].data(blobOf([2]));
+  assert.equal(made[0].state, 'inactive');
+  // The browser delivers the last slice of the old file after the new file began.
+  made[1].data(blobOf([4]));
+  made[0].data(blobOf([3]));
+  recorder.stop();
+  made[1].data(blobOf([5]));
+  made[1].stopEvent();
+  await flush();
+  assert.deepEqual(seen, [], 'a later part waits for an earlier one');
+  made[0].stopEvent();
+  await flush();
+  assert.deepEqual(await bytes(seen[0]), [1, 2, 3]);
+  assert.deepEqual(await bytes(seen[1]), [4, 5]);
+  assert.deepEqual(seen.slice(2), ['stop']);
+  assert.equal(made.length, 2);
+});
+
+test('a microphone that stops by itself still delivers what was recorded', async () => {
+  let capture;
+  const uploads = [];
+  let finalized;
+  const { recorder, made } = parts(60, () => { capture.stop(); });
+  recorder.start = () => {};
+  capture = createCaptureRecorder({
+    recorder,
+    upload: async (blob, seq) => { uploads.push(await bytes(blob)); return seq + 1; },
+    finalize: async (count) => { finalized = count; },
+    onError: (error) => assert.fail(error)
+  });
+  capture.start(1000);
+  made[0].data(blobOf([7]));
+  made[0].state = 'inactive';
+  made[0].stopEvent();
+  await flush(); await flush(); await flush();
+  assert.deepEqual(uploads, [[7]]);
+  assert.equal(finalized, 1);
 });

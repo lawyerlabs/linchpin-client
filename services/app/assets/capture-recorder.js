@@ -178,9 +178,64 @@ function createCaptureRecorder(options) {
   };
 }
 
+// Presents one long recording as a row of complete files.
+//
+// A MediaRecorder makes one file, which only decodes as a whole. This object looks like a
+// MediaRecorder to the helper above, but each `dataavailable` is a complete file of about
+// `slicesPerPart` slices. The next recorder starts before the last one stops, so no sound is
+// lost between parts. Parts keep their order. `stop` follows the last part.
+//
+// Slices, not a timer, end a part: a browser delays timers in a tab that is not in view.
+// `onEnded` runs when the microphone stops by itself, before `stop`, so that the caller can
+// save what was recorded instead of losing it.
+function createPartRecorder({ stream, newRecorder, slicesPerPart, onEnded }) {
+  const target = new EventTarget();
+  let current = null;
+  let stopping = false;
+  let emitted = Promise.resolve();
+
+  function begin(timeslice) {
+    const recorder = newRecorder(stream);
+    const slices = [];
+    let ended;
+    const whole = new Promise(function (resolve) { ended = resolve; });
+    recorder.addEventListener('dataavailable', function (event) {
+      if (event.data && event.data.size) { slices.push(event.data); }
+      if (recorder !== current || stopping || slices.length < slicesPerPart) { return; }
+      try { begin(timeslice); } catch (_) { return; } // this part goes on; the next slice tries again
+      recorder.stop();
+    });
+    recorder.addEventListener('stop', function () {
+      ended();
+      if (recorder !== current) { return; }
+      current = null;
+      if (!stopping) { onEnded(); }
+      emitted.then(function () { target.dispatchEvent(new Event('stop')); });
+    });
+    recorder.start(timeslice);
+    current = recorder;
+    emitted = emitted.then(function () { return whole; }).then(function () {
+      if (!slices.length) { return; }
+      const event = new Event('dataavailable');
+      event.data = new Blob(slices, { type: slices[0].type });
+      target.dispatchEvent(event);
+    });
+  }
+
+  return {
+    stream: stream,
+    addEventListener: target.addEventListener.bind(target),
+    start: begin,
+    stop() {
+      stopping = true;
+      if (current && current.state !== 'inactive') { current.stop(); }
+    }
+  };
+}
+
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { createCaptureRecorder: createCaptureRecorder };
+  module.exports = { createCaptureRecorder: createCaptureRecorder, createPartRecorder: createPartRecorder };
 }
 if (typeof globalThis !== 'undefined') {
-  globalThis.CaptureRecorder = { createCaptureRecorder: createCaptureRecorder };
+  globalThis.CaptureRecorder = { createCaptureRecorder: createCaptureRecorder, createPartRecorder: createPartRecorder };
 }

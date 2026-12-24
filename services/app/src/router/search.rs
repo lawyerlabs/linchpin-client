@@ -1,7 +1,7 @@
 //! App-wide search. Each app searches its own data after its own access checks; there is no shared
 //! index. The search text can hold a client name, so it travels in a form body and is not kept.
 use super::{
-    ADMIN_PLACES, AppState, SHARE_PLACES, Shell, capture, exact_origin, html_escape, identity, navigation, page, session_tag,
+    ADMIN_PLACES, AppState, SHARE_PLACES, Shell, exact_origin, html_escape, identity, navigation, page, session_tag,
     sign::{
         Access, Fault, failure,
         lists::{self, DRAFT_LIST, List, RECORD_LIST, Row},
@@ -88,8 +88,7 @@ impl Group {
 }
 
 fn searches_transcripts(shell: &Shell) -> bool {
-    // Without the recording page there is nowhere to open a transcript.
-    shell.capture && capture::BROWSER_RECORDING
+    shell.capture
 }
 
 fn form_html(shell: &Shell, q: &str) -> String {

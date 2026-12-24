@@ -2,16 +2,44 @@ import '/app/capture/recorder.js';
 
 const API = '/app/capture/api';
 const MIME = 'audio/webm;codecs=opus';
+const PART_SLICES = 60; // one-second slices
+const LONGEST = 4 * 3600 * 1000;
 
 async function json(path, options) {
   const response = await fetch(API + path, {cache: 'no-store', redirect: 'error', ...options});
-  if (!response.ok) throw new Error(String(response.status));
+  if (!response.ok) throw Object.assign(new Error(String(response.status)), {status: response.status});
   return response.json();
+}
+
+const post = (body) => ({method: 'POST', body, signal: AbortSignal.timeout(30000)});
+
+// Repeats a request until the server has it. Only an answer that will not change ends it.
+// The server accepts the same part twice, so a lost receipt does no harm.
+async function persist(path, body, state) {
+  for (let wait = 1000; ; wait = Math.min(wait * 2, 15000)) {
+    try {
+      const receipt = await json(path, post(body));
+      state.waiting(0);
+      return receipt;
+    } catch (error) {
+      const final = error.status >= 400 && error.status < 500 && ![401, 408, 429].includes(error.status);
+      if (final || state.closed()) throw error;
+      state.waiting(error.status || -1);
+      await new Promise((resolve) => {
+        const done = () => { clearTimeout(timer); removeEventListener('online', done); resolve(); };
+        const timer = setTimeout(done, wait);
+        addEventListener('online', done);
+      });
+    }
+  }
 }
 
 function timestamp(milliseconds) {
   const seconds = Math.floor(milliseconds / 1000);
-  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  const pad = (value) => String(value).padStart(2, '0');
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  return (hours ? hours + ':' + pad(minutes) : minutes) + ':' + pad(seconds % 60);
 }
 
 function element(tag, text) {
@@ -48,12 +76,38 @@ export function mountRecorder(tool, shell) {
     shell.button.toggleAttribute('data-recording', !!text);
     stripLabel.textContent = text ? 'Recording ' + text : 'Record';
   };
+  let notice = '';
+  // Shows what the person must know while recording: `text` replaces the usual state.
+  const say = (text) => {
+    if (text === notice) return;
+    notice = text;
+    status.textContent = text || (stop.disabled ? 'Saving the recording…' : 'Recording.');
+    if (text) shell.problem(text);
+  };
+  const connection = {
+    closed: () => closed || !busy,
+    waiting(reason) {
+      say(!reason ? '' : reason === 401
+        ? 'You are signed out. Sign in again in another tab to save this recording. Keep this tab open and stay on this page.'
+        : 'Linchpin cannot save right now and keeps trying. Your recording continues. Keep this tab open.');
+    }
+  };
+  // A computer that sleeps stops the microphone, so ask the screen to stay on.
+  let wake;
+  const stayAwake = () => {
+    if (busy && document.visibilityState === 'visible') {
+      navigator.wakeLock?.request('screen').then((lock) => { if (busy) wake = lock; else lock.release(); }).catch(() => {});
+    }
+  };
   const release = () => { stream?.getTracks().forEach((track) => track.stop()); };
   function finish(message) {
     clearInterval(timer);
     release();
     recording = null;
     busy = false;
+    notice = '';
+    wake?.release();
+    wake = null;
     delete document.body.dataset.captureBusy;
     consent.disabled = false;
     consent.checked = false;
@@ -69,11 +123,38 @@ export function mountRecorder(tool, shell) {
     if (closed || !busy) return;
     const message = error?.name === 'NotAllowedError'
       ? 'Microphone access was denied. Allow access in your browser and try again.'
-      : 'Recording could not be saved. Check your microphone and connection, then try again.';
+      : recording
+        ? 'Recording stopped, because Linchpin could not save more of it. Your recordings has the part that was saved.'
+        : 'Recording could not start. Check your microphone and connection, then try again.';
     finish(message);
     shell.problem(message);
   }
-  if (!supported) status.textContent = 'This browser cannot record WebM audio.';
+  // The firm's own text comes before the confirmation, so the person cannot confirm without it.
+  const firmNotice = read('[data-firm-notice]');
+  async function showFirmNotice() {
+    if (!supported || busy) return;
+    try {
+      const response = await fetch('/app/capture/notice', {cache: 'no-store', redirect: 'error'});
+      if (!response.ok) throw new Error(String(response.status));
+      const {notice: text} = await response.json();
+      if (busy) return;
+      if (text !== (firmNotice.textContent || null)) consent.checked = false;
+      firmNotice.textContent = text || '';
+      firmNotice.hidden = !text;
+      consent.disabled = false;
+      if (status.dataset.noticeFailed) { status.textContent = ''; delete status.dataset.noticeFailed; }
+    } catch (_) {
+      if (busy) return;
+      consent.disabled = true;
+      consent.checked = false;
+      status.textContent = 'Record is unavailable. Check your connection, then open this tool again.';
+      status.dataset.noticeFailed = 'true';
+    }
+    refresh();
+  }
+  new MutationObserver(() => { if (!tool.hidden) showFirmNotice(); }).observe(tool, {attributes: true, attributeFilter: ['hidden']});
+  if (!supported) status.textContent = 'This browser cannot record. Use a current Chrome or Edge.';
+  else if (!tool.hidden) showFirmNotice();
   consent.addEventListener('change', refresh);
   record.addEventListener('click', async () => {
     if (record.disabled) return;
@@ -83,39 +164,40 @@ export function mountRecorder(tool, shell) {
     status.textContent = 'Waiting for microphone access…';
     refresh();
     try {
-      stream = await navigator.mediaDevices.getUserMedia({audio: true});
+      stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1}});
       if (closed) { release(); return; }
-      const recorder = new MediaRecorder(stream, {mimeType: MIME});
-      const post = {method: 'POST', signal: AbortSignal.timeout(30000)};
-      const {id} = await json('/sessions?webm=true', post);
+      const {id} = await json('/sessions?webm=true', post());
       const session = '/sessions/' + encodeURIComponent(id);
-      await json(session + '/consent', {method: 'POST', signal: AbortSignal.timeout(30000)});
+      await json(session + '/consent', post());
       if (closed) { release(); return; }
       recording = globalThis.CaptureRecorder.createCaptureRecorder({
-        recorder,
-        maxPendingBytes: 4 * 1024 * 1024,
+        recorder: globalThis.CaptureRecorder.createPartRecorder({
+          stream,
+          slicesPerPart: PART_SLICES,
+          // Clear speech needs no more, and a meeting stays small enough to keep through a lost connection.
+          newRecorder: (source) => new MediaRecorder(source, {mimeType: MIME, audioBitsPerSecond: 32000}),
+          onEnded: () => end('The microphone stopped. Linchpin saves what was recorded until now.')
+        }),
+        maxPendingBytes: 64 * 1024 * 1024,
         onError: failed,
         async upload(blob, seq) {
-          const receipt = await json(session + '/chunks?seq=' + seq + '&duration_ms=0', {
-            method: 'POST', body: blob, signal: AbortSignal.timeout(30000)
-          });
+          const receipt = await persist(session + '/chunks?seq=' + seq + '&duration_ms=0', blob, connection);
           return receipt.seq === seq ? seq + 1 : undefined;
         },
         async finalize(count) {
-          const receipt = await json(session + '/uploads/complete?chunk_count=' + count, {
-            method: 'POST', signal: AbortSignal.timeout(30000)
-          });
-          if (receipt.chunk_count !== count) throw new Error('Upload confirmation did not match');
-          await json(session + '/stop', {method: 'POST', signal: AbortSignal.timeout(180000)});
+          await persist(session + '/uploads/complete?chunk_count=' + count, undefined, connection);
+          await persist(session + '/stop', undefined, connection);
           savedId = id;
           open.hidden = false;
-          finish('Transcript saved.');
+          finish('Recording saved. The transcript follows in Your recordings. You can close this tab.');
         }
       });
+      stayAwake();
       const started = performance.now();
       const tick = () => {
         elapsed.textContent = timestamp(performance.now() - started);
         showActive(elapsed.textContent);
+        if (performance.now() - started >= LONGEST) end('A recording can be four hours long. Linchpin stopped and saves this one.');
       };
       recording.start(1000);
       timer = setInterval(tick, 500);
@@ -126,27 +208,34 @@ export function mountRecorder(tool, shell) {
       stop.disabled = false;
       stop.focus();
       status.textContent = 'Recording.';
+      open.hidden = true;
     } catch (error) {
       failed(error);
     }
   });
-  stop.addEventListener('click', async () => {
+  async function end(reason) {
     if (!recording || stop.disabled) return;
     stop.disabled = true;
     clearInterval(timer);
-    status.textContent = 'Saving audio and transcribing…';
+    elapsed.hidden = true;
+    showActive('');
+    stripLabel.textContent = 'Saving';
+    status.textContent = 'Saving the recording…';
+    if (reason) shell.problem(status.textContent = reason);
     try { await recording.stop(); } catch (error) { failed(error); }
-  });
+  }
+  stop.addEventListener('click', () => end());
 
   open.addEventListener('click', () => shell.open(savedId));
 
   const lifecycle = new AbortController();
   const pageHidden = () => {
     closed = true;
-    if (busy) finish('Recording ended before it was saved.');
+    if (busy) finish('Recording ended before all of it was saved.');
     release();
   };
   window.addEventListener('pagehide', pageHidden, {signal: lifecycle.signal});
+  document.addEventListener('visibilitychange', stayAwake, {signal: lifecycle.signal});
   window.addEventListener('pageshow', (event) => { if (event.persisted) closed = false; }, {signal: lifecycle.signal});
   refresh();
   return () => {
@@ -161,8 +250,95 @@ export function mountTranscripts(page, wanted) {
   const form = read('[data-search]');
   const results = read('[data-results]');
   const searchStatus = read('[data-search-status]');
+  const list = read('[data-recordings]');
+  const listStatus = read('[data-list-status]');
+  const lifecycle = new AbortController();
   let openRequest = 0;
   let closePreview;
+  let poll;
+
+  function button(label, name, action) {
+    const node = element('button', label);
+    node.type = 'button';
+    node.setAttribute('aria-label', label + ', ' + name);
+    node.addEventListener('click', () => action(node));
+    return node;
+  }
+  function state(item) {
+    if (item.status === 'recording') {
+      // A part arrives each minute, so a recording that is silent for longer has a problem.
+      return Date.now() - new Date(item.updated_at) < 300000 ? 'Recording' : 'Interrupted. Not all of it may be saved.';
+    }
+    if (item.status === 'transcribing') return 'Transcribing, ' + item.parts_done + ' of ' + item.parts + ' parts done';
+    if (item.status === 'failed') return item.transcript ? 'Part of the transcript is missing' : 'Transcription failed';
+    return item.interrupted ? 'Ready. The recording was interrupted, so its end may be missing.' : 'Ready';
+  }
+  async function change(id, action, method) {
+    try {
+      const response = await fetch(API + '/sessions/' + encodeURIComponent(id) + action, {method, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(30000)});
+      if (!response.ok) throw new Error(String(response.status));
+      await showRecordings();
+      return true;
+    } catch (_) {
+      listStatus.textContent = 'The change was not made. Try again.';
+      return false;
+    }
+  }
+  function row(item) {
+    const when = new Date(item.started_at).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'});
+    const line = element('tr');
+    const name = element('th', when);
+    name.scope = 'row';
+    const actions = element('td');
+    const buttons = element('div');
+    buttons.className = 'product-actions';
+    if (item.transcript) buttons.append(button('Open', when, (node) => showTranscript(item.id, node)));
+    if (item.status === 'failed' && item.parts) buttons.append(button('Try again', when, () => change(item.id, '/retry', 'POST')));
+    if (state(item).startsWith('Interrupted')) buttons.append(button('Save what was recorded', when, () => change(item.id, '/finish', 'POST')));
+    if (item.status !== 'recording' || state(item) !== 'Recording') {
+      buttons.append(button('Delete', when, (asked) => {
+        const question = element('p', 'Delete the audio and the transcript for good?');
+        const yes = button('Delete now', when, async () => {
+          if (await change(item.id, '', 'DELETE')) { listStatus.textContent = 'Recording deleted.'; listStatus.focus(); }
+        });
+        const no = button('Keep', when, () => { actions.replaceChildren(buttons); asked.focus(); });
+        const answer = element('div');
+        answer.className = 'product-actions';
+        answer.append(yes, no);
+        actions.replaceChildren(question, answer);
+        no.focus();
+      }));
+    }
+    actions.append(buttons);
+    line.append(name, element('td', item.duration_ms ? timestamp(item.duration_ms) : '–'), element('td', state(item)), actions);
+    return line;
+  }
+  let shown = '';
+  // Asks again while there is something to wait for. The list keeps its place and its focus
+  // when nothing changed, and waits while the person answers a delete question.
+  async function showRecordings() {
+    clearTimeout(poll);
+    let items;
+    try { items = await json('/recordings'); } catch (_) {
+      listStatus.textContent = 'The list of recordings is unavailable. Reload the page to try again.';
+      return;
+    }
+    if (lifecycle.signal.aborted) return;
+    const next = JSON.stringify(items.map((item) => [item.id, state(item), item.transcript, item.duration_ms]));
+    if (next !== shown) {
+      const focused = list.contains(document.activeElement) && document.activeElement.getAttribute('aria-label');
+      list.tBodies[0].replaceChildren(...items.map(row));
+      if (focused) [...list.querySelectorAll('button')].find((node) => node.getAttribute('aria-label') === focused)?.focus();
+      shown = next;
+    }
+    list.hidden = !items.length;
+    listStatus.textContent = items.length ? '' : 'You have no recordings.';
+    if (items.some((item) => ['recording', 'transcribing'].includes(item.status))) later();
+    return items;
+  }
+  function later() {
+    poll = setTimeout(() => (list.querySelector('td > p') || document.hidden ? later() : showRecordings()), 5000);
+  }
 
   async function showTranscript(id, trigger) {
     const request = ++openRequest;
@@ -238,7 +414,16 @@ export function mountTranscripts(page, wanted) {
     }
   }
   // Record and Search open this page with the recording to show.
-  if (wanted) showTranscript(wanted, form.elements.phrase);
+  showRecordings().then((items) => {
+    if (!wanted || lifecycle.signal.aborted) return;
+    const item = items?.find(({id}) => id === wanted);
+    if (item && !item.transcript) {
+      listStatus.textContent = 'The transcript is not ready. This page updates by itself.';
+      listStatus.focus();
+    } else {
+      showTranscript(wanted, form.elements.phrase);
+    }
+  });
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -249,14 +434,13 @@ export function mountTranscripts(page, wanted) {
     searchStatus.textContent = 'Searching…';
     results.replaceChildren();
     try {
-      const query = '"' + phrase.replaceAll('"', '""') + '"';
-      const hits = await json('/search?q=' + encodeURIComponent(query));
+      const hits = await json('/search?q=' + encodeURIComponent(phrase));
       for (const [id, text] of hits) {
         const item = element('li');
         const button = element('button', 'Open transcript');
         button.type = 'button';
         button.addEventListener('click', () => showTranscript(id, button));
-        item.append(element('p', text.slice(0, 160)), button);
+        item.append(element('p', text), button);
         results.append(item);
       }
       searchStatus.textContent = hits.length ? hits.length + ' matching transcripts.' : 'No matching transcripts.';
@@ -268,6 +452,8 @@ export function mountTranscripts(page, wanted) {
   });
 
   return () => {
+    lifecycle.abort();
+    clearTimeout(poll);
     openRequest++;
     if (closePreview) closePreview(false);
   };

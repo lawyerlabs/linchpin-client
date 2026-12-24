@@ -204,7 +204,11 @@
       if (open) { toggle.focus(); }
     });
     // On a phone a tool covers the page, so choosing a destination must show it.
-    document.querySelector('.app-rail').addEventListener('click', function () { if (narrow.matches) { closeTools(); } });
+    function showPage() { if (narrow.matches) { closeTools(); } }
+    document.querySelector('.app-rail').addEventListener('click', showPage);
+    panels.forEach(function (panel) {
+      panel.addEventListener('click', function (event) { if (event.target.closest('a[href]')) { showPage(); } });
+    });
     document.addEventListener('click', function (event) {
       var opener = event.target.closest('[data-open-tool]');
       var panel = opener && document.getElementById('tool-' + opener.dataset.openTool);
@@ -216,6 +220,7 @@
     return {
       sync: sync,
       closeTools: closeTools,
+      showPage: showPage,
       open: function (panel) { if (panel.hidden) { setTool(panel, true, false); } },
       showItemTools: function (root) {
         var tools = root.querySelector('.product-tools');
@@ -497,7 +502,7 @@
     import('/app/capture/tool.js').then(function (module) {
       endRecording = module.mountRecorder(tool, {
         button: document.querySelector('.tool-strip [aria-controls="tool-record"]'),
-        open: function (id) { openTranscript(id); },
+        open: function (id) { toolStrip.showPage(); openTranscript(id); },
         problem: function (message) { toolStrip.open(tool); say(message); }
       });
     }).catch(function () {

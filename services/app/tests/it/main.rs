@@ -722,7 +722,7 @@ async fn admin_settings_directory_groups_all_destinations() {
         ("<h2 id=\"h-settings-firm\">Firm and access</h2>", &["/app/admin/firm", "/app/admin/people"]),
         (
             "<h2 id=\"h-settings-tools\">Tools and integrations</h2>",
-            &["/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/plugins"],
+            &["/app/admin/signing", "/app/admin/sharing", "/app/admin/recording", "/app/admin/email", "/app/admin/plugins"],
         ),
         ("<h2 id=\"h-settings-plan\">Plan and operations</h2>", &["/app/admin/plan", "/app/admin/audit", "/app/admin/system"]),
     ];
