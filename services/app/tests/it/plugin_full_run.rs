@@ -10,6 +10,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use linchpin_app::licence::{HttpLicenceAuthority, LicenceError, Receipt, load_credential};
 use linchpin_app::router::LicenceState;
 use linchpin_auth_client::admission::{Phase, PluginOperation};
+use linchpin_auth_client::entitlement::ModuleId;
 use linchpin_canlii_plugin::{Admission, AdmissionGate, CanliiService, MANIFEST};
 use linchpin_plugin_contract::sha256_hex;
 use linchpin_plugins_service::receipt::ReceiptFile;
@@ -71,10 +72,10 @@ impl Boundary for CanliiFirm {
             _ => Err(Failure::Denied),
         }
     }
-    fn install_receipt(&self, raw: &str) -> Outcome<()> {
+    fn install_receipt(&self, _: ModuleId, raw: &str) -> Outcome<()> {
         self.receipt.install(raw)
     }
-    fn require_active_module(&self) -> Outcome<()> {
+    fn require_active_module(&self, _: ModuleId) -> Outcome<()> {
         self.receipt.require_active()
     }
     fn destination(&self, package: &str) -> Option<&str> {

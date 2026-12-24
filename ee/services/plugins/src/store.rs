@@ -41,6 +41,42 @@ impl Store {
         Ok(())
     }
 
+    /// Records a shipped (release) package.
+    ///
+    /// Audit history is never used as state: a deleted audit row must not
+    /// wipe a valid install. Old rows are cleared only when no install for
+    /// the package holds a valid app manifest for it (a stale external
+    /// package). The `shipped` audit is written
+    /// only on the first insert of this digest.
+    pub(crate) fn record_shipped(&self, package: &str, digest: &str, manifest: &[u8]) -> Outcome<()> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let first_insert =
+            !tx.query_row("SELECT EXISTS(SELECT 1 FROM packages WHERE package=?1 AND digest=?2)", params![package, digest], |r| r.get::<_, bool>(0))?;
+        let valid_install = tx
+            .prepare("SELECT p.manifest FROM installs i JOIN packages p USING (package, digest) WHERE i.package=?1")?
+            .query_map([package], |row| row.get::<_, Vec<u8>>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+            .iter()
+            .any(|stored| is_app_manifest(stored, package));
+        if !valid_install {
+            // Confirmations first: they reference installs.
+            let confirmations = tx.execute("DELETE FROM confirmations WHERE package=?1", [package])?;
+            tx.execute("DELETE FROM key_changes WHERE package=?1", [package])?;
+            let grants = tx.execute("DELETE FROM access_grants WHERE package=?1", [package])?;
+            let installs = tx.execute("DELETE FROM installs WHERE package=?1", [package])?;
+            if confirmations + grants + installs > 0 {
+                audit(&tx, "release", package, Some(digest), "shipped_cleared")?;
+            }
+        }
+        tx.execute("INSERT OR IGNORE INTO packages VALUES (?1, ?2, ?3)", params![package, digest, manifest])?;
+        if first_insert {
+            audit(&tx, "release", package, Some(digest), "shipped")?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn manifest(&self, package: &str, digest: &str) -> Outcome<Vec<u8>> {
         self.connection()?
             .query_row("SELECT manifest FROM packages WHERE package=?1 AND digest=?2", params![package, digest], |row| row.get(0))
@@ -351,6 +387,22 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// Structural check only: the stored bytes must be an app manifest for this
+/// package. Signature verification happens before `record_shipped` is called.
+fn is_app_manifest(raw: &[u8], package: &str) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(raw) else { return false };
+    let app = match linchpin_plugin_contract::app::AppPlugin::from_package_id(package) {
+        Some(app) => app,
+        None => return false,
+    };
+    value.get("schema").and_then(serde_json::Value::as_u64) == Some(2)
+        && value.get("type").and_then(serde_json::Value::as_str) == Some("app")
+        && value.get("id").and_then(serde_json::Value::as_str) == Some(package)
+        && value.get("app").and_then(serde_json::Value::as_str) == Some(app.name())
+        && value.get("version").and_then(serde_json::Value::as_str).is_some_and(|v| !v.is_empty())
+        && value.get("label").and_then(serde_json::Value::as_str).is_some_and(|v| !v.is_empty())
 }
 
 fn changing(conn: &Connection, package: &str) -> Outcome<bool> {

@@ -9,15 +9,28 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReceiptState {
+    Current,
+    Expired,
+    Missing,
+    Unverifiable,
+}
+
 pub struct ReceiptFile {
     path: PathBuf,
     deployment: String,
     keys: BTreeMap<String, [u8; 32]>,
+    module: ModuleId,
 }
 
 impl ReceiptFile {
     pub fn new(path: PathBuf, deployment: String, keys: BTreeMap<String, [u8; 32]>) -> Self {
-        Self { path, deployment, keys }
+        Self::with_module(path, deployment, keys, ModuleId::ExternalPlugins)
+    }
+
+    pub fn with_module(path: PathBuf, deployment: String, keys: BTreeMap<String, [u8; 32]>, module: ModuleId) -> Self {
+        Self { path, deployment, keys, module }
     }
 
     fn folder(&self) -> &Path {
@@ -52,14 +65,27 @@ impl ReceiptFile {
         Ok(Some(raw))
     }
 
-    pub fn require_active(&self) -> Outcome<()> {
-        let raw = self.read()?.ok_or(Failure::NotActivated)?;
-        let raw = std::str::from_utf8(&raw).map_err(|_| Failure::Unavailable)?;
-        let grant = self.verify(raw.trim()).map_err(|_| Failure::Unavailable)?;
-        if grant.module != ModuleId::ExternalPlugins {
-            return Err(Failure::Unavailable);
+    pub fn state(&self) -> ReceiptState {
+        let raw = match self.read() {
+            Err(_) => return ReceiptState::Unverifiable,
+            Ok(None) => return ReceiptState::Missing,
+            Ok(Some(raw)) => raw,
+        };
+        let Ok(text) = std::str::from_utf8(&raw) else { return ReceiptState::Unverifiable };
+        let Ok(grant) = self.verify(text.trim()) else { return ReceiptState::Unverifiable };
+        if grant.module != self.module {
+            return ReceiptState::Unverifiable;
         }
-        if grant.validity == Validity::Current { Ok(()) } else { Err(Failure::Inactive) }
+        if grant.validity == Validity::Current { ReceiptState::Current } else { ReceiptState::Expired }
+    }
+
+    pub fn require_active(&self) -> Outcome<()> {
+        match self.state() {
+            ReceiptState::Current => Ok(()),
+            ReceiptState::Missing => Err(Failure::NotActivated),
+            ReceiptState::Expired => Err(Failure::Inactive),
+            ReceiptState::Unverifiable => Err(Failure::Unavailable),
+        }
     }
 
     pub fn install(&self, raw: &str) -> Outcome<()> {
@@ -67,7 +93,7 @@ impl ReceiptFile {
         let folder = File::open(self.folder()).map_err(|_| Failure::Unavailable)?;
         folder.lock().map_err(|_| Failure::Unavailable)?;
         let grant = self.verify(raw)?;
-        if grant.module != ModuleId::ExternalPlugins || grant.validity != Validity::Current {
+        if grant.module != self.module || grant.validity != Validity::Current {
             return Err(Failure::Invalid);
         }
         if let Some(installed) = self.read()?
@@ -76,6 +102,9 @@ impl ReceiptFile {
             && let text = text.trim()
             && let Ok(old) = self.verify(text)
         {
+            if old.module != self.module {
+                return Err(Failure::Invalid);
+            }
             if grant.revision < old.revision || (grant.revision == old.revision && raw != text) {
                 return Err(Failure::Rejected);
             }

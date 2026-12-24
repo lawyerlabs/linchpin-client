@@ -4,7 +4,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use linchpin_auth_client::{
     Secret, Server, Trust,
     admission::{AdmissionError, Phase, PluginAdmission, PluginOperation},
-    entitlement::valid_installation_id,
+    entitlement::{ModuleId, valid_installation_id},
 };
 use serde::Deserialize;
 use std::{
@@ -37,6 +37,17 @@ pub struct Config {
     /// `firm.canlii`/`api_key` there; nothing else is projected.
     #[serde(default)]
     pub canlii_key_mount: Option<PathBuf>,
+    #[serde(default)]
+    pub draft: Option<DraftConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftConfig {
+    pub receipt_file: PathBuf,
+    pub manifest_file: PathBuf,
+    pub signature_file: PathBuf,
+    pub access_credential_file: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -49,6 +60,10 @@ struct BackendConfig {
 pub struct Runtime {
     auth: PluginAdmission,
     receipt: crate::receipt::ReceiptFile,
+    draft_receipt: Option<crate::receipt::ReceiptFile>,
+    draft_shipped: Option<(Vec<u8>, [u8; 64])>,
+    draft_credential: Option<[u8; 32]>,
+    draft_available: bool,
     backends: BTreeMap<String, BackendConfig>,
     http: ureq::Agent,
 }
@@ -87,6 +102,11 @@ impl Runtime {
         {
             return Err(Failure::Invalid);
         }
+        let draft_loaded = config.draft.as_ref().map(|draft| load_draft(draft, &config));
+        let (draft_shipped, draft_credential, draft_available) = match &draft_loaded {
+            Some(l) => (l.shipped.clone(), l.credential, l.available),
+            None => (None, None, false),
+        };
         let trust = match config.auth_ca_file {
             Some(path) => Trust::private_roots(read_text(&path, WIRE_LIMIT)?.into_bytes()).map_err(|_| Failure::Invalid)?,
             None => Trust::Platform,
@@ -107,7 +127,7 @@ impl Runtime {
                 let key = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| Failure::Invalid)?;
                 Ok((id, key.try_into().map_err(|_| Failure::Invalid)?))
             })
-            .collect::<Outcome<_>>()?;
+            .collect::<Outcome<BTreeMap<String, [u8; 32]>>>()?;
         let http = ureq::Agent::config_builder()
             .proxy(None)
             .max_redirects(0)
@@ -116,9 +136,19 @@ impl Runtime {
             .timeout_global(Some(Duration::from_secs(10)))
             .build()
             .into();
+        let draft_receipt = match draft_loaded {
+            Some(l) => {
+                Some(crate::receipt::ReceiptFile::with_module(l.receipt_file, config.deployment_id.clone(), receipt_keys.clone(), ModuleId::Draft))
+            }
+            None => None,
+        };
         Ok(Self {
             auth,
             receipt: crate::receipt::ReceiptFile::new(config.receipt_file, config.deployment_id, receipt_keys),
+            draft_receipt,
+            draft_shipped,
+            draft_credential,
+            draft_available,
             backends: config.backends,
             http,
         })
@@ -137,12 +167,34 @@ impl Boundary for Runtime {
         })
     }
 
-    fn require_active_module(&self) -> Outcome<()> {
-        self.receipt.require_active()
+    fn require_active_module(&self, module: ModuleId) -> Outcome<()> {
+        match module {
+            ModuleId::Draft => self.draft_receipt.as_ref().map(|r| r.require_active()).unwrap_or(Err(Failure::NotActivated)),
+            _ => self.receipt.require_active(),
+        }
     }
 
-    fn install_receipt(&self, receipt: &str) -> Outcome<()> {
-        self.receipt.install(receipt)
+    fn install_receipt(&self, module: ModuleId, receipt: &str) -> Outcome<()> {
+        match module {
+            ModuleId::Draft => self.draft_receipt.as_ref().map(|r| r.install(receipt)).unwrap_or(Err(Failure::Unavailable)),
+            _ => self.receipt.install(receipt),
+        }
+    }
+
+    fn draft_shipped(&self) -> Option<(Vec<u8>, [u8; 64])> {
+        self.draft_shipped.clone()
+    }
+    fn draft_configured(&self) -> bool {
+        self.draft_receipt.is_some()
+    }
+    fn draft_available(&self) -> bool {
+        self.draft_receipt.is_some() && self.draft_available
+    }
+    fn draft_receipt_state(&self) -> crate::receipt::ReceiptState {
+        self.draft_receipt.as_ref().map(|r| r.state()).unwrap_or(crate::receipt::ReceiptState::Missing)
+    }
+    fn draft_access_credential(&self) -> Option<[u8; 32]> {
+        self.draft_credential
     }
 
     fn destination(&self, package: &str) -> Option<&str> {
@@ -214,4 +266,86 @@ fn credential(path: &Path) -> Outcome<Secret> {
         return Err(Failure::Invalid);
     }
     Ok(Secret::from_string(raw))
+}
+
+fn read_hex_credential(path: &Path) -> Outcome<[u8; 32]> {
+    let mut raw = read_text(path, 4096)?;
+    raw.truncate(raw.trim_end_matches(['\r', '\n']).len());
+    if raw.len() != 64 || !raw.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(Failure::Invalid);
+    }
+    let mut out = [0u8; 32];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&raw[i * 2..i * 2 + 2], 16).map_err(|_| Failure::Invalid)?;
+    }
+    Ok(out)
+}
+
+/// Invalid shipped bytes mean Draft is unavailable, not a startup failure.
+fn load_shipped(manifest_file: &Path, signature_file: &Path) -> Option<(Vec<u8>, [u8; 64])> {
+    let mut manifest = Vec::new();
+    File::open(manifest_file).ok()?.take(32 * 1024 + 1).read_to_end(&mut manifest).ok()?;
+    if manifest.len() > 32 * 1024 {
+        return None;
+    }
+    let signature = URL_SAFE_NO_PAD.decode(read_text(signature_file, 4096).ok()?).ok()?;
+    Some((manifest, signature.try_into().ok()?))
+}
+
+struct DraftLoaded {
+    receipt_file: PathBuf,
+    shipped: Option<(Vec<u8>, [u8; 64])>,
+    credential: Option<[u8; 32]>,
+    available: bool,
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    let key = |p: &Path| {
+        // Follows a link to the file itself; a file that does not exist yet is compared by folder and name.
+        if let Ok(file) = std::fs::canonicalize(p) {
+            return file;
+        }
+        // An empty parent means the current directory, as ReceiptFile::folder does.
+        let parent = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let parent = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        parent.join(p.file_name().unwrap_or_default())
+    };
+    key(a) == key(b)
+}
+
+/// Draft faults make Draft configured-but-unavailable; they never fail startup.
+/// Each fault logs one fixed phrase: no paths, contents or secrets.
+fn load_draft(draft: &DraftConfig, config: &Config) -> DraftLoaded {
+    let mut available = true;
+    if same_file(&draft.receipt_file, &config.receipt_file) {
+        available = false;
+        eprintln!("draft unavailable: receipt path is also used by External Plugins");
+    }
+    let credential = match read_hex_credential(&draft.access_credential_file) {
+        Ok(c) => Some(c),
+        Err(_) => {
+            available = false;
+            eprintln!("draft unavailable: access credential file missing or malformed");
+            None
+        }
+    };
+    if let Some(c) = credential {
+        let mut others = vec![config.management_credential_file.clone(), config.staff_credential_file.clone()];
+        others.extend(config.backends.values().map(|b| b.credential_file.clone()));
+        if others.iter().any(|p| same_file(p, &draft.access_credential_file))
+            || others.iter().filter_map(|p| read_hex_credential(p).ok()).any(|o| o == c)
+        {
+            available = false;
+            eprintln!("draft unavailable: access credential is also used elsewhere");
+        }
+    }
+    let shipped = load_shipped(&draft.manifest_file, &draft.signature_file);
+    if shipped.is_none() {
+        available = false;
+        eprintln!("draft unavailable: manifest or signature not valid");
+    }
+    DraftLoaded { receipt_file: draft.receipt_file.clone(), shipped, credential: if available { credential } else { None }, available }
 }

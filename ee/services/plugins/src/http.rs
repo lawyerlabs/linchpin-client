@@ -15,6 +15,8 @@ use std::sync::Arc;
 pub fn routes(service: Arc<Service>) -> Router {
     Router::new()
         .route("/management/v1/receipt", get(receipt_access).put(install_receipt))
+        .route("/management/v1/apps/draft/receipt", get(draft_receipt_access).put(install_draft_receipt))
+        .route("/service/v1/apps/draft/access", post(draft_access))
         .route("/management/v1/packages", get(inventory).post(upload))
         .route("/management/v1/packages/{package}/{digest}", get(package_detail))
         .route("/management/v1/packages/{package}/access", get(access_list))
@@ -82,6 +84,7 @@ fn failure(error: Failure) -> Response {
         Failure::Unavailable => (503, "unavailable"),
         Failure::OutcomeUnknown => (503, "outcome_unknown"),
         Failure::SetupRequired => (503, "setup_required"),
+        Failure::AppPluginNotAllowed => (400, "app_plugin_not_allowed"),
     };
     reply(status, json!({"version": 2, "error": {"code": code}}))
 }
@@ -100,10 +103,55 @@ async fn receipt_access(State(service): State<Arc<Service>>, headers: HeaderMap)
     response(move || service.receipt_access(&bearer(&headers)?).map(|()| change())).await
 }
 
+async fn draft_receipt_access(State(service): State<Arc<Service>>, headers: HeaderMap) -> Response {
+    response(move || service.draft_receipt_access(&bearer(&headers)?).map(|()| change())).await
+}
+
 async fn install_receipt(State(service): State<Arc<Service>>, req: Request) -> Response {
     let (parts, stream) = req.into_parts();
     let data = body(&parts.headers, stream).await;
     response(move || service.install_receipt(&bearer(&parts.headers)?, data).map(|()| change())).await
+}
+
+async fn install_draft_receipt(State(service): State<Arc<Service>>, req: Request) -> Response {
+    let (parts, stream) = req.into_parts();
+    let data = body(&parts.headers, stream).await;
+    response(move || service.install_draft_receipt(&bearer(&parts.headers)?, data).map(|()| change())).await
+}
+
+async fn draft_access(State(service): State<Arc<Service>>, req: Request) -> Response {
+    let (parts, stream) = req.into_parts();
+    // Authenticate the credential shape before the body is parsed.
+    let credential = match single_header(&parts.headers, header::AUTHORIZATION)
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .filter(|t| t.len() == 64 && t.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
+    {
+        Some(raw) => {
+            let mut credential = [0u8; 32];
+            for (i, byte) in credential.iter_mut().enumerate() {
+                match u8::from_str_radix(&raw[i * 2..i * 2 + 2], 16) {
+                    Ok(b) => *byte = b,
+                    Err(_) => return failure(Failure::Denied),
+                }
+            }
+            credential
+        }
+        None => return failure(Failure::Denied),
+    };
+    let data = body(&parts.headers, stream).await;
+    response(move || {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Access {
+            staff: String,
+        }
+        let access: Access = serde_json::from_slice(&data?).map_err(|_| Failure::Invalid)?;
+        if access.staff.len() != 32 || !access.staff.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(Failure::Invalid);
+        }
+        service.draft_access(&credential, &access.staff).map(|result| reply(200, result))
+    })
+    .await
 }
 
 async fn inventory(State(service): State<Arc<Service>>, headers: HeaderMap) -> Response {

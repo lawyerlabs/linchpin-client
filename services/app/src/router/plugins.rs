@@ -401,6 +401,9 @@ impl Op {
                 },
             ),
             "not_authorized" => (StatusCode::FORBIDDEN, "The plugin service refused this request. Nothing was changed."),
+            "app_plugin_not_allowed" => {
+                (StatusCode::BAD_REQUEST, "This file is for a Linchpin app plugin. App plugins come with Linchpin and cannot be uploaded.")
+            }
             "not_found" => (
                 StatusCode::NOT_FOUND,
                 match self {
@@ -1421,4 +1424,16 @@ async fn key_delete(
     admin.spend(admin.form(form)?.confirm.as_deref(), "plugin-key-delete", &key_target(&package, &secret))?;
     admin.send(Op::DeleteKey, Method::Delete, format!("{SERVICE}/{package}/keys/{secret}"), vec![]).await.map_err(|fail| admin.fail(fail))?;
     Ok(done(&admin, &package, "Key deleted."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_plugin_not_allowed_maps_to_bad_request_with_plain_message() {
+        let fail = Op::Upload.refused(br#"{"version":2,"error":{"code":"app_plugin_not_allowed"}}"#);
+        assert_eq!(fail.status, StatusCode::BAD_REQUEST);
+        assert!(fail.message.contains("cannot be uploaded"), "{}", fail.message);
+    }
 }

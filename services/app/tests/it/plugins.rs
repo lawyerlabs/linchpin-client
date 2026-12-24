@@ -788,7 +788,10 @@ async fn a_maximum_length_key_is_accepted_and_never_returned() {
 
 pub mod real {
     use super::*;
-    use linchpin_auth_client::admission::{Phase, PluginOperation};
+    use linchpin_auth_client::{
+        admission::{Phase, PluginOperation},
+        entitlement::ModuleId,
+    };
     use linchpin_plugins_service::{Boundary, Failure, Outcome};
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
@@ -800,10 +803,10 @@ pub mod real {
                 _ => Err(Failure::Denied),
             }
         }
-        fn install_receipt(&self, _: &str) -> Outcome<()> {
+        fn install_receipt(&self, _: ModuleId, _: &str) -> Outcome<()> {
             Err(Failure::Unavailable)
         }
-        fn require_active_module(&self) -> Outcome<()> {
+        fn require_active_module(&self, _: ModuleId) -> Outcome<()> {
             if self.0.load(SeqCst) { Ok(()) } else { Err(Failure::Inactive) }
         }
         fn destination(&self, package: &str) -> Option<&str> {
