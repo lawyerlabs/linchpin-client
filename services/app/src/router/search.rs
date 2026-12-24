@@ -103,6 +103,8 @@ fn form_html(shell: &Shell, q: &str) -> String {
     if searches_transcripts(shell) {
         searched.push("the words in your transcripts");
     }
+    let last = searched.pop().unwrap_or_default();
+    let scope = if searched.is_empty() { last.to_owned() } else { format!("{} and {last}", searched.join(", ")) };
     let share = if shell.share { " It cannot search Share: file names and messages are encrypted." } else { "" };
     format!(
         "<h1>Search</h1>\
@@ -111,7 +113,7 @@ fn form_html(shell: &Shell, q: &str) -> String {
          <p><button type=\"submit\">Search</button></p></form>\
          <p id=\"search-scope\" class=\"muted\">Search looks in {}.{share}</p>",
         html_escape(q),
-        searched.join(", "),
+        scope,
     )
 }
 
