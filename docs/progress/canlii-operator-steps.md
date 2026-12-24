@@ -4,7 +4,7 @@ Issue: lawyerlabs/linchpin-ops#72. Spec sections 6 to 9.
 
 These steps start the CanLII backend on the server that runs the plugin service. The operator starts this container. The plugin service does not start containers.
 
-> **Warning:** Do not use a real CanLII key until lawyerlabs/linchpin-ops#102 (disk encryption) is complete. The key files are not encrypted at rest.
+> **Warning:** Do not use a real CanLII key until lawyerlabs/linchpin-ops#102 (key encryption) is complete.
 >
 > **Warning:** A real key and a live CanLII call each need separate approval from the operator. Use a synthetic key until then.
 
@@ -16,7 +16,7 @@ Replace each example with your own value.
 |---|---|
 | Plugin service user and group ID | `<uid>:<gid>` |
 | Folder with the plugin service database | `/var/lib/linchpin-plugins` |
-| Folder for the CanLII key copy | `/var/lib/linchpin-canlii-key` |
+| Folder in memory for the CanLII key copy | `/run/linchpin-canlii-key` |
 | Folder for the backend token | `/etc/linchpin/canlii-token` |
 | Local port of the container | `18443` |
 | HTTPS port on the tailnet | `8444` |
@@ -36,8 +36,14 @@ The key folder and the token folder must be separate. The key folder must not be
 1. As root, make both folders for the plugin service user:
 
    ```sh
-   install -d -m 0700 -o <uid> -g <gid> /var/lib/linchpin-canlii-key /etc/linchpin/canlii-token
+   install -d -m 0700 -o <uid> -g <gid> /etc/linchpin/canlii-token
+   echo 'd /run/linchpin-canlii-key 0700 <uid> <gid> -' > /etc/tmpfiles.d/linchpin-canlii-key.conf
+   systemd-tmpfiles --create /etc/tmpfiles.d/linchpin-canlii-key.conf
    ```
+
+   The key copy is plain text, so its folder must be in memory. `/run` is in memory, and `systemd` makes the folder again at each start of the server. Check it: `findmnt -n -o FSTYPE -T /run/linchpin-canlii-key` must show `tmpfs`.
+
+   > **Warning:** Memory can move to swap. Encrypt the swap or turn it off.
 
 2. Make the token. It must have at least 32 characters:
 
@@ -61,7 +67,7 @@ The key folder and the token folder must be separate. The key folder must not be
      --read-only --cap-drop ALL --security-opt no-new-privileges \
      --user <uid>:<gid> \
      -p 127.0.0.1:18443:8443 \
-     --mount type=bind,src=/var/lib/linchpin-canlii-key,dst=/run/plugin-keys,readonly \
+     --mount type=bind,src=/run/linchpin-canlii-key,dst=/run/plugin-keys,readonly \
      --mount type=bind,src=/etc/linchpin/canlii-token,dst=/run/plugin-token,readonly \
      -e CANLII_API_KEY_FILE=/run/plugin-keys/canlii \
      -e CANLII_BACKEND_TOKEN_FILE=/run/plugin-token/token \
@@ -114,7 +120,7 @@ A Tailscale certificate for a `.ts.net` name comes from Let's Encrypt, which is 
        "credential_file": "/etc/linchpin/canlii-token/token"
      }
    },
-   "canlii_key_mount": "/var/lib/linchpin-canlii-key"
+   "canlii_key_mount": "/run/linchpin-canlii-key"
    ```
 
 2. Make sure that `receipt_keys` has the public LM1 key, and that the service can write to the folder of `receipt_file`.

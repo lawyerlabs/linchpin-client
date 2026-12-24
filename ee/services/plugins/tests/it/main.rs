@@ -1061,13 +1061,18 @@ fn linked_database_is_refused_and_databases_that_share_a_vault_share_the_lock() 
     assert!(Service::open(&link, service()).is_err());
     assert!(!mount.join("real.sqlite").exists());
 
-    let lock = lock_state(&state.join("one.sqlite"), None).unwrap();
-    assert!(lock_state(&state.join("two.sqlite"), None).is_err());
+    let lock = lock_state(&state.join("one.sqlite"), None, None).unwrap();
+    assert!(lock_state(&state.join("two.sqlite"), None, None).is_err());
     let alias = dir.path().join("alias");
     std::os::unix::fs::symlink(&state, &alias).unwrap();
-    assert!(lock_state(&alias.join("one.sqlite"), None).is_err());
+    assert!(lock_state(&alias.join("one.sqlite"), None, None).is_err());
     drop(lock);
-    lock_state(&state.join("two.sqlite"), None).unwrap();
+    lock_state(&state.join("two.sqlite"), None, None).unwrap();
+    // Two services cannot share the folder of a vault key.
+    let key = dir.path().join("vault-key/key");
+    let lock = lock_state(&dir.path().join("a/one.sqlite"), None, Some(&key)).unwrap();
+    assert!(lock_state(&dir.path().join("b/two.sqlite"), None, Some(&key)).is_err());
+    drop(lock);
 }
 
 #[tokio::test]
@@ -1133,14 +1138,14 @@ fn second_process_start_is_refused_before_it_touches_key_files() {
     std::fs::write(path("config.json"), config.to_string()).unwrap();
     let start = || Command::new(env!("CARGO_BIN_EXE_linchpin-plugins-service")).arg(path("config.json")).output().unwrap();
 
-    let lock = linchpin_plugins_service::runtime::lock_state(&db, None).unwrap();
+    let lock = linchpin_plugins_service::runtime::lock_state(&db, None, None).unwrap();
     assert!(!start().status.success());
     assert_eq!(std::fs::read_to_string(mount.join("canlii")).unwrap(), "current-fake");
     assert!(!db.exists());
     drop(lock);
     // A restored copy of the service state that still names the mount in use.
     std::fs::create_dir(path("restored")).unwrap();
-    let lock = linchpin_plugins_service::runtime::lock_state(&path("restored").join("plugins.sqlite"), Some(&mount)).unwrap();
+    let lock = linchpin_plugins_service::runtime::lock_state(&path("restored").join("plugins.sqlite"), Some(&mount), None).unwrap();
     assert!(!start().status.success());
     assert_eq!(std::fs::read_to_string(mount.join("canlii")).unwrap(), "current-fake");
     drop(lock);
@@ -1310,6 +1315,130 @@ fn libc_uid() -> u32 {
     String::from_utf8_lossy(&std::process::Command::new("id").arg("-u").output().unwrap().stdout).trim().parse().unwrap()
 }
 
+const VAULT_KEY: &str = "plugin-vault.key";
+fn holds(bytes: &[u8], text: &str) -> bool {
+    bytes.windows(text.len()).any(|part| part == text.as_bytes())
+}
+
+#[tokio::test]
+async fn saved_keys_are_encrypted_and_bound_to_their_place() {
+    let mut f = Fixture::new();
+    f.staged_ready(false).await;
+    assert_eq!(f.set_key(ADMIN, "api_key", "sealed-fake-one").await.0, 204);
+    let state = f.db.parent().unwrap().to_path_buf();
+    let (path, record) = key_files(&f.db).remove(0);
+    assert!(!holds(&record, "sealed-fake-one"));
+    let key = std::fs::read(state.join(VAULT_KEY)).unwrap();
+    assert_eq!(key.len(), 32);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(state.join(VAULT_KEY)).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    // The same value gives a different record each time.
+    assert_eq!(f.set_key(ADMIN, "api_key", "sealed-fake-one").await.0, 204);
+    assert_ne!(std::fs::read(&path).unwrap(), record);
+
+    // A restart keeps the vault key, and startup writes the projected copy again.
+    let mount = state.join("canlii-mount");
+    let reopen = |f: &Fixture| routes(Arc::new(Service::open_with_mount(&f.db, Synthetic(f.flags.clone()), &mount).unwrap()));
+    f.app = reopen(&f);
+    assert_eq!(std::fs::read(state.join(VAULT_KEY)).unwrap(), key);
+    assert_eq!(std::fs::read_to_string(mount.join("canlii")).unwrap(), "sealed-fake-one");
+
+    // A changed record, or one from another place, does not open here.
+    let good = std::fs::read(&path).unwrap();
+    let mut changed = good.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    // The same package and vault key, but saved under another secret name.
+    let foreign = {
+        let cipher = linchpin_sealed_store::Cipher::new(key.as_slice().try_into().unwrap());
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let context = |name: &str| [b"linchpin-plugin-key-v1\0", name.as_bytes()].concat();
+        assert_eq!(&**cipher.open(&good, &context(name)).unwrap(), b"sealed-fake-one");
+        cipher.seal(b"foreign-fake", &context(&format!("{}{}", &name[..65], linchpin_plugin_contract::sha256_hex(b"other")))).unwrap()
+    };
+    for (record, status) in [(changed, "missing"), (foreign, "missing"), (good, "configured")] {
+        std::fs::write(&path, record).unwrap();
+        f.app = reopen(&f);
+        assert_eq!(f.key_status().await["keys"][0]["status"], status);
+        assert_eq!(mount.join("canlii").exists(), status == "configured");
+    }
+}
+
+#[tokio::test]
+async fn startup_removes_a_key_that_is_plain_text() {
+    let mut f = Fixture::new();
+    f.staged_ready(false).await;
+    let (path, _) = key_files(&f.db).remove(0);
+    // From an earlier version, or written by a person who does not have the vault key.
+    std::fs::write(&path, "plain-fake\n").unwrap();
+    let mount = f.db.with_file_name("canlii-mount");
+    f.app = routes(Arc::new(Service::open_with_mount(&f.db, Synthetic(f.flags.clone()), &mount).unwrap()));
+    assert!(!path.exists());
+    assert_eq!(f.key_status().await["keys"][0]["status"], "missing");
+    assert!(!mount.join("canlii").exists());
+    assert_eq!(f.set_key(ADMIN, "api_key", "again-fake").await.0, 204);
+    assert_eq!(std::fs::read_to_string(mount.join("canlii")).unwrap(), "again-fake");
+}
+
+#[cfg(unix)]
+#[test]
+fn startup_keeps_other_files_when_the_vault_is_a_link_to_the_state_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    std::os::unix::fs::symlink(&state, state.join("plugin-keys")).unwrap();
+    std::fs::write(state.join("module-receipt"), "receipt").unwrap();
+    let (db, key) = (state.join("plugins.sqlite"), dir.path().join("vault-key/key"));
+    let open = || Service::open_with_folders(&db, Synthetic(Arc::new(Flags::default())), None, Some(&key)).is_ok();
+    assert!(open());
+    let size = std::fs::metadata(&db).unwrap().len();
+    assert!(size > 0 && open());
+    assert_eq!(std::fs::metadata(&db).unwrap().len(), size);
+    assert_eq!(std::fs::read_to_string(state.join("module-receipt")).unwrap(), "receipt");
+}
+
+#[tokio::test]
+async fn a_lost_vault_key_needs_the_plugin_key_again() {
+    let mut f = Fixture::new();
+    f.staged_ready(false).await;
+    let vault_key = f.db.with_file_name(VAULT_KEY);
+    let reopen = |f: &Fixture| Service::open(&f.db, Synthetic(f.flags.clone())).map(|service| routes(Arc::new(service)));
+    std::fs::remove_file(&vault_key).unwrap();
+    f.app = reopen(&f).unwrap();
+    assert_eq!(f.key_status().await["keys"][0]["status"], "missing");
+    let (status, body) = f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (503, Some("setup_required")));
+    // The unreadable record can be deleted, and a new key works.
+    assert_eq!(f.call("DELETE", &format!("{MANAGE}/{PACKAGE}/keys/api_key"), ADMIN, "", None).await.0, 204);
+    assert!(key_files(&f.db).is_empty());
+    assert_eq!(f.set_key(ADMIN, "api_key", "again-fake").await.0, 204);
+    assert_eq!(f.key_status().await["keys"][0]["status"], "configured");
+    // A damaged vault key stops the start. It is never replaced.
+    std::fs::write(&vault_key, [7; 31]).unwrap();
+    assert!(reopen(&f).is_err());
+    assert_eq!(std::fs::read(&vault_key).unwrap(), [7; 31]);
+}
+
+#[test]
+fn the_vault_key_is_never_in_the_vault_or_the_mount() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, mount) = (dir.path().join("state"), dir.path().join("mount"));
+    let db = state.join("plugins.sqlite");
+    let open = |key: PathBuf| Service::open_with_folders(&db, Synthetic(Arc::new(Flags::default())), Some(&mount), Some(&key));
+    for folder in [state.join("plugin-keys"), state.join("plugin-keys/sub"), mount.clone(), mount.join("sub")] {
+        assert!(open(folder.join("key")).is_err());
+        assert!(!folder.join("key").exists());
+    }
+    // The startup cleanup would delete a key with this name.
+    assert!(open(dir.path().join("vault-key/.tmp-key-mine")).is_err());
+    let key = dir.path().join("vault-key/key");
+    assert!(open(key.clone()).is_ok());
+    assert_eq!(std::fs::read(&key).unwrap().len(), 32);
+    assert!(!state.join(VAULT_KEY).exists());
+}
+
 // --- Backup / restore end-to-end (ignored: needs Go) ---
 // Drives the real in-process service, checkpoints the WAL, stages the state
 // (database, receipt, plugin-keys without service.lock), captures and
@@ -1458,6 +1587,9 @@ async fn backup_restore_preserves_approvals_keys_and_receipt() {
         &json!({"mode": "restore", "target": restored.path().to_string_lossy(), "archive": dst.path().join("backup.age").to_string_lossy(), "identity_file": identity_file.to_string_lossy(), "entries": entries}),
     );
     assert!(out.status.success(), "restore failed: {}", String::from_utf8_lossy(&out.stderr));
+    // The archive does not hold the vault key. The operator puts back the separate copy.
+    assert!(!restored.path().join(VAULT_KEY).exists());
+    std::fs::copy(db.with_file_name(VAULT_KEY), restored.path().join(VAULT_KEY)).unwrap();
     let new_mount = restored.path().join("new-canlii-mount");
     let flags2 = Arc::new(Flags::default());
     flags2.healthy.store(true, SeqCst);
