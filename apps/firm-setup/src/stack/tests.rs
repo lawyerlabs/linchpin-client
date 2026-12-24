@@ -1,0 +1,270 @@
+use super::*;
+use crate::release::tests::{synthetic_v3_release, synthetic_v4_release, verify_synthetic};
+
+const PROJECT: &str = r#"{"name": "test-stack", "services": {
+  "edge": {"image": "nginx", "volumes": [{"type": "bind", "source": "@STACK@/edge.conf", "target": "/etc/edge.conf", "read_only": true}]},
+  "app": {"image": "@APP@"},
+  "auth": {"image": "@AUTH@", "volumes": [{"type": "bind", "source": "@STACK@/auth-state", "target": "/instance/state"}]},
+  "init": {"image": "@AUTH@", "volumes": [{"type": "bind", "source": "@STACK@/app-config", "target": "/instance/app"}]},
+  "plugins": {"image": "@PLUGINS@", "volumes": [
+    {"type": "bind", "source": "@STACK@/plugins-state", "target": "/instance/state"},
+    {"type": "bind", "source": "@STACK@/plugins-vault-key", "target": "/instance/vault-key"},
+    {"type": "volume", "source": "canlii-key", "target": "/instance/canlii-key"}]}
+}, "volumes": {"canlii-key": {"name": "test-stack_canlii-key"}}}"#;
+
+/// Reports each image as verified, or fails.
+struct Images(bool);
+
+impl ImageEngine for Images {
+    fn pull(&mut self, reference: &str) -> Result<String, PullError> {
+        if self.0 { Ok(reference.to_owned()) } else { Err(PullError) }
+    }
+}
+
+struct Fixture {
+    folder: tempfile::TempDir,
+    stack: Stack,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        for name in ["auth-state", "plugins-state/receipt", "plugins-vault-key"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        fs::write(root.join(".env"), "COMPOSE_PROJECT_NAME=test-stack\nSECRET=kept\n").unwrap();
+        fs::write(root.join("fake.project.json"), PROJECT).unwrap();
+        fs::write(root.join("auth-state/users.db"), "users").unwrap();
+        fs::write(root.join("plugins-state/receipt/module.lm1"), "receipt").unwrap();
+        fs::write(root.join("plugins-vault-key/plugin-vault.key"), "vault key").unwrap();
+        let docker = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-docker.sh");
+        let stack = Stack::with(root, &docker, verify_synthetic).unwrap();
+        Self { folder, stack }
+    }
+
+    /// Release 1 is installed and runs.
+    fn installed() -> Self {
+        let fixture = Self::new();
+        assert_eq!(fixture.install(1), Ok(()));
+        fixture.write("fake.log", "");
+        fixture
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.folder.path().join(name)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.path(name), text).unwrap();
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.path(name)).unwrap_or_default()
+    }
+
+    fn release(&self, revision: u64) -> PathBuf {
+        let path = self.path("release.json");
+        fs::write(&path, synthetic_v4_release(revision, &format!("release-{revision}"))).unwrap();
+        path
+    }
+
+    fn install(&self, revision: u64) -> Result<(), Error> {
+        self.stack.install(&self.release(revision), &format!("release-{revision}"), &mut Images(true))
+    }
+
+    fn update(&self, revision: u64) -> Result<Updated, Error> {
+        self.stack.update(&self.release(revision), &format!("release-{revision}"), &mut Images(true))
+    }
+
+    fn make_bad(&self, revision: u64) {
+        self.write("fake.bad", &format!("{}\n", app(revision)));
+    }
+
+    fn assert_in_service(&self, revision: u64) {
+        assert_eq!(self.stack.check().unwrap().manifest().revision, revision);
+        assert!(self.read(".env").contains(&format!("LINCHPIN_RELEASE_APP_IMAGE={}\n", app(revision))));
+    }
+
+    fn copy_exists(&self) -> bool {
+        self.path(".release/rollback/data").exists()
+    }
+}
+
+fn app(revision: u64) -> String {
+    format!("ghcr.io/lawyerlabs/linchpin/app@sha256:{revision:064x}")
+}
+
+#[test]
+fn install_pins_only_the_release_images_and_records_the_release() {
+    let fixture = Fixture::new();
+    fixture.write(".env", "COMPOSE_PROJECT_NAME=test-stack\nLINCHPIN_RELEASE_APP_IMAGE=old\nSECRET=kept\n");
+    assert_eq!(fixture.install(1), Ok(()));
+    fixture.assert_in_service(1);
+    let environment = fixture.read(".env");
+    assert!(environment.starts_with("COMPOSE_PROJECT_NAME=test-stack\nSECRET=kept\nLINCHPIN_RELEASE_APP_IMAGE="));
+    assert_eq!(environment.matches("LINCHPIN_RELEASE_").count(), 7);
+    let mode = |name: &str| fs::metadata(fixture.path(name)).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(".env"), mode(".release"), mode(".release/installed-release.json")), (0o600, 0o700, 0o600));
+    assert_eq!(fixture.install(2), Err(Error::AlreadyInstalled));
+}
+
+#[test]
+fn a_release_that_is_not_approved_or_not_authentic_changes_nothing() {
+    let fixture = Fixture::new();
+    let release = fixture.release(1);
+    assert_eq!(fixture.stack.install(&release, "release-2", &mut Images(true)), Err(Error::NotApproved));
+    fs::write(&release, fixture.read("release.json").replace("release-1", "release-9")).unwrap();
+    assert_eq!(fixture.stack.install(&release, "release-9", &mut Images(true)), Err(Error::Release));
+    assert_eq!(fixture.update(2), Err(Error::NotInstalled));
+    assert_eq!(fixture.read("fake.log"), "");
+}
+
+#[test]
+fn a_failed_install_restores_the_settings_and_can_run_again() {
+    let fixture = Fixture::new();
+    let before = fixture.read(".env");
+    fixture.make_bad(1);
+    assert_eq!(fixture.install(1), Err(Error::Start));
+    assert_eq!(fixture.read(".env"), before);
+    assert!(fixture.stack.installed().unwrap().is_none());
+    assert!(fixture.read("fake.log").ends_with("stop\n"));
+    fixture.write("fake.bad", "");
+    assert_eq!(fixture.install(1), Ok(()));
+}
+
+#[test]
+fn an_update_keeps_the_data_and_deletes_the_copy() {
+    let fixture = Fixture::installed();
+    assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
+    fixture.assert_in_service(2);
+    assert_eq!(fixture.read("auth-state/users.db"), "users");
+    assert!(!fixture.copy_exists());
+    let log = fixture.read("fake.log");
+    let step = |name: &str| log.find(name).unwrap();
+    assert!(step("\nstop\n") < step("copy save") && step("copy save") < step("\nup "));
+    assert_eq!(fixture.update(2), Err(Error::Release));
+    assert_eq!(fixture.update(1), Err(Error::Release));
+}
+
+#[test]
+fn a_failed_update_restores_the_previous_release_and_its_data() {
+    let fixture = Fixture::installed();
+    let started = fixture.read("auth-state/started");
+    fixture.make_bad(2);
+    assert_eq!(fixture.update(2), Ok(Updated::RolledBack));
+    fixture.assert_in_service(1);
+    assert_eq!(fixture.read("auth-state/users.db"), "users");
+    assert_eq!(fixture.read("plugins-state/receipt/module.lm1"), "receipt");
+    // Only the start of the previous release is new. The failed release left nothing.
+    assert_eq!(fixture.read("auth-state/started"), format!("{started}{}\n", app(1)));
+    assert_eq!(fixture.read("plugins-vault-key/plugin-vault.key"), "vault key");
+    assert!(!fixture.copy_exists());
+    assert_eq!(fixture.update(3), Ok(Updated::Succeeded));
+    fixture.assert_in_service(3);
+}
+
+#[test]
+fn a_failed_rollback_keeps_the_copy_and_stops_later_changes() {
+    let fixture = Fixture::installed();
+    fixture.make_bad(2);
+    fixture.write("fake.fail", "copy restore\n");
+    assert_eq!(fixture.update(2), Ok(Updated::ManualRecovery));
+    assert!(fixture.copy_exists());
+    assert_eq!(fixture.read(".release/rollback/data/auth/users.db"), "users");
+    assert_eq!(fixture.update(3), Err(Error::Interrupted));
+    assert_eq!(fixture.stack.start_installed(), Err(Error::Interrupted));
+    assert_eq!(fixture.stack.recover(), Err(Error::Unhealthy));
+    assert!(fixture.copy_exists());
+
+    fixture.write("fake.fail", "");
+    assert_eq!(fixture.stack.recover(), Ok(()));
+    fixture.assert_in_service(1);
+    assert_eq!(fixture.read("auth-state/users.db"), "users");
+    assert!(!fixture.copy_exists());
+    assert_eq!(fixture.update(3), Ok(Updated::Succeeded));
+}
+
+#[test]
+fn recover_after_a_power_loss_during_the_image_download_or_the_copy() {
+    let fixture = Fixture::installed();
+    fixture.write(".release/preparation-outcome.lock", "");
+    assert_eq!(fixture.update(2), Err(Error::Interrupted));
+    // The services were stopped, and the copy is not complete. It must not replace the data.
+    fs::remove_file(fixture.path("fake.running")).unwrap();
+    fs::create_dir_all(fixture.path(".release/rollback/data/auth")).unwrap();
+    assert_eq!(fixture.stack.recover(), Ok(()));
+    fixture.assert_in_service(1);
+    assert_eq!(fixture.read("auth-state/users.db"), "users");
+    assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
+}
+
+#[test]
+fn an_update_that_cannot_copy_the_data_starts_the_previous_release() {
+    for failure in ["stop\n", "copy save\n"] {
+        let fixture = Fixture::installed();
+        fixture.write("fake.fail", failure);
+        assert_eq!(fixture.update(2), Ok(Updated::NotStarted), "{failure}");
+        fixture.assert_in_service(1);
+        fixture.write("fake.fail", "");
+        assert_eq!(fixture.update(2), Ok(Updated::Succeeded), "{failure}");
+    }
+}
+
+#[test]
+fn the_vault_key_is_never_copied_with_the_data() {
+    let fixture = Fixture::installed();
+    fixture.write("plugins-state/plugin-vault.key", "vault key");
+    assert_eq!(fixture.update(2), Ok(Updated::NotStarted));
+    fixture.assert_in_service(1);
+    assert!(!fixture.path(".release/rollback/data/plugins/plugin-vault.key").exists());
+}
+
+#[test]
+fn an_update_does_not_stop_the_services_before_all_checks_pass() {
+    let refused = |fixture: &Fixture, error: Error, images: bool| {
+        let result = fixture.stack.update(&fixture.release(2), "release-2", &mut Images(images));
+        assert_eq!(result, Err(error));
+        assert!(!fixture.read("fake.log").contains("stop"));
+    };
+    let fixture = Fixture::installed();
+    refused(&fixture, Error::Images, false);
+    fixture.assert_in_service(1);
+
+    let project = fixture.read("fake.project.json");
+    let data = "a service has writable data that a rollback cannot restore";
+    let image = "a Linchpin service does not use the signed image";
+    for (from, to, reason) in [
+        ("/instance/vault-key", "/instance/other", data),
+        ("@PLUGINS@", "plugins:dev", image),
+        ("\"plugins\"", "\"other\"", "a Linchpin service is absent"),
+    ] {
+        fixture.write("fake.project.json", &project.replace(from, to));
+        refused(&fixture, Error::Stack(reason), true);
+    }
+    fixture.write("fake.project.json", &project);
+    // A schema 3 release has no plugin service image.
+    let old = fixture.path("old.json");
+    fs::write(&old, synthetic_v3_release(2, "release-2", "published")).unwrap();
+    assert_eq!(fixture.stack.update(&old, "release-2", &mut Images(true)), Err(Error::Stack(image)));
+    assert!(!fixture.read("fake.log").contains("stop"));
+
+    fs::remove_file(fixture.path("fake.running")).unwrap();
+    refused(&fixture, Error::Unhealthy, true);
+}
+
+#[test]
+fn only_one_change_runs_at_a_time() {
+    let fixture = Fixture::installed();
+    let _lock = fixture.stack.lock().unwrap();
+    assert_eq!(fixture.update(2), Err(Error::Busy));
+}
+
+#[test]
+fn stop_and_start_keep_the_installed_release() {
+    let fixture = Fixture::installed();
+    assert_eq!(fixture.stack.stop(), Ok(()));
+    assert_eq!(fixture.stack.check().err(), Some(Error::Unhealthy));
+    assert_eq!(fixture.stack.start_installed(), Ok(()));
+    fixture.assert_in_service(1);
+}

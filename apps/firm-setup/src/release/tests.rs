@@ -216,6 +216,15 @@ fn v4_envelope(raw: &str) -> String {
     signed_with_context(raw, &test_signer(), b"linchpin-release-v4\0")
 }
 
+/// Each revision has its own image digest.
+pub(crate) fn synthetic_v4_release(revision: u64, release_id: &str) -> Vec<u8> {
+    let mut value = v4_value();
+    value["revision"] = revision.into();
+    value["release_id"] = release_id.into();
+    let raw = value.to_string().replace(&"a".repeat(64), &format!("{revision:064x}"));
+    v4_envelope(&raw).into_bytes()
+}
+
 pub(crate) fn synthetic_v4(state: &str) -> Vec<u8> {
     let mut value = v4_value();
     value["state"] = state.into();

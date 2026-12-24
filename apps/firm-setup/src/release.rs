@@ -21,6 +21,11 @@ const MAX_REVISION: u64 = (1 << 53) - 1;
 const MIN_SCHEMA: u64 = 3;
 const CHANNEL: &str = "stable";
 const REPOSITORY: &str = "ghcr.io/lawyerlabs/linchpin/";
+/// The repository of the images that this build's trust mode may pull.
+#[cfg(not(feature = "synthetic-release"))]
+pub(crate) const PULL_REPOSITORY: &str = REPOSITORY;
+#[cfg(feature = "synthetic-release")]
+pub(crate) const PULL_REPOSITORY: &str = "127.0.0.1:5055/linchpin-synthetic/";
 // The synthetic Windows pilot is a documented exception: its schema-2 fixture is
 // still accepted under the pilot key/domain until the T05 pilot root replaces it.
 #[cfg(feature = "windows-pilot")]
@@ -66,6 +71,16 @@ const PILOT_KEYS: &[Key] = &[(
     [
         109, 144, 44, 40, 143, 186, 146, 178, 19, 140, 148, 221, 143, 71, 138, 216, 178, 71, 250, 235, 9, 80, 133, 29, 158, 137, 236, 170, 77, 29,
         129, 142,
+    ],
+)];
+
+// The public test seed (32 bytes of 42) makes this key, so it protects nothing.
+#[cfg(feature = "synthetic-release")]
+const SYNTHETIC_KEYS: &[Key] = &[(
+    "synthetic-b600306c",
+    [
+        25, 127, 107, 35, 225, 108, 133, 50, 198, 171, 200, 56, 250, 205, 94, 167, 137, 190, 12, 118, 178, 146, 3, 52, 3, 155, 250, 139, 61, 54, 141,
+        97,
     ],
 )];
 
@@ -202,7 +217,15 @@ pub fn verify_configured(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {
 /// Verify an envelope with the release trust compiled into this build: the
 /// dedicated synthetic pilot root under `windows-pilot`, otherwise the normal
 /// firm-stack root.
-#[cfg(not(feature = "windows-pilot"))]
+#[cfg(feature = "synthetic-release")]
+pub fn verify_configured(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {
+    require_configured(verify_with_keys_at(raw, SYNTHETIC_KEYS, PULL_REPOSITORY)?, CHANNEL)
+}
+
+/// Verify an envelope with the release trust compiled into this build: the
+/// dedicated synthetic pilot root under `windows-pilot`, otherwise the normal
+/// firm-stack root.
+#[cfg(not(any(feature = "windows-pilot", feature = "synthetic-release")))]
 pub fn verify_configured(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {
     verify_envelope(raw)
 }

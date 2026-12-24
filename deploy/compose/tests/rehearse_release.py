@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Rehearse install, update, rollback and recovery of a signed release with real containers.
+
+Synthetic data and the public test key only. The script makes its own stack, registry and
+images, and removes them at the end. It does not use other stacks. See RELEASE.md, Rehearse.
+"""
+
+import argparse
+import base64
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+COMPOSE = Path(__file__).resolve().parent.parent
+# Both values are in the synthetic-release feature of apps/firm-setup.
+REPOSITORY = "127.0.0.1:5055/linchpin-synthetic"
+KEY_ID, SEED = "synthetic-b600306c", base64.b64encode(b"\x2a" * 32).decode()
+REGISTRY = "registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
+SERVICES = ("app", "auth", "plugins")
+ROLES = ("app", "auth", "share", "init", "backup", "tailscale", "plugins")
+# The bad release damages the data of the plugin service and then stops.
+BAD_PLUGINS = r"""USER 0:0
+RUN printf '#!/bin/sh\necho broken >/instance/state/plugins.db\ntouch /instance/state/left-by-bad-release\nexit 1\n' \
+    >/opt/linchpin/bin/linchpin-plugins-service && chmod 755 /opt/linchpin/bin/linchpin-plugins-service
+"""
+
+
+def run(*command, **options):
+    return subprocess.run(command, check=True, text=True, stdout=subprocess.PIPE, **options).stdout.strip()
+
+
+class Rehearsal:
+    def __init__(self, args, work):
+        self.args, self.work, self.stack = args, work, work / "stack"
+        self.project = "linchpin-release-" + secrets.token_hex(4)
+        self.images, self.others = set(), {}
+
+    def docker_compose(self, *arguments):
+        return run("docker", "compose", *arguments, cwd=self.stack)
+
+    def tool(self, *arguments, code=0):
+        result = subprocess.run([self.args.tool, *map(str, arguments)], text=True, capture_output=True)
+        print(f"  {arguments[0]}: exit {result.returncode}: {(result.stdout + result.stderr).strip().splitlines()[-1]}")
+        assert result.returncode == code, result
+        return result.stdout + result.stderr
+
+    def image(self, revision, role, extra=""):
+        """Build and push one image. The local copy is removed, so that the tool must download it."""
+        # The roles without a service in this stack only need an image that can be downloaded.
+        source = role if role in SERVICES else "auth"
+        text = f"FROM ghcr.io/lawyerlabs/linchpin-dev/{source}:{self.args.tag}\nLABEL rehearsal={revision}-{role}\n{extra}"
+        tag = f"{REPOSITORY}/{role}:{revision}"
+        details = self.work / f"{revision}-{role}.json"
+        run("docker", "buildx", "build", "--quiet", "--platform", "linux/amd64", "--provenance=false", "--sbom=false",
+            "--output", f"type=image,name={tag},push=true", "--metadata-file", str(details), "-", input=text)
+        reference = f"{REPOSITORY}/{role}@{json.loads(details.read_text())['containerimage.digest']}"
+        subprocess.run(["docker", "image", "rm", tag, reference], capture_output=True)
+        self.images.add(reference)
+        return reference
+
+    def release(self, revision, plugins=""):
+        """Sign one release. Only the images of the services change between releases."""
+        name = f"rehearsal-{revision}"
+
+        def reference(role):
+            return self.image(revision, role, plugins if role == "plugins" else "") if role in SERVICES else self.others[role]
+
+        with ThreadPoolExecutor(len(SERVICES)) as pool:
+            images = [{"role": role, "reference": found} for role, found in zip(ROLES, pool.map(reference, ROLES))]
+        payloads = [{"role": role, "sha256": "b" * 64} for role in ("setup", "docs-msi", "credential-store-provisioner")]
+        manifest = self.work / f"{name}.manifest.json"
+        manifest.write_text(json.dumps({
+            "schema": 4, "product": "linchpin", "release_id": name, "revision": revision, "release_type": "feature",
+            "state": "published", "channel": "stable", "images": images, "payloads": payloads}))
+        envelope = self.work / f"{name}.json"
+        envelope.write_text(run(self.args.signer, "-key-id", KEY_ID, str(manifest),
+                                env={"LINCHPIN_RELEASE_SIGNING_KEY": SEED}) + "\n")
+        return envelope, name
+
+    def assert_in_service(self, revision, before=None):
+        checked = self.tool("check", self.stack)
+        assert f"Release rehearsal-{revision} " in checked
+        for line in self.docker_compose("ps", "--format", "{{.Service}} {{.Image}}").splitlines():
+            service, image = line.split()
+            assert service not in SERVICES or f"  {service}: {image}\n" in checked, line
+        assert not (self.stack / ".release/rollback/data").exists()
+        after = self.data()
+        assert before is None or after == before, (before, after)
+        return after
+
+    def data(self):
+        """The data that must survive: the first administrator, the plugin tables and one marker file for each folder."""
+        def query(path, sql):
+            database = sqlite3.connect(f"file:{self.stack / path}?mode=ro", uri=True)
+            try:
+                assert database.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+                return sorted(database.execute(sql).fetchall())
+            finally:
+                database.close()
+
+        tables = "SELECT name, sql FROM sqlite_master WHERE type = 'table'"
+        databases = sorted(path.relative_to(self.stack) for folder in ("auth-state", "plugins-state")
+                           for path in (self.stack / folder).rglob("*.db"))
+        assert len(databases) >= 2, databases
+        markers = [(self.stack / folder / "rehearsal-marker").read_text() for folder in ("auth-state", "plugins-state")]
+        assert not (self.stack / "plugins-state/left-by-bad-release").exists()
+        return {str(path): query(path, tables) for path in databases}, markers
+
+    def interrupt(self, release, name):
+        """Stop the tool as a power loss does, when the new release starts."""
+        process = subprocess.Popen([self.args.tool, "update", self.stack, release, "--approve", name],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        marker = self.stack / ".release/cutover-journal.lock"
+        while not marker.exists():
+            assert process.poll() is None, "the update ended before the interruption"
+            time.sleep(0.01)
+        time.sleep(1)
+        assert process.poll() is None, "the update ended before the interruption"
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+
+    def steps(self):
+        port = self.args.port
+        run(sys.executable, str(COMPOSE / "dev-setup.py"), str(self.stack), "--project", self.project,
+            "--staff-host", "rehearsal.example.invalid", "--auth-port", str(port), "--app-port", str(port + 1),
+            "--mail-port", str(port + 2), "--tag", self.args.tag, stderr=subprocess.DEVNULL)
+        shutil.copyfile(COMPOSE / "compose.release.yaml", self.stack / "compose.release.yaml")
+        environment = self.stack / ".env"
+        environment.write_text(environment.read_text().replace(
+            "COMPOSE_FILE=compose.yaml:compose.dev.yaml", "COMPOSE_FILE=compose.yaml:compose.dev.yaml:compose.release.yaml"))
+        for folder in ("auth-state", "plugins-state"):
+            (self.stack / folder / "rehearsal-marker").write_text("kept")
+
+        print("Build and sign the releases")
+        self.others = {role: self.image("all", role) for role in ROLES if role not in SERVICES}
+        first, good, bad, last = self.release(1), self.release(2), self.release(3, BAD_PLUGINS), self.release(4)
+        print("Install")
+        self.tool("install", self.stack, first[0], "--approve", good[1], code=1)
+        self.tool("install", self.stack, first[0], "--approve", first[1])
+        before = self.assert_in_service(1)
+        print("Good update")
+        self.tool("update", self.stack, good[0], "--approve", good[1])
+        self.assert_in_service(2, before)
+        print("Bad update: the old version stays in service")
+        self.tool("update", self.stack, bad[0], "--approve", bad[1], code=1)
+        self.assert_in_service(2, before)
+        print("Power loss during an update")
+        self.interrupt(*last)
+        self.tool("update", self.stack, last[0], "--approve", last[1], code=1)
+        self.tool("recover", self.stack)
+        self.assert_in_service(2, before)
+        self.tool("update", self.stack, last[0], "--approve", last[1])
+        self.assert_in_service(4, before)
+        print("Stop and start")
+        self.tool("stop", self.stack)
+        self.tool("check", self.stack, code=1)
+        self.tool("start", self.stack)
+        self.assert_in_service(4, before)
+
+    def rehearse(self):
+        registry = self.project + "-registry"
+        run("docker", "run", "--detach", "--rm", "--name", registry, "--publish", "127.0.0.1:5055:5000", REGISTRY)
+        try:
+            self.steps()
+        except BaseException:
+            if (self.stack / ".release").exists():
+                print(self.docker_compose("ps", "--all", "--format", "{{.Service}} {{.State}} {{.Health}} {{.Image}}"))
+            raise
+        finally:
+            if self.stack.exists():
+                subprocess.run(["docker", "compose", "--profile", "*", "down", "--volumes", "--timeout", "5"],
+                               cwd=self.stack, capture_output=True)
+                # A failed rollback leaves a data copy that only root can delete.
+                subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", "0:0", "--volume", f"{self.stack}:/stack",
+                                "--entrypoint", "/bin/rm", f"ghcr.io/lawyerlabs/linchpin-dev/auth:{self.args.tag}",
+                                "-rf", "/stack/.release/rollback/data"], capture_output=True)
+            subprocess.run(["docker", "rm", "--force", "--volumes", registry], capture_output=True)
+            for reference in self.images:
+                subprocess.run(["docker", "image", "rm", reference], capture_output=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tool", required=True, type=lambda path: str(Path(path).resolve()),
+                        help="linchpin-stack, built with --features synthetic-release")
+    parser.add_argument("--signer", required=True, type=lambda path: str(Path(path).resolve()),
+                        help="the program from deploy/firm/release-signer")
+    parser.add_argument("--tag", default="dev", help="tag of the dev images: dev or sha-<full commit>")
+    parser.add_argument("--port", type=int, default=18560, help="first of three free ports")
+    args = parser.parse_args()
+    # A stop from outside must also run the cleanup.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))
+    with tempfile.TemporaryDirectory(prefix="linchpin-release-", dir=Path.home()) as work:
+        Rehearsal(args, Path(work)).rehearse()
+    print("PASS")
+
+
+if __name__ == "__main__":
+    main()

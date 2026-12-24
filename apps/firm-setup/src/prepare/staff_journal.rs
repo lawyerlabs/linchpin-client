@@ -20,6 +20,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{full_id, resume::Artifact};
+use crate::locked::Locked;
 
 /// On-disk format version. A record with any other value is rejected.
 pub const FORMAT: u32 = 1;
@@ -152,7 +153,7 @@ pub struct LegacyRecord {
 /// A locked, open current journal. Dropping it releases the file lock.
 #[derive(Debug)]
 pub struct StaffJournal {
-    file: File,
+    file: Locked,
     directory: PathBuf,
     binding: Option<Binding>,
     events: Vec<Event>,
@@ -165,17 +166,17 @@ pub enum Opened {
     New(StaffJournal),
     /// A current journal, with its stored binding and completed events.
     Current(StaffJournal),
-    /// A legacy `staff-stack` record, read-only in this slice. The held [`File`]
+    /// A legacy `staff-stack` record, read-only in this slice. The held [`Locked`]
     /// keeps the exclusive lock for the whole startup; the legacy bytes are
     /// never written.
-    Legacy(LegacyRecord, File),
+    Legacy(LegacyRecord, Locked),
 }
 
 /// Open (creating if absent) and lock the journal, then classify its contents.
 /// Never truncates or overwrites an existing record.
 pub fn open(path: &Path) -> Result<Opened, JournalError> {
-    let mut file = OpenOptions::new().read(true).append(true).create(true).open(path).map_err(|_| JournalError::Io)?;
-    file.try_lock().map_err(|_| JournalError::Io)?;
+    let file = OpenOptions::new().read(true).append(true).create(true).open(path).map_err(|_| JournalError::Io)?;
+    let mut file = Locked::exclusive(file).map_err(|_| JournalError::Io)?;
     let directory = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
     let bytes = read(&mut file)?;
     Ok(match parse(&bytes)? {

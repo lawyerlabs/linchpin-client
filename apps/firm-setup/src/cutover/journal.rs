@@ -7,6 +7,7 @@
 //! The caller must investigate every uncertain result and must never replay an intent.
 
 use super::{Inputs, Intent};
+use crate::locked::Locked;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -106,7 +107,7 @@ pub struct Attempt {
     directory: PathBuf,
     binding: Binding,
     intent: Intent,
-    _lease: File,
+    _lease: Locked,
 }
 
 impl Attempt {
@@ -177,14 +178,27 @@ pub fn status(directory: &Path) -> Result<Status, Error> {
     })
 }
 
+/// Forget all attempts. The caller must first restore and check the installation, so that no
+/// attempt is left to investigate. The marker goes last: until then, status is Interrupted.
+#[cfg(target_os = "linux")]
+pub(crate) fn clear(directory: &Path) -> Result<(), Error> {
+    let _lease = acquire_lease(directory, false)?;
+    for name in [RECORD, LOCK] {
+        match fs::remove_file(directory.join(name)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(Error::Uncertain),
+            _ => sync_directory(directory)?,
+        }
+    }
+    Ok(())
+}
+
 /// A dedicated lease file fences cooperating writers and readers. The directory
 /// handle itself cannot be opened or locked on Windows, and a lease file behaves
 /// identically on both platforms.
-fn acquire_lease(directory: &Path, shared: bool) -> Result<File, Error> {
+fn acquire_lease(directory: &Path, shared: bool) -> Result<Locked, Error> {
     let lease = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(directory.join(LEASE)).map_err(|_| Error::Uncertain)?;
-    let result = if shared { lease.try_lock_shared() } else { lease.try_lock() };
-    match result {
-        Ok(()) => Ok(lease),
+    match if shared { Locked::shared(lease) } else { Locked::exclusive(lease) } {
+        Ok(lease) => Ok(lease),
         Err(fs::TryLockError::WouldBlock) => Err(Error::Busy),
         Err(fs::TryLockError::Error(_)) => Err(Error::Uncertain),
     }

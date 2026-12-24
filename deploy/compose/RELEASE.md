@@ -1,0 +1,93 @@
+# Install and update from a signed release
+
+`linchpin-stack` installs a signed firm release in a Compose stack, and updates it. It runs on Linux and inside WSL. If an update fails, it restores the data and starts the previous release.
+
+> **Warning:** This is not yet a firm installation. No release with the plugin service is published. The guided setup does not use this tool yet. See [Limits](#limits).
+
+## What you need
+
+- Docker Engine and Docker Compose on Linux, or inside WSL on Windows. Docker must use the containerd image store. To check it, run `docker info`. The driver type must be `io.containerd.snapshotter.v1`.
+- An x86-64 computer.
+- A stack folder that setup prepared, with `auth`, `app` and `plugins`. For example, the [test stack](DEV.md).
+- A signed release file.
+
+Run the tool as the owner of the stack folder.
+
+## Prepare the stack
+
+1. Copy `compose.release.yaml` to the stack folder.
+2. In `.env`, add `:compose.release.yaml` to the end of `COMPOSE_FILE`.
+
+The tool adds the `LINCHPIN_RELEASE_` lines to `.env`. Do not edit them.
+
+## Install
+
+1. Read the release: `linchpin-stack show release.json`. Make sure that the name is correct.
+2. Install it:
+
+   ```sh
+   linchpin-stack install <stack folder> release.json --approve <release name>
+   ```
+
+The tool checks the signature, downloads each image and checks its digest. Then it starts the services and waits until they are healthy.
+
+## Update
+
+> **Warning:** The services stop during an update. The time depends on the quantity of data.
+
+```sh
+linchpin-stack update <stack folder> release.json --approve <release name>
+```
+
+1. The tool checks the release, the stack and the images. If a check fails, the services do not stop.
+2. It stops the services and copies their data to `.release/rollback` in the stack folder.
+3. It starts the new release and checks it.
+4. If the new release is not healthy, it restores the data and starts the previous release.
+5. It deletes the copy.
+
+The copy includes the encrypted plugin keys. It never includes the vault key or the plain-text CanLII key. The copy is on the same disk, so it is not a backup.
+
+The tool refuses an older release. After a failed update, you can try the same release again or a newer one.
+
+## Check, stop and start
+
+| Command | Result |
+|---|---|
+| `linchpin-stack check <stack folder>` | Checks that the signed images run and are healthy |
+| `linchpin-stack stop <stack folder>` | Stops the services. The data stays. |
+| `linchpin-stack start <stack folder>` | Starts the installed release and checks it |
+
+## Recover
+
+Use this after a power loss during an update, or if the tool tells you to.
+
+> **Warning:** Do not delete `.release`. It can hold the only good copy of the data.
+
+```sh
+linchpin-stack recover <stack folder>
+```
+
+The tool restores the data and starts the installed release. If it fails, correct the cause and run it again. The copy stays until the release is healthy.
+
+If the power loss was during the first installation, `recover` reports that no release is installed. Then run `install` again.
+
+## Limits
+
+- The release comes from a file. The tool does not read the release feed.
+- The stack must have `auth`, `app` and `plugins`. The [guided setup](DESKTOP.md) has no plugin service yet.
+- The tool does not start or update the CanLII backend, the backup role or the Tailscale role.
+- It does not make the encrypted firm backup before an update.
+- It does not install WSL or Docker. It does not start WSL after a Windows restart.
+
+## Rehearse
+
+The rehearsal uses synthetic data, the public test key and a registry on `127.0.0.1:5055`. It makes its own stack and deletes it at the end. It needs Docker with `buildx`, Python 3, OpenSSL and three free ports.
+
+```sh
+cargo build --locked -p linchpin-firm-setup --bin linchpin-stack --features synthetic-release
+(cd deploy/firm/release-signer && go build -o /tmp/release-signer .)
+python3 deploy/compose/tests/rehearse_release.py --signer /tmp/release-signer \
+  --tool "${CARGO_TARGET_DIR:-target}/debug/linchpin-stack"
+```
+
+> **Warning:** Never give a `synthetic-release` build to a firm. Its signing key is public.

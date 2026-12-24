@@ -22,6 +22,8 @@ These rules apply to each server that runs the External Plugins service. Follow 
 
 The encrypted firm backup is not available as a command yet. Until it is, do not back up `plugin-keys/`. If the server is lost, the administrator saves the plugin keys again.
 
+An update with [`linchpin-stack`](../../deploy/compose/RELEASE.md) copies `plugin-keys/` to `.release/rollback` in the stack folder. The copy never includes the vault key, and the tool deletes it after the update. If an update needs recovery, the copy stays until then. Exclude `.release/` from the same programs.
+
 These tools can make a copy without a warning. Exclude the four items above from each one:
 
 - Backup programs on the server.
