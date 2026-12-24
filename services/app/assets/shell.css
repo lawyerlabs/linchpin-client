@@ -174,7 +174,7 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
 .product-taskbar-panels { justify-content: flex-end; }
 .product-taskbar p { margin: 0; color: var(--text-muted); font-size: var(--type-caption-size); }
 .product-taskbar button, #share-empty-add { border: 1px solid var(--line-control-edge); border-radius: var(--radius-control); background: var(--surface-page); color: var(--accent-strong); font: inherit; cursor: pointer; }
-.product-taskbar :is(#share-review, #share-publish), .product-taskbar [data-panel-tab="sign-tools-view-1-tab"] { background: var(--accent-strong); color: var(--text-on-strong); border-color: var(--accent-strong); font-weight: 600; }
+.product-taskbar :is(#share-review, #share-publish, #sign-save, #sign-review, #sign-send) { background: var(--accent-strong); color: var(--text-on-strong); border-color: var(--accent-strong); font-weight: 600; }
 .share-preview-content h2 { font-size: var(--type-title-size); }
 .share-preview-content p { color: var(--text-muted); }
 /* Panels pin to the viewport and scroll inside, so their headings and collapse buttons stay reachable in short or zoomed windows (#405). Stacked layouts keep natural height. */
@@ -276,6 +276,18 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 #share-compose[data-step="result"] :is(.product-workspace, .product-panel-open, #share-task-meta) { display: none; }
 .product-panel h3 { margin: 16px 0 0; font-size: var(--type-label-size); }
 .list-table th > div { font-weight: 400; color: var(--text-muted); }
+.product-actions button[hidden], [data-sign-drop]:has(#sign-file[hidden]) { display: none; }
+#sign-reviewed { max-width: 70ch; margin-bottom: 16px; }
+#sign-reviewed p { overflow-wrap: anywhere; }
+/* Results of an action stay in view while a long document scrolls. */
+#sign-status:not(:empty) { position: sticky; bottom: 0; z-index: 3; margin: 0; padding: 8px 24px; background: var(--surface-page); border-top: 1px solid var(--line-border); }
+@media (min-width: 701px) {
+  .product-taskbar { position: sticky; top: 0; z-index: 2; }
+  html:has(.product-taskbar) { scroll-padding-top: 4.5rem; }
+}
+@media (max-width: 700px) {
+  #sign-status:not(:empty) { bottom: 4.5rem; }
+}
 /* T5b: share layout; prose stays readable up to 70ch. */
 .product-preview:has(> .share-preview-content) { display: flex; flex-direction: column; }
 .share-preview-content { flex: 1; max-width: none; margin: 12px; padding: 24px; background: none; }

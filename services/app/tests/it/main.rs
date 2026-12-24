@@ -513,6 +513,10 @@ async fn sign_configured_serves_workspace_and_module() {
     let at = |needle: &str| body.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
     assert!(at("<summary>Request</summary>") < at("<summary>Document</summary>"));
     assert!(at("<summary>Document</summary>") < at("id=\"sign-thumbnails\""));
+    // Actions are in the workspace header and Review is a workspace step; Tools holds only field tools.
+    assert!(at("id=\"sign-save\"") < at("id=\"sign-send\"") && at("id=\"sign-send\"") < at("id=\"sign-reviewed\""));
+    assert!(at("id=\"sign-reviewed\"") < at("id=\"sign-viewer\"") && at("id=\"sign-viewer\"") < at("id=\"sign-field-editor\""));
+    assert!(!body.contains("<summary>Review</summary>"));
     assert!(!body.contains("id=\"sign-drafts\"") && !body.contains("id=\"sign-records\""), "saved work is listed on its own pages");
     assert!(body.contains("data-workspace-name=\"Sign\"") && !body.contains("<summary>Drafts</summary>"));
     assert!(body.contains("role=\"group\" aria-label=\"Field placement canvas\"") && !body.contains("role=\"application\""));

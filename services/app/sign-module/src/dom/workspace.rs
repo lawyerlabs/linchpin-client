@@ -50,6 +50,7 @@ struct Workspace {
     delete: HtmlButtonElement,
     reviewed: HtmlElement,
     summary: HtmlElement,
+    technical: HtmlElement,
     send: HtmlButtonElement,
     edit: HtmlButtonElement,
     check: HtmlButtonElement,
@@ -88,6 +89,7 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
         delete: by(doc, "sign-delete").ok_or_else(missing)?,
         reviewed: by(doc, "sign-reviewed").ok_or_else(missing)?,
         summary: by(doc, "sign-summary").ok_or_else(missing)?,
+        technical: by(doc, "sign-summary-technical").ok_or_else(missing)?,
         send: by(doc, "sign-send").ok_or_else(missing)?,
         edit: by(doc, "sign-edit").ok_or_else(missing)?,
         check: by(doc, "sign-check").ok_or_else(missing)?,
@@ -153,7 +155,7 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
     let p = w.clone();
     listen(w.edit.as_ref(), "click", move |_| {
         p.close_review();
-        let _ = p.title.focus();
+        let _ = p.review.focus();
     })?;
     let p = w.clone();
     let cb = Closure::<dyn FnMut(BeforeUnloadEvent)>::new(move |e: BeforeUnloadEvent| {
@@ -213,6 +215,7 @@ impl Workspace {
         self.page.rebuild_field_recip_options();
         self.page.clear_recip_errors();
         self.summary.set_text_content(None);
+        self.technical.set_text_content(None);
         self.destination_label.set_text_content(None);
         self.mail_label.set_text_content(None);
         *self.saved_package.borrow_mut() = None;
@@ -249,6 +252,13 @@ impl Workspace {
         self.save.set_disabled(!f.editable() || reviewing || self.save_uncertain.get());
         self.review.set_disabled(!f.reviewable() || reviewing || self.save_uncertain.get());
         self.delete.set_disabled(!f.editable() || f.saved.is_none() || reviewing || self.save_uncertain.get());
+        // The header shows the actions for the current step, with one main action.
+        let ready = f.saved.is_some() && !f.dirty;
+        self.save.set_hidden(reviewing || ready);
+        self.review.set_hidden(reviewing || !f.saved_is_sendable() || f.dirty);
+        self.delete.set_hidden(reviewing || f.saved.is_none());
+        self.edit.set_hidden(!reviewing);
+        self.send.set_hidden(!reviewing);
         self.send.set_disabled(f.signed_out || f.busy);
         self.edit.set_disabled(f.signed_out || f.busy);
         self.check.set_disabled(f.signed_out || f.busy);
@@ -382,6 +392,7 @@ impl Workspace {
         } else {
             ("POST", format!("{ROOT}/drafts"), json!({"pdf":STANDARD.encode(bytes.as_slice()), "package":package.clone()}))
         };
+        let mut just_saved = false;
         self.busy(true);
         self.save_uncertain.set(true);
         let response = self.request(method, &path, Some(body)).await;
@@ -396,13 +407,18 @@ impl Workspace {
                     self.flow.borrow_mut().saved(meta.id, meta.revision, meta.status);
                     self.save_uncertain.set(false);
                     *self.saved_package.borrow_mut() = Some(package);
-                    self.page.say("Draft saved to the Linchpin API. Review it before sending.");
+                    self.page.say("Draft saved. Review it before sending.");
+                    just_saved = true;
                 }
                 _ => self.page.say("Save outcome is unknown. Check Drafts before trying again."),
             },
             _ => self.page.say("Draft was not confirmed saved. Check Drafts before trying again."),
         }
         self.busy(false);
+        if just_saved {
+            // Save leaves the header now; keep keyboard focus on the next action.
+            let _ = self.review.focus();
+        }
     }
     /// Accepted requests are status-only; release any previously displayed document.
     fn clear_accepted_document(&self) {
@@ -429,6 +445,7 @@ impl Workspace {
         self.page.rebuild_field_recip_options();
         self.page.clear_recip_errors();
         self.summary.set_text_content(None);
+        self.technical.set_text_content(None);
         self.reviewing.set(false);
         self.reviewed.set_hidden(true);
         *self.saved_package.borrow_mut() = None;
@@ -568,37 +585,38 @@ impl Workspace {
             return self.page.say("This draft cannot be reviewed for sending. Check status or save a fresh revision.");
         }
         self.summary.set_text_content(None);
+        self.technical.set_text_content(None);
         if let Some(saved) = &self.flow.borrow().saved {
-            self.line(&format!("Saved draft: {} (revision {})", saved.id, saved.revision));
+            self.line(&self.technical, &format!("Saved draft: {} (revision {})", saved.id, saved.revision));
         }
-        self.line(&format!("Destination: {}", dest.destination_name));
-        self.line(&format!("PDF SHA-256: {}", snap.sha256()));
-        self.line(&format!("Title: {}", draft.title.trim()));
-        self.line(&format!("Message: {}", draft.message));
-        self.line(if draft.order == PackageOrder::Parallel { "Signing order: all at once" } else { "Signing order: one at a time" });
+        self.line(&self.summary, &format!("Destination: {}", dest.destination_name));
+        self.line(&self.technical, &format!("PDF SHA-256: {}", snap.sha256()));
+        self.line(&self.summary, &format!("Title: {}", draft.title.trim()));
+        self.line(&self.summary, &format!("Message: {}", draft.message));
+        self.line(&self.summary, if draft.order == PackageOrder::Parallel { "Signing order: all at once" } else { "Signing order: one at a time" });
         for (i, r) in draft.recipients.iter().enumerate() {
-            self.line(&format!("Recipient {}: {} <{}>", i + 1, r.name, r.email));
+            self.line(&self.summary, &format!("Recipient {}: {} <{}>", i + 1, r.name, r.email));
         }
+        self.line(&self.summary, &format!("Fields placed: {}", draft.fields.len()));
         for f in &draft.fields {
             let (x, y, w, h) = f.canonical();
-            self.line(&format!(
-                "{} for recipient {}, page {}: left {x}%, top {y}%, width {w}%, height {h}%",
-                f.kind.label(),
-                f.recipient + 1,
-                f.page + 1
-            ));
+            self.line(
+                &self.technical,
+                &format!("{} for recipient {}, page {}: left {x}%, top {y}%, width {w}%, height {h}%", f.kind.label(), f.recipient + 1, f.page + 1),
+            );
         }
         *self.destination.borrow_mut() = Some(dest);
         self.reviewing.set(true);
         self.reviewed.set_hidden(false);
         self.sync();
         let _ = self.send.focus();
+        self.reviewed.scroll_into_view_with_bool(true);
         self.page.say("Review the saved request and destination, then choose Send.");
     }
-    fn line(&self, text: &str) {
+    fn line(&self, list: &HtmlElement, text: &str) {
         if let Ok(p) = self.page.doc.create_element("p") {
             p.set_text_content(Some(text));
-            let _ = self.summary.append_child(&p);
+            let _ = list.append_child(&p);
         }
     }
     async fn send(self: Rc<Self>) {
@@ -744,6 +762,9 @@ impl Workspace {
             self.set_mail(None);
             self.flow.borrow_mut().edited();
             self.page.say("Saved draft deleted. The current request remains unsaved in this page.");
+            self.busy(false);
+            let _ = self.save.focus();
+            return;
         } else {
             self.page.say("Deletion was not confirmed. Check Drafts before trying again.");
         }

@@ -53,8 +53,22 @@
   <p class="product-signed-in">Signed in</p>
   </section>
   <section class="product-preview" aria-label="Document preview">
-    <header class="product-taskbar"><div><h1 id="sign-task-title">Untitled request</h1><p id="sign-task-meta">Draft request</p></div><div><button type="button" data-panel-tab="sign-tools-view-1-tab" hidden>Review draft</button></div></header>
+    <header class="product-taskbar"><div><h1 id="sign-task-title">Untitled request</h1><p id="sign-task-meta">Draft request</p></div>
+      <div class="product-actions">
+        <button type="button" id="sign-delete" hidden>Delete saved draft</button>
+        <button type="button" id="sign-save">Save draft</button>
+        <button type="button" id="sign-review" hidden>Review request</button>
+        <button type="button" id="sign-edit" hidden>Edit request</button>
+        <button type="button" id="sign-send" hidden>Send</button>
+      </div>
+    </header>
     <div class="product-preview-content">
+    <section id="sign-reviewed" hidden aria-labelledby="sign-review-h">
+      <h2 id="sign-review-h">Review before sending</h2>
+      <p>Check these saved details and the PDF below. Nothing is sent until you select Send.</p>
+      <div id="sign-summary"></div>
+      <details><summary>Technical details</summary><div id="sign-summary-technical"></div></details>
+    </section>
     <label class="sign-drop-zone" for="sign-file" data-sign-drop aria-label="PDF drop zone">
       <span>Drop a PDF here, or <span class="sign-drop-link">browse</span></span>
       <input type="file" id="sign-file" accept="application/pdf,.pdf" class="visually-hidden">
@@ -88,15 +102,6 @@
     </div>
     <p>Select a field, then use arrow keys to move it or Ctrl and arrow keys to resize it.</p>
   </fieldset></details>
-  <details open data-product-tab><summary>Review</summary>
-  <p><button type="button" id="sign-save">Save draft</button> <button type="button" id="sign-review">Review saved draft</button> <button type="button" id="sign-delete">Delete saved draft</button></p>
-  <section id="sign-reviewed" hidden aria-labelledby="sign-review-h">
-    <h2 id="sign-review-h">Review before sending</h2>
-    <p>Review the PDF above and these saved request details. Sending is a separate action.</p>
-    <div id="sign-summary"></div>
-    <p><button type="button" id="sign-send">Send</button> <button type="button" id="sign-edit">Edit request</button></p>
-  </section>
-  </details>
   </section></div>
 </section>
 <p id="sign-status" role="status" aria-live="polite"></p>

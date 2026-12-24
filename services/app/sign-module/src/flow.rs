@@ -57,8 +57,13 @@ impl Flow {
         !self.signed_out && !self.observe_http(status, value)
     }
 
+    /// The saved revision has a status from which a send may start.
+    pub fn saved_is_sendable(&self) -> bool {
+        self.saved.as_ref().is_some_and(|s| matches!(s.status.as_str(), "draft" | "not_sent"))
+    }
+
     pub fn reviewable(&self) -> bool {
-        !self.signed_out && !self.busy && !self.dirty && self.saved.as_ref().is_some_and(|s| matches!(s.status.as_str(), "draft" | "not_sent"))
+        !self.signed_out && !self.busy && !self.dirty && self.saved_is_sendable()
     }
 
     pub fn review(&mut self, destination: String, complete: bool) -> bool {
