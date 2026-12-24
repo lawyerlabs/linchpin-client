@@ -62,11 +62,14 @@ const REMOVE: Duration = Duration::from_secs(60);
 const COPY: Duration = Duration::from_secs(1800);
 
 /// The Compose services that run each image role. The other roles have no service yet.
-const SERVICES: [(&str, &[&str]); 3] = [("app", &["app"]), ("auth", &["auth", "init", "admin-link"]), ("plugins", &["plugins"])];
+const SERVICES: [(&str, &[&str]); 4] =
+    [("app", &["app"]), ("auth", &["auth", "init", "admin-link"]), ("plugins", &["plugins"]), ("draft", &["draft"])];
 /// These must be in the stack, and Compose must report them as healthy.
-const REQUIRED: [&str; 3] = ["app", "auth", "plugins"];
-/// The data that a rollback restores.
-const DATA: [(&str, &str); 3] = [("app", "/instance/app-state"), ("auth", "/instance/state"), ("plugins", "/instance/state")];
+const REQUIRED: [&str; 4] = ["app", "auth", "plugins", "draft"];
+/// The data that a rollback restores. The Draft data includes the key of the documents, because
+/// they cannot be read without it.
+const DATA: [(&str, &str); 4] =
+    [("app", "/instance/app-state"), ("auth", "/instance/state"), ("plugins", "/instance/state"), ("draft", "/instance/state")];
 /// The arguments of `auth` and `app` in the stack files. `CONFIG` is the path of the configuration.
 const CONFIG: &str = "CONFIG";
 const AUTH: [&str; 5] = ["/opt/linchpin/bin/auth-server", "serve", "--config", CONFIG, "--admission"];
@@ -77,7 +80,7 @@ const NOT_COPIED: [(&str, &str); 2] = [("plugins", "/instance/vault-key"), ("plu
 
 /// The other Compose fields that a service can have. They change neither its program nor the place
 /// of its files. Each other field is refused, because it could do that.
-const HARMLESS: [&str; 16] = [
+const HARMLESS: [&str; 17] = [
     "cap_drop",
     "depends_on",
     "environment",
@@ -85,6 +88,7 @@ const HARMLESS: [&str; 16] = [
     "healthcheck",
     "init",
     "logging",
+    "mem_limit",
     "network_mode",
     "networks",
     "ports",
@@ -875,6 +879,12 @@ struct KeyPlaces {
     canlii_key_mount: Option<PathBuf>,
 }
 
+/// The part of the Draft service configuration that says where the documents and their key are.
+#[derive(Deserialize)]
+struct DraftState {
+    state_dir: PathBuf,
+}
+
 /// The data that a rollback restores, as service names and folders on this computer.
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct Data {
@@ -982,9 +992,14 @@ impl Project {
     /// rollback would not restore it.
     fn data(&self) -> Result<Data, Error> {
         let mut folders = Vec::new();
-        for name in ["app", "auth", "plugins"] {
+        for (name, _) in DATA {
             for volume in self.services.get(name).map(|service| service.volumes.as_slice()).unwrap_or_default() {
                 let place = (name, volume.target.as_str());
+                // The service reads this mount in place of the file or folder that is copied.
+                let inside = |(service, data): &(&str, &str)| *service == name && Path::new(&volume.target).starts_with(data);
+                if volume.read_only && !DATA.contains(&place) && DATA.iter().any(inside) {
+                    return Err(Error::Stack("a mount is inside a data folder, so an update does not copy it"));
+                }
                 if volume.read_only || volume.kind == "tmpfs" || NOT_COPIED.contains(&place) {
                     continue;
                 }
@@ -997,16 +1012,16 @@ impl Project {
                 folders.push((name.to_owned(), folder.ok_or(Error::Stack("the data of a service is not in a folder"))?.to_owned()));
             }
         }
-        if ["auth", "plugins"].iter().all(|name| folders.iter().any(|(service, _)| service == name)) {
+        if ["auth", "plugins", "draft"].iter().all(|name| folders.iter().any(|(service, _)| service == name)) {
             Ok(Data { project: self.name.clone(), folders })
         } else {
             Err(Error::Stack("the data of a service was not found"))
         }
     }
 
-    /// `auth` and `app` must keep their data in the folders that an update copies.
+    /// `auth`, `app` and `draft` must keep their data in the folders that an update copies.
     fn check_data_places(&self) -> Result<(), Error> {
-        let (Some(auth), Some(app)) = (self.services.get("auth"), self.services.get("app")) else {
+        let (Some(auth), Some(app), Some(draft)) = (self.services.get("auth"), self.services.get("app"), self.services.get("draft")) else {
             return Err(Error::Stack("a Linchpin service is absent"));
         };
         let auth_places: AuthPlaces = auth.configuration(&AUTH).ok_or(Error::Stack("the auth service configuration cannot be read"))?;
@@ -1018,6 +1033,13 @@ impl Project {
         let state = [app_places.sign, app_places.firm_settings].into_iter().flatten().map(|place| place.state_dir);
         if state.chain(app_places.capture.map(|place| place.data_dir)).any(|path| !copied("app", app, &path)) {
             return Err(Error::Stack("the app data is not in the data that an update copies"));
+        }
+        let draft_state: DraftState = draft
+            .configuration(&[CONFIG])
+            .filter(|_| draft.entrypoint.is_none())
+            .ok_or(Error::Stack("the Draft service configuration cannot be read"))?;
+        if !copied("draft", draft, &draft_state.state_dir) {
+            return Err(Error::Stack("the Draft data is not in the data that an update copies"));
         }
         Ok(())
     }

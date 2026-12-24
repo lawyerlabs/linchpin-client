@@ -18,3 +18,7 @@ services:
     image: ${LINCHPIN_RELEASE_PLUGINS_IMAGE:?install a release with linchpin-stack}
     pull_policy: missing
     init: true
+  draft:
+    image: ${LINCHPIN_RELEASE_DRAFT_IMAGE:?install a release with linchpin-stack}
+    pull_policy: missing
+    init: true
