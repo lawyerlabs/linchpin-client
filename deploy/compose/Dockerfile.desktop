@@ -1,10 +1,25 @@
+FROM rust@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS licence-tool
+RUN cargo install --locked cargo-about --version 0.9.3 --features cli
+
 FROM rust@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS build
 WORKDIR /src
 ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
 COPY . .
 RUN cargo build --release --locked -p linchpin-auth-server -p linchpin-app
+# One licence list for each program, from the locked versions. An unlisted licence stops the build.
+COPY --from=licence-tool /usr/local/cargo/bin/cargo-about /usr/local/cargo/bin/
+RUN cargo fetch --locked && mkdir /notices \
+    && for part in auth:auth-server app:linchpin-app; do \
+         cargo about generate --locked --offline --fail -c deploy/compose/licences/about.toml \
+           --manifest-path "services/${part%%:*}/Cargo.toml" \
+           -o "/notices/RUST-LIBRARIES-${part#*:}.txt" deploy/compose/licences/about.hbs || exit 1; \
+       done \
+    && cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /notices/RUST-STANDARD-LIBRARY.html
 
 FROM ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates openssl python3     && rm -rf /var/lib/apt/lists/*
-COPY LICENSE-MIT LICENSE-APACHE NOTICE /opt/linchpin/notices/
+COPY LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md /opt/linchpin/notices/
+COPY ee/LICENSE /opt/linchpin/notices/EE-LICENSE
+COPY crates/linchpin-theme/licences/ /opt/linchpin/notices/
+COPY --from=build /notices/ /opt/linchpin/notices/
 COPY --from=build /src/target/release/auth-server /src/target/release/linchpin-app /opt/linchpin/bin/
