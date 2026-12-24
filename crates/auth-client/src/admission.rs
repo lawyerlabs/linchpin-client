@@ -196,23 +196,27 @@ pub struct OwnedGrant {
     pub device_id: String,
     /// Present only when an operation used a member/Draft link.
     pub owner_user_id: Option<String>,
+    requested_owner: Option<String>,
 }
 pub type SignGrant = OwnedGrant;
 pub type DraftGrant = OwnedGrant;
 impl OwnedGrant {
+    /// `requested_owner` is the owner named in the check: `None` only for an
+    /// ownerless create Admission.
+    pub fn new(deadline: Instant, user_id: String, device_id: String, owner_user_id: Option<String>, requested_owner: Option<String>) -> Self {
+        Self { deadline, user_id, device_id, owner_user_id, requested_owner }
+    }
     /// Strict comparison: user, device and owner must all match. Sign relies
     /// on this (its only caller passes an owner in every phase).
     pub fn same_actor(&self, other: &Self) -> bool {
         self.user_id == other.user_id && self.device_id == other.device_id && self.owner_user_id == other.owner_user_id
     }
-    /// For create operations: a create's Admission grant has no owner while
-    /// its Effect grant names one, so owner equality is waived only when the
-    /// operation is a create and one side carries no owner. User and device
-    /// must always match.
-    pub fn same_actor_create(&self, other: &Self, create: bool) -> bool {
+    /// Only an ownerless create Admission may waive requested-owner equality.
+    /// Local validation requires an owner for every other staff check.
+    pub fn same_actor_create(&self, other: &Self) -> bool {
         self.user_id == other.user_id
             && self.device_id == other.device_id
-            && (self.owner_user_id == other.owner_user_id || (create && (self.owner_user_id.is_none() || other.owner_user_id.is_none())))
+            && (self.requested_owner == other.requested_owner || self.requested_owner.is_none() || other.requested_owner.is_none())
     }
 }
 
@@ -467,7 +471,7 @@ impl StaffAdmission {
                 if !owner_ok {
                     return Err(AdmissionError::Unavailable);
                 }
-                Ok(OwnedGrant { deadline, user_id: user, device_id: device, owner_user_id: linked_owner })
+                Ok(OwnedGrant::new(deadline, user, device, linked_owner, owner.map(str::to_owned)))
             }
             ("deny", Some(_), None, None, None) if response.owner_user_id.is_none() => Err(AdmissionError::Denied),
             _ => Err(AdmissionError::Unavailable),
@@ -732,22 +736,141 @@ mod tests {
         assert!(DraftOperation::DocumentList.list() && DraftOperation::ProceedingList.list());
     }
 
+    fn draft_client(transport: Transport) -> DraftAdmission {
+        let mut client = DraftAdmission::new(
+            Server::parse("https://127.0.0.1/").unwrap(),
+            &Trust::Platform,
+            Secret::new("a".repeat(64)),
+            "lpa_00000000000000000000000000000001".into(),
+            "lps_00000000000000000000000000000002".into(),
+        )
+        .unwrap();
+        client.inner.transport = transport;
+        client
+    }
+
+    fn create_grant(phase: Phase, owner: Option<&str>) -> DraftGrant {
+        let (transport, listener) = crate::transport::tests::loopback();
+        let client = draft_client(transport);
+        let server = crate::transport::tests::respond(listener, 200, |request| {
+            let mut response = request.clone();
+            response.as_object_mut().unwrap().remove("subject_token");
+            for (key, value) in json!({
+                "decision": "allow", "deny_reason": null, "auth_installation_id": "lpa_00000000000000000000000000000001",
+                "firm_id": "firm", "user_id": "a".repeat(32), "device_id": "device", "policy_version": 5, "decided_at": 1,
+                "owner_user_id": request["target"]["auth_user_id"].as_str().filter(|id| *id != "a".repeat(32)),
+            })
+            .as_object()
+            .unwrap()
+            {
+                response[key] = value.clone();
+            }
+            response.to_string()
+        });
+        let result = client.check(&Secret::new("b".repeat(64)), DraftOperation::DocumentCreate, phase, "document", owner).unwrap();
+        let (head, request) = server.join().unwrap();
+        assert!(head.starts_with("POST /internal/v1/admission/check "));
+        assert_eq!(request["target"]["type"], "draft_document");
+        result
+    }
+
     #[test]
     fn same_actor_create_waives_owner_only_for_ownerless_create() {
-        let grant = |owner: Option<&str>| OwnedGrant {
-            deadline: Instant::now(),
-            user_id: "u".into(),
-            device_id: "d".into(),
-            owner_user_id: owner.map(str::to_owned),
-        };
-        let admission = grant(None);
-        let effect = grant(Some("owner"));
-        assert!(admission.same_actor_create(&effect, true));
-        assert!(!admission.same_actor(&effect), "strict form still refuses the ownerless Admission");
-        assert!(!admission.same_actor_create(&effect, false), "non-create stays strict");
-        assert!(!grant(Some("a")).same_actor_create(&grant(Some("b")), true), "two different owners still refused");
-        let other_device = OwnedGrant { deadline: Instant::now(), user_id: "u".into(), device_id: "other".into(), owner_user_id: None };
-        assert!(!admission.same_actor_create(&other_device, true), "device must always match");
+        let admission = create_grant(Phase::Admission, None);
+        let self_effect = create_grant(Phase::Effect, Some(&"a".repeat(32)));
+        let self_disclosure = create_grant(Phase::Disclosure, Some(&"a".repeat(32)));
+        let linked_effect = create_grant(Phase::Effect, Some(&"b".repeat(32)));
+        let linked_disclosure = create_grant(Phase::Disclosure, Some(&"b".repeat(32)));
+        assert!(admission.same_actor_create(&self_effect));
+        assert!(admission.same_actor_create(&linked_effect));
+        assert!(linked_effect.same_actor_create(&admission));
+        assert!(!admission.same_actor(&linked_effect), "Sign comparison stays strict");
+        assert!(self_effect.same_actor_create(&self_disclosure));
+        assert!(linked_effect.same_actor_create(&linked_disclosure));
+        assert!(self_effect.same_actor(&self_disclosure));
+        assert!(linked_effect.same_actor(&linked_disclosure));
+        assert!(!self_effect.same_actor(&linked_disclosure));
+        let other_owner = create_grant(Phase::Disclosure, Some(&"c".repeat(32)));
+        assert!(!linked_effect.same_actor_create(&other_owner));
+        assert!(!self_effect.same_actor_create(&linked_disclosure), "self to linked owner must fail");
+        assert!(!linked_effect.same_actor_create(&self_disclosure), "linked to self owner must fail");
+        let mut other_device = create_grant(Phase::Effect, Some(&"b".repeat(32)));
+        other_device.device_id = "other-device".into();
+        assert!(!admission.same_actor_create(&other_device));
+        other_device.user_id = "other-user".into();
+        other_device.device_id = admission.device_id.clone();
+        assert!(!admission.same_actor_create(&other_device));
+    }
+
+    #[test]
+    fn draft_check_without_required_owner_sends_no_request() {
+        let (transport, listener) = crate::transport::tests::loopback();
+        let client = draft_client(transport);
+        for op in [
+            DraftOperation::DocumentCreate,
+            DraftOperation::DocumentSave,
+            DraftOperation::DocumentRead,
+            DraftOperation::DocumentList,
+            DraftOperation::DocumentExport,
+            DraftOperation::DocumentDelete,
+            DraftOperation::DocumentRecover,
+            DraftOperation::ProceedingCreate,
+            DraftOperation::ProceedingSave,
+            DraftOperation::ProceedingRead,
+            DraftOperation::ProceedingList,
+            DraftOperation::ProceedingDelete,
+        ] {
+            for phase in [Phase::Admission, Phase::Effect, Phase::Disclosure] {
+                if op.create() && phase == Phase::Admission {
+                    continue;
+                }
+                let target = if op.list() { client.inner.installation.as_str() } else { "document" };
+                assert!(
+                    matches!(client.check(&Secret::new("b".repeat(64)), op, phase, target, None), Err(AdmissionError::Denied)),
+                    "{op:?} {phase:?}"
+                );
+                assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "local denial must send no request");
+            }
+        }
+    }
+
+    #[test]
+    fn linked_owners_public_client_checks_http_replies() {
+        let owner = json!({"user_id": "a".repeat(32), "display_name": "Synthetic"});
+        for (status, reply, valid) in [
+            (200, json!({"owners": [owner.clone()]}).to_string(), true),
+            (200, json!({"owners": []}).to_string(), true),
+            (200, "not json".into(), false),
+            (200, json!({"owners": [{"user_id": "bad", "display_name": "Synthetic"}]}).to_string(), false),
+            (200, json!({"owners": [{"user_id": "a".repeat(32), "display_name": ""}]}).to_string(), false),
+            (200, json!({"owners": [owner.clone()], "extra": true}).to_string(), false),
+            (200, json!({"owners": [serde_json::json!({"user_id": "a".repeat(32), "display_name": "Synthetic", "email": "synthetic@example.invalid"})]}).to_string(), false),
+            (200, json!({"owners": vec![owner.clone(); MAX_LINKED_OWNERS + 1]}).to_string(), false),
+            // Valid JSON, so only the reply size limit refuses it.
+            (200, json!({"owners": [{"user_id": "a".repeat(32), "display_name": "x".repeat(16 * 1024)}]}).to_string(), false),
+            // A valid body must not hide the status of an Auth without the route.
+            (404, json!({"owners": []}).to_string(), false),
+            (404, String::new(), false),
+            (404, json!({"error": "not_found"}).to_string(), false),
+        ] {
+            let (transport, listener) = crate::transport::tests::loopback();
+            let client = draft_client(transport);
+            let expected = if valid {
+                let reply: LinkedOwnersWire = serde_json::from_str(&reply).unwrap();
+                reply.owners.into_iter().map(|o| LinkedOwner { user_id: o.user_id, display_name: o.display_name }).collect()
+            } else { Vec::new() };
+            let server = crate::transport::tests::respond(listener, status, move |_| reply);
+            let result = client.linked_owners(&Secret::new("b".repeat(64)));
+            let (head, body) = server.join().unwrap();
+            assert!(head.starts_with("POST /internal/v1/draft/linked-owners "));
+            assert!(head.to_ascii_lowercase().contains(&format!("authorization: bearer {}", "a".repeat(64))));
+            assert_eq!(body, json!({"product_installation_id": client.inner.installation, "subject_token": "b".repeat(64)}));
+            if valid {
+                assert_eq!(result.unwrap(), expected);
+            } else {
+                assert_eq!(result, Err(AdmissionError::Unavailable));
+            }
+        }
     }
 
     #[test]

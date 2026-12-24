@@ -58,6 +58,8 @@ pub enum AuthError {
     LastActiveAdmin,
     /// Adding or reactivating a member would exceed the firm's active-staff limit.
     StaffLimitReached,
+    /// Granting a new Draft link would exceed the caller's live-link limit.
+    DraftLinkLimitReached,
     /// The normalized email already belongs to a member.
     EmailInUse,
     /// A desktop request was malformed (shape, URI or field validation).
@@ -113,6 +115,7 @@ impl fmt::Display for AuthError {
             Self::RecoveryNotReady => write!(f, "another active administrator with independent recovery access is required"),
             Self::LastActiveAdmin => write!(f, "the last active administrator cannot be disabled"),
             Self::StaffLimitReached => write!(f, "the firm already has ten active staff"),
+            Self::DraftLinkLimitReached => write!(f, "the caller already has 32 live Draft links"),
             Self::EmailInUse => write!(f, "the email address already belongs to a member"),
             Self::InvalidRequest => write!(f, "the request was malformed"),
             Self::AccountDisabled => write!(f, "the account is disabled"),

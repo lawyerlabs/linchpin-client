@@ -120,7 +120,8 @@ access: each list still passes its own admission check with the owner. The
 reply is capped (`MAX_LINKED_OWNERS`); over the cap the call is refused, never
 truncated. An Auth without this route yields `Unavailable`, never an empty
 list. A caller may hold at most 32 live Draft links: granting a new link beyond
-that is refused (regranting a live link is unaffected).
+that is refused with HTTP 409 / `draft_link_limit_reached` (regranting a live
+link is unaffected). Links to inactive owners still count until revoked.
 
 ### `linchpin:share:staff`
 
@@ -190,6 +191,7 @@ ownership: the product journal does.
 
 | Auth response | HTTP status | Body `error` | Client interpretation |
 |---|---|---|---|
+| `DraftLinkLimitReached` (32 live Draft links per caller) | 409 | `draft_link_limit_reached` | `Error::Conflict("draft_link_limit_reached")` |
 | `RateLimited` (delegation cap) | 429 | `rate_limited` | `Error::Unavailable` |
 | `Unavailable` | 503 | `unavailable` | `Error::Unavailable` |
 

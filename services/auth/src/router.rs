@@ -1565,8 +1565,13 @@ struct MembersLink {
     owner_id: String,
     #[serde(default)]
     product: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "acknowledgement")]
     acknowledged: Option<String>,
+}
+
+// An absent field defaults to None; a supplied null is not a string and is refused.
+fn acknowledgement<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    <String as serde::Deserialize>::deserialize(deserializer).map(Some)
 }
 
 /// `product` absent or "sign" keeps the Sign meaning; "draft" selects Draft links.
@@ -1590,6 +1595,7 @@ fn members_error(error: &AuthError) -> Response {
         AuthError::UserNotFound | AuthError::DeviceNotFound => (StatusCode::NOT_FOUND, "not_found"),
         AuthError::EmailInUse => (StatusCode::CONFLICT, "email_in_use"),
         AuthError::StaffLimitReached => (StatusCode::CONFLICT, "staff_limit_reached"),
+        AuthError::DraftLinkLimitReached => (StatusCode::CONFLICT, "draft_link_limit_reached"),
         AuthError::PasskeyNotFound => (StatusCode::NOT_FOUND, "not_found"),
         AuthError::RecoveryNotReady => (StatusCode::CONFLICT, "recovery_not_ready"),
         _ => return native_error(error),
@@ -1759,6 +1765,9 @@ async fn members_operation(browser: &Members<'_>, operation: &str, bytes: &[u8])
         "links/revoke" => {
             let r: MembersLink = members_request(bytes)?;
             let draft = link_is_draft(r.product.as_deref())?;
+            if !draft && r.acknowledged.is_some() {
+                return Err(Some(AuthError::InvalidRequest));
+            }
             if draft {
                 browser
                     .store(move |s| s.revoke_draft_link(ActorProof::Service { session_token: &r.session_token }, &r.caller_id, &r.owner_id))
@@ -1772,4 +1781,23 @@ async fn members_operation(browser: &Members<'_>, operation: &str, bytes: &[u8])
         }
         _ => StatusCode::NOT_FOUND.into_response(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AuthError, MembersLink, members_request};
+
+    #[test]
+    fn supplied_null_acknowledgement_is_not_an_absent_field() {
+        let mut body = serde_json::json!({
+            "session_token": "a".repeat(64), "caller_id": "b".repeat(32), "owner_id": "c".repeat(32), "product": "sign",
+        });
+        let absent: MembersLink = members_request(&serde_json::to_vec(&body).unwrap()).unwrap();
+        assert!(absent.acknowledged.is_none());
+        body["acknowledged"] = serde_json::Value::Null;
+        assert!(matches!(members_request::<MembersLink>(&serde_json::to_vec(&body).unwrap()), Err(Some(AuthError::InvalidRequest))));
+        body["acknowledged"] = serde_json::json!("all_client_files");
+        let supplied: MembersLink = members_request(&serde_json::to_vec(&body).unwrap()).unwrap();
+        assert_eq!(supplied.acknowledged.as_deref(), Some("all_client_files"));
+    }
 }

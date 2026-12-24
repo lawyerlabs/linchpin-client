@@ -242,7 +242,7 @@ impl Store {
                 let live: i64 =
                     tx.query_row("SELECT COUNT(*) FROM draft_links WHERE caller_id = ?1 AND revoked_at IS NULL", params![caller_id], |r| r.get(0))?;
                 if live as usize >= MAX_LINKED_OWNERS {
-                    return Err(AuthError::StaffLimitReached);
+                    return Err(AuthError::DraftLinkLimitReached);
                 }
             }
         }
@@ -263,7 +263,7 @@ impl Store {
             |r| r.get(0),
         )?;
         if was_inserted == 1 {
-            write_link_audit(&tx, now, &format!("{event}_granted"), &actor, owner_id, caller_id)?;
+            write_link_audit(&tx, now, &format!("{event}_granted"), &actor, owner_id, caller_id, (table == "draft_links").then_some(id.as_str()))?;
         }
         tx.commit()?;
         Ok(())
@@ -281,12 +281,22 @@ impl Store {
         let key = Zeroizing::new(self.hmac_key.clone());
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let actor = authorize_admin_proof(&tx, &key, proof, now)?;
+        let link_id: Option<String> = if table == "draft_links" {
+            tx.query_row(
+                "SELECT id FROM draft_links WHERE caller_id = ?1 AND owner_id = ?2 AND revoked_at IS NULL",
+                params![caller_id, owner_id],
+                |r| r.get(0),
+            )
+            .optional()?
+        } else {
+            None
+        };
         let changed = tx.execute(
             &format!("UPDATE {table} SET revoked_at = ?3 WHERE caller_id = ?1 AND owner_id = ?2 AND revoked_at IS NULL"),
             params![caller_id, owner_id, now],
         )?;
         if changed > 0 {
-            write_link_audit(&tx, now, &format!("{event}_revoked"), &actor, owner_id, caller_id)?;
+            write_link_audit(&tx, now, &format!("{event}_revoked"), &actor, owner_id, caller_id, link_id.as_deref())?;
         }
         tx.commit()?;
         Ok(())
@@ -428,10 +438,18 @@ fn write_audit(tx: &rusqlite::Transaction<'_>, now: i64, event: &str, actor: &st
 }
 
 /// A link audit row: the administrator, the owner and the caller.
-fn write_link_audit(tx: &rusqlite::Transaction<'_>, now: i64, event: &str, actor: &str, owner: &str, caller: &str) -> Result<(), AuthError> {
+fn write_link_audit(
+    tx: &rusqlite::Transaction<'_>,
+    now: i64,
+    event: &str,
+    actor: &str,
+    owner: &str,
+    caller: &str,
+    link_id: Option<&str>,
+) -> Result<(), AuthError> {
     tx.execute(
-        "INSERT INTO audit_events (at, event, outcome, actor_id, subject_id, related_id) VALUES (?1, ?2, 'succeeded', ?3, ?4, ?5)",
-        params![now, event, actor, owner, caller],
+        "INSERT INTO audit_events (at, event, outcome, actor_id, subject_id, related_id, link_id) VALUES (?1, ?2, 'succeeded', ?3, ?4, ?5, ?6)",
+        params![now, event, actor, owner, caller, link_id],
     )?;
     Ok(())
 }

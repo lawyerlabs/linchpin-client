@@ -281,10 +281,55 @@ mod tests {
     }
 
     #[test]
+    fn draft_link_public_methods_send_product_and_acknowledgement() {
+        for operation in ["links/grant", "links/revoke", "links"] {
+            let (transport, listener) = crate::transport::tests::loopback();
+            let client = MembersClient { transport, credential: Secret::new("a".repeat(64)) };
+            let status = if operation == "links" { 200 } else { 204 };
+            let server = crate::transport::tests::respond(listener, status, move |_| {
+                if operation == "links" { json!({"links": []}).to_string() } else { String::new() }
+            });
+            let session = Secret::new("b".repeat(64));
+            let caller = "c".repeat(32);
+            let owner = "d".repeat(32);
+            match operation {
+                "links/grant" => client.grant_draft_link(&session, &caller, &owner).unwrap(),
+                "links/revoke" => client.revoke_draft_link(&session, &caller, &owner).unwrap(),
+                _ => assert!(client.draft_links(&session, &owner).unwrap().is_empty()),
+            }
+            let (head, body) = server.join().unwrap();
+            assert!(head.starts_with(&format!("POST /internal/v1/members/{operation} ")));
+            assert!(head.to_ascii_lowercase().contains(&format!("authorization: bearer {}", "a".repeat(64))));
+            let mut expected = json!({"session_token": session.expose(), "owner_id": owner, "product": "draft"});
+            if operation != "links" {
+                expected["caller_id"] = json!(caller);
+            }
+            if operation == "links/grant" {
+                expected["acknowledged"] = json!("all_client_files");
+            }
+            assert_eq!(body, expected);
+        }
+    }
+
+    #[test]
+    fn draft_link_limit_is_preserved_by_the_public_client() {
+        let (transport, listener) = crate::transport::tests::loopback();
+        let client = MembersClient { transport, credential: Secret::new("a".repeat(64)) };
+        let server = crate::transport::tests::respond(listener, 409, |_| json!({"error": "draft_link_limit_reached"}).to_string());
+        assert_eq!(
+            client.grant_draft_link(&Secret::new("b".repeat(64)), &"c".repeat(32), &"d".repeat(32)),
+            Err(Error::Conflict("draft_link_limit_reached"))
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
     fn conflicts_and_lookups_map_to_specific_errors() {
         assert_eq!(map_status(409, br#"{"error":"last_active_admin"}"#), Error::LastActiveAdmin);
         assert_eq!(map_status(409, br#"{"error":"email_in_use"}"#), Error::Conflict("email_in_use"));
         assert_eq!(map_status(409, br#"{"error":"staff_limit_reached"}"#), Error::Conflict("staff_limit_reached"));
+        assert_eq!(map_status(409, br#"{"error":"draft_link_limit_reached"}"#), Error::Conflict("draft_link_limit_reached"));
+        assert_eq!(map_status(400, br#"{"error":"draft_link_limit_reached"}"#), Error::Protocol);
         assert_eq!(map_status(409, br#"{"error":"recovery_not_ready"}"#), Error::Conflict("recovery_not_ready"));
         assert_eq!(map_status(404, br#"{"error":"not_found"}"#), Error::NotFound);
         assert_eq!(map_status(403, br#"{"error":"not_permitted"}"#), Error::Denied);

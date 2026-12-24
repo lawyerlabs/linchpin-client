@@ -2390,12 +2390,13 @@ mod sign_relay {
             if self.refusal.lock().unwrap().as_ref().is_some_and(|(o, p, _)| *o == operation && *p == phase) {
                 return Err(self.refusal.lock().unwrap().take().unwrap().2);
             }
-            Ok(SignGrant {
-                deadline: std::time::Instant::now() + std::time::Duration::from_secs(2),
-                user_id: USER.into(),
-                device_id: "device".into(),
-                owner_user_id: None,
-            })
+            Ok(SignGrant::new(
+                std::time::Instant::now() + std::time::Duration::from_secs(2),
+                USER.into(),
+                "device".into(),
+                None,
+                owner.map(str::to_owned),
+            ))
         }
     }
 

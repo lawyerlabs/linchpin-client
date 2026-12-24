@@ -193,6 +193,7 @@ fn conflict_message(reason: &str) -> &'static str {
     match reason {
         "email_in_use" => "That email address is already in use by another member.",
         "staff_limit_reached" => "The staff member limit has been reached. Contact support to increase it.",
+        "draft_link_limit_reached" => "This member already has 32 live Draft links. Revoke an existing Draft link before granting another.",
         _ => "The change conflicts with current state.",
     }
 }
