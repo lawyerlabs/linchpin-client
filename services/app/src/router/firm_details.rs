@@ -207,10 +207,8 @@ fn store_error_view(e: &SettingsError, target: &Target) -> ValidationError {
     match e {
         SettingsError::InvalidField(v) => v.clone(),
         SettingsError::DuplicateLso => ValidationError { field: "lso_number", message: "Another lawyer already has this LSO number.".into() },
-        SettingsError::TooLarge => {
-            ValidationError { field, message: "The firm settings record is too large to save. Remove a lawyer and try again.".into() }
-        }
-        _ => ValidationError { field, message: "Could not save. The stored record could not be read.".into() },
+        SettingsError::TooLarge => ValidationError { field, message: "The firm settings record is full. Your change was not saved.".into() },
+        _ => ValidationError { field, message: "Could not save. Try again.".into() },
     }
 }
 fn busy(target: Target, typed: Typed) -> (StatusCode, View) {

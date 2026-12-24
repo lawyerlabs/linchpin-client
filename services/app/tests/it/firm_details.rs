@@ -519,3 +519,44 @@ async fn message_boundaries_match_contract_rules() {
     let _ = base;
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[tokio::test]
+async fn full_record_and_failed_write_give_true_messages() {
+    let (store, dir) = store();
+    // History fills the record. A long actor whose characters JSON must escape needs fewer saves.
+    let actor = "\"".repeat(128);
+    let long = |i: usize| format!("{i} {}", "x".repeat(380));
+    let mut current = None;
+    for i in 0.. {
+        let next = long(i);
+        if store.set_firm_address(&next, &current, &actor).is_err() {
+            break;
+        }
+        current = Some(next);
+    }
+    let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
+    let (st, page) = through_two_steps(&app, "/app/admin/firm/address", None, &[("address", &long(9999))]).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(page.contains("The firm settings record is full. Your change was not saved."));
+    assert_eq!(store.read().unwrap().firm_address, current);
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (store, dir) = self::store();
+        store.set_firm_address("1 Main St", &None, "admin").unwrap();
+        let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        // Root ignores folder permissions, so the write cannot be made to fail.
+        let enforced = std::fs::write(dir.join("probe"), b"").is_err();
+        let (st, page) = through_two_steps(&app, "/app/admin/firm/address", None, &[("address", "2 Main St")]).await;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if enforced {
+            assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+            assert!(page.contains("Could not save. Try again.") && page.contains("2 Main St"));
+            assert_eq!(store.read().unwrap().firm_address.as_deref(), Some("1 Main St"));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
