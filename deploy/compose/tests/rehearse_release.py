@@ -142,15 +142,26 @@ class Rehearsal:
         process = subprocess.Popen([self.args.tool, "update", self.stack, release, "--approve", name],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         marker = self.stack / ".release/cutover-journal.lock"
-        while not marker.exists():
+
+        def session():
+            """Each command of the tool has its own process group, in the session of the tool."""
+            return [int(line) for line in run("ps", "-s", str(process.pid), "-o", "pid=").split()]
+
+        try:
+            # After the marker, the next command is the start of the new release. A slow disk delays it.
+            while not (marker.exists() and len(session()) > 1):
+                assert process.poll() is None, "the update ended before the interruption"
+                time.sleep(0.01)
+            time.sleep(1)
             assert process.poll() is None, "the update ended before the interruption"
-            time.sleep(0.01)
-        time.sleep(1)
-        assert process.poll() is None, "the update ended before the interruption"
-        # Each command of the tool has its own process group, in the session of the tool.
-        session = [int(line) for line in run("ps", "-s", str(process.pid), "-o", "pid=").split()]
-        assert len(session) > 1, "Docker Compose does not run"
-        for number in [process.pid] if only_tool else session:
+            running = session()
+            assert len(running) > 1, "Docker Compose does not run"
+        except BaseException:
+            # The tool and its commands must not work while the rehearsal removes the stack.
+            subprocess.run(["pkill", "-KILL", "--session", str(process.pid)])
+            process.wait()
+            raise
+        for number in [process.pid] if only_tool else running:
             os.kill(number, signal.SIGKILL)
         process.wait()
         if only_tool:
