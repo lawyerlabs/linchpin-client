@@ -11,14 +11,17 @@ GROUPS = {
     "share": ["linchpin-share-workflow", "linchpin-share-server", "linchpin-share-client", "linchpin-share-cli", "linchpin-share", "linchpin-share-viewer"],
     "admin": ["linchpin-admin", "linchpin-workspace"],
     "linchpin-web": ["linchpin-web", "linchpin-web-share-module", "linchpin-auth-client", "linchpin-app-sign-module", "linchpin-sealed-store"],
-    "mcp": ["linchpin-mcp-http-transport", "linchpin-mcp-admission", "linchpin-canlii-plugin"],
+    "mcp": ["linchpin-mcp-http-transport", "linchpin-mcp-admission", "linchpin-canlii-plugin", "capture-mcp"],
     "plugins": ["linchpin-plugins-service"],
 }
 
 EE_CRATES_GROUP = "ee-crates"
 
 # Files outside a crate that only the tests of that crate check.
-DATA_DIRECTORIES = {"linchpin/contracts/draft": "ee/crates/draft-contract"}
+DATA_DIRECTORIES = {
+    "linchpin/contracts/draft": "ee/crates/draft-contract",
+    "linchpin/contracts/shared/mcp/session-admission": "apps/capture-mcp",
+}
 
 BROWSER_PACKAGE_DIRECTORIES = {
     "linchpin-web": ("services/linchpin-web", "services/app"),

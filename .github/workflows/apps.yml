@@ -5,9 +5,9 @@ on:
   # delete/add pair when services/linchpin-web becomes services/app.
   push:
     branches: [dev, main]
-    paths: ["apps/**", "crates/**", "ee/crates/**", "linchpin/contracts/draft/**", "ee/services/plugins/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
+    paths: ["apps/**", "crates/**", "ee/crates/**", "linchpin/contracts/draft/**", "linchpin/contracts/shared/mcp/session-admission/**", "ee/services/plugins/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
   pull_request:
-    paths: ["apps/**", "crates/**", "ee/crates/**", "linchpin/contracts/draft/**", "ee/services/plugins/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
+    paths: ["apps/**", "crates/**", "ee/crates/**", "linchpin/contracts/draft/**", "linchpin/contracts/shared/mcp/session-admission/**", "ee/services/plugins/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
   workflow_dispatch:
     inputs:
       product:
@@ -77,6 +77,13 @@ jobs:
           args=()
           for package in "${packages[@]}"; do args+=(-p "$package"); done
           cargo test "${args[@]}" --locked
+      # Default builds leave Share MCP out, so the steps above cover only its refusal.
+      - name: Share MCP lint
+        if: steps.select.outputs.share == 'true'
+        run: cargo clippy -p linchpin-share-cli --features mcp --all-targets --locked -- -D warnings
+      - name: Share MCP tests
+        if: steps.select.outputs.share == 'true'
+        run: cargo test -p linchpin-share-cli --features mcp --locked
       - name: Graph evaluator formatting
         if: steps.select.outputs.ee-crates == 'true'
         run: cargo fmt --manifest-path ee/crates/graph/eval/Cargo.toml --all --check
