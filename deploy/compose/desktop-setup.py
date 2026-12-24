@@ -130,6 +130,8 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             sys.exit("Another Linchpin setup is running.")
+        if (SETUP / ".restore-incomplete").exists():
+            sys.exit("A restore did not finish. Run it again: docker compose run --rm restore")
         try:
             guide()
         except (KeyboardInterrupt, EOFError):

@@ -34,6 +34,8 @@ def main():
         for file in FILES:
             archive.write(file, f"{folder}/{file.name}")
         archive.writestr(f"{folder}/.env", environment(args.image))
+        # The person who unzips the download owns this folder. Docker would make it for root.
+        archive.writestr(f"{folder}/backups/", "")
         # Windows opens this file with a double click, so it is plain text.
         archive.writestr(f"{folder}/START-HERE.txt",
                          (HERE / "pilot-start-here.txt").read_text().replace("@VERSION@", args.version))

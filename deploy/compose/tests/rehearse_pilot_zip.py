@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Install a pilot download in real containers, with synthetic Tailscale devices.
+"""Install a pilot download in real containers, with synthetic Tailscale devices. Then make a
+backup, delete the installation and restore it.
 
 Usage: rehearse_pilot_zip.py ZIP. It needs Docker, and removes its containers and data.
 """
@@ -84,13 +85,13 @@ def compose(stack, *arguments):
     return result.stdout + (result.stderr if arguments[0] == "logs" else "")
 
 
-def guided_setup(stack):
-    """Answer the setup questions in a terminal, as a person does."""
+def in_terminal(stack, command, answers):
+    """Answer a command's questions in a terminal, as a person does. An answer can use the output."""
     pid, terminal = pty.fork()
     if pid == 0:
         os.chdir(stack)
-        os.execvp("docker", ["docker", "compose", "run", "--rm", "init"])
-    output, answered, answers, end = "", 0, list(ANSWERS), time.time() + 120
+        os.execvp("docker", ["docker", "compose", "run", "--rm", *command])
+    output, answered, answers, end = "", 0, list(answers), time.time() + 120
     while time.time() < end:
         if select.select([terminal], [], [], 1)[0]:
             try:
@@ -102,12 +103,52 @@ def guided_setup(stack):
             output += data.decode(errors="replace")
         if answers and answers[0][0] in output[answered:]:
             answered = len(output)
-            os.write(terminal, answers.pop(0)[1].encode() + b"\n")
+            answer = answers.pop(0)[1]
+            os.write(terminal, (answer(output) if callable(answer) else answer).encode() + b"\n")
     else:
-        sys.exit(f"setup did not finish:\n{output}")
+        sys.exit(f"{command[0]} did not finish:\n{output}")
     if os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) or answers:
-        sys.exit(f"setup failed:\n{output}")
+        sys.exit(f"{command[0]} failed:\n{output}")
     return output
+
+
+def recovery_key(output):
+    return re.search(r"AGE-SECRET-KEY-1[A-Z0-9]+", output)[0]
+
+
+# Each stored file with its owner, mode and content. The two lock files are empty and are not data.
+INVENTORY = """
+import hashlib, os
+for folder, _, files in os.walk("/data"):
+    for path in [folder] + [os.path.join(folder, file) for file in files]:
+        info = os.stat(path)
+        content = hashlib.sha256(open(path, "rb").read()).hexdigest() if os.path.isfile(path) else ""
+        if path not in ("/data/setup-data/.install.lock", "/data/app-state/lock"): print(path, info.st_uid, info.st_gid, oct(info.st_mode), content)
+"""
+
+
+def inventory(stack):
+    return sorted(compose(stack, "run", "--rm", "-T", "--entrypoint", "python3", "backup", "-c", INVENTORY).splitlines())
+
+
+def back_up_and_restore(stack):
+    compose(stack, "exec", "-T", "edge", "sh", "-c", "echo device > /var/lib/tailscale/tailscaled.state")
+    running = subprocess.run(["docker", "compose", "run", "--rm", "-T", "backup"], cwd=stack, capture_output=True, text=True)
+    if not running.returncode or "Linchpin is running" not in running.stderr:
+        sys.exit(f"a backup of a running stack was not refused:\n{running.stdout}{running.stderr}")
+    compose(stack, "stop")
+    output = in_terminal(stack, ["backup"], [("(not shown):", recovery_key)])
+    key = recovery_key(output)
+    before = inventory(stack)
+    if not any("tailscaled.state" in line for line in before) or not any("auth.db" in line for line in before):
+        sys.exit("the stack has no data to compare")
+    in_terminal(stack, ["backup", "check"], [("(not shown):", key)])
+    # An empty installation, as on another computer.
+    compose(stack, "--profile", "setup", "down", "-v")
+    in_terminal(stack, ["restore"], [("(not shown):", key), ("Type yes:", "yes")])
+    if changes := set(before) ^ set(inventory(stack)):
+        sys.exit("the restored data is different:\n" + "\n".join(sorted(changes)))
+    compose(stack, "up", "-d")
 
 
 def token(text):
@@ -129,7 +170,7 @@ def main():
         try:
             # People start the stack too early. Setup must still work.
             compose(stack, "up", "-d")
-            first = token(guided_setup(stack))
+            first = token(in_terminal(stack, ["init"], ANSWERS))
             compose(stack, "up", "-d")
             compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
             compose(stack, "exec", "-T", "share-edge", "python3", "-c", SHARE_PROBE)
@@ -139,12 +180,15 @@ def main():
             subprocess.run(["docker", "restart", "-t", "1", device], check=True, capture_output=True)
             compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
             second = token(compose(stack, "run", "--rm", "admin-link"))
+            back_up_and_restore(stack)
+            compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
+            compose(stack, "exec", "-T", "share-edge", "python3", "-c", SHARE_PROBE)
             logs = compose(stack, "logs")
             if first == second or first in logs or second in logs:
                 sys.exit("a link was repeated or is in the container logs")
         finally:
             compose(stack, "--profile", "setup", "down", "-v")
-    print("The pilot download installs, starts and prints a sign-in link.")
+    print("The pilot download installs, starts, prints a sign-in link, and comes back from a backup.")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,440 @@
+//go:build linux
+
+// Command linchpin-backup backs up and restores the staff stack of deploy/compose. The stack's
+// Compose file runs it. The firm holds the only key that opens a backup: the stack keeps the
+// public half, so it can make backups but cannot read them.
+package main
+
+import (
+	"archive/tar"
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"filippo.io/age"
+	"golang.org/x/sys/unix"
+)
+
+const (
+	// marker is in setup-data while a restore is incomplete. desktop-setup.py refuses to run then.
+	marker = ".restore-incomplete"
+	// setupLock is the lock that desktop-setup.py holds.
+	setupLock     = ".install.lock"
+	recipientFile = "setup-data/backup-recipient"
+	prefix        = "linchpin-backup-"
+	suffix        = ".age"
+)
+
+type stack struct {
+	data      string // one folder for each volume
+	backups   string
+	hostname  string
+	image     string
+	listeners []string // "network address" of each program that must be stopped
+	in        *bufio.Reader
+	secret    func(prompt string) (string, error)
+	out       io.Writer
+	now       func() time.Time
+}
+
+func main() {
+	in := bufio.NewReader(os.Stdin)
+	s := stack{
+		data: "/data", backups: "/backups", hostname: os.Getenv("TS_HOSTNAME"), image: os.Getenv("LINCHPIN_IMAGE"),
+		listeners: []string{"tcp 127.0.0.2:8080", "tcp 127.0.0.2:7000", "tcp 127.0.0.2:8081",
+			"unix /run/linchpin-tailscale/tailscaled.sock", "unix /run/linchpin-share-tailscale/tailscaled.sock"},
+		in: in, out: os.Stdout, now: time.Now,
+	}
+	s.secret = func(prompt string) (string, error) { return readHidden(in, s.out, prompt) }
+	if err := s.run(os.Args[1:]); err != nil {
+		fmt.Fprintf(os.Stderr, "\n%v\n", err)
+		os.Exit(1)
+	}
+}
+
+func (s *stack) run(arguments []string) error {
+	command, name := "", ""
+	if len(arguments) > 0 {
+		command = arguments[0]
+	}
+	if len(arguments) == 2 {
+		name = arguments[1]
+	}
+	switch {
+	case command == "create" && len(arguments) == 1:
+		return s.create()
+	case command == "new-key" && len(arguments) == 1:
+		return s.newKey()
+	case command == "check" && len(arguments) <= 2:
+		return s.check(name)
+	case command == "restore" && len(arguments) <= 2:
+		return s.restore(name)
+	}
+	return errors.New("use one of these commands: backup, backup check [FILE], backup new-key, restore [FILE]")
+}
+
+// readHidden reads one line from the terminal and does not show it.
+func readHidden(in *bufio.Reader, out io.Writer, prompt string) (string, error) {
+	settings, err := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TCGETS)
+	if err != nil {
+		return "", errors.New("run this command in your own terminal. It asks for the recovery key")
+	}
+	hidden := *settings
+	hidden.Lflag &^= unix.ECHO
+	if err = unix.IoctlSetTermios(int(os.Stdin.Fd()), unix.TCSETS, &hidden); err != nil {
+		return "", err
+	}
+	fmt.Fprint(out, prompt)
+	line, err := in.ReadString('\n')
+	fmt.Fprintln(out)
+	return line, errors.Join(err, unix.IoctlSetTermios(int(os.Stdin.Fd()), unix.TCSETS, settings))
+}
+
+func (s *stack) askKey() (*age.X25519Identity, error) {
+	for {
+		line, err := s.secret("Recovery key (not shown): ")
+		if err != nil {
+			return nil, err
+		}
+		identity, err := age.ParseX25519Identity(strings.ToUpper(strings.TrimSpace(line)))
+		if err == nil {
+			return identity, nil
+		}
+		fmt.Fprintln(s.out, "That is not a complete recovery key. Try again. To stop, press Ctrl+C.")
+	}
+}
+
+// lock proves that the stack is stopped, and keeps setup and Auth from starting until release.
+func (s *stack) lock() (release func(), err error) {
+	running := errors.New("Linchpin is running. Stop it first:\n  docker compose stop")
+	for _, listener := range s.listeners {
+		network, address, _ := strings.Cut(listener, " ")
+		if connection, err := net.DialTimeout(network, address, 2*time.Second); err == nil {
+			_ = connection.Close()
+			return nil, running
+		}
+	}
+	var held []*os.File
+	release = func() {
+		for _, file := range held {
+			_ = file.Close()
+		}
+	}
+	// desktop-setup.py locks its file. Auth locks its data folder for as long as it runs.
+	for _, name := range []string{"setup-data/" + setupLock, "auth-state"} {
+		file, err := os.Open(filepath.Join(s.data, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			held = append(held, file)
+			err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		}
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			err = running
+		}
+		if err != nil {
+			release()
+			return nil, err
+		}
+	}
+	return release, nil
+}
+
+func (s *stack) exists(name string) bool {
+	_, err := os.Lstat(filepath.Join(s.data, name))
+	return err == nil
+}
+
+func (s *stack) create() error {
+	if s.exists("setup-data/" + marker) {
+		return errors.New("a restore did not finish. Run it again:\n  docker compose run --rm restore")
+	}
+	if !s.exists("auth-config/auth.json") {
+		return errors.New("there is nothing to back up. Setup is not complete")
+	}
+	release, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer release()
+	line, err := os.ReadFile(filepath.Join(s.data, recipientFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		if err = s.saveNewKey(); err != nil {
+			return err
+		}
+		line, err = os.ReadFile(filepath.Join(s.data, recipientFile))
+	}
+	if err != nil {
+		return err
+	}
+	recipient, err := age.ParseX25519Recipient(strings.TrimSpace(string(line)))
+	if err != nil {
+		return errors.New("the saved public key is damaged. Make a new recovery key:\n  docker compose run --rm backup new-key")
+	}
+	name, err := s.writeBackup(recipient)
+	if err != nil {
+		return fmt.Errorf("no backup was made: %w", err)
+	}
+	fmt.Fprintf(s.out, "\nThe backup is complete, and Linchpin read it back to check it:\n  backups/%s\n\n"+
+		"Copy this file to another computer or drive. It cannot help you if this computer is lost.\n"+
+		"It does not include Sign drafts.\n\nStart Linchpin again:\n  docker compose up -d\n", name)
+	return nil
+}
+
+func (s *stack) writeBackup(recipient age.Recipient) (name string, err error) {
+	root, err := os.OpenRoot(s.data)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	created := s.now().UTC()
+	name = prefix + created.Format("20060102-150405") + suffix
+	final := filepath.Join(s.backups, name)
+	if _, err = os.Lstat(final); err == nil {
+		return "", errors.New("a backup with this name exists. Try again")
+	}
+	partial := final + ".partial"
+	file, err := os.OpenFile(partial, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		_ = file.Close()
+		if err != nil {
+			_ = os.Remove(partial)
+		}
+	}()
+	// This second key exists only here, in memory. It opens the finished file once, so that the
+	// check below covers every backup without the firm's key.
+	once, err := age.GenerateX25519Identity()
+	if err != nil {
+		return "", err
+	}
+	m := manifest{Format: format, Version: version, Created: created.Format(time.RFC3339), Hostname: s.hostname, Image: s.image}
+	written, err := writeArchive(file, root, m, recipient, once.Recipient())
+	if err != nil {
+		return "", err
+	}
+	if err = file.Sync(); err != nil {
+		return "", err
+	}
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	_, found, err := readArchive(file, once, nil)
+	if err != nil {
+		return "", err
+	}
+	if !maps.Equal(written, found) {
+		return "", errors.New("the file does not match Linchpin's data")
+	}
+	// The file belongs to the person who owns the folder. Some shared folders do not permit this.
+	if info, err := os.Stat(s.backups); err == nil {
+		if owner, ok := info.Sys().(*syscall.Stat_t); ok {
+			_ = file.Chown(int(owner.Uid), int(owner.Gid))
+		}
+	}
+	return name, os.Rename(partial, final)
+}
+
+func (s *stack) newKey() error {
+	if !s.exists("auth-config/auth.json") {
+		return errors.New("setup is not complete")
+	}
+	if err := s.saveNewKey(); err != nil {
+		return err
+	}
+	fmt.Fprintln(s.out, "\nThe new key is in use for the next backups. Keep the earlier key: only it opens the earlier backups.")
+	return nil
+}
+
+// saveNewKey shows a new recovery key once, and keeps its public half after the person has proved
+// that they saved it.
+func (s *stack) saveNewKey() error {
+	identity, err := age.GenerateX25519Identity()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(s.out, "\nThis is your firm's recovery key. Linchpin shows it only now and does not keep it:\n\n  %s\n\n"+
+		"Save it in a password manager, or print it. Do not keep it with the backups.\n"+
+		"Without this key, nobody can open the backups. With it, anyone can.\n\n"+
+		"To continue, enter the key from the place where you saved it.\n", identity)
+	for {
+		again, err := s.askKey()
+		if err != nil {
+			return err
+		}
+		if again.String() == identity.String() {
+			break
+		}
+		fmt.Fprintln(s.out, "That is another key. Enter the key that is shown above.")
+	}
+	path := filepath.Join(s.data, recipientFile)
+	if err = os.WriteFile(path+".tmp", []byte(identity.Recipient().String()+"\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
+}
+
+// find returns the named backup, or the newest one.
+func (s *stack) find(name string) (string, error) {
+	if name != "" {
+		// People paste the name with its folder.
+		return filepath.Join(s.backups, filepath.Base(filepath.FromSlash(strings.ReplaceAll(name, `\`, "/")))), nil
+	}
+	found, err := filepath.Glob(filepath.Join(s.backups, prefix+"*"+suffix))
+	if err != nil {
+		return "", err
+	}
+	if len(found) == 0 {
+		return "", errors.New("there is no backup in the folder \"backups\". Copy one there first")
+	}
+	return slices.Max(found), nil
+}
+
+// open asks for the key and checks the whole file before anything uses it.
+func (s *stack) open(name string) (*os.File, *age.X25519Identity, manifest, error) {
+	path, err := s.find(name)
+	if err != nil {
+		return nil, nil, manifest{}, err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, nil, manifest{}, fmt.Errorf("cannot open the backup: %w", err)
+	}
+	fmt.Fprintf(s.out, "\nBackup: %s\n", filepath.Base(path))
+	identity, err := s.askKey()
+	if err != nil {
+		return nil, nil, manifest{}, errors.Join(err, file.Close())
+	}
+	m, _, err := readArchive(file, identity, nil)
+	if err != nil {
+		return nil, nil, manifest{}, errors.Join(err, file.Close())
+	}
+	return file, identity, m, nil
+}
+
+func (s *stack) check(name string) error {
+	file, _, m, err := s.open(name)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	fmt.Fprintf(s.out, "\nThis key opens the backup, and the backup is complete.\nMade: %s\nTailscale name: %s\n", m.Created, m.Hostname)
+	return nil
+}
+
+// used reports whether the installation has data of its own. An early "docker compose up" or a
+// stopped setup leaves only a Tailscale device that nobody uses, and that is not such data.
+func (s *stack) used() (bool, error) {
+	for _, volume := range volumes {
+		if volume == "setup-data" || strings.HasSuffix(volume, "tailnet-state") {
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Join(s.data, volume))
+		if err != nil {
+			return false, err
+		}
+		if len(entries) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *stack) restore(name string) error {
+	release, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer release()
+	// Only a restore writes the marker, and only into an installation without data.
+	if !s.exists("setup-data/" + marker) {
+		used, err := s.used()
+		if err != nil {
+			return err
+		}
+		if used {
+			return errors.New("this installation already has data, and a restore never replaces data.\n" +
+				"Restore into a new installation. See START-HERE.txt")
+		}
+	}
+	file, identity, m, err := s.open(name)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if m.Hostname != s.hostname {
+		return fmt.Errorf("the backup is from the Tailscale device %q, but this installation uses %q.\n"+
+			"Change TS_HOSTNAME in the file .env to %[1]s, then run this command again", m.Hostname, s.hostname)
+	}
+	fmt.Fprintf(s.out, "\nThe backup is complete. It was made on %s.\n", m.Created)
+	if m.Image != s.image {
+		fmt.Fprintf(s.out, "\nWARNING: Another version of Linchpin made it:\n  backup: %s\n  here:   %s\n"+
+			"An older version cannot use the data of a newer one. Continue only if this version is newer.\n", m.Image, s.image)
+	}
+	fmt.Fprint(s.out, "\nWARNING: The restored Linchpin takes over the name and address of the original.\n"+
+		"Stop the original first, and never start it again.\n\nIs the original stopped? Type yes: ")
+	answer, err := s.in.ReadString('\n')
+	if err != nil || strings.ToLower(strings.TrimSpace(answer)) != "yes" {
+		return errors.New("nothing was restored")
+	}
+	if err = s.extract(file, identity); err != nil {
+		return fmt.Errorf("the restore did not finish. Run the same command again: %w", err)
+	}
+	fmt.Fprint(s.out, "\nThe restore is complete. Start Linchpin:\n  docker compose up -d\n\n"+
+		"Then look at the page People and at the files that you shared. Access that you removed after\n"+
+		"this backup is active again. Remove it again.\n")
+	return nil
+}
+
+func (s *stack) extract(file *os.File, identity age.Identity) error {
+	root, err := os.OpenRoot(s.data)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	path := filepath.Join(s.data, "setup-data", marker)
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		return err
+	}
+	if err = syncFolders(root, contents{"setup-data": string(rune(tar.TypeDir))}); err != nil {
+		return err
+	}
+	for _, volume := range volumes {
+		entries, err := os.ReadDir(filepath.Join(s.data, volume))
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if volume == "setup-data" && (entry.Name() == marker || entry.Name() == setupLock) {
+				continue
+			}
+			if err = os.RemoveAll(filepath.Join(s.data, volume, entry.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	_, restored, err := readArchive(file, identity, root)
+	if err != nil {
+		return err
+	}
+	if err = syncFolders(root, restored); err != nil {
+		return err
+	}
+	return os.Remove(path)
+}

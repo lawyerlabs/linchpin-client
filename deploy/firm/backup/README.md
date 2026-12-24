@@ -1,5 +1,11 @@
 # Backup role: proposed fixture-only gate
 
+> **`stackbackup/` is not a fixture.** It is the `backup` and `restore` command of the staff pilot
+> in `deploy/compose`: a stopped-stack, streamed `age` archive with a key that only the firm holds.
+> It does not use the library below, which holds at most 16 MiB in memory. It has no schedule and
+> no off-site copy. See [DESKTOP.md](../../compose/DESKTOP.md#back-up-and-restore). The rest of
+> this document is about the library only.
+
 **Synthetic library experiment; production readiness is unavailable.** There is
 no backup image, command, probe or verified production backup. Do not wire this
 experiment into cutover. ADR 0015 §6 records the operator-approved prerequisites

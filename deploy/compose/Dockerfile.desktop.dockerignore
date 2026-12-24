@@ -9,6 +9,9 @@
 !deploy/compose/
 !deploy/compose/licences/
 !deploy/compose/licences/**
+!deploy/firm/
+!deploy/firm/backup/
+!deploy/firm/backup/**
 !apps/
 !apps/**
 !assets/
