@@ -9,8 +9,8 @@ on:
         description: Product to check on Windows and macOS
         required: true
         type: choice
-        default: both
-        options: [both, sign, share, admin]
+        default: share
+        options: [share]
 
 permissions:
   contents: read
@@ -59,12 +59,9 @@ jobs:
             native-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ inputs.product }}-${{ hashFiles('Cargo.lock') }}-
       - name: Check selected product
         run: |
-          share_packages=(-p linchpin-share-workflow -p linchpin-share-server -p linchpin-share-client -p linchpin-share-cli -p linchpin-share -p linchpin-share-viewer)
+          share_packages=(-p linchpin-share-workflow -p linchpin-share-server -p linchpin-share-client -p linchpin-share-cli -p linchpin-share-viewer)
           case "$PRODUCT" in
-            admin) packages=(-p linchpin-admin) ;;
-            sign) packages=(-p linchpin-sign) ;;
             share) packages=("${share_packages[@]}") ;;
-            both) packages=(-p linchpin-sign "${share_packages[@]}") ;;
             *) echo "Unknown product selection" >&2; exit 2 ;;
           esac
           cargo fmt --all --check

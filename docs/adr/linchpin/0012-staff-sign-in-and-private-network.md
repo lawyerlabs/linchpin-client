@@ -12,6 +12,8 @@
 
 [ADR 0014](0014-staff-browser-access.md) adds the shared browser session and PWA. [ADR 0015](0015-firm-container-stack.md) selects the firm-stack network, separate Share recipient hostname and hosted signing relay. [ADR 0016](0016-annual-licensing.md) governs the Free allowance and Paid terms.
 
+**Amended (2026-12-24):** [ADR 0028](0028-browser-only-staff-app.md) retires decision 2 (desktop flow).
+
 ## Context
 
 A law firm runs Linchpin Sign and Share on its own server. The firm controls its users, credentials, keys and email delivery. [`services/auth/`](../../../services/auth/README.md) is the home for the shared authentication work. Before this ADR, that documentation listed the sign-in method, the desktop flow and the network exposure as open decisions.

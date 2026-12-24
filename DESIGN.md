@@ -1,6 +1,9 @@
 # Linchpin native UI design
 
-The native workspace guidance below applies to the existing desktop apps.
+Staff use only the browser application
+([ADR 0028](docs/adr/linchpin/0028-browser-only-staff-app.md)). The native Sign,
+Share and Admin apps are removed. The native guidance below is a historical
+record; it applies now only to the Firm Setup window.
 The staff PWA uses the browser presentation and accessibility decisions in
 [ADR 0014](docs/adr/linchpin/0014-staff-browser-access.md). See the
 [ADR index](docs/adr/linchpin/INDEX.md) for cross-product scope.

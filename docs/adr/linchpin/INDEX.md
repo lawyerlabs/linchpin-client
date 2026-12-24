@@ -8,7 +8,7 @@ decision. Implementation and release qualification are tracked separately.
 
 | Topic | Governing decision | How to read earlier decisions |
 | --- | --- | --- |
-| Staff sign-in and private access | [0012 — Staff sign-in and private network](0012-staff-sign-in-and-private-network.md), [0014 — Staff browser access](0014-staff-browser-access.md) | 0012 governs sign-in and the native device flow. 0014 adds the PWA, shared browser session and private staff origin. [0015](0015-firm-container-stack.md) selects Tailscale for the firm stack. |
+| Staff sign-in and private access | [0012 — Staff sign-in and private network](0012-staff-sign-in-and-private-network.md), [0014 — Staff browser access](0014-staff-browser-access.md) | 0012 governs sign-in. [0028](0028-browser-only-staff-app.md) retires its desktop flow. 0014 adds the PWA, shared browser session and private staff origin. [0015](0015-firm-container-stack.md) selects Tailscale for the firm stack. |
 | Product authorization | [0013 — Auth admission](0013-auth-service-admission.md), [staff operation contract](../../../linchpin/contracts/firm-apps/staff-operations.md) | 0014 adds server-side browser delegation. 0015 decision 4 moves the Sign staff check to linchpin-web in firm mode. Share and management retain their product admission paths. |
 | Staff PWA and public recipients | [0014 — Staff browser access](0014-staff-browser-access.md), [0015 — Firm container stack](0015-firm-container-stack.md) | 0014 governs browser sessions and in-page Share encryption. 0015 gives public Share recipients a separate hostname and defines the firm stack, backup, update and setup design. |
 | Signing service | [0015 decision 4 — Linchpin API relay](0015-firm-container-stack.md#4-sign-goes-through-a-linchpin-operated-api-relay), [0008 — API-only provider boundary](0008-api-only-signing-licence-boundary.md), [0024 — Browser Sign lifecycle](0024-browser-sign-completion-lifecycle.md) | Firm mode replaces the per-firm signing process topology in [0003](0003-shared-signing-service.md). Its shared, provider-neutral service boundary still applies. 0008 remains in force. |
@@ -28,7 +28,7 @@ and browser Sign release still need qualification.
 | [0005 — Local Package model](0005-local-package-model.md) | Accepted. Local document package identity, ordering and recovery. |
 | [0006 — Word Assistant policy](0006-word-assistant-policy.md) | Provisionally approved for synthetic verification. |
 | [0007 — Firm plugin host](0007-firm-plugin-host.md) | Accepted for offline proof. The package contract remains proposed. |
-| [0009 — Native UI foundation](0009-shared-native-ui-foundation.md) | Proposed record for the native Craft UI direction. 0014 governs PWA presentation. |
+| [0009 — Native UI foundation](0009-shared-native-ui-foundation.md) | Proposed record for the native Craft UI direction. Applies only to Firm Setup since 0028. 0014 governs PWA presentation. |
 | [0010 — MCP session admission](0010-mcp-session-admission.md) | Proposed record. Session-admission contract is an approved draft. |
 | [0011 — Unsupported platforms](0011-unsupported-platforms.md) | Accepted. NixOS, Nix packaging and BSDs are outside Linchpin's supported platform scope. |
 | [0017 — Sign PWA drafts and recovery IDs](0017-sign-pwa-drafts-and-recovery-ids.md) | Proposed. Sign drafts and mail stay in the firm stack, with non-authorizing recovery IDs in the browser; narrows 0014 and 0015 for Sign only. |
@@ -42,3 +42,4 @@ and browser Sign release still need qualification.
 | [0025 — Sequential signing paid-tier gate](0025-sequential-signing-paid-tier-gate.md) | Accepted. Sequential multi-recipient signing is paid-tier only (`PlanKind::Active`), gated at Send, fail-closed; the poller is unchanged. Amends 0024 decision 2. |
 | [0026 — Draft, a Linchpin app plugin for court documents](0026-draft-app-plugin.md) | Accepted. Paid, opt-in court document editor in the browser; own `draft` module and service; client data stays in the firm stack. Amends 0007, 0014 decision 5, 0015 and 0019. Not implemented. |
 | [0027 — Keep unfinished staff work from any start page](0027-retained-staff-work.md) | Accepted. Same-tab switching keeps unfinished Share and Sign work from any signed-in page; amends 0018 decision 3 only. Not implemented. |
+| [0028 — The browser application is the only staff app](0028-browser-only-staff-app.md) | Accepted. Native Sign, Share and Admin are removed; Auth's desktop sign-in retires; Firm Setup and the CLIs stay. Amends 0009, 0012, 0014, 0022 and 0023. |

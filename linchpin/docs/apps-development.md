@@ -31,14 +31,13 @@ for standalone Share qualification.
 The original extraction, PDF preview spike and Share-agent handoff are
 historical. See the [extraction checkpoint](../../docs/progress/2026-12-13-apps-development-base.md)
 and [native Sign review](ui-foundation/native-sign-review.md) for their context.
-Native Sign now has integrated preview and placement code. Browser Sign is
-tracked separately in #278. Share now includes its native sender, CLI,
-public recipient viewer and linchpin-app module.
+The native Sign, Share and Admin apps are removed
+([ADR 0028](../../docs/adr/linchpin/0028-browser-only-staff-app.md)). Share now
+includes its CLI, public recipient viewer and linchpin-app module.
 
 ## CI scope
 
-The Rust apps workflow selects affected Sign, Share and Admin packages and
-their dependencies. The Go signing and AI workflow services have separate
+The Rust apps workflow selects affected packages and their dependents. The Go signing and AI workflow services have separate
 path-filtered checks. Auth server and linchpin-app source do not yet have
 automatic Rust package groups on this branch. Linchpin browser application coverage is tracked in
 #334 (internal).
@@ -46,8 +45,8 @@ automatic Rust package groups on this branch. Linchpin browser application cover
 The automatic workflows use the existing private Linux `local-ci` pool. Their
 product-specific Cargo targets live outside checkout cleanup to retain builds.
 
-Windows/macOS checks are manual-only in `.github/workflows/printing.yml`, with a
-choice of Sign, Share's portable core, both Sign and Share, or Admin. Use them before release candidates
+Windows/macOS checks are manual-only in `.github/workflows/printing.yml`, for
+the Share packages. Use them before release candidates
 and after relevant platform changes. The Share service and Go adapter retain
 Linux-only checks. The manual jobs cache dependencies and target output by OS,
 architecture, compiler, product and lockfile. They do not test installers,
@@ -57,7 +56,7 @@ The workflow retains its already-registered path (currently labelled Printing on
 default monorepo `dev`). To dispatch an approved manual platform run:
 
 ```sh
-gh workflow run printing.yml --repo <private-repo> --ref <private-branch> -f product=both
+gh workflow run printing.yml --repo <private-repo> --ref <private-branch> -f product=share
 ```
 
 This command starts hosted jobs; it was not run during preparation. The combined

@@ -7,9 +7,7 @@ import subprocess
 
 
 GROUPS = {
-    "sign": ["linchpin-sign", "linchpin-workspace"],
-    "share": ["linchpin-share-workflow", "linchpin-share-server", "linchpin-share-client", "linchpin-share-cli", "linchpin-share", "linchpin-share-viewer"],
-    "admin": ["linchpin-admin", "linchpin-workspace"],
+    "share": ["linchpin-share-workflow", "linchpin-share-server", "linchpin-share-client", "linchpin-share-cli", "linchpin-share-viewer"],
     "linchpin-web": ["linchpin-web", "linchpin-web-share-module", "linchpin-auth-client", "linchpin-app-sign-module", "linchpin-sealed-store"],
     "mcp": ["linchpin-mcp-http-transport", "linchpin-mcp-admission", "linchpin-canlii-plugin", "capture-mcp"],
     "plugins": ["linchpin-plugins-service"],
@@ -92,9 +90,6 @@ def select(metadata, root, paths, product="all"):
     owners.update({data: owners[crate] for data, crate in DATA_DIRECTORIES.items() if crate in owners})
     changed = set()
     for path in paths:
-        # Preserve the existing Admin docs-only exclusion.
-        if path.startswith("apps/admin/") and path.endswith(".md"):
-            continue
         matches = [(directory, name) for directory, name in owners.items() if path.startswith(directory + "/")]
         if matches:
             changed.add(max(matches, key=lambda item: len(item[0]))[1])

@@ -14,8 +14,9 @@ adaptive
 
 Firm staff use Linchpin **only in a browser over the firm's Tailscale
 network**, at one private HTTPS origin per firm. They still sign in; tailnet
-membership does not authorize a request. Native apps, CLI and MCP are not
-customer access paths. Existing code, development tools and provisioning
+membership does not authorize a request. There is no native staff app
+([ADR 0028](docs/adr/linchpin/0028-browser-only-staff-app.md)). CLI and MCP are
+not customer access paths. Existing code, development tools and provisioning
 utilities do not establish additional supported paths.
 
 External Share recipients and Sign signers use scoped browser links without

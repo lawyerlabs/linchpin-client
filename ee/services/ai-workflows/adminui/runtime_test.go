@@ -337,9 +337,6 @@ func TestSyntheticRuntimeMux(t *testing.T) {
 	if assigned := modelState().Surfaces[0].Assignment; assigned == nil || assigned.ModelID != "model" || assigned.ConnectionAvailable {
 		t.Fatal("a disconnected model was omitted or reported available")
 	}
-	if *nativeActivityProbe != "" {
-		runNativeAIProbeTLS(t, borrowed, "models-disconnected")
-	}
 	request("POST", run, "", token, body(second), nil, 503)
 	if len(calls) != 6 {
 		t.Fatal("denied workflow called provider")
@@ -374,9 +371,6 @@ func TestSyntheticRuntimeMux(t *testing.T) {
 	readBorrowed(http.MethodGet, SharedActivityPath, "", http.StatusUnauthorized)
 	readBorrowed(http.MethodGet, SharedActivityPath, token, http.StatusUnauthorized)
 	readBorrowed(http.MethodGet, SharedActivityPath, "activity-reader", http.StatusOK)
-	if *nativeActivityProbe != "" {
-		runNativeAIProbeTLS(t, borrowed, "models-connected")
-	}
 	if handler, err := runtime.SharedModelTests(nil); err == nil || handler != nil {
 		t.Fatal("synthetic tests opened without staff authority")
 	}
@@ -468,27 +462,12 @@ func TestSyntheticRuntimeMux(t *testing.T) {
 	if outcome := testModel("model-tester", "model_id=fresh", 409); outcome != `{"synthetic":true,"outcome":"stale_result"}` {
 		t.Fatal("a stale binding must discard the simulated result")
 	}
-	if *nativeActivityProbe != "" {
-		mux := http.NewServeMux()
-		mux.Handle(SharedModelsPath, borrowed)
-		mux.Handle(SharedModelTestPath, testHandler)
-		beforeProbe := len(calls)
-		runNativeAIProbeTLS(t, mux, "model-test-stale")
-		duringTest = nil
-		runNativeAIProbeTLS(t, mux, "model-test")
-		if len(calls) != beforeProbe+3 {
-			t.Fatal("native model tests did not run exactly once per admitted action")
-		}
-		testCalls += 3
-	}
 	duringTest = func() {
 		authority.mu.Lock()
 		authority.unavailable = true
 		authority.mu.Unlock()
 	}
-	if *nativeActivityProbe != "" {
-		runNativeAIProbeTLS(t, testHandler, "model-test-authority-unavailable")
-	} else if outcome := testModel("model-tester", "model_id=fresh", http.StatusServiceUnavailable); outcome != "model test unavailable" {
+	if outcome := testModel("model-tester", "model_id=fresh", http.StatusServiceUnavailable); outcome != "model test unavailable" {
 		t.Fatal("authority outage exposed an outcome from the in-flight model test")
 	}
 	authority.mu.Lock()

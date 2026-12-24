@@ -25,7 +25,7 @@ operations. Email verification alone does not grant firm membership or product
 access. External signing recipients and Share-link recipients retain their own
 product-specific access flows.
 
-The [firm administration console](../../apps/admin/README.md) presents management tasks
+The [browser application](../../deploy/app/README.md) presents management tasks
 using task-based navigation. Roles determine allowed actions; each responsible
 service enforces authorization. Auth and Admin remain distinct responsibilities.
 

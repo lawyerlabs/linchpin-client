@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroize;
 
-/// The settings file shared by the desktop app and CLI. No server or token is built in.
+/// The settings file of the Share CLI. No server or token is built in.
 /// An explicit override may select another file; platform defaults must be absolute.
 pub fn default_path() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("LINCHPIN_SHARE_CREDENTIALS").filter(|v| !v.is_empty()) {

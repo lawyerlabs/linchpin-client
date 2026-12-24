@@ -41,7 +41,7 @@ FROM ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates openssl python3     && rm -rf /var/lib/apt/lists/*
 COPY LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md /opt/linchpin/notices/
 COPY ee/LICENSE /opt/linchpin/notices/EE-LICENSE
-COPY crates/linchpin-theme/licences/ /opt/linchpin/notices/
+COPY assets/fonts/LICENSE-Geist.txt assets/fonts/OFL-Geist.txt /opt/linchpin/notices/
 COPY --from=build /notices/ /opt/linchpin/notices/
 COPY --from=build /src/target/release/auth-server /src/target/release/linchpin-app /src/target/release/share-server /opt/linchpin/bin/
 COPY --from=backup /linchpin-backup /opt/linchpin/bin/

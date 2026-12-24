@@ -184,12 +184,12 @@ synthetic data only.
 installer version you expect; Tailscale Serve/Funnel state on the
 host; mail delivery; browser sign-in completion; Docker Desktop
 enrolment and reboot recovery.
-- Native Sign/Share and `ee/` builds are separate from this install:
+- `ee/` builds are separate from this install:
 `ee/` is source-available under `ee/LICENSE`, not open source, and
 official-release builds only. Do not run or redistribute self-built
 `ee/` code.
 - Staff access is browser-only over the firm's Tailscale network with
-sign-in (`PRODUCT.md`); native apps, CLI, and MCP are not customer
+sign-in (`PRODUCT.md`); the CLI and MCP are not customer
 access paths.
 
 ## Sources (relative to repo root)
