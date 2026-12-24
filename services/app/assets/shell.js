@@ -110,10 +110,8 @@
     Files: 'M8 3h8l4 4v12H8zM16 3v4h4M4 7v15h12',
     Fields: 'm4 20 2-6L17 3l4 4L10 18zM14 6l4 4',
     Review: 'M9 5h9v16H6V5h3m0-2h6v4H9zM9 14l2 2 4-4',
-    'Link settings': 'M10 13.5a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 4.8l-1.7 1.7m2.7 4a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.7-1.7',
     Capture: 'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6',
-    'Share setup': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
-    Sent: 'M22 2 11 13M22 2l-7 20-4-9-9-4z'
+    'Share setup': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1'
   };
   function railIcon(button, glyph) {
     var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -385,7 +383,6 @@
     var fileNavigation = document.getElementById('share-file-navigation');
     var previousFile = document.getElementById('share-file-prev');
     var nextFile = document.getElementById('share-file-next');
-    var context = document.getElementById('share-tool-context');
     var expiry = document.getElementById('share-expiry');
     var once = document.getElementById('share-read-once');
     var password = document.getElementById('share-password-on');
@@ -467,8 +464,7 @@
       linkContext();
     }
     function linkContext() {
-      taskMeta.textContent = files.files.length + (files.files.length === 1 ? ' file' : ' files') + ' · Expires after ' + expiry.selectedOptions[0].textContent;
-      context.textContent = 'Expires after ' + expiry.selectedOptions[0].textContent + ' · ' +
+      taskMeta.textContent = files.files.length + (files.files.length === 1 ? ' file' : ' files') + ' · Expires after ' + expiry.selectedOptions[0].textContent + ' · ' +
         (once.checked ? 'One open' : 'Multiple opens') + ' · ' + (password.checked ? 'Password required' : 'No password');
     }
     // Replace the selection, then reuse the #share-files change path (listFiles, WASM review).
@@ -513,14 +509,6 @@
       dropZone.classList.remove('is-dragging');
       if (event.dataTransfer.files.length) { replaceFiles(event.dataTransfer.files); }
     });
-    document.getElementById('share-back').addEventListener('click', function () {
-      var workspace = share.querySelector('.product-workspace');
-      if (workspace.dataset.collapsed === 'yes') { workspace.querySelector('.product-panel-heading button').click(); }
-      var tab = document.getElementById('share-workspace-view-0-tab');
-      tab.click();
-      // The WASM change handler focuses the file picker; focus the visible tab after click dispatch.
-      setTimeout(function () { tab.focus(); }, 0);
-    });
     previousFile.addEventListener('click', function () { selectFile(fileIndex - 1); });
     nextFile.addEventListener('click', function () { selectFile(fileIndex + 1); });
     [expiry, once, password].forEach(function (field) { field.addEventListener('change', linkContext); });
@@ -536,7 +524,7 @@
 
     var session = share.dataset.sessionTag;
     delete share.dataset.sessionTag;
-    var paths = new Set(['/app/', '/app/share', '/app/sign', '/app/admin', '/app/settings', '/app/profile']);
+    var paths = new Set(['/app/', '/app/share', '/app/share/sent', '/app/sign', '/app/admin', '/app/settings', '/app/profile']);
     var retained = new Map();
     var current = '/app/share';
     var switching = false;

@@ -59,6 +59,7 @@ pub(crate) mod firm_details;
 mod people;
 mod plugin_pages;
 mod plugins;
+mod share_sent;
 mod sign;
 
 /// Abstraction over session exchange so tests can inject a stub without
@@ -307,6 +308,8 @@ pub fn routes(state: AppState) -> Router {
         .route("/app/sign/api/records/{id}", get(sign::record_meta).delete(sign::record_delete))
         .route("/app/sign/api/records/{id}/{kind}", get(sign::record_artifact))
         .route("/app/share", get(share_frame))
+        .route("/app/share/sent", get(share_sent::list))
+        .route("/app/share/sent/{id}/delete", get(share_sent::delete_confirm).post(share_sent::delete).layer(DefaultBodyLimit::max(1024)))
         .route("/app/share/boot.js", get(share_asset))
         .route("/app/share/share.js", get(share_asset))
         .route("/app/share/share_bg.wasm", get(share_asset))
@@ -692,23 +695,25 @@ fn share_compose(public_origin: &str, tag: &str) -> String {
          <form id=\"share-form\" data-guard data-review-form>\
          <div class=\"product-grid\" data-workspace-name=\"Share\">\
          <section class=\"product-panel product-workspace\" data-panel-name=\"Share setup\" aria-label=\"Share workspace\" data-product-tabs=\"share-workspace\"><h2>Workspace</h2>\
-         <details open data-product-tab><summary>Share setup</summary>\
+         <details open data-product-tab><summary>Share setup</summary><fieldset id=\"share-setup-fields\" aria-label=\"Share setup\">\
          <p><label for=\"share-note\">Message to recipients (optional)</label><br><textarea id=\"share-note\" rows=\"4\"></textarea></p>\
-         </details>\
-         <details data-product-tab><summary>Files</summary>\
+         <h3>Link settings</h3>\
+         <p><label for=\"share-expiry\">Link expires after</label><br><select id=\"share-expiry\">{expiry_options}</select></p>\
+         <p><input type=\"checkbox\" id=\"share-read-once\" checked> <label for=\"share-read-once\">The recipient can open it only once</label></p>\
+         <p><input type=\"checkbox\" id=\"share-password-on\" checked> <label for=\"share-password-on\">Protect it with a generated password</label></p>\
+         <p id=\"share-password-warning\" hidden>Without a password, email security scanners may open this message before your recipient, and your email provider can read it.</p>\
+         </fieldset></details>\
+         <details data-product-tab><summary>Files</summary><fieldset id=\"share-file-fields\" aria-label=\"Files\">\
          <div id=\"share-list-wrap\" hidden>\
          <ul id=\"share-file-list\" class=\"preview-navigator\" aria-label=\"Files in this share\"></ul></div>\
          <div id=\"share-add-wrap\" hidden><p><label for=\"share-add-files\">Add files</label><br><input type=\"file\" id=\"share-add-files\" multiple></p></div>\
-         </details>\
-         <details data-product-tab data-share-sent><summary>Sent</summary>\
-         <p id=\"share-sent-empty\" hidden>No sent shares yet.</p>\
-         <ul id=\"share-sent-list\" aria-label=\"Sent shares\"></ul>\
-         <div id=\"share-delete-confirm\" hidden role=\"group\" aria-labelledby=\"share-delete-confirm-h\">\
-         <p id=\"share-delete-confirm-h\">Delete this share? The link will stop working.</p>\
-         <p><button type=\"button\" id=\"share-delete-yes\">Delete share</button> <button type=\"button\" id=\"share-delete-no\">Keep share</button></p>\
-         </div></details></section>\
-         <section class=\"product-preview\" aria-label=\"File preview\"><header class=\"product-taskbar\"><div><h1>New share</h1><p id=\"share-task-meta\"></p></div></header>\
-         <div class=\"share-preview-content\" data-share-drop>\
+         </fieldset></details></section>\
+         <section class=\"product-preview\" aria-label=\"Share\"><header class=\"product-taskbar\"><div><h1>New share</h1><p id=\"share-task-meta\"></p></div>\
+         <div class=\"product-actions\"><button type=\"button\" id=\"share-back\" hidden>Change</button> \
+         <button type=\"submit\" id=\"share-review\">Review share</button> \
+         <button type=\"button\" id=\"share-publish\" hidden>Publish</button></div></header>\
+         <p id=\"share-status\" role=\"status\" aria-live=\"polite\"></p>\
+         <div id=\"share-draft\" class=\"share-preview-content\" data-share-drop>\
          <p><label for=\"share-files\">Choose files</label> <input type=\"file\" id=\"share-files\" multiple aria-describedby=\"share-files-replace\"></p>\
          <p id=\"share-files-replace\">Drop files here, or choose files. Either replaces the current selection.</p>\
          <h2 id=\"share-preview-heading\">Add files to preview</h2>\
@@ -717,22 +722,12 @@ fn share_compose(public_origin: &str, tag: &str) -> String {
          <img id=\"share-file-preview\" alt=\"\" hidden>\
          <p id=\"share-file-navigation\" hidden><button type=\"button\" id=\"share-file-prev\">Previous file</button> \
          <button type=\"button\" id=\"share-file-next\">Next file</button></p>\
-         <p><button type=\"submit\" id=\"share-review\">Review share</button></p>\
-         </div></section>\
-         <section class=\"product-panel product-tools\" aria-label=\"Tools\" data-product-tabs=\"share-tools\"><h2>Tools</h2><p id=\"share-tool-context\" hidden></p><details open data-product-tab><summary>Link settings</summary>\
-         <p><label for=\"share-expiry\">Link expires after</label><br><select id=\"share-expiry\">{expiry_options}</select></p>\
-         <p><input type=\"checkbox\" id=\"share-read-once\" checked> <label for=\"share-read-once\">The recipient can open it only once</label></p>\
-         <p><input type=\"checkbox\" id=\"share-password-on\" checked> <label for=\"share-password-on\">Protect it with a generated password</label></p>\
-         <p id=\"share-password-warning\" hidden>Without a password, email security scanners may open this message before your recipient, and your email provider can read it.</p>\
-         </details>\
-         </section></div></form></section>\
-         <section id=\"share-reviewed\" hidden aria-labelledby=\"share-reviewed-h\">\
-         <h2 id=\"share-reviewed-h\">Review</h2>\
+         </div>\
+         <section id=\"share-reviewed\" class=\"product-preview-content\" hidden aria-labelledby=\"share-reviewed-h\">\
+         <h2 id=\"share-reviewed-h\">Review before publishing</h2>\
          <ul id=\"share-summary\"></ul>\
-         <p><button type=\"button\" id=\"share-publish\">Publish</button> <button type=\"button\" id=\"share-back\">Change</button></p>\
          </section>\
-         <p><button type=\"button\" id=\"share-retry\" hidden>Retry</button></p>\
-         <section id=\"share-result\" hidden aria-labelledby=\"share-result-h\">\
+         <section id=\"share-result\" class=\"product-preview-content\" hidden aria-labelledby=\"share-result-h\">\
          <h2 id=\"share-result-h\">Published</h2>\
          <p><label for=\"share-link\">Recipient link</label><br><input id=\"share-link\" readonly size=\"60\"></p>\
          <p><button type=\"button\" id=\"share-copy-link\">Copy link</button></p>\
@@ -751,7 +746,7 @@ fn share_compose(public_origin: &str, tag: &str) -> String {
          <p><button type=\"button\" id=\"share-leave-yes\">Leave anyway</button> <button type=\"button\" id=\"share-leave-no\">Stay</button></p>\
          </div>\
          </section>\
-         <p id=\"share-status\" role=\"status\" aria-live=\"polite\"></p>\
+         </section></div></form></section>\
          <script type=\"module\" src=\"/app/share/boot.js\"></script>"
     )
 }
@@ -2097,18 +2092,16 @@ fn html(status: StatusCode, body: String) -> Response {
         .into_response()
 }
 
-/// Sign's places, shown below Sign in the open rail. The app link itself marks the open request.
-fn sign_nav(current: &str, shell: &Shell) -> String {
-    let link = |href: &str, label: &str| {
-        let here = if href == current { " aria-current=\"page\"" } else { "" };
-        format!("<li><a href=\"{href}\"{here}>{label}</a></li>")
-    };
-    format!(
-        "<nav aria-label=\"Sign\"><ul>{}{}{}</ul></nav>",
-        link("/app/sign", "New request"),
-        link("/app/sign/drafts", "Drafts"),
-        if shell.records { link("/app/sign/records", "Filed records") } else { String::new() },
-    )
+/// An app's places, shown below its name in the open rail. The app link itself marks the open item.
+fn places_nav(app: &str, current: &str, places: &[(&str, &str)]) -> String {
+    let links: String = places
+        .iter()
+        .map(|(href, label)| {
+            let here = if *href == current { " aria-current=\"page\"" } else { "" };
+            format!("<li><a href=\"{href}\"{here}>{label}</a></li>")
+        })
+        .collect();
+    format!("<nav aria-label=\"{app}\"><ul>{links}</ul></nav>")
 }
 
 /// The signed-in shell: skip link, rail, live region and update prompt around
@@ -2119,13 +2112,27 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
     let sections = if current.starts_with("/app/admin") || current == "/app/settings" { admin_nav(current) } else { String::new() };
     let in_settings = !sections.is_empty() || current == "admin";
     let in_sign = current == "sign" || current.starts_with("/app/sign/");
-    let sign_places = if in_sign && shell.drafts { sign_nav(current, shell) } else { String::new() };
+    let sign_places = if in_sign && shell.drafts {
+        let mut places = vec![("/app/sign", "New request"), ("/app/sign/drafts", "Drafts")];
+        if shell.records {
+            places.push(("/app/sign/records", "Filed records"));
+        }
+        places_nav("Sign", current, &places)
+    } else {
+        String::new()
+    };
+    let in_share = current == "share" || current.starts_with("/app/share/");
+    let share_places = if in_share && shell.share {
+        places_nav("Share", current, &[("/app/share", "New share"), ("/app/share/sent", "Sent")])
+    } else {
+        String::new()
+    };
     // The rail starts open where people look for work, and closed around an open item.
     let (rail, kind) = if matches!(current, "sign" | "share") { ("closed", "item") } else { ("open", "list") };
     let link = |id: &str, href: &str, label: &str, places: &str| {
         let here = if id == current || href == current {
             " aria-current=\"page\""
-        } else if (id == "settings" && in_settings) || (id == "sign" && in_sign) {
+        } else if (id == "settings" && in_settings) || (id == "sign" && in_sign) || (id == "share" && in_share) {
             " class=\"rail-active\""
         } else {
             ""
@@ -2176,7 +2183,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              </div></body></html>",
             link("home", "/app/", "Home", ""),
             link("sign", "/app/sign", "Sign", &sign_places),
-            link("share", "/app/share", "Share", ""),
+            link("share", "/app/share", "Share", &share_places),
             if shell.plugins { link("plugins", "/app/plugins", "Plugins", "") } else { String::new() },
             link("settings", "/app/settings", "Settings", &sections),
             link("profile", "/app/profile", "Profile", ""),

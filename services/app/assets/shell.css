@@ -174,7 +174,7 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
 .product-taskbar-panels { justify-content: flex-end; }
 .product-taskbar p { margin: 0; color: var(--text-muted); font-size: var(--type-caption-size); }
 .product-taskbar button, #share-empty-add { border: 1px solid var(--line-control-edge); border-radius: var(--radius-control); background: var(--surface-page); color: var(--accent-strong); font: inherit; cursor: pointer; }
-#share-open-review, .product-taskbar [data-panel-tab="sign-tools-view-1-tab"] { background: var(--accent-strong); color: var(--text-on-strong); border-color: var(--accent-strong); font-weight: 600; }
+.product-taskbar :is(#share-review, #share-publish), .product-taskbar [data-panel-tab="sign-tools-view-1-tab"] { background: var(--accent-strong); color: var(--text-on-strong); border-color: var(--accent-strong); font-weight: 600; }
 .share-preview-content h2 { font-size: var(--type-title-size); }
 .share-preview-content p { color: var(--text-muted); }
 /* Panels pin to the viewport and scroll inside, so their headings and collapse buttons stay reachable in short or zoomed windows (#405). Stacked layouts keep natural height. */
@@ -270,10 +270,12 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 .product-tools .product-tablist button { flex: 1 1 auto; white-space: nowrap; }
 
 
-/* Sent shares list (#405). */
-#share-sent-list { list-style: none; margin: 0; padding: 0; }
-#share-sent-list li { margin: 0 0 0.75rem; }
-#share-delete-confirm { margin-top: 0.75rem; }
+/* One step at a time in the Share workspace. A published share has no setup left to change. */
+.product-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.product-preview > [role="status"]:not(:empty) { margin: 12px 24px 0; }
+#share-compose[data-step="result"] :is(.product-workspace, .product-panel-open, #share-task-meta) { display: none; }
+.product-panel h3 { margin: 16px 0 0; font-size: var(--type-label-size); }
+.list-table th > div { font-weight: 400; color: var(--text-muted); }
 /* T5b: share layout; prose stays readable up to 70ch. */
 .product-preview:has(> .share-preview-content) { display: flex; flex-direction: column; }
 .share-preview-content { flex: 1; max-width: none; margin: 12px; padding: 24px; background: none; }

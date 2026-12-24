@@ -18,6 +18,7 @@ mod capture;
 mod firm_details;
 mod plugin_pages;
 mod plugins;
+mod share_sent;
 mod sign_drafts;
 mod sign_lists;
 mod sign_poller;
@@ -1364,12 +1365,15 @@ async fn share_page_composes_ids_only_when_configured() {
             && body.contains("id=\"share-files\" multiple aria-describedby=\"share-files-replace\"")
             && body.contains("for=\"share-files\"")
     );
-    // Share setup holds the message, Files holds the selection, and Sent remains available after them.
+    // Setup and files are on the left; the workspace holds the draft, review and result steps.
     let summary_at = |label: &str| body.find(&format!("<summary>{label}</summary>")).unwrap();
-    assert!(summary_at("Share setup") < summary_at("Files") && summary_at("Files") < summary_at("Sent"));
+    assert!(summary_at("Share setup") < summary_at("Files"));
     let at = |id: &str| body.find(&format!("id=\"{id}\"")).unwrap();
-    assert!(at("share-note") < at("share-file-list") && at("share-file-list") < at("share-add-files"));
-    assert!(at("share-add-files") < at("share-sent-list") && at("share-sent-list") < at("share-review"));
+    assert!(at("share-note") < at("share-expiry") && at("share-expiry") < at("share-file-list") && at("share-file-list") < at("share-add-files"));
+    assert!(at("share-add-files") < at("share-review") && at("share-review") < at("share-draft"));
+    assert!(at("share-draft") < at("share-reviewed") && at("share-reviewed") < at("share-result"));
+    assert!(!body.contains("product-tools") && !body.contains("share-sent-list"), "no right panel, and Sent is its own page");
+    assert!(body.contains("<a href=\"/app/share/sent\">Sent</a>"));
     assert!(body.contains("aria-label=\"Share workspace\"") && body.contains("data-workspace-name=\"Share\""));
     assert!(!body.contains("share-open-review") && body.matches("id=\"share-review\"").count() == 1);
     assert!(body.contains("aria-label=\"QR code for the recipient link\"") && body.contains("Send the password separately."));

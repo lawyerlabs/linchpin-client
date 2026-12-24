@@ -22,7 +22,7 @@ zeroize = { workspace = true }
 js-sys = "0.3.106"
 wasm-bindgen = "0.2.129"
 wasm-bindgen-futures = "0.4.79"
-web-sys = { version = "0.3.106", features = ["Blob", "Clipboard", "Crypto", "Document", "DomStringMap", "MutationObserver", "MutationObserverInit", "Element", "Event", "EventTarget", "File", "FileList", "Headers", "HtmlButtonElement", "HtmlElement", "HtmlFormElement", "HtmlInputElement", "HtmlSelectElement", "HtmlTextAreaElement", "Navigator", "ReadableStream", "ReadableStreamDefaultReader", "Request", "RequestCache", "RequestCredentials", "RequestInit", "RequestRedirect", "Response", "Window"] }
+web-sys = { version = "0.3.106", features = ["Blob", "Clipboard", "Crypto", "Document", "DomStringMap", "Element", "Event", "EventTarget", "File", "FileList", "Headers", "HtmlButtonElement", "HtmlElement", "HtmlFormElement", "HtmlInputElement", "HtmlSelectElement", "HtmlTextAreaElement", "Navigator", "ReadableStream", "ReadableStreamDefaultReader", "Request", "RequestCache", "RequestCredentials", "RequestInit", "RequestRedirect", "Response", "Window"] }
 
 [dev-dependencies]
 pollster = "1.0.1"
