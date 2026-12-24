@@ -25,5 +25,8 @@
   "sign": {
     "module_dir": "/opt/linchpin/staff-sign-module",
     "state_dir": "/var/lib/linchpin/linchpin-app-sign"
+  },
+  "firm_settings": {
+    "state_dir": "/var/lib/linchpin/linchpin-app-firm-settings"
   }
 }
