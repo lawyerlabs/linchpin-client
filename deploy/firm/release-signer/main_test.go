@@ -75,3 +75,37 @@ func TestDomainForSchema(t *testing.T) {
 		}
 	}
 }
+
+func TestSignsAnAppPluginWithItsOwnKeyOnly(t *testing.T) {
+	raw := bytes.Repeat([]byte{7}, ed25519.SeedSize)
+	seed := base64.StdEncoding.EncodeToString(raw)
+	pub := ed25519.NewKeyFromSeed(raw).Public().(ed25519.PublicKey)
+	sum := sha256.Sum256(pub)
+	id := hex.EncodeToString(sum[:4])
+	manifest := []string{"../../../ee/services/plugins/draft-package/manifest.json"}
+	out, err := run(true, "app-plugin-x-"+id, manifest, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(string(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := os.ReadFile(manifest[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ed25519.Verify(pub, append([]byte("linchpin-app-plugin-v1\x00"), signed...), signature) {
+		t.Fatal("signature does not verify")
+	}
+	if _, err := run(true, "release-x-"+id, manifest, seed); err == nil {
+		t.Fatal("a release key signed an app plugin")
+	}
+	if _, err := run(false, "app-plugin-x-"+id, manifest, seed); err == nil {
+		t.Fatal("the app plugin key signed a release")
+	}
+	release := []string{fixtureDir + "release-v3-envelope.json"}
+	if _, err := run(true, "app-plugin-x-"+id, release, seed); err == nil {
+		t.Fatal("a file that is not an app plugin manifest was signed")
+	}
+}

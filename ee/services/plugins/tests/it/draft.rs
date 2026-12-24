@@ -310,6 +310,14 @@ fn operator_app_plugin_key_id_matches_public_key() {
     assert!(linchpin_plugin_contract::app::AppManifest::verify(&raw, &[7u8; 64], &key).is_err());
 }
 
+#[test]
+fn the_shipped_manifest_verifies_with_the_operator_key() {
+    let raw = include_bytes!("../../draft-package/manifest.json");
+    let signature: [u8; 64] = URL_SAFE_NO_PAD.decode(include_str!("../../draft-package/manifest.sig")).unwrap().try_into().unwrap();
+    let (_, key) = linchpin_plugins_service::APP_PLUGIN_KEYS[0];
+    assert!(linchpin_plugin_contract::app::AppManifest::verify(raw, &signature, &key).is_ok());
+}
+
 #[tokio::test]
 async fn missing_receipt_blocks_first_install_but_allows_upgrade() {
     let f = draft_fixture();

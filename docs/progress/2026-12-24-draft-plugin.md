@@ -32,7 +32,8 @@ as before. Other words work. The cause is in `linchpinDocs`, and it needs its ow
 
 Not done:
 
-- The Draft package has no operator signature, so Draft stays off in every stack.
+- The operator signed the Draft package (`ee/services/plugins/draft-package/`). Each stack still
+  needs a Draft licence, and an administrator must approve and enable Draft.
 - The dev images have no editor files. See `docs/operations/dev-images.md`.
 - The staff pilot has no Draft service, and its backup has no Draft files.
 - No test in Microsoft Edge on Windows, and no legal review of the documents.

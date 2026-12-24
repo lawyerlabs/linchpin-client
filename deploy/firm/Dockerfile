@@ -53,6 +53,7 @@ COPY LICENSE-MIT LICENSE-APACHE NOTICE /opt/linchpin/notices/
 COPY ee/LICENSE /opt/linchpin/notices/EE-LICENSE
 COPY --from=rust-build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=plugins-build /target/release/linchpin-plugins-service /opt/linchpin/bin/linchpin-plugins-service
+COPY ee/services/plugins/draft-package/ /opt/linchpin/draft-package/
 USER 10001:10001
 ENTRYPOINT ["/opt/linchpin/bin/linchpin-plugins-service"]
 
