@@ -8,7 +8,7 @@ pub mod ids;
 pub mod records;
 pub mod store;
 
-pub use audit::{AuditAction, AuditEvent, AuditKind, AuditResult};
+pub use audit::{AuditAction, AuditEvent, AuditKind, AuditLog, AuditResult};
 pub use docx::{MAX_DOCX_BYTES, MAX_ENTRIES, MAX_EXPANDED_BYTES, check_docx};
 pub use error::Error;
 pub use ids::Id;

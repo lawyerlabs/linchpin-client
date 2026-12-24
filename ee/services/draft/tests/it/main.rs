@@ -1,6 +1,7 @@
 mod audit;
 mod boundaries;
 mod cleanup;
+mod corrections;
 mod docx;
 mod memory;
 mod store_regressions;
@@ -146,7 +147,7 @@ fn invalid_ids_are_not_found_and_never_logged() {
     assert!(Id::parse("abc").is_err());
     let tmp = tempfile::tempdir().unwrap();
     let store = make_store(tmp.path());
-    assert!(store.audit_log().unwrap().iter().all(|e| e.action == linchpin_draft_service::AuditAction::Purge));
+    assert!(store.audit_log().unwrap().events.iter().all(|e| e.action == linchpin_draft_service::AuditAction::Purge));
 }
 
 #[test]
@@ -429,7 +430,7 @@ fn damaged_meta_reported_separately_and_marker_never_leaks() {
     let marker = "MARKER-9f3e2a1b";
     let content = store.read_draft(&pid(PERSON), &id).unwrap();
     assert!(!format!("{:?}", content).contains(marker));
-    assert!(!format!("{:?}", store.audit_log().unwrap()).contains(marker));
+    assert!(!format!("{:?}", store.audit_log().unwrap().events).contains(marker));
     let meta = tmp.path().join("state").join("drafts").join(format!("{id}.meta"));
     std::fs::write(&meta, b"garbage").unwrap();
     let listed = store.list_drafts(&pid(PERSON), &pid(OWNER)).unwrap();
@@ -484,7 +485,9 @@ fn permission_error_on_one_record_stops_cleanup_and_repair_restores() {
     drop(store);
     let meta = tmp.path().join("state").join("drafts").join(format!("{id}.meta"));
     std::fs::set_permissions(&meta, std::fs::Permissions::from_mode(0o000)).unwrap();
-    assert!(Store::open(&tmp.path().join("state")).is_err());
+    let store = Store::open(&tmp.path().join("state")).unwrap();
+    assert!(matches!(store.read_draft(&pid(PERSON), &id), Err(Error::Unavailable)));
+    drop(store);
     assert_eq!(std::fs::read_dir(tmp.path().join("state").join("contents")).unwrap().count(), contents_before, "nothing deleted");
     std::fs::set_permissions(&meta, std::fs::Permissions::from_mode(0o600)).unwrap();
     let store = Store::open(&tmp.path().join("state")).unwrap();
@@ -514,7 +517,7 @@ fn audit_records_every_outcome_once_and_segments_roll() {
     let id = make_draft(&mut store, &proc, &slug);
     let _ = store.read_draft(&pid(PERSON), &id).unwrap();
     let _ = store.save_draft(&pid(PERSON), &id, 99, SaveKind::Manual, good_docx());
-    let events = store.audit_log().unwrap();
+    let events = store.audit_log().unwrap().events;
     let started = events.iter().filter(|e| e.result == linchpin_draft_service::AuditResult::Started).count();
     let conflict = events.iter().filter(|e| e.result == linchpin_draft_service::AuditResult::Conflict).count();
     assert_eq!(conflict, 1);

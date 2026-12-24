@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::ids::Id;
+
 /// Store errors. `Refused` carries the stable code and the `at` from
 /// `draft-document` (a tag, key or slug, never document text); Display
 /// prints the code only.
@@ -15,8 +17,11 @@ pub enum Error {
     Unavailable,
     /// The key file is absent while records, contents or audit files exist.
     KeyMissing,
-    /// The meta write may have landed but durability is unconfirmed.
-    Unconfirmed,
+    /// The key exists but a state subdirectory does not: a partial copy or a missing mount.
+    StateIncomplete,
+    /// The write of this record may have landed but durability is unconfirmed.
+    /// The id lets the caller of a create find the record.
+    Unconfirmed(Id),
 }
 
 impl Error {
@@ -37,7 +42,8 @@ impl fmt::Display for Error {
             Self::Damaged => f.write_str("record damaged"),
             Self::Unavailable => f.write_str("store unavailable"),
             Self::KeyMissing => f.write_str("key missing"),
-            Self::Unconfirmed => f.write_str("write unconfirmed"),
+            Self::StateIncomplete => f.write_str("state directory incomplete"),
+            Self::Unconfirmed(_) => f.write_str("write unconfirmed"),
         }
     }
 }

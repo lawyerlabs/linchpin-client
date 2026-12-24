@@ -1,8 +1,12 @@
 //! The store. Synchronous, no Auth types. Write order for every save:
 //! (1) seal the new content file and write it atomically, (2) seal and
 //! atomically replace the meta record pointing at it. A crash between the
-//! steps leaves only an orphan content file, cleaned on open; the old meta
-//! stays readable. A meta is never written before its content exists.
+//! steps leaves only an orphan content file; the old meta stays readable. A
+//! meta is never written before its content exists.
+//! Open refuses a state that has a key but lacks a directory. It then cleans
+//! orphans, but only if it can read every record. If a draft has content but
+//! no record, the audit log must show that it was purged or never completed:
+//! an empty or partly copied `drafts/` is not a reason to delete text.
 //! An old valid record put back by someone with disk access is not detected.
 
 use std::collections::BTreeSet;
@@ -27,6 +31,8 @@ use crate::records::{
 pub const MAX_VERSIONS: usize = 20;
 pub const RETENTION_DAYS: i64 = 30;
 const PURGE_INTERVAL_DAYS: i64 = 7;
+const TRUST_CLOCK_AFTER_HOURS: i64 = 24;
+const STATE_DIRS: [&str; 5] = ["drafts", "contents", "proceedings", "audit", "state"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveKind {
@@ -52,13 +58,18 @@ impl Store {
     }
 
     pub fn open_with_clock(dir: &Path, now: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>) -> Result<Self, Error> {
-        // Key-missing check before anything is created.
-        if dir.exists() && !dir.join("key").exists() && any_state_file(dir)? {
+        // Both checks come before anything is created or deleted. The first start creates
+        // every directory before the key, so with a key they must all be there.
+        if dir.join("key").try_exists().map_err(|_| Error::Unavailable)? {
+            if !STATE_DIRS.iter().all(|sub| dir.join(sub).is_dir()) {
+                return Err(Error::StateIncomplete);
+            }
+        } else if any_state_file(dir)? {
             return Err(Error::KeyMissing);
         }
         sealed::ensure_private_dir(dir).map_err(|_| Error::Unavailable)?;
         let lock = sealed::acquire_state_lock(dir).map_err(|_| Error::Unavailable)?;
-        for sub in ["drafts", "contents", "proceedings", "audit", "state"] {
+        for sub in STATE_DIRS {
             sealed::ensure_private_dir(&dir.join(sub)).map_err(|_| Error::Unavailable)?;
         }
         let key = sealed::load_or_create_key(&dir.join("key"), dir).map_err(|_| Error::Unavailable)?;
@@ -246,7 +257,16 @@ impl Store {
             return Err(Error::refused("meta_too_large"));
         }
         let sealed_bytes = self.cipher.seal(&json, &Self::aad_proc(&meta.id)).map_err(|_| Error::Unavailable)?;
-        sealed::atomic_write(&self.proceedings_dir(), &self.proc_path(&meta.id), &sealed_bytes).map_err(|_| Error::Unavailable)
+        #[cfg(feature = "test-faults")]
+        if self.fault("meta") {
+            return Err(Error::Unavailable);
+        }
+        let result = sealed::atomic_write(&self.proceedings_dir(), &self.proc_path(&meta.id), &sealed_bytes);
+        #[cfg(feature = "test-faults")]
+        if self.fault("meta_unsynced") && result.is_ok() {
+            return Err(Error::Unavailable); // simulate: rename landed, sync failed
+        }
+        result.map_err(|_| Error::Unavailable)
     }
 
     fn read_proc(&self, id: &Id) -> Result<ProceedingMeta, Error> {
@@ -280,12 +300,12 @@ impl Store {
                 {
                     #[cfg(feature = "test-faults")]
                     if self.fault("meta_unsynced") {
-                        return Err(Error::Unconfirmed);
+                        return Err(Error::Unconfirmed(meta.id));
                     }
                     if sealed::sync_dir(&self.drafts_dir()).is_ok() {
                         return Ok(());
                     }
-                    return Err(Error::Unconfirmed);
+                    return Err(Error::Unconfirmed(meta.id));
                 }
                 Err(e)
             }
@@ -385,7 +405,11 @@ impl Store {
             if let Ok(disk) = self.read_proc(&meta.id)
                 && serde_json::to_vec(&disk).ok() == serde_json::to_vec(meta).ok()
             {
-                return sealed::sync_dir(&self.proceedings_dir()).map_err(|_| Error::Unconfirmed);
+                #[cfg(feature = "test-faults")]
+                if self.fault("meta_unsynced") {
+                    return Err(Error::Unconfirmed(meta.id));
+                }
+                return sealed::sync_dir(&self.proceedings_dir()).map_err(|_| Error::Unconfirmed(meta.id));
             }
             return Err(error);
         }
@@ -526,6 +550,17 @@ impl Store {
         })
     }
 
+    /// Copies an old version (values, kept blocks and DOCX) into a new manual revision.
+    pub fn restore_version(&mut self, person: &Id, id: &Id, expected: u64, revision: u64) -> Result<u64, Error> {
+        self.audited(person, AuditAction::Restore, AuditKind::Draft, id, true, || {
+            let meta = self.read_meta(id)?;
+            check_revision(&meta, expected)?;
+            let version = meta.versions.iter().find(|v| v.revision == revision).ok_or(Error::NotFound)?;
+            let (values, docx) = self.read_content(id, version.revision, &version.content)?;
+            self.replace_content(meta, person, values, &docx, true, false)
+        })
+    }
+
     pub fn apply_draft(
         &mut self,
         person: &Id,
@@ -612,35 +647,30 @@ impl Store {
 
     fn purge_pass(&self) -> Result<(), Error> {
         let now = self.now();
-        let previous = match audit::read_purge_state(&self.cipher, &self.state_dir().join("purge")) {
+        let path = self.state_dir().join("purge");
+        let previous = match audit::read_purge_state(&self.cipher, &path) {
             Ok(state) => state,
-            Err(Error::Damaged) => {
-                audit::write_purge_state(&self.cipher, &self.state_dir().join("purge"), now)?;
-                return Ok(());
-            }
+            Err(Error::Damaged) => None,
             Err(e) => return Err(e),
         };
-        let highest = previous.as_ref().map(|s| s.last.max(now)).unwrap_or(now);
-        audit::write_purge_state(&self.cipher, &self.state_dir().join("purge"), highest)?;
-        if previous.is_some_and(|state| now < state.last || now - state.last > Duration::days(PURGE_INTERVAL_DAYS)) {
+        // After a jump, or with no known last pass, nothing shows that the clock is right.
+        let trusted_since = previous
+            .filter(|state| now >= state.last && now - state.last <= Duration::days(PURGE_INTERVAL_DAYS))
+            .map_or(now, |state| state.trusted_since);
+        audit::write_purge_state(&self.cipher, &path, &audit::PurgeState { last: now, trusted_since })?;
+        if now - trusted_since < Duration::hours(TRUST_CLOCK_AFTER_HOURS) {
             return Ok(());
         }
         for id in record_ids(&self.drafts_dir())? {
-            let meta = match self.read_meta(&id) {
-                Ok(meta) => meta,
-                Err(Error::Damaged) => continue,
-                Err(e) => return Err(e),
-            };
+            // An unreadable record is kept, and does not stop the others.
+            let Ok(meta) = self.read_meta(&id) else { continue };
             if meta.deleted_at.is_some_and(|d| now - d >= Duration::days(RETENTION_DAYS)) {
                 self.audited(&Id::SYSTEM, AuditAction::Purge, AuditKind::Draft, &id, true, || self.purge_record(&id, &self.meta_path(&id), true))?;
             }
         }
         for id in record_ids(&self.proceedings_dir())? {
-            let meta = match self.read_proc(&id) {
-                Ok(meta) => meta,
-                Err(Error::Damaged) => continue,
-                Err(e) => return Err(e),
-            };
+            // An unreadable record is kept, and does not stop the others.
+            let Ok(meta) = self.read_proc(&id) else { continue };
             if meta.deleted_at.is_some_and(|d| now - d >= Duration::days(RETENTION_DAYS)) {
                 self.audited(&Id::SYSTEM, AuditAction::Purge, AuditKind::Proceeding, &id, true, || {
                     self.purge_record(&id, &self.proc_path(&id), false)
@@ -675,19 +705,27 @@ impl Store {
 
     fn clean_orphans(&self) -> Result<(), Error> {
         // Collect every reference and directory entry before deleting anything.
-        // One unreadable record prevents ALL cleanup, including temp files.
+        // One unreadable record prevents ALL cleanup, including temp files. Damaged
+        // tells open to continue: that record gives its own error when it is read.
+        let mut records = BTreeSet::new();
         let mut referenced = BTreeSet::new();
         check_record_names(&self.drafts_dir())?;
         check_record_names(&self.proceedings_dir())?;
         for id in record_ids(&self.drafts_dir())? {
-            let meta = self.read_meta(&id)?;
+            let meta = self.read_meta(&id).map_err(|_| Error::Damaged)?;
+            records.insert(id);
             referenced.insert(meta.current.file);
             referenced.extend(meta.versions.into_iter().map(|v| v.content.file));
         }
         for id in record_ids(&self.proceedings_dir())? {
-            self.read_proc(&id)?;
+            self.read_proc(&id).map_err(|_| Error::Damaged)?;
         }
-        let files = content_files(&self.contents_dir())?;
+        let mut files = content_files(&self.contents_dir())?;
+        files.retain(|(name, _)| !referenced.contains(name));
+        if files.iter().any(|(name, _)| !owned_by(name, &records)) {
+            let gone = self.drafts_known_gone()?;
+            files.retain(|(name, _)| owned_by(name, &records) || owned_by(name, &gone));
+        }
         // Confirm the metadata that lacks an orphan is durable even after a
         // previous process returned Unconfirmed or failed during purge.
         for dir in [self.drafts_dir(), self.proceedings_dir()] {
@@ -702,12 +740,33 @@ impl Store {
         for dir in [&self.dir, &self.drafts_dir(), &self.contents_dir(), &self.proceedings_dir(), &self.audit_dir(), &self.state_dir()] {
             sealed::remove_leftovers(dir, ".tmp-").map_err(|_| Error::Unavailable)?;
         }
-        for (name, path) in files {
-            if !referenced.contains(&name) {
-                std::fs::remove_file(path).map_err(|_| Error::Unavailable)?;
-            }
+        for (_, path) in files {
+            std::fs::remove_file(path).map_err(|_| Error::Unavailable)?;
         }
         sealed::sync_dir(&self.contents_dir()).map_err(|_| Error::Unavailable)
+    }
+
+    /// Drafts whose last audited state is a purge, or a create that did not complete.
+    fn drafts_known_gone(&self) -> Result<BTreeSet<Id>, Error> {
+        let log = self.audit.read_all()?;
+        let mut gone = BTreeSet::new();
+        // A lost event could be the one that shows that the draft exists.
+        if !log.damaged.is_empty() {
+            return Ok(gone);
+        }
+        for event in log.events.iter().filter(|e| e.kind == AuditKind::Draft) {
+            match (event.action, event.result) {
+                (AuditAction::Purge, _) | (AuditAction::Create, AuditResult::Started) => {
+                    gone.insert(event.record_id);
+                }
+                // Started alone can be a save whose final event was not written.
+                (_, AuditResult::Started | AuditResult::Ok | AuditResult::Unconfirmed) => {
+                    gone.remove(&event.record_id);
+                }
+                _ => {}
+            }
+        }
+        Ok(gone)
     }
 
     fn audit_dir(&self) -> PathBuf {
@@ -716,7 +775,7 @@ impl Store {
     pub fn release(&self) -> &Release {
         &self.release
     }
-    pub fn audit_log(&self) -> Result<Vec<crate::audit::AuditEvent>, Error> {
+    pub fn audit_log(&self) -> Result<audit::AuditLog, Error> {
         self.audit.read_all()
     }
 }
@@ -759,7 +818,7 @@ fn proceeding_summary(meta: &ProceedingMeta) -> ProceedingSummary {
     }
 }
 fn any_state_file(dir: &Path) -> Result<bool, Error> {
-    for sub in ["drafts", "contents", "proceedings", "audit", "state"] {
+    for sub in STATE_DIRS {
         let entries = match std::fs::read_dir(dir.join(sub)) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -803,6 +862,9 @@ fn is_content_name(name: &str) -> bool {
     let mut parts = stem.split('-');
     let (Some(id), Some(rev), Some(random), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return false };
     Id::parse(id).is_ok() && rev.parse::<u64>().is_ok_and(|v| v > 0 && v.to_string() == rev) && Id::parse(random).is_ok()
+}
+fn owned_by(name: &str, ids: &BTreeSet<Id>) -> bool {
+    name.split('-').next().and_then(|id| Id::parse(id).ok()).is_some_and(|id| ids.contains(&id))
 }
 fn valid_content_ref(id: &Id, revision: u64, content: &ContentRef) -> bool {
     is_content_name(&content.file) && content.file.starts_with(&format!("{id}-{revision}-"))

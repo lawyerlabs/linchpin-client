@@ -218,7 +218,7 @@ fn directory_failure_is_audited_and_unavailable_ids_are_separate() {
     std::fs::set_permissions(&meta, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::rename(tmp.path().join("state/drafts"), tmp.path().join("state/drafts-away")).unwrap();
     assert!(matches!(store.list_drafts(&pid(PERSON), &pid(OWNER)), Err(Error::Unavailable)));
-    let events = store.audit_log().unwrap();
+    let events = store.audit_log().unwrap().events;
     assert!(events.iter().any(|e| e.action == AuditAction::List && e.kind == AuditKind::Draft && e.result == AuditResult::Unavailable));
     std::fs::rename(tmp.path().join("state/drafts-away"), tmp.path().join("state/drafts")).unwrap();
 }
@@ -264,7 +264,7 @@ fn marker_never_appears_in_debug_errors_names_audit_or_raw_files() {
     let content = store.read_draft(&pid(PERSON), &id).unwrap();
     let version = store.read_version(&pid(PERSON), &id, 1).unwrap();
     let proc = store.read_proceeding(&pid(PERSON), &proceeding).unwrap();
-    for text in [format!("{content:?}"), format!("{version:?}"), format!("{proc:?}"), format!("{:?}", store.audit_log().unwrap())] {
+    for text in [format!("{content:?}"), format!("{version:?}"), format!("{proc:?}"), format!("{:?}", store.audit_log().unwrap().events)] {
         assert!(!text.contains(MARKER));
     }
     for invalid in [MARKER.to_string(), format!("{MARKER}.docx"), format!("{MARKER}/person")] {
@@ -293,7 +293,7 @@ fn fault_content_meta_and_unconfirmed_keep_referenced_files() {
         store.set_fault(Some(step));
         let result = store.save_draft(&pid(PERSON), &id, 1, SaveKind::Manual, replacement.clone());
         if step == "meta_unsynced" {
-            assert!(matches!(result, Err(Error::Unconfirmed)), "{step}: {result:?}");
+            assert!(matches!(result, Err(Error::Unconfirmed(_))), "{step}: {result:?}");
             assert!(content_names(&tmp.path().join("state")).len() >= 2);
         } else {
             assert!(matches!(result, Err(Error::Unavailable)), "{step}: {result:?}");
@@ -393,7 +393,7 @@ fn backward_clock_and_damaged_purge_state_prevent_deletion() {
     *clock.lock().unwrap() = start + Duration::days(32);
     store.purge_expired().unwrap();
     assert_eq!(store.list_drafts(&pid(PERSON), &pid(OWNER)).unwrap().entries.len(), 1);
-    assert!(store.audit_log().unwrap().iter().filter(|event| event.action == AuditAction::Purge).all(|event| event.person == Id::SYSTEM));
+    assert!(store.audit_log().unwrap().events.iter().filter(|event| event.action == AuditAction::Purge).all(|event| event.person == Id::SYSTEM));
 }
 
 #[test]
@@ -428,7 +428,7 @@ fn refusals_not_found_and_conflicts_have_exactly_one_final_audit_outcome() {
     let proceeding = make_proc(&mut store, OWNER);
     let slug = first_slug(&store);
     let id = make_draft(&mut store, &proceeding, &slug);
-    let count = |store: &Store| store.audit_log().unwrap().iter().filter(|event| event.result != AuditResult::Started).count();
+    let count = |store: &Store| store.audit_log().unwrap().events.iter().filter(|event| event.result != AuditResult::Started).count();
     let before = count(&store);
     let missing = pid(PERSON2);
     assert!(matches!(store.read_draft(&pid(PERSON), &missing), Err(Error::NotFound)));
@@ -481,12 +481,12 @@ fn failed_final_audit_append_reports_true_save_result_with_started_evidence() {
     let proceeding = make_proc(&mut store, OWNER);
     let slug = first_slug(&store);
     let id = make_draft(&mut store, &proceeding, &slug);
-    let before = store.audit_log().unwrap();
+    let before = store.audit_log().unwrap().events;
     store.set_fault(Some("audit_final"));
     let saved = docx_with_text("synthetic audited save");
     assert_eq!(store.save_draft(&pid(PERSON), &id, 1, SaveKind::Manual, saved.clone()).unwrap(), 2);
     store.set_fault(None);
-    let after = store.audit_log().unwrap();
+    let after = store.audit_log().unwrap().events;
     assert_eq!(after.len(), before.len() + 1);
     let event = after.last().unwrap();
     assert_eq!(event.result, AuditResult::Started);
@@ -544,5 +544,5 @@ fn purge_removes_all_owned_content_files_and_leaves_foreign_names() {
     assert!(foreign.exists());
     assert_eq!(content_names(&state), vec![foreign]);
     assert!(matches!(store.read_proceeding(&pid(PERSON), &proceeding), Err(Error::NotFound)));
-    assert!(store.audit_log().unwrap().iter().filter(|event| event.action == AuditAction::Purge).all(|event| event.person == Id::SYSTEM));
+    assert!(store.audit_log().unwrap().events.iter().filter(|event| event.action == AuditAction::Purge).all(|event| event.person == Id::SYSTEM));
 }

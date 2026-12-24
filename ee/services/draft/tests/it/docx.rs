@@ -40,9 +40,20 @@ fn external_relationship_requires_hyperlink_and_safe_decoded_scheme() {
     for target in ["https://example.invalid", "http://example.invalid", "mailto:synthetic@example.invalid", "https&#58;//example.invalid"] {
         check_docx(&package(&[("word/_rels/document.xml.rels", rel("hyperlink", target))])).unwrap();
     }
-    for (ty, target) in [("image", "https://example.invalid"), ("hyperlink", "file:///synthetic"), ("hyperlink", "java&#115;cript:synthetic")] {
-        code(package(&[("word/_rels/document.xml.rels", rel(ty, target))]), "external_relationship");
+    // The target of a link is only text: a word in it says nothing about the package.
+    for target in ["tel:+15555550100", "https://example.invalid/embeddings/activeX?q=vbaProject", "HTTPS://example.invalid/oleObject"] {
+        check_docx(&package(&[("word/_rels/document.xml.rels", rel("hyperlink", target))])).unwrap();
     }
+    for ty in ["image", "frame", "attachedTemplate"] {
+        code(package(&[("word/_rels/document.xml.rels", rel(ty, "https://example.invalid"))]), "external_relationship");
+    }
+    for target in ["file:///MARKER", "java&#115;cript:MARKER", "MARKER.docx", "ftp://MARKER/embeddings"] {
+        let bytes = package(&[("word/_rels/document.xml.rels", rel("hyperlink", target))]);
+        let error = check_docx(&bytes).unwrap_err();
+        assert!(!format!("{error:?} {error}").contains("MARKER"));
+        code(bytes, "link_not_allowed");
+    }
+    code(package(&[("word/_rels/settings.xml.rels", rel("mailMergeSource", "file:///synthetic.csv"))]), "external_relationship");
     for forbidden in ["vbaProject", "activeXControl", "oleObject", "aFChunk", "attachedToolbars"] {
         code(package(&[("word/_rels/document.xml.rels", rel(forbidden, "https://example.invalid"))]), "forbidden_relationship");
     }
@@ -177,4 +188,189 @@ fn an_editor_save_with_a_comment_passes() {
         assert!(archive.by_name(part).is_ok(), "the writer adds {part}");
     }
     store.save_draft(&pid(PERSON), &id, draft.summary.revision, SaveKind::Manual, docx).unwrap();
+}
+
+const FIELDS: [&str; 8] = ["DDE", "DDEAUTO", "LINK", "INCLUDETEXT", "INCLUDE", "INCLUDEPICTURE", "IMPORT", "DATABASE"];
+
+fn mark(kind: &str) -> String {
+    format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>")
+}
+fn instr(text: &str) -> String {
+    format!("<w:r><w:instrText xml:space=\"preserve\">{text}</w:instrText></w:r>")
+}
+fn field(instruction: &str) -> String {
+    format!("{}{instruction}{}<w:r><w:t>LINK result</w:t></w:r>{}", mark("begin"), mark("separate"), mark("end"))
+}
+fn body(runs: &str) -> Vec<u8> {
+    main_xml(document(&format!("<w:p>{runs}</w:p>")))
+}
+
+#[test]
+fn active_fields_are_refused_in_every_form() {
+    for name in FIELDS {
+        let lower = name.to_lowercase();
+        let (a, b) = name.split_at(2);
+        for runs in [
+            format!("<w:fldSimple w:instr=\" {lower} synthetic\"><w:r><w:t>x</w:t></w:r></w:fldSimple>"),
+            format!("<w:fldSimple w:instr=\"{name}\"/>"),
+            format!("<w:fldSimple instr=\"{name}\"/>"),
+            field(&instr(&format!(" {lower} synthetic"))),
+            field(&instr(name)),
+            field(&instr(&format!("{name}&quot;synthetic&quot;"))),
+            field(&format!("{}{}", instr(&format!(" {a}")), instr(&format!("{b} synthetic")))),
+            field(&format!("{}</w:p><w:p>{}", instr(a), instr(&format!("{b} synthetic")))),
+            field(&format!("{}</w:p><w:p>{}", instr(name), instr("synthetic"))),
+            field(&instr(&format!("&#{};{}<![CDATA[ x]]>", a.as_bytes()[0], &name[1..]))),
+            field(&format!("{}{}", instr("REF x "), field(&instr(name)))),
+            format!("{}{}{}", mark("begin"), instr(name), mark("end")),
+            field(&instr(name)).replace("instrText", "delInstrText"),
+            field(&format!("{}{}", instr("REF x").replace("instrText", "delInstrText"), instr(&format!("{name} x")))),
+            field(&instr(&format!("{name} x")).replace("w:instrText", "w:t")),
+            // The whole name is there again when the reader rejects the deletion.
+            field(&format!("{}{}", instr(a), instr(&format!("{b} x")).replace("instrText", "delInstrText"))),
+        ] {
+            code(body(&runs), "active_field");
+        }
+    }
+}
+
+#[test]
+fn a_field_name_that_is_not_plain_text_is_refused() {
+    let nested = field(&instr(" QUOTE x"));
+    for runs in [
+        field(&nested),
+        field(&format!("{}{nested}", instr("DD"))),
+        field(&format!("{}<w:fldSimple w:instr=\"QUOTE E\"/>", instr(" "))),
+        // Another reader may see other parts of these: the name is never certain.
+        field(&format!("<x:any xmlns:x=\"urn:x\">{}</x:any>{}", instr("REF "), instr("DDE x"))),
+        field(&format!("<mc:Choice xmlns:mc=\"urn:x\">{}</mc:Choice>{}", mark("end"), instr("DDE x"))),
+        format!("<mc:Choice xmlns:mc=\"urn:x\">{}</mc:Choice>{}{}", mark("begin"), instr("DDE x"), mark("end")),
+    ] {
+        code(body(&runs), "active_field");
+    }
+}
+
+#[test]
+fn one_attribute_in_both_word_namespaces_is_refused() {
+    let strict = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+    code(body(&format!("<w:fldSimple xmlns:s=\"{strict}\" s:instr=\"DDE x\" w:instr=\"PAGE\"/>")), "bad_xml");
+    code(body(&format!("<w:fldSimple xmlns:s=\"{strict}\" w:instr=\"PAGE\" s:instr=\"DDE x\"/>")), "bad_xml");
+}
+
+#[test]
+fn a_text_box_cannot_close_the_field_around_it() {
+    let inner = format!("<w:txbxContent>{}</w:txbxContent>", mark("end"));
+    let runs = format!("{}{}{}{}{}{}", mark("begin"), instr("REF x "), inner, field(&instr("PAGE")), field(&instr("LINK x")), mark("end"));
+    code(body(&runs), "active_field");
+}
+
+#[test]
+fn other_fields_and_ordinary_text_pass() {
+    let all = FIELDS.join(" ");
+    let mut runs = format!("<w:r><w:t>{all}</w:t></w:r><w:fldSimple w:instr=\" DATE \\@ LINK\"/>");
+    for name in ["HYPERLINK", "PAGE", "NUMPAGES", "REF", "TOC", "DATE", "IF", "= 1 +"] {
+        runs += &field(&instr(&format!(" {name} {all} ")));
+    }
+    runs += &field(&instr("PAGE"));
+    runs += &field(&format!("{}{}{}", instr(" = "), field(&instr("NUMPAGES")), instr(" - 1 LINK")));
+    // A table of contents holds other fields in its result.
+    runs += &format!("{}{}{}{}{}", mark("begin"), instr("TOC"), mark("separate"), field(&instr("HYPERLINK LINK")), mark("end"));
+    check_docx(&body(&runs)).unwrap();
+}
+
+#[test]
+fn active_fields_are_refused_in_every_xml_part() {
+    let types = |name: &str, kind: &str| {
+        String::from_utf8(CT.to_vec())
+            .unwrap()
+            .replace(
+                "</Types>",
+                &format!("<Override PartName=\"/{name}\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml\"/></Types>"),
+            )
+            .into_bytes()
+    };
+    for ns in ["http://schemas.openxmlformats.org/wordprocessingml/2006/main", "http://purl.oclc.org/ooxml/wordprocessingml/main"] {
+        for (kind, inner) in [
+            ("header", format!("<w:p>{}</w:p>", field(&instr("DDE x")))),
+            ("footnotes", format!("<w:footnote><w:p>{}</w:p></w:footnote>", field(&instr("DDE x")))),
+            ("document.glossary", "<w:fldSimple w:instr=\"LINK x\"/>".to_owned()),
+            ("settings", "<w:mailMerge/>".to_owned()),
+        ] {
+            let xml = format!("<w:root xmlns:w=\"{ns}\">{inner}</w:root>").into_bytes();
+            code(
+                zip_bytes(&[("[Content_Types].xml", types("word/part.bin", kind)), ("word/document.xml", document("")), ("word/part.bin", xml)]),
+                "active_field",
+            );
+        }
+    }
+}
+
+#[test]
+fn normal_word_part_types_pass_with_their_relationships() {
+    let parts = [
+        (
+            "word/webSettings.xml",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.webSettings+xml",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/webSettings",
+        ),
+        (
+            "word/people.xml",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.people+xml",
+            "http://schemas.microsoft.com/office/2011/relationships/people",
+        ),
+        (
+            "word/stylesWithEffects.xml",
+            "application/vnd.ms-word.stylesWithEffects+xml",
+            "http://schemas.microsoft.com/office/2007/relationships/stylesWithEffects",
+        ),
+        (
+            "docMetadata/LabelInfo.xml",
+            "application/vnd.ms-office.classificationlabels+xml",
+            "http://schemas.microsoft.com/office/2020/02/relationships/classificationlabels",
+        ),
+    ];
+    for (name, ty, rel) in parts {
+        let types =
+            String::from_utf8(CT.to_vec()).unwrap().replace("</Types>", &format!("<Override PartName=\"/{name}\" ContentType=\"{ty}\"/></Types>"));
+        let rels = format!(
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"r1\" Type=\"{rel}\" Target=\"/{name}\"/></Relationships>"
+        );
+        check_docx(&zip_bytes(&[
+            ("[Content_Types].xml", types.into_bytes()),
+            ("word/document.xml", document("")),
+            (name, b"<root/>".to_vec()),
+            ("word/_rels/document.xml.rels", rels.into_bytes()),
+        ]))
+        .unwrap();
+    }
+    let frame = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"r1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/frame\" Target=\"https://example.invalid/f.htm\" TargetMode=\"External\"/></Relationships>";
+    code(package(&[("word/_rels/webSettings.xml.rels", frame.as_bytes().to_vec())]), "external_relationship");
+}
+
+#[test]
+fn total_expanded_size_is_limited() {
+    use linchpin_draft_service::docx::{MAX_ENTRY_BYTES, MAX_EXPANDED_BYTES};
+    let types = String::from_utf8(CT.to_vec()).unwrap().replace("</Types>", "<Default Extension=\"png\" ContentType=\"image/png\"/></Types>");
+    let mut picture = vec![0u8; MAX_EXPANDED_BYTES / 3 + 1];
+    assert!(picture.len() < MAX_ENTRY_BYTES, "each entry alone is allowed");
+    picture[..4].copy_from_slice(b"\x89PNG");
+    let with = |names: &[&str]| {
+        let mut entries = vec![("[Content_Types].xml", types.clone().into_bytes()), ("word/document.xml", document(""))];
+        entries.extend(names.iter().map(|n| (*n, picture.clone())));
+        zip_bytes(&entries)
+    };
+    check_docx(&with(&["a.png", "b.png"])).unwrap();
+    code(with(&["a.png", "b.png", "c.png"]), "expanded_too_large");
+}
+
+#[test]
+fn two_main_document_parts_are_refused() {
+    let types = String::from_utf8(CT.to_vec()).unwrap().replace(
+        "</Types>",
+        "<Override PartName=\"/word/document2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>",
+    );
+    code(
+        zip_bytes(&[("[Content_Types].xml", types.into_bytes()), ("word/document.xml", document("")), ("word/document2.xml", document(""))]),
+        "two_main_parts",
+    );
 }

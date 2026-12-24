@@ -27,6 +27,7 @@ pub const MAX_XML_ATTRIBUTE_BYTES: usize = 8192;
 pub const MAX_XML_DEPTH: usize = 32;
 
 const WML: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const WML_STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
 const TYPES_NS: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
 const RELS_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const MAIN_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
@@ -176,6 +177,8 @@ fn known_type(ty: &str) -> bool {
                 | "commentsExtended+xml"
                 | "commentsIds+xml"
                 | "commentsExtensible+xml"
+                | "webSettings+xml"
+                | "people+xml"
         );
     }
     matches!(
@@ -186,6 +189,8 @@ fn known_type(ty: &str) -> bool {
             | "application/vnd.openxmlformats-officedocument.custom-properties+xml"
             | "application/vnd.openxmlformats-officedocument.customXml+xml"
             | "application/vnd.openxmlformats-officedocument.customXmlProperties+xml"
+            | "application/vnd.ms-word.stylesWithEffects+xml"
+            | "application/vnd.ms-office.classificationlabels+xml"
             | RELS_TYPE
             | "application/xml"
             | "image/png"
@@ -202,16 +207,20 @@ fn check_relationship(attrs: &Types) -> Result<(), Error> {
     let ty = required(attrs, "Type")?;
     let target = required(attrs, "Target")?;
     required(attrs, "Id")?;
-    if forbidden(ty) || forbidden(target) {
+    let mode = attrs.get("TargetMode").map(String::as_str).unwrap_or("Internal");
+    // An external link names no part of this package, so its words do not matter.
+    let link = mode == "External" && ty == HYPERLINK_TYPE;
+    if forbidden(ty) || (!link && forbidden(target)) {
         return Err(refused("forbidden_relationship"));
     }
-    match attrs.get("TargetMode").map(String::as_str).unwrap_or("Internal") {
-        "External" => {
+    match mode {
+        "External" if link => {
             let lower = target.to_ascii_lowercase();
-            if ty != HYPERLINK_TYPE || !["http://", "https://", "mailto:"].iter().any(|s| lower.starts_with(s)) {
-                return Err(refused("external_relationship"));
+            if !["http://", "https://", "mailto:", "tel:"].iter().any(|s| lower.starts_with(s)) {
+                return Err(refused("link_not_allowed"));
             }
         }
+        "External" => return Err(refused("external_relationship")),
         "Internal" if !target.contains([':', '\\']) && !target.starts_with("//") => {}
         _ => return Err(refused("bad_relationship")),
     }
@@ -224,6 +233,166 @@ fn required<'a>(attrs: &'a Types, key: &str) -> Result<&'a str, Error> {
 
 fn expect_root(ns: &str, local: &str, want_ns: &str, want_local: &str) -> Result<(), Error> {
     if ns != want_ns || local != want_local { Err(refused("bad_root")) } else { Ok(()) }
+}
+
+/// Fields that read another file, start a program or query a database.
+const ACTIVE_FIELDS: [&str; 8] = ["DDE", "DDEAUTO", "LINK", "INCLUDETEXT", "INCLUDE", "INCLUDEPICTURE", "IMPORT", "DATABASE"];
+
+/// The first word of a field instruction, collected from any number of text parts.
+#[derive(Default)]
+struct FieldName {
+    text: String,
+    done: bool,
+}
+
+impl FieldName {
+    fn push(&mut self, text: &str) -> Result<(), Error> {
+        for c in text.chars() {
+            if self.done {
+                return Ok(());
+            }
+            if c.is_alphanumeric() {
+                self.text.push(c);
+                self.done = self.text.len() > 32; // longer than every known name
+            } else if !self.text.is_empty() || !c.is_whitespace() {
+                self.done = true;
+                self.check()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// No part of the name was read, or all of it.
+    fn can_nest(&self) -> bool {
+        self.done || self.text.is_empty()
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        if ACTIVE_FIELDS.iter().any(|name| self.text.eq_ignore_ascii_case(name)) { Err(refused("active_field")) } else { Ok(()) }
+    }
+}
+
+/// A complex field between its begin and end marks.
+#[derive(Default)]
+struct Field {
+    name: FieldName,
+    /// The name with the text of tracked deletions, which is the name if they are rejected.
+    deleted: FieldName,
+    in_result: bool,
+}
+
+/// Finds active fields in one XML part. A reader can skip an element that it does not know
+/// (such as an `mc:Choice`), and a text box is a text of its own. So the marks of a field must
+/// not cross the edge of such an element; if they do, the name is not certain and is refused.
+struct Fields {
+    /// The depth of the element that opened each scope, and the open fields in it.
+    scopes: Vec<(usize, Vec<Field>)>,
+    /// The depth of the open text element, and whether it is a tracked deletion.
+    reading: Option<(usize, bool)>,
+}
+
+impl Default for Fields {
+    fn default() -> Self {
+        Self { scopes: vec![(0, Vec::new())], reading: None }
+    }
+}
+
+impl Fields {
+    fn open(&mut self) -> Option<&mut Vec<Field>> {
+        self.scopes.last_mut().map(|(_, fields)| fields)
+    }
+
+    /// The innermost open field. None is an error in an inner scope only: there the mark
+    /// can belong to a field outside it.
+    fn innermost(&mut self) -> Result<Option<&mut Field>, Error> {
+        let inner = self.scopes.len() > 1;
+        match self.open().and_then(|fields| fields.last_mut()) {
+            None if inner => Err(refused("active_field")),
+            field => Ok(field),
+        }
+    }
+
+    /// A field inside an instruction must come after the name, else its result is part of the name.
+    fn nested(&mut self) -> Result<(), Error> {
+        if let Some(field) = self.open().and_then(|fields| fields.last_mut())
+            && !field.in_result
+            && !(field.name.can_nest() && field.deleted.can_nest() && (field.name.done || field.deleted.done))
+        {
+            return Err(refused("active_field"));
+        }
+        Ok(())
+    }
+
+    fn start(&mut self, depth: usize, ns: &str, local: &str, attrs: &Types) -> Result<(), Error> {
+        if !matches!(ns, WML | WML_STRICT) {
+            self.scopes.push((depth, Vec::new()));
+            return Ok(());
+        }
+        match local {
+            "txbxContent" => self.scopes.push((depth, Vec::new())),
+            "mailMerge" => return Err(refused("active_field")),
+            "fldSimple" => {
+                self.nested()?;
+                for instr in ["w:instr", "instr"].iter().filter_map(|key| attrs.get(*key)) {
+                    let mut name = FieldName::default();
+                    name.push(instr)?;
+                    name.check()?;
+                }
+            }
+            "fldChar" => match attrs.get("w:fldCharType").map(String::as_str) {
+                Some("begin") => {
+                    self.nested()?;
+                    if let Some(fields) = self.open() {
+                        fields.push(Field::default());
+                    }
+                }
+                Some("separate") => {
+                    if let Some(field) = self.innermost()? {
+                        field.in_result = true;
+                    }
+                }
+                Some("end") => {
+                    self.innermost()?;
+                    self.open().and_then(Vec::pop);
+                }
+                _ => return Err(refused("active_field")),
+            },
+            "instrText" | "delInstrText" => {
+                self.innermost()?;
+                self.reading = Some((depth, local == "delInstrText"));
+            }
+            // Word keeps ordinary text before the separator as part of the instruction.
+            "t" | "delText" => self.reading = Some((depth, local == "delText")),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn text(&mut self, text: &str) -> Result<(), Error> {
+        let Some((_, deleted)) = self.reading else { return Ok(()) };
+        match self.open().and_then(|fields| fields.last_mut()) {
+            Some(field) if !field.in_result => {
+                field.deleted.push(text)?;
+                if deleted { Ok(()) } else { field.name.push(text) }
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn end(&mut self, depth: usize) -> Result<(), Error> {
+        if self.reading.is_some_and(|(at, _)| at == depth) {
+            self.reading = None;
+            // The next part may be in a new paragraph, which also ends a name.
+            if let Some(field) = self.open().and_then(|fields| fields.last_mut()) {
+                field.name.check()?;
+                field.deleted.check()?;
+            }
+        }
+        if self.scopes.last().is_some_and(|(at, _)| *at == depth && depth > 0) && self.scopes.pop().is_some_and(|(_, fields)| !fields.is_empty()) {
+            return Err(refused("active_field"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -261,6 +430,7 @@ fn parse_xml(data: &[u8], budget: &mut Budget, mut element: impl FnMut(usize, &s
     }
     let mut reader = NsReader::from_reader(data);
     reader.config_mut().check_comments = true;
+    let mut fields = Fields::default();
     let mut depth = 0usize;
     let mut root = false;
     let mut first = true;
@@ -288,11 +458,17 @@ fn parse_xml(data: &[u8], budget: &mut Budget, mut element: impl FnMut(usize, &s
                 let local = local.into_inner();
                 let attrs = attributes(e, &reader, budget)?;
                 element(depth + 1, ns, local, &attrs)?;
+                fields.start(depth + 1, ns, local, &attrs)?;
                 if matches!(event, Event::Start(_)) {
                     depth += 1;
+                } else {
+                    fields.end(depth + 1)?;
                 }
             }
-            Event::End(_) => depth = depth.checked_sub(1).ok_or_else(|| refused("bad_xml"))?,
+            Event::End(_) => {
+                fields.end(depth)?;
+                depth = depth.checked_sub(1).ok_or_else(|| refused("bad_xml"))?;
+            }
             Event::DocType(_) => return Err(refused("dtd")),
             Event::Decl(e) => {
                 if !was_first
@@ -306,16 +482,19 @@ fn parse_xml(data: &[u8], budget: &mut Budget, mut element: impl FnMut(usize, &s
             }
             Event::Text(e) if depth == 0 && !e.as_ref().bytes().all(|b| b.is_ascii_whitespace()) => return Err(refused("bad_xml")),
             Event::CData(_) if depth == 0 => return Err(refused("bad_xml")),
+            Event::Text(e) => fields.text(e.as_ref())?,
+            Event::CData(e) => fields.text(e.as_ref())?,
             Event::GeneralRef(e) => {
-                if depth == 0
-                    || match e.resolve_char_ref() {
-                        Ok(Some(c)) => !legal_char(c),
-                        Ok(None) => !matches!(e.as_ref(), "lt" | "gt" | "amp" | "apos" | "quot"),
-                        Err(_) => true,
-                    }
-                {
+                let c = match e.resolve_char_ref() {
+                    Ok(Some(c)) if legal_char(c) => c,
+                    // Each of the five named characters ends a field name, as '&' does.
+                    Ok(None) if matches!(e.as_ref(), "lt" | "gt" | "amp" | "apos" | "quot") => '&',
+                    _ => return Err(refused("bad_xml")),
+                };
+                if depth == 0 {
                     return Err(refused("bad_xml"));
                 }
+                fields.text(c.encode_utf8(&mut [0; 4]))?;
             }
             Event::Eof => return if root && depth == 0 { Ok(()) } else { Err(refused("bad_xml")) },
             _ => {}
@@ -362,7 +541,15 @@ fn attributes(e: &BytesStart<'_>, reader: &NsReader<&[u8]>, budget: &mut Budget)
         if !expanded.insert((ns.to_owned(), local.into_inner().to_owned())) {
             return Err(refused("bad_xml"));
         }
-        out.insert(name.to_owned(), value.into_owned());
+        // The callers read only plain names and, as "w:name", those of WordprocessingML.
+        let key = match ns {
+            "" => name.to_owned(),
+            WML | WML_STRICT => format!("w:{}", local.into_inner()),
+            _ => continue,
+        };
+        if out.insert(key, value.into_owned()).is_some() {
+            return Err(refused("bad_xml"));
+        }
     }
     Ok(out)
 }
