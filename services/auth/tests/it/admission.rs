@@ -936,6 +936,29 @@ mod session_bridge {
         assert!(matches!(w.store.session_delegate(&session, SHARE_AUDIENCE), Err(linchpin_auth_server::error::AuthError::RateLimited)));
     }
 
+    #[test]
+    fn opening_many_pages_never_locks_the_app_session_and_keeps_32_live_tokens() {
+        let mut w = world();
+        let session = browser_session(&mut w.store, "ada@example.invalid");
+        // Another workspace's token must survive the page checks.
+        w.store.session_delegate(&session, SHARE_AUDIENCE).unwrap();
+        for _ in 0..100 {
+            w.store.session_delegate(&session, LINCHPIN_APP_SESSION_AUDIENCE).unwrap();
+        }
+        let live = |audience: &str| -> i64 {
+            raw(&w.data).query_row("SELECT COUNT(*) FROM delegated_tokens WHERE audience = ?1", [audience], |r| r.get(0)).unwrap()
+        };
+        assert_eq!((live(LINCHPIN_APP_SESSION_AUDIENCE), live(SHARE_AUDIENCE)), (32, 1));
+        // The newest token stays, so the page that asked for it can use it.
+        let newest: i64 = raw(&w.data).query_row("SELECT MAX(rowid) FROM delegated_tokens", [], |r| r.get(0)).unwrap();
+        w.store.session_delegate(&session, LINCHPIN_APP_SESSION_AUDIENCE).unwrap();
+        let kept: i64 = raw(&w.data).query_row("SELECT COUNT(*) FROM delegated_tokens WHERE rowid >= ?1", [newest], |r| r.get(0)).unwrap();
+        assert_eq!(kept, 2);
+        // Sign-out still ends the session at once.
+        raw(&w.data).execute("UPDATE sessions SET revoked = 1", []).unwrap();
+        assert!(w.store.session_delegate(&session, LINCHPIN_APP_SESSION_AUDIENCE).is_err());
+    }
+
     #[tokio::test]
     async fn http_endpoint_needs_bound_service_credential_and_session_token_never_echoed() {
         let (app, mut w, _access, svc) = http(true);
