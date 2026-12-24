@@ -7,6 +7,8 @@ Sign and Share owner review applies to each implementing change.
 
 **Draft amendment (lawyerlabs/linchpin-ops#80):** Accepted by the operator on 2026-12-22. See [ADR 0026](0026-draft-app-plugin.md) decision 13 for the `draft` image role, and decision 7 for the backup.
 
+**Engine amendment (lawyerlabs/linchpin-ops#122):** Accepted by the operator on 2026-12-24. Windows runs the stack with Docker Engine and Compose inside WSL. See the amendment at the end of this record.
+
 **Issues:** Epic #273 (internal).
 Sign PWA #278 (internal).
 Builds on [ADR 0012](0012-staff-sign-in-and-private-network.md),
@@ -333,3 +335,31 @@ Changing the schema-2 or schema-3 role list in place is not backward-compatible:
 1. Define a **schema 4** envelope with its own domain, `linchpin-release-v4\0`, reusing the schema-3 envelope shape, key selection, channel and payload rules and adding exactly one fixed ordered role `plugins` to the existing six (after the six existing roles). Keep schema 3 verification unchanged for existing releases and pilots.
 2. Ship verifier and renderer support in a schema-3 `setup` payload first, so installed setups can verify both schema 3 and schema 4 while the authority continues serving a schema-3 release. Only after that setup is distributed should the authority's configured envelope move to schema-4 releases with the `plugins` role. Old setups continue running their verified schema-3 stack but will reject schema-4 updates, so the rollout must be monitored and may need capability-negotiated feed selection if old setups must keep receiving updates. Withdraw or roll back only to still-approved releases; a schema-3 rollback removes the plugin service, whose state remains governed by approval and backup policy.
 3. The `plugins` image role runs only the firm plugin service. The runner remains a separate host component. No container from the plugin release is given container-engine access, and plugin backends remain in their separate Compose project. The downstream schema-4 implementation and release deployment require their own reviews.
+
+## Amendment for lawyerlabs/linchpin-ops#122: Docker Engine and Compose inside WSL
+
+**Status:** Accepted by the operator on 2026-12-24. The Linux part is in development. The Windows part is not started.
+
+### Decision
+
+- On Windows, the firm stack runs with Docker Engine and Docker Compose inside a WSL 2 distribution. The stack is the same as on Linux.
+- Install, update, health check and rollback run inside WSL. One Linux tool does these steps for both systems.
+- The tool verifies the signed release and pins each image by digest before it changes the stack. This rule does not change.
+- Windows keeps a small part. It installs WSL and Docker Engine, and starts the stack after a restart without a Windows sign-in.
+- New work does not use the `wslc.exe` start code. The synthetic Windows pilot stays until the new route replaces it.
+
+This replaces Docker Desktop and `wslc.exe` as the engine on Windows. It also replaces the part of Decision 8 that gives the engine steps to a Windows program.
+
+### Reasons
+
+- `wslc.exe` has no Compose. Windows would need its own code to start, update and roll back each service. That code does not exist, and each new service would need more of it.
+- With Docker Desktop, the stack stays down after a restart until a person signs in to Windows.
+- One route for Linux and Windows needs one set of tests.
+
+### Consequences
+
+- Schema 4 releases do not need plugin service code in the Windows setup. The setup continues to refuse schema 4 until it uses the new route.
+- The Windows part must be tested with a restart and no sign-in before a firm uses it. WSL can stop a distribution that has no active process, so this test must include some hours without use.
+- The WSL virtual disk holds the firm data. The backup rules in Decision 6 and the [plugin key rules](../../operations/plugin-key-copies.md) apply to it.
+- An update makes a data copy for rollback. This copy is on the same disk and does not replace the encrypted backup that Decision 7 requires before each update.
+- The release feed does not change. A change needs separate operator approval.
