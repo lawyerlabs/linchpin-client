@@ -48,6 +48,20 @@ IF THE LINK EXPIRED (after 15 minutes)
 
        docker compose run --rm admin-link
 
+ADD OR CHANGE THE MAIL SERVER
+
+  WARNING: Keep a passkey that works. Setup does not send a test email.
+
+  1. Run the setup again. Answer "y" to the question about email:
+
+       docker compose run --rm init
+
+  2. Load the new settings:
+
+       docker compose restart auth app
+
+  3. Sign in with an emailed code to test them.
+
 STOP AND START
 
        docker compose stop
