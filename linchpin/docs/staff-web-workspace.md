@@ -1,12 +1,12 @@
 # Linchpin web workspace
 
-The operator approved the [Linchpin browser application workspace prototype](../plans/prototypes/current/staff-web-workspace.html)
-as the visual reference for the PWA. Open it directly in a browser. This
-document governs workspace behavior. The HTML shows the approved composition,
-typography, spacing and interaction examples. [ADR 0014](../../docs/adr/linchpin/0014-staff-browser-access.md)
+This document governs workspace behavior, and the staff app itself shows the
+current layout. The [browser workspace prototype](../plans/prototypes/current/staff-web-workspace.html)
+is historical for layout: it was approved before the four-region layout of
+2026-12-24. It still shows the approved typography, spacing and colour. [ADR 0014](../../docs/adr/linchpin/0014-staff-browser-access.md)
 governs the staff origin, Auth session and Share encryption.
 [Panel placement](../../DESIGN.md#panel-placement) decides which panel holds
-each item. It takes precedence where the prototype places an item differently.
+each item.
 
 ## App rail and workspace
 
@@ -71,6 +71,9 @@ each item. It takes precedence where the prototype places an item differently.
   and focus. The prototype breakpoints illustrate these transitions.
 
 ## Prototype and runtime
+
+The prototype is historical for layout. This table records what it did and did not
+show.
 
 | Surface | What the prototype demonstrates | Runtime boundary |
 | --- | --- | --- |

@@ -17,7 +17,7 @@ Step 7 of the panel placement plan (#261).
 - A transcript result opens the recording in Capture. The URL holds only the
   recording ID.
 - On a phone, Search takes the place of Settings in the bottom bar. Settings is
-  behind Menu.
+  behind More.
 
 ## Limits
 
