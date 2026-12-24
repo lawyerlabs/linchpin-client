@@ -457,7 +457,7 @@ fn auth_and_app_data_must_be_in_the_copied_folders() {
     fixture.write("fake.project.json", &project.replace("/opt/linchpin/bin/linchpin-app", "/bin/sh"));
     refused("the app service configuration cannot be read");
     fixture.write("fake.project.json", &project.replace(r#""init": {"#, r#""share": {"image": "s@sha256:0"}, "init": {"#));
-    refused("the share service is not supported");
+    refused("a Linchpin service does not use the signed image");
 
     // The app has no writable folder in this stack.
     fixture.write("fake.project.json", &project);
@@ -513,6 +513,68 @@ fn draft_data_must_be_in_the_copied_folder() {
     }
     fixture.write("fake.project.json", &project);
     assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
+}
+
+/// The project with the Share service of the guided setup.
+fn with_share(project: &str) -> String {
+    let start = serde_json::to_string(&SHARE_START.replace('$', "$$")).unwrap();
+    let share = format!(
+        r#""share": {{"image": "@SHARE@", "entrypoint": ["/bin/sh", "-c", {start}], "volumes": [
+        {{"type": "bind", "source": "@STACK@/share-config", "target": "/instance/config", "read_only": true}},
+        {{"type": "bind", "source": "@STACK@/share-state", "target": "/instance/share-state"}}]}}, "init": {{"#
+    );
+    project.replace(r#""init": {"#, &share)
+}
+
+#[test]
+fn share_is_installed_and_rolled_back_with_its_data() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.path("share-config")).unwrap();
+    fs::create_dir_all(fixture.path("share-state/blobs")).unwrap();
+    fixture.write("share-state/share.sqlite", "shares");
+    fixture.write("share-state/blobs/one", "file");
+    let project = with_share(&fixture.read("fake.project.json"));
+    fixture.write("fake.project.json", &project);
+    assert_eq!(fixture.install(1), Ok(()));
+    fixture.make_bad(2);
+    assert_eq!(fixture.update(2), Ok(Updated::RolledBack));
+    assert_eq!((fixture.read("share-state/share.sqlite"), fixture.read("share-state/blobs/one")), ("shares".into(), "file".into()));
+
+    fixture.write("fake.log", "");
+    let refused = |error| {
+        assert_eq!(fixture.update(3), Err(error));
+        assert!(!fixture.read("fake.log").contains("stop"));
+    };
+    // Without a health check, a Share service that restarts again and again can look correct.
+    for health in ["", "unhealthy"] {
+        fixture.write("fake.share-health", health);
+        refused(Error::Unhealthy);
+    }
+    fs::remove_file(fixture.path("fake.share-health")).unwrap();
+    let start = "the share service does not have the start command of the guided setup";
+    let state = r#"{"type": "bind", "source": "@STACK@/share-state", "target": "/instance/share-state"}"#;
+    for (from, to, reason) in [
+        ("--db /instance/share-state/", "--db /tmp/", start),
+        ("/instance/share-state/blobs", "/instance/share-state/../blobs", start),
+        (r#""/bin/sh", "-c""#, r#""/bin/sh", "-x", "-c""#, start),
+        (r#"@SHARE@", "#, r#"@SHARE@", "command": ["more"], "#, start),
+        (r#""target": "/instance/share-state""#, r#""target": "/instance/other""#, "a service has writable data that a rollback cannot restore"),
+        (state, r#"{"type": "tmpfs", "target": "/instance/share-state"}"#, "the data of a service was not found"),
+        ("@SHARE@", "share:dev", "a Linchpin service does not use the signed image"),
+    ] {
+        assert!(project.contains(from), "{from}");
+        fixture.write("fake.project.json", &project.replace(from, to));
+        refused(Error::Stack(reason));
+    }
+    fixture.write("fake.project.json", &project);
+    assert_eq!(fixture.update(3), Ok(Updated::Succeeded));
+}
+
+#[test]
+fn the_guided_setup_starts_share_with_the_command_that_is_checked() {
+    let compose = include_str!("../../../../deploy/compose/compose.desktop.yaml");
+    let indented: String = SHARE_START.replace('$', "$$").lines().map(|line| format!("        {line}\n")).collect();
+    assert!(compose.contains(&format!("      - /bin/sh\n      - -c\n      - |\n{indented}    volumes:\n")));
 }
 
 #[test]

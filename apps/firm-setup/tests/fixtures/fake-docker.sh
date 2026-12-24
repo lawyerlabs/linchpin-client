@@ -2,6 +2,7 @@
 # Stands in for Docker in the tests of src/stack.rs. State is in files in the stack folder:
 #   fake.running  the release that runs            fake.log  the calls
 #   fake.variables  the last word of each Compose call, and the app image that it got
+#   fake.share-health  the health of Share
 #   fake.bad      images that change data and fail fake.fail  calls that fail (one pattern a line)
 # The copy steps run for real, on the real folders.
 set -eu
@@ -44,8 +45,9 @@ case "$*" in
   "--profile * config --format json")
     sed -e "s|@STACK@|$PWD|g" -e "s|@APP@|${LINCHPIN_RELEASE_APP_IMAGE-}|g" -e "s|@AUTH@|${LINCHPIN_RELEASE_AUTH_IMAGE-}|g" \
       -e "s|@DIGEST@|@sha256:0|g" -e "s|@PLUGINS@|${LINCHPIN_RELEASE_PLUGINS_IMAGE-}|g" \
-      -e "s|@DRAFT@|${LINCHPIN_RELEASE_DRAFT_IMAGE-}|g" fake.project.json ;;
-  "config --services") printf '%s\n' edge app auth plugins draft ;;
+      -e "s|@SHARE@|${LINCHPIN_RELEASE_SHARE_IMAGE-}|g" -e "s|@DRAFT@|${LINCHPIN_RELEASE_DRAFT_IMAGE-}|g" fake.project.json ;;
+  "config --services") printf '%s\n' edge app auth plugins draft
+    if grep -q @SHARE@ fake.project.json; then echo share; fi ;;
   "--profile * stop") rm -f fake.running ;;
   up\ *)
     app=$(value APP)
@@ -56,6 +58,7 @@ case "$*" in
       echo broken >plugins-vault-key/written-by-new-release
       rm -r plugins-state/receipt
       echo broken >draft-state/key
+      if [ -e share-state ]; then echo broken >share-state/share.sqlite; fi
       exit 1
     fi
     printf '%s\n' "$app" "$(value AUTH)" "$(value PLUGINS)" "$(value DRAFT)" >fake.running ;;
@@ -67,6 +70,7 @@ case "$*" in
       echo "{\"Service\":\"auth\",\"State\":\"running\",\"Health\":\"healthy\",\"Image\":\"$auth\"}"
       echo "{\"Service\":\"plugins\",\"State\":\"running\",\"Health\":\"healthy\",\"Image\":\"$plugins\"}"
       echo "{\"Service\":\"draft\",\"State\":\"running\",\"Health\":\"healthy\",\"Image\":\"$draft\"}"
+      echo "{\"Service\":\"share\",\"State\":\"running\",\"Health\":\"$(cat fake.share-health 2>/dev/null || echo healthy)\",\"Image\":\"$(value SHARE)\"}"
     fi ;;
   *) echo "unexpected call: $*" >&2; exit 64 ;;
 esac
