@@ -146,8 +146,9 @@ def ended_session_discards_work(page, origin, state):
             state.session = "second"
         else:
             state.signed_in = False
-        page.get_by_role("link", name="Share", exact=True).click()
-        page.wait_for_function("!window.sameDocument && document.readyState === 'complete'")
+        with page.expect_navigation(wait_until="load"):
+            page.get_by_role("link", name="Share", exact=True).click()
+        assert not page.evaluate("window.sameDocument"), "a new session needs a new document"
         assert page.locator("#share-note").count() == 0 or note(page, "share") == "", change
 
 
