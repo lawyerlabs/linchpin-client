@@ -32,6 +32,8 @@ INSTALL
        docker compose up -d
 
   4. Open the sign-in link and select "Create passkey and sign in".
+     The first time, the page can show a security or connection error for about
+     1 minute, while Tailscale gets the certificate. Wait, then open it again.
 
   5. Add a second passkey on another device, on the page /passkeys.
 
