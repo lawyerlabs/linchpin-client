@@ -94,27 +94,35 @@ The Free plan permits 5 publications in each calendar month (UTC) for the firm.
 
 ## Use a paid Share plan
 
-Share verifies a paid receipt only if it has Linchpin's public licence key.
-Get the `LINCHPIN_LICENCE_KEYS` value from Linchpin and add it to `.env`,
-exactly as copied. It holds the `lp2-` key for Share (other key IDs in the
-same value belong to other services and are ignored by Share):
+Share applies a paid licence only if it has Linchpin's public licence keys, and an
+administrator can enter a licence code only if this deployment is enrolled.
 
-```sh
-LINCHPIN_LICENCE_KEYS=lp2-<key ID>:<key>, ...
-```
+1. Get the `LINCHPIN_LICENCE_KEYS` value and the licensing address from Linchpin.
+2. Add them to `.env`. Copy the keys exactly:
 
-Then run setup again and restart Share:
+   ```sh
+   LINCHPIN_LICENCE_KEYS=<key ID>:<key>,<key ID>:<key>
+   LINCHPIN_LICENCE_ORIGIN=https://licence.example.invalid
+   ```
 
-```sh
-docker compose run --rm init
-docker compose restart share share-manage
-```
+3. Run `docker compose run --rm init` again. Setup enrols this deployment.
+4. Run `docker compose restart app share share-manage`.
+5. Sign in as an administrator and open **Plan and usage** (`/app/admin/plan`).
+6. Enter the code in **Licence code** and select **Activate licence**.
 
-Setup writes only the `lp2-` keys into Share's `plan.json` on every run, so a
-later run with a changed value applies it, and a run with the value empty
-keeps the keys already saved. A malformed value stops setup before anything
-changes. This setup does not prove that a real purchase works; confirm the
-paid plan in Share after restarting.
+This stack has no Sign plan service. Thus the page can say "The licence was applied
+to Share but not to Sign." Confirm the paid plan in the Share part of the page. This setup does not
+prove that a real purchase works.
+
+Setup adds the keys in `.env` to Share's `data/share-config/plan.json`. A key with
+the same key ID replaces the saved key. Other saved keys stay, and an empty value
+changes nothing. A wrong value stops setup before anything changes.
+
+**Warning:** Share stops new publications if you remove the key of the applied
+licence.
+
+To remove a key, delete it from `.env` and from `keys` in
+`data/share-config/plan.json`. Then run `docker compose restart share share-manage`.
 
 ## Add Sign
 

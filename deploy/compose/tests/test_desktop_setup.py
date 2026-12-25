@@ -341,10 +341,44 @@ class ShareAndSignTests(unittest.TestCase):
             self.share(LINCHPIN_LICENCE_KEYS="lp2-a:AAAA")
         self.assertEqual({path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}, files)
 
-    def test_only_lp2_keys_go_to_share(self):
+    def test_both_licence_key_types_go_to_share(self):
         key = "A" * 42 + "E"
         plan = self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{key}, lm1-a:{key}")
-        self.assertEqual(plan["keys"], {"lp2-a": key})
+        self.assertEqual(plan["keys"], {"lp2-a": key, "lm1-a": key})
+
+    def test_keys_that_share_refuses_are_refused_by_both_services(self):
+        # "+" and "/" are not base64url. "B" leaves bits set after the last byte.
+        for wrong in ("+" + "A" * 42, "/" + "A" * 42, "A" * 42 + "B"):
+            for configure in (self.plugins, self.share):
+                with self.subTest(key=wrong, service=configure.__name__), self.assertRaises(SystemExit):
+                    configure(LINCHPIN_LICENCE_KEYS=f"lp2-a:{wrong}")
+
+    def test_a_new_value_keeps_the_other_saved_keys(self):
+        first, second = "A" * 42 + "E", "A" * 42 + "I"
+        self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{first}, lm1-a:{first}")
+        plan = self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{second}, lp2-b:{second}")
+        self.assertEqual(plan["keys"], {"lp2-a": second, "lm1-a": first, "lp2-b": second})
+
+    def test_a_damaged_plan_file_stops_setup_and_stays(self):
+        path = desktop_setup.SHARE / "plan.json"
+        for damaged in (b"{", b"\xff", b"[]", b'{"keys": []}', b"{}"):
+            for value in ("", "lp2-a:" + "A" * 42 + "E"):
+                path.write_bytes(damaged)
+                with self.subTest(file=damaged, value=value):
+                    with self.assertRaises(SystemExit) as caught:
+                        self.share(LINCHPIN_LICENCE_KEYS=value)
+                    self.assertIn("plan.json", str(caught.exception))
+                    self.assertEqual(path.read_bytes(), damaged)
+
+    def test_guided_setup_refuses_a_wrong_key_before_any_change(self):
+        files = {path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}
+        with mock.patch.dict(desktop_setup.os.environ, {"LINCHPIN_LICENCE_KEYS": "lp2-a:AAAA"}), \
+             mock.patch("builtins.input", side_effect=AssertionError("asked a question")), \
+             mock.patch.object(desktop_setup, "confirm_new", side_effect=AssertionError("started setup")), \
+             self.assertRaises(SystemExit) as caught:
+            desktop_setup.guide()
+        self.assertIn("LINCHPIN_LICENCE_KEYS", str(caught.exception))
+        self.assertEqual({path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}, files)
 
     def test_a_repeated_run_changes_nothing(self):
         desktop_setup.configure_share(self.HOST)

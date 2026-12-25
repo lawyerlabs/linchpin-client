@@ -122,7 +122,7 @@ fn annual_bundle_activation_survives_restart_and_expires() -> Result<(), Box<dyn
 }
 
 #[test]
-fn generated_plan_json_with_lp2_key_accepts_and_empty_keys_refuse() -> Result<(), Box<dyn std::error::Error>> {
+fn setup_shaped_plan_json_with_lp2_key_accepts_and_empty_keys_refuse() -> Result<(), Box<dyn std::error::Error>> {
     let fixture: Value =
         serde_json::from_str(include_str!("../../../../../linchpin/contracts/firm-apps/fixtures/entitlement-receipt-vectors-v2.json"))?;
     let vector = &fixture["vectors"][0];
@@ -135,7 +135,7 @@ fn generated_plan_json_with_lp2_key_accepts_and_empty_keys_refuse() -> Result<()
     let clock = Arc::new(ManualClock::new(now));
     let store = Store::open_database(&db, clock.clone()).expect("open synthetic store");
     store.provision_free_plan(deployment).expect("provision");
-    // Shape written by desktop-setup.py: deployment_id plus lp2- keys only.
+    // The shape that desktop-setup.py writes: deployment_id and keys.
     let config = dir.path().join("plan.json");
     std::fs::write(&config, format!("{{\"deployment_id\": \"{deployment}\", \"keys\": {{\"lp2-k1\": \"{key}\"}}}}"))?;
     let bound = bind_plan(store, &config)?;
@@ -150,5 +150,33 @@ fn generated_plan_json_with_lp2_key_accepts_and_empty_keys_refuse() -> Result<()
         bind_plan(Store::open_database(&dir.path().join("other.sqlite"), clock).expect("open synthetic store"), &empty).expect("bind empty plan");
     refused.provision_free_plan(deployment).expect("provision");
     assert!(refused.activate_bound_plan_before(receipt, std::time::Instant::now() + std::time::Duration::from_secs(2)).is_err());
+    Ok(())
+}
+
+#[test]
+fn lm1_share_receipt_activates_with_both_key_types_in_plan_json() -> Result<(), Box<dyn std::error::Error>> {
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    let deployment = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+    let now = 1_800_000_000;
+    let material = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).map_err(|_| "key generation")?;
+    let pair = Ed25519KeyPair::from_pkcs8(material.as_ref()).map_err(|_| "key parse")?;
+    let key = URL_SAFE_NO_PAD.encode(pair.public_key().as_ref());
+    let payload = serde_json::json!({"installation_id":deployment,"module":"share","revision":1,"issued_at":now,"expires_at":now + 60});
+    let body = format!("LM1.lm1-a.{}", URL_SAFE_NO_PAD.encode(payload.to_string()));
+    let receipt = format!("{body}.{}", URL_SAFE_NO_PAD.encode(pair.sign(body.as_bytes())));
+
+    let dir = tempfile::tempdir()?;
+    // The shape that desktop-setup.py writes: every licence key, of both types.
+    let config = dir.path().join("plan.json");
+    std::fs::write(&config, serde_json::json!({"deployment_id":deployment,"keys":{"lp2-a":key,"lm1-a":key}}).to_string())?;
+    let store = Store::open_database(&dir.path().join("share.sqlite"), Arc::new(ManualClock::new(now))).expect("open synthetic store");
+    let bound = bind_plan(store, &config)?;
+    bound.provision_free_plan(deployment).expect("provision");
+    assert_eq!(
+        bound.activate_bound_plan_before(&receipt, std::time::Instant::now() + std::time::Duration::from_secs(2)).expect("activate"),
+        PlanStatus::Active
+    );
     Ok(())
 }

@@ -1,32 +1,26 @@
 # Share paid licence in guided setup
 
-`configure_share` in `deploy/compose/desktop-setup.py` now reads
-`LINCHPIN_LICENCE_KEYS` (base64url-no-pad 32-byte keys, as `public_keys`
-already validates for plugins), filters to `lp2-` key IDs only, and writes
-them to Share's `plan.json` instead of always writing `"keys": {}`.
-Validation happens before any other setup work, so a malformed key stops
-setup with nothing changed. A non-empty value replaces saved keys on every
-run (repairing an earlier empty `plan.json`); an empty value keeps the keys
-already saved. No other Share state changes.
+`configure_share` in `deploy/compose/desktop-setup.py` now writes the
+`LINCHPIN_LICENCE_KEYS` values to Share's `plan.json` instead of `"keys": {}`.
+It writes `lp2-` and `lm1-` keys, because Share accepts LP2 and LM1 receipts.
+New values merge with the saved keys. A damaged `plan.json` stops setup and
+stays unchanged.
 
-`DESKTOP.md` now documents copying `LINCHPIN_LICENCE_KEYS` from Linchpin
-and re-running setup; it does not claim a real purchase works.
+The key decoder refuses a spelling that Rust `URL_SAFE_NO_PAD` refuses.
+`guide()` validates the value before any change. `DESKTOP.md` documents the
+licensing address, the restart, the code entry step and key removal. It does not
+claim that a real purchase works.
 
-Tests: `python3 -m unittest discover -s deploy/compose/tests` — 46 tests,
-all passing, including first setup with keys, repair of empty keys, keeping
-saved keys when the value is empty, malformed-key refusal, and `lp2-`/`lm1-`
-filtering.
+Correction: an earlier version of this note and commit 87d8d24 said that a test
+proved the generated `plan.json`. That is not correct. The Rust tests write their
+own JSON in the shape that setup writes. No test gives the Python output to the
+Rust server.
 
-Real Share server acceptance (proved after the first commit): a new
-integration test `generated_plan_json_with_lp2_key_accepts_and_empty_keys_refuse`
-in `ee/services/share/tests/it/plan_clock.rs` writes a `plan.json` in the
-shape `desktop-setup.py` writes (deployment ID plus the synthetic `lp2-k1`
-public key from `entitlement-receipt-vectors-v2.json`), binds it with the
-real `config::bind_plan`, and activates the synthetic LP2 receipt — the
-plan becomes `Active`. The same receipt against a `plan.json` with empty
-keys is refused. Commands run through `scripts/cargo-local.sh`:
+Checks (Cargo through `scripts/cargo-local.sh`):
 
-- `cargo test -p linchpin-share-server --locked --test it generated_plan_json_with_lp2_key_accepts_and_empty_keys_refuse` — 1 passed, 0 failed.
-- `cargo test -p linchpin-share-server --locked --test it` — 111 passed, 0 failed.
-- `cargo fmt -p linchpin-share-server --check` — clean.
-- `python3 -m unittest discover -s deploy/compose/tests` — 46 passed.
+- `python3 -m unittest discover -s deploy/compose/tests` — 50 passed, 0 failed.
+- `cargo test -p linchpin-share-server --locked` — 106 unit and 112 integration tests passed, 0 failed.
+- `cargo fmt --all --check` — clean.
+- `cargo clippy -p linchpin-share-server --all-targets --locked -- -D warnings` — clean.
+
+Not tested: a Docker stack, a real activation, live keys and Tailscale.
