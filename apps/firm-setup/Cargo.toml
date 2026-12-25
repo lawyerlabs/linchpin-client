@@ -20,7 +20,6 @@ windows-pilot = ["protected-store"]
 
 [dependencies]
 base64.workspace = true
-cap-std = "4.0.3"
 # Owner-only file creation on Windows uses the same protected-write helper the
 # rest of the workspace uses (crates/share-client/src/credentials.rs).
 craft-platform = { workspace = true }
