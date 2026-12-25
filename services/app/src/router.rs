@@ -1409,7 +1409,13 @@ async fn licence_action(
     let result = tokio::task::spawn_blocking(move || call(authority.as_ref())).await.unwrap_or(Err(LicenceError::Unavailable));
     let (status, plan_results) = match &result {
         Ok(receipt) => {
-            let results = apply_receipt_to_both(plan, token, receipt.receipt.clone()).await;
+            let mut results = apply_receipt_to_both(plan, token, receipt.receipt.clone()).await;
+            if s.sign.is_some() {
+                // Hosted Sign reads its plan from the authority, not the plan service.
+                let authority = lic.authority.clone();
+                let checked = tokio::task::spawn_blocking(move || authority.firm_check()).await.unwrap_or(Err(LicenceError::Unavailable));
+                results[0] = firm_plan_observation(checked);
+            }
             let status = if results.iter().all(Result::is_ok) { StatusCode::OK } else { StatusCode::BAD_GATEWAY };
             (status, results)
         }
@@ -1423,6 +1429,28 @@ async fn licence_action(
         }
     };
     plan_page(status, Some(plan_results), Some(LicenceOutcome { result: Some(result), fingerprint: lic.fingerprint.clone() }), &s, &view)
+}
+
+/// Map a `firm/check` answer to a Sign plan observation for the admin page.
+fn firm_plan_observation(result: Result<crate::licence::FirmPlan, LicenceError>) -> Observation {
+    use linchpin_auth_client::plan::{PlanKind, PlanSnapshot};
+    match result {
+        Ok(plan) => {
+            let now = now_secs() as i64;
+            let kind = if crate::licence::firm_plan_entitled(&plan, now) { PlanKind::Active } else { PlanKind::Free };
+            Ok(PlanSnapshot {
+                plan: kind,
+                used: 0,
+                limit: None,
+                remaining: None,
+                resets_at: 0,
+                observed_at: now,
+                entitlement_expires_at: plan.expires_at,
+                modules: None,
+            })
+        }
+        Err(_) => Err(PlanBridgeError::Unavailable),
+    }
 }
 
 /// Apply a receipt to both Sign and Share via `PlanExchange::activate`.
@@ -2310,4 +2338,24 @@ fn disconnected() -> Response {
         "Disconnected",
         "<h1>Cannot reach sign-in</h1><p>Linchpin cannot check your session. Check your connection, then try again. You are not signed out.</p><p><a href=\"\">Try again</a></p>",
     )
+}
+
+#[cfg(test)]
+mod firm_plan_tests {
+    use super::*;
+    use crate::licence::{FirmPlan, LicenceError};
+    use linchpin_auth_client::plan::PlanKind;
+
+    #[test]
+    fn firm_plan_observation_paid_is_active_free_is_free() {
+        let paid = firm_plan_observation(Ok(FirmPlan { plan: "paid".into(), expires_at: Some(9_999_999_999) }));
+        assert_eq!(paid.unwrap().plan, PlanKind::Active);
+        let free = firm_plan_observation(Ok(FirmPlan { plan: "free".into(), expires_at: None }));
+        assert_eq!(free.unwrap().plan, PlanKind::Free);
+    }
+
+    #[test]
+    fn firm_plan_observation_refusal_is_unavailable() {
+        assert_eq!(firm_plan_observation(Err(LicenceError::NotLinked)), Err(PlanBridgeError::Unavailable));
+    }
 }

@@ -35,6 +35,8 @@ pub(super) struct Access {
     identity: SignIdentity,
     firm_settings: Option<Arc<crate::firm_settings::FirmSettingsStore>>,
     plan: Option<Arc<dyn crate::plan::PlanExchange>>,
+    /// Hosted Sign + licence: the authority answers the plan; `None` otherwise.
+    firm_plan: Option<Arc<dyn crate::licence::LicenceAuthority>>,
     session: String,
 }
 
@@ -43,7 +45,8 @@ impl Access {
         let (sign, session) = sign_front(s, headers, write)?;
         let store = sign.drafts.clone().ok_or_else(|| failure(StatusCode::NOT_FOUND, "not_found"))?;
         let identity = sign_identity(&sign, session.clone()).await?;
-        Ok(Self { sign, store, identity, firm_settings: s.firm_settings.clone(), plan: s.plan.clone(), session })
+        let firm_plan = if s.sign.is_some() { s.licence.as_ref().map(|l| l.authority.clone()) } else { None };
+        Ok(Self { sign, store, identity, firm_settings: s.firm_settings.clone(), plan: s.plan.clone(), firm_plan, session })
     }
 
     fn check(&self, operation: SignOperation, phase: Phase, id: &str, owner: Option<&str>) -> Result<SignGrant, Fault> {
@@ -571,7 +574,15 @@ fn is_sequential_multi(package: &serde_json::Value) -> bool {
 /// read refuses sequential sending. Single-recipient and parallel sends
 /// never reach here.
 fn sequential_entitled(a: &Access) -> bool {
+    if let Some(authority) = &a.firm_plan {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        return sequential_entitled_firm(authority.as_ref(), now);
+    }
     sequential_entitled_for(a.plan.as_ref(), &a.session)
+}
+
+fn sequential_entitled_firm(authority: &dyn crate::licence::LicenceAuthority, now: i64) -> bool {
+    authority.firm_check().is_ok_and(|plan| crate::licence::firm_plan_entitled(&plan, now))
 }
 
 fn sequential_entitled_for(plan: Option<&Arc<dyn crate::plan::PlanExchange>>, session: &str) -> bool {
@@ -1252,8 +1263,9 @@ fn outcome_response(outcome: Known) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_sequential_multi, lifecycle, message_template, parse_slot, sequential_entitled_for};
+    use super::{is_sequential_multi, lifecycle, message_template, parse_slot, sequential_entitled_firm, sequential_entitled_for};
     use crate::invite_template::DEFAULT_MESSAGE;
+    use crate::licence::{FirmPlan, LicenceAuthority, LicenceError, Module, Receipt};
     use crate::plan::{PlanBridgeError, PlanExchange};
     use crate::sign_drafts::{
         LedgerEntry, LedgerKind, LedgerOutcome, LedgerSlot, SendSnapshot, SignerProgress, SignerState, SnapshotSigner, Submission, SubmissionStatus,
@@ -1317,6 +1329,54 @@ mod tests {
         assert!(!entitled(Ok(PlanKind::Expired)));
         assert!(!entitled(Err(PlanBridgeError::Unavailable)));
         assert!(!sequential_entitled_for(None, "session"));
+    }
+
+    struct CountingAuthority {
+        result: Result<FirmPlan, LicenceError>,
+        calls: std::sync::Mutex<usize>,
+    }
+    impl LicenceAuthority for CountingAuthority {
+        fn activate_code(&self, _: &str) -> Result<Receipt, LicenceError> {
+            Err(LicenceError::Unavailable)
+        }
+        fn fetch(&self) -> Result<Receipt, LicenceError> {
+            Err(LicenceError::Unavailable)
+        }
+        fn activate_module(&self, _: Module, _: &str) -> Result<Receipt, LicenceError> {
+            Err(LicenceError::Unavailable)
+        }
+        fn fetch_module(&self, _: Module) -> Result<Receipt, LicenceError> {
+            Err(LicenceError::Unavailable)
+        }
+        fn firm_check(&self) -> Result<FirmPlan, LicenceError> {
+            *self.calls.lock().unwrap() += 1;
+            self.result.clone()
+        }
+    }
+
+    fn counting(result: Result<FirmPlan, LicenceError>) -> CountingAuthority {
+        CountingAuthority { result, calls: std::sync::Mutex::new(0) }
+    }
+
+    #[test]
+    fn sequential_entitled_firm_only_paid_unexpired() {
+        let a = counting(Ok(FirmPlan { plan: "paid".into(), expires_at: Some(2_000) }));
+        assert!(sequential_entitled_firm(&a, 1_000));
+        assert_eq!(*a.calls.lock().unwrap(), 1);
+        let a = counting(Ok(FirmPlan { plan: "paid".into(), expires_at: Some(500) }));
+        assert!(!sequential_entitled_firm(&a, 1_000));
+        let a = counting(Ok(FirmPlan { plan: "free".into(), expires_at: None }));
+        assert!(!sequential_entitled_firm(&a, 1_000));
+        let a = counting(Err(LicenceError::Unavailable));
+        assert!(!sequential_entitled_firm(&a, 1_000));
+    }
+
+    #[test]
+    fn non_sequential_packages_never_reach_the_authority_gate() {
+        // The send path only calls the gate when is_sequential_multi is true;
+        // single and parallel packages are not gated, so no authority call.
+        assert!(!is_sequential_multi(&package(Some("sequential"), 1)));
+        assert!(!is_sequential_multi(&package(Some("parallel"), 2)));
     }
 
     #[test]
