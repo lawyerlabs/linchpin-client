@@ -65,7 +65,7 @@ impl RecordStore {
     }
 
     fn dir(&self, id: &str) -> Result<PathBuf, RecordError> {
-        if !(id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) {
+        if !crate::firm_sign::valid_hex32(id) {
             return Err(RecordError::NotFound);
         }
         Ok(self.records_dir.join(id))
