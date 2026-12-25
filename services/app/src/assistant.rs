@@ -43,6 +43,7 @@ use linchpin_auth_client::entitlement::ModuleId;
 
 pub const POLICY_REVISION: &str = "assistant-p1";
 const TOKEN_TTL_SECS: u64 = 15 * 60;
+const MAX_SOURCE_ID_BYTES: usize = 64;
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
 const MODEL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -278,7 +279,7 @@ pub async fn preflight(State(state): State<AppState>, headers: HeaderMap, body: 
     let Some(source_ids) = string_array(value.get("source_ids")) else {
         return reason_response("invalid_request");
     };
-    if source_ids.len() > linchpin_assistant::MAX_SOURCES {
+    if source_ids.len() > linchpin_assistant::MAX_SOURCES || source_ids.iter().any(|id| id.len() > MAX_SOURCE_ID_BYTES) {
         return reason_response("invalid_request");
     }
     let mut sources = Vec::new();
@@ -305,11 +306,11 @@ pub async fn preflight(State(state): State<AppState>, headers: HeaderMap, body: 
         }
     }
     let token = new_token();
-    assistant
-        .tokens
-        .lock()
-        .unwrap()
-        .insert(token.clone(), Binding { user_id, source_ids, versions, notices: binding_notices, issued_at: now_secs() });
+    let now = now_secs();
+    let mut tokens = assistant.tokens.lock().unwrap();
+    tokens.retain(|_, binding| now.saturating_sub(binding.issued_at) <= TOKEN_TTL_SECS);
+    tokens.insert(token.clone(), Binding { user_id, source_ids, versions, notices: binding_notices, issued_at: now });
+    drop(tokens);
     json_response(
         StatusCode::OK,
         json!({
@@ -392,7 +393,13 @@ pub async fn runs(State(state): State<AppState>, headers: HeaderMap, body: Bytes
     match &assistant.mode {
         AssistantMode::Disabled => reason_response("not_entitled"),
         AssistantMode::Mock => mock_run(question, &resolved, &binding),
-        AssistantMode::Loopback { client } => loopback_run(client, question, &resolved, &binding),
+        // The model call blocks for up to its read timeout, so it must not hold a server thread.
+        AssistantMode::Loopback { client } => {
+            let (client, question) = (client.clone(), question.to_owned());
+            tokio::task::spawn_blocking(move || loopback_run(&client, &question, &resolved, &binding))
+                .await
+                .unwrap_or_else(|_| reason_response("internal"))
+        }
     }
 }
 
