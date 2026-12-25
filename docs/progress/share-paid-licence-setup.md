@@ -24,8 +24,7 @@ shape `desktop-setup.py` writes (deployment ID plus the synthetic `lp2-k1`
 public key from `entitlement-receipt-vectors-v2.json`), binds it with the
 real `config::bind_plan`, and activates the synthetic LP2 receipt — the
 plan becomes `Active`. The same receipt against a `plan.json` with empty
-keys is refused. Commands run with
-`export PATH=/home/romeshh/.cargo/bin:$PATH` and `scripts/cargo-local.sh`:
+keys is refused. Commands run through `scripts/cargo-local.sh`:
 
 - `cargo test -p linchpin-share-server --locked --test it generated_plan_json_with_lp2_key_accepts_and_empty_keys_refuse` — 1 passed, 0 failed.
 - `cargo test -p linchpin-share-server --locked --test it` — 111 passed, 0 failed.
