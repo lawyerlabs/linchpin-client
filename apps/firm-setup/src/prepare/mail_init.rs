@@ -71,7 +71,7 @@ impl MailInitError {
             Self::Delivery(MailError::Timeout) => {
                 "The owner confirmation timed out; its delivery is uncertain, so check the mailbox before retrying."
             }
-            Self::PasswordFile => "The SMTP password file could not be written owner-only.",
+            Self::PasswordFile => "The SMTP password file is not usable: it must be a private file of this user.",
             Self::PasswordFileMismatch => "The SMTP password file already holds a different password; resolve it before retrying.",
         }
     }
@@ -128,13 +128,15 @@ pub fn write_password_file(path: &Path, password: &str) -> Result<(), MailInitEr
 
 /// An interrupted run may have written the file before it stopped. Adopt it when
 /// it holds exactly the password this run supplies; anything else — a different
-/// password or an unreadable file — fails closed and leaves the file untouched.
+/// password, an unreadable file or one that is not private — fails closed and
+/// leaves the file untouched.
 /// The comparison is not constant-time, but the file is owner-only and neither
 /// value is echoed, so the timing channel is unreachable by another user.
 fn adopt_existing(path: &Path, password: &str) -> Result<(), MailInitError> {
-    match std::fs::read(path) {
-        Ok(existing) if existing == password.as_bytes() => Ok(()),
-        _ => Err(MailInitError::PasswordFileMismatch),
+    match linchpin_sendmail::read_private(path) {
+        Ok(existing) if existing.as_slice() == password.as_bytes() => Ok(()),
+        Ok(_) => Err(MailInitError::PasswordFileMismatch),
+        Err(_) => Err(MailInitError::PasswordFile),
     }
 }
 
@@ -320,11 +322,22 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_matching_password_file_that_is_not_private_is_not_adopted() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("smtp-password");
+        write_password_file(&path, "s3cret-value").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(write_password_file(&path, "s3cret-value"), Err(MailInitError::PasswordFile));
+    }
+
     #[test]
     fn write_and_confirm_refuses_a_mismatched_existing_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("smtp-password");
-        std::fs::write(&path, b"other").unwrap();
+        write_password_file(&path, "other").unwrap();
         let mut smtp = valid_smtp();
         smtp.password_file = Some(path.clone());
         let provided = Provided { email: "owner@firm.test".into(), name: "Ada Owner".into(), password: "s3cret-value".into(), smtp };

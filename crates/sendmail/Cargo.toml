@@ -21,7 +21,11 @@ zeroize = { workspace = true }
 # The sendmail-executable transport spawns the child in its own process group
 # and reaps it without racing a recycled pgid: unix only.
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.6", features = ["process"] }
+rustix = { version = "1.1.6", features = ["fs", "process"] }
+
+# Owner and access list checks for the SMTP password file.
+[target.'cfg(windows)'.dependencies]
+craft-platform = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"

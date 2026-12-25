@@ -215,7 +215,23 @@ fn config(port: u16, tls: SmtpTls, password: Option<&Path>) -> SmtpConfig {
 fn password_file(dir: &tempfile::TempDir, content: &str) -> PathBuf {
     let path = dir.path().join("smtp-password");
     std::fs::write(&path, content).unwrap();
+    #[cfg(unix)]
+    set_mode(&path, 0o600);
+    #[cfg(windows)]
+    restrict(&path);
     path
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(windows)]
+fn restrict(path: &Path) {
+    use craft_platform::owner_only;
+    owner_only::restrict_to_owner(path, &owner_only::current_user_sid().unwrap()).unwrap();
 }
 
 fn send(stub: &Stub, tls: SmtpTls, password: Option<&Path>, message: &str) -> (Result<(), MailError>, Received) {
@@ -387,6 +403,33 @@ fn password_file_must_exist_and_hold_a_value() {
         let err = MailDelivery::Smtp(config(587, SmtpTls::Starttls, Some(path))).transport(SHORT).err();
         assert_eq!(err, Some(MailConfigError::PasswordFile));
     }
+}
+
+/// A file that another account can use, or that stands in for another file,
+/// is refused before any credential is read.
+#[cfg(unix)]
+#[test]
+fn password_file_that_is_not_private_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let pw = password_file(&dir, "s3cret\n");
+    let refused = |path: &Path| {
+        let err = MailDelivery::Smtp(config(587, SmtpTls::Starttls, Some(path))).transport(SHORT).err();
+        assert_eq!(err, Some(MailConfigError::PasswordFile), "{path:?}");
+    };
+    for mode in [0o640, 0o604, 0o620, 0o602] {
+        set_mode(&pw, mode);
+        refused(&pw);
+    }
+    set_mode(&pw, 0o400);
+    assert!(MailDelivery::Smtp(config(587, SmtpTls::Starttls, Some(&pw))).transport(SHORT).is_ok());
+
+    let link = dir.path().join("symlink");
+    std::os::unix::fs::symlink(&pw, &link).unwrap();
+    refused(&link);
+    let hard = dir.path().join("hardlink");
+    std::fs::hard_link(&pw, &hard).unwrap();
+    refused(&hard);
+    refused(dir.path());
 }
 
 #[test]

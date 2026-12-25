@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use rustls::pki_types::ServerName;
 use zeroize::Zeroizing;
 
-use crate::{MailConfigError, MailError, MailTransport, recipient};
+use crate::{MailConfigError, MailError, MailTransport, read_private, recipient};
 
 /// Longest reply line accepted from the server (RFC 5321 allows 512).
 const MAX_LINE: usize = 4096;
@@ -102,10 +102,11 @@ impl SmtpConfig {
     }
 }
 
-/// Reads the password file: one value, a trailing newline allowed. Missing,
-/// unreadable, empty or control-character content is refused.
+/// Reads the password file: one value, a trailing newline allowed. A file that
+/// is not private to this user (see [`read_private`]), or missing, unreadable,
+/// empty or control-character content, is refused.
 fn read_password(path: &Path) -> Result<Zeroizing<String>, MailConfigError> {
-    let bytes = Zeroizing::new(std::fs::read(path).map_err(|_| MailConfigError::PasswordFile)?);
+    let bytes = read_private(path).map_err(|_| MailConfigError::PasswordFile)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| MailConfigError::PasswordFile)?;
     let value = text.strip_suffix('\n').map(|t| t.strip_suffix('\r').unwrap_or(t)).unwrap_or(text);
     if value.is_empty() || value.chars().any(char::is_control) {

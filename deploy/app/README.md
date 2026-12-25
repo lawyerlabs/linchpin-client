@@ -290,9 +290,13 @@ firm details. The guided Compose setup uses it for that purpose.
     local relay). The server certificate is always verified against the system
     trust store. `password_file` is an absolute path to a file that holds only
     the password or API key; it is read at start-up, and a missing, unreadable
-    or empty file refuses the start. Omit `username` and `password_file`
-    together for a relay without authentication. `from` is the envelope sender
-    and the `From` header. AUTH uses PLAIN, or LOGIN when PLAIN is not
+    or empty file refuses the start. The file must be private. On Linux and
+    macOS it is a regular file, not a link, owned by the service user or root,
+    with no group or other access (mode 0600 or 0400). On Windows only the
+    service user and SYSTEM can access it. Docker secrets with the default mode
+    0444 are refused. Omit `username` and `password_file` together for a relay
+    without authentication. `from` is the envelope sender and the `From`
+    header. AUTH uses PLAIN, or LOGIN when PLAIN is not
     offered; OAuth2 is not supported. A message with non-ASCII text is sent
     only to a server that offers 8BITMIME, and is refused otherwise.
 
