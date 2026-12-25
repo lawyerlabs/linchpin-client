@@ -268,6 +268,7 @@ def guide():
     if share_host:
         configure_share(share_host)
     configure_hosted(sign=bool(share_host))
+    publish_app_settings()
 
     print("\nSetup is complete. Start Linchpin with this command:\n  docker compose up -d")
     if configured:
@@ -332,9 +333,21 @@ def check(value):
     return candidate
 
 
+def app_settings():
+    """The app's settings. During a new installation, they are in a pending file until setup is complete."""
+    pending = APP / "app.json.pending"
+    return pending if pending.is_file() else APP / "app.json"
+
+
+def publish_app_settings():
+    """An app that already runs reads its settings once. It must not see them before Share is in them."""
+    if (settings := app_settings()).suffix == ".pending":
+        settings.replace(APP / "app.json")
+
+
 def configure(settings):
     auth_config = AUTH / "auth.json"
-    app_config = APP / "app.json"
+    app_config = app_settings()
     host = settings["hostname"]
     if not re.fullmatch(r"[a-z0-9-]+\.[a-z0-9-]+\.ts\.net", host):
         sys.exit("Expected the enrolled node's .ts.net DNS name.")
@@ -408,7 +421,7 @@ def configure(settings):
         if "mail" in wanted["sign"]:
             remove_old_passwords(APP, wanted["sign"]["mail"])
     else:
-        write_json(app_config, {
+        write_json(APP / "app.json.pending", {
             "listen": f"{LOOPBACK}:7000",
             "auth_origin": AUTH_ORIGIN,
             "auth_ca_file": "/instance/config/ca.pem",
@@ -422,7 +435,7 @@ def configure(settings):
 
 def update_app(**blocks):
     """Add these blocks to the app's configuration. Keep every setting that it already has."""
-    path = APP / "app.json"
+    path = app_settings()
     current = json.loads(path.read_text())
     wanted = {**blocks, **current}
     if wanted != current:
@@ -600,7 +613,7 @@ def configure_hosted(sign=True):
     """Connect to Linchpin's hosted services, if .env names them: licensing for the plugins, and Sign."""
     licence_origin, sign_origin = (os.environ.get(name, "").strip().rstrip("/")
                                    for name in ("LINCHPIN_LICENCE_ORIGIN", "LINCHPIN_SIGN_ORIGIN"))
-    path = APP / "app.json"
+    path = app_settings()
     current = json.loads(path.read_text())
     if not licence_origin and not sign_origin:
         if "licence" not in current:

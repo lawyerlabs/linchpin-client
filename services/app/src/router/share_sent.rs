@@ -87,11 +87,18 @@ const SENT: &str = "/app/share/sent";
 /// The person's own shares, through the same proxy route the browser module's API uses.
 async fn own_shares(s: &AppState, headers: &HeaderMap) -> Result<List, Box<Response>> {
     let reply = share_list(State(s.clone()), headers.clone()).await;
-    if reply.status() != StatusCode::OK {
+    let status = reply.status();
+    if status != StatusCode::OK && status != StatusCode::NOT_FOUND {
         return Err(Box::new(reply));
     }
     let unreadable = || Box::new(StatusCode::BAD_GATEWAY.into_response());
     let body = axum::body::to_bytes(reply.into_body(), MAX_SHARE_LIST_BYTES).await.map_err(|_| unreadable())?;
+    if status == StatusCode::NOT_FOUND {
+        // Share makes a person's sender at their first publication. Until then its list answers `not_available`.
+        let code = serde_json::from_slice::<serde_json::Value>(&body).ok();
+        let never_published = code.is_some_and(|code| code["error"] == "not_available");
+        return if never_published { Ok(List { rows: vec![], omitted: 0 }) } else { Err(Box::new(status.into_response())) };
+    }
     parse(&body).ok_or_else(unreadable)
 }
 

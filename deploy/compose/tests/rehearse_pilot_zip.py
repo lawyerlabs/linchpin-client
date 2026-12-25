@@ -65,6 +65,11 @@ for port in (7000, 8080, 8081, 8095, 8096, 8097, 8098, 8099, 8443, 8784, 8785):
     except OSError: continue
     sys.exit(f"port {{port}} is open on 127.0.0.1")
 """
+# The app reads its settings once. It has this file only if Share was in them.
+APP_SHARE_PROBE = f"""
+import urllib.request
+urllib.request.urlopen(urllib.request.Request("http://127.0.0.2:7000/app/share/boot.js", headers={{"Host": "{HOST}"}}), timeout=5)
+"""
 # From the public device: recipients get their page, and nothing else in the stack answers.
 SHARE_PROBE = """
 import socket, sys, time, urllib.request
@@ -240,6 +245,7 @@ def main():
             first = token(in_terminal(stack, ["init"], ANSWERS))
             compose(stack, "up", "-d")
             compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
+            compose(stack, "exec", "-T", "edge", "python3", "-c", APP_SHARE_PROBE)
             compose(stack, "exec", "-T", "share-edge", "python3", "-c", SHARE_PROBE)
             # The staff device can restart alone, for example after a network fault. Compose would
             # also restart the programs, so use Docker directly.
