@@ -11,7 +11,6 @@ pub mod deployment;
 pub mod enrolment;
 pub mod host;
 pub(crate) mod locked;
-pub mod payload;
 pub mod prepare;
 pub mod release;
 pub mod release_state;
