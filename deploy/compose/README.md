@@ -78,8 +78,9 @@ Track the leaf expiry and renew it using the same CA before it expires.
 
 Create `auth-config/auth.json` using the confirmed Tailscale hostname and
 mail settings. This example uses SMTP submission. Provision the password
-from a private file with mode 0600. For a relay without authentication,
-omit both `username` and `password_file`.
+from a private file with mode 0600. The chosen UID must own the file. Auth
+does not start if the file has group or other access, or is a link. For a
+relay without authentication, omit both `username` and `password_file`.
 
 ```json
 {

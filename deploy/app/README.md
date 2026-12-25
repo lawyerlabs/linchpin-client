@@ -294,7 +294,8 @@ firm details. The guided Compose setup uses it for that purpose.
     macOS it is a regular file, not a link, owned by the service user or root,
     with no group or other access (mode 0600 or 0400). On Windows only the
     service user and SYSTEM can access it. Docker secrets with the default mode
-    0444 are refused. Omit `username` and `password_file` together for a relay
+    0444 are refused. Set the secret owner to the service user and the mode to
+    0400. For a file-based Compose secret, set them on the host file. Omit `username` and `password_file` together for a relay
     without authentication. `from` is the envelope sender and the `From`
     header. AUTH uses PLAIN, or LOGIN when PLAIN is not
     offered; OAuth2 is not supported. A message with non-ASCII text is sent
