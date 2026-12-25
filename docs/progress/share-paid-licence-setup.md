@@ -17,7 +17,17 @@ all passing, including first setup with keys, repair of empty keys, keeping
 saved keys when the value is empty, malformed-key refusal, and `lp2-`/`lm1-`
 filtering.
 
-Not tested: acceptance by a compiled real Share server — `cargo` is not
-installed in this environment, so `scripts/cargo-local.sh` could not run.
-The generated format matches `bind_plan` in `ee/services/share/src/config.rs`
-(`deployment_id` plus `keys` mapping ID to base64url-no-pad 32-byte key).
+Real Share server acceptance (proved after the first commit): a new
+integration test `generated_plan_json_with_lp2_key_accepts_and_empty_keys_refuse`
+in `ee/services/share/tests/it/plan_clock.rs` writes a `plan.json` in the
+shape `desktop-setup.py` writes (deployment ID plus the synthetic `lp2-k1`
+public key from `entitlement-receipt-vectors-v2.json`), binds it with the
+real `config::bind_plan`, and activates the synthetic LP2 receipt — the
+plan becomes `Active`. The same receipt against a `plan.json` with empty
+keys is refused. Commands run with
+`export PATH=/home/romeshh/.cargo/bin:$PATH` and `scripts/cargo-local.sh`:
+
+- `cargo test -p linchpin-share-server --locked --test it generated_plan_json_with_lp2_key_accepts_and_empty_keys_refuse` — 1 passed, 0 failed.
+- `cargo test -p linchpin-share-server --locked --test it` — 111 passed, 0 failed.
+- `cargo fmt -p linchpin-share-server --check` — clean.
+- `python3 -m unittest discover -s deploy/compose/tests` — 46 passed.

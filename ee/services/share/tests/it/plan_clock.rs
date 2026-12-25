@@ -1,5 +1,6 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use linchpin_share_server::clock::ManualClock;
+use linchpin_share_server::config::bind_plan;
 use linchpin_share_server::store::{PlanStatus, Store};
 use serde_json::Value;
 use std::sync::Arc;
@@ -117,5 +118,37 @@ fn annual_bundle_activation_survives_restart_and_expires() -> Result<(), Box<dyn
     assert_eq!(store.plan_status(deployment, lookup).expect("observe"), PlanStatus::Active);
     clock.advance(expiry - now);
     assert_eq!(store.plan_status(deployment, lookup).expect("observe"), PlanStatus::Expired);
+    Ok(())
+}
+
+#[test]
+fn generated_plan_json_with_lp2_key_accepts_and_empty_keys_refuse() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../../../linchpin/contracts/firm-apps/fixtures/entitlement-receipt-vectors-v2.json"))?;
+    let vector = &fixture["vectors"][0];
+    let deployment = vector["installation_id"].as_str().ok_or("missing deployment")?;
+    let receipt = vector["token"].as_str().ok_or("missing receipt")?;
+    let now = vector["now"].as_i64().ok_or("missing time")?;
+    let key = fixture["keys"]["lp2-k1"].as_str().ok_or("missing key")?;
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("share.sqlite");
+    let clock = Arc::new(ManualClock::new(now));
+    let store = Store::open_database(&db, clock.clone()).expect("open synthetic store");
+    store.provision_free_plan(deployment).expect("provision");
+    // Shape written by desktop-setup.py: deployment_id plus lp2- keys only.
+    let config = dir.path().join("plan.json");
+    std::fs::write(&config, format!("{{\"deployment_id\": \"{deployment}\", \"keys\": {{\"lp2-k1\": \"{key}\"}}}}"))?;
+    let bound = bind_plan(store, &config)?;
+    assert_eq!(
+        bound.activate_bound_plan_before(receipt, std::time::Instant::now() + std::time::Duration::from_secs(2)).expect("activate"),
+        PlanStatus::Active
+    );
+    // The old setup wrote empty keys: the same receipt must be refused.
+    let empty = dir.path().join("plan-empty.json");
+    std::fs::write(&empty, format!("{{\"deployment_id\": \"{deployment}\", \"keys\": {{}}}}"))?;
+    let refused =
+        bind_plan(Store::open_database(&dir.path().join("other.sqlite"), clock).expect("open synthetic store"), &empty).expect("bind empty plan");
+    refused.provision_free_plan(deployment).expect("provision");
+    assert!(refused.activate_bound_plan_before(receipt, std::time::Instant::now() + std::time::Duration::from_secs(2)).is_err());
     Ok(())
 }
