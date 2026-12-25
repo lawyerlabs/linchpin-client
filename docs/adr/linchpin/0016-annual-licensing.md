@@ -4,6 +4,7 @@
 operator decided on 2026-12-14 and 2026-12-15 and the design merged for
 #301–#306 and #311; Decision 7 is implemented in #321. It authorizes no live
 payment, credentials, email, issuance or deployment.
+[ADR 0029](0029-licence-sales.md) amends decisions 1 and 5 for sales.
 
 **Issues:** Tracker #245 (internal);
 #311 (internal) (receipt fetch).
