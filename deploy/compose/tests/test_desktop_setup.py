@@ -105,6 +105,7 @@ class EmailSettingTests(unittest.TestCase):
 
     def configure(self, **settings):
         desktop_setup.configure({"hostname": self.HOST, **settings})
+        desktop_setup.publish_app_settings()
         return json.loads((desktop_setup.AUTH / "auth.json").read_text())["email_delivery"]
 
     def test_missing_relay_is_refused_unless_email_is_off(self):
@@ -163,6 +164,22 @@ class EmailSettingTests(unittest.TestCase):
         path.write_text(json.dumps({key: value for key, value in created.items() if key != "staff_proxy"}))
         self.configure()
         self.assertEqual(json.loads(path.read_text()), created)
+
+    def test_a_running_app_does_not_see_the_settings_of_a_new_installation_early(self):
+        app, new = desktop_setup.APP / "app.json", {"hostname": self.HOST, "email": "disabled"}
+        desktop_setup.configure(new)
+        desktop_setup.update_app(share={"public_origin": "x"})
+        self.assertFalse(app.exists())
+        # Setup stopped here and runs again. It keeps the settings that it already has.
+        desktop_setup.configure(new)
+        self.assertFalse(app.exists())
+        desktop_setup.publish_app_settings()
+        published = json.loads(app.read_text())
+        self.assertEqual((published["share"], published["expected_hostname"]), ({"public_origin": "x"}, self.HOST))
+        # An installation that is complete changes in place.
+        desktop_setup.update_app(plan={})
+        self.assertEqual(json.loads(app.read_text()), {**published, "plan": {}})
+        self.assertEqual([path.name for path in desktop_setup.APP.glob("app.json*")], ["app.json"])
 
     def test_no_listener_is_on_the_address_that_tailscale_opens(self):
         # Tailscale passes each port of a userspace device to 127.0.0.1.
