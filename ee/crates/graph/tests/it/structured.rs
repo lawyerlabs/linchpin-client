@@ -64,6 +64,60 @@ fn ics_without_vevent_is_rejected() {
 }
 
 #[test]
+fn ics_valarm_properties_do_not_leak_into_event() {
+    let mut g = Graph::new();
+    ingest_ics(
+        &mut g,
+        "alarm.ics",
+        b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nSUMMARY:Real\nBEGIN:VALARM\nSUMMARY:Leaked\nDTSTART:20200101T000000Z\nATTENDEE:mailto:leak@example.com\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR\n",
+    )
+    .unwrap();
+    assert_eq!(g.events().len(), 1);
+    assert_eq!(g.events().values().next().unwrap().label, "Real");
+    assert!(!g.entities().values().any(|e| e.name == "leak@example.com"));
+}
+
+#[test]
+fn ics_timezone_subcomponents_do_not_supply_event_properties() {
+    let mut g = Graph::new();
+    let bytes = b"BEGIN:VCALENDAR\nBEGIN:VTIMEZONE\nTZID:Synthetic/Zone\nBEGIN:STANDARD\nDTSTART:20000101T000000\nEND:STANDARD\nEND:VTIMEZONE\nBEGIN:VEVENT\nDTSTART;TZID=Synthetic/Zone:20250310T100000\nSUMMARY:Zoned\nEND:VEVENT\nEND:VCALENDAR\n";
+    ingest_ics(&mut g, "zoned.ics", bytes).unwrap();
+    assert!(g.events().is_empty());
+    assert!(g.abstentions().iter().any(|a| a.what == "Zoned" && a.reason == AbstentionReason::Unparseable));
+}
+
+#[test]
+fn ics_malformed_boundaries_reject_without_mutation() {
+    for bytes in [
+        &b"BEGIN:VEVENT\nDTSTART:20250310T100000Z\nEND:VEVENT\n"[..], // no VCALENDAR
+        b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nEND:VCALENDAR\n", // unclosed VEVENT / mismatched
+        b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nBEGIN:VEVENT\nEND:VEVENT\nEND:VEVENT\nEND:VCALENDAR\n", // nested VEVENT
+        b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nBEGIN:VTODO\nEND:VTODO\nEND:VEVENT\nEND:VCALENDAR\n", // unsupported nested component
+        b"BEGIN:VCALENDAR\nEND:VEVENT\nEND:VCALENDAR\n", // stray END
+        b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nEND:VEVENT\n", // unclosed VCALENDAR
+        b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nEND:VEVENT\nEND:VCALENDAR\nBEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250311T100000Z\nEND:VEVENT\nEND:VCALENDAR\n", // second top-level calendar after close (stack validation still accepts? no: reject duplicate root)
+    ] {
+        let mut g = Graph::new();
+        assert!(ingest_ics(&mut g, "bad.ics", bytes).is_err(), "{bytes:?}");
+        assert!(g.sources().is_empty() && g.events().is_empty() && g.entities().is_empty() && g.abstentions().is_empty());
+    }
+}
+
+#[test]
+fn vcf_nested_and_unclosed_reject_without_mutation() {
+    for bytes in [
+        &b"BEGIN:VCARD\nFN:Alice\nBEGIN:VCARD\nFN:Leaked\nEND:VCARD\nEND:VCARD\n"[..],
+        b"BEGIN:VCARD\nFN:Alice\n",                        // unclosed
+        b"END:VCARD\n",                                    // stray
+        b"FN:Outside\nBEGIN:VCARD\nFN:Alice\nEND:VCARD\n", // property outside card
+    ] {
+        let mut g = Graph::new();
+        assert!(ingest_vcf(&mut g, "bad.vcf", bytes).is_err(), "{bytes:?}");
+        assert!(g.sources().is_empty() && g.entities().is_empty());
+    }
+}
+
+#[test]
 fn vcf_cards_become_parties_and_contact_cards() {
     let mut g = Graph::new();
     let (src, cards) = ingest_vcf(&mut g, "contacts.vcf", &fixture("contacts.vcf")).unwrap();
@@ -236,4 +290,170 @@ fn email_less_same_name_cards_stay_separate_and_ambiguous() {
     assert_eq!(cards.len(), 2);
     assert_eq!(g.entities().values().filter(|e| e.type_name == "party" && e.name == "Alex Smith").count(), 2);
     assert!(linchpin_graph::resolve::ambiguous_names(&g).iter().any(|(alias, ids)| alias == "alex smith" && ids.len() == 2));
+}
+
+#[test]
+fn malformed_colonless_line_after_valid_component_fails_closed() {
+    let mut g = Graph::new();
+    ingest_ics(&mut g, "seed.ics", b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nSUMMARY:Seed\nEND:VEVENT\nEND:VCALENDAR\n").unwrap();
+    let before = g.clone();
+    assert!(
+        ingest_ics(
+            &mut g,
+            "bad.ics",
+            b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250311T100000Z\nSUMMARY:Ok\nEND:VEVENT\nGARBAGE LINE\nEND:VCALENDAR\n"
+        )
+        .is_err()
+    );
+    assert_eq!(g, before);
+    // vCard variant
+    assert!(ingest_vcf(&mut g, "bad.vcf", b"BEGIN:VCARD\nFN:Alice\nEMAIL:alice@example.com\nNO COLON\nEND:VCARD\n").is_err());
+    assert_eq!(g, before);
+}
+
+#[test]
+fn duplicate_singletons_rejected_and_graph_unchanged() {
+    let mut g = Graph::new();
+    ingest_ics(&mut g, "seed.ics", b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nSUMMARY:Seed\nEND:VEVENT\nEND:VCALENDAR\n").unwrap();
+    let before = g.clone();
+    for bytes in [
+        b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nDTSTART:20250310T100000Z\nEND:VEVENT\nEND:VCALENDAR\n".as_slice(),
+        b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nDTEND:20250311T100000Z\nDTEND:20250312T100000Z\nEND:VEVENT\nEND:VCALENDAR\n",
+        b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nSUMMARY:One\nSUMMARY:Two\nEND:VEVENT\nEND:VCALENDAR\n",
+        b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nORGANIZER:mailto:a@example.com\nORGANIZER:mailto:b@example.com\nEND:VEVENT\nEND:VCALENDAR\n",
+    ] {
+        assert!(ingest_ics(&mut g, "dup.ics", bytes).is_err(), "{bytes:?}");
+        assert_eq!(g, before);
+    }
+    assert!(ingest_vcf(&mut g, "dup.vcf", b"BEGIN:VCARD\nFN:Alice\nFN:Alice Again\nEMAIL:alice@example.com\nEND:VCARD\n").is_err());
+    assert_eq!(g, before);
+}
+
+#[test]
+fn malformed_tzid_and_quoted_attendee_headers_rejected_graph_unchanged() {
+    let mut g = Graph::new();
+    ingest_ics(&mut g, "seed.ics", b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nSUMMARY:Seed\nEND:VEVENT\nEND:VCALENDAR\n").unwrap();
+    let before = g.clone();
+    // Each would evade the TZID abstention or mis-split if the header
+    // were split naively at the first `:`/`;`.
+    for bad in [
+        b"DTSTART;TZID =Synthetic/Zone:20250310T100000".as_slice(),
+        b"DTSTART; TZID=Synthetic/Zone:20250310T100000",
+        b"DTSTART;TZID=:20250310T100000",
+        b"DTSTART;TZID=\"Synthetic/Zone:20250310T100000",
+        b"DTSTART;TZID=Synthetic\"/Zone\":20250310T100000",
+        b"DTSTART;=Synthetic/Zone:20250310T100000",
+        b"DTSTART :20250310T100000Z",
+    ] {
+        let bytes = [&b"BEGIN:VCALENDAR\nBEGIN:VEVENT\n"[..], bad, b"\nSUMMARY:Zoned\nEND:VEVENT\nEND:VCALENDAR\n"].concat();
+        assert!(ingest_ics(&mut g, "bad.ics", &bytes).is_err(), "{bad:?}");
+        assert_eq!(g, before);
+    }
+    // Text outside the quotes of a quoted parameter value is ambiguous.
+    for bad in [b"ATTENDEE;CN=\"a\"b:mailto:a@example.com".as_slice(), b"ATTENDEE;CN=\"Alice:mailto:a@example.com"] {
+        let bytes = [&b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\n"[..], bad, b"\nEND:VEVENT\nEND:VCALENDAR\n"].concat();
+        assert!(ingest_ics(&mut g, "bad.ics", &bytes).is_err(), "{bad:?}");
+        assert_eq!(g, before);
+    }
+    let ambiguous = b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nATTENDEE;CN=a:b:mailto:a@example.com\nEND:VEVENT\nEND:VCALENDAR\n";
+    assert!(ingest_ics(&mut g, "ambiguous.ics", ambiguous).is_err());
+    assert_eq!(g, before);
+    let boundary_params = b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nEND;X=1:VEVENT\nEND:VCALENDAR\n";
+    assert!(ingest_ics(&mut g, "boundary.ics", boundary_params).is_err());
+    assert_eq!(g, before);
+    let ambiguous_summary =
+        b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nSUMMARY;X-URL=http://host:8080/path:Text\nEND:VEVENT\nEND:VCALENDAR\n";
+    assert!(ingest_ics(&mut g, "summary.ics", ambiguous_summary).is_err());
+    assert_eq!(g, before);
+    // Grouped fields are unsupported rather than silently omitted, even
+    // when a separate ungrouped property would otherwise anchor the card.
+    assert!(ingest_vcf(&mut g, "grouped.vcf", b"BEGIN:VCARD\nitem1.FN:Alice\nitem1.EMAIL:alice@example.com\nEND:VCARD\n").is_err());
+    assert_eq!(g, before);
+    assert!(ingest_vcf(&mut g, "mixed.vcf", b"BEGIN:VCARD\nFN:Alice\nitem1.EMAIL:alice@example.com\nEND:VCARD\n").is_err());
+    assert_eq!(g, before);
+    for bytes in [
+        b"BEGIN:VCARD\nFN;ENCODING=QUOTED-PRINTABLE:Alice=20Example\nEND:VCARD\n".as_slice(),
+        b"BEGIN:VCARD\nFN;CHARSET=ISO-8859-1:Alice\nEND:VCARD\n",
+        b"BEGIN:VCARD\nFN:Alice\\qExample\nEND:VCARD\n",
+        b"BEGIN:VCARD\nFN:Alice\nEMAIL:b:mailto:a@example.com\nEND:VCARD\n",
+        b"BEGIN:VCARD\nFN:Alice\nEMAIL:\nEND:VCARD\n",
+    ] {
+        assert!(ingest_vcf(&mut g, "unsupported.vcf", bytes).is_err());
+        assert_eq!(g, before);
+    }
+}
+
+#[test]
+fn mismatched_date_value_type_is_held_instead_of_guessed() {
+    for line in ["DTSTART;VALUE=DATE:20250310T100000Z", "DTSTART;VALUE=DATE-TIME:20250310"] {
+        let mut g = Graph::new();
+        let input = format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\n{line}\nSUMMARY:Synthetic\nEND:VEVENT\nEND:VCALENDAR\n");
+        ingest_ics(&mut g, "mismatch.ics", input.as_bytes()).unwrap();
+        assert!(g.events().is_empty());
+        assert!(g.abstentions().iter().any(|a| a.reason == AbstentionReason::Unparseable));
+    }
+}
+
+#[test]
+fn invalid_or_incompatible_end_is_held() {
+    for (start, end) in [
+        ("20250310", "20250309"),
+        ("20250310", "20250311T100000Z"),
+        ("20250310T100000Z", "20250310"),
+        ("20250310T100000Z", "20250310T090000Z"),
+        ("20250310T100000Z", "20250310T110000"),
+        ("20250310", "not-a-date"),
+    ] {
+        let mut g = Graph::new();
+        let input = format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:{start}\nDTEND:{end}\nSUMMARY:Synthetic\nEND:VEVENT\nEND:VCALENDAR\n");
+        ingest_ics(&mut g, "invalid-end.ics", input.as_bytes()).unwrap();
+        assert!(g.events().is_empty());
+        assert!(g.abstentions().iter().any(|a| a.reason == AbstentionReason::Unparseable));
+    }
+}
+
+#[test]
+fn vcard_without_usable_fn_or_email_rejected() {
+    let mut g = Graph::new();
+    for bytes in [b"BEGIN:VCARD\nTEL:+1\nEND:VCARD\n".as_slice(), b"BEGIN:VCARD\nFN:  \nEMAIL:\nEND:VCARD\n", b"BEGIN:VCARD\nFN:\nEND:VCARD\n"] {
+        assert!(ingest_vcf(&mut g, "noanchor.vcf", bytes).is_err(), "{bytes:?}");
+        assert!(g.sources().is_empty() && g.entities().is_empty());
+    }
+    // Email-only card anchors on the EMAIL line, not line 1.
+    let (_, cards) = ingest_vcf(&mut g, "emailonly.vcf", b"BEGIN:VCARD\nEMAIL:solo@example.com\nEND:VCARD\n").unwrap();
+    assert_eq!(cards[0].mention.locator, Locator::Lines { start: 2, end: 2 });
+}
+
+#[test]
+fn oversized_input_rejected() {
+    let mut g = Graph::new();
+    let mut bytes = b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nSUMMARY:".to_vec();
+    bytes.extend(std::iter::repeat_n(b'x', 1024 * 1024));
+    bytes.extend_from_slice(b"\nEND:VEVENT\nEND:VCALENDAR\n");
+    assert!(ingest_ics(&mut g, "big.ics", &bytes).is_err());
+    assert!(g.sources().is_empty());
+}
+
+#[test]
+fn multiple_emails_and_attendees_preserved() {
+    let mut g = Graph::new();
+    ingest_ics(&mut g, "multi.ics", b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nSUMMARY:Multi\nATTENDEE:mailto:a@example.com\nATTENDEE:mailto:b@example.com\nEND:VEVENT\nEND:VCALENDAR\n").unwrap();
+    assert!(g.entities().values().any(|e| e.name == "a@example.com"));
+    assert!(g.entities().values().any(|e| e.name == "b@example.com"));
+    let (_, cards) = ingest_vcf(&mut g, "multi.vcf", b"BEGIN:VCARD\nFN:Multi\nEMAIL:a@example.com\nEMAIL:b@example.com\nEND:VCARD\n").unwrap();
+    assert_eq!(cards[0].addresses, vec!["a@example.com".to_owned(), "b@example.com".to_owned()]);
+}
+
+#[test]
+fn unsupported_calendar_component_rejected() {
+    let mut g = Graph::new();
+    assert!(
+        ingest_ics(
+            &mut g,
+            "todo.ics",
+            b"BEGIN:VCALENDAR\nBEGIN:VTODO\nSUMMARY:Todo\nEND:VTODO\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nEND:VEVENT\nEND:VCALENDAR\n"
+        )
+        .is_err()
+    );
+    assert!(g.sources().is_empty());
 }
