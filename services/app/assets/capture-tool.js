@@ -123,6 +123,8 @@ export function mountRecorder(tool, shell) {
     if (closed || !busy) return;
     const message = error?.name === 'NotAllowedError'
       ? 'Microphone access was denied. Allow access in your browser and try again.'
+      : error?.status === 507
+      ? 'Your storage for recordings is full. Delete recordings that you do not need, then try again.'
       : recording
         ? 'Recording stopped, because Linchpin could not save more of it. Your recordings has the part that was saved.'
         : 'Recording could not start. Check your microphone and connection, then try again.';

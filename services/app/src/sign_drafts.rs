@@ -11,6 +11,8 @@
 //! - One process at a time holds exclusive ownership of `<state_dir>/lock`.
 //! - One `Mutex<()>` serialises `create`, `save`, `delete`, and each
 //!   check-then-remove in `sweep_expired`. Reads are lock-free.
+//! - A summary of each draft stays in memory, so a list opens no PDF. The state
+//!   lock makes this process the only writer. `open` and each sweep rebuild it.
 //!
 //! Drafts are not part of the backup (operator decision, ADR 0017 consequences).
 
@@ -19,6 +21,7 @@ use linchpin_sealed_store::{
     remove_leftovers, sync_dir,
 };
 use sha2::{Digest as _, Sha256};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -26,7 +29,11 @@ use zeroize::{Zeroize as _, Zeroizing};
 
 const PDF_LIMIT: usize = 10 * 1024 * 1024;
 const PACKAGE_LIMIT: usize = 16 * 1024 * 1024;
+/// Live drafts of one owner, as stored. A new draft is refused at this size; a saved draft can still grow.
+const OWNER_LIMIT: u64 = 500 * 1024 * 1024;
 const RETENTION_SECS: i64 = 30 * 24 * 60 * 60;
+/// The longest title that the Sign page accepts.
+const TITLE_CHARS: usize = 255;
 const KEY_FILE: &str = "draft.key";
 const DRAFTS_DIR: &str = "drafts";
 
@@ -53,6 +60,8 @@ pub enum DraftError {
     Corrupt,
     /// Encrypted record on disk or about to be written exceeds MAX_RECORD bytes.
     RecordTooLarge,
+    /// The owner's live drafts already use `OWNER_LIMIT`.
+    StorageFull,
     /// `owner` or `actor` is empty, exceeds 64 bytes, or contains invalid characters.
     OwnerActorInvalid,
     /// A pending or accepted submission prevents this operation.
@@ -77,6 +86,7 @@ impl fmt::Display for DraftError {
             Self::BadKey(why) => write!(f, "draft key: {why}"),
             Self::Corrupt => f.write_str("draft record is corrupt"),
             Self::RecordTooLarge => f.write_str("encrypted draft record exceeds maximum allowed size"),
+            Self::StorageFull => f.write_str("draft storage of this owner is full"),
             Self::OwnerActorInvalid => f.write_str("owner or actor is empty, too long, or contains invalid characters"),
             Self::SubmissionLocked => f.write_str("draft has a pending or accepted submission"),
             Self::SubmissionConflict => f.write_str("draft revision or submission does not match"),
@@ -304,6 +314,8 @@ pub struct DraftSummary {
     pub submission: Option<Submission>,
     /// The request title the person entered; `None` when the package has none.
     pub title: Option<String>,
+    /// Size of the encrypted record.
+    pub stored_bytes: u64,
 }
 
 /// Draft store rooted at a state directory. Clock is injectable for tests.
@@ -317,6 +329,8 @@ pub struct DraftStore {
     _lock: StateLock,
     /// Serialises mutations: create, save, delete, sweep check-then-remove.
     mu: Mutex<()>,
+    /// What `list` shows, by draft ID. Taken only for a moment, never during file access.
+    index: Mutex<BTreeMap<String, DraftSummary>>,
 }
 
 impl fmt::Debug for DraftStore {
@@ -346,7 +360,8 @@ impl DraftStore {
         let key = load_or_create_key(&state_dir.join(KEY_FILE), state_dir)?;
         let cipher = Cipher::new(&key);
 
-        let store = Self { dir: drafts_dir, state_dir: state_dir.to_owned(), cipher, clock, _lock: lock, mu: Mutex::new(()) };
+        let store =
+            Self { dir: drafts_dir, state_dir: state_dir.to_owned(), cipher, clock, _lock: lock, mu: Mutex::new(()), index: Mutex::default() };
 
         // Clean up leftover temp files from previous crashed writes.
         remove_leftovers(&store.state_dir, ".tmp-key-")?;
@@ -363,6 +378,9 @@ impl DraftStore {
         validate_principal(actor)?;
         check_limits(&pdf, &package)?;
         let _guard = self.lock();
+        if self.list(&[owner])?.iter().map(|d| d.stored_bytes).sum::<u64>() >= OWNER_LIMIT {
+            return Err(DraftError::StorageFull);
+        }
         let id = new_id()?;
         let now = (self.clock)();
         let draft = Draft {
@@ -640,31 +658,13 @@ impl DraftStore {
 
     /// IDs with an active submission: OutcomeUnknown, Accepted, InProgress or Completed.
     pub fn active_submissions(&self) -> Result<Vec<String>, DraftError> {
-        let mut out = Vec::new();
-        for entry in std::fs::read_dir(&self.dir).map_err(io)? {
-            let entry = entry.map_err(io)?;
-            let file_name = entry.file_name();
-            let stem = match file_name.to_str().and_then(|n| n.strip_suffix(".bin")) {
-                Some(s) => s,
-                None => continue,
-            };
-            if check_id(stem).is_err() {
-                continue;
-            }
-            let draft = match self.read(stem) {
-                Ok(d) => d,
-                Err(DraftError::NotFound) | Err(DraftError::InvalidId) | Err(DraftError::Corrupt) | Err(DraftError::RecordTooLarge) => continue,
-                Err(e) => return Err(e),
-            };
-            if matches!(
-                draft.submission.as_ref().map(|s| s.status),
+        let active = |d: &&DraftSummary| {
+            matches!(
+                d.submission.as_ref().map(|s| s.status),
                 Some(SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted | SubmissionStatus::InProgress | SubmissionStatus::Completed)
-            ) {
-                out.push(stem.to_owned());
-            }
-        }
-        out.sort();
-        Ok(out)
+            )
+        };
+        Ok(self.index().values().filter(active).filter(|d| !self.is_past(d.saved_at)).map(|d| d.id.clone()).collect())
     }
 
     fn transition(
@@ -729,54 +729,9 @@ impl DraftStore {
         Ok(draft)
     }
 
-    /// Lists live drafts whose owner is in `owners`. No PDF is returned.
+    /// Lists live drafts whose owner is in `owners`, by ID. Reads no file.
     pub fn list(&self, owners: &[&str]) -> Result<Vec<DraftSummary>, DraftError> {
-        let mut out = Vec::new();
-        for entry in std::fs::read_dir(&self.dir).map_err(io)? {
-            let entry = entry.map_err(io)?;
-            let name = entry.file_name();
-            let name_str = match name.to_str() {
-                Some(n) => n,
-                None => continue,
-            };
-            // Skip non-.bin files and temp files.
-            let stem = match name_str.strip_suffix(".bin") {
-                Some(s) => s,
-                None => continue,
-            };
-            // Skip invalid IDs (temp files, etc.) without an error.
-            if check_id(stem).is_err() {
-                continue;
-            }
-            let draft = match self.read(stem) {
-                Ok(d) => d,
-                // NotFound: expired or absent race — skip silently.
-                Err(DraftError::NotFound) => continue,
-                // Invalid ID: already filtered above, but keep for safety.
-                Err(DraftError::InvalidId) => continue,
-                // Corrupt or oversized: log and skip; do NOT delete automatically.
-                Err(DraftError::Corrupt) | Err(DraftError::RecordTooLarge) => {
-                    log::warn!("sign draft {stem}: corrupt or oversized record, skipping");
-                    continue;
-                }
-                // Real I/O error: propagate.
-                Err(e) => return Err(e),
-            };
-            if owners.contains(&draft.owner.as_str()) {
-                let title = draft.package.get("title").and_then(|title| title.as_str()).map(str::trim).filter(|title| !title.is_empty());
-                out.push(DraftSummary {
-                    title: title.map(str::to_owned),
-                    id: draft.id,
-                    owner: draft.owner,
-                    last_actor: draft.last_actor,
-                    saved_at: draft.saved_at,
-                    revision: draft.revision,
-                    submission: draft.submission,
-                });
-            }
-        }
-        out.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(out)
+        Ok(self.index().values().filter(|d| owners.contains(&d.owner.as_str()) && !self.is_past(d.saved_at)).cloned().collect())
     }
 
     /// Deletes an editable draft; pending and accepted submissions are retained.
@@ -805,8 +760,8 @@ impl DraftStore {
         ensure_editable(&draft)?;
         match std::fs::remove_file(self.path(id)) {
             Ok(()) => {
-                sync_dir(&self.dir)?;
-                Ok(())
+                self.index().remove(id);
+                Ok(sync_dir(&self.dir)?)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(DraftError::NotFound),
             Err(e) => Err(io(e)),
@@ -832,18 +787,14 @@ impl DraftStore {
             }
             // Re-check expiry under the lock right before removal.
             let _guard = self.lock();
-            let expired = match self.read_raw_locked(stem) {
-                Ok(d) => should_sweep(&d, (self.clock)().timestamp()),
-                Err(DraftError::NotFound) => false,
-                Err(DraftError::Corrupt) | Err(DraftError::RecordTooLarge) => false,
-                Err(e) => return Err(e),
-            };
+            let expired = self.reindex(stem)?.is_some_and(|d| should_sweep(&d, (self.clock)().timestamp()));
             if expired {
                 match std::fs::remove_file(entry.path()) {
                     Ok(()) => removed += 1,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => return Err(io(e)),
                 }
+                self.index().remove(stem);
             }
             drop(_guard);
         }
@@ -860,7 +811,35 @@ impl DraftStore {
     }
 
     fn is_expired(&self, d: &Draft) -> bool {
-        (self.clock)().timestamp() - d.saved_at.timestamp() >= RETENTION_SECS
+        self.is_past(d.saved_at)
+    }
+
+    fn is_past(&self, saved_at: chrono::DateTime<chrono::Utc>) -> bool {
+        (self.clock)().timestamp() - saved_at.timestamp() >= RETENTION_SECS
+    }
+
+    fn index(&self) -> MutexGuard<'_, BTreeMap<String, DraftSummary>> {
+        self.index.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Makes the index agree with the file of one draft. Caller MUST hold `self.mu`.
+    fn reindex(&self, id: &str) -> Result<Option<Draft>, DraftError> {
+        match self.read_raw_locked(id) {
+            Ok(draft) => {
+                let bytes = std::fs::metadata(self.path(id)).map_err(io)?.len();
+                self.index().insert(id.to_owned(), summary(&draft, bytes));
+                Ok(Some(draft))
+            }
+            Err(e @ (DraftError::NotFound | DraftError::Corrupt | DraftError::RecordTooLarge)) => {
+                self.index().remove(id);
+                // Do NOT delete a corrupt or oversized record automatically.
+                if e != DraftError::NotFound {
+                    log::warn!("sign draft {id}: corrupt or oversized record, skipping");
+                }
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Acquires the mutation lock, recovering from a poison without panicking.
@@ -893,21 +872,24 @@ impl DraftStore {
     fn write(&self, draft: &Draft) -> Result<(), DraftError> {
         let plain = Zeroizing::new(serde_json::to_vec(draft).map_err(|_| DraftError::Corrupt)?);
         // Reject records the normal read path cannot deserialize (for example, excessively nested packages).
-        let _: Draft = serde_json::from_slice(&plain).map_err(|_| DraftError::Corrupt)?;
+        let stored = parse(&plain)?;
         let record = self.cipher.seal(&plain, draft.id.as_bytes())?;
         if record.len() > MAX_RECORD {
             // Refuse to write: a record this large would be unreadable on the next read.
             return Err(DraftError::RecordTooLarge);
         }
-        Ok(atomic_write(&self.dir, &self.path(&draft.id), &record)?)
+        if let Err(e) = atomic_write(&self.dir, &self.path(&draft.id), &record) {
+            // The rename can succeed before the error, so ask the file.
+            let _ = self.reindex(&draft.id);
+            return Err(e.into());
+        }
+        self.index().insert(draft.id.clone(), summary(&stored, record.len() as u64));
+        Ok(())
     }
 
     fn open_record(&self, id: &str, blob: &[u8]) -> Result<Draft, DraftError> {
         let plain = self.cipher.open(blob, id.as_bytes())?;
-        let mut draft: Draft = serde_json::from_slice(&plain).map_err(|_| DraftError::Corrupt)?;
-        if let Some(sub) = &mut draft.submission {
-            migrate_ledger(sub);
-        }
+        let draft = parse(&plain)?;
         if draft.id != id {
             return Err(DraftError::Corrupt);
         }
@@ -916,6 +898,29 @@ impl DraftStore {
 }
 
 // --- free functions ---
+
+fn parse(plain: &[u8]) -> Result<Draft, DraftError> {
+    let mut draft: Draft = serde_json::from_slice(plain).map_err(|_| DraftError::Corrupt)?;
+    if let Some(sub) = &mut draft.submission {
+        migrate_ledger(sub);
+    }
+    Ok(draft)
+}
+
+fn summary(draft: &Draft, stored_bytes: u64) -> DraftSummary {
+    let title = draft.package.get("title").and_then(|title| title.as_str()).map(str::trim).filter(|title| !title.is_empty());
+    DraftSummary {
+        // The package is not validated here, and the summary stays in memory.
+        title: title.map(|title| title.chars().take(TITLE_CHARS).collect()),
+        id: draft.id.clone(),
+        owner: draft.owner.clone(),
+        last_actor: draft.last_actor.clone(),
+        saved_at: draft.saved_at,
+        revision: draft.revision.clone(),
+        submission: draft.submission.clone(),
+        stored_bytes,
+    }
+}
 
 fn should_sweep(draft: &Draft, now: i64) -> bool {
     match &draft.submission {
@@ -1088,5 +1093,37 @@ mod tests {
         assert!(dir.join("drafts").join(format!("{}.bin", d.id)).exists());
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn full_owner_can_save_but_not_create() {
+        let (dir, a, b) = (tempfile::tempdir().unwrap(), "a", "b");
+        let store = DraftStore::open(&dir.path().join("sign")).unwrap();
+        let create = |owner| store.create(owner, a, b"%PDF".to_vec(), serde_json::json!({}));
+        let d = create(a).unwrap();
+        store.index().get_mut(&d.id).unwrap().stored_bytes = OWNER_LIMIT;
+        assert_eq!(create(a).unwrap_err(), DraftError::StorageFull);
+        create(b).unwrap();
+        store.save(&d.id, a, b"%PDF".to_vec(), serde_json::json!({})).unwrap();
+        create(a).unwrap();
+        store.index().get_mut(&d.id).unwrap().stored_bytes = OWNER_LIMIT;
+        store.delete(&d.id).unwrap();
+        create(a).unwrap();
+    }
+
+    #[test]
+    fn list_is_rebuilt_from_the_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sign");
+        let store = DraftStore::open(&path).unwrap();
+        for owner in ["a", "a", "b"] {
+            store.create(owner, owner, b"%PDF".to_vec(), serde_json::json!({ "title": " Lease " })).unwrap();
+        }
+        let before = store.list(&["a", "b"]).unwrap();
+        assert!(before.len() == 3 && before[0].title.as_deref() == Some("Lease"));
+        for d in &before {
+            assert_eq!(d.stored_bytes, std::fs::metadata(store.path(&d.id)).unwrap().len());
+        }
+        drop(store);
+        assert_eq!(DraftStore::open(&path).unwrap().list(&["a", "b"]).unwrap(), before);
     }
 }

@@ -83,6 +83,7 @@ fn store_error(e: DraftError) -> Fault {
         DraftError::SubmissionConflict => api_error(StatusCode::CONFLICT, "stale_draft"),
         DraftError::SubmissionLocked => api_error(StatusCode::CONFLICT, "outcome_unknown"),
         DraftError::PdfTooLarge | DraftError::PackageTooLarge | DraftError::RecordTooLarge => api_error(StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
+        DraftError::StorageFull => api_error(StatusCode::INSUFFICIENT_STORAGE, "storage_full"),
         DraftError::InvalidId | DraftError::OwnerActorInvalid => return invalid(),
         _ => api_error(StatusCode::SERVICE_UNAVAILABLE, "disconnected"),
     })
