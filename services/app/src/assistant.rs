@@ -43,6 +43,7 @@ use linchpin_auth_client::entitlement::ModuleId;
 
 pub const POLICY_REVISION: &str = "assistant-p1";
 const TOKEN_TTL_SECS: u64 = 15 * 60;
+const MAX_SOURCE_ID_BYTES: usize = 64;
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
 const MODEL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -221,6 +222,20 @@ async fn assistant_entitled(state: &AppState, assistant: &AssistantState, sessio
     }
 }
 
+/// The checks both assistant endpoints start with. Returns the assistant and the signed-in user ID.
+async fn admit(state: &AppState, headers: &HeaderMap) -> Result<(Arc<AssistantState>, String), Box<Response>> {
+    let refuse = |reason| Err(Box::new(reason_response(reason)));
+    let Some(assistant) = state.assistant.clone() else { return refuse("not_entitled") };
+    if !exact_origin(headers, &state.expected_hostname) {
+        return refuse("forbidden_origin");
+    }
+    let (user_id, session) = assistant_identity(state, headers).await?;
+    if matches!(assistant.mode, AssistantMode::Disabled) || !assistant_entitled(state, &assistant, session).await {
+        return refuse("not_entitled");
+    }
+    Ok((assistant, user_id))
+}
+
 fn exact_origin(headers: &HeaderMap, host: &str) -> bool {
     let mut values = headers.get_all(header::ORIGIN).iter();
     let Some(value) = values.next() else { return false };
@@ -256,29 +271,17 @@ fn new_token() -> String {
 // ── preflight ──────────────────────────────────────────────────────────────
 
 pub async fn preflight(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let Some(assistant) = state.assistant.clone() else {
-        return reason_response("not_entitled");
-    };
-    if !exact_origin(&headers, &state.expected_hostname) {
-        return reason_response("forbidden_origin");
-    }
-    let (user_id, session) = match assistant_identity(&state, &headers).await {
-        Ok(pair) => pair,
+    let (assistant, user_id) = match admit(&state, &headers).await {
+        Ok(admitted) => admitted,
         Err(r) => return *r,
     };
-    if matches!(assistant.mode, AssistantMode::Disabled) {
-        return reason_response("not_entitled");
-    }
-    if !assistant_entitled(&state, &assistant, session).await {
-        return reason_response("not_entitled");
-    }
     let Some(value) = parse_strict(&body, &["source_ids"]) else {
         return reason_response("invalid_request");
     };
     let Some(source_ids) = string_array(value.get("source_ids")) else {
         return reason_response("invalid_request");
     };
-    if source_ids.len() > linchpin_assistant::MAX_SOURCES {
+    if source_ids.len() > linchpin_assistant::MAX_SOURCES || source_ids.iter().any(|id| id.len() > MAX_SOURCE_ID_BYTES) {
         return reason_response("invalid_request");
     }
     let mut sources = Vec::new();
@@ -305,11 +308,11 @@ pub async fn preflight(State(state): State<AppState>, headers: HeaderMap, body: 
         }
     }
     let token = new_token();
-    assistant
-        .tokens
-        .lock()
-        .unwrap()
-        .insert(token.clone(), Binding { user_id, source_ids, versions, notices: binding_notices, issued_at: now_secs() });
+    let now = now_secs();
+    let mut tokens = assistant.tokens.lock().unwrap();
+    tokens.retain(|_, binding| now.saturating_sub(binding.issued_at) <= TOKEN_TTL_SECS);
+    tokens.insert(token.clone(), Binding { user_id, source_ids, versions, notices: binding_notices, issued_at: now });
+    drop(tokens);
     json_response(
         StatusCode::OK,
         json!({
@@ -328,22 +331,10 @@ pub async fn preflight(State(state): State<AppState>, headers: HeaderMap, body: 
 // ── runs ───────────────────────────────────────────────────────────────────
 
 pub async fn runs(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let Some(assistant) = state.assistant.clone() else {
-        return reason_response("not_entitled");
-    };
-    if !exact_origin(&headers, &state.expected_hostname) {
-        return reason_response("forbidden_origin");
-    }
-    let (user_id, session) = match assistant_identity(&state, &headers).await {
-        Ok(pair) => pair,
+    let (assistant, user_id) = match admit(&state, &headers).await {
+        Ok(admitted) => admitted,
         Err(r) => return *r,
     };
-    if matches!(assistant.mode, AssistantMode::Disabled) {
-        return reason_response("not_entitled");
-    }
-    if !assistant_entitled(&state, &assistant, session).await {
-        return reason_response("not_entitled");
-    }
     let Some(value) = parse_strict(&body, &["preflight_token", "policy_revision", "source_ids", "question"]) else {
         return reason_response("invalid_request");
     };
@@ -392,7 +383,13 @@ pub async fn runs(State(state): State<AppState>, headers: HeaderMap, body: Bytes
     match &assistant.mode {
         AssistantMode::Disabled => reason_response("not_entitled"),
         AssistantMode::Mock => mock_run(question, &resolved, &binding),
-        AssistantMode::Loopback { client } => loopback_run(client, question, &resolved, &binding),
+        // The model call blocks for up to its read timeout, so it must not hold a server thread.
+        AssistantMode::Loopback { client } => {
+            let (client, question) = (client.clone(), question.to_owned());
+            tokio::task::spawn_blocking(move || loopback_run(&client, &question, &resolved, &binding))
+                .await
+                .unwrap_or_else(|_| reason_response("internal"))
+        }
     }
 }
 

@@ -23,6 +23,8 @@ const MAX_CHUNK_BYTES: usize = 2 * 1024 * 1024;
 const MAX_WEBM_PARTS: i64 = 600;
 const MAX_WEBM_PART_SECONDS: usize = 180;
 const MAX_RECORDING_BYTES: i64 = 256 * 1024 * 1024;
+/// Audio of one person. A recording is refused at this size, but one in progress can finish.
+const MAX_PERSON_BYTES: i64 = 5 * 1024 * 1024 * 1024;
 /// A recording that receives no audio for this long has lost its browser.
 const ABANDONED_AFTER_DAYS: f64 = 0.5;
 const MISSING_PART: &str = "[Part of this recording could not be transcribed.]";
@@ -95,13 +97,18 @@ impl Store {
         }
     }
 
-    fn start_session(&self, id: &str, now: &str, require_complete_upload: bool, webm: bool) -> Result<(), String> {
+    /// `false` when this person's storage is full. A recording in progress counts as its largest
+    /// size, and one without parts has no audio left.
+    fn start_session(&self, id: &str, now: &str, require_complete_upload: bool, webm: bool) -> Result<bool, String> {
         self.conn()
             .execute(
-                "INSERT INTO sessions (id, started_at, updated_at, status, webm, needs_count) VALUES (?1, ?2, ?2, 'recording', ?3, ?4)",
-                params![id, now, webm, require_complete_upload || webm],
+                "INSERT INTO sessions (id, started_at, updated_at, status, webm, needs_count)
+                 SELECT ?1, ?2, ?2, 'recording', ?3, ?4 WHERE ?6 > (
+                     SELECT COALESCE(SUM(CASE WHEN status = 'recording' THEN ?5 ELSE size_bytes END), 0) FROM sessions
+                     WHERE status = 'recording' OR EXISTS (SELECT 1 FROM chunks WHERE session_id = sessions.id))",
+                params![id, now, webm, require_complete_upload || webm, MAX_RECORDING_BYTES, MAX_PERSON_BYTES],
             )
-            .map(drop)
+            .map(|inserted| inserted == 1)
             .map_err(text)
     }
 
@@ -565,7 +572,8 @@ async fn start(Extension(s): Extension<CaptureSession>, Query(query): Query<Star
     }
     let id = format!("{:032x}", u128::from_be_bytes(raw));
     on_storage_thread(move || match s.store.start_session(&id, &now, query.require_complete_upload, query.webm) {
-        Ok(()) => (StatusCode::CREATED, axum::Json(serde_json::json!({"id": id, "status": "recording"}))).into_response(),
+        Ok(true) => (StatusCode::CREATED, axum::Json(serde_json::json!({"id": id, "status": "recording"}))).into_response(),
+        Ok(false) => (StatusCode::INSUFFICIENT_STORAGE, "storage for recordings is full").into_response(),
         Err(_) => storage_error(),
     })
     .await
@@ -1326,17 +1334,45 @@ mod tests {
     }
 
     #[test]
+    fn full_storage_refuses_a_new_recording() {
+        let (_dir, store) = tmp_store();
+        let start = |id: &str| store.start_session(id, "2026-12-21T00:00:00Z", true, false).unwrap();
+        recorded(&store, "s1", false, &[b"abc"]);
+        store.complete_upload("s1", 1).unwrap();
+        stop_and_transcribe(&store, "s1", "2026-12-21T00:01:00Z").unwrap();
+        store.conn().execute("UPDATE sessions SET size_bytes = ?1", [MAX_PERSON_BYTES]).unwrap();
+        assert!(!start("s2"));
+        // Expired audio keeps its row and its words, but uses no storage.
+        store.delete_audio("s1", false).unwrap();
+        // A recording in progress can still grow to its limit.
+        for n in 0..MAX_PERSON_BYTES / MAX_RECORDING_BYTES {
+            assert!(start(&format!("open{n}")));
+        }
+        assert!(!start("s2"));
+        assert!(store.mark_consent("open0", "2026-12-21T00:00:01Z").unwrap().is_some());
+        assert!(store.add_chunk("open0", 0, b"abc", 100, "2026-12-21T00:00:30Z").unwrap());
+    }
+
+    /// Tries until `step` gives a value. The limit is long, because the worker waits for the disk
+    /// and other tests can keep the disk busy.
+    fn wait_for<T>(mut step: impl FnMut() -> Option<T>) -> T {
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            if let Some(value) = step() {
+                return value;
+            }
+            assert!(std::time::Instant::now() < limit, "the capture worker took too long");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[test]
     fn work_continues_after_a_restart_and_trial_data_is_refused() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path().join("capture");
         let open = || {
             // The worker lets go of the folder a moment after the last handle closes.
-            (0..100)
-                .find_map(|_| {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                    Capture::with_transcriber(&root, Arc::new(TestTranscriber)).map_err(|e| assert!(e.contains("in use"), "{e}")).ok()
-                })
-                .unwrap()
+            wait_for(|| Capture::with_transcriber(&root, Arc::new(TestTranscriber)).map_err(|e| assert!(e.contains("in use"), "{e}")).ok())
         };
         let first = open();
         let session = first.session("person").unwrap();
@@ -1347,18 +1383,12 @@ mod tests {
         drop((first, session));
         let second = open();
         let store = second.session("person").unwrap().store;
-        let done = (0..250).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            store.get_transcript("s1").unwrap().is_some()
-        });
-        assert!(done && status(&store, "s1") == "done");
+        wait_for(|| store.get_transcript("s1").unwrap());
+        assert_eq!(status(&store, "s1"), "done");
         drop((second, store));
         let person = people(&root.join("staff")).unwrap().remove(0);
         fs::write(person.join(TRIAL_DATABASE), b"").unwrap();
-        let refused = (0..100).find_map(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            Capture::with_transcriber(&root, Arc::new(TestTranscriber)).err().filter(|e| !e.contains("in use"))
-        });
-        assert!(refused.unwrap().contains("not encrypted"));
+        let refused = wait_for(|| Capture::with_transcriber(&root, Arc::new(TestTranscriber)).err().filter(|e| !e.contains("in use")));
+        assert!(refused.contains("not encrypted"));
     }
 }

@@ -9,6 +9,7 @@
 
 use linchpin_app::{
     config::Config,
+    firm_sign::lower_hex,
     people::{Members, ShareManagement, ShareManagementClient},
     router,
 };
@@ -132,7 +133,7 @@ fn main() -> ExitCode {
         Ok(s) => s.trim().to_owned(),
         Err(_) => return fail("service credential file is not valid UTF-8"),
     };
-    if !is_hex64(&cred_str) {
+    if !lower_hex(&cred_str, 64) {
         return fail("service credential must be 64 lowercase hex characters");
     }
     let credential = Secret::from_string(cred_str.clone());
@@ -522,7 +523,7 @@ fn load_auth_trust(path: Option<&std::path::Path>) -> std::io::Result<Trust> {
 fn read_cred(path: &std::path::Path) -> std::io::Result<Secret> {
     let bytes = read_bounded(path, 256)?;
     let s = std::str::from_utf8(&bytes).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "not valid UTF-8"))?.trim().to_owned();
-    if !is_hex64(&s) {
+    if !lower_hex(&s, 64) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "must be 64 lowercase hex characters"));
     }
     Ok(Secret::from_string(s))
@@ -542,10 +543,6 @@ fn read_bounded(path: &std::path::Path, limit: u64) -> std::io::Result<Vec<u8>> 
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "file too large"));
     }
     Ok(buf)
-}
-
-fn is_hex64(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[cfg(test)]

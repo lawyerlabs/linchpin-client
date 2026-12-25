@@ -145,6 +145,8 @@ draft or submission owner as the target's `auth_user_id`.
   accepted Send remove the PDF; nothing recovers it.
 - Each draft records its owner and the last actor. Limits: 10 MiB PDF,
   16 MiB JSON, the canonical package rules Signing already enforces.
+- One owner's live drafts can use 500 MiB. At that size a new draft is
+  refused, but a stored draft can still be saved.
 
 ### Send and recovery
 

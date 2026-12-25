@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Candidate only; build from a clean, reviewed repository-root context.
-FROM docker.io/library/golang@sha256:5de7c99eb78ca5e515a4c340235d0955ec5964a5071c492c15503d7c267da473 AS build
+FROM docker.io/library/golang@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 AS build
 ARG TARGETARCH
 RUN test "$TARGETARCH" = amd64
 WORKDIR /src

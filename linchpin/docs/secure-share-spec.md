@@ -179,7 +179,7 @@ Rate-limit the public surface by client IP: by default 120 requests a minute for
 | `POST /api/v1/shares` | Create an uncommitted share: `{share_id, idempotency_key, header, link_proof, open_proof, expires_in_secs, read_once}` |
 | `PUT /api/v1/shares/{id}/objects/{i}/parts/{p}` | Upload one part of an object (rules below) |
 | `POST /api/v1/shares/{id}/commit` | `{idempotency_key}`. Checks that every object is complete and has its declared size, then makes the share readable. |
-| `GET /api/v1/shares` | The caller's own shares: ID, created, expiry, read-once, size, state, and each open with its time and IP. No content. |
+| `GET /api/v1/shares` | The caller's own shares: ID, created, expiry, read-once, size, state, and the newest 50 opens with their time and IP. No content. |
 | `DELETE /api/v1/shares/{id}` | Deletes the caller's own share and its ciphertext |
 
 Idempotency:

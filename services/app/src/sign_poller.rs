@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::{
-    firm_sign::{ArtifactKind, EnvelopeState, FirmError, FirmForward, SignerStatus},
+    firm_sign::{ArtifactKind, EnvelopeState, FirmError, FirmForward, Settled, SignerStatus},
     sign_drafts::{
         DraftStore, LedgerKind, LedgerOutcome, LedgerSlot, SendSnapshot, SignerProgress, SignerState, SubmissionOutcome, SubmissionStatus,
     },
@@ -55,31 +55,26 @@ fn poll_submission(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, mail: 
     let snapshot = snapshot.clone();
     let request_id = sub.request_id.clone();
     match sub.status {
-        SubmissionStatus::OutcomeUnknown => poll_outcome_unknown(drafts, firm, id, &draft.owner, &request_id, sub.body_hash),
+        SubmissionStatus::OutcomeUnknown => {
+            poll_outcome_unknown(drafts, firm, id, &draft.owner, &request_id, sub.body_hash);
+            Ok((0, 0))
+        }
         SubmissionStatus::Accepted | SubmissionStatus::InProgress => poll_in_progress(drafts, firm, mail, id, &draft.owner, &request_id, &snapshot),
         SubmissionStatus::Completed => poll_completed(drafts, firm, mail, id, &draft.owner, &request_id, &snapshot),
         _ => Ok((0, 0)),
     }
 }
 
-fn poll_outcome_unknown(
-    drafts: &Arc<DraftStore>,
-    firm: &Arc<dyn FirmForward>,
-    id: &str,
-    owner: &str,
-    request_id: &str,
-    body_hash: [u8; 32],
-) -> Result<(usize, usize), ()> {
-    let reply = match firm.send(crate::firm_sign::Request {
+fn poll_outcome_unknown(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, id: &str, owner: &str, request_id: &str, body_hash: [u8; 32]) {
+    let Ok(reply) = firm.send(crate::firm_sign::Request {
         method: crate::firm_sign::Method::Get,
         submission_id: request_id,
         user_id: owner,
         body: &[],
         owner_id: None,
         actor_id: None,
-    }) {
-        Ok(r) => r,
-        Err(_) => return Ok((0, 0)),
+    }) else {
+        return;
     };
     #[derive(serde::Deserialize)]
     struct Wire {
@@ -88,34 +83,17 @@ fn poll_outcome_unknown(
         status: Option<String>,
         reason: Option<String>,
     }
-    let Ok(wire) = serde_json::from_slice::<Wire>(&reply.body) else { return Ok((0, 0)) };
+    let Ok(wire) = serde_json::from_slice::<Wire>(&reply.body) else { return };
     let hash: String = body_hash.iter().map(|n| format!("{n:02x}")).collect();
     if wire.request_id.as_deref() != Some(request_id) || wire.snapshot_sha256.as_deref() != Some(hash.as_str()) {
-        return Ok((0, 0));
+        return;
     }
-    let outcome = match (reply.status, wire.status.as_deref(), wire.reason.as_deref()) {
-        (200, Some("send_accepted"), Some("")) => Some(SubmissionOutcome::Accepted { request_id: request_id.to_owned(), body_hash }),
-        (429, Some("rejected"), Some("allowance_exhausted")) => Some(SubmissionOutcome::Rejected),
-        (
-            400 | 409 | 413 | 415,
-            Some("rejected"),
-            Some(
-                "invalid_request"
-                | "invalid_package"
-                | "not_canonical"
-                | "invalid_pdf"
-                | "pdf_hash_mismatch"
-                | "pdf_too_large"
-                | "destination_mismatch"
-                | "unsupported_media_type",
-            ),
-        ) => Some(SubmissionOutcome::Rejected),
-        _ => None,
+    let outcome = match crate::firm_sign::settled(reply.status, wire.status.as_deref(), wire.reason.as_deref()) {
+        Some(Settled::Accepted) => SubmissionOutcome::Accepted { request_id: request_id.to_owned(), body_hash },
+        Some(Settled::AllowanceExhausted | Settled::Rejected) => SubmissionOutcome::Rejected,
+        None => return,
     };
-    if let Some(outcome) = outcome {
-        let _ = drafts.resolve_submission(id, owner, request_id, outcome);
-    }
-    Ok((0, 0))
+    let _ = drafts.resolve_submission(id, owner, request_id, outcome);
 }
 
 fn ledger_has(drafts: &DraftStore, id: &str, kind: LedgerKind, slot: LedgerSlot) -> bool {
@@ -192,11 +170,8 @@ fn poll_in_progress(
         if ledger_has(drafts, id, LedgerKind::Invitation, slot) {
             continue;
         }
-        let link = match firm.recipient_link(request_id, owner, r.id) {
-            Ok(l) => l,
-            Err(FirmError::NotYourTurn) => continue,
-            Err(_) => continue,
-        };
+        // An error includes "not this signer's turn yet"; the next poll tries again.
+        let Ok(link) = firm.recipient_link(request_id, owner, r.id) else { continue };
         if drafts.reserve_ledger_entry(id, owner, request_id, LedgerKind::Invitation, slot).is_err() {
             continue;
         }

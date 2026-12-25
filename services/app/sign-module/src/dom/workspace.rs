@@ -453,6 +453,10 @@ impl Workspace {
                 }
                 _ => self.page.say("Save outcome is unknown. Check Drafts before trying again."),
             },
+            Ok((507, _)) => {
+                self.save_uncertain.set(false);
+                self.page.say("Draft not saved. Your storage for drafts is full. Delete drafts that you do not need, then save again.");
+            }
             _ => self.page.say("Draft was not confirmed saved. Check Drafts before trying again."),
         }
         self.busy(false);

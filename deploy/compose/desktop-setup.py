@@ -248,6 +248,7 @@ def confirm_new():
 
 
 def guide():
+    licence_keys()  # A wrong value stops setup here, before anything changes.
     confirm_new()
     print("Connecting to Tailscale.\nDevice 1 of 2: the staff device. Only your firm's tailnet can open it.", flush=True)
     settings = {"hostname": wait_for_tailnet()}
@@ -268,6 +269,7 @@ def guide():
     if share_host:
         configure_share(share_host)
     configure_hosted(sign=bool(share_host))
+    publish_app_settings()
 
     print("\nSetup is complete. Start Linchpin with this command:\n  docker compose up -d")
     if configured:
@@ -332,9 +334,21 @@ def check(value):
     return candidate
 
 
+def app_settings():
+    """The app's settings. During a new installation, they are in a pending file until setup is complete."""
+    pending = APP / "app.json.pending"
+    return pending if pending.is_file() else APP / "app.json"
+
+
+def publish_app_settings():
+    """An app that already runs reads its settings once. It must not see them before Share is in them."""
+    if (settings := app_settings()).suffix == ".pending":
+        settings.replace(APP / "app.json")
+
+
 def configure(settings):
     auth_config = AUTH / "auth.json"
-    app_config = APP / "app.json"
+    app_config = app_settings()
     host = settings["hostname"]
     if not re.fullmatch(r"[a-z0-9-]+\.[a-z0-9-]+\.ts\.net", host):
         sys.exit("Expected the enrolled node's .ts.net DNS name.")
@@ -408,7 +422,7 @@ def configure(settings):
         if "mail" in wanted["sign"]:
             remove_old_passwords(APP, wanted["sign"]["mail"])
     else:
-        write_json(app_config, {
+        write_json(APP / "app.json.pending", {
             "listen": f"{LOOPBACK}:7000",
             "auth_origin": AUTH_ORIGIN,
             "auth_ca_file": "/instance/config/ca.pem",
@@ -422,7 +436,7 @@ def configure(settings):
 
 def update_app(**blocks):
     """Add these blocks to the app's configuration. Keep every setting that it already has."""
-    path = APP / "app.json"
+    path = app_settings()
     current = json.loads(path.read_text())
     wanted = {**blocks, **current}
     if wanted != current:
@@ -458,6 +472,19 @@ def credential(path, audience, installation):
 def configure_share(host):
     if not re.fullmatch(r"[a-z0-9-]+\.[a-z0-9-]+\.ts\.net", host):
         sys.exit("Expected the Share device's .ts.net DNS name.")
+    # Share takes LP2 and LM1 receipts, and the key ID names the type, so it gets every key.
+    new = licence_keys()
+    plan_path = SHARE / "plan.json"
+    saved = {}
+    if plan_path.is_file():
+        try:
+            saved = json.loads(plan_path.read_bytes())["keys"]
+        except (ValueError, KeyError, TypeError):
+            saved = None
+        if not isinstance(saved, dict):
+            sys.exit("Share's plan.json is damaged, and setup did not change it. Restore it from a backup, "
+                     "or ask Linchpin.")
+    keys = {**saved, **new}
     origin = f"https://{host}"
     public_url = SHARE / "public-url"
     if public_url.is_file() and public_url.read_text() != origin:
@@ -474,7 +501,7 @@ def configure_share(host):
     manage, staff = "linchpin:share:management", "linchpin:share:staff"
     binding = {"auth_origin": AUTH_ORIGIN, "auth_installation_id": auth, "product_installation_id": share}
     manage_file = credential(SHARE / "manage.credential", manage, share)
-    write_json(SHARE / "plan.json", {"deployment_id": ids["deployment_id"], "keys": {}})
+    write_json(plan_path, {"deployment_id": ids["deployment_id"], "keys": keys})
     write_json(SHARE / "plan-management.json",
                {**binding, "listen": f"{LOOPBACK}:8097", "service_credential_file": manage_file})
     write_json(SHARE / "senders.json", {**binding, "listen": f"{LOOPBACK}:8098", "binding_firm_id": "firm",
@@ -517,10 +544,22 @@ def public_keys(name, decode):
     return keys
 
 
+def decode_receipt_key(key):
+    """Base64url without padding, as strict as the services: they refuse any other spelling of the same bytes."""
+    raw = base64.urlsafe_b64decode(key + "=")
+    if base64.urlsafe_b64encode(raw).rstrip(b"=").decode() != key:
+        raise ValueError("not base64url without padding")
+    return raw
+
+
+def licence_keys():
+    """The public keys of licence receipts."""
+    return public_keys("LINCHPIN_LICENCE_KEYS", decode_receipt_key)
+
+
 def configure_plugins():
     """Set up External Plugins and Draft. They do nothing until an administrator activates them."""
-    # The keys of licence receipts are base64url without padding.
-    keys = public_keys("LINCHPIN_LICENCE_KEYS", lambda key: base64.b64decode(key + "=", altchars=b"-_", validate=True))
+    keys = licence_keys()
     ids = identifiers()
     plugins, draft = ids["plugins_installation_id"], ids["draft_installation_id"]
     auth = (APP / "auth-installation-id").read_text().strip()
@@ -600,7 +639,7 @@ def configure_hosted(sign=True):
     """Connect to Linchpin's hosted services, if .env names them: licensing for the plugins, and Sign."""
     licence_origin, sign_origin = (os.environ.get(name, "").strip().rstrip("/")
                                    for name in ("LINCHPIN_LICENCE_ORIGIN", "LINCHPIN_SIGN_ORIGIN"))
-    path = APP / "app.json"
+    path = app_settings()
     current = json.loads(path.read_text())
     if not licence_origin and not sign_origin:
         if "licence" not in current:

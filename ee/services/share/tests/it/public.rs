@@ -442,3 +442,23 @@ async fn hostile_public_requests_are_refused_and_change_nothing() {
     assert_eq!(event_kinds(&h), ["enrolled", "share_created", "share_committed"], "nothing changed");
     claimed(&h, &s).await;
 }
+
+#[tokio::test]
+async fn many_opens_of_one_share_keep_the_list_short() {
+    let h = harness();
+    let d = new_device(&h).await;
+    let s = Sample::reusable(&[10]);
+    create(&h, &d, &s).await;
+    upload_all(&h, &d, &s).await;
+    commit(&h, &d, &s).await;
+    for _ in 0..59 {
+        claimed(&h, &s).await;
+    }
+    let newest = claimed(&h, &s).await;
+    assert_eq!(complete(&h, &s, &newest).await.status, StatusCode::NO_CONTENT);
+    let shares = list(&h, &d).await.json();
+    let opens = shares["shares"][0]["opens"].as_array().unwrap().clone();
+    assert_eq!(opens.len(), 50);
+    assert_eq!(opens[49]["completed"], true, "the newest open stays, in time order");
+    assert_eq!(event_kinds(&h).iter().filter(|kind| *kind == "share_claimed").count(), 60, "the history keeps every open");
+}

@@ -105,6 +105,7 @@ class EmailSettingTests(unittest.TestCase):
 
     def configure(self, **settings):
         desktop_setup.configure({"hostname": self.HOST, **settings})
+        desktop_setup.publish_app_settings()
         return json.loads((desktop_setup.AUTH / "auth.json").read_text())["email_delivery"]
 
     def test_missing_relay_is_refused_unless_email_is_off(self):
@@ -163,6 +164,22 @@ class EmailSettingTests(unittest.TestCase):
         path.write_text(json.dumps({key: value for key, value in created.items() if key != "staff_proxy"}))
         self.configure()
         self.assertEqual(json.loads(path.read_text()), created)
+
+    def test_a_running_app_does_not_see_the_settings_of_a_new_installation_early(self):
+        app, new = desktop_setup.APP / "app.json", {"hostname": self.HOST, "email": "disabled"}
+        desktop_setup.configure(new)
+        desktop_setup.update_app(share={"public_origin": "x"})
+        self.assertFalse(app.exists())
+        # Setup stopped here and runs again. It keeps the settings that it already has.
+        desktop_setup.configure(new)
+        self.assertFalse(app.exists())
+        desktop_setup.publish_app_settings()
+        published = json.loads(app.read_text())
+        self.assertEqual((published["share"], published["expected_hostname"]), ({"public_origin": "x"}, self.HOST))
+        # An installation that is complete changes in place.
+        desktop_setup.update_app(plan={})
+        self.assertEqual(json.loads(app.read_text()), {**published, "plan": {}})
+        self.assertEqual([path.name for path in desktop_setup.APP.glob("app.json*")], ["app.json"])
 
     def test_no_listener_is_on_the_address_that_tailscale_opens(self):
         # Tailscale passes each port of a userspace device to 127.0.0.1.
@@ -311,6 +328,74 @@ class ShareAndSignTests(unittest.TestCase):
         self.assertEqual(self.app()["plugins"]["catalogue"],
                          {"url": "https://licence.example.invalid/v1/plugins/catalogue", "keys": {"c1": key}})
         self.assertNotIn("firm_origin", self.app()["sign"])
+
+    def share(self, **environment):
+        with mock.patch.dict(desktop_setup.os.environ, environment):
+            desktop_setup.configure_share(self.HOST)
+        return json.loads((desktop_setup.SHARE / "plan.json").read_text())
+
+    def test_first_setup_writes_share_keys_from_env(self):
+        key = "A" * 42 + "E"
+        plan = self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{key}")
+        self.assertEqual(plan["keys"], {"lp2-a": key})
+        self.assertEqual(plan["deployment_id"], desktop_setup.identifiers()["deployment_id"])
+
+    def test_second_run_repairs_empty_keys(self):
+        self.assertEqual(self.share(LINCHPIN_LICENCE_KEYS="")["keys"], {})
+        key = "A" * 42 + "E"
+        self.assertEqual(self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{key}")["keys"], {"lp2-a": key})
+
+    def test_later_run_without_keys_keeps_saved_keys(self):
+        key = "A" * 42 + "E"
+        self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{key}")
+        self.assertEqual(self.share(LINCHPIN_LICENCE_KEYS="")["keys"], {"lp2-a": key})
+
+    def test_malformed_key_stops_before_any_change(self):
+        key = "A" * 42 + "E"
+        self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{key}")
+        files = {path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}
+        with self.assertRaises(SystemExit):
+            self.share(LINCHPIN_LICENCE_KEYS="lp2-a:AAAA")
+        self.assertEqual({path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}, files)
+
+    def test_both_licence_key_types_go_to_share(self):
+        key = "A" * 42 + "E"
+        plan = self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{key}, lm1-a:{key}")
+        self.assertEqual(plan["keys"], {"lp2-a": key, "lm1-a": key})
+
+    def test_keys_that_share_refuses_are_refused_by_both_services(self):
+        # "+" and "/" are not base64url. "B" leaves bits set after the last byte.
+        for wrong in ("+" + "A" * 42, "/" + "A" * 42, "A" * 42 + "B"):
+            for configure in (self.plugins, self.share):
+                with self.subTest(key=wrong, service=configure.__name__), self.assertRaises(SystemExit):
+                    configure(LINCHPIN_LICENCE_KEYS=f"lp2-a:{wrong}")
+
+    def test_a_new_value_keeps_the_other_saved_keys(self):
+        first, second = "A" * 42 + "E", "A" * 42 + "I"
+        self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{first}, lm1-a:{first}")
+        plan = self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{second}, lp2-b:{second}")
+        self.assertEqual(plan["keys"], {"lp2-a": second, "lm1-a": first, "lp2-b": second})
+
+    def test_a_damaged_plan_file_stops_setup_and_stays(self):
+        path = desktop_setup.SHARE / "plan.json"
+        for damaged in (b"{", b"\xff", b"[]", b'{"keys": []}', b"{}"):
+            for value in ("", "lp2-a:" + "A" * 42 + "E"):
+                path.write_bytes(damaged)
+                with self.subTest(file=damaged, value=value):
+                    with self.assertRaises(SystemExit) as caught:
+                        self.share(LINCHPIN_LICENCE_KEYS=value)
+                    self.assertIn("plan.json", str(caught.exception))
+                    self.assertEqual(path.read_bytes(), damaged)
+
+    def test_guided_setup_refuses_a_wrong_key_before_any_change(self):
+        files = {path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}
+        with mock.patch.dict(desktop_setup.os.environ, {"LINCHPIN_LICENCE_KEYS": "lp2-a:AAAA"}), \
+             mock.patch("builtins.input", side_effect=AssertionError("asked a question")), \
+             mock.patch.object(desktop_setup, "confirm_new", side_effect=AssertionError("started setup")), \
+             self.assertRaises(SystemExit) as caught:
+            desktop_setup.guide()
+        self.assertIn("LINCHPIN_LICENCE_KEYS", str(caught.exception))
+        self.assertEqual({path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}, files)
 
     def test_a_repeated_run_changes_nothing(self):
         desktop_setup.configure_share(self.HOST)

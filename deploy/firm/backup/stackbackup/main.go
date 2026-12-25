@@ -212,6 +212,10 @@ func (s *stack) exists(name string) bool {
 // checkVaultKey refuses a stack that keeps the vault key outside its own folder: a backup would have
 // the saved plugin keys and the key that opens them.
 func (s *stack) checkVaultKey() error {
+	if s.exists("plugins-state/plugin-vault.key") {
+		return errors.New("data/plugins-state/plugin-vault.key is a vault key, and a backup would include it. " +
+			"Move it to a safe place outside the data folder")
+	}
 	config, err := os.ReadFile(filepath.Join(s.data, "plugins-config/plugins.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil

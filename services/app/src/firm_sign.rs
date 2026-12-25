@@ -74,7 +74,12 @@ pub fn valid_deployment(s: &str) -> bool {
 
 /// True when `s` is 32 lowercase hex characters (submission ID and Auth user ID).
 pub fn valid_hex32(s: &str) -> bool {
-    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    lower_hex(s, 32)
+}
+
+/// True when `s` is exactly `len` lowercase hex characters.
+pub fn lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Read-only preflight for the deployment's configured filing destination.
@@ -345,7 +350,7 @@ impl FirmForward for FirmSign {
         if reply.body.len() > MAX_ARTIFACT_BYTES {
             return Err(FirmError::TooLarge);
         }
-        let sha256_hex = sha.filter(|s| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).ok_or(FirmError::Unknown)?;
+        let sha256_hex = sha.filter(|s| lower_hex(s, 64)).ok_or(FirmError::Unknown)?;
         Ok(ArtifactReply { bytes: reply.body, sha256_hex })
     }
 }
@@ -381,6 +386,38 @@ fn forward_error(e: ForwardError) -> FirmError {
 }
 
 /// Lowercase hex SHA-256 of `bytes`.
+/// The final answer of the firm Sign service for one submission.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Settled {
+    Accepted,
+    AllowanceExhausted,
+    Rejected,
+}
+
+/// Reads a submission reply. The caller must first match its request ID and snapshot hash.
+/// `None` means that the outcome is still unknown.
+pub fn settled(http_status: u16, status: Option<&str>, reason: Option<&str>) -> Option<Settled> {
+    match (http_status, status, reason) {
+        (200, Some("send_accepted"), Some("")) => Some(Settled::Accepted),
+        (429, Some("rejected"), Some("allowance_exhausted")) => Some(Settled::AllowanceExhausted),
+        (
+            400 | 409 | 413 | 415,
+            Some("rejected"),
+            Some(
+                "invalid_request"
+                | "invalid_package"
+                | "not_canonical"
+                | "invalid_pdf"
+                | "pdf_hash_mismatch"
+                | "pdf_too_large"
+                | "destination_mismatch"
+                | "unsupported_media_type",
+            ),
+        ) => Some(Settled::Rejected),
+        _ => None,
+    }
+}
+
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes).iter().fold(String::with_capacity(64), |mut s, b| {

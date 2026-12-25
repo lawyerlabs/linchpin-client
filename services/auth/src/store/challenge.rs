@@ -254,14 +254,16 @@ impl Store {
         let key = Zeroizing::new(self.hmac_key.clone());
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let row = read_transaction(&tx, transaction_id)?;
-        let Some(row) = row else { return reject_verification(tx, now) };
+        // Until a request can spend an attempt, nothing limits how often it
+        // repeats, so these refusals write no audit row.
+        let Some(row) = row else { return Err(AuthError::ChallengeRejected) };
         if row.consumed || row.failed_attempts >= MAX_FAILED_ATTEMPTS || now >= row.expires_at {
-            return reject_verification(tx, now);
+            return Err(AuthError::ChallengeRejected);
         }
         // A CSRF mismatch is not a code guess: reject without spending an
         // attempt, and without saying which check failed.
         if !hmac_verify(&key, b"csrf", transaction_id, csrf_token, &row.csrf_hash)? {
-            return reject_verification(tx, now);
+            return Err(AuthError::ChallengeRejected);
         }
         if now >= row.last_sent_at + CODE_TTL {
             record_failed_attempt(&tx, transaction_id)?;
@@ -502,23 +504,32 @@ pub(crate) fn create_session(tx: &rusqlite::Transaction<'_>, key: &[u8], user_id
     Ok(Session { token, csrf_token: csrf, user_id: user_id.to_owned() })
 }
 
+/// The `(user_id, is_admin)` of a live, unrevoked session for an active member.
+fn live_session(tx: &rusqlite::Transaction<'_>, token_hash: &str, now: i64) -> Result<(String, bool), AuthError> {
+    tx.query_row(
+        "SELECT s.user_id, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id \
+         WHERE s.id = ?1 AND s.revoked = 0 AND s.absolute_expires_at > ?2 AND s.idle_expires_at > ?2 \
+         AND u.active = 1",
+        params![token_hash, now],
+        |row| Ok((row.get(0)?, row.get::<_, i64>(1)? != 0)),
+    )
+    .optional()?
+    .ok_or(AuthError::NotAuthorized)
+}
+
+fn slide_session(tx: &rusqlite::Transaction<'_>, token_hash: &str, now: i64) -> Result<(), AuthError> {
+    tx.execute("UPDATE sessions SET last_used_at = ?2, idle_expires_at = ?2 + ?3 WHERE id = ?1", params![token_hash, now, SESSION_IDLE_TTL])?;
+    Ok(())
+}
+
 /// Looks up a live session, slides the idle window, and returns `(user_id, is_admin)`.
 /// Does NOT check the CSRF token; call `authorize_session_tx` for browser paths.
 /// The slide is committed only if the caller's transaction commits.
 pub(crate) fn lookup_and_slide_session(tx: &rusqlite::Transaction<'_>, token: &str, now: i64) -> Result<(String, bool), AuthError> {
     let token_hash = sha256_hex(token.as_bytes());
-    let actor: Option<(String, bool)> = tx
-        .query_row(
-            "SELECT s.user_id, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id \
-             WHERE s.id = ?1 AND s.revoked = 0 AND s.absolute_expires_at > ?2 AND s.idle_expires_at > ?2 \
-             AND u.active = 1",
-            params![token_hash, now],
-            |row| Ok((row.get(0)?, row.get::<_, i64>(1)? != 0)),
-        )
-        .optional()?;
-    let Some((actor, is_admin)) = actor else { return Err(AuthError::NotAuthorized) };
-    tx.execute("UPDATE sessions SET last_used_at = ?2, idle_expires_at = ?2 + ?3 WHERE id = ?1", params![token_hash, now, SESSION_IDLE_TTL])?;
-    Ok((actor, is_admin))
+    let actor = live_session(tx, &token_hash, now)?;
+    slide_session(tx, &token_hash, now)?;
+    Ok(actor)
 }
 
 /// Re-authorizes a bearer session inside the caller's write transaction: a
@@ -534,22 +545,13 @@ pub(crate) fn authorize_session_tx(
     now: i64,
 ) -> Result<(String, bool), AuthError> {
     let token_hash = sha256_hex(token.as_bytes());
-    let actor: Option<(String, bool)> = tx
-        .query_row(
-            "SELECT s.user_id, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id \
-             WHERE s.id = ?1 AND s.revoked = 0 AND s.absolute_expires_at > ?2 AND s.idle_expires_at > ?2 \
-             AND u.active = 1",
-            params![token_hash, now],
-            |row| Ok((row.get(0)?, row.get::<_, i64>(1)? != 0)),
-        )
-        .optional()?;
-    let Some((actor, is_admin)) = actor else { return Err(AuthError::NotAuthorized) };
+    let actor = live_session(tx, &token_hash, now)?;
     let expected = ids::hex(&hmac_tag(key, b"session-csrf", &token_hash, "")?);
     if !csrf_ct_eq(key, csrf, &expected)? {
         return Err(AuthError::NotAuthorized);
     }
-    tx.execute("UPDATE sessions SET last_used_at = ?2, idle_expires_at = ?2 + ?3 WHERE id = ?1", params![token_hash, now, SESSION_IDLE_TTL])?;
-    Ok((actor, is_admin))
+    slide_session(tx, &token_hash, now)?;
+    Ok(actor)
 }
 
 /// Consumes a live single-use administrator recovery authorization for
@@ -620,13 +622,21 @@ fn record_failed_attempt(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<(),
 
 /// Spends one issuance against every window, refusing before any insert when
 /// any window is full. Returns false with a rejection audit ready to commit;
-/// the caller commits that audit without spending any issuance window.
+/// the caller commits that audit without spending any issuance window. An
+/// event is recorded once an hour, so repeated refusals cannot fill the disk.
 fn consume_issuance(tx: &rusqlite::Transaction<'_>, now: i64, event: &str, windows: &[(Vec<u8>, i64, i64)]) -> Result<bool, AuthError> {
     for (key, window, limit) in windows {
         let used: i64 =
             tx.query_row("SELECT COUNT(*) FROM issuance_events WHERE key = ?1 AND at > ?2", params![key, now - window], |row| row.get(0))?;
         if used >= *limit {
-            audit_code(tx, now, event, "rejected", None)?;
+            let recorded: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM audit_events WHERE at > ?1 AND event = ?2 AND outcome = 'rejected')",
+                params![now - HOUR, event],
+                |row| row.get(0),
+            )?;
+            if !recorded {
+                audit_code(tx, now, event, "rejected", None)?;
+            }
             return Ok(false);
         }
     }

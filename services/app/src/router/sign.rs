@@ -4,7 +4,7 @@ use super::{
     AppState, NOSNIFF, SignIdentity, SignState, admission_error, api_error, bounded, sign_firm_error, sign_front, sign_identity, single_header_is,
 };
 use crate::{
-    firm_sign::{self, FirmError},
+    firm_sign::{self, FirmError, Settled},
     share,
     sign_drafts::{Draft, DraftError, DraftStore, InvitationStatus, Submission, SubmissionOutcome, SubmissionStatus},
     sign_mail::{self, DeliveryOutcome},
@@ -84,6 +84,7 @@ fn store_error(e: DraftError) -> Fault {
         DraftError::SubmissionConflict => api_error(StatusCode::CONFLICT, "stale_draft"),
         DraftError::SubmissionLocked => api_error(StatusCode::CONFLICT, "outcome_unknown"),
         DraftError::PdfTooLarge | DraftError::PackageTooLarge | DraftError::RecordTooLarge => api_error(StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
+        DraftError::StorageFull => api_error(StatusCode::INSUFFICIENT_STORAGE, "storage_full"),
         DraftError::InvalidId | DraftError::OwnerActorInvalid => return invalid(),
         _ => api_error(StatusCode::SERVICE_UNAVAILABLE, "disconnected"),
     })
@@ -165,20 +166,22 @@ struct Confirm {
     destination_id: String,
 }
 
+/// The owner whose items to list: `?owner=<id>` alone, or the caller when there is no query. `None` when the query is invalid.
+fn requested_owner(uri: &axum::http::Uri, access: &Access) -> Option<String> {
+    let Some(query) = uri.query() else { return Some(access.identity.user_id.clone()) };
+    let mut fields = url::form_urlencoded::parse(query.as_bytes());
+    match (fields.next(), fields.next()) {
+        (Some((key, id)), None) if key == "owner" && firm_sign::valid_hex32(&id) => Some(id.into_owned()),
+        _ => None,
+    }
+}
+
 pub(super) async fn list(State(s): State<AppState>, headers: HeaderMap, uri: axum::http::Uri) -> Response {
     let access = match Access::open(&s, &headers, false).await {
         Ok(a) => a,
         Err(r) => return *r,
     };
-    let owner = if let Some(query) = uri.query() {
-        let mut fields = url::form_urlencoded::parse(query.as_bytes());
-        match (fields.next(), fields.next()) {
-            (Some((key, id)), None) if key == "owner" && firm_sign::valid_hex32(&id) => id.into_owned(),
-            _ => return *invalid(),
-        }
-    } else {
-        access.identity.user_id.clone()
-    };
+    let Some(owner) = requested_owner(&uri, &access) else { return *invalid() };
     run(access, move |a| {
         let id = &a.sign.installation_id;
         let op = SignOperation::DraftList;
@@ -527,24 +530,11 @@ fn classify(reply: share::Reply, sub: &Submission, post: bool) -> Known {
     if wire.request_id != Some(&sub.request_id) || wire.snapshot_sha256 != Some(&hash) {
         return Known::Unknown;
     }
-    match (reply.status, wire.status, wire.reason) {
-        (200, Some("send_accepted"), Some("")) => Known::Accepted,
-        (429, Some("rejected"), Some("allowance_exhausted")) => Known::Rejected("allowance_exhausted"),
-        (
-            400 | 409 | 413 | 415,
-            Some("rejected"),
-            Some(
-                "invalid_request"
-                | "invalid_package"
-                | "not_canonical"
-                | "invalid_pdf"
-                | "pdf_hash_mismatch"
-                | "pdf_too_large"
-                | "destination_mismatch"
-                | "unsupported_media_type",
-            ),
-        ) => Known::Rejected("rejected"),
-        _ => Known::Unknown,
+    match firm_sign::settled(reply.status, wire.status, wire.reason) {
+        Some(Settled::Accepted) => Known::Accepted,
+        Some(Settled::AllowanceExhausted) => Known::Rejected("allowance_exhausted"),
+        Some(Settled::Rejected) => Known::Rejected("rejected"),
+        None => Known::Unknown,
     }
 }
 
@@ -1120,15 +1110,7 @@ pub(super) async fn records_list(State(s): State<AppState>, headers: HeaderMap, 
         Ok(a) => a,
         Err(r) => return *r,
     };
-    let owner = if let Some(query) = uri.query() {
-        let mut fields = url::form_urlencoded::parse(query.as_bytes());
-        match (fields.next(), fields.next()) {
-            (Some((key, id)), None) if key == "owner" && firm_sign::valid_hex32(&id) => id.into_owned(),
-            _ => return *invalid(),
-        }
-    } else {
-        access.identity.user_id.clone()
-    };
+    let Some(owner) = requested_owner(&uri, &access) else { return *invalid() };
     run(access, move |a| {
         let store = record_store(&a)?;
         let id = &a.sign.installation_id;

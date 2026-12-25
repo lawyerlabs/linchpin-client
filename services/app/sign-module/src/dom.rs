@@ -152,6 +152,12 @@ fn listen(target: &EventTarget, event: &str, f: impl FnMut(Event) + 'static) -> 
     Ok(())
 }
 
+/// The page index of the page button that a delegated click hit.
+fn clicked_page(event: &Event) -> Option<usize> {
+    let target = event.target()?.dyn_into::<Element>().ok()?;
+    target.closest("button[data-page]").ok()??.get_attribute("data-page")?.parse().ok()
+}
+
 fn listen_key(target: &EventTarget, event: &str, f: impl FnMut(KeyboardEvent) + 'static) -> Result<(), JsValue> {
     let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(f);
     target.add_event_listener_with_callback(event, cb.as_ref().unchecked_ref())?;
@@ -269,13 +275,7 @@ pub fn start() -> Result<(), JsValue> {
     listen(&page.thumb_next, "click", move |_| p.step(1))?;
     let p = page.clone();
     listen(&page.page_list, "click", move |event| {
-        let index = event
-            .target()
-            .and_then(|t| t.dyn_into::<Element>().ok())
-            .and_then(|e| e.closest("button[data-page]").ok().flatten())
-            .and_then(|e| e.get_attribute("data-page"))
-            .and_then(|s| s.parse::<usize>().ok());
-        if let Some(index) = index {
+        if let Some(index) = clicked_page(&event) {
             p.select_page(index);
         }
     })?;
@@ -283,13 +283,7 @@ pub fn start() -> Result<(), JsValue> {
     // Page-number buttons in the viewer toolbar (delegated).
     let p = page.clone();
     listen(&page.page_numbers, "click", move |event| {
-        let index = event
-            .target()
-            .and_then(|t| t.dyn_into::<Element>().ok())
-            .and_then(|e| e.closest("button[data-page]").ok().flatten())
-            .and_then(|e| e.get_attribute("data-page"))
-            .and_then(|s| s.parse::<usize>().ok());
-        if let Some(index) = index {
+        if let Some(index) = clicked_page(&event) {
             p.select_page(index);
         }
     })?;
