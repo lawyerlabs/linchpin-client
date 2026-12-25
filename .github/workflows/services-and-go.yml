@@ -16,7 +16,7 @@ on:
       - "deploy/firm/release-signer/**"
       - ".github/workflows/services-and-go.yml"
   pull_request:
-    branches: [dev]
+    branches: [dev, main]
     paths:
       - "services/auth/**"
       - "crates/**"
