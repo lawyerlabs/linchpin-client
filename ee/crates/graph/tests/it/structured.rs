@@ -356,8 +356,11 @@ fn malformed_tzid_and_quoted_attendee_headers_rejected_graph_unchanged() {
         assert_eq!(g, before);
     }
     let ambiguous = b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nATTENDEE;CN=a:b:mailto:a@example.com\nEND:VEVENT\nEND:VCALENDAR\n";
-    assert!(ingest_ics(&mut g, "ambiguous.ics", ambiguous).is_err());
-    assert_eq!(g, before);
+    // The value is not a `mailto:` address: held, and no party is made of it.
+    let mut held = before.clone();
+    ingest_ics(&mut held, "ambiguous.ics", ambiguous).unwrap();
+    assert_eq!(held.entities(), before.entities());
+    assert!(held.abstentions().iter().any(|a| a.what == "ATTENDEE address"));
     let boundary_params = b"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\nEND;X=1:VEVENT\nEND:VCALENDAR\n";
     assert!(ingest_ics(&mut g, "boundary.ics", boundary_params).is_err());
     assert_eq!(g, before);
@@ -375,12 +378,13 @@ fn malformed_tzid_and_quoted_attendee_headers_rejected_graph_unchanged() {
         b"BEGIN:VCARD\nFN;ENCODING=QUOTED-PRINTABLE:Alice=20Example\nEND:VCARD\n".as_slice(),
         b"BEGIN:VCARD\nFN;CHARSET=ISO-8859-1:Alice\nEND:VCARD\n",
         b"BEGIN:VCARD\nFN:Alice\\qExample\nEND:VCARD\n",
-        b"BEGIN:VCARD\nFN:Alice\nEMAIL:b:mailto:a@example.com\nEND:VCARD\n",
-        b"BEGIN:VCARD\nFN:Alice\nEMAIL:\nEND:VCARD\n",
     ] {
         assert!(ingest_vcf(&mut g, "unsupported.vcf", bytes).is_err());
         assert_eq!(g, before);
     }
+    let (_, cards) = ingest_vcf(&mut g, "b.vcf", b"BEGIN:VCARD\nFN:Alice\nEMAIL:b:mailto:a@example.com\nEND:VCARD\n").unwrap();
+    assert!(cards[0].addresses.is_empty());
+    assert!(!g.entities().values().any(|e| e.name.contains('@')));
 }
 
 #[test]
@@ -456,4 +460,111 @@ fn unsupported_calendar_component_rejected() {
         .is_err()
     );
     assert!(g.sources().is_empty());
+}
+
+/// One synthetic event holding `lines`.
+fn event_ics(lines: &str) -> String {
+    format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20250310T100000Z\n{lines}\nEND:VEVENT\nEND:VCALENDAR\n")
+}
+
+fn parties(g: &Graph) -> Vec<&str> {
+    g.entities().values().map(|e| e.name.as_str()).collect()
+}
+
+#[test]
+fn fold_before_the_colon_is_joined_before_the_header_is_split() {
+    let mut g = Graph::new();
+    ingest_ics(&mut g, "fold.ics", event_ics("ATTENDEE;CN=\"Jane Smith\";ROLE=REQ-\n PARTICIPANT\n :mailto:jane@example.com").as_bytes()).unwrap();
+    assert_eq!(parties(&g), ["jane@example.com"]);
+    let lines: Vec<_> = g.entities().values().flat_map(|e| e.mentions.iter().map(|m| m.locator.clone())).collect();
+    assert_eq!(lines, [Locator::Lines { start: 4, end: 6 }]);
+}
+
+#[test]
+fn unquoted_space_in_a_parameter_value_is_accepted() {
+    let mut g = Graph::new();
+    ingest_ics(&mut g, "cn.ics", event_ics("ATTENDEE;CN=Jane Smith:mailto:jane@example.com").as_bytes()).unwrap();
+    assert_eq!(parties(&g), ["jane@example.com"]);
+}
+
+#[test]
+fn encoding_on_a_property_that_is_not_read_is_accepted() {
+    let mut g = Graph::new();
+    let vcf = b"BEGIN:VCARD\nFN:Alice\nPHOTO;ENCODING=b;TYPE=JPEG:AAAA\n AAAA\nNOTE;CHARSET=ISO-8859-1:x\nEMAIL:alice@example.com\nEND:VCARD\n";
+    ingest_vcf(&mut g, "photo.vcf", vcf).unwrap();
+    assert_eq!(parties(&g), ["alice@example.com"]);
+}
+
+/// A quoted-printable soft line break continues the value on a line with
+/// no leading space. That line must not become a fact of its own.
+#[test]
+fn quoted_printable_soft_break_does_not_fabricate_a_property() {
+    let mut g = Graph::new();
+    let vcf = b"BEGIN:VCARD\nFN:Alice\nNOTE;ENCODING=QUOTED-PRINTABLE:see=\nEMAIL:hidden@example.com\nEND:VCARD\n";
+    assert!(ingest_vcf(&mut g, "qp.vcf", vcf).is_err());
+    assert_eq!(g, Graph::new());
+}
+
+#[test]
+fn utf8_charset_and_quoted_altrep_on_read_text_are_accepted() {
+    let mut g = Graph::new();
+    let (_, cards) = ingest_vcf(&mut g, "cs.vcf", b"BEGIN:VCARD\nFN;LANGUAGE=en;CHARSET=UTF-8:Zo\xc3\xab\nEND:VCARD\n").unwrap();
+    assert_eq!(cards[0].name, "Zo\u{eb}");
+    for summary in ["SUMMARY;CHARSET=UTF-8:Review", "SUMMARY;ALTREP=\"cid:part1@example.com\":Review"] {
+        let mut g = Graph::new();
+        ingest_ics(&mut g, "s.ics", event_ics(summary).as_bytes()).unwrap();
+        assert_eq!(g.events().values().next().unwrap().label, "Review", "{summary}");
+    }
+    // An unquoted URI would split the value at its own colon.
+    let mut g = Graph::new();
+    assert!(ingest_ics(&mut g, "s.ics", event_ics("SUMMARY;ALTREP=cid:part1:Review").as_bytes()).is_err());
+}
+
+#[test]
+fn unsupported_calendar_address_is_held_and_the_file_is_kept() {
+    for line in ["ORGANIZER:invalid:nomail", "ATTENDEE:urn:uuid:00000000-0000-0000-0000-000000000000", "ATTENDEE:mailto:pat.o'brien@example.com"] {
+        let mut g = Graph::new();
+        let input = event_ics(&format!("{line}\nATTENDEE:mailto:ok@example.com"));
+        ingest_ics(&mut g, "a.ics", input.as_bytes()).unwrap();
+        assert_eq!(parties(&g), ["ok@example.com"], "{line}");
+        assert_eq!(g.events().len(), 1, "{line}");
+        assert!(
+            g.abstentions()
+                .iter()
+                .any(|a| a.reason == AbstentionReason::Unparseable && a.mentions.iter().any(|m| m.locator == Locator::Lines { start: 4, end: 4 })),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn unsupported_contact_address_is_held_and_the_card_is_kept() {
+    for line in ["EMAIL:", "EMAIL:pat.o'brien@example.com"] {
+        let mut g = Graph::new();
+        let vcf = format!("BEGIN:VCARD\nFN:Pat\n{line}\nEMAIL:ok@example.com\nEND:VCARD\n");
+        let (_, cards) = ingest_vcf(&mut g, "e.vcf", vcf.as_bytes()).unwrap();
+        assert_eq!(cards[0].addresses, ["ok@example.com"], "{line}");
+        assert_eq!(parties(&g), ["ok@example.com"], "{line}");
+        assert!(g.abstentions().iter().any(|a| a.reason == AbstentionReason::Unparseable), "{line}");
+        // The held line survives a save and load.
+        assert_eq!(Graph::from_json(&g.to_json().unwrap()).unwrap(), g);
+    }
+}
+
+#[test]
+fn card_with_only_an_unsupported_address_does_not_reject_the_other_cards() {
+    let mut g = Graph::new();
+    let vcf = b"BEGIN:VCARD\nEMAIL:pat.o'brien@example.com\nEND:VCARD\nBEGIN:VCARD\nEMAIL:ok@example.com\nEND:VCARD\n";
+    let (_, cards) = ingest_vcf(&mut g, "two.vcf", vcf).unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(parties(&g), ["ok@example.com"]);
+    assert!(g.abstentions().iter().any(|a| a.reason == AbstentionReason::Unparseable));
+}
+
+#[test]
+fn leading_byte_order_mark_is_ignored() {
+    let mut g = Graph::new();
+    ingest_vcf(&mut g, "bom.vcf", b"\xef\xbb\xbfBEGIN:VCARD\nEMAIL:a@example.com\nEND:VCARD\n").unwrap();
+    ingest_ics(&mut g, "bom.ics", format!("\u{feff}{}", event_ics("SUMMARY:Bom")).as_bytes()).unwrap();
+    assert_eq!(g.events().len(), 1);
 }

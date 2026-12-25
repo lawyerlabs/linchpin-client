@@ -35,7 +35,8 @@
 //! structurally) and top-level `VCARD`s are supported; other
 //! calendar components (e.g. `VTODO`, `VJOURNAL`) are rejected.
 //! Address parsing accepts only a restricted unescaped email subset;
-//! unsupported calendar address schemes are rejected.
+//! any other address or address scheme is held for review and creates
+//! no party.
 //! Input is capped at 1 MiB (the shared parser default).
 //!
 //! Facts cite [`Locator::Lines`] for ICS/VCF/CSV and
@@ -125,39 +126,51 @@ fn valid_token(s: &str) -> bool {
 }
 
 /// A parameter value is a comma list of items. Each item is either fully
-/// quoted or has no quote and no whitespace.
+/// quoted or has no quote.
 fn valid_param_value(value: &str) -> bool {
     !value.is_empty()
         && split_outside_quotes(value, b',').into_iter().all(|item| match item.strip_prefix('"') {
             Some(rest) => rest.strip_suffix('"').is_some_and(|inner| !inner.contains('"')),
-            None => !item.contains([' ', '\t', '"']),
+            None => !item.contains('"'),
         })
 }
 
-/// Unfold continuation lines (leading space or tab) and split into
-/// properties. Fail closed: a non-empty line without an unquoted `:`,
-/// a continuation with no preceding property, an empty property name,
-/// or a parameter without `=` is a parse error, never skipped.
+/// Properties this module reads. Their value encoding must be plain UTF-8.
+const READ_PROPERTIES: [&str; 9] = ["BEGIN", "END", "DTSTART", "DTEND", "SUMMARY", "ORGANIZER", "ATTENDEE", "FN", "EMAIL"];
+
+/// Join continuation lines (leading space or tab) into logical lines,
+/// each with its physical line range. Blank lines are skipped.
+fn logical_lines(text: &str) -> Result<Vec<(String, usize, usize)>, StructuredError> {
+    let mut out: Vec<(String, usize, usize)> = Vec::new();
+    for (index, raw) in text.strip_prefix('\u{feff}').unwrap_or(text).lines().enumerate() {
+        let line_no = index + 1;
+        if raw.starts_with([' ', '\t']) {
+            let Some((line, _, end)) = out.last_mut() else { return Err(StructuredError::Parse) };
+            line.push_str(&raw[1..]); // Unfolding removes exactly one leading space/tab (RFC 5545/6350).
+            *end = line_no;
+        } else if !raw.trim().is_empty() {
+            out.push((raw.to_owned(), line_no, line_no));
+        }
+    }
+    Ok(out)
+}
+
+/// Unfold, then split each logical line into a property. Fail closed: a
+/// line without an unquoted `:`, a continuation with no preceding line,
+/// an empty property name, or a parameter without `=` is a parse error,
+/// never skipped.
 ///
 /// A `;` or `:` inside a quoted parameter value does not split the
 /// line. Property names and parameter names must be nonempty ASCII
 /// letters/digits/hyphens. Grouped properties are unsupported until
 /// the shared parser can preserve their semantics. Parameter values
 /// must be nonempty. Encoded values and non-UTF-8 charsets are
-/// unsupported.
+/// unsupported on [`READ_PROPERTIES`]; other properties are never
+/// decoded, but a quoted-printable soft line break is rejected.
 fn unfold(text: &str) -> Result<Vec<Property>, StructuredError> {
     let mut out: Vec<Property> = Vec::new();
-    for (index, raw) in text.lines().enumerate() {
-        let line_no = index + 1;
-        if raw.starts_with([' ', '\t']) {
-            let Some(last) = out.last_mut() else { return Err(StructuredError::Parse) };
-            last.value.push_str(&raw[1..]); // Unfolding removes exactly one leading space/tab (RFC 5545/6350).
-            last.end = line_no;
-            continue;
-        }
-        if raw.trim().is_empty() {
-            continue;
-        }
+    for (line, start, end) in logical_lines(text)? {
+        let raw = line.as_str();
         // Split at the first colon outside double quotes, so a quoted
         // parameter such as CN="Jane: Legal" does not become the value.
         let mut in_quotes = false;
@@ -177,19 +190,23 @@ fn unfold(text: &str) -> Result<Vec<Property>, StructuredError> {
             return Err(StructuredError::Parse);
         }
         let name = raw_name.to_ascii_uppercase();
+        let read = READ_PROPERTIES.contains(&name.as_str());
         let mut params = Vec::new();
         for part in parts {
             let Some((k, v)) = part.split_once('=') else { return Err(StructuredError::Parse) };
+            let encoded = k.eq_ignore_ascii_case("ENCODING");
             if !valid_token(k)
                 || !valid_param_value(v)
-                || k.eq_ignore_ascii_case("ENCODING")
-                || (k.eq_ignore_ascii_case("CHARSET") && !v.eq_ignore_ascii_case("UTF-8"))
+                || (read && (encoded || (k.eq_ignore_ascii_case("CHARSET") && !v.eq_ignore_ascii_case("UTF-8"))))
+                // The next physical line would be part of this value, not
+                // a property of its own.
+                || (encoded && v.trim_matches('"').eq_ignore_ascii_case("QUOTED-PRINTABLE") && value.trim_end().ends_with('='))
             {
                 return Err(StructuredError::Parse);
             }
             params.push((k.to_ascii_uppercase(), v.to_owned()));
         }
-        out.push(Property { name, params, value: value.to_owned(), start: line_no, end: line_no });
+        out.push(Property { name, params, value: value.to_owned(), start, end });
     }
     Ok(out)
 }
@@ -312,6 +329,23 @@ fn address_of(value: &str) -> Option<String> {
     Some(addr.to_lowercase())
 }
 
+/// Text properties this module reads may carry a language, a UTF-8
+/// charset (checked in [`unfold`]) and the parameters in `extra`, each once.
+fn plain_text_params(prop: &Property, extra: &[&str]) -> bool {
+    prop.params.iter().enumerate().all(|(i, (key, _))| {
+        (matches!(key.as_str(), "LANGUAGE" | "CHARSET") || extra.contains(&key.as_str())) && prop.params[..i].iter().all(|(seen, _)| seen != key)
+    })
+}
+
+/// Hold one unsupported address for review; the rest of the file is kept.
+fn hold_address(graph: &mut Graph, source: &Id, prop: &Property) {
+    graph.abstentions.push(Abstention {
+        reason: AbstentionReason::Unparseable,
+        what: format!("{} address", prop.name),
+        mentions: vec![line_mention(source, prop.start, prop.end, &prop.value)],
+    });
+}
+
 fn add_party(graph: &mut Graph, source: &Id, prop: &Property, address: &str) -> Result<(), StructuredError> {
     let _ = graph.add_entity("party", address, vec![line_mention(source, prop.start, prop.end, &prop.value)])?;
     Ok(())
@@ -420,18 +454,21 @@ fn collect_ics_events(properties: &[Property]) -> Option<Vec<Vec<Property>>> {
 fn ingest_event(graph: &mut Graph, source: &Id, props: &[Property]) -> Result<(), StructuredError> {
     // Singletons pre-validated in `ingest_ics` before staging.
     let find = |name: &str| props.iter().find(|p| p.name == name);
-    if find("SUMMARY").is_some_and(|p| p.params.len() > 1 || p.params.iter().any(|(key, _)| key != "LANGUAGE")) {
+    // ALTREP must be a quoted URI: an unquoted one splits at its own colon.
+    if find("SUMMARY")
+        .is_some_and(|p| !plain_text_params(p, &["ALTREP"]) || p.params.iter().any(|(key, value)| key == "ALTREP" && !value.starts_with('"')))
+    {
         return Err(StructuredError::Parse);
     }
     let summary = find("SUMMARY").map(|p| unescape(&p.value)).transpose()?;
     let label = summary.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "Calendar event".to_owned());
 
     for prop in props.iter().filter(|p| p.name == "ORGANIZER" || p.name == "ATTENDEE") {
-        if !prop.value.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("mailto:")) {
-            return Err(StructuredError::Parse);
+        let mailto = prop.value.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("mailto:"));
+        match address_of(&prop.value).filter(|_| mailto) {
+            Some(address) => add_party(graph, source, prop, &address)?,
+            None => hold_address(graph, source, prop),
         }
-        let address = address_of(&prop.value).ok_or(StructuredError::Parse)?;
-        add_party(graph, source, prop, &address)?;
     }
 
     let Some(start) = find("DTSTART") else {
@@ -457,8 +494,10 @@ fn ingest_event(graph: &mut Graph, source: &Id, props: &[Property]) -> Result<()
 
 /// Ingest one `.vcf` file: each card's `EMAIL` addresses become party
 /// entities keyed by lowercase address, with `FN` as an alias. Cards
-/// without an email become parties keyed by `FN`. Returns the new source
-/// id and one [`ContactCard`] per card, for [`crate::resolve::apply_contacts`].
+/// without an email become parties keyed by `FN`. An unsupported address
+/// is held for review. Returns the new source id and one [`ContactCard`]
+/// per card with a usable name or address, for
+/// [`crate::resolve::apply_contacts`].
 pub fn ingest_vcf(graph: &mut Graph, path: &str, bytes: &[u8]) -> Result<(Id, Vec<ContactCard>), StructuredError> {
     if bytes.len() > MAX_STRUCTURED_BYTES {
         return Err(StructuredError::TooLarge);
@@ -473,7 +512,7 @@ pub fn ingest_vcf(graph: &mut Graph, path: &str, bytes: &[u8]) -> Result<(Id, Ve
     let source_id = staged.add_source(Source::new(SourceKind::Contact, path, &hash_of(bytes)))?;
     let mut cards = Vec::new();
     for props in &collected {
-        cards.push(ingest_card(&mut staged, &source_id, props)?);
+        cards.extend(ingest_card(&mut staged, &source_id, props)?);
     }
     *graph = staged;
     Ok((source_id, cards))
@@ -512,25 +551,28 @@ fn collect_vcf_cards(properties: &[Property]) -> Option<Vec<Vec<Property>>> {
     Some(cards)
 }
 
-fn ingest_card(graph: &mut Graph, source: &Id, props: &[Property]) -> Result<ContactCard, StructuredError> {
+fn ingest_card(graph: &mut Graph, source: &Id, props: &[Property]) -> Result<Option<ContactCard>, StructuredError> {
     // FN singleton pre-validated in `ingest_vcf` before staging.
     let fn_prop = props.iter().find(|p| p.name == "FN");
-    if fn_prop.is_some_and(|p| p.params.len() > 1 || p.params.iter().any(|(key, _)| key != "LANGUAGE")) {
+    if fn_prop.is_some_and(|p| !plain_text_params(p, &[])) {
         return Err(StructuredError::Parse);
     }
     let name = fn_prop.map(|p| unescape(&p.value)).transpose()?.unwrap_or_default();
     let emails: Vec<&Property> = props.iter().filter(|p| p.name == "EMAIL").collect();
-    if emails.iter().any(|p| address_of(&p.value).is_none()) {
-        return Err(StructuredError::Parse);
+    for prop in emails.iter().filter(|p| address_of(&p.value).is_none()) {
+        hold_address(graph, source, prop);
     }
     let addresses: Vec<String> = emails.iter().filter_map(|p| address_of(&p.value)).collect();
     // Reject cards with neither a usable FN nor a usable EMAIL rather
     // than inventing a line-1 anchor.
-    let anchor = fn_prop
-        .filter(|_| !name.trim().is_empty())
-        .or_else(|| emails.iter().copied().find(|p| address_of(&p.value).is_some()))
-        .cloned()
-        .ok_or(StructuredError::Parse)?;
+    let anchor = fn_prop.filter(|_| !name.trim().is_empty()).or_else(|| emails.iter().copied().find(|p| address_of(&p.value).is_some()));
+    let Some(anchor) = anchor else {
+        // A card whose only address was held is skipped, not fatal.
+        if emails.iter().any(|p| !p.value.trim().is_empty()) {
+            return Ok(None);
+        }
+        return Err(StructuredError::Parse);
+    };
     let mention = line_mention(source, anchor.start, anchor.end, &anchor.value);
     if addresses.is_empty() {
         if !name.trim().is_empty() {
@@ -550,7 +592,7 @@ fn ingest_card(graph: &mut Graph, source: &Id, props: &[Property]) -> Result<Con
             }
         }
     }
-    Ok(ContactCard { name, addresses, mention })
+    Ok(Some(ContactCard { name, addresses, mention }))
 }
 
 /// One parsed CSV record, supplied by the caller. `fields` are the
