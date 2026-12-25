@@ -226,6 +226,12 @@ func TestRefusesAVaultKeyInTheBackup(t *testing.T) {
 		t.Fatalf("a refused backup left files: %v %v", files, err)
 	}
 	put(t, s, config, `{"vault_key_file": "/instance/vault-key/plugin-vault.key"}`, 0o600)
+	// The service left this key when its configuration named no other place.
+	put(t, s, "plugins-state/plugin-vault.key", "old key", 0o600)
+	fails(t, s.run([]string{"create"}), "plugins-state/plugin-vault.key")
+	if err := os.Remove(filepath.Join(s.data, "plugins-state/plugin-vault.key")); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.run([]string{"create"}); err != nil {
 		t.Fatal(err)
 	}

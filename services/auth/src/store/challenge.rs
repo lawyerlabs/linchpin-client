@@ -254,14 +254,16 @@ impl Store {
         let key = Zeroizing::new(self.hmac_key.clone());
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let row = read_transaction(&tx, transaction_id)?;
-        let Some(row) = row else { return reject_verification(tx, now) };
+        // Until a request can spend an attempt, nothing limits how often it
+        // repeats, so these refusals write no audit row.
+        let Some(row) = row else { return Err(AuthError::ChallengeRejected) };
         if row.consumed || row.failed_attempts >= MAX_FAILED_ATTEMPTS || now >= row.expires_at {
-            return reject_verification(tx, now);
+            return Err(AuthError::ChallengeRejected);
         }
         // A CSRF mismatch is not a code guess: reject without spending an
         // attempt, and without saying which check failed.
         if !hmac_verify(&key, b"csrf", transaction_id, csrf_token, &row.csrf_hash)? {
-            return reject_verification(tx, now);
+            return Err(AuthError::ChallengeRejected);
         }
         if now >= row.last_sent_at + CODE_TTL {
             record_failed_attempt(&tx, transaction_id)?;
@@ -620,13 +622,21 @@ fn record_failed_attempt(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<(),
 
 /// Spends one issuance against every window, refusing before any insert when
 /// any window is full. Returns false with a rejection audit ready to commit;
-/// the caller commits that audit without spending any issuance window.
+/// the caller commits that audit without spending any issuance window. An
+/// event is recorded once an hour, so repeated refusals cannot fill the disk.
 fn consume_issuance(tx: &rusqlite::Transaction<'_>, now: i64, event: &str, windows: &[(Vec<u8>, i64, i64)]) -> Result<bool, AuthError> {
     for (key, window, limit) in windows {
         let used: i64 =
             tx.query_row("SELECT COUNT(*) FROM issuance_events WHERE key = ?1 AND at > ?2", params![key, now - window], |row| row.get(0))?;
         if used >= *limit {
-            audit_code(tx, now, event, "rejected", None)?;
+            let recorded: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM audit_events WHERE at > ?1 AND event = ?2 AND outcome = 'rejected')",
+                params![now - HOUR, event],
+                |row| row.get(0),
+            )?;
+            if !recorded {
+                audit_code(tx, now, event, "rejected", None)?;
+            }
             return Ok(false);
         }
     }
