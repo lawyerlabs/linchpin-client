@@ -7,7 +7,7 @@ on:
       - "ee/services/ai-workflows/**"
       - ".github/workflows/ai-workflows.yml"
   pull_request:
-    branches: [dev]
+    branches: [dev, main]
     paths:
       - "ee/services/ai-workflows/**"
       - ".github/workflows/ai-workflows.yml"
