@@ -504,23 +504,32 @@ pub(crate) fn create_session(tx: &rusqlite::Transaction<'_>, key: &[u8], user_id
     Ok(Session { token, csrf_token: csrf, user_id: user_id.to_owned() })
 }
 
+/// The `(user_id, is_admin)` of a live, unrevoked session for an active member.
+fn live_session(tx: &rusqlite::Transaction<'_>, token_hash: &str, now: i64) -> Result<(String, bool), AuthError> {
+    tx.query_row(
+        "SELECT s.user_id, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id \
+         WHERE s.id = ?1 AND s.revoked = 0 AND s.absolute_expires_at > ?2 AND s.idle_expires_at > ?2 \
+         AND u.active = 1",
+        params![token_hash, now],
+        |row| Ok((row.get(0)?, row.get::<_, i64>(1)? != 0)),
+    )
+    .optional()?
+    .ok_or(AuthError::NotAuthorized)
+}
+
+fn slide_session(tx: &rusqlite::Transaction<'_>, token_hash: &str, now: i64) -> Result<(), AuthError> {
+    tx.execute("UPDATE sessions SET last_used_at = ?2, idle_expires_at = ?2 + ?3 WHERE id = ?1", params![token_hash, now, SESSION_IDLE_TTL])?;
+    Ok(())
+}
+
 /// Looks up a live session, slides the idle window, and returns `(user_id, is_admin)`.
 /// Does NOT check the CSRF token; call `authorize_session_tx` for browser paths.
 /// The slide is committed only if the caller's transaction commits.
 pub(crate) fn lookup_and_slide_session(tx: &rusqlite::Transaction<'_>, token: &str, now: i64) -> Result<(String, bool), AuthError> {
     let token_hash = sha256_hex(token.as_bytes());
-    let actor: Option<(String, bool)> = tx
-        .query_row(
-            "SELECT s.user_id, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id \
-             WHERE s.id = ?1 AND s.revoked = 0 AND s.absolute_expires_at > ?2 AND s.idle_expires_at > ?2 \
-             AND u.active = 1",
-            params![token_hash, now],
-            |row| Ok((row.get(0)?, row.get::<_, i64>(1)? != 0)),
-        )
-        .optional()?;
-    let Some((actor, is_admin)) = actor else { return Err(AuthError::NotAuthorized) };
-    tx.execute("UPDATE sessions SET last_used_at = ?2, idle_expires_at = ?2 + ?3 WHERE id = ?1", params![token_hash, now, SESSION_IDLE_TTL])?;
-    Ok((actor, is_admin))
+    let actor = live_session(tx, &token_hash, now)?;
+    slide_session(tx, &token_hash, now)?;
+    Ok(actor)
 }
 
 /// Re-authorizes a bearer session inside the caller's write transaction: a
@@ -536,22 +545,13 @@ pub(crate) fn authorize_session_tx(
     now: i64,
 ) -> Result<(String, bool), AuthError> {
     let token_hash = sha256_hex(token.as_bytes());
-    let actor: Option<(String, bool)> = tx
-        .query_row(
-            "SELECT s.user_id, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id \
-             WHERE s.id = ?1 AND s.revoked = 0 AND s.absolute_expires_at > ?2 AND s.idle_expires_at > ?2 \
-             AND u.active = 1",
-            params![token_hash, now],
-            |row| Ok((row.get(0)?, row.get::<_, i64>(1)? != 0)),
-        )
-        .optional()?;
-    let Some((actor, is_admin)) = actor else { return Err(AuthError::NotAuthorized) };
+    let actor = live_session(tx, &token_hash, now)?;
     let expected = ids::hex(&hmac_tag(key, b"session-csrf", &token_hash, "")?);
     if !csrf_ct_eq(key, csrf, &expected)? {
         return Err(AuthError::NotAuthorized);
     }
-    tx.execute("UPDATE sessions SET last_used_at = ?2, idle_expires_at = ?2 + ?3 WHERE id = ?1", params![token_hash, now, SESSION_IDLE_TTL])?;
-    Ok((actor, is_admin))
+    slide_session(tx, &token_hash, now)?;
+    Ok(actor)
 }
 
 /// Consumes a live single-use administrator recovery authorization for
