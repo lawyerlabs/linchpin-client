@@ -17,12 +17,8 @@ use linchpin_auth_client::{
 use serde::Deserialize;
 use std::sync::Arc;
 
+use crate::firm_sign::valid_hex32 as valid_id;
 use crate::people::{Members, ShareAdd, ShareDevice, ShareManagement, ShareManagementError, ShareSender};
-
-/// 32 lowercase hex chars (Auth user id).
-fn valid_id(s: &str) -> bool {
-    s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
 
 fn valid_share_id(s: &str, prefix: &str) -> bool {
     s.strip_prefix(prefix)

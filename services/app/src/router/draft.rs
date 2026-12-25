@@ -12,6 +12,7 @@ use super::{
     session_tag, signed_out,
 };
 use crate::draft::{DraftState, MAX_DOCUMENT_REQUEST};
+use crate::firm_sign::valid_hex32 as valid_id;
 use crate::share::{ForwardError, Method, Upstream};
 use axum::{
     Form, Router,
@@ -362,10 +363,6 @@ fn alert(words: &str) -> String {
 
 fn note(words: &str) -> String {
     format!("<p role=\"status\"><strong>{}</strong></p>", html_escape(words))
-}
-
-fn valid_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn hidden(name: &str, value: &str) -> String {
