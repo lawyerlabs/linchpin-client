@@ -248,6 +248,7 @@ def confirm_new():
 
 
 def guide():
+    licence_keys()  # A wrong value stops setup here, before anything changes.
     confirm_new()
     print("Connecting to Tailscale.\nDevice 1 of 2: the staff device. Only your firm's tailnet can open it.", flush=True)
     settings = {"hostname": wait_for_tailnet()}
@@ -471,6 +472,19 @@ def credential(path, audience, installation):
 def configure_share(host):
     if not re.fullmatch(r"[a-z0-9-]+\.[a-z0-9-]+\.ts\.net", host):
         sys.exit("Expected the Share device's .ts.net DNS name.")
+    # Share takes LP2 and LM1 receipts, and the key ID names the type, so it gets every key.
+    new = licence_keys()
+    plan_path = SHARE / "plan.json"
+    saved = {}
+    if plan_path.is_file():
+        try:
+            saved = json.loads(plan_path.read_bytes())["keys"]
+        except (ValueError, KeyError, TypeError):
+            saved = None
+        if not isinstance(saved, dict):
+            sys.exit("Share's plan.json is damaged, and setup did not change it. Restore it from a backup, "
+                     "or ask Linchpin.")
+    keys = {**saved, **new}
     origin = f"https://{host}"
     public_url = SHARE / "public-url"
     if public_url.is_file() and public_url.read_text() != origin:
@@ -487,7 +501,7 @@ def configure_share(host):
     manage, staff = "linchpin:share:management", "linchpin:share:staff"
     binding = {"auth_origin": AUTH_ORIGIN, "auth_installation_id": auth, "product_installation_id": share}
     manage_file = credential(SHARE / "manage.credential", manage, share)
-    write_json(SHARE / "plan.json", {"deployment_id": ids["deployment_id"], "keys": {}})
+    write_json(plan_path, {"deployment_id": ids["deployment_id"], "keys": keys})
     write_json(SHARE / "plan-management.json",
                {**binding, "listen": f"{LOOPBACK}:8097", "service_credential_file": manage_file})
     write_json(SHARE / "senders.json", {**binding, "listen": f"{LOOPBACK}:8098", "binding_firm_id": "firm",
@@ -530,10 +544,22 @@ def public_keys(name, decode):
     return keys
 
 
+def decode_receipt_key(key):
+    """Base64url without padding, as strict as the services: they refuse any other spelling of the same bytes."""
+    raw = base64.urlsafe_b64decode(key + "=")
+    if base64.urlsafe_b64encode(raw).rstrip(b"=").decode() != key:
+        raise ValueError("not base64url without padding")
+    return raw
+
+
+def licence_keys():
+    """The public keys of licence receipts."""
+    return public_keys("LINCHPIN_LICENCE_KEYS", decode_receipt_key)
+
+
 def configure_plugins():
     """Set up External Plugins and Draft. They do nothing until an administrator activates them."""
-    # The keys of licence receipts are base64url without padding.
-    keys = public_keys("LINCHPIN_LICENCE_KEYS", lambda key: base64.b64decode(key + "=", altchars=b"-_", validate=True))
+    keys = licence_keys()
     ids = identifiers()
     plugins, draft = ids["plugins_installation_id"], ids["draft_installation_id"]
     auth = (APP / "auth-installation-id").read_text().strip()

@@ -92,6 +92,38 @@ address can take up to 10 minutes to work.
 
 The Free plan permits 5 publications in each calendar month (UTC) for the firm.
 
+## Use a paid Share plan
+
+Share applies a paid licence only if it has Linchpin's public licence keys, and an
+administrator can enter a licence code only if this deployment is enrolled.
+
+1. Get the `LINCHPIN_LICENCE_KEYS` value and the licensing address from Linchpin.
+2. Add them to `.env`. Copy the keys exactly:
+
+   ```sh
+   LINCHPIN_LICENCE_KEYS=<key ID>:<key>,<key ID>:<key>
+   LINCHPIN_LICENCE_ORIGIN=https://licence.example.invalid
+   ```
+
+3. Run `docker compose run --rm init` again. Setup enrols this deployment.
+4. Run `docker compose restart app share share-manage`.
+5. Sign in as an administrator and open **Plan and usage** (`/app/admin/plan`).
+6. Enter the code in **Licence code** and select **Activate licence**.
+
+This stack has no Sign plan service. Thus the page can say "The licence was applied
+to Share but not to Sign." Confirm the paid plan in the Share part of the page. This setup does not
+prove that a real purchase works.
+
+Setup adds the keys in `.env` to Share's `data/share-config/plan.json`. A key with
+the same key ID replaces the saved key. Other saved keys stay, and an empty value
+changes nothing. A wrong value stops setup before anything changes.
+
+**Warning:** Share stops new publications if you remove the key of the applied
+licence.
+
+To remove a key, delete it from `.env` and from `keys` in
+`data/share-config/plan.json`. Then run `docker compose restart share share-manage`.
+
 ## Add Sign
 
 **Warning:** Sign sends documents to services that Linchpin operates. Get the
@@ -289,7 +321,7 @@ not start on half-restored data. If you ran `docker compose up -d`, run `docker 
   [Add Sign](#add-sign).
 - Sign can send to one signer, or to several signers at the same time. Signing in
   sequence needs a Sign plan, and this setup cannot read one.
-- Share has the Free plan only. This setup has no keys to verify a paid licence.
+- Share uses the Free plan until `LINCHPIN_LICENCE_KEYS` gives it an `lp2-` key and a paid receipt is presented. See [Use a paid Share plan](#use-a-paid-share-plan).
 - Draft has no editor in the image from this repository. Staff can change the
   details of a document and download the Word file.
 - There is no published release. The first setup builds an image from source. When a signed
