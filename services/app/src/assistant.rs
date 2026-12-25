@@ -222,6 +222,20 @@ async fn assistant_entitled(state: &AppState, assistant: &AssistantState, sessio
     }
 }
 
+/// The checks both assistant endpoints start with. Returns the assistant and the signed-in user ID.
+async fn admit(state: &AppState, headers: &HeaderMap) -> Result<(Arc<AssistantState>, String), Box<Response>> {
+    let refuse = |reason| Err(Box::new(reason_response(reason)));
+    let Some(assistant) = state.assistant.clone() else { return refuse("not_entitled") };
+    if !exact_origin(headers, &state.expected_hostname) {
+        return refuse("forbidden_origin");
+    }
+    let (user_id, session) = assistant_identity(state, headers).await?;
+    if matches!(assistant.mode, AssistantMode::Disabled) || !assistant_entitled(state, &assistant, session).await {
+        return refuse("not_entitled");
+    }
+    Ok((assistant, user_id))
+}
+
 fn exact_origin(headers: &HeaderMap, host: &str) -> bool {
     let mut values = headers.get_all(header::ORIGIN).iter();
     let Some(value) = values.next() else { return false };
@@ -257,22 +271,10 @@ fn new_token() -> String {
 // ── preflight ──────────────────────────────────────────────────────────────
 
 pub async fn preflight(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let Some(assistant) = state.assistant.clone() else {
-        return reason_response("not_entitled");
-    };
-    if !exact_origin(&headers, &state.expected_hostname) {
-        return reason_response("forbidden_origin");
-    }
-    let (user_id, session) = match assistant_identity(&state, &headers).await {
-        Ok(pair) => pair,
+    let (assistant, user_id) = match admit(&state, &headers).await {
+        Ok(admitted) => admitted,
         Err(r) => return *r,
     };
-    if matches!(assistant.mode, AssistantMode::Disabled) {
-        return reason_response("not_entitled");
-    }
-    if !assistant_entitled(&state, &assistant, session).await {
-        return reason_response("not_entitled");
-    }
     let Some(value) = parse_strict(&body, &["source_ids"]) else {
         return reason_response("invalid_request");
     };
@@ -329,22 +331,10 @@ pub async fn preflight(State(state): State<AppState>, headers: HeaderMap, body: 
 // ── runs ───────────────────────────────────────────────────────────────────
 
 pub async fn runs(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let Some(assistant) = state.assistant.clone() else {
-        return reason_response("not_entitled");
-    };
-    if !exact_origin(&headers, &state.expected_hostname) {
-        return reason_response("forbidden_origin");
-    }
-    let (user_id, session) = match assistant_identity(&state, &headers).await {
-        Ok(pair) => pair,
+    let (assistant, user_id) = match admit(&state, &headers).await {
+        Ok(admitted) => admitted,
         Err(r) => return *r,
     };
-    if matches!(assistant.mode, AssistantMode::Disabled) {
-        return reason_response("not_entitled");
-    }
-    if !assistant_entitled(&state, &assistant, session).await {
-        return reason_response("not_entitled");
-    }
     let Some(value) = parse_strict(&body, &["preflight_token", "policy_revision", "source_ids", "question"]) else {
         return reason_response("invalid_request");
     };
