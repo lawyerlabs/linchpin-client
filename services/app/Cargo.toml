@@ -17,7 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 linchpin-stt = { workspace = true, features = ["candle", "webm"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 linchpin-auth-client = { path = "../../crates/auth-client" }
 linchpin-sendmail = { path = "../../crates/sendmail" }
 linchpin-share-workflow = { path = "../../crates/share-workflow" }
