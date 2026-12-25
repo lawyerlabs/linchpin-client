@@ -139,7 +139,7 @@ actions, and must bound the response size and the two record counts.
   model history or usage from provider lifecycle events.
 - Use the exact Go module versions and temporary synthetic state.
   From `ee/services/ai-workflows` and then `ee/services/ai-workflows/adminui`,
-  run `go test -race ./...`. The nested module pins Go 1.26.10.
+  run `go test -race ./...`. The nested module pins Go 1.26.12.
   Keep Go's module cache separate from service state. The activity test starts a
   temporary TLS listener, exercises the authorization boundary with synthetic
   identities, and reopens the same temporary installation to verify persistence.
