@@ -1409,13 +1409,11 @@ async fn licence_action(
     let result = tokio::task::spawn_blocking(move || call(authority.as_ref())).await.unwrap_or(Err(LicenceError::Unavailable));
     let (status, plan_results) = match &result {
         Ok(receipt) => {
-            let mut results = apply_receipt_to_both(plan, token, receipt.receipt.clone()).await;
-            if s.sign.is_some() {
-                // Hosted Sign reads its plan from the receipt just fetched,
-                // not the plan service.
-                results[0] = receipt_observation(receipt);
-            }
-            let status = if results.iter().all(Result::is_ok) { StatusCode::OK } else { StatusCode::BAD_GATEWAY };
+            let hosted = hosted_sign(&s);
+            let results = apply_receipt(plan, token, receipt.receipt.clone(), hosted).await;
+            // Hosted Sign has nothing to apply, so its slot does not count.
+            let applied = results.iter().skip(usize::from(hosted)).all(Result::is_ok);
+            let status = if applied { StatusCode::OK } else { StatusCode::BAD_GATEWAY };
             (status, results)
         }
         Err(e) => {
@@ -1430,27 +1428,37 @@ async fn licence_action(
     plan_page(status, Some(plan_results), Some(LicenceOutcome { result: Some(result), fingerprint: lic.fingerprint.clone() }), &s, &view)
 }
 
-/// Map a fetched receipt to a Sign plan observation for the admin page.
-fn receipt_observation(receipt: &crate::licence::Receipt) -> Observation {
-    use linchpin_auth_client::plan::{PlanKind, PlanSnapshot};
-    let now = now_secs() as i64;
-    Ok(PlanSnapshot {
-        plan: if crate::licence::receipt_entitled(receipt, now) { PlanKind::Active } else { PlanKind::Free },
-        used: 0,
-        limit: None,
-        remaining: None,
-        resets_at: 0,
-        observed_at: now,
-        entitlement_expires_at: Some(receipt.expires_at),
-        modules: None,
-    })
+/// Hosted Sign reads its plan from the licensing authority, not the plan service.
+fn hosted_sign(s: &AppState) -> bool {
+    s.sign.is_some() && s.licence.is_some()
 }
 
-/// Apply a receipt to both Sign and Share via `PlanExchange::activate`.
-/// Returns both results independently; one failure does not hide the other.
-async fn apply_receipt_to_both(plan: Arc<dyn PlanExchange>, token: String, receipt: String) -> [Observation; 2] {
+/// The Sign section for hosted Sign. A receipt holds a plan and an expiry only.
+fn hosted_sign_html(receipt: Option<&Receipt>) -> String {
+    let Some(receipt) = receipt else {
+        return "<p>Sign reads its plan from the licensing service. Select Check for licence to see it.</p>".to_owned();
+    };
+    let lp2 = crate::licence::is_lp2(&receipt.receipt);
+    let plan = if crate::licence::receipt_entitled(receipt, now_secs() as i64) {
+        "Paid"
+    } else if lp2 {
+        "Free (paid plan expired)"
+    } else {
+        "Free"
+    };
+    let expiry = if lp2 { format!("<p><strong>Receipt expiry:</strong> {}</p>", time_html(receipt.expires_at)) } else { String::new() };
+    format!("<p><strong>Plan:</strong> {plan}</p>{expiry}")
+}
+
+/// Apply a receipt via `PlanExchange::activate`. Results are independent; one
+/// failure does not hide the other. Hosted Sign is not activated: its slot holds
+/// a placeholder that no caller shows.
+async fn apply_receipt(plan: Arc<dyn PlanExchange>, token: String, receipt: String, hosted_sign: bool) -> [Observation; 2] {
     tokio::task::spawn_blocking(move || {
         PRODUCTS.map(|p| {
+            if hosted_sign && matches!(p, PlanProduct::Sign) {
+                return Err(PlanBridgeError::Unavailable);
+            }
             let session = Secret::from_string(token.clone());
             plan.activate(p, session, receipt.trim())
         })
@@ -2100,7 +2108,15 @@ fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Opt
             Some(Ok(r)) => {
                 let exp = time_html(r.expires_at);
                 let applied = |i: usize| results.as_ref().is_some_and(|r| r[i].is_ok());
-                let msg = match (applied(0), applied(1)) {
+                let hosted = hosted_sign(s);
+                let sign_paid = if hosted { crate::licence::receipt_entitled(r, now_secs() as i64) } else { applied(0) };
+                let msg = match (sign_paid, applied(1)) {
+                    (false, true) if hosted => {
+                        format!("Licence applied to Share. It does not give Sign a paid plan. Revision {}. Expires {exp}.", r.revision)
+                    }
+                    (false, false) if hosted => {
+                        "The licence does not give Sign a paid plan, and Share did not get it. Select Check for licence to try again.".to_owned()
+                    }
                     (true, true) => format!("Licence applied to Sign and Share. Revision {}. Expires {exp}.", r.revision),
                     (true, false) => "The licence was applied to Sign but not to Share. Select Check for licence to try again.".to_owned(),
                     (false, true) => "The licence was applied to Share but not to Sign. Select Check for licence to try again.".to_owned(),
@@ -2132,9 +2148,18 @@ fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Opt
         body.push_str("<p>Plan and usage are not configured for this deployment.</p>");
         return page(status, "Plan and usage", "/app/admin/plan", &shell, &body);
     };
+    let receipt = licence.as_ref().and_then(|lic| lic.result.as_ref()).and_then(|result| result.as_ref().ok());
     for (product, result) in PRODUCTS.into_iter().zip(results) {
         let name = product_name(product);
         let id = slug(product);
+        if matches!(product, PlanProduct::Sign) && hosted_sign(s) {
+            // No receipt form: a pasted receipt has no effect on hosted Sign.
+            body.push_str(&format!(
+                "<section class=\"card\" aria-labelledby=\"h-{id}\"><h2 id=\"h-{id}\">{name}</h2>{}</section>",
+                hosted_sign_html(receipt)
+            ));
+            continue;
+        }
         body.push_str(&format!(
             "<section class=\"card\" aria-labelledby=\"h-{id}\"><h2 id=\"h-{id}\">{name}</h2>{}",
             render_plan_result(product, result)
@@ -2331,23 +2356,4 @@ fn disconnected() -> Response {
         "Disconnected",
         "<h1>Cannot reach sign-in</h1><p>Linchpin cannot check your session. Check your connection, then try again. You are not signed out.</p><p><a href=\"\">Try again</a></p>",
     )
-}
-
-#[cfg(test)]
-mod receipt_observation_tests {
-    use super::*;
-    use crate::licence::Receipt;
-    use linchpin_auth_client::plan::PlanKind;
-
-    fn receipt(envelope: &str, expires_at: i64) -> Receipt {
-        Receipt { receipt: envelope.to_owned(), revision: 1, expires_at }
-    }
-
-    #[test]
-    fn lp2_unexpired_is_active_other_is_free() {
-        let far = i64::MAX / 2;
-        assert_eq!(receipt_observation(&receipt("LP2.lp2-key.payload.sig", far)).unwrap().plan, PlanKind::Active);
-        assert_eq!(receipt_observation(&receipt("LP1.other.payload.sig", far)).unwrap().plan, PlanKind::Free);
-        assert_eq!(receipt_observation(&receipt("LP2.lp2-key.payload.sig", 1)).unwrap().plan, PlanKind::Free);
-    }
 }

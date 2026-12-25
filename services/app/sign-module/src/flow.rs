@@ -105,7 +105,7 @@ impl Flow {
             }
             saved.status = match status {
                 "draft" | "not_sent" | "rejected" | "allowance_exhausted" | "send_accepted" => status,
-                "sequential_unavailable" => "draft",
+                "sequential_unavailable" | "plan_check_unavailable" => "draft",
                 _ => "outcome_unknown",
             }
             .to_owned();
@@ -131,7 +131,7 @@ pub fn send_code(http: u16, value: &serde_json::Value) -> Option<&str> {
     let valid = if (200..300).contains(&http) {
         code == "send_accepted"
     } else {
-        matches!(code, "rejected" | "allowance_exhausted" | "outcome_unknown" | "sequential_unavailable")
+        matches!(code, "rejected" | "allowance_exhausted" | "outcome_unknown" | "sequential_unavailable" | "plan_check_unavailable")
     };
     valid.then_some(code)
 }
@@ -345,5 +345,14 @@ mod tests {
         assert!(!state.review("firm".into(), true));
         state.observed("draft");
         assert!(!state.review("firm".into(), true));
+    }
+    #[test]
+    fn unfinished_plan_check_leaves_the_request_unsent() {
+        let reply = serde_json::json!({"error": "plan_check_unavailable"});
+        assert_eq!(send_code(503, &reply), Some("plan_check_unavailable"));
+        let mut flow = Flow { saved: Some(Saved { id: "a".into(), revision: "b".into(), status: "draft".into() }), ..Flow::default() };
+        flow.send_started();
+        flow.observed("plan_check_unavailable");
+        assert!(flow.editable());
     }
 }

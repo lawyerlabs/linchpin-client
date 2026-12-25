@@ -837,6 +837,7 @@ fn status_message(code: &str) -> &'static str {
         "send_accepted" => "Send accepted by the service. This does not confirm delivery or signing.",
         "rejected" | "allowance_exhausted" => "Sending was rejected. Edit and save a fresh revision before reviewing again.",
         "sequential_unavailable" => "Sequential sending for multiple recipients is unavailable. Edit the request and save before review.",
+        "plan_check_unavailable" => "The plan check did not finish. Nothing was sent. Review the request and try again.",
         _ => "Send outcome is unknown. Do not send again; use Check status.",
     }
 }

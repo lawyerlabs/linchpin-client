@@ -288,7 +288,7 @@ not start on half-restored data. If you ran `docker compose up -d`, run `docker 
 - Sign needs the licensing and signing services that Linchpin operates. See
   [Add Sign](#add-sign).
 - Sign can send to one signer, or to several signers at the same time. Signing in
-  sequence needs a Sign plan, and this setup cannot read one.
+  sequence needs a paid Sign plan.
 - Share has the Free plan only. This setup has no keys to verify a paid licence.
 - Draft has no editor in the image from this repository. Staff can change the
   details of a document and download the Word file.

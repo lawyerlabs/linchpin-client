@@ -34,19 +34,17 @@ pub(super) struct Access {
     store: Arc<DraftStore>,
     identity: SignIdentity,
     firm_settings: Option<Arc<crate::firm_settings::FirmSettingsStore>>,
-    plan: Option<Arc<dyn crate::plan::PlanExchange>>,
-    /// Hosted Sign + licence: the authority answers the plan; `None` otherwise.
-    firm_plan: Option<Arc<dyn crate::licence::LicenceAuthority>>,
-    session: String,
+    /// The one source of the Sign plan: the licensing authority.
+    licence: Option<Arc<dyn crate::licence::LicenceAuthority>>,
 }
 
 impl Access {
     async fn open(s: &AppState, headers: &HeaderMap, write: bool) -> Result<Self, Fault> {
         let (sign, session) = sign_front(s, headers, write)?;
         let store = sign.drafts.clone().ok_or_else(|| failure(StatusCode::NOT_FOUND, "not_found"))?;
-        let identity = sign_identity(&sign, session.clone()).await?;
-        let firm_plan = if s.sign.is_some() { s.licence.as_ref().map(|l| l.authority.clone()) } else { None };
-        Ok(Self { sign, store, identity, firm_settings: s.firm_settings.clone(), plan: s.plan.clone(), firm_plan, session })
+        let identity = sign_identity(&sign, session).await?;
+        let licence = s.licence.as_ref().map(|l| l.authority.clone());
+        Ok(Self { sign, store, identity, firm_settings: s.firm_settings.clone(), licence })
     }
 
     fn check(&self, operation: SignOperation, phase: Phase, id: &str, owner: Option<&str>) -> Result<SignGrant, Fault> {
@@ -393,8 +391,8 @@ pub(super) async fn send(State(s): State<AppState>, Path(id): Path<String>, head
         if a.sign.mail.is_none() {
             return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "firm_mail_unavailable"));
         }
-        if is_sequential_multi(&existing.package) && !sequential_entitled(&a) {
-            return Err(failure(StatusCode::UNPROCESSABLE_ENTITY, "sequential_unavailable"));
+        if is_sequential_multi(&existing.package) {
+            sequential_entitled(a.licence.as_deref())?;
         }
         mailboxes(&existing.package)?;
         // Read before reservation: unreadable firm settings must not start an irreversible send.
@@ -569,26 +567,18 @@ fn is_sequential_multi(package: &serde_json::Value) -> bool {
         && package.get("recipients").and_then(serde_json::Value::as_array).is_some_and(|r| r.len() > 1)
 }
 
-/// Sequential multi-signer sending is an entitlement: only a Sign plan in
-/// `Active` state may send it. Fail closed: no plan configured or a failed
-/// read refuses sequential sending. Single-recipient and parallel sends
-/// never reach here.
-fn sequential_entitled(a: &Access) -> bool {
-    if let Some(authority) = &a.firm_plan {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-        return sequential_entitled_firm(authority.as_ref(), now);
+/// Sequential multi-signer sending is an entitlement: only a paid, unexpired
+/// receipt from the licensing authority may send it. Fail closed. A check that
+/// did not finish is a 503 the person can retry; every other refusal is a 422.
+/// Single-recipient and parallel sends never reach here.
+fn sequential_entitled(authority: Option<&dyn crate::licence::LicenceAuthority>) -> Result<(), Fault> {
+    use crate::licence::LicenceError;
+    let refused = || failure(StatusCode::UNPROCESSABLE_ENTITY, "sequential_unavailable");
+    match authority.ok_or_else(refused)?.fetch() {
+        Ok(receipt) if crate::licence::receipt_entitled(&receipt, super::now_secs() as i64) => Ok(()),
+        Err(LicenceError::RateLimited | LicenceError::Unavailable) => Err(failure(StatusCode::SERVICE_UNAVAILABLE, "plan_check_unavailable")),
+        _ => Err(refused()),
     }
-    sequential_entitled_for(a.plan.as_ref(), &a.session)
-}
-
-fn sequential_entitled_firm(authority: &dyn crate::licence::LicenceAuthority, now: i64) -> bool {
-    authority.fetch().is_ok_and(|receipt| crate::licence::receipt_entitled(&receipt, now))
-}
-
-fn sequential_entitled_for(plan: Option<&Arc<dyn crate::plan::PlanExchange>>, session: &str) -> bool {
-    let Some(plan) = plan else { return false };
-    let session = linchpin_auth_client::Secret::from_string(session.to_owned());
-    matches!(plan.read(linchpin_auth_client::admission::PlanProduct::Sign, session), Ok(snap) if snap.plan == linchpin_auth_client::plan::PlanKind::Active)
 }
 
 fn mailboxes(package: &serde_json::Value) -> Result<Vec<String>, Fault> {
@@ -1263,20 +1253,12 @@ fn outcome_response(outcome: Known) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_sequential_multi, lifecycle, message_template, parse_slot, sequential_entitled_firm, sequential_entitled_for};
+    use super::{is_sequential_multi, lifecycle, message_template, parse_slot};
     use crate::invite_template::DEFAULT_MESSAGE;
-    use crate::licence::{LicenceAuthority, LicenceError, Module, Receipt};
-    use crate::plan::{PlanBridgeError, PlanExchange};
     use crate::sign_drafts::{
         LedgerEntry, LedgerKind, LedgerOutcome, LedgerSlot, SendSnapshot, SignerProgress, SignerState, SnapshotSigner, Submission, SubmissionStatus,
     };
-    use linchpin_auth_client::{
-        Secret,
-        admission::PlanProduct,
-        plan::{PlanKind, PlanSnapshot},
-    };
     use serde_json::json;
-    use std::sync::Arc;
 
     fn package(order: Option<&str>, recipients: usize) -> serde_json::Value {
         let mut v = json!({ "recipients": vec![json!({}); recipients] });
@@ -1293,92 +1275,6 @@ mod tests {
         assert!(!is_sequential_multi(&package(Some("parallel"), 2)));
         assert!(!is_sequential_multi(&package(None, 2)));
         assert!(!is_sequential_multi(&json!({})));
-    }
-
-    struct StubPlan(Result<PlanKind, PlanBridgeError>);
-    impl PlanExchange for StubPlan {
-        fn read(&self, _product: PlanProduct, _session: Secret) -> Result<PlanSnapshot, PlanBridgeError> {
-            self.0.map(|plan| PlanSnapshot {
-                plan,
-                used: 0,
-                limit: None,
-                remaining: None,
-                resets_at: 0,
-                observed_at: 0,
-                entitlement_expires_at: None,
-                modules: None,
-            })
-        }
-        fn activate(&self, _product: PlanProduct, _session: Secret, _receipt: &str) -> Result<PlanSnapshot, PlanBridgeError> {
-            Err(PlanBridgeError::Unavailable)
-        }
-        fn admit_activation(&self, _product: PlanProduct, _session: Secret) -> Result<(), PlanBridgeError> {
-            Err(PlanBridgeError::Unavailable)
-        }
-    }
-
-    fn entitled(result: Result<PlanKind, PlanBridgeError>) -> bool {
-        let plan: Arc<dyn PlanExchange> = Arc::new(StubPlan(result));
-        sequential_entitled_for(Some(&plan), "session")
-    }
-
-    #[test]
-    fn sequential_entitled_only_for_active_plan() {
-        assert!(entitled(Ok(PlanKind::Active)));
-        assert!(!entitled(Ok(PlanKind::Free)));
-        assert!(!entitled(Ok(PlanKind::Expired)));
-        assert!(!entitled(Err(PlanBridgeError::Unavailable)));
-        assert!(!sequential_entitled_for(None, "session"));
-    }
-
-    struct CountingAuthority {
-        result: Result<Receipt, LicenceError>,
-        calls: std::sync::Mutex<usize>,
-    }
-    impl LicenceAuthority for CountingAuthority {
-        fn activate_code(&self, _: &str) -> Result<Receipt, LicenceError> {
-            Err(LicenceError::Unavailable)
-        }
-        fn fetch(&self) -> Result<Receipt, LicenceError> {
-            *self.calls.lock().unwrap() += 1;
-            self.result.clone()
-        }
-        fn activate_module(&self, _: Module, _: &str) -> Result<Receipt, LicenceError> {
-            Err(LicenceError::Unavailable)
-        }
-        fn fetch_module(&self, _: Module) -> Result<Receipt, LicenceError> {
-            Err(LicenceError::Unavailable)
-        }
-    }
-
-    fn counting(result: Result<Receipt, LicenceError>) -> CountingAuthority {
-        CountingAuthority { result, calls: std::sync::Mutex::new(0) }
-    }
-
-    fn receipt(envelope: &str, expires_at: i64) -> Receipt {
-        Receipt { receipt: envelope.to_owned(), revision: 1, expires_at }
-    }
-
-    #[test]
-    fn sequential_entitled_firm_only_lp2_unexpired() {
-        let a = counting(Ok(receipt("LP2.lp2-key.payload.sig", 2_000)));
-        assert!(sequential_entitled_firm(&a, 1_000));
-        assert_eq!(*a.calls.lock().unwrap(), 1);
-        let a = counting(Ok(receipt("LP2.lp2-key.payload.sig", 500)));
-        assert!(!sequential_entitled_firm(&a, 1_000));
-        let a = counting(Ok(receipt("LP1.other.payload.sig", 2_000)));
-        assert!(!sequential_entitled_firm(&a, 1_000));
-        for err in [LicenceError::NotLinked, LicenceError::NotRenewable, LicenceError::RateLimited, LicenceError::Unavailable] {
-            assert!(!sequential_entitled_firm(&counting(Err(err)), 1_000), "{err:?}");
-        }
-    }
-
-    #[test]
-    fn non_sequential_packages_never_reach_the_authority_gate() {
-        // The send path only calls the gate when is_sequential_multi is true;
-        // single and parallel packages are not gated, so no authority call.
-        assert!(!is_sequential_multi(&package(Some("sequential"), 1)));
-        assert!(!is_sequential_multi(&package(Some("parallel"), 2)));
     }
 
     #[test]

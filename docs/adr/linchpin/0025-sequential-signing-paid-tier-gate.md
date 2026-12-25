@@ -93,14 +93,20 @@ paid tier.
 
 ## Amendment 2026-12-25 (proposed, for operator review; corrected same day)
 
-When hosted Sign (firm mode) and `licence` are both configured, the plan
-read for this gate comes from the licensing authority's bundle receipt
-(`POST /v1/bundle/receipt`, deployment + licence credential in the body)
-instead of the Sign `PlanExchange` read, which always answers 503 in that
-mode. `POST /v1/firm/check` was considered first but needs a bearer app key
-for registered services, which a firm app must not have, so it is not used.
-Only an LP2 receipt with a future `expires_at` entitles sequential sending;
-every other answer or error (403 no grant, 409 moved/revoked, 429 rate
-limited, malformed, unavailable) fails closed as before. All other decisions
-in this ADR are unchanged. The admin plan page shows the fetched receipt's
-Sign observation in this mode; Share results are unchanged.
+The plan for this gate comes from one source: the licensing authority's
+bundle receipt (`POST /v1/bundle/receipt`, deployment + licence credential in
+the body). Only hosted Sign serves the send route, and hosted Sign requires
+`licence`, so the Sign `PlanExchange` read is removed from the gate. Without a
+licence authority the gate refuses. `POST /v1/firm/check` was considered first
+but needs a bearer app key for registered services, which a firm app must not
+have, so it is not used.
+
+Only an LP2 receipt with a future `expires_at` entitles sequential sending. A
+rate-limited or unavailable authority answers `503 plan_check_unavailable`, so
+the person can try again. Every other refusal stays
+`422 sequential_unavailable`. All other decisions in this ADR are unchanged.
+
+For hosted Sign the admin plan page shows the plan and expiry of the receipt
+from the current licence action. An ordinary load tells the administrator to
+select Check for licence. It shows no Sign usage figures and no Sign receipt
+form. Share results are unchanged.

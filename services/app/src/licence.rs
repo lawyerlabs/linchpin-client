@@ -78,7 +78,7 @@ pub fn receipt_entitled(receipt: &Receipt, now: i64) -> bool {
     is_lp2(&receipt.receipt) && receipt.expires_at > now
 }
 
-fn is_lp2(receipt: &str) -> bool {
+pub(crate) fn is_lp2(receipt: &str) -> bool {
     let mut segments = receipt.split('.');
     segments.next() == Some("LP2") && segments.next().is_some_and(|key_id| key_id.starts_with("lp2-") && !key_id.starts_with("lm1-"))
 }
