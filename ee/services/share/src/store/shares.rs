@@ -334,6 +334,11 @@ impl Store {
     }
 }
 
+/// The newest opens kept for each share in a list. A link holder can claim a reusable share
+/// many times, and its history must not push the sender's other shares out of the list.
+/// The audit export has the full history.
+const MAX_LISTED_OPENS: i64 = 50;
+
 /// The list read for a resolved caller.
 pub(crate) fn list_in(tx: &Transaction<'_>, caller: &Caller) -> Result<ShareList> {
     {
@@ -366,12 +371,14 @@ pub(crate) fn list_in(tx: &Transaction<'_>, caller: &Caller) -> Result<ShareList
                 "SELECT e.share_id, e.at, COALESCE(e.client_ip, ''), \
                             EXISTS (SELECT 1 FROM events c WHERE c.share_id = e.share_id AND c.kind = 'share_completed' \
                                     AND json_extract(c.detail_json, '$.claim') = json_extract(e.detail_json, '$.claim')) \
-                     FROM events e \
-                     JOIN json_each(?1) j ON j.value = e.share_id \
-                     WHERE e.kind = 'share_claimed' ORDER BY e.id",
+                     FROM (SELECT o.*, ROW_NUMBER() OVER (PARTITION BY o.share_id ORDER BY o.id DESC) AS newest \
+                           FROM events o JOIN json_each(?1) j ON j.value = o.share_id WHERE o.kind = 'share_claimed') e \
+                     WHERE e.newest <= ?2 ORDER BY e.id",
             )?;
             let orows = ostmt
-                .query_map([&ids_json], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?)))?
+                .query_map(params![ids_json, MAX_LISTED_OPENS], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?))
+                })?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             for (sid, at, ip, completed) in orows {
                 opens_by_id.entry(sid).or_default().push(Open { at: ts(at)?, ip, completed });
