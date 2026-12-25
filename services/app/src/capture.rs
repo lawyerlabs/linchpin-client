@@ -23,6 +23,8 @@ const MAX_CHUNK_BYTES: usize = 2 * 1024 * 1024;
 const MAX_WEBM_PARTS: i64 = 600;
 const MAX_WEBM_PART_SECONDS: usize = 180;
 const MAX_RECORDING_BYTES: i64 = 256 * 1024 * 1024;
+/// Audio of one person. A recording is refused at this size, but one in progress can finish.
+const MAX_PERSON_BYTES: i64 = 5 * 1024 * 1024 * 1024;
 /// A recording that receives no audio for this long has lost its browser.
 const ABANDONED_AFTER_DAYS: f64 = 0.5;
 const MISSING_PART: &str = "[Part of this recording could not be transcribed.]";
@@ -95,13 +97,18 @@ impl Store {
         }
     }
 
-    fn start_session(&self, id: &str, now: &str, require_complete_upload: bool, webm: bool) -> Result<(), String> {
+    /// `false` when this person's storage is full. A recording in progress counts as its largest
+    /// size, and one without parts has no audio left.
+    fn start_session(&self, id: &str, now: &str, require_complete_upload: bool, webm: bool) -> Result<bool, String> {
         self.conn()
             .execute(
-                "INSERT INTO sessions (id, started_at, updated_at, status, webm, needs_count) VALUES (?1, ?2, ?2, 'recording', ?3, ?4)",
-                params![id, now, webm, require_complete_upload || webm],
+                "INSERT INTO sessions (id, started_at, updated_at, status, webm, needs_count)
+                 SELECT ?1, ?2, ?2, 'recording', ?3, ?4 WHERE ?6 > (
+                     SELECT COALESCE(SUM(CASE WHEN status = 'recording' THEN ?5 ELSE size_bytes END), 0) FROM sessions
+                     WHERE status = 'recording' OR EXISTS (SELECT 1 FROM chunks WHERE session_id = sessions.id))",
+                params![id, now, webm, require_complete_upload || webm, MAX_RECORDING_BYTES, MAX_PERSON_BYTES],
             )
-            .map(drop)
+            .map(|inserted| inserted == 1)
             .map_err(text)
     }
 
@@ -565,7 +572,8 @@ async fn start(Extension(s): Extension<CaptureSession>, Query(query): Query<Star
     }
     let id = format!("{:032x}", u128::from_be_bytes(raw));
     on_storage_thread(move || match s.store.start_session(&id, &now, query.require_complete_upload, query.webm) {
-        Ok(()) => (StatusCode::CREATED, axum::Json(serde_json::json!({"id": id, "status": "recording"}))).into_response(),
+        Ok(true) => (StatusCode::CREATED, axum::Json(serde_json::json!({"id": id, "status": "recording"}))).into_response(),
+        Ok(false) => (StatusCode::INSUFFICIENT_STORAGE, "storage for recordings is full").into_response(),
         Err(_) => storage_error(),
     })
     .await
@@ -1323,6 +1331,26 @@ mod tests {
         let saved = store.recordings().unwrap();
         assert!(saved.len() == 1 && saved[0].interrupted && saved[0].status == "done");
         assert_eq!(store.get_transcript("s1").unwrap().as_deref(), Some("3"));
+    }
+
+    #[test]
+    fn full_storage_refuses_a_new_recording() {
+        let (_dir, store) = tmp_store();
+        let start = |id: &str| store.start_session(id, "2026-12-21T00:00:00Z", true, false).unwrap();
+        recorded(&store, "s1", false, &[b"abc"]);
+        store.complete_upload("s1", 1).unwrap();
+        stop_and_transcribe(&store, "s1", "2026-12-21T00:01:00Z").unwrap();
+        store.conn().execute("UPDATE sessions SET size_bytes = ?1", [MAX_PERSON_BYTES]).unwrap();
+        assert!(!start("s2"));
+        // Expired audio keeps its row and its words, but uses no storage.
+        store.delete_audio("s1", false).unwrap();
+        // A recording in progress can still grow to its limit.
+        for n in 0..MAX_PERSON_BYTES / MAX_RECORDING_BYTES {
+            assert!(start(&format!("open{n}")));
+        }
+        assert!(!start("s2"));
+        assert!(store.mark_consent("open0", "2026-12-21T00:00:01Z").unwrap().is_some());
+        assert!(store.add_chunk("open0", 0, b"abc", 100, "2026-12-21T00:00:30Z").unwrap());
     }
 
     #[test]
