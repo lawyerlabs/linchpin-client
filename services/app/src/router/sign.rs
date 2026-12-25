@@ -582,7 +582,7 @@ fn sequential_entitled(a: &Access) -> bool {
 }
 
 fn sequential_entitled_firm(authority: &dyn crate::licence::LicenceAuthority, now: i64) -> bool {
-    authority.firm_check().is_ok_and(|plan| crate::licence::firm_plan_entitled(&plan, now))
+    authority.fetch().is_ok_and(|receipt| crate::licence::receipt_entitled(&receipt, now))
 }
 
 fn sequential_entitled_for(plan: Option<&Arc<dyn crate::plan::PlanExchange>>, session: &str) -> bool {
@@ -1265,7 +1265,7 @@ fn outcome_response(outcome: Known) -> Response {
 mod tests {
     use super::{is_sequential_multi, lifecycle, message_template, parse_slot, sequential_entitled_firm, sequential_entitled_for};
     use crate::invite_template::DEFAULT_MESSAGE;
-    use crate::licence::{FirmPlan, LicenceAuthority, LicenceError, Module, Receipt};
+    use crate::licence::{LicenceAuthority, LicenceError, Module, Receipt};
     use crate::plan::{PlanBridgeError, PlanExchange};
     use crate::sign_drafts::{
         LedgerEntry, LedgerKind, LedgerOutcome, LedgerSlot, SendSnapshot, SignerProgress, SignerState, SnapshotSigner, Submission, SubmissionStatus,
@@ -1332,7 +1332,7 @@ mod tests {
     }
 
     struct CountingAuthority {
-        result: Result<FirmPlan, LicenceError>,
+        result: Result<Receipt, LicenceError>,
         calls: std::sync::Mutex<usize>,
     }
     impl LicenceAuthority for CountingAuthority {
@@ -1340,7 +1340,8 @@ mod tests {
             Err(LicenceError::Unavailable)
         }
         fn fetch(&self) -> Result<Receipt, LicenceError> {
-            Err(LicenceError::Unavailable)
+            *self.calls.lock().unwrap() += 1;
+            self.result.clone()
         }
         fn activate_module(&self, _: Module, _: &str) -> Result<Receipt, LicenceError> {
             Err(LicenceError::Unavailable)
@@ -1348,27 +1349,28 @@ mod tests {
         fn fetch_module(&self, _: Module) -> Result<Receipt, LicenceError> {
             Err(LicenceError::Unavailable)
         }
-        fn firm_check(&self) -> Result<FirmPlan, LicenceError> {
-            *self.calls.lock().unwrap() += 1;
-            self.result.clone()
-        }
     }
 
-    fn counting(result: Result<FirmPlan, LicenceError>) -> CountingAuthority {
+    fn counting(result: Result<Receipt, LicenceError>) -> CountingAuthority {
         CountingAuthority { result, calls: std::sync::Mutex::new(0) }
     }
 
+    fn receipt(envelope: &str, expires_at: i64) -> Receipt {
+        Receipt { receipt: envelope.to_owned(), revision: 1, expires_at }
+    }
+
     #[test]
-    fn sequential_entitled_firm_only_paid_unexpired() {
-        let a = counting(Ok(FirmPlan { plan: "paid".into(), expires_at: Some(2_000) }));
+    fn sequential_entitled_firm_only_lp2_unexpired() {
+        let a = counting(Ok(receipt("LP2.lp2-key.payload.sig", 2_000)));
         assert!(sequential_entitled_firm(&a, 1_000));
         assert_eq!(*a.calls.lock().unwrap(), 1);
-        let a = counting(Ok(FirmPlan { plan: "paid".into(), expires_at: Some(500) }));
+        let a = counting(Ok(receipt("LP2.lp2-key.payload.sig", 500)));
         assert!(!sequential_entitled_firm(&a, 1_000));
-        let a = counting(Ok(FirmPlan { plan: "free".into(), expires_at: None }));
+        let a = counting(Ok(receipt("LP1.other.payload.sig", 2_000)));
         assert!(!sequential_entitled_firm(&a, 1_000));
-        let a = counting(Err(LicenceError::Unavailable));
-        assert!(!sequential_entitled_firm(&a, 1_000));
+        for err in [LicenceError::NotLinked, LicenceError::NotRenewable, LicenceError::RateLimited, LicenceError::Unavailable] {
+            assert!(!sequential_entitled_firm(&counting(Err(err)), 1_000), "{err:?}");
+        }
     }
 
     #[test]

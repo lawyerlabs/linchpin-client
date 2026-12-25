@@ -1411,10 +1411,9 @@ async fn licence_action(
         Ok(receipt) => {
             let mut results = apply_receipt_to_both(plan, token, receipt.receipt.clone()).await;
             if s.sign.is_some() {
-                // Hosted Sign reads its plan from the authority, not the plan service.
-                let authority = lic.authority.clone();
-                let checked = tokio::task::spawn_blocking(move || authority.firm_check()).await.unwrap_or(Err(LicenceError::Unavailable));
-                results[0] = firm_plan_observation(checked);
+                // Hosted Sign reads its plan from the receipt just fetched,
+                // not the plan service.
+                results[0] = receipt_observation(receipt);
             }
             let status = if results.iter().all(Result::is_ok) { StatusCode::OK } else { StatusCode::BAD_GATEWAY };
             (status, results)
@@ -1431,26 +1430,20 @@ async fn licence_action(
     plan_page(status, Some(plan_results), Some(LicenceOutcome { result: Some(result), fingerprint: lic.fingerprint.clone() }), &s, &view)
 }
 
-/// Map a `firm/check` answer to a Sign plan observation for the admin page.
-fn firm_plan_observation(result: Result<crate::licence::FirmPlan, LicenceError>) -> Observation {
+/// Map a fetched receipt to a Sign plan observation for the admin page.
+fn receipt_observation(receipt: &crate::licence::Receipt) -> Observation {
     use linchpin_auth_client::plan::{PlanKind, PlanSnapshot};
-    match result {
-        Ok(plan) => {
-            let now = now_secs() as i64;
-            let kind = if crate::licence::firm_plan_entitled(&plan, now) { PlanKind::Active } else { PlanKind::Free };
-            Ok(PlanSnapshot {
-                plan: kind,
-                used: 0,
-                limit: None,
-                remaining: None,
-                resets_at: 0,
-                observed_at: now,
-                entitlement_expires_at: plan.expires_at,
-                modules: None,
-            })
-        }
-        Err(_) => Err(PlanBridgeError::Unavailable),
-    }
+    let now = now_secs() as i64;
+    Ok(PlanSnapshot {
+        plan: if crate::licence::receipt_entitled(receipt, now) { PlanKind::Active } else { PlanKind::Free },
+        used: 0,
+        limit: None,
+        remaining: None,
+        resets_at: 0,
+        observed_at: now,
+        entitlement_expires_at: Some(receipt.expires_at),
+        modules: None,
+    })
 }
 
 /// Apply a receipt to both Sign and Share via `PlanExchange::activate`.
@@ -2341,21 +2334,20 @@ fn disconnected() -> Response {
 }
 
 #[cfg(test)]
-mod firm_plan_tests {
+mod receipt_observation_tests {
     use super::*;
-    use crate::licence::{FirmPlan, LicenceError};
+    use crate::licence::Receipt;
     use linchpin_auth_client::plan::PlanKind;
 
-    #[test]
-    fn firm_plan_observation_paid_is_active_free_is_free() {
-        let paid = firm_plan_observation(Ok(FirmPlan { plan: "paid".into(), expires_at: Some(9_999_999_999) }));
-        assert_eq!(paid.unwrap().plan, PlanKind::Active);
-        let free = firm_plan_observation(Ok(FirmPlan { plan: "free".into(), expires_at: None }));
-        assert_eq!(free.unwrap().plan, PlanKind::Free);
+    fn receipt(envelope: &str, expires_at: i64) -> Receipt {
+        Receipt { receipt: envelope.to_owned(), revision: 1, expires_at }
     }
 
     #[test]
-    fn firm_plan_observation_refusal_is_unavailable() {
-        assert_eq!(firm_plan_observation(Err(LicenceError::NotLinked)), Err(PlanBridgeError::Unavailable));
+    fn lp2_unexpired_is_active_other_is_free() {
+        let far = i64::MAX / 2;
+        assert_eq!(receipt_observation(&receipt("LP2.lp2-key.payload.sig", far)).unwrap().plan, PlanKind::Active);
+        assert_eq!(receipt_observation(&receipt("LP1.other.payload.sig", far)).unwrap().plan, PlanKind::Free);
+        assert_eq!(receipt_observation(&receipt("LP2.lp2-key.payload.sig", 1)).unwrap().plan, PlanKind::Free);
     }
 }

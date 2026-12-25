@@ -68,22 +68,19 @@ pub trait LicenceAuthority: Send + Sync + 'static {
     /// Module routes send the base64url credential, including on activation.
     fn activate_module(&self, module: Module, code: &str) -> Result<Receipt, LicenceError>;
     fn fetch_module(&self, module: Module) -> Result<Receipt, LicenceError>;
-    /// `POST /v1/firm/check` for hosted Sign. Default: unavailable (fail closed).
-    fn firm_check(&self) -> Result<FirmPlan, LicenceError> {
-        Err(LicenceError::Unavailable)
-    }
 }
 
-/// Answer of `POST /v1/firm/check`: `{"plan":"paid","expires_at":N}` or `{"plan":"free"}`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FirmPlan {
-    pub plan: String,
-    pub expires_at: Option<i64>,
+/// Only an LP2 receipt with a future `expires_at` entitles sequential
+/// sending. The envelope version and key-ID prefix are checked without
+/// logging or verifying the receipt itself; the authority is reached over
+/// HTTPS with the deployment credential.
+pub fn receipt_entitled(receipt: &Receipt, now: i64) -> bool {
+    is_lp2(&receipt.receipt) && receipt.expires_at > now
 }
 
-/// Only a paid plan with a future expiry entitles sequential sending.
-pub fn firm_plan_entitled(plan: &FirmPlan, now: i64) -> bool {
-    plan.plan == "paid" && plan.expires_at.is_some_and(|expiry| expiry > now)
+fn is_lp2(receipt: &str) -> bool {
+    let mut segments = receipt.split('.');
+    segments.next() == Some("LP2") && segments.next().is_some_and(|key_id| key_id.starts_with("lp2-") && !key_id.starts_with("lm1-"))
 }
 
 /// The modules that an administrator can activate on the External Plugins pages.
@@ -296,23 +293,6 @@ impl LicenceAuthority for HttpLicenceAuthority {
     fn fetch_module(&self, module: Module) -> Result<Receipt, LicenceError> {
         self.module_request(module, None)
     }
-
-    fn firm_check(&self) -> Result<FirmPlan, LicenceError> {
-        let body = serde_json::json!({
-            "deployment": self.deployment_id,
-            "credential": self.credential.b64(),
-        })
-        .to_string();
-        let url = format!("{}/v1/firm/check", self.origin);
-        let mut resp =
-            make_firm_agent().post(&url).header("Content-Type", "application/json").send(body.as_str()).map_err(|_| LicenceError::Unavailable)?;
-        let rb = resp.body_mut().with_config().limit(RESPONSE_LIMIT).read_to_string().map_err(|_| LicenceError::Unavailable)?;
-        match resp.status().as_u16() {
-            200 => parse_firm_plan(&rb),
-            401 | 403 => Err(LicenceError::NotLinked),
-            _ => Err(LicenceError::Unavailable),
-        }
-    }
 }
 
 impl HttpLicenceAuthority {
@@ -337,33 +317,6 @@ impl HttpLicenceAuthority {
             _ => Err(LicenceError::Unavailable),
         }
     }
-}
-
-fn make_firm_agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .max_redirects(0)
-        .timeout_connect(Some(std::time::Duration::from_secs(5)))
-        .timeout_global(Some(std::time::Duration::from_secs(5)))
-        .http_status_as_error(false)
-        .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
-        .build()
-        .into()
-}
-
-fn parse_firm_plan(body: &str) -> Result<FirmPlan, LicenceError> {
-    #[derive(serde::Deserialize)]
-    struct Raw {
-        plan: String,
-        expires_at: Option<i64>,
-    }
-    let raw: Raw = serde_json::from_str(body).map_err(|_| LicenceError::Unavailable)?;
-    if raw.plan != "paid" && raw.plan != "free" {
-        return Err(LicenceError::Unavailable);
-    }
-    if raw.plan == "free" && raw.expires_at.is_some() {
-        return Err(LicenceError::Unavailable);
-    }
-    Ok(FirmPlan { plan: raw.plan, expires_at: raw.expires_at })
 }
 
 fn parse_receipt(body: &str) -> Result<Receipt, LicenceError> {
@@ -395,93 +348,23 @@ pub fn licence_error_message(e: LicenceError) -> &'static str {
 }
 
 #[cfg(test)]
-mod firm_check_tests {
+mod receipt_tests {
     use super::*;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::sync::Arc;
-    use std::thread;
 
-    fn stub_once(status: u16, body: String, delay: std::time::Duration) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut buf = [0u8; 8192];
-                let _ = stream.read(&mut buf);
-                if !delay.is_zero() {
-                    thread::sleep(delay);
-                }
-                let resp = format!(
-                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(resp.as_bytes());
-            }
-        });
-        format!("http://{addr}")
-    }
-
-    fn authority(origin: String) -> HttpLicenceAuthority {
-        HttpLicenceAuthority::new(origin, "11111111-2222-3333-4444-555555555555".to_owned(), Credential::from_raw([7u8; 32]))
+    fn receipt(envelope: &str, expires_at: i64) -> Receipt {
+        Receipt { receipt: envelope.to_owned(), revision: 1, expires_at }
     }
 
     #[test]
-    fn firm_check_paid_unexpired_is_entitled() {
-        let a = authority(stub_once(200, r#"{"plan":"paid","expires_at":9999999999}"#.into(), std::time::Duration::ZERO));
-        let plan = a.firm_check().unwrap();
-        assert!(firm_plan_entitled(&plan, 1_000_000_000));
+    fn lp2_unexpired_is_entitled() {
+        assert!(receipt_entitled(&receipt("LP2.lp2-key.payload.sig", 2_000), 1_000));
     }
 
     #[test]
-    fn firm_check_free_and_expired_are_not_entitled() {
-        let a = authority(stub_once(200, r#"{"plan":"free"}"#.into(), std::time::Duration::ZERO));
-        assert!(!firm_plan_entitled(&a.firm_check().unwrap(), 1_000_000_000));
-        let a = authority(stub_once(200, r#"{"plan":"paid","expires_at":10}"#.into(), std::time::Duration::ZERO));
-        assert!(!firm_plan_entitled(&a.firm_check().unwrap(), 1_000_000_000));
-    }
-
-    #[test]
-    fn firm_check_refusals_are_errors() {
-        for status in [401u16, 403] {
-            let a = authority(stub_once(status, "forbidden".into(), std::time::Duration::ZERO));
-            assert_eq!(a.firm_check(), Err(LicenceError::NotLinked), "{status}");
-        }
-    }
-
-    #[test]
-    fn firm_check_malformed_and_oversized_are_unavailable() {
-        let a = authority(stub_once(200, "not json".into(), std::time::Duration::ZERO));
-        assert_eq!(a.firm_check(), Err(LicenceError::Unavailable));
-        let big = format!(r#"{{"plan":"paid","expires_at":9999999999,"pad":"{}"}}"#, "x".repeat(70_000));
-        let a = authority(stub_once(200, big, std::time::Duration::ZERO));
-        assert_eq!(a.firm_check(), Err(LicenceError::Unavailable));
-    }
-
-    #[test]
-    fn firm_check_timeout_is_unavailable() {
-        let a = authority(stub_once(200, r#"{"plan":"paid","expires_at":9999999999}"#.into(), std::time::Duration::from_secs(8)));
-        assert_eq!(a.firm_check(), Err(LicenceError::Unavailable));
-    }
-
-    #[test]
-    fn default_firm_check_fails_closed() {
-        struct Stub;
-        impl LicenceAuthority for Stub {
-            fn activate_code(&self, _: &str) -> Result<Receipt, LicenceError> {
-                Err(LicenceError::Unavailable)
-            }
-            fn fetch(&self) -> Result<Receipt, LicenceError> {
-                Err(LicenceError::Unavailable)
-            }
-            fn activate_module(&self, _: Module, _: &str) -> Result<Receipt, LicenceError> {
-                Err(LicenceError::Unavailable)
-            }
-            fn fetch_module(&self, _: Module) -> Result<Receipt, LicenceError> {
-                Err(LicenceError::Unavailable)
-            }
-        }
-        assert_eq!(Stub.firm_check(), Err(LicenceError::Unavailable));
-        let _ = Arc::new(Stub);
+    fn non_lp2_or_expired_is_not_entitled() {
+        assert!(!receipt_entitled(&receipt("LP1.other.payload.sig", 2_000), 1_000));
+        assert!(!receipt_entitled(&receipt("LP2.lm1-key.payload.sig", 2_000), 1_000));
+        assert!(!receipt_entitled(&receipt("LP2.lp2-key.payload.sig", 1_000), 1_000));
+        assert!(!receipt_entitled(&receipt("garbage", 2_000), 1_000));
     }
 }

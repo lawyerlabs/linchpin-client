@@ -91,13 +91,16 @@ paid tier.
   pre-ADR-0024 behaviour (`sequential_unavailable` in `mailboxes()`), and
   ADR 0024 decision 2 replaced it with supported sequential signing.
 
-## Amendment 2026-12-25 (proposed, for operator review)
+## Amendment 2026-12-25 (proposed, for operator review; corrected same day)
 
 When hosted Sign (firm mode) and `licence` are both configured, the plan
-read for this gate comes from the licensing authority (`POST /v1/firm/check`,
-deployment + licence credential in the body) instead of the Sign
-`PlanExchange` read, which always answers 503 in that mode. Only a `paid`
-answer with a future `expires_at` entitles sequential sending; every other
-answer fails closed as before. All other decisions in this ADR are unchanged.
-The admin plan page shows the authority's Sign answer in this mode; Share
-results are unchanged.
+read for this gate comes from the licensing authority's bundle receipt
+(`POST /v1/bundle/receipt`, deployment + licence credential in the body)
+instead of the Sign `PlanExchange` read, which always answers 503 in that
+mode. `POST /v1/firm/check` was considered first but needs a bearer app key
+for registered services, which a firm app must not have, so it is not used.
+Only an LP2 receipt with a future `expires_at` entitles sequential sending;
+every other answer or error (403 no grant, 409 moved/revoked, 429 rate
+limited, malformed, unavailable) fails closed as before. All other decisions
+in this ADR are unchanged. The admin plan page shows the fetched receipt's
+Sign observation in this mode; Share results are unchanged.
