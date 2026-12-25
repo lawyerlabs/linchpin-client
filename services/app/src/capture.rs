@@ -1353,18 +1353,26 @@ mod tests {
         assert!(store.add_chunk("open0", 0, b"abc", 100, "2026-12-21T00:00:30Z").unwrap());
     }
 
+    /// Tries until `step` gives a value. The limit is long, because the worker waits for the disk
+    /// and other tests can keep the disk busy.
+    fn wait_for<T>(mut step: impl FnMut() -> Option<T>) -> T {
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            if let Some(value) = step() {
+                return value;
+            }
+            assert!(std::time::Instant::now() < limit, "the capture worker took too long");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn work_continues_after_a_restart_and_trial_data_is_refused() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path().join("capture");
         let open = || {
             // The worker lets go of the folder a moment after the last handle closes.
-            (0..100)
-                .find_map(|_| {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                    Capture::with_transcriber(&root, Arc::new(TestTranscriber)).map_err(|e| assert!(e.contains("in use"), "{e}")).ok()
-                })
-                .unwrap()
+            wait_for(|| Capture::with_transcriber(&root, Arc::new(TestTranscriber)).map_err(|e| assert!(e.contains("in use"), "{e}")).ok())
         };
         let first = open();
         let session = first.session("person").unwrap();
@@ -1375,18 +1383,12 @@ mod tests {
         drop((first, session));
         let second = open();
         let store = second.session("person").unwrap().store;
-        let done = (0..250).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            store.get_transcript("s1").unwrap().is_some()
-        });
-        assert!(done && status(&store, "s1") == "done");
+        wait_for(|| store.get_transcript("s1").unwrap());
+        assert_eq!(status(&store, "s1"), "done");
         drop((second, store));
         let person = people(&root.join("staff")).unwrap().remove(0);
         fs::write(person.join(TRIAL_DATABASE), b"").unwrap();
-        let refused = (0..100).find_map(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            Capture::with_transcriber(&root, Arc::new(TestTranscriber)).err().filter(|e| !e.contains("in use"))
-        });
-        assert!(refused.unwrap().contains("not encrypted"));
+        let refused = wait_for(|| Capture::with_transcriber(&root, Arc::new(TestTranscriber)).err().filter(|e| !e.contains("in use")));
+        assert!(refused.contains("not encrypted"));
     }
 }
