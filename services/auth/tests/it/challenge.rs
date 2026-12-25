@@ -690,3 +690,51 @@ fn challenge_audit_failure_rolls_back_issuance_and_failed_guess() {
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM sessions"), 0);
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM login_transactions WHERE consumed = 1"), 0);
 }
+
+#[test]
+fn a_verify_that_spends_no_attempt_leaves_no_audit_row() {
+    let mut h = challenge_harness();
+    h.store.bootstrap("ada@example.invalid", "Ada").unwrap();
+    let started = h.store.start_login("ada@example.invalid", peer(1)).unwrap();
+    let code = started.code.clone().unwrap();
+    let conn = raw(&h.data);
+    let audits = || count(&conn, "SELECT COUNT(*) FROM audit_events");
+    let before = audits();
+    for _ in 0..20 {
+        assert!(matches!(h.store.verify_code("unknown", "0", &code), Err(AuthError::ChallengeRejected)));
+        assert!(matches!(h.store.verify_code(&started.transaction_id, "0", &code), Err(AuthError::ChallengeRejected)));
+    }
+    assert_eq!(audits(), before);
+    h.store.verify_code(&started.transaction_id, &started.csrf_token, &code).unwrap();
+    let before = audits();
+    for _ in 0..20 {
+        assert!(matches!(h.store.verify_code(&started.transaction_id, &started.csrf_token, &code), Err(AuthError::ChallengeRejected)));
+    }
+    assert_eq!(audits(), before);
+    // Every guess against an open sign-in is still recorded, up to the limit.
+    let second = h.store.start_login("ada@example.invalid", peer(1)).unwrap();
+    let wrong = different_code(second.code.as_ref().unwrap());
+    let before = count(&conn, "SELECT COUNT(*) FROM audit_events WHERE event = 'code_verified' AND outcome = 'rejected'");
+    for _ in 0..20 {
+        assert!(h.store.verify_code(&second.transaction_id, &second.csrf_token, &wrong).is_err());
+    }
+    assert_eq!(count(&conn, "SELECT COUNT(*) FROM audit_events WHERE event = 'code_verified' AND outcome = 'rejected'"), before + 5);
+}
+
+#[test]
+fn repeated_rate_limits_add_one_audit_row_for_each_window() {
+    let mut h = challenge_harness();
+    h.store.bootstrap("ada@example.invalid", "Ada").unwrap();
+    let conn = raw(&h.data);
+    let limited = || count(&conn, "SELECT COUNT(*) FROM audit_events WHERE event = 'code_rate_limited' AND outcome = 'rejected'");
+    let refuse = |h: &mut ChallengeHarness| {
+        let refused = (0..40).filter(|_| matches!(h.store.start_login("ada@example.invalid", peer(1)), Err(AuthError::RateLimited))).count();
+        assert!(refused >= 20, "{refused}");
+    };
+    refuse(&mut h);
+    assert_eq!(limited(), 1);
+    // A later window is recorded again.
+    h.clock.advance(24 * 60 * 60 + 1);
+    refuse(&mut h);
+    assert_eq!(limited(), 2);
+}
