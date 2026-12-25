@@ -92,6 +92,30 @@ address can take up to 10 minutes to work.
 
 The Free plan permits 5 publications in each calendar month (UTC) for the firm.
 
+## Use a paid Share plan
+
+Share verifies a paid receipt only if it has Linchpin's public licence key.
+Get the `LINCHPIN_LICENCE_KEYS` value from Linchpin and add it to `.env`,
+exactly as copied. It holds the `lp2-` key for Share (other key IDs in the
+same value belong to other services and are ignored by Share):
+
+```sh
+LINCHPIN_LICENCE_KEYS=lp2-<key ID>:<key>, ...
+```
+
+Then run setup again and restart Share:
+
+```sh
+docker compose run --rm init
+docker compose restart share share-manage
+```
+
+Setup writes only the `lp2-` keys into Share's `plan.json` on every run, so a
+later run with a changed value applies it, and a run with the value empty
+keeps the keys already saved. A malformed value stops setup before anything
+changes. This setup does not prove that a real purchase works; confirm the
+paid plan in Share after restarting.
+
 ## Add Sign
 
 **Warning:** Sign sends documents to services that Linchpin operates. Get the
@@ -289,7 +313,7 @@ not start on half-restored data. If you ran `docker compose up -d`, run `docker 
   [Add Sign](#add-sign).
 - Sign can send to one signer, or to several signers at the same time. Signing in
   sequence needs a Sign plan, and this setup cannot read one.
-- Share has the Free plan only. This setup has no keys to verify a paid licence.
+- Share uses the Free plan until `LINCHPIN_LICENCE_KEYS` gives it an `lp2-` key and a paid receipt is presented. See [Use a paid Share plan](#use-a-paid-share-plan).
 - Draft has no editor in the image from this repository. Staff can change the
   details of a document and download the Word file.
 - There is no published release. The first setup builds an image from source. When a signed

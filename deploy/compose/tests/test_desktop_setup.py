@@ -312,6 +312,40 @@ class ShareAndSignTests(unittest.TestCase):
                          {"url": "https://licence.example.invalid/v1/plugins/catalogue", "keys": {"c1": key}})
         self.assertNotIn("firm_origin", self.app()["sign"])
 
+    def share(self, **environment):
+        with mock.patch.dict(desktop_setup.os.environ, environment):
+            desktop_setup.configure_share(self.HOST)
+        return json.loads((desktop_setup.SHARE / "plan.json").read_text())
+
+    def test_first_setup_writes_share_keys_from_env(self):
+        key = "A" * 42 + "E"
+        plan = self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{key}")
+        self.assertEqual(plan["keys"], {"lp2-a": key})
+        self.assertEqual(plan["deployment_id"], desktop_setup.identifiers()["deployment_id"])
+
+    def test_second_run_repairs_empty_keys(self):
+        self.assertEqual(self.share(LINCHPIN_LICENCE_KEYS="")["keys"], {})
+        key = "A" * 42 + "E"
+        self.assertEqual(self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{key}")["keys"], {"lp2-a": key})
+
+    def test_later_run_without_keys_keeps_saved_keys(self):
+        key = "A" * 42 + "E"
+        self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{key}")
+        self.assertEqual(self.share(LINCHPIN_LICENCE_KEYS="")["keys"], {"lp2-a": key})
+
+    def test_malformed_key_stops_before_any_change(self):
+        key = "A" * 42 + "E"
+        self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{key}")
+        files = {path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}
+        with self.assertRaises(SystemExit):
+            self.share(LINCHPIN_LICENCE_KEYS="lp2-a:AAAA")
+        self.assertEqual({path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}, files)
+
+    def test_only_lp2_keys_go_to_share(self):
+        key = "A" * 42 + "E"
+        plan = self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{key}, lm1-a:{key}")
+        self.assertEqual(plan["keys"], {"lp2-a": key})
+
     def test_a_repeated_run_changes_nothing(self):
         desktop_setup.configure_share(self.HOST)
         files = {path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}

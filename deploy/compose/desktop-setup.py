@@ -458,6 +458,18 @@ def credential(path, audience, installation):
 def configure_share(host):
     if not re.fullmatch(r"[a-z0-9-]+\.[a-z0-9-]+\.ts\.net", host):
         sys.exit("Expected the Share device's .ts.net DNS name.")
+    # Validate every key before anything changes; Share accepts only lp2- IDs.
+    keys = {k: v for k, v in public_keys(
+        "LINCHPIN_LICENCE_KEYS",
+        lambda key: base64.b64decode(key + "=", altchars=b"-_", validate=True)).items()
+        if k.startswith("lp2-")}
+    plan_path = SHARE / "plan.json"
+    if not keys and plan_path.is_file():
+        try:
+            saved = json.loads(plan_path.read_text()).get("keys", {})
+            keys = saved if isinstance(saved, dict) else {}
+        except ValueError:
+            keys = {}
     origin = f"https://{host}"
     public_url = SHARE / "public-url"
     if public_url.is_file() and public_url.read_text() != origin:
@@ -474,7 +486,7 @@ def configure_share(host):
     manage, staff = "linchpin:share:management", "linchpin:share:staff"
     binding = {"auth_origin": AUTH_ORIGIN, "auth_installation_id": auth, "product_installation_id": share}
     manage_file = credential(SHARE / "manage.credential", manage, share)
-    write_json(SHARE / "plan.json", {"deployment_id": ids["deployment_id"], "keys": {}})
+    write_json(plan_path, {"deployment_id": ids["deployment_id"], "keys": keys})
     write_json(SHARE / "plan-management.json",
                {**binding, "listen": f"{LOOPBACK}:8097", "service_credential_file": manage_file})
     write_json(SHARE / "senders.json", {**binding, "listen": f"{LOOPBACK}:8098", "binding_firm_id": "firm",
