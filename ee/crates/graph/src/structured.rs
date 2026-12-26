@@ -138,6 +138,10 @@ fn valid_param_value(value: &str) -> bool {
 /// Properties this module reads. Their value encoding must be plain UTF-8.
 const READ_PROPERTIES: [&str; 9] = ["BEGIN", "END", "DTSTART", "DTEND", "SUMMARY", "ORGANIZER", "ATTENDEE", "FN", "EMAIL"];
 
+/// Encodings that cannot continue a value on an unindented line. After a
+/// quoted-printable soft break, value text would read as a property.
+const LINE_SAFE_ENCODINGS: [&str; 4] = ["B", "BASE64", "7BIT", "8BIT"];
+
 /// Join continuation lines (leading space or tab) into logical lines,
 /// each with its physical line range. Blank lines are skipped.
 fn logical_lines(text: &str) -> Result<Vec<(String, usize, usize)>, StructuredError> {
@@ -165,8 +169,8 @@ fn logical_lines(text: &str) -> Result<Vec<(String, usize, usize)>, StructuredEr
 /// letters/digits/hyphens. Grouped properties are unsupported until
 /// the shared parser can preserve their semantics. Parameter values
 /// must be nonempty. Encoded values and non-UTF-8 charsets are
-/// unsupported on [`READ_PROPERTIES`]; other properties are never
-/// decoded, but a quoted-printable soft line break is rejected.
+/// unsupported on [`READ_PROPERTIES`]. Other properties are never
+/// decoded, and may use only the [`LINE_SAFE_ENCODINGS`].
 fn unfold(text: &str) -> Result<Vec<Property>, StructuredError> {
     let mut out: Vec<Property> = Vec::new();
     for (line, start, end) in logical_lines(text)? {
@@ -198,9 +202,7 @@ fn unfold(text: &str) -> Result<Vec<Property>, StructuredError> {
             if !valid_token(k)
                 || !valid_param_value(v)
                 || (read && (encoded || (k.eq_ignore_ascii_case("CHARSET") && !v.eq_ignore_ascii_case("UTF-8"))))
-                // The next physical line would be part of this value, not
-                // a property of its own.
-                || (encoded && v.trim_matches('"').eq_ignore_ascii_case("QUOTED-PRINTABLE") && value.trim_end().ends_with('='))
+                || (encoded && !LINE_SAFE_ENCODINGS.iter().any(|safe| v.eq_ignore_ascii_case(safe)))
             {
                 return Err(StructuredError::Parse);
             }
@@ -563,15 +565,12 @@ fn ingest_card(graph: &mut Graph, source: &Id, props: &[Property]) -> Result<Opt
         hold_address(graph, source, prop);
     }
     let addresses: Vec<String> = emails.iter().filter_map(|p| address_of(&p.value)).collect();
-    // Reject cards with neither a usable FN nor a usable EMAIL rather
-    // than inventing a line-1 anchor.
+    // A card with neither a usable FN nor a usable EMAIL has no anchor;
+    // never invent a line-1 one.
     let anchor = fn_prop.filter(|_| !name.trim().is_empty()).or_else(|| emails.iter().copied().find(|p| address_of(&p.value).is_some()));
     let Some(anchor) = anchor else {
         // A card whose only address was held is skipped, not fatal.
-        if emails.iter().any(|p| !p.value.trim().is_empty()) {
-            return Ok(None);
-        }
-        return Err(StructuredError::Parse);
+        return if emails.is_empty() { Err(StructuredError::Parse) } else { Ok(None) };
     };
     let mention = line_mention(source, anchor.start, anchor.end, &anchor.value);
     if addresses.is_empty() {

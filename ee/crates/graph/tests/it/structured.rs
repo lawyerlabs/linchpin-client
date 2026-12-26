@@ -419,7 +419,7 @@ fn invalid_or_incompatible_end_is_held() {
 #[test]
 fn vcard_without_usable_fn_or_email_rejected() {
     let mut g = Graph::new();
-    for bytes in [b"BEGIN:VCARD\nTEL:+1\nEND:VCARD\n".as_slice(), b"BEGIN:VCARD\nFN:  \nEMAIL:\nEND:VCARD\n", b"BEGIN:VCARD\nFN:\nEND:VCARD\n"] {
+    for bytes in [b"BEGIN:VCARD\nTEL:+1\nEND:VCARD\n".as_slice(), b"BEGIN:VCARD\nFN:\nEND:VCARD\n"] {
         assert!(ingest_vcf(&mut g, "noanchor.vcf", bytes).is_err(), "{bytes:?}");
         assert!(g.sources().is_empty() && g.entities().is_empty());
     }
@@ -490,19 +490,24 @@ fn unquoted_space_in_a_parameter_value_is_accepted() {
 #[test]
 fn encoding_on_a_property_that_is_not_read_is_accepted() {
     let mut g = Graph::new();
-    let vcf = b"BEGIN:VCARD\nFN:Alice\nPHOTO;ENCODING=b;TYPE=JPEG:AAAA\n AAAA\nNOTE;CHARSET=ISO-8859-1:x\nEMAIL:alice@example.com\nEND:VCARD\n";
+    let vcf = b"BEGIN:VCARD\nFN:Alice\nPHOTO;ENCODING=b;TYPE=JPEG:AAAA\n AAA=\nNOTE;CHARSET=ISO-8859-1:x\nEMAIL:alice@example.com\nEND:VCARD\n";
     ingest_vcf(&mut g, "photo.vcf", vcf).unwrap();
     assert_eq!(parties(&g), ["alice@example.com"]);
 }
 
 /// A quoted-printable soft line break continues the value on a line with
-/// no leading space. That line must not become a fact of its own.
+/// no leading space. That line must not become a fact of its own, however
+/// the encoding is spelled.
 #[test]
 fn quoted_printable_soft_break_does_not_fabricate_a_property() {
-    let mut g = Graph::new();
-    let vcf = b"BEGIN:VCARD\nFN:Alice\nNOTE;ENCODING=QUOTED-PRINTABLE:see=\nEMAIL:hidden@example.com\nEND:VCARD\n";
-    assert!(ingest_vcf(&mut g, "qp.vcf", vcf).is_err());
-    assert_eq!(g, Graph::new());
+    for encoding in
+        ["QUOTED-PRINTABLE", "quoted-printable", "\"QUOTED-PRINTABLE\"", " QUOTED-PRINTABLE", "QUOTED-PRINTABLE ", "b,QUOTED-PRINTABLE", "Q"]
+    {
+        let mut g = Graph::new();
+        let vcf = format!("BEGIN:VCARD\nFN:Alice\nNOTE;ENCODING={encoding}:see=\nEMAIL:hidden@example.com\nEND:VCARD\n");
+        assert!(ingest_vcf(&mut g, "qp.vcf", vcf.as_bytes()).is_err(), "{encoding:?}");
+        assert_eq!(g, Graph::new());
+    }
 }
 
 #[test]
@@ -553,12 +558,14 @@ fn unsupported_contact_address_is_held_and_the_card_is_kept() {
 
 #[test]
 fn card_with_only_an_unsupported_address_does_not_reject_the_other_cards() {
-    let mut g = Graph::new();
-    let vcf = b"BEGIN:VCARD\nEMAIL:pat.o'brien@example.com\nEND:VCARD\nBEGIN:VCARD\nEMAIL:ok@example.com\nEND:VCARD\n";
-    let (_, cards) = ingest_vcf(&mut g, "two.vcf", vcf).unwrap();
-    assert_eq!(cards.len(), 1);
-    assert_eq!(parties(&g), ["ok@example.com"]);
-    assert!(g.abstentions().iter().any(|a| a.reason == AbstentionReason::Unparseable));
+    for card in ["EMAIL:pat.o'brien@example.com", "EMAIL:", "FN:  \nEMAIL:"] {
+        let mut g = Graph::new();
+        let vcf = format!("BEGIN:VCARD\n{card}\nEND:VCARD\nBEGIN:VCARD\nEMAIL:ok@example.com\nEND:VCARD\n");
+        let (_, cards) = ingest_vcf(&mut g, "two.vcf", vcf.as_bytes()).unwrap();
+        assert_eq!(cards.len(), 1, "{card:?}");
+        assert_eq!(parties(&g), ["ok@example.com"], "{card:?}");
+        assert!(g.abstentions().iter().any(|a| a.reason == AbstentionReason::Unparseable), "{card:?}");
+    }
 }
 
 #[test]
