@@ -4,6 +4,8 @@ mod boundaries;
 mod cleanup;
 mod corrections;
 mod docx;
+#[cfg(target_os = "linux")]
+mod full_disk;
 mod http;
 mod memory;
 mod store_regressions;

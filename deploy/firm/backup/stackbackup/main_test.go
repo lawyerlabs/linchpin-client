@@ -65,6 +65,9 @@ func useStack(t *testing.T, s *stack) {
 	put(t, s, "share-state/blobs/ab/file", strings.Repeat("blob", 100_000), 0o640)
 	put(t, s, "plugins-state/plugin-keys/one", "sealed plugin key", 0o600)
 	put(t, s, "draft-state/key", "document key", 0o600)
+	for _, name := range []string{"drafts/one.meta", "contents/one", "proceedings/one.meta", "state/purge", "audit/1"} {
+		put(t, s, "draft-state/"+name, "sealed "+name, 0o600)
+	}
 	put(t, s, "tailnet-state/tailscaled.state", "device key", 0o600)
 	put(t, s, "setup-data/.install.lock", "", 0o600)
 	if err := os.Mkdir(filepath.Join(s.data, "share-state/empty"), 0o750); err != nil {
