@@ -27,6 +27,16 @@ An owner does these steps. The workflow publishes nothing before step 2.
 
 A published version never changes. To correct it, publish a new version.
 
+## Test a download in a browser
+
+`deploy/compose/tests/rehearse_browser.py` installs a download in real containers and uses it in Chromium. It covers sign-in, passkeys, recovery, People, Firm and Share. The Tailscale devices, passkeys, email and data are synthetic, so step 6 above is still necessary. No workflow runs it yet. It needs Docker, openssl, Chromium and Python Playwright.
+
+```sh
+docker build -f deploy/compose/Dockerfile.desktop -t local/linchpin-staff:test .
+python3 deploy/compose/make-pilot-zip.py test local/linchpin-staff:test pilot.zip
+python3 deploy/compose/tests/rehearse_browser.py pilot.zip --chromium /usr/bin/google-chrome --evidence evidence
+```
+
 ## Licences
 
 The image has these files in `/opt/linchpin/notices`:
