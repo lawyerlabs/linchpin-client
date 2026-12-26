@@ -250,6 +250,20 @@ pub struct LedgerEntry {
     pub finished_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+impl LedgerEntry {
+    /// The background work tries a refused message again after 5, 15 and 60 minutes, then stops.
+    /// An uncertain message may have gone out, so only a person may repeat it.
+    pub fn retry_due(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        let wait = match self.attempts {
+            1 => 5,
+            2 => 15,
+            3 => 60,
+            _ => return false,
+        };
+        self.outcome == Some(LedgerOutcome::Failed) && self.finished_at.is_some_and(|t| t + chrono::Duration::minutes(wait) <= now)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LedgerKind {
@@ -605,13 +619,24 @@ impl DraftStore {
         })
     }
 
-    /// Starts another attempt on an existing entry. A completed copy or an owner notice may start
-    /// again after any result; the result is empty until the new attempt finishes. A finished
-    /// invitation never starts again.
-    pub fn retry_ledger_entry(&self, id: &str, owner: &str, request_id: &str, kind: LedgerKind, slot: LedgerSlot) -> Result<(), DraftError> {
+    /// Starts another attempt on an existing entry; the result is empty until it finishes.
+    /// A refused message may start again. Any other message may have gone out, so it needs
+    /// `confirmed`. An accepted invitation never starts again. Two callers cannot both start a
+    /// refused message: the second one finds it without a result.
+    pub fn retry_ledger_entry(
+        &self,
+        id: &str,
+        owner: &str,
+        request_id: &str,
+        kind: LedgerKind,
+        slot: LedgerSlot,
+        confirmed: bool,
+    ) -> Result<(), DraftError> {
         self.ledger_mut(id, owner, request_id, slot, |sub, now| {
             let entry = sub.ledger.iter_mut().find(|e| e.kind == kind && e.slot == slot).ok_or(DraftError::SubmissionConflict)?;
-            if kind == LedgerKind::Invitation && entry.outcome.is_some() {
+            let refused = entry.outcome == Some(LedgerOutcome::Failed);
+            let accepted_invitation = kind == LedgerKind::Invitation && entry.outcome == Some(LedgerOutcome::Accepted);
+            if accepted_invitation || !(refused || confirmed) {
                 return Err(DraftError::SubmissionConflict);
             }
             entry.attempts = entry.attempts.saturating_add(1);
@@ -1082,6 +1107,29 @@ mod tests {
             pdf: Zeroizing::new(Vec::new()),
         }
     }
+    #[test]
+    fn a_refused_message_is_due_after_5_15_and_60_minutes_then_never() {
+        use super::{LedgerEntry, LedgerKind, LedgerOutcome, LedgerSlot};
+        let at = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let entry = |attempts, outcome| LedgerEntry {
+            kind: LedgerKind::Invitation,
+            slot: LedgerSlot::Index(0),
+            reserved_at: at,
+            attempts,
+            outcome,
+            finished_at: Some(at),
+        };
+        let after = |seconds| at + chrono::Duration::seconds(seconds);
+        for (attempts, minutes) in [(1, 5), (2, 15), (3, 60)] {
+            let e = entry(attempts, Some(LedgerOutcome::Failed));
+            assert!(!e.retry_due(after(minutes * 60 - 1)) && e.retry_due(after(minutes * 60)), "{attempts}");
+        }
+        assert!(!entry(4, Some(LedgerOutcome::Failed)).retry_due(after(1_000_000)));
+        for outcome in [None, Some(LedgerOutcome::Uncertain), Some(LedgerOutcome::Accepted)] {
+            assert!(!entry(1, outcome).retry_due(after(1_000_000)), "{outcome:?}");
+        }
+    }
+
     #[test]
     fn a_snapshot_from_before_the_firm_name_still_opens() {
         let old = serde_json::json!({

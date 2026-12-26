@@ -10,7 +10,8 @@ use std::sync::Arc;
 use crate::{
     firm_sign::{ArtifactKind, EnvelopeState, FirmError, FirmForward, Settled, SignerStatus},
     sign_drafts::{
-        DraftStore, LedgerKind, LedgerOutcome, LedgerSlot, SendSnapshot, SignerProgress, SignerState, SubmissionOutcome, SubmissionStatus,
+        DraftStore, LedgerEntry, LedgerKind, LedgerOutcome, LedgerSlot, SendSnapshot, SignerProgress, SignerState, SubmissionOutcome,
+        SubmissionStatus,
     },
     sign_mail::{self, DeliveryOutcome, OwnerNoticeEvent},
 };
@@ -103,8 +104,12 @@ fn poll_outcome_unknown(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, i
     let _ = drafts.resolve_submission(id, owner, request_id, outcome);
 }
 
+fn ledger_entry(drafts: &DraftStore, id: &str, kind: LedgerKind, slot: LedgerSlot) -> Option<LedgerEntry> {
+    drafts.read(id).ok()?.submission?.ledger.into_iter().find(|e| e.kind == kind && e.slot == slot)
+}
+
 fn ledger_has(drafts: &DraftStore, id: &str, kind: LedgerKind, slot: LedgerSlot) -> bool {
-    drafts.read(id).ok().and_then(|d| d.submission).is_some_and(|s| s.ledger.iter().any(|e| e.kind == kind && e.slot == slot))
+    ledger_entry(drafts, id, kind, slot).is_some()
 }
 
 fn poll_in_progress(
@@ -178,12 +183,17 @@ fn poll_in_progress(
             continue;
         }
         let slot = LedgerSlot::Index(slot as u8);
-        if ledger_has(drafts, id, LedgerKind::Invitation, slot) {
+        let earlier = ledger_entry(drafts, id, LedgerKind::Invitation, slot);
+        if earlier.as_ref().is_some_and(|e| !e.retry_due(now_utc())) {
             continue;
         }
         // An error includes "not this signer's turn yet"; the next poll tries again.
         let Ok(link) = firm.recipient_link(request_id, owner, r.id) else { continue };
-        if drafts.reserve_ledger_entry(id, owner, request_id, LedgerKind::Invitation, slot).is_err() {
+        let reserved = match earlier {
+            Some(_) => drafts.retry_ledger_entry(id, owner, request_id, LedgerKind::Invitation, slot, false),
+            None => drafts.reserve_ledger_entry(id, owner, request_id, LedgerKind::Invitation, slot),
+        };
+        if reserved.is_err() {
             continue;
         }
         let outcome = sign_mail::send_invitation(

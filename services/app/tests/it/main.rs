@@ -2733,6 +2733,46 @@ mod sign_relay {
         assert!(reopened.1.contains(r#""status":"send_accepted""#), "{}", reopened.1);
     }
 
+    #[tokio::test]
+    async fn staff_send_a_refused_invitation_again_until_it_is_accepted() {
+        use linchpin_sendmail::{FakeSink, MailError};
+        for (error, first) in [(MailError::Failed, "failed"), (MailError::Timeout, "uncertain")] {
+            let dir = sign_drafts::Dir::new();
+            let (mut app, _, firm) = mount(Err(FirmError::Unknown), &dir);
+            *firm.accept.lock().unwrap() = true;
+            let sink = Arc::new(FakeSink::failing(2, error));
+            Arc::get_mut(app.sign.as_mut().unwrap()).unwrap().mail = Some(sink.clone());
+            let (id, confirm) = saved(&app).await;
+            assert_eq!(send(app.clone(), draft_call("POST", &format!("/{id}/send"), confirm)).await.0, StatusCode::OK);
+            let again = |confirmed: Option<bool>| {
+                let mut body = serde_json::json!({"kind": "invitation", "slot": 0});
+                if let Some(confirmed) = confirmed {
+                    body["confirm_duplicate"] = confirmed.into();
+                }
+                send(app.clone(), draft_call("POST", &format!("/{id}/invitations"), body))
+            };
+            let ok = |mail: &str| (StatusCode::OK, serde_json::json!({"status": "send_accepted", "mail": mail}).to_string());
+            // The mail server refuses the first try (Send) and the second try (from the page).
+            let confirmed = if first == "failed" {
+                None
+            } else {
+                assert_eq!(again(None).await, (StatusCode::CONFLICT, r#"{"error":"confirm_required"}"#.to_owned()), "it may have gone out");
+                Some(true)
+            };
+            assert_eq!(parsed(&again(confirmed).await), parsed(&ok(first)));
+            assert!(sink.deliveries().is_empty());
+            assert_eq!(parsed(&again(confirmed).await), parsed(&ok("accepted")));
+            assert_eq!(sink.deliveries().len(), 1);
+            // An accepted invitation never goes out twice, also with confirmation.
+            assert_eq!(parsed(&again(Some(true)).await), parsed(&ok("accepted")));
+            assert_eq!(sink.deliveries().len(), 1);
+        }
+    }
+
+    fn parsed((status, body): &(StatusCode, String)) -> (StatusCode, serde_json::Value) {
+        (*status, serde_json::from_str(body).unwrap())
+    }
+
     /// The page says that a message went out only on a success status, so the status must be true.
     #[tokio::test]
     async fn staff_send_a_finished_message_again_and_get_the_real_result() {

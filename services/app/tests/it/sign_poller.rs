@@ -4,7 +4,7 @@ use linchpin_app::firm_sign::{
     ArtifactKind, ArtifactReply, Destination, EnvelopeState, FirmError, FirmForward, Recipient, RecipientExtended, RecipientsExtended, Request,
     SignerStatus, SigningOrder,
 };
-use linchpin_app::sign_drafts::{DraftStore, SendSnapshot, SignerState, SnapshotSigner, SubmissionOutcome};
+use linchpin_app::sign_drafts::{DraftStore, LedgerOutcome, SendSnapshot, SignerState, SnapshotSigner, SubmissionOutcome};
 use linchpin_app::sign_poller::poll_once;
 use linchpin_sendmail::{FakeSink, MailTransport};
 use std::sync::{Arc, Mutex};
@@ -85,7 +85,16 @@ impl FirmForward for Stub {
 }
 
 fn setup(dir: &std::path::Path, signers: usize) -> (Arc<DraftStore>, String, String) {
-    let store = Arc::new(DraftStore::open(dir).unwrap());
+    setup_in(DraftStore::open(dir).unwrap(), signers)
+}
+
+/// The store writes each result as two hours old, so each wait before a retry is over.
+fn setup_long_ago(dir: &std::path::Path, signers: usize) -> (Arc<DraftStore>, String, String) {
+    setup_in(DraftStore::open_with_clock(dir, || chrono::Utc::now() - chrono::Duration::hours(2)).unwrap(), signers)
+}
+
+fn setup_in(store: DraftStore, signers: usize) -> (Arc<DraftStore>, String, String) {
+    let store = Arc::new(store);
     let draft = store.create(OWNER, OWNER, PDF.to_vec(), serde_json::json!({"synthetic": true})).unwrap();
     let start = store.start_submission(&draft.id, OWNER, &draft.revision, |_, _| Ok(vec![])).unwrap();
     let req = start.submission.request_id.clone();
@@ -237,6 +246,47 @@ fn uncertain_not_retried_by_poller() {
     assert_eq!(mail.deliveries().len(), 0, "timeout recorded as uncertain, not delivered");
     poll_once(&store, &firm, &m);
     assert_eq!(mail.deliveries().len(), 0, "uncertain entry must not be retried");
+}
+
+fn invitation(store: &DraftStore, id: &str) -> (u32, Option<LedgerOutcome>) {
+    let ledger = store.read(id).unwrap().submission.unwrap().ledger;
+    let [entry] = ledger.as_slice() else { panic!("expected one ledger entry") };
+    (entry.attempts, entry.outcome)
+}
+
+#[test]
+fn refused_invitation_goes_out_on_a_later_poll_once() {
+    let d = dir("poller-refused");
+    let (store, id, _req) = setup_long_ago(&d.0, 1);
+    let firm: Arc<dyn FirmForward> = Arc::new(Stub::new(vec![SignerStatus::Pending], EnvelopeState::InProgress));
+    let mail = Arc::new(FakeSink::failing(1, linchpin_sendmail::MailError::Failed));
+    let m: Arc<dyn MailTransport> = mail.clone();
+    poll_once(&store, &firm, &m);
+    assert_eq!(invitation(&store, &id), (1, Some(LedgerOutcome::Failed)));
+    for _ in 0..3 {
+        poll_once(&store, &firm, &m);
+        assert_eq!(mail.deliveries().len(), 1);
+        assert_eq!(invitation(&store, &id), (2, Some(LedgerOutcome::Accepted)));
+    }
+}
+
+#[test]
+fn refused_invitation_waits_and_stops_after_three_retries() {
+    let firm: Arc<dyn FirmForward> = Arc::new(Stub::new(vec![SignerStatus::Pending], EnvelopeState::InProgress));
+    let refusing: Arc<dyn MailTransport> = Arc::new(FakeSink::failing(u32::MAX, linchpin_sendmail::MailError::Failed));
+    let d = dir("poller-refused-wait");
+    let (store, id, _req) = setup(&d.0, 1);
+    for _ in 0..3 {
+        poll_once(&store, &firm, &refusing);
+        assert_eq!(invitation(&store, &id), (1, Some(LedgerOutcome::Failed)), "no retry before the wait is over");
+    }
+
+    let d = dir("poller-refused-stop");
+    let (store, id, _req) = setup_long_ago(&d.0, 1);
+    for _ in 0..8 {
+        poll_once(&store, &firm, &refusing);
+    }
+    assert_eq!(invitation(&store, &id), (4, Some(LedgerOutcome::Failed)));
 }
 
 #[test]

@@ -60,6 +60,8 @@ class State:
         self.status_gets = 0
         self.filed = False
         self.copy_posts = 0
+        self.invitation = None
+        self.invite_slots = []
 
     def meta(self):
         return {"id": DRAFT_ID, "revision": REVISION, "status": self.status}
@@ -126,6 +128,10 @@ def serve(module_dir, state, port=0):
                 state.status_gets += 1
                 if state.mode == "revoked":
                     return self.reply(401, {"error": "signed_out"})
+                if state.invitation:
+                    signers = [{"slot": 0, "name": "One", "email": "one@example.test", "state": "pending", "invitation": "accepted"},
+                               {"slot": 1, "name": "Two", "email": "two@example.test", "state": "pending", "invitation": state.invitation}]
+                    return self.reply(200, {"status": "in_progress", "lifecycle": {"state": "in_progress", "signers": signers}})
                 if state.filed:
                     return self.reply(200, {"status": "filed", "lifecycle": {"state": "filed", "signers": []}})
                 if state.status == "send_accepted":
@@ -163,6 +169,12 @@ def serve(module_dir, state, port=0):
                     return
                 return self.reply(200, {"status": "send_accepted", "mail": "accepted"})
             if self.path == f"/app/sign/api/drafts/{DRAFT_ID}/invitations":
+                if body["kind"] == "invitation":
+                    assert body == {"kind": "invitation", "slot": 1}, "Only the refused invitation may go again"
+                    state.invite_slots.append(1)
+                    if len(state.invite_slots) == 2:
+                        state.invitation = "accepted"
+                    return self.reply(200, {"status": "send_accepted", "mail": state.invitation})
                 assert body == {"kind": "completed_copy", "slot": "owner", "confirm_duplicate": True}
                 state.copy_posts += 1
                 if state.copy_posts == 1:
@@ -331,6 +343,18 @@ def run_case(browser, module_dir, scenario, evidence, port=0):
             assert state.send_posts == 1
             copy = page.locator("#sign-copy-resend")
             assert copy.is_hidden(), "No filed record yet"
+            again = page.locator("#sign-invite-again")
+            assert again.is_hidden(), "No refused invitation yet"
+            state.invitation = "failed"
+            page.locator("#sign-check").click()
+            again.wait_for(state="visible")
+            again.click()
+            page.locator("#sign-status").get_by_text("At least one invitation was not sent.", exact=False).wait_for()
+            assert again.is_visible()
+            again.click()
+            page.locator("#sign-status").get_by_text("The refused invitations were tried again.", exact=False).wait_for()
+            assert again.is_hidden() and state.invite_slots == [1, 1]
+            state.invitation = None
             state.filed = True
             page.locator("#sign-check").click()
             copy.wait_for(state="visible")

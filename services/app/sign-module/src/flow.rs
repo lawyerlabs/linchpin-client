@@ -17,6 +17,8 @@ pub struct Flow {
     pub unopened: bool,
     /// The service reported that the open request has a filed record.
     filed: bool,
+    /// Signer slots whose invitation the firm's mail server refused, from the last status check.
+    refused: Vec<u64>,
     reviewed: Option<(String, String, String)>,
 }
 
@@ -27,6 +29,7 @@ impl Flow {
         }
         self.saved = Some(Saved { id, revision, status });
         self.filed = false;
+        self.refused.clear();
         self.dirty = false;
         self.reviewed = None;
     }
@@ -65,6 +68,22 @@ impl Flow {
     /// Only a filed record has a completed copy to send again.
     pub fn copy_available(&self) -> bool {
         !self.signed_out && self.saved.is_some() && self.filed
+    }
+
+    /// Keeps the refused invitations of a status reply. A reply without a lifecycle changes nothing.
+    pub fn observed_invitations(&mut self, value: &serde_json::Value) {
+        let Some(lifecycle) = value.get("lifecycle") else { return };
+        let text = |v: &serde_json::Value, key: &str| v.get(key).and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+        let open = matches!(text(lifecycle, "state").as_str(), "accepted" | "in_progress");
+        let signers = lifecycle.get("signers").and_then(serde_json::Value::as_array).into_iter().flatten();
+        self.refused = signers
+            .filter(|s| open && text(s, "invitation") == "failed" && text(s, "state") == "pending")
+            .filter_map(|s| s.get("slot").and_then(serde_json::Value::as_u64))
+            .collect();
+    }
+
+    pub fn refused_invitations(&self) -> &[u64] {
+        if self.signed_out || self.saved.is_none() { &[] } else { &self.refused }
     }
 
     /// The saved revision has a status from which a send may start.
@@ -332,6 +351,30 @@ mod tests {
         state.observed("filed");
         assert!(state.observe_http(401, &serde_json::json!({"error": "signed_out"})));
         assert!(!state.copy_available(), "signed out");
+    }
+
+    #[test]
+    fn only_refused_invitations_of_an_open_request_can_go_again() {
+        let reply = |state: &str| {
+            serde_json::json!({"lifecycle": {"state": state, "signers": [
+                {"slot": 0, "state": "pending", "invitation": "accepted"},
+                {"slot": 1, "state": "pending", "invitation": "failed"},
+                {"slot": 2, "state": "pending", "invitation": "uncertain"},
+                {"slot": 3, "state": "signed", "invitation": "failed"},
+            ]}})
+        };
+        let mut state = Flow::default();
+        state.saved("id".into(), "rev".into(), "send_accepted".into());
+        assert!(state.refused_invitations().is_empty());
+        state.observed_invitations(&reply("in_progress"));
+        assert_eq!(state.refused_invitations(), [1]);
+        state.observed_invitations(&serde_json::json!({"error": "disconnected"}));
+        assert_eq!(state.refused_invitations(), [1], "no answer changes nothing");
+        state.observed_invitations(&reply("cancelled"));
+        assert!(state.refused_invitations().is_empty());
+        state.observed_invitations(&reply("accepted"));
+        state.saved("other".into(), "rev".into(), "send_accepted".into());
+        assert!(state.refused_invitations().is_empty(), "another request");
     }
 
     #[test]
