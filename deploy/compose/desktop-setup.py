@@ -122,19 +122,34 @@ def move_listener(current, key):
         current[key] = earlier[key].replace("127.0.0.1", LOOPBACK)
 
 
+def own_folders():
+    """If the stack started before setup, Docker made these folders for root. Give each empty one to the user of the stack."""
+    inner = (CANLII, CANLII_TLS)
+    for directory in (AUTH, MAIL, APP, APP_STATE, STATE, SETUP, SHARE, SHARE_STATE, PLUGINS, PLUGINS_STATE, DRAFT, *SERVICE_FOLDERS):
+        known = inner if directory == PLUGINS else ()
+        if directory.stat().st_uid == 0 and all(path.name in known for path in directory.iterdir()):
+            directory.chmod(0o700)
+            os.chown(directory, UID, GID)
+    # Setup has no right to open a private folder of another user, also as root. Thus open the inner folders as that user.
+    os.seteuid(UID)
+    try:
+        folders = [os.open(PLUGINS / name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW) for name in inner if (PLUGINS / name).is_dir()]
+    finally:
+        os.seteuid(0)
+    for folder in folders:
+        if os.fstat(folder).st_uid == 0 and not os.listdir(folder):
+            os.fchmod(folder, 0o700)
+            os.fchown(folder, UID, GID)
+        os.close(folder)
+
+
 def main():
     os.umask(0o077)
     owner = Path(__file__).stat().st_uid
     if UID == 0 or owner not in (0, UID):
         # Only its owner can manage the stack folder, and linchpin-stack reads the settings in it.
         sys.exit(f"In .env, set RUN_UID and RUN_GID to the user that owns this folder{f': {owner}' if owner else ', not to root'}.")
-    for directory in (AUTH, MAIL, APP, APP_STATE, STATE, SETUP, SHARE, SHARE_STATE, PLUGINS, PLUGINS_STATE, DRAFT, *SERVICE_FOLDERS):
-        # If the stack started before setup, Docker made these folders in an empty one.
-        inner = [directory / name for name in (CANLII, CANLII_TLS) if directory == PLUGINS and (directory / name).is_dir()]
-        for folder in (*inner, directory):
-            if folder.stat().st_uid == 0 and all(path in inner for path in folder.iterdir()):
-                folder.chmod(0o700)
-                os.chown(folder, UID, GID)
+    own_folders()
     os.setgroups([])
     os.setgid(GID)
     os.setuid(UID)

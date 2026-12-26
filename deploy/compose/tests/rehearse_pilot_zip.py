@@ -324,6 +324,11 @@ def move_earlier_stack(stack, project):
     compose(stack, "up", "-d")
 
 
+def set_up_again(stack):
+    """An administrator runs setup again to change a setting. It must accept the private folders of the first setup."""
+    in_terminal(stack, ["init"], [("[y/N]:", "")])
+
+
 def token(text):
     match = re.search(rf"https://{re.escape(HOST)}/bootstrap#([0-9a-f]{{64}})", text)
     return match[1] if match else sys.exit("no sign-in link was printed")
@@ -366,7 +371,7 @@ def main():
             subprocess.run(["docker", "restart", "-t", "1", device], check=True, capture_output=True)
             compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
             second = token(compose(stack, "run", "--rm", "admin-link"))
-            for change in (back_up_and_restore, lambda stack: move_earlier_stack(stack, project)):
+            for change in (set_up_again, back_up_and_restore, lambda stack: move_earlier_stack(stack, project)):
                 change(stack)
                 compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
                 compose(stack, "exec", "-T", "share-edge", "python3", "-c", SHARE_PROBE)
