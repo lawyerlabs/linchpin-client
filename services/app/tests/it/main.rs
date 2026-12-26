@@ -9,7 +9,7 @@ use linchpin_app::{
     plan::{PlanBridgeError, PlanExchange},
     router::{AppState, Exchange, LicenceState, routes},
 };
-use linchpin_auth_client::{Error as AuthError, Result as AuthResult, Secret, admission::PlanProduct, plan::PlanSnapshot};
+use linchpin_auth_client::{Error as AuthError, MailStatus, Result as AuthResult, Secret, admission::PlanProduct, plan::PlanSnapshot};
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -474,7 +474,7 @@ async fn home_names_products_that_are_not_set_up() {
 /// Without sign-in email a new member cannot sign in, so the pages say it.
 #[tokio::test]
 async fn email_page_warns_only_when_auth_reports_that_sign_in_email_is_off() {
-    struct Mail(AuthResult<bool>);
+    struct Mail(Option<bool>);
     impl Exchange for Mail {
         fn exchange(&self, _t: Secret) -> AuthResult<()> {
             Ok(())
@@ -482,11 +482,12 @@ async fn email_page_warns_only_when_auth_reports_that_sign_in_email_is_off() {
         fn exchange_identity(&self, _t: Secret) -> AuthResult<(String, bool)> {
             Ok((ADMIN_ID.to_owned(), true))
         }
-        fn sign_in_email_works(&self) -> AuthResult<bool> {
-            self.0
+        fn mail_status(&self) -> AuthResult<MailStatus> {
+            let worker_running = self.0.ok_or(AuthError::Unavailable)?;
+            Ok(MailStatus { worker_running, failed: 0, last_failure_at: None, last_success_at: None, last_failure_kind: None })
         }
     }
-    for (state, warns) in [(Ok(false), true), (Ok(true), false), (Err(AuthError::Unavailable), false)] {
+    for (state, warns) in [(Some(false), true), (Some(true), false), (None, false)] {
         let app = AppState { bridge: Arc::new(Mail(state)), ..make_state(true) };
         let cookie = format!("__Host-auth-session={SESSION}");
         let request =
@@ -511,11 +512,24 @@ async fn email_page_shows_firm_mail_without_sign() {
     let app = AppState { mail: Some(Arc::new(FirmMail::sign(MailSource::File(path.clone())))), ..make_state(true) };
     assert!(app.sign.is_none());
     // The same running application follows the file.
-    let (on, off) = (r#"{"executable":"/usr/sbin/sendmail"}"#, "\"disabled\"");
+    let (program, off) = (r#"{"executable":"/usr/sbin/sendmail"}"#, "\"disabled\"");
+    let password = dir.path().join("synthetic-password-file");
+    std::fs::write(&password, "synthetic").unwrap();
+    std::fs::set_permissions(&password, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let smtp = serde_json::json!({ "smtp": {
+        "host": "smtp.example.invalid", "port": 2525, "tls": "starttls", "from": "mail@example.invalid",
+        "username": "synthetic-user", "password_file": password,
+    } })
+    .to_string();
     for (setting, path, text) in [
         (off, "/app/admin/email", "Firm mail is not configured."),
-        (on, "/app/admin/email", "Firm mail is configured."),
-        (on, "/app/admin", "Firm mail configured"),
+        (off, "/app/admin/email", "<a href=\"/mail\">Set up email</a>"),
+        (program, "/app/admin/email", "The server operator controls email"),
+        (&smtp, "/app/admin/email", "<dd>smtp.example.invalid</dd><dt>Port</dt><dd>2525</dd><dt>Security</dt><dd>STARTTLS</dd>"),
+        (&smtp, "/app/admin/email", "<dt>Sender</dt><dd>mail@example.invalid</dd>"),
+        (&smtp, "/app/admin/email", "<a href=\"/mail\">Change email server</a>"),
+        ("not a setting", "/app/admin/email", "cannot read the mail setting"),
+        (&smtp, "/app/admin", "Firm mail configured"),
         (off, "/app/admin", "Firm mail not configured"),
     ] {
         write(setting);
@@ -523,7 +537,9 @@ async fn email_page_shows_firm_mail_without_sign() {
         let request = Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, cookie).body(Body::empty()).unwrap();
         let response = routes(app.clone()).oneshot(request).await.unwrap();
         let body = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
-        assert!(std::str::from_utf8(&body).unwrap().contains(text), "{path}");
+        let body = std::str::from_utf8(&body).unwrap();
+        assert!(body.contains(text), "{path} {text}");
+        assert!(!body.contains("synthetic-"), "the page shows the user name or the password file");
     }
 }
 
@@ -863,7 +879,7 @@ async fn admin_sections_show_truthful_states() {
     let email = get("/app/admin/email").await;
     assert!(email.contains("Firm mail is not configured."));
     assert!(!email.contains("Firm mail is configured"));
-    assert!(email.contains("Email settings are not shown or changed on this page."));
+    assert!(email.contains("The server operator controls email") && !email.contains("href=\"/mail\""));
     assert!(get("/app/admin/audit").await.contains("Audit records are not shown or available on this page yet."));
     assert!(get("/app/admin/signing").await.contains("Sign is not configured."));
     let sharing = get("/app/admin/sharing").await;

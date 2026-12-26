@@ -1106,7 +1106,7 @@ fn integrations() -> String {
             "Deployment operator",
             "Service",
             "Password file",
-            " The deployment operator sets the mail password file on the server. <a href=\"/app/admin/email\">Email</a> shows if firm mail is configured for Sign.",
+            " The deployment operator sets the mail password file on the server. <a href=\"/app/admin/email\">Email</a> shows the mail server of the firm.",
         ),
     ]
     .iter()

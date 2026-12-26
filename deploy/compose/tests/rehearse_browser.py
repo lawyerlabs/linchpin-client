@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Use a pilot download in a real browser: sign-in, passkeys, recovery, People, Firm and Share.
+"""Use a pilot download in a real browser: sign-in, passkeys, recovery, People, Firm, email and Share.
 
 It installs the download in real containers, as rehearse_pilot_zip.py does. The Tailscale devices are
 synthetic: a small HTTPS front applies serve.json and share-serve.json. The passkeys are virtual, the
@@ -25,12 +25,13 @@ from playwright.sync_api import expect, sync_playwright
 import rehearse_pilot_zip as pilot
 
 ORIGIN, SHARE_ORIGIN = f"https://{pilot.HOST}", f"https://{pilot.SHARE_HOST}"
-STAFF, SECOND = "staff@example.invalid", "second@example.invalid"
-OVERLAY = pilot.OVERLAY + """
+STAFF, SECOND, THIRD = "staff@example.invalid", "second@example.invalid", "third@example.invalid"
+ADMIN, RELAY = "admin@example.invalid", "relay.example.invalid"
+OVERLAY = pilot.OVERLAY + f"""
   net:
     ports: ["127.0.0.1::9443", "127.0.0.1::8025"]
   front:
-    image: ${LINCHPIN_IMAGE}
+    image: ${{LINCHPIN_IMAGE}}
     init: true
     network_mode: service:net
     entrypoint: [python3, /front/front.py]
@@ -38,7 +39,21 @@ OVERLAY = pilot.OVERLAY + """
   mail:
     image: axllent/mailpit@sha256:e22dce5b36f93c77082e204a3942fb6b283b7896e057458400a4c88344c3df68
     network_mode: service:net
-    environment: {MP_SMTP_BIND_ADDR: "127.0.0.1:1025", MP_UI_BIND_ADDR: "0.0.0.0:8025"}
+    environment: {{MP_SMTP_BIND_ADDR: "127.0.0.1:1025", MP_UI_BIND_ADDR: "0.0.0.0:8025"}}
+  # The mail server that the administrator changes to. As a real one, it is another host with TLS.
+  relay:
+    image: axllent/mailpit@sha256:e22dce5b36f93c77082e204a3942fb6b283b7896e057458400a4c88344c3df68
+    ports: ["127.0.0.1::8025"]
+    networks: {{default: {{aliases: [{RELAY}]}}}}
+    volumes: ["./relay:/relay:ro"]
+    environment:
+      MP_SMTP_TLS_CERT: /relay/cert.pem
+      MP_SMTP_TLS_KEY: /relay/key.pem
+      MP_SMTP_REQUIRE_STARTTLS: "true"
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+  auth:
+    environment: {{SSL_CERT_FILE: /relay/cert.pem}}
+    volumes: ["./relay/cert.pem:/relay/cert.pem:ro"]
 """
 # Tailscale Serve: the longest matching path of the host's file, and the address of the caller.
 FRONT = f"""
@@ -89,11 +104,13 @@ open("/data/mail-config/mail.json", "w").write(json.dumps(setting))
 END"""
 
 
-def certificate(folder):
-    """A certificate for both devices, and the hash that lets this browser accept only that one."""
+def certificate(folder, *names):
+    """A certificate for these names, and the hash that lets this browser accept only that one."""
+    folder.mkdir(exist_ok=True)
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-keyout", folder / "key.pem",
-                    "-out", folder / "cert.pem", "-subj", f"/CN={pilot.HOST}",
-                    "-addext", f"subjectAltName=DNS:{pilot.HOST},DNS:{pilot.SHARE_HOST}"], check=True, capture_output=True)
+                    "-out", folder / "cert.pem", "-subj", f"/CN={names[0]}",
+                    "-addext", "basicConstraints=critical,CA:FALSE",
+                    "-addext", "subjectAltName=" + ",".join(f"DNS:{name}" for name in names)], check=True, capture_output=True)
     public = subprocess.run(["openssl", "x509", "-in", folder / "cert.pem", "-pubkey", "-noout"], check=True, capture_output=True).stdout
     der = subprocess.run(["openssl", "pkey", "-pubin", "-outform", "der"], input=public, check=True, capture_output=True).stdout
     return base64.b64encode(hashlib.sha256(der).digest()).decode()
@@ -165,6 +182,19 @@ class Person:
         self.press("Sign out")
         self.page.wait_for_url("**/login?signed_out=1")
 
+    def tab_to(self, target):
+        """Go to this link or field with the Tab key only."""
+        for _ in range(80):
+            if target.evaluate("element => element === document.activeElement"):
+                return
+            self.page.keyboard.press("Tab")
+        raise AssertionError(f"the keyboard does not reach {target}")
+
+    def type_in(self, name, text):
+        self.tab_to(self.page.locator(f"[name='{name}']"))
+        self.page.keyboard.press("Control+a")
+        self.page.keyboard.type(text)
+
     def submit(self, action, **fields):
         """Fill and send the form with this action, as the page shows it."""
         form = self.page.locator(f"form[action='{action}']").first
@@ -186,8 +216,8 @@ class Person:
 
 
 class Walk:
-    def __init__(self, browser, stack, link, mail):
-        self.browser, self.stack, self.link, self.mail = browser, stack, link, mail
+    def __init__(self, browser, stack, link, mail, relay):
+        self.browser, self.stack, self.link, self.mail, self.relay = browser, stack, link, mail, relay
         self.problems, self.secrets = [], [link]
         self.admin = self.staff = self.staff_page = None
 
@@ -196,14 +226,14 @@ class Walk:
         with urllib.request.urlopen(f"{self.mail}/api/v1/search?{query}") as answer:
             return json.load(answer)["messages"]
 
-    def code(self, address):
+    def code(self, address, digits=8):
         """The code of the newest email to this address. Then delete the emails."""
         end = time.monotonic() + 30
         while not (messages := self.mailed(address)):
             assert time.monotonic() < end, f"no email for {address}"
             time.sleep(0.2)
         with urllib.request.urlopen(f"{self.mail}/api/v1/message/{messages[0]['ID']}") as answer:
-            code = re.search(r"\b\d{8}\b", json.load(answer)["Text"])[0]
+            code = re.search(rf"\b\d{{{digits}}}\b", json.load(answer)["Text"])[0]
         urllib.request.urlopen(urllib.request.Request(f"{self.mail}/api/v1/messages", method="DELETE")).close()
         self.secrets.append(code)
         return code
@@ -374,6 +404,49 @@ def an_administrator_changes_the_firm_and_a_role(walk):
     assert walk.staff.go("/app/admin").status == 403, "the open session kept the old role"
 
 
+def an_administrator_changes_the_mail_server_with_the_keyboard(walk):
+    admin, page, earlier = walk.admin, walk.admin.page, walk.mail
+    size, password = page.viewport_size, "synthetic-relay-password"
+    walk.secrets.append(password)
+
+    def fits():
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{page.url} is wider than a phone"
+
+    page.set_viewport_size({"width": 360, "height": 640})
+    admin.shows("/app/admin/email", "1025")
+    fits()
+    admin.tab_to(page.get_by_role("link", name="Change email server"))
+    page.keyboard.press("Enter")
+    admin.at("/mail")
+    fits()
+    for name, text in {"host": RELAY, "port": "1025", "username": "relay", "password": password, "from": "firm@example.invalid"}.items():
+        admin.type_in(name, text)
+    page.keyboard.press("Enter")
+    expect(page.locator("#code")).to_be_visible(timeout=30_000)
+    fits()
+    admin.shows("/app/admin/email", "127.0.0.1")  # The change waits for the code.
+    admin.go("/mail")
+    walk.mail = walk.relay
+    admin.type_in("code", walk.code(ADMIN, digits=6))
+    page.keyboard.press("Enter")
+    expect(page.locator("#status")).to_contain_text("Email is changed", timeout=30_000)
+    assert "notice" not in page.locator("#status").inner_text(), "the earlier server did not take each notice"
+    page.set_viewport_size(size)
+    admin.shows("/app/admin/email", RELAY)
+    admin.shows("/app/admin/email", password, shown=False)
+    assert not walk.mailed(ADMIN), "the notice went through the new server"
+    walk.mail = earlier
+    for address in (ADMIN, SECOND):
+        assert any("email server" in message["Subject"] for message in walk.mailed(address)), f"no notice for {address}"
+    # Without a restart, the next sign-in code comes from the new server.
+    walk.mail = walk.relay
+    walk.add_member("Test Third", THIRD)
+    third = Person(walk)
+    third.ask_for_code(THIRD)
+    third.use_code(walk.code(THIRD))
+    third.at("/app/")
+
+
 def publish(walk, text):
     """Publish a file. Return the link and password, or None and the reason."""
     page = walk.staff.page
@@ -436,7 +509,7 @@ STEPS = (the_first_link_makes_one_administrator, an_administrator_opens_each_pag
          only_the_right_verified_passkey_signs_in, a_member_signs_in_with_an_email_code,
          an_unknown_address_looks_the_same_and_gets_no_email, a_staff_member_cannot_open_admin,
          a_new_device_needs_a_passkey_or_a_recovery_code, a_disabled_member_is_out_until_enabled,
-         an_administrator_changes_the_firm_and_a_role, a_recipient_opens_a_shared_file_once,
+         an_administrator_changes_the_firm_and_a_role, an_administrator_changes_the_mail_server_with_the_keyboard, a_recipient_opens_a_shared_file_once,
          the_free_plan_stops_at_its_limit, a_removed_passkey_does_not_sign_in)
 
 
@@ -467,21 +540,21 @@ def main():
     pilot.forget_other_stacks()
     with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
         stack = pilot.unpack(args.download, directory, f"browser-rehearsal-{os.getpid()}", OVERLAY)
-        (stack / "front").mkdir()
+        accepted = certificate(stack / "front", pilot.HOST, pilot.SHARE_HOST)
         (stack / "front/front.py").write_text(FRONT)
-        accepted = certificate(stack / "front")
+        certificate(stack / "relay", RELAY)
         try:
             pilot.compose(stack, "up", "-d")
             link = pilot.token(pilot.in_terminal(stack, ["init"], pilot.ANSWERS))
             pilot.compose(stack, "up", "-d")
             pilot.compose(stack, "exec", "-T", "edge", "python3", "-c", pilot.PROBE)
             pilot.compose(stack, "exec", "-T", "share-edge", "python3", "-c", pilot.SHARE_PROBE)
-            front, mail = (pilot.compose(stack, "port", "net", port).strip() for port in ("9443", "8025"))
+            front, mail, relay = (pilot.compose(stack, "port", *place).strip() for place in (("net", "9443"), ("net", "8025"), ("relay", "8025")))
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(executable_path=args.chromium, args=[
                     "--no-sandbox", f"--ignore-certificate-errors-spki-list={accepted}",
                     f"--host-resolver-rules=MAP {pilot.HOST}:443 {front},MAP {pilot.SHARE_HOST}:443 {front}"])
-                use(Walk(browser, stack, link, f"http://{mail}"), args.evidence)
+                use(Walk(browser, stack, link, f"http://{mail}", f"http://{relay}"), args.evidence)
                 browser.close()
         finally:
             pilot.compose(stack, "--profile", "setup", "down", "-v")

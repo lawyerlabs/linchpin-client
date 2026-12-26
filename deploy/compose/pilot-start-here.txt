@@ -56,17 +56,19 @@ IF THE LINK EXPIRED (after 15 minutes)
 
 ADD OR CHANGE THE MAIL SERVER
 
+  In Linchpin, open Settings, then Email. Select "Set up email" or "Change
+  email server". You need a passkey. Linchpin tests the new server with a code
+  before it uses it.
+
+  If no administrator can sign in, use the setup.
+
   WARNING: Keep a passkey that works. Setup does not send a test email.
 
   1. Run the setup again. Answer "y" to the question about email:
 
        docker compose run --rm init
 
-  2. Load the new settings:
-
-       docker compose restart auth app
-
-  3. Sign in with an emailed code to test them.
+  2. Sign in with an emailed code to test the new settings.
 
 STOP AND START
 
