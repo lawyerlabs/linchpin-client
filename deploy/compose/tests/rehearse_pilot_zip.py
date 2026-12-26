@@ -180,9 +180,33 @@ EARLIER = ("setup-data", "auth-state", "auth-config", "app-config", "app-state",
            "tailnet-state", "share-tailnet-state", "tailnet-socket", "share-tailnet-socket")
 
 
+# Before mail.json, Auth and Sign each had the mail server and a copy of its password.
+EARLIER_MAIL = """python3 - <<'END'
+import json, os, shutil
+mail = {"smtp": {"host": "smtp.example.invalid", "port": 587, "tls": "starttls", "from": "auth@example.invalid",
+                 "username": "auth", "password_file": "/instance/config/smtp-password"}}
+for path in ("/data/auth-config/auth.json", "/data/app-config/app.json"):
+    settings = json.load(open(path))
+    del settings["mail_file"]
+    if "sign" in settings: settings["sign"]["mail"] = mail
+    else: settings["email_delivery"] = mail
+    open(path, "w").write(json.dumps(settings))
+    password = os.path.dirname(path) + "/smtp-password"
+    open(password, "w").write("synthetic-password")
+    shutil.copystat(path, password)
+    os.chown(password, os.stat(path).st_uid, os.stat(path).st_gid)
+END
+find /data/mail-config -mindepth 1 -delete"""
+MOVED_MAIL = """
+test ! -e /data/auth-config/smtp-password && test ! -e /data/app-config/smtp-password
+grep -q smtp.example.invalid /data/mail-config/mail.json
+grep -qx synthetic-password /data/mail-config/smtp-password-*"""
+
+
 def move_earlier_stack(stack, project):
     """Put the data in Docker volumes of user 10001, as an earlier version did, and move it back."""
     compose(stack, "stop")
+    in_folder(stack, EARLIER_MAIL)
     in_folder(stack, "echo draft > /data/app-state/draft; chown --reference=/data/app-state /data/app-state/draft; chmod 600 /data/app-state/draft")
     def earlier():
         """The stack in volumes is from before External Plugins and Draft."""
@@ -216,6 +240,7 @@ def move_earlier_stack(stack, project):
         sys.exit(f"a second move was not refused:\n{again.stdout}{again.stderr}")
     # Setup adds the plugin service and Draft. It does not ask for the administrator again.
     in_terminal(stack, ["init"], [("[y/N]:", "")])
+    in_folder(stack, MOVED_MAIL)
     compose(stack, "up", "-d")
 
 

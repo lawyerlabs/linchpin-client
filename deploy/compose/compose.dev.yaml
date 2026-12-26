@@ -40,6 +40,8 @@ services:
   auth:
     image: ghcr.io/lawyerlabs/linchpin-dev/auth:${LINCHPIN_DEV_TAG:-dev}
     pull_policy: missing
+    volumes:
+      - ./mail-config:/instance/mail:ro
     healthcheck:
       <<: *health
       test: [CMD, bash, -c, "</dev/tcp/127.0.0.1/8080 && </dev/tcp/127.0.0.1/8443"]
@@ -96,6 +98,8 @@ services:
   app:
     image: ghcr.io/lawyerlabs/linchpin-dev/app:${LINCHPIN_DEV_TAG:-dev}
     pull_policy: missing
+    volumes:
+      - ./mail-config:/instance/mail:ro
     depends_on:
       auth: {condition: service_healthy}
       plugins: {condition: service_healthy}
@@ -111,6 +115,8 @@ services:
   admin-link:
     image: ghcr.io/lawyerlabs/linchpin-dev/auth:${LINCHPIN_DEV_TAG:-dev}
     pull_policy: missing
+    volumes:
+      - ./mail-config:/instance/mail:ro
 
 volumes:
   # The plain-text copy of the CanLII key. It is in memory only, and the plugin service writes it again at each start.

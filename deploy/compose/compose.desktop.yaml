@@ -156,6 +156,7 @@ services:
       test: [CMD, bash, -c, "</dev/tcp/127.0.0.2/8080 && </dev/tcp/127.0.0.2/8443"]
     volumes: !override
       - ./data/auth-config:/instance/config:ro
+      - ./data/mail-config:/instance/mail:ro
       - ./data/auth-state:/instance/state
 
   app:
@@ -171,6 +172,7 @@ services:
       SSL_CERT_DIR: /etc/ssl/certs
     volumes: !override
       - ./data/app-config:/instance/config:ro
+      - ./data/mail-config:/instance/mail:ro
       - ./data/app-state:/instance/app-state
 
   # External Plugins. It starts after setup, and an administrator activates it in the app.
@@ -229,6 +231,7 @@ services:
       - ./desktop-setup.py:/instance/desktop-setup.py:ro
       - ./data/auth-state:/instance/state
       - ./data/auth-config:/instance/config
+      - ./data/mail-config:/instance/mail
       - ./data/app-config:/instance/app
       - ./data/app-state:/instance/app-state
       - ./data/share-config:/instance/share
@@ -247,6 +250,7 @@ services:
     image: ${LINCHPIN_RELEASE_AUTH_IMAGE:-${LINCHPIN_IMAGE}}
     volumes: !override
       - ./data/auth-config:/instance/config:ro
+      - ./data/mail-config:/instance/mail:ro
       - ./data/auth-state:/instance/state
 
   # The folder names here are the names in linchpin-backup.
@@ -258,6 +262,7 @@ services:
       - ./backups:/backups
       - ./data/setup-data:/data/setup-data
       - ./data/auth-state:/data/auth-state:ro
+      - ./data/mail-config:/data/mail-config:ro
       - ./data/auth-config:/data/auth-config:ro
       - ./data/app-config:/data/app-config:ro
       - ./data/app-state:/data/app-state:ro
@@ -281,6 +286,7 @@ services:
       - ./backups:/backups:ro
       - ./data/setup-data:/data/setup-data
       - ./data/auth-state:/data/auth-state
+      - ./data/mail-config:/data/mail-config
       - ./data/auth-config:/data/auth-config
       - ./data/app-config:/data/app-config
       - ./data/app-state:/data/app-state

@@ -14,7 +14,9 @@ import sys
 HERE = Path(__file__).resolve().parent
 FIXTURE = HERE.parents[1] / "services/app/tests/it/plugin-activation-receipts.json"
 CONFIG = "/instance/config"
-FOLDERS = ("auth-config", "auth-state", "app-config", "plugins-config", "plugins-state/receipt",
+MAIL_FILE = "/instance/mail/mail.json"
+MAIL = {"smtp": {"host": "127.0.0.1", "port": 1025, "tls": "plain", "from": "auth@example.invalid"}}
+FOLDERS = ("mail-config", "auth-config", "auth-state", "app-config", "plugins-config", "plugins-state/receipt",
            "plugins-state/draft-receipt", "plugins-vault-key", "draft-config", "draft-state", "draft-package",
            "canlii-token", "canlii-tls")
 
@@ -43,8 +45,7 @@ def auth_config(staff, name):
         "bind_address": "127.0.0.1:8443",
         "staff_bind_address": "127.0.0.1:8080",
         "data_directory": "/instance/state",
-        "email_delivery": {"smtp": {"host": "127.0.0.1", "port": 1025, "tls": "plain",
-                                    "from": "auth@example.invalid"}},
+        "mail_file": MAIL_FILE,
     }
 
 
@@ -57,6 +58,7 @@ def app_config(staff, auth_id):
         "audience": "linchpin:app:session",
         "service_credential_file": f"{CONFIG}/app.credential",
         "expected_hostname": staff,
+        "mail_file": MAIL_FILE,
         "plugins": {"origin": "http://127.0.0.1:8784",
                     "credential_file": f"{CONFIG}/plugins-management.credential",
                     "staff_credential_file": f"{CONFIG}/plugins-staff.credential"},
@@ -178,6 +180,7 @@ def main():
     }
     (stack / ".env").write_text("".join(f"{key}={value}\n" for key, value in environment.items()))
     make_tls(stack, name)
+    write_json(stack / "mail-config/mail.json", MAIL)
     write_json(stack / "auth-config/auth.json", auth_config(staff, name))
     (stack / "canlii-token/token").write_text(secrets.token_hex(32) + "\n")
     (stack / "plugins-state/receipt/module.lm1").write_text(receipts["first"])

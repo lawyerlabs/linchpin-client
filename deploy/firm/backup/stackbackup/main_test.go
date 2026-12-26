@@ -55,6 +55,7 @@ func put(t *testing.T, s *stack, name, content string, mode fs.FileMode) {
 
 func useStack(t *testing.T, s *stack) {
 	t.Helper()
+	put(t, s, "mail-config/mail.json", `"disabled"`, 0o600)
 	put(t, s, "auth-config/auth.json", "{}", 0o600)
 	put(t, s, "auth-state/auth.db", "people", 0o600)
 	put(t, s, "app-state/firm-settings.bin", "firm", 0o600)
@@ -182,21 +183,26 @@ func TestReadsTheEarlierVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for made, want := range map[int]string{1: "", 2: "plugins-state is missing", 3: "another version"} {
+	for _, made := range []struct {
+		version int
+		volumes []string
+		want    string
+	}{{1, firstVolumes, ""}, {2, secondVolumes, ""}, {2, firstVolumes, "plugins-state is missing"},
+		{3, secondVolumes, "mail-config is missing"}, {4, volumes, "another version"}} {
 		sealed := &bytes.Buffer{}
 		encrypted, err := age.Encrypt(sealed, identity.Recipient())
 		if err != nil {
 			t.Fatal(err)
 		}
 		archive := tar.NewWriter(encrypted)
-		head, _ := json.Marshal(manifest{Format: format, Version: made})
+		head, _ := json.Marshal(manifest{Format: format, Version: made.version})
 		if err = archive.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: manifestName, Mode: 0o600, Size: int64(len(head))}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err = archive.Write(head); err != nil {
 			t.Fatal(err)
 		}
-		for _, volume := range firstVolumes {
+		for _, volume := range made.volumes {
 			if err = archive.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: volume + "/", Mode: 0o700}); err != nil {
 				t.Fatal(err)
 			}
@@ -205,10 +211,10 @@ func TestReadsTheEarlierVersion(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, _, err = readArchive(sealed, identity, nil, owner{})
-		if want == "" && err != nil {
+		if made.want == "" && err != nil {
 			t.Error(err)
-		} else if want != "" {
-			fails(t, err, want)
+		} else if made.want != "" {
+			fails(t, err, made.want)
 		}
 	}
 }

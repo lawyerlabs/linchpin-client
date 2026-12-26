@@ -482,8 +482,8 @@ func (s *stack) restore(name string) error {
 	if err = s.extract(file, identity); err != nil {
 		return fmt.Errorf("the restore did not finish. Run the same command again: %w", err)
 	}
-	if m.Version == 1 {
-		fmt.Fprint(s.out, "\nThis backup is from before External Plugins and Draft. Run setup before you start Linchpin:\n  docker compose run --rm init\n")
+	if m.Version != version {
+		fmt.Fprint(s.out, "\nThis backup is from an earlier version of Linchpin. Run setup before you start Linchpin:\n  docker compose run --rm init\n")
 	}
 	fmt.Fprint(s.out, "\nThe restore is complete. Start Linchpin:\n  docker compose up -d\n\n"+
 		"Then look at the page People and at the files that you shared. Access that you removed after\n"+
