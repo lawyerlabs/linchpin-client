@@ -1,5 +1,5 @@
 //! Production Auth, LM1 and HTTPS backend boundaries.
-use crate::{Boundary, Failure, Outcome, WIRE_LIMIT};
+use crate::{Boundary, Failure, Outcome, WIRE_LIMIT, vault::KeyMount};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use linchpin_auth_client::{
     Secret, Server, Trust,
@@ -35,9 +35,13 @@ pub struct Config {
     backends: BTreeMap<String, BackendConfig>,
     /// Operator-owned directory bind-mounted read-only into only the
     /// operator-started CanLII container. The plugin service projects
-    /// `firm.canlii`/`api_key` there; nothing else is projected.
+    /// `firm.canlii`/`api_key` there, in the file `canlii`; nothing else is projected.
     #[serde(default)]
-    pub canlii_key_mount: Option<PathBuf>,
+    canlii_key_mount: Option<PathBuf>,
+    /// The same for other packages: package ID to folder. The file is `api_key`.
+    /// Each folder is for one package only.
+    #[serde(default)]
+    key_mounts: BTreeMap<String, PathBuf>,
     /// The key that encrypts saved plugin keys. The service makes it on the first start.
     /// Without this value, it is `plugin-vault.key` beside the database.
     #[serde(default)]
@@ -77,12 +81,12 @@ pub struct Runtime {
 /// opening the service: startup copies a key, and a second process could copy an old one.
 /// The locks are in the vault, mount and vault-key folders, so every path to them finds the same lock.
 /// They end when the returned files close.
-pub fn lock_state(database: &Path, mount: Option<&Path>, key_file: Option<&Path>) -> Outcome<Vec<File>> {
+pub fn lock_state(database: &Path, mounts: &[KeyMount], key_file: Option<&Path>) -> Outcome<Vec<File>> {
     let vault = crate::vault::root_for(database)?;
     let key_folder = crate::vault::parent_of(key_file.unwrap_or(database));
-    [Some(vault.as_path()), mount, Some(key_folder)]
+    [vault.as_path(), key_folder]
         .into_iter()
-        .flatten()
+        .chain(mounts.iter().map(|mount| mount.folder.as_path()))
         .map(|folder| {
             crate::vault::create_dir(folder)?;
             let file =
@@ -97,6 +101,12 @@ impl Config {
     pub fn read(path: &Path) -> Outcome<Self> {
         serde_json::from_str(&read_text(path, WIRE_LIMIT)?).map_err(|_| Failure::Invalid)
     }
+
+    /// The folders that receive a plain-text key.
+    pub fn key_mounts(&self) -> Vec<KeyMount> {
+        let canlii = self.canlii_key_mount.iter().map(KeyMount::canlii);
+        canlii.chain(self.key_mounts.iter().map(|(package, folder)| KeyMount::new(package, folder))).collect()
+    }
 }
 
 impl Runtime {
@@ -104,6 +114,8 @@ impl Runtime {
         if !config.listen.ip().is_loopback()
             || !valid_installation_id(&config.deployment_id)
             || !config.backends.values().all(|backend| approved_url(&backend.destination).is_some())
+            // A wrong package ID would leave the backend without a key.
+            || !config.key_mounts.keys().all(|package| config.backends.contains_key(package))
         {
             return Err(Failure::Invalid);
         }

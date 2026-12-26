@@ -21,11 +21,11 @@ async fn run(path: &Path) -> Result<(), ()> {
     let config = Config::read(path).map_err(|_| ())?;
     let addr = config.listen;
     let database = config.database.clone();
-    let mount = config.canlii_key_mount.clone();
+    let mounts = config.key_mounts();
     let key_file = config.vault_key_file.clone();
     let runtime = Runtime::new(config).map_err(|_| ())?;
-    let _state_lock = lock_state(&database, mount.as_deref(), key_file.as_deref()).map_err(|_| ())?;
-    let service = Arc::new(Service::open_with_folders(&database, runtime, mount.as_deref(), key_file.as_deref()).map_err(|_| ())?);
+    let _state_lock = lock_state(&database, &mounts, key_file.as_deref()).map_err(|_| ())?;
+    let service = Arc::new(Service::open_with_folders(&database, runtime, &mounts, key_file.as_deref()).map_err(|_| ())?);
     let listener = tokio::net::TcpListener::bind(addr).await.map_err(|_| ())?;
     axum::serve(listener, routes(service)).await.map_err(|_| ())
 }

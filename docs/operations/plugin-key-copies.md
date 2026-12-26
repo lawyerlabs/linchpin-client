@@ -9,6 +9,7 @@ These rules apply to each server that runs the External Plugins service. Follow 
 | `plugin-keys/` | Saved plugin keys, encrypted | Beside the plugin database |
 | Vault key | The key that opens `plugin-keys/` | `vault_key_file`, or `plugin-vault.key` beside the database |
 | `canlii_key_mount` | A plain-text copy of the CanLII key | A folder in memory |
+| `key_mounts` | A plain-text copy of the key of each named package | One folder in memory for each package |
 | Backend token | The plain-text token of the CanLII backend | `credential_file` |
 
 > **Warning:** A copy that has both `plugin-keys/` and the vault key gives access to each saved key. The encryption does not protect that copy.
@@ -17,7 +18,7 @@ These rules apply to each server that runs the External Plugins service. Follow 
 
 1. Copy `plugin-keys/` only with the encrypted firm backup.
 2. Keep the vault key out of that backup. Keep a separate copy, for example in a password manager.
-3. Never copy the `canlii_key_mount` folder. The service makes it again at each start.
+3. Never copy the `canlii_key_mount` folder or a `key_mounts` folder. The service makes them again at each start.
 4. Do not send a full copy of the stack folder to another person or service.
 
 The backup command of the [guided setup](../../deploy/compose/DESKTOP.md#back-up-and-restore) obeys rules 1 and 2. If you do not have a copy of the vault key after a restore, the administrator saves the plugin keys again. Other stacks have no backup command. For these, do not back up `plugin-keys/`.
@@ -58,7 +59,7 @@ Memory can move to swap. Encrypt the swap or turn it off. For WSL, set `swap=0` 
 
 Do these checks on each server before a real key is saved. Record the result, the date and the image version on the related issue.
 
-1. The CanLII key folder is in memory. On the host, use the folder in `canlii_key_mount`:
+1. Each key folder is in memory. On the host, use the folder in `canlii_key_mount`. Do this again for each folder in `key_mounts`:
 
    ```sh
    findmnt -n -o FSTYPE -T <canlii_key_mount>

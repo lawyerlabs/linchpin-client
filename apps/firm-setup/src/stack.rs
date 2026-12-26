@@ -109,8 +109,8 @@ exec /opt/linchpin/bin/share-server serve \
   --staff-config /instance/config/staff.json
 "#;
 /// Writable, but never copied: the vault key must not be beside the keys that it opens, and the
-/// other folder holds a plain-text key in memory.
-const NOT_COPIED: [(&str, &str); 2] = [("plugins", "/instance/vault-key"), ("plugins", "/instance/canlii-key")];
+/// other folders each hold the plain-text key of one plugin in memory.
+const NOT_COPIED: [(&str, &str); 3] = [("plugins", "/instance/vault-key"), ("plugins", "/instance/canlii-key"), ("plugins", "/instance/legalx-key")];
 
 /// The other Compose fields that a service can have. They change neither its program nor the place
 /// of its files. Each other field is refused, because it could do that.
@@ -946,6 +946,8 @@ struct KeyPlaces {
     draft: Option<DraftPlaces>,
     vault_key_file: Option<PathBuf>,
     canlii_key_mount: Option<PathBuf>,
+    #[serde(default)]
+    key_mounts: BTreeMap<String, PathBuf>,
 }
 
 /// The part of the Draft service configuration that says where the documents and their key are.
@@ -1127,7 +1129,7 @@ impl Project {
         Ok(())
     }
 
-    /// The vault key and the plain-text CanLII key must be outside the copied data, also when the
+    /// The vault key and each plain-text plugin key must be outside the copied data, also when the
     /// configuration gives them another place.
     fn check_key_places(&self, records: &Path) -> Result<(), Error> {
         let plugins = self.services.get("plugins").ok_or(Error::Stack("a Linchpin service is absent"))?;
@@ -1157,12 +1159,11 @@ impl Project {
         if !separate(&vault) {
             return Err(inside);
         }
-        match places.canlii_key_mount.as_deref() {
-            None => Ok(()),
-            Some(path) if separate(path) => Ok(()),
-            Some(path) => {
-                plugins.memory(path).and_then(|source| self.volumes.get(source)).filter(|volume| volume.is_memory()).map(|_| ()).ok_or(inside)
-            }
+        let in_memory = |path: &Path| plugins.memory(path).and_then(|source| self.volumes.get(source)).is_some_and(NamedVolume::is_memory);
+        if places.canlii_key_mount.iter().chain(places.key_mounts.values()).all(|path| separate(path) || in_memory(path)) {
+            Ok(())
+        } else {
+            Err(inside)
         }
     }
 }

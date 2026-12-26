@@ -6,13 +6,13 @@
 //! The backend bearer is a distinct credential-file secret and is never
 //! accepted, stored, or compared here.
 //!
-//! Mount projection is a single, explicit exception: when configured, the
-//! `firm.canlii`/`api_key` entry is also projected into an operator-owned
-//! directory that only the operator-started CanLII container bind-mounts
-//! read-only at `/run/plugin-keys` with `CANLII_API_KEY_FILE=/run/plugin-keys/canlii`.
-//! The container user ID must equal the owner of the key file. No other package or secret is ever
-//! projected, and no generic host-volume feature exists. The projected copy is plain text,
-//! so that directory must be in memory (tmpfs). Startup writes the copy again.
+//! Mount projection is the one exception: the operator can name one folder for a
+//! package. The `api_key` of that package is also written there, and only the
+//! container of that package mounts the folder, read-only at `/run/plugin-keys`.
+//! The container user ID must equal the owner of the key file. A package without a
+//! folder, and any other secret, is never projected. A manifest cannot name a folder.
+//! The projected copy is plain text, so each folder must be in memory (tmpfs).
+//! Startup writes the copies again.
 use crate::{Failure, Outcome};
 use linchpin_plugin_contract::sha256_hex;
 use linchpin_sealed_store::{Cipher, StoreError, load_or_create_key, read_capped, remove_leftovers};
@@ -75,11 +75,29 @@ pub(crate) fn create_dir(path: &Path) -> Outcome<()> {
 }
 
 pub const CANLII_PACKAGE: &str = "firm.canlii";
-pub const CANLII_SECRET: &str = "api_key";
-pub const CANLII_MOUNT_FILE: &str = "canlii";
+/// The only secret that is projected.
+pub const MOUNT_SECRET: &str = "api_key";
 
-fn is_canlii_mount(package: &str, secret: &str) -> bool {
-    package == CANLII_PACKAGE && secret == CANLII_SECRET
+/// The folder that receives the plain-text key of one package.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyMount {
+    pub(crate) package: String,
+    pub(crate) folder: PathBuf,
+    pub(crate) file: &'static str,
+}
+
+impl KeyMount {
+    /// The key is in the file `api_key`.
+    pub fn new(package: impl Into<String>, folder: impl Into<PathBuf>) -> Self {
+        Self { package: package.into(), folder: folder.into(), file: MOUNT_SECRET }
+    }
+    /// `canlii_key_mount`: running CanLII containers read the file `canlii`.
+    pub fn canlii(folder: impl Into<PathBuf>) -> Self {
+        Self { file: "canlii", ..Self::new(CANLII_PACKAGE, folder) }
+    }
+    fn path(&self) -> PathBuf {
+        self.folder.join(self.file)
+    }
 }
 
 fn write_atomic(path: &PathBuf, value: &[u8]) -> Outcome<()> {
@@ -127,7 +145,7 @@ pub fn validate_value(value: &str) -> Outcome<()> {
 
 pub struct FileKeyVault {
     root: PathBuf,
-    mount: Option<PathBuf>,
+    mounts: Vec<KeyMount>,
     cipher: Cipher,
 }
 
@@ -157,7 +175,7 @@ fn record_context(path: &Path) -> Vec<u8> {
 
 impl FileKeyVault {
     /// Loads the vault key, or makes it on the first start. The caller holds the state lock.
-    pub(crate) fn open(root: PathBuf, mount: Option<PathBuf>, key_file: &Path) -> Outcome<Self> {
+    pub(crate) fn open(root: PathBuf, mounts: Vec<KeyMount>, key_file: &Path) -> Outcome<Self> {
         let folder = parent_of(key_file);
         // The cleanup below must never match the key itself.
         if key_file.file_name().is_none_or(|name| name.as_encoded_bytes().starts_with(KEY_LEFTOVER.as_bytes())) {
@@ -168,7 +186,7 @@ impl FileKeyVault {
             eprintln!("plugin vault key: {error}");
             Failure::Unavailable
         })?;
-        Ok(Self { root, mount, cipher: Cipher::new(&key) })
+        Ok(Self { root, mounts, cipher: Cipher::new(&key) })
     }
 
     /// The saved value. `None` if there is none, or if the vault key does not open it: the administrator then
@@ -213,18 +231,22 @@ impl FileKeyVault {
     fn file(&self, package: &str, secret: &str) -> PathBuf {
         self.root.join(format!("{}-{}", sha256_hex(package.as_bytes()), sha256_hex(secret.as_bytes())))
     }
-    fn mount_file(&self) -> Option<PathBuf> {
-        self.mount.as_ref().map(|dir| dir.join(CANLII_MOUNT_FILE))
+    /// The packages that have a folder for their key.
+    pub(crate) fn mounted_packages(&self) -> impl Iterator<Item = &str> {
+        self.mounts.iter().map(|mount| mount.package.as_str())
     }
-    fn project(&self, value: &str) -> Outcome<()> {
-        if let Some(dir) = &self.mount {
-            ensure_dir(dir)?;
-            write_atomic(&dir.join(CANLII_MOUNT_FILE), value.as_bytes())?;
+    fn mount(&self, package: &str) -> Option<&KeyMount> {
+        self.mounts.iter().find(|mount| mount.package == package)
+    }
+    fn project(&self, package: &str, value: &str) -> Outcome<()> {
+        if let Some(mount) = self.mount(package) {
+            ensure_dir(&mount.folder)?;
+            write_atomic(&mount.path(), value.as_bytes())?;
         }
         Ok(())
     }
-    pub(crate) fn unproject(&self) -> Outcome<()> {
-        if let Some(path) = self.mount_file() {
+    pub(crate) fn unproject(&self, package: &str) -> Outcome<()> {
+        if let Some(path) = self.mount(package).map(KeyMount::path) {
             remove_file(&path)?;
             remove_file(&path.with_extension("tmp"))?;
         }
@@ -237,8 +259,8 @@ impl FileKeyVault {
                 remove_file(&path)?;
             }
         }
-        if let Some(path) = self.mount_file() {
-            remove_file(&path.with_extension("tmp"))?;
+        for mount in &self.mounts {
+            remove_file(&mount.path().with_extension("tmp"))?;
         }
         Ok(())
     }
@@ -277,8 +299,8 @@ impl FileKeyVault {
         validate_value(value)?;
         // Project before the vault write: a failed vault write leaves the
         // presence gate blocking dispatch, never a key that status hides.
-        if is_canlii_mount(package, secret) {
-            self.project(value)?;
+        if secret == MOUNT_SECRET {
+            self.project(package, value)?;
         }
         ensure_dir(&self.root)?;
         self.write(&self.file(package, secret), value)
@@ -294,29 +316,24 @@ impl FileKeyVault {
     pub(crate) fn delete(&self, package: &str, secret: &str) -> Outcome<()> {
         // Unproject first: a failed unproject must not leave a deleted key
         // live in the mount. Vault removal after it is retryable.
-        if is_canlii_mount(package, secret) {
-            self.unproject()?;
+        if secret == MOUNT_SECRET {
+            self.unproject(package)?;
         }
         let path = self.file(package, secret);
         remove_file(&path)?;
         remove_file(&path.with_extension("tmp"))
     }
     pub(crate) fn delete_package(&self, package: &str) -> Outcome<()> {
-        if package == CANLII_PACKAGE {
-            self.unproject()?;
-        }
+        self.unproject(package)?;
         for path in self.package_files(package)? {
             remove_file(&path)?;
         }
         if self.root.is_dir() { sync_dir(&self.root).map_err(|_| Failure::Unavailable) } else { Ok(()) }
     }
-    pub(crate) fn project_existing(&self) -> Outcome<()> {
-        if self.mount.is_none() {
-            return Ok(());
-        }
-        match self.read(&self.file(CANLII_PACKAGE, CANLII_SECRET))? {
-            Some(value) => self.project(&value),
-            None => self.unproject(),
+    pub(crate) fn project_existing(&self, package: &str) -> Outcome<()> {
+        match self.read(&self.file(package, MOUNT_SECRET))? {
+            Some(value) => self.project(package, &value),
+            None => self.unproject(package),
         }
     }
 }
