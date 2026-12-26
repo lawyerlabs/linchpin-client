@@ -2680,7 +2680,13 @@ mod sign_relay {
         let (mut app, _, firm) = mount(Err(FirmError::Unknown), &dir);
         *firm.accept.lock().unwrap() = true;
         let sink = Arc::new(linchpin_sendmail::FakeSink::new());
-        Arc::get_mut(app.sign.as_mut().unwrap()).unwrap().mail = Some(sink.clone());
+        let sign = Arc::get_mut(app.sign.as_mut().unwrap()).unwrap();
+        sign.mail = Some(sink.clone());
+        let drafts = sign.drafts.clone().unwrap();
+        sign.records = Some(Arc::new(RecordStore::new(drafts.records_dir(), drafts)));
+        let settings = Arc::new(linchpin_app::firm_settings::FirmSettingsStore::open(&dir.0).unwrap());
+        settings.set_firm_name("Synthetic Law LLP", USER).unwrap();
+        app.firm_settings = Some(settings.clone());
         let package = serde_json::json!({"signing_order": "parallel", "title": "Synthetic Lease", "recipients": [{"name": "Signer One", "email": "Signer1@Example.invalid"}]});
         let created = send(app.clone(), draft_call("POST", "", serde_json::json!({"pdf": "JVBERi0xLjQKJSVFT0YK", "package": package}))).await;
         let d: serde_json::Value = serde_json::from_str(&created.1).unwrap();
@@ -2706,6 +2712,16 @@ mod sign_relay {
             ["signer1@example.invalid", "signer1@example.invalid", "owner@example.invalid"]
         );
         assert!(sent[1..].iter().all(|m| m.1.contains("Subject: Signing complete: Synthetic Lease")));
+        assert!(sent[1..].iter().all(|m| m.1.contains("\r\nFirm: Synthetic Law LLP\r\nOwner: Synthetic Owner\r\n")));
+
+        // A copy that staff send from the page has the firm name from Send, also after a name change.
+        settings.set_firm_name("Renamed Law LLP", USER).unwrap();
+        let copy = serde_json::json!({"kind": "completed_copy", "slot": "sender"});
+        let (status, body) = send(app.clone(), draft_call("POST", &format!("/{id}/invitations"), copy)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let sent = sink.deliveries();
+        assert_eq!((sent.len(), sent[3].0.as_str()), (4, "owner@example.invalid"));
+        assert!(sent[3].1.contains("\r\nFirm: Synthetic Law LLP\r\nOwner: Synthetic Owner\r\n"));
         let meta = RecordStore::new(store.records_dir(), store.clone()).read_meta(id).unwrap().unwrap();
         assert_eq!((meta.title.as_str(), meta.signers[0].name.as_str(), meta.owner_id.as_str()), ("Synthetic Lease", "Signer One", USER));
 

@@ -145,7 +145,8 @@ All new code goes in `services/app/`, outside `ee/` (ADR 0024 decision 8).
    `in_progress` or `completed` is never removed by the sweep.
 2. **Send snapshot.** At Send, the submission records, encrypted with the draft
    key: the owner's display name and Reply-To mailbox from Auth, the sender
-   (actor) user ID, display name and mailbox, the document title, the filled
+   (actor) user ID, display name and mailbox, the document title, the firm
+   name (empty if the firm has none), the filled
    invitation subject and message, the signing order, and each signer's name and mailbox. Background
    work uses only this snapshot. It never reads a browser session.
 3. **Mail ledger.** Replace the fixed `invitations` array with a ledger of
@@ -211,7 +212,7 @@ configured `sign.mail` transport:
 |---|---|---|---|
 | Invitation (unchanged) | Signer | Snapshot subject and message, link, safety text | — |
 | Next-signer invitation | Signer N | Same as invitation | — |
-| Completed copy | Each signer, owner, sender if not owner | Title, firm, owner, completion time | Signed PDF, if the message fits the 16 MiB cap; otherwise a line telling the reader to ask the owner |
+| Completed copy | Each signer, owner, sender if not owner | Title, firm (no line if the firm has no name), owner, completion time | Signed PDF, if the message fits the 16 MiB cap; otherwise a line telling the reader to ask the owner |
 | Owner notice | Owner, and sender if not owner | Title, which signer, what happened (declined, expired, cancelled) | — |
 
 Retry rules:

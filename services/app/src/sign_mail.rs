@@ -159,6 +159,7 @@ pub struct CompletedCopy<'a> {
     pub to_mailbox: &'a str,
     pub reply_to_mailbox: &'a str,
     pub title: &'a str,
+    /// Empty: the message has no firm line.
     pub firm_name: &'a str,
     pub owner_name: &'a str,
     pub completed_at: chrono::DateTime<chrono::Utc>,
@@ -167,15 +168,16 @@ pub struct CompletedCopy<'a> {
 
 pub fn send_completed_copy(transport: &dyn MailTransport, copy: &CompletedCopy<'_>) -> DeliveryOutcome {
     let CompletedCopy { to_name, to_mailbox, reply_to_mailbox, title, firm_name, owner_name, completed_at, signed_pdf_bytes } = copy;
-    if [*to_name, *title, *firm_name, *owner_name].iter().any(|v| v.trim().is_empty() || v.chars().any(char::is_control)) {
+    if [*to_name, *title, *owner_name].iter().any(|v| v.trim().is_empty())
+        || [*to_name, *title, *firm_name, *owner_name].iter().any(|v| v.chars().any(char::is_control))
+    {
         return DeliveryOutcome::Failed;
     }
+    let firm_line = if firm_name.trim().is_empty() { String::new() } else { format!("Firm: {firm_name}\r\n") };
     let subject = format!("Signing complete: {title}");
     let fits = signed_pdf_bytes.is_some_and(|pdf| pdf.len().saturating_mul(4) / 3 + 4096 <= MAX_LARGE_MESSAGE_BYTES);
-    let mut body = format!(
-        "{title} has been signed by all signers.\r\n\r\nCompleted: {}\r\nFirm: {firm_name}\r\nOwner: {owner_name}\r\n",
-        completed_at.to_rfc3339()
-    );
+    let mut body =
+        format!("{title} has been signed by all signers.\r\n\r\nCompleted: {}\r\n{firm_line}Owner: {owner_name}\r\n", completed_at.to_rfc3339());
     if signed_pdf_bytes.is_some() && !fits {
         body.push_str("\r\nThe signed document is available from the owner.\r\n");
     }
@@ -411,6 +413,12 @@ mod tests {
         assert_eq!(send_completed_copy(mail.as_ref(), &copy), DeliveryOutcome::Accepted);
         let body = mail.deliveries()[0].1.clone();
         assert!(body.contains("signed-document.pdf") && body.contains("Signing complete: Agreement") && !body.contains("/sign/"));
+        assert!(body.contains(&format!("\r\nFirm: Firm\r\nOwner: {OWNER}\r\n")));
+
+        // A firm with no saved name still gets its copies, without the line.
+        assert_eq!(send_completed_copy(mail.as_ref(), &CompletedCopy { firm_name: "", ..copy }), DeliveryOutcome::Accepted);
+        let body = mail.deliveries()[1].1.clone();
+        assert!(!body.contains("Firm:") && body.contains(&format!("\r\nOwner: {OWNER}\r\n")));
     }
 
     #[test]
