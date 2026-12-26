@@ -183,6 +183,21 @@ pub struct Submission {
     pub last_checked_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+impl Submission {
+    /// The name for the owner notice of a closed request: the signer who declined, or whose link expired.
+    pub fn closing_signer(&self) -> &str {
+        let signers = self.snapshot.as_ref().map_or(&[][..], |s| &s.signers);
+        let state = match self.status {
+            SubmissionStatus::Declined => SignerState::Declined,
+            SubmissionStatus::Expired => SignerState::Expired,
+            // No signer closes a cancelled request.
+            _ => return signers.first().map_or("A signer", |s| &s.name),
+        };
+        let closing = self.signer_progress.iter().find(|p| p.state == state);
+        closing.and_then(|p| signers.get(usize::from(p.slot))).map_or("A signer", |s| &s.name)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SendSnapshot {
     pub owner_name: String,
