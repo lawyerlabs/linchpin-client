@@ -40,6 +40,8 @@ struct Flags {
     active: AtomicBool,
     healthy: AtomicBool,
     calls: AtomicUsize,
+    /// The bytes that the plugin got.
+    sent: Mutex<Vec<Vec<u8>>>,
     expire_during_call: AtomicBool,
     /// Module checks that still succeed before the module expires (0 = no limit).
     module_checks_left: AtomicUsize,
@@ -142,8 +144,9 @@ impl Boundary for Synthetic {
         Some(*self.0.draft_credential.lock().unwrap())
     }
 
-    fn post(&self, _: &str, _: &[u8]) -> Outcome<(u16, Vec<u8>)> {
+    fn post(&self, _: &str, raw: &[u8]) -> Outcome<(u16, Vec<u8>)> {
         self.0.calls.fetch_add(1, SeqCst);
+        self.0.sent.lock().unwrap().push(raw.to_vec());
         if self.0.expire_during_call.load(SeqCst) {
             self.0.active.store(false, SeqCst);
         }
@@ -287,6 +290,39 @@ async fn checks_activation_and_staff_before_dispatch_and_again_before_disclosure
     assert!(!audit.to_string().contains("quoted text"));
     let keys = audit["events"][0].as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>();
     assert_eq!(keys, ["actor", "decision", "digest", "package", "time"]);
+}
+
+/// ADR 0026, decision 2: the `draft` location gives a plugin no document data.
+#[tokio::test]
+async fn a_plugin_that_lists_draft_cannot_get_document_data() {
+    let f = Fixture::new();
+    f.flags.active.store(true, SeqCst);
+    let fixtures: Value = serde_json::from_str(APPROVALS).unwrap();
+    let mut manifest: Value = serde_json::from_str(fixtures["manifests"]["existing_read"].as_str().unwrap()).unwrap();
+    manifest["apps"] = json!(["draft"]);
+    let (status, uploaded) = f.call("POST", MANAGE, ADMIN, &manifest.to_string(), None).await;
+    assert_eq!(status, 201, "{uploaded}");
+    let digest = uploaded["digest"].as_str().unwrap();
+    let mut approval = fixtures["reference_approvals"]["existing_read"].clone();
+    approval["manifest_sha256"] = json!(digest);
+    approval["backend"]["destination"] = json!(Synthetic(f.flags.clone()).destination(PACKAGE));
+    assert_eq!(f.approve(digest, &approval).await, 204);
+    assert_eq!(f.enable(digest).await, 204);
+    assert_eq!(f.grant(true).await, 204);
+    assert_eq!(f.set_key(ADMIN, "api_key", "synthetic-key-value").await.0, 204);
+
+    let good: Value = serde_json::from_str(REQUEST).unwrap();
+    for name in ["draft_id", "document_text", "party_name", "file_name", "context"] {
+        let (mut outside, mut inside) = (good.clone(), good.clone());
+        outside[name] = json!("synthetic");
+        inside["inputs"][name] = json!("synthetic");
+        for request in [outside, inside] {
+            assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, &request.to_string(), None).await.0, 400, "{request}");
+        }
+    }
+    assert!(f.flags.sent.lock().unwrap().is_empty());
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 200);
+    assert_eq!(*f.flags.sent.lock().unwrap(), [REQUEST.as_bytes()], "the plugin gets the request of the staff member only");
 }
 
 #[tokio::test]

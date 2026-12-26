@@ -8,7 +8,9 @@ use super::plugins::{ADA, encode, hidden, logs};
 use super::*;
 use axum::body::{Bytes, to_bytes};
 use linchpin_app::draft::{DraftExchange, DraftState, EditorFiles};
-use linchpin_app::share::{ForwardError, Reply, ShareForward, Upstream};
+use linchpin_app::plugins::PluginForward;
+use linchpin_app::router::PluginState;
+use linchpin_app::share::{ForwardError, Method, Reply, ShareForward, Upstream};
 use linchpin_auth_client::admission::{AdmissionError, DraftGrant, DraftOperation, LinkedOwner, OwnedGrant, Phase};
 use linchpin_draft_service::access::{Auth, PluginAccess, Plugins};
 use linchpin_draft_service::http::Service;
@@ -104,6 +106,7 @@ impl ShareForward for Wire {
 struct Desk {
     world: Arc<Mutex<World>>,
     draft: Arc<DraftState>,
+    plugins: Option<Arc<PluginState>>,
     _dir: tempfile::TempDir,
 }
 
@@ -167,7 +170,7 @@ impl Desk {
         let service = Service::new(store, fake.clone(), fake.clone(), "lps_00000000000000000000000000000001".to_owned(), apply);
         let wire = Wire { world: world.clone(), real_apply, service: linchpin_draft_service::http::routes(Arc::new(service)) };
         let draft = Arc::new(DraftState::new(Arc::new(fake), Arc::new(wire), editor).unwrap());
-        Self { world, draft, _dir: dir }
+        Self { world, draft, plugins: None, _dir: dir }
     }
     fn world(&self) -> std::sync::MutexGuard<'_, World> {
         self.world.lock().unwrap()
@@ -176,7 +179,7 @@ impl Desk {
         self.world().calls.iter().filter(|(path, _)| path.ends_with(end)).map(|(_, body)| body.clone()).collect()
     }
     async fn ask(&self, method: &str, uri: &str, body: String, headers: &[(&str, &str)]) -> Page {
-        ask(AppState { draft: Some(self.draft.clone()), ..make_staff_state() }, method, uri, body, headers).await
+        ask(AppState { draft: Some(self.draft.clone()), plugins: self.plugins.clone(), ..make_staff_state() }, method, uri, body, headers).await
     }
     async fn get(&self, uri: &str) -> Page {
         self.ask("GET", uri, String::new(), &SIGNED_IN).await
@@ -581,6 +584,69 @@ async fn no_address_header_or_log_line_has_an_id_or_client_text() {
     let log = logs().lock().unwrap();
     for secret in [id.as_str(), &proceeding, TITLE] {
         assert!(!log.contains(secret));
+    }
+}
+
+/// Records everything that the app sends to the plugin service.
+struct Recorder(Arc<dyn PluginForward>, Mutex<Vec<(Method, String)>>);
+
+impl PluginForward for Recorder {
+    fn forward(&self, request: Upstream) -> Result<Reply, ForwardError> {
+        let sent = format!("{} {:?} {}", request.path, request.headers, String::from_utf8_lossy(&request.body));
+        self.1.lock().unwrap().push((request.method, sent));
+        self.0.forward(request)
+    }
+}
+
+/// ADR 0026, decision 2: a plugin with the `draft` location gets no document data.
+#[tokio::test]
+async fn a_plugin_that_lists_draft_gets_no_text_name_or_id_of_a_document() {
+    let mut manifest = super::plugin_pages::manifest();
+    manifest["apps"] = json!(["plugins", "draft"]);
+    let plugin = super::plugin_pages::Desk::ready_with(&manifest).await;
+    let state = plugin.state(make_staff_state()).plugins.unwrap();
+    let sent = Arc::new(Recorder(state.forward.clone(), Mutex::default()));
+    let plugins = PluginState {
+        exchange: state.exchange.clone(),
+        staff: state.staff.clone(),
+        forward: sent.clone(),
+        not_activated: Default::default(),
+        catalogue: None,
+    };
+    let desk = Desk { plugins: Some(Arc::new(plugins)), ..Desk::new(true) };
+
+    // Staff can use the plugin, and work on a document at the same time.
+    assert!(desk.get("/app/plugins").await.text().contains("/app/plugins/firm.demo"));
+    let page = desk.document(ADA).await;
+    let (id, tag) = (data(&page, "id").to_owned(), data(&page, "person").to_owned());
+    let proceeding = desk.calls("documents/create")[0]["proceeding"].as_str().unwrap().to_owned();
+    let open = desk.api("open", &tag, JSON, json!({"id": id, "version": null, "read_only": false}).to_string()).await.json();
+    let save = json!({"id": id, "revision": 1, "kind": "manual", "docx": open["docx"]});
+    assert_eq!(desk.api("save", &tag, JSON, save.to_string()).await.status, StatusCode::OK);
+    let name = "Synthetic file name";
+    assert!(desk.post("/app/draft/download", &[("id", &id), ("revision", "2"), ("name", name)]).await.body.starts_with(b"PK"));
+    for (uri, body) in forms(&id) {
+        desk.post_form(uri, body).await;
+    }
+    assert!(plugin.backend.requests().is_empty(), "work in Draft calls no plugin");
+
+    // The plugin page is used next, and its form also has data of the document.
+    let revision = hidden(desk.get(super::plugin_pages::PAGE).await.text(), "revision");
+    let docx = open["docx"].as_str().unwrap();
+    let extra = [("id", id.as_str()), ("f:draft_id", &id), ("proceeding", &proceeding), ("name", name), ("title", TITLE), ("docx", &docx[..200])];
+    let typed = [("revision", revision.as_str()), ("f:query", "typed words"), ("run", "find")];
+    let headers = [SIGNED_IN[0], SIGNED_IN[1], ("origin", ORIGIN), ("content-type", FORM), ("referer", "https://firm.example.ts.net/app/draft/open")];
+    let shown = desk.ask("POST", super::plugin_pages::PAGE, form(&[&typed[..], &extra].concat()), &headers).await;
+    assert_eq!(shown.status, StatusCode::OK);
+    let request = json!({"version": 2, "operation": "demo.find", "inputs": {"query": "typed words"}}).to_string();
+    assert_eq!(plugin.backend.requests(), [request.as_str()], "the plugin gets the typed words only");
+
+    let sent = sent.1.lock().unwrap();
+    assert_eq!(sent.iter().filter(|(method, _)| *method != Method::Get).count(), 1, "{sent:?}");
+    for (_, sent) in sent.iter() {
+        for secret in [id.as_str(), &proceeding, "Synthetic", &docx[..40], "/app/draft"] {
+            assert!(!sent.contains(secret), "{sent}");
+        }
     }
 }
 

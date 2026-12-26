@@ -16,14 +16,14 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 const PACKAGE: &str = "firm.demo";
-const PAGE: &str = "/app/plugins/firm.demo";
+pub(super) const PAGE: &str = "/app/plugins/firm.demo";
 const ADMIN: &str = "/app/admin/plugins/packages/firm.demo";
 const DESTINATION: &str = "https://demo.internal.example/v1/action";
 /// The staff token is not the management token, so a mix-up fails.
 const STAFF: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
 const PRIVATE: &str = "synthetic-private-input";
 
-fn manifest() -> Value {
+pub(super) fn manifest() -> Value {
     let court = json!([{"id": "onca", "label": "Court <i>of Appeal</i>"}, {"id": "onsc", "label": "Superior Court"}]);
     json!({
         "schema": 2, "id": PACKAGE, "version": "1.0.0", "label": "Demo <b>plugin</b>", "apps": ["plugins"], "service": "firm-demo",
@@ -66,7 +66,7 @@ fn accepted() -> Value {
     json!({"version": 2, "result": {"type": "status/v1", "status": "accepted"}})
 }
 
-struct Backend {
+pub(super) struct Backend {
     /// Auth accepts the administrator for changes, not only for reads.
     manage: AtomicBool,
     active: AtomicBool,
@@ -80,7 +80,7 @@ impl Backend {
     fn answer(&self, status: u16, body: &Value) {
         *self.reply.lock().unwrap() = Some((status, body.to_string()));
     }
-    fn requests(&self) -> Vec<String> {
+    pub(super) fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
     }
 }
@@ -128,7 +128,7 @@ impl PluginExchange for StaffExchange {
 type Tamper = fn(Reply) -> Result<Reply, ForwardError>;
 
 /// Records the app's requests to the service, and can change a reply to a POST below `/actions/`.
-struct Wire {
+pub(super) struct Wire {
     service: InProcess,
     calls: Mutex<Vec<(Method, String)>>,
     tamper: Mutex<Option<Tamper>>,
@@ -150,17 +150,21 @@ impl PluginForward for Wire {
     }
 }
 
-struct Desk {
+pub(super) struct Desk {
     _dir: tempfile::TempDir,
-    backend: Arc<Backend>,
-    wire: Arc<Wire>,
+    pub(super) backend: Arc<Backend>,
+    pub(super) wire: Arc<Wire>,
 }
 
 impl Desk {
     /// A firm with the demo plugin installed by its administrator, a saved key and access for the staff member.
     async fn ready() -> Self {
+        Self::ready_with(&manifest()).await
+    }
+
+    pub(super) async fn ready_with(manifest: &Value) -> Self {
         let desk = Self::empty();
-        desk.install(&manifest()).await;
+        desk.install(manifest).await;
         assert_eq!(desk.admin(&format!("{ADMIN}/keys/api_key"), &format!("value={KEY}")).await.status, StatusCode::OK);
         assert_eq!(desk.admin(&format!("{ADMIN}/access"), &format!("staff={ADA}&allow=true")).await.status, StatusCode::OK);
         desk
@@ -180,7 +184,7 @@ impl Desk {
         Self { _dir: dir, backend, wire: Arc::new(Wire { service, calls: Mutex::default(), tamper: Mutex::default(), old_view: Mutex::default() }) }
     }
 
-    fn state(&self, mut state: AppState) -> AppState {
+    pub(super) fn state(&self, mut state: AppState) -> AppState {
         state.plugins = Some(Arc::new(PluginState {
             catalogue: None,
             not_activated: Default::default(),
