@@ -21,7 +21,7 @@ pub const MAX_META_BYTES: usize = 64 * 1024;
 /// The limits for the sources of one draft. A request with this many always fits in
 /// [`MAX_SOURCES_BYTES`], also when JSON escapes characters.
 pub const MAX_SOURCES: usize = 100;
-const MAX_SOURCE_NAME: usize = 200;
+const MAX_AUTHORITY_NAME: usize = 200;
 const MAX_SOURCE_URL: usize = 2048;
 pub const MAX_SOURCES_BYTES: usize = 512 * 1024;
 
@@ -157,7 +157,7 @@ pub struct Source {
 impl Source {
     fn valid(&self) -> bool {
         let line = |text: &str, max: usize| !text.trim().is_empty() && text.len() <= max && !text.chars().any(char::is_control);
-        line(&self.name, MAX_SOURCE_NAME) && line(&self.url, MAX_SOURCE_URL) && self.url.starts_with("https://")
+        line(&self.name, MAX_AUTHORITY_NAME) && line(&self.url, MAX_SOURCE_URL) && self.url.starts_with("https://")
     }
 }
 
