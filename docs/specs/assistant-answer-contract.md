@@ -1,5 +1,9 @@
 # Contract: `answer-from-sources` (staff assistant, v1)
 
+**Note (2026-12-26):** [PR #95](https://github.com/lawyerlabs/linchpin-client/pull/95) is merged.
+The mock and a loopback mode of this contract are in `services/app`. Both are off by
+default. No screen exists.
+
 Status: **Proposed — for frontend review.** Date: 2026-12-20.
 Implements the first slice of the staff chat surface spec
 (https://github.com/lawyerlabs/linchpin-client/pull/95, approved by the

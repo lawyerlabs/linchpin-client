@@ -1,5 +1,7 @@
 # Native Sign through deployment readiness
 
+> **Historical (2026-12-26).** This record refers to native apps, which are removed ([ADR 0028](../adr/linchpin/0028-browser-only-staff-app.md)). Staff use Linchpin in a browser.
+
 The owner corrected “Share” to **Sign** and requested completion through the
 deployable endpoint, with no embedded production tokens. This is a work map for
 that endpoint, not evidence of delivery. The active integration base is

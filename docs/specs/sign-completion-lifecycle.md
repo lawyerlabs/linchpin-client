@@ -27,6 +27,10 @@ live in `lawyerlabs/linchpin-ops`, branch `main`.
 
 ## Problem
 
+This section and the starting point describe `dev` on 2026-12-20, before the work.
+On 2026-12-26 the first four gaps below and the sweep defect are fixed in the code.
+Live delivery is still not proven. See also [Known gaps](#known-gaps).
+
 A member can send a request to one signer, or to several signers in any order.
 After the first invitations, nothing happens:
 
@@ -142,7 +146,7 @@ All new code goes in `services/app/`, outside `ee/` (ADR 0024 decision 8).
    or its submission is `not_sent` or `rejected`, and its last save is 30 days
    old. A closed request that was not filed (`declined`, `expired`, `cancelled`)
    is removed 30 days after it closed. A request in `outcome_unknown`,
-   `in_progress` or `completed` is never removed by the sweep.
+   `in_progress`, `completed` or `filed` is never removed by the sweep.
 2. **Send snapshot.** At Send, the submission records, encrypted with the draft
    key: the owner's display name and Reply-To mailbox from Auth, the sender
    (actor) user ID, display name and mailbox, the document title, the firm
@@ -167,8 +171,8 @@ All new code goes in `services/app/`, outside `ee/` (ADR 0024 decision 8).
 One task in `linchpin-app`, beside the draft sweep.
 
 - It reads submissions in `outcome_unknown`, `in_progress` and `completed`.
-- Default interval: 2 minutes, with jitter. After a hosted failure it backs off,
-  up to 30 minutes. One request at a time per firm stack.
+- Interval: 90 to 150 seconds, chosen for each cycle. It does not back off after a
+  hosted failure. One request at a time per firm stack.
 - `outcome_unknown`: it calls the existing status read. It moves the request
   only on hosted evidence, as the status route does now. It never sends again.
 - `in_progress`: it calls `GET /v1/submissions/{id}/recipients` and stores the
@@ -178,13 +182,12 @@ One task in `linchpin-app`, beside the draft sweep.
     [Next-signer invitations](#next-signer-invitations));
   - on envelope `completed`, it moves the request to `completed`;
   - on `declined`, `expired` or `cancelled`, it closes the request and sends
-    the owner notice.
+    the notice to the owner.
 - `completed`: it files the record, then sends the completed copies.
 
 **Authority.** The poller has no session and makes no Auth check. It may only:
 read hosted state for an accepted request; send an invitation or a completed
-copy to an address in the Send snapshot; send the owner and sender their
-notices; and file the record under the owner. It never sends a new request to
+copy to an address in the Send snapshot; send the owner the owner notice; and file the record under the owner. It never sends a new request to
 the hosted service, never changes recipients, and never sends to any other
 address. A user's Auth state does not stop it. Stopping a request is out of
 scope.
@@ -196,8 +199,7 @@ scope.
   signer N's invitation when the hosted service reports signer N as `pending`.
 - The firm stack checks that the hosted recipient list matches the Send
   snapshot by order and mailbox before it sends any invitation, as `deliver()`
-  does now. On a mismatch it sends nothing and marks the request
-  "needs attention" for an operator.
+  does now. On a mismatch it sends nothing and writes a log line.
 - The hosted service refuses a link for a signer who is `waiting`
   (`409 not_your_turn`). The firm stack treats that as "try later", not as a
   failure. `409 not_in_progress` makes the next poll read the new state.
@@ -206,14 +208,14 @@ scope.
 ### Mail
 
 New messages, all plain text with `Reply-To` set to the owner, through the
-configured `sign.mail` transport:
+firm mail setting (`mail_file`, or the earlier `sign.mail`):
 
 | Kind | To | Content | Attachment |
 |---|---|---|---|
 | Invitation (unchanged) | Signer | Snapshot subject and message, link, safety text | — |
 | Next-signer invitation | Signer N | Same as invitation | — |
 | Completed copy | Each signer, owner, sender if not owner | Title, firm (no line if the firm has no name), owner, completion time | Signed PDF, if the message fits the 16 MiB cap; otherwise a line telling the reader to ask the owner |
-| Owner notice | Owner, and sender if not owner | Title, which signer, what happened (declined, expired, cancelled) | — |
+| Owner notice | Owner | Title, which signer, what happened (declined, expired, cancelled) | — |
 
 Retry rules:
 
@@ -248,12 +250,12 @@ settings do not apply to them.
   writes the three artifact files. It writes `meta.bin` last. A record without
   a readable `meta.bin` does not exist. Filing again after a crash writes the
   same files and is safe.
-- `meta.bin` holds: request ID, owner, sender, title, destination ID and name,
-  signing order, each signer's name, mailbox and `signed_at`, completion time,
-  filing time, and each artifact's SHA-256 and size.
+- `meta.bin` holds: request ID, owner, sender, title, signing order, each
+  signer's name and mailbox, completion time, filing time, and each artifact's
+  SHA-256. The completion time is the filing time. Each signer's `signed_at` is
+  empty.
 - Limit: 16 MiB per artifact.
-- When `meta.bin` is written, the request moves to `filed` and the draft file is
-  removed. The record keeps everything the page shows.
+- When `meta.bin` is written, the request moves to `filed`. The draft file stays.
 - No automatic expiry. A delete removes the directory and writes an audit line
   with owner, actor and request ID.
 - The provider copy is not deleted by Linchpin. While the firm backup is not
@@ -316,9 +318,8 @@ same-origin, CSRF, `no-store` and body-limit rules:
 }
 ```
 
-`attention` is `null` or one fixed code: `recipients_mismatch`,
-`filing_failed`, `hosted_unavailable`. The browser shows text for each code
-through the translation system.
+`attention` is `null` or `hosted_unavailable`. The code is set when the last
+successful check is more than 30 minutes old.
 
 ## Hosted API contract
 
@@ -373,11 +374,11 @@ send. The hosted service already validates and records them.
 
 | Event | Behaviour |
 |---|---|
-| Hosted service down during a poll | Back off; keep the state; show `hosted_unavailable` after 30 minutes without a successful check |
+| Hosted service down during a poll | Try again at the next cycle; keep the state; show `hosted_unavailable` after 30 minutes without a successful check |
 | Restart during a poll | Next poll repeats the read; ledger reservations stop repeat mail |
 | Restart between artifact writes | Filing runs again; same bytes; `meta.bin` last |
-| Artifact hash mismatch | Discard; retry next poll; after 3 mismatches show `filing_failed` |
-| Hosted recipient list differs from the snapshot | Send nothing; show `recipients_mismatch` |
+| Artifact hash mismatch | Do not file; retry at the next poll |
+| Hosted recipient list differs from the snapshot | Send nothing; write a log line |
 | Mail server refuses | `failed`; poller retries an invitation up to 3 times |
 | Mail deadline passes | `uncertain`; staff decide |
 | Signer declines or link expires | Close; owner notice; no more invitations |
@@ -394,6 +395,17 @@ send. The hosted service already validates and records them.
 - The poller sends only to addresses in the Send snapshot.
 - Synthetic data only in tests and qualification.
 
+## Known gaps
+
+These items were approved and are not built (checked on 2026-12-26):
+
+- The sender who is not the owner does not get the owner notice.
+- The `recipients_mismatch` and `filing_failed` attention codes are not reported.
+- The poller does not back off after a hosted failure.
+- The draft record of a filed request is not removed.
+- The filed record has no destination and no artifact size. Each signer's
+  `signed_at` is empty, and the completion time is the filing time.
+
 ## Testing
 
 Through the highest available seam, with relational assertions (rule 28):
@@ -408,7 +420,7 @@ Through the highest available seam, with relational assertions (rule 28):
   - completion files three artifacts, then sends completed copies once each;
   - a hash mismatch files nothing;
   - a recipient mismatch sends nothing;
-  - decline and expiry send one owner notice and no more invitations;
+  - decline and expiry send one notice to the owner and no more invitations;
   - an `uncertain` entry is not sent again by the poller.
 - **Mail:** completed copy over the size cap has no attachment and still goes;
   no link or body in the ledger or logs.

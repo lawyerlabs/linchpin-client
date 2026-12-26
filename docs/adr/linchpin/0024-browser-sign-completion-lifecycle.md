@@ -1,8 +1,10 @@
 # ADR 0024: Browser Sign is the Sign path and runs the full signing lifecycle
 
-**Status:** Accepted by the operator on 2026-12-20. Not implemented. The Auth
+**Status:** Accepted by the operator on 2026-12-20. Built. The Auth
 policy change (decision 4) needs operator review before its implementation PR
-merges.
+merges. Hosted Sign qualification stays open. The
+[lifecycle specification](../../specs/sign-completion-lifecycle.md#known-gaps)
+lists the known gaps.
 
 **Date:** 2026-12-20
 

@@ -1,5 +1,9 @@
 # Plan: one Linchpin application and admin console
 
+**Note (2026-12-26):** The parity table and ticket T7 are older than [ADR 0028](../adr/linchpin/0028-browser-only-staff-app.md).
+`apps/admin` and `crates/linchpin-workspace` are removed. Do not keep or restore them.
+The mail page exists (`/app/admin/email`).
+
 Delivers [ADR 0023](../adr/linchpin/0023-single-admin-console.md). Each
 ticket is one PR from `origin/dev` to `dev`. Do not start a ticket before its
 dependencies merge.

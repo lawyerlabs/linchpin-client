@@ -1,5 +1,7 @@
 # Plan: one mail setting for each firm
 
+**Note (2026-12-26):** Complete. Merged in PRs #321 to #327.
+
 Delivers the [2026-12-26 amendment of ADR 0023](../adr/linchpin/0023-single-admin-console.md#amendment-one-mail-setting-for-each-firm-2026-12-26).
 Each ticket is one PR from `origin/dev` to `dev`. Do not start before the owner
 accepts the amendment and the first staff pilot is released.

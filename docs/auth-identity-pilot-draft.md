@@ -1,5 +1,7 @@
 # Private staff identity pilot
 
+> **Historical (2026-12-26).** This record refers to native apps, which are removed ([ADR 0028](adr/linchpin/0028-browser-only-staff-app.md)). Staff use Linchpin in a browser.
+
 Specification for the shared staff identity pilot. It implements the first
 deployable part of [ADR 0012](adr/linchpin/0012-staff-sign-in-and-private-network.md)
 for one firm deployment. The current deliverable is issues #181–#185: the Gate A

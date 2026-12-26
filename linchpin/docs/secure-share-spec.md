@@ -2,6 +2,10 @@
 
 **Status:** Draft for owner review. Tracking issue: #138. The owner confirmed the intent on 2026-12-13. This spec does not approve merging, deployment, live credentials or use with client documents.
 
+**Note (2026-12-26):** The native Share app (`apps/share`) is removed
+([ADR 0028](../../docs/adr/linchpin/0028-browser-only-staff-app.md)). Staff share in the
+browser application. Passages about `apps/share` are history.
+
 **Name:** LinchpinShare, shown to users as "LinchpinShare" in the style of `LinchpinDocs` (`crates/identity`). Code names stay `share-*`. Before release, run the `standards/naming.md` rule 4 check on the name and record it. Do not use "Enclosed" or "Send".
 
 ## 1. Summary
@@ -424,7 +428,7 @@ Behaviour in the app and the CLI:
 
 - A `cdylib` crate that uses `wasm-bindgen` and `web-sys`. Its crypto comes from `share-workflow`.
 - No handwritten JavaScript. `wasm-bindgen` generates the JS glue, as in `apps/wordcraft-web` (gate G1, resolved).
-- Build it with `cargo xtask share-viewer`. The output goes to a gitignored directory. The service serves it from `--viewer-dir`, and refuses to start the public surface if the files are missing.
+- Build it with `scripts/build-share-viewer.sh`. The output goes to a gitignored directory. The service serves it from `--viewer-dir`, and refuses to start the public surface if the files are missing.
 
 ### 10.3 Flow
 

@@ -1,5 +1,7 @@
 # Annual licensing: proposed remaining issues
 
+> **Historical (2026-12-26).** This record refers to native apps, which are removed ([ADR 0028](../../docs/adr/linchpin/0028-browser-only-staff-app.md)). Staff use Linchpin in a browser.
+
 The existing #245 tracks the original Plan & usage delivery. Its children
 #246–#250 are closed and do not cover the subsequently agreed CAD $100 annual
 bundle and ten-active-staff policy. These are proposed issue scopes, not

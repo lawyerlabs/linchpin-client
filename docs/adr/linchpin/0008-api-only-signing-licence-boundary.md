@@ -8,6 +8,9 @@
 
 LinchpinSign is a standalone sender app with its own preparation UI. It loads a PDF locally, places and assigns fields, and uploads only after explicit Send. A Linchpin-owned service holds provider credentials and calls Documenso. The product direction is Linchpin-operated hosting, not requiring firms to operate Documenso.
 
+**Note (2026-12-26):** The standalone app is removed ([ADR 0028](0028-browser-only-staff-app.md)). Sign is
+part of the browser application. The API-only boundary still applies.
+
 #115 (internal) combined two questions: whether an independent proprietary API client needs a commercial licence merely for API use, and whether the specific hosted image/features/deliverables comply with their applicable terms. The owner accepted the API-only boundary and requested a written ADR and closure of that broad issue. These questions must no longer be represented as one unresolved architecture gate.
 
 ## Primary evidence

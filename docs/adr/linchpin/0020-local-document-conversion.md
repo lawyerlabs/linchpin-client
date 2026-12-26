@@ -1,6 +1,7 @@
 # ADR 0020: Free local document conversion to Markdown
 
-**Status:** Proposed. Not implemented.
+**Status:** Proposed. The CLI is built (`apps/convert-cli`). Convert has no MCP
+entry point.
 
 **Date:** 2026-12-18
 
@@ -19,6 +20,8 @@ Relevant constraints:
 - Clean room (rule 23) and the dependency licence list (rule 26) apply.
 - [ADR 0004](0004-shared-ai-workflow-api.md) and [ADR 0006](0006-word-assistant-policy.md) forbid whole-document uploads, defer automated redaction, and forbid calling text "anonymized".
 - `craft-pdf` from storytold/craft-libs is already a workspace dependency (features `["raster"]`), used by `apps/sign`. It exposes no text-extraction API, so it cannot do this job.
+
+  **Note (2026-12-26):** `apps/sign` is removed ([ADR 0028](0028-browser-only-staff-app.md)).
 
 ## Decision
 
