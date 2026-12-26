@@ -600,6 +600,32 @@ fn an_export_names_its_revision_and_refuses_another_one() {
     }
 }
 
+fn document_xml(docx: &[u8]) -> String {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(docx)).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
+    xml
+}
+
+#[test]
+fn a_word_export_has_no_prompts_and_the_saved_draft_keeps_them() {
+    let site = Site::new();
+    let (_, draft) = site.draft(OWNER);
+    let saved = STANDARD.decode(text(&site.good(OWNER, "documents/read", json!({"id": draft}))["docx"])).unwrap();
+    assert!(document_xml(&saved).contains("prompt:"));
+    assert_eq!(site.save(OWNER, &draft, 1, &docx_with_text("later")).status, 200);
+    let export = |body: Value| STANDARD.decode(text(&site.good(OWNER, "documents/export", body)["docx"])).unwrap();
+    let version = json!({"id": draft, "revision": 1, "version": true, "format": "word"});
+    let word = export(version.clone());
+    assert!(!document_xml(&word).contains("prompt:") && document_xml(&word).contains("part:"));
+    // A file without a prompt leaves as it is.
+    assert_eq!(export(json!({"id": draft, "revision": 2, "format": "word"})), docx_with_text("later"));
+    let kept = site.good(OWNER, "documents/versions/read", json!({"id": draft, "version": 1}));
+    assert_eq!(STANDARD.decode(text(&kept["docx"])).unwrap(), saved);
+    site.post(OWNER, "documents/export", json!({"id": draft, "revision": 7, "version": true, "format": "word"})).is(404, "not_found");
+    site.post(PERSON, "documents/export", version).is(404, "not_found");
+}
+
 #[test]
 fn text_that_lost_a_conflict_becomes_a_new_draft_of_the_same_owner() {
     let site = Site::new();

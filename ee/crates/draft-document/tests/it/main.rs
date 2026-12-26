@@ -2,6 +2,7 @@
 
 mod apply;
 mod build;
+mod export;
 mod shipped;
 
 use std::collections::BTreeSet;

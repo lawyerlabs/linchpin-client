@@ -234,6 +234,10 @@ fn refusal(draft: &DraftState, document: Option<&Document>, reason: &str, at: &s
             format!("A locked part is in the document more than once{place}. Nothing was applied. Delete the copy, then apply again.")
         }
         "too_large" | "expanded_too_large" | "content_too_large" | "xml_too_large" | "too_many_entries" | "too_complex" => TOO_LARGE.to_owned(),
+        "prompt_left" => {
+            "Linchpin cannot take a prompt out of this document, so it did not make the file. Replace or delete each prompt. Then try again."
+                .to_owned()
+        }
         "values" | "values_too_large" | "missing_value" | "field_not_used" => {
             "Draft did not accept some of the values. Nothing was changed.".to_owned()
         }

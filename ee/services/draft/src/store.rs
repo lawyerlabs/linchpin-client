@@ -566,12 +566,37 @@ impl Store {
         Ok(self.read_meta(id)?.versions.iter().map(|v| (v.revision, v.saved)).unzip())
     }
 
-    /// The saved file of exactly the revision that the person sees. The audit event names it.
-    pub fn export_draft(&self, person: &Id, id: &Id, expected: u64, action: AuditAction) -> Result<Vec<u8>, Error> {
-        self.audited_at(person, action, AuditKind::Draft, id, Some(expected), false, |_| {
-            let meta = self.read_meta(id)?;
-            check_revision(&meta, expected)?;
-            Ok(self.read_content(id, meta.revision, &meta.current)?.1)
+    /// The saved content that an export takes: the revision that the person sees, or a kept `version`.
+    fn exported(&self, id: &Id, revision: u64, version: bool) -> Result<ContentRef, Error> {
+        let meta = self.read_meta(id)?;
+        if !version {
+            check_revision(&meta, revision)?;
+            return Ok(meta.current);
+        }
+        if meta.deleted_at.is_some() {
+            return Err(Error::NotFound);
+        }
+        meta.versions.into_iter().find(|v| v.revision == revision).map(|v| v.content).ok_or(Error::NotFound)
+    }
+
+    /// The saved file for an export. [`Store::export_draft`] must record the result before the file
+    /// leaves.
+    pub fn export_file(&self, id: &Id, revision: u64, version: bool) -> Result<Vec<u8>, Error> {
+        Ok(self.read_content(id, revision, &self.exported(id, revision, version)?)?.1)
+    }
+
+    /// Records an export of this revision and its result, and gives back the file.
+    pub fn export_draft(
+        &self,
+        person: &Id,
+        id: &Id,
+        (revision, version): (u64, bool),
+        action: AuditAction,
+        file: Result<Vec<u8>, Error>,
+    ) -> Result<Vec<u8>, Error> {
+        self.audited_at(person, action, AuditKind::Draft, id, Some(revision), false, |_| {
+            self.exported(id, revision, version)?;
+            file
         })
     }
 

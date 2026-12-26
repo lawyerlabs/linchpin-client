@@ -18,6 +18,7 @@ linchpin-draft-contract = { path = "../draft-contract" }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [[test]]
 name = "it"

@@ -467,6 +467,9 @@ enum Format {
 struct ExportDocument {
     id: Id,
     revision: u64,
+    /// The revision is an earlier version that Draft kept.
+    #[serde(default)]
+    version: bool,
     format: Format,
 }
 
@@ -607,7 +610,7 @@ fn document_read(service: &Service, token: &Secret, body: Record) -> Outcome<Rep
     }))
 }
 
-/// The saved file only, for the revision that the page shows. The stored values can hold answers
+/// The file only, for the revision that the page shows, without the prompts that staff did not replace. The stored values can hold answers
 /// that do not apply any more. The page makes a PDF itself, so for a PDF this is the record of it.
 fn document_export(service: &Service, token: &Secret, body: ExportDocument) -> Outcome<Reply> {
     let (action, file) = match body.format {
@@ -616,8 +619,14 @@ fn document_export(service: &Service, token: &Secret, body: ExportDocument) -> O
         Format::ShareWord => (AuditAction::ShareWord, true),
         Format::SharePdf => (AuditAction::SharePdf, false),
     };
-    let docx =
-        read_document(service, token, Op::DocumentExport, &body.id, |store, person| store.export_draft(person, &body.id, body.revision, action))?;
+    let op = Op::DocumentExport;
+    let (first, owner) = service.admit_record(token, AuditKind::Draft, op, &body.id)?;
+    let person = service.admit_plugin(&first, Licence::NotNeeded)?;
+    let saved = service.store().export_file(&body.id, body.revision, body.version);
+    // The store is not locked here. The PDF comes from the editor, which leaves out the prompts too.
+    let docx = if file { saved.and_then(|docx| service.apply.without_prompts(docx)) } else { saved };
+    let docx = service.store().export_draft(&person, &body.id, (body.revision, body.version), action, docx)?;
+    service.disclose(token, &first, op, body.id.as_str(), &owner).map_err(hide)?;
     let mut value = json!({"id": body.id, "revision": body.revision});
     if file {
         value["docx"] = STANDARD.encode(docx).into();
