@@ -29,7 +29,7 @@ use crate::audit::{AuditAction, AuditKind};
 use crate::docx::MAX_DOCX_BYTES;
 use crate::error::Error;
 use crate::ids::Id;
-use crate::records::{ContentValues, DraftSummary, ListOutcome, MAX_VALUES_BYTES, ProceedingSummary};
+use crate::records::{ContentValues, DraftSummary, ListOutcome, MAX_SOURCES_BYTES, MAX_VALUES_BYTES, ProceedingSummary, Source};
 use crate::store::{SaveKind, Store};
 
 /// Requests that hold a DOCX or form values at one time, in the body or in the reply.
@@ -243,7 +243,7 @@ fn in_time(grant: &DraftGrant) -> Outcome<()> {
 /// The only caller of Apply. The child runs without the store lock; Auth Effect comes after it,
 /// immediately before the commit.
 fn run_apply(service: &Service, effect: impl FnOnce() -> Outcome<DraftGrant>, person: &Id, body: ApplyDocument) -> Outcome<(u64, DraftGrant)> {
-    let values = ContentValues { proceeding: body.proceeding, details: body.details, kept: body.kept };
+    let values = ContentValues { proceeding: body.proceeding, details: body.details, kept: body.kept, sources: Vec::new() };
     service.apply.apply(&service.store, person, &body.id, body.revision, values, effect, in_time)
 }
 
@@ -270,7 +270,7 @@ impl Size {
         match self {
             Self::Small | Self::SmallWithLargeReply => 1024,
             Self::Values => MAX_VALUES_BYTES + 1024,
-            Self::Docx => MAX_DOCX_BYTES.div_ceil(3) * 4 + 1024,
+            Self::Docx => MAX_DOCX_BYTES.div_ceil(3) * 4 + MAX_SOURCES_BYTES + 1024,
         }
     }
     fn large(self) -> bool {
@@ -451,6 +451,9 @@ struct SaveDocument {
     revision: u64,
     kind: Kind,
     docx: String,
+    /// The citations of this tab. Sources that the draft has already do not need to be here.
+    #[serde(default)]
+    sources: Vec<Source>,
 }
 
 #[derive(Deserialize)]
@@ -477,6 +480,8 @@ struct CopyDocument {
     /// The revision that the text started from.
     revision: u64,
     docx: String,
+    #[serde(default)]
+    sources: Vec<Source>,
 }
 
 #[derive(Deserialize)]
@@ -603,7 +608,7 @@ fn document_read(service: &Service, token: &Secret, body: Record) -> Outcome<Rep
     let content = read_document(service, token, Op::DocumentRead, &body.id, |store, person| store.read_draft(person, &body.id))?;
     ok(json!({
         "document": draft_view(content.summary), "proceeding": content.proceeding, "details": content.details,
-        "kept": content.kept, "docx": STANDARD.encode(content.docx),
+        "kept": content.kept, "sources": content.sources, "docx": STANDARD.encode(content.docx),
     }))
 }
 
@@ -635,14 +640,14 @@ fn document_copy(service: &Service, token: &Secret, body: CopyDocument) -> Outco
         return Err(Fail::NotFound);
     }
     let person = service.admit_plugin(&first, Licence::Needed)?;
-    service.create(token, &first, op, &owner, |store| store.copy_draft(&person, &body.id, body.revision, docx))
+    service.create(token, &first, op, &owner, |store| store.copy_draft(&person, &body.id, body.revision, docx, body.sources))
 }
 
 fn version_read(service: &Service, token: &Secret, body: ReadVersion) -> Outcome<Reply> {
     let content = read_document(service, token, Op::DocumentRead, &body.id, |store, person| store.read_version(person, &body.id, body.version))?;
     ok(json!({
         "id": body.id, "version": content.revision, "proceeding": content.proceeding, "details": content.details,
-        "kept": content.kept, "docx": STANDARD.encode(content.docx),
+        "kept": content.kept, "sources": content.sources, "docx": STANDARD.encode(content.docx),
     }))
 }
 
@@ -655,13 +660,13 @@ fn document_save(service: &Service, token: &Secret, body: SaveDocument) -> Outco
     let op = Op::DocumentSave;
     let (first, owner) = service.admit_record(token, AuditKind::Draft, op, &body.id)?;
     let person = service.admit_plugin(&first, Licence::Needed)?;
-    let (revision, kept) = service.change(token, &first, op, &body.id, &owner, |store| {
-        let revision = store.save_draft(&person, &body.id, body.revision, kind, docx)?;
+    let (revision, sources, kept) = service.change(token, &first, op, &body.id, &owner, |store| {
+        let (revision, sources) = store.save_cited(&person, &body.id, body.revision, kind, docx, body.sources)?;
         // The text is saved. A problem with the list must not say that it is not.
-        Ok((revision, store.draft_versions(&body.id).ok()))
+        Ok((revision, sources, store.draft_versions(&body.id).ok()))
     })?;
     let (versions, saved) = kept.unzip();
-    ok(json!({"id": body.id, "revision": revision, "versions": versions, "saved": saved}))
+    ok(json!({"id": body.id, "revision": revision, "versions": versions, "saved": saved, "sources": sources}))
 }
 
 fn document_apply(service: &Service, token: &Secret, body: ApplyDocument) -> Outcome<Reply> {

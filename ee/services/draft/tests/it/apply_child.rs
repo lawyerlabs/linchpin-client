@@ -39,7 +39,7 @@ impl Setup {
     fn changed(&self) -> ContentValues {
         let mut proceeding = self.current.proceeding.clone();
         proceeding.insert("court_location".into(), serde_json::json!("Ottawa"));
-        ContentValues { proceeding, details: self.current.details.clone(), kept: self.current.kept.clone() }
+        ContentValues { proceeding, details: self.current.details.clone(), kept: self.current.kept.clone(), sources: vec![] }
     }
     fn apply(&self, runner: &ApplyRunner) -> Result<u64, Error> {
         runner

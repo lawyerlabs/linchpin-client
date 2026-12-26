@@ -18,5 +18,7 @@ pub use audit::{AuditAction, AuditEvent, AuditKind, AuditLog, AuditResult};
 pub use docx::{MAX_DOCX_BYTES, MAX_ENTRIES, MAX_EXPANDED_BYTES, check_docx};
 pub use error::Error;
 pub use ids::Id;
-pub use records::{Caption, ContentValues, DraftContent, DraftSummary, ListOutcome, ProceedingContent, ProceedingSummary, VersionContent};
+pub use records::{
+    Caption, ContentValues, DraftContent, DraftSummary, ListOutcome, MAX_SOURCES_BYTES, ProceedingContent, ProceedingSummary, Source, VersionContent,
+};
 pub use store::{MAX_VERSIONS, RETENTION_DAYS, SaveKind, Store};

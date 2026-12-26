@@ -6,7 +6,9 @@
 
 mod editor;
 mod form;
+mod research;
 
+use super::plugin_pages::Client;
 use super::{
     AppState, AuthError, Shell, confirm, disconnected, exact_origin, gate, host_ok, html_escape, misdirected, missing, page, session_cookie,
     session_tag, signed_out,
@@ -269,6 +271,8 @@ struct Staff {
     settings: Option<Arc<crate::firm_settings::FirmSettingsStore>>,
     session: String,
     shell: Shell,
+    /// The External Plugins of the firm, for Research.
+    plugins: Option<Client>,
     token: String,
     person: String,
     /// The other people whose documents this person can open.
@@ -315,7 +319,18 @@ impl Staff {
         };
         draft.set_menu(&tag, Some(true));
         shell.draft = true;
-        Ok(Self { draft, settings: s.firm_settings.clone(), session, shell, token, person, owners: wire.owners, active: wire.licence_active })
+        let plugins = Client::new(s, session.clone());
+        Ok(Self {
+            draft,
+            plugins,
+            settings: s.firm_settings.clone(),
+            session,
+            shell,
+            token,
+            person,
+            owners: wire.owners,
+            active: wire.licence_active,
+        })
     }
 
     async fn call<T: DeserializeOwned>(&self, path: &str, body: Value) -> Result<T, Fail> {

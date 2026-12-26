@@ -19,7 +19,7 @@ pub const AUDIENCE: &str = "linchpin:draft:staff";
 /// A 10 MB document in base64, with the values of its form.
 pub const MAX_REPLY: u64 = 20 * 1024 * 1024;
 /// The largest request that the Draft service accepts: a 10 MB document in base64.
-pub const MAX_DOCUMENT_REQUEST: usize = (10 * 1024 * 1024_usize).div_ceil(3) * 4 + 1024;
+pub const MAX_DOCUMENT_REQUEST: usize = (10 * 1024 * 1024_usize).div_ceil(3) * 4 + 512 * 1024 + 1024;
 
 /// Session exchange for `linchpin:draft:staff`.
 pub trait DraftExchange: Send + Sync + 'static {

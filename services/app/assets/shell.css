@@ -393,6 +393,9 @@ td.draft-actions form { display: inline-block; margin-inline-end: 8px; }
 .draft-outline [data-level="2"] { padding-inline-start: 12px; }
 .draft-outline [data-level="3"] { padding-inline-start: 24px; }
 .draft-versions li { padding: 8px 0; border-bottom: 1px solid var(--line-border); }
+.draft-research { overflow-wrap: anywhere; }
+[data-read-only="true"] [data-research-insert] { display: none; }
+.draft-research + .draft-research { border-top: 1px solid var(--line-border); }
 .draft-message { margin: 12px 16px; padding: 12px 16px; border: 1px solid var(--line-border); border-radius: var(--radius-surface); background: var(--status-warn-bg); }
 .draft-message[hidden] { display: none; }
 .draft-message p { margin: 0 0 8px; }

@@ -45,6 +45,11 @@ fn refused(code: &'static str) -> Error {
 }
 
 pub fn check_docx(docx: &[u8]) -> Result<(), Error> {
+    check_links(docx).map(drop)
+}
+
+/// The same check. It gives the addresses of the links to other places.
+pub(crate) fn check_links(docx: &[u8]) -> Result<BTreeSet<String>, Error> {
     if docx.is_empty() || docx.len() > MAX_DOCX_BYTES {
         return Err(refused("too_large"));
     }
@@ -104,6 +109,7 @@ pub fn check_docx(docx: &[u8]) -> Result<(), Error> {
         Ok(())
     })?;
     let mut main = false;
+    let mut links = BTreeSet::new();
     for (name, bytes) in &entries {
         if name == "[Content_Types].xml" {
             continue;
@@ -136,7 +142,7 @@ pub fn check_docx(docx: &[u8]) -> Result<(), Error> {
                     if depth != 2 || ns != RELS_NS || local != "Relationship" {
                         return Err(refused("bad_relationship"));
                     }
-                    check_relationship(attrs)?;
+                    links.extend(check_relationship(attrs)?);
                 }
                 Ok(())
             })?;
@@ -145,7 +151,7 @@ pub fn check_docx(docx: &[u8]) -> Result<(), Error> {
     if !main {
         return Err(refused("no_main_part"));
     }
-    Ok(())
+    Ok(links)
 }
 
 fn check_name(name: &str) -> Result<(), Error> {
@@ -204,7 +210,8 @@ fn known_type(ty: &str) -> bool {
     )
 }
 
-fn check_relationship(attrs: &Types) -> Result<(), Error> {
+/// Gives the address if this is a link to another place.
+fn check_relationship(attrs: &Types) -> Result<Option<String>, Error> {
     let ty = required(attrs, "Type")?;
     let target = required(attrs, "Target")?;
     required(attrs, "Id")?;
@@ -224,7 +231,7 @@ fn check_relationship(attrs: &Types) -> Result<(), Error> {
         "Internal" if !target.contains([':', '\\']) && !target.starts_with("//") => {}
         _ => return Err(refused("bad_relationship")),
     }
-    Ok(())
+    Ok(link.then(|| target.to_owned()))
 }
 
 fn required<'a>(attrs: &'a Types, key: &str) -> Result<&'a str, Error> {

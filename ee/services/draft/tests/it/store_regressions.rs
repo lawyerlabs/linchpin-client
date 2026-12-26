@@ -84,7 +84,7 @@ fn values_cap_checks_serialized_bytes_and_large_proceeding_roundtrips() {
     drop(store);
     let store = make_store(tmp.path());
     assert_eq!(store.read_proceeding(&pid(PERSON), &id).unwrap().values, values);
-    let mut content = ContentValues { proceeding: values, details: Values::new(), kept: BTreeSet::new() };
+    let mut content = ContentValues { proceeding: values, details: Values::new(), kept: BTreeSet::new(), sources: vec![] };
     content.details.insert("synthetic".into(), Value::String("x".repeat(MAX_VALUES_BYTES)));
     assert!(matches!(values_bytes(&content), Err(Error::Refused { code: "values_too_large", .. })));
 }

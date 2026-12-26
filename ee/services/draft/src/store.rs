@@ -24,12 +24,12 @@ use sha2::{Digest, Sha256};
 
 use crate::apply_child::{ApplyInput, ApplyJob};
 use crate::audit::{self, AuditAction, AuditEvent, AuditKind, AuditResult, AuditWriter};
-use crate::docx::check_docx;
+use crate::docx::{check_docx, check_links};
 use crate::error::Error;
 use crate::ids::Id;
 use crate::records::{
     Caption, ContentRef, ContentValues, DraftContent, DraftMeta, DraftSummary, ListOutcome, MAX_META_BYTES, MAX_VALUES_BYTES, ProceedingContent,
-    ProceedingMeta, ProceedingSummary, VersionContent, VersionRef, meta_bytes, values_bytes,
+    ProceedingMeta, ProceedingSummary, Source, VersionContent, VersionRef, linked_sources, meta_bytes, values_bytes,
 };
 
 pub const MAX_VERSIONS: usize = 20;
@@ -490,7 +490,7 @@ impl Store {
                 return Err(Error::NotFound);
             }
             let doc = self.release.offered().find(|d| d.template.slug == template_slug).ok_or_else(|| Error::refused("template"))?;
-            let values = ContentValues { proceeding: proceeding.values, details, kept };
+            let values = ContentValues { proceeding: proceeding.values, details, kept, sources: Vec::new() };
             values_bytes(&values)?;
             let resolved = resolve(&self.contract, doc, &values)?;
             let docx = document::build(&Input { contract: &self.contract, document: doc, values: &resolved }).map_err(document_refused)?;
@@ -530,7 +530,14 @@ impl Store {
                 return Err(Error::NotFound);
             }
             let (values, docx) = self.read_content(id, meta.revision, &meta.current)?;
-            Ok(DraftContent { summary: Self::summary(&meta), proceeding: values.proceeding, details: values.details, kept: values.kept, docx })
+            Ok(DraftContent {
+                summary: Self::summary(&meta),
+                proceeding: values.proceeding,
+                details: values.details,
+                kept: values.kept,
+                sources: values.sources,
+                docx,
+            })
         })
     }
 
@@ -552,12 +559,28 @@ impl Store {
 
     /// Editor saves change only the DOCX, including when its locks were edited.
     pub fn save_draft(&mut self, person: &Id, id: &Id, expected: u64, kind: SaveKind, docx: Vec<u8>) -> Result<u64, Error> {
+        self.save_cited(person, id, expected, kind, docx, Vec::new()).map(|(revision, _)| revision)
+    }
+
+    /// A save with the sources of the citations that staff inserted. It gives the sources of the
+    /// saved text.
+    pub fn save_cited(
+        &mut self,
+        person: &Id,
+        id: &Id,
+        expected: u64,
+        kind: SaveKind,
+        docx: Vec<u8>,
+        sources: Vec<Source>,
+    ) -> Result<(u64, Vec<Source>), Error> {
         self.audited(person, AuditAction::Save, AuditKind::Draft, id, true, |started| {
-            check_docx(&docx)?;
+            let links = check_links(&docx)?;
             let meta = self.read_meta(id)?;
             check_revision(&meta, expected)?;
-            let (values, _) = self.read_content(id, meta.revision, &meta.current)?;
-            self.replace_content(started, meta, values, &docx, kind == SaveKind::Manual, false)
+            let (mut values, _) = self.read_content(id, meta.revision, &meta.current)?;
+            values.sources = linked_sources(sources, values.sources, &links)?;
+            let sources = values.sources.clone();
+            Ok((self.replace_content(started, meta, values, &docx, kind == SaveKind::Manual, false)?, sources))
         })
     }
 
@@ -578,17 +601,18 @@ impl Store {
     /// Saves the text of a tab that lost a conflict as a new draft of the same owner. `base` is the
     /// revision that the tab opened. Only Apply and Restore change the values, and both keep the
     /// revision before them, so the first kept revision from `base` on has the values of the text.
-    pub fn copy_draft(&mut self, person: &Id, source: &Id, base: u64, docx: Vec<u8>) -> Result<Id, Error> {
+    pub fn copy_draft(&mut self, person: &Id, source: &Id, base: u64, docx: Vec<u8>, sources: Vec<Source>) -> Result<Id, Error> {
         let id = Id::new()?;
         self.audited(person, AuditAction::Create, AuditKind::Draft, &id, true, |_| {
-            check_docx(&docx)?;
+            let links = check_links(&docx)?;
             let from = self.read_meta(source)?;
             if from.deleted_at.is_some() || base == 0 || base > from.revision {
                 return Err(Error::NotFound);
             }
             let kept = from.versions.iter().filter(|v| v.revision >= base).min_by_key(|v| v.revision);
             let (revision, content) = kept.map_or((from.revision, &from.current), |v| (v.revision, &v.content));
-            let (values, _) = self.read_content(source, revision, content)?;
+            let (mut values, _) = self.read_content(source, revision, content)?;
+            values.sources = linked_sources(sources, values.sources, &links)?;
             let now = self.now();
             let content = self.write_content(&id, 1, Id::new()?, &values, &docx, true)?;
             let meta = DraftMeta {
@@ -618,7 +642,7 @@ impl Store {
             }
             let version = meta.versions.iter().find(|v| v.revision == revision).ok_or(Error::NotFound)?;
             let (values, docx) = self.read_content(id, version.revision, &version.content)?;
-            Ok(VersionContent { revision, proceeding: values.proceeding, details: values.details, kept: values.kept, docx })
+            Ok(VersionContent { revision, proceeding: values.proceeding, details: values.details, kept: values.kept, sources: values.sources, docx })
         })
     }
 
@@ -670,9 +694,11 @@ impl Store {
     pub fn apply_finish(&mut self, job: ApplyJob, rebuilt: Result<Vec<u8>, Error>) -> Result<u64, Error> {
         let ApplyJob { started, expected, input, .. } = job;
         let result = rebuilt.and_then(|docx| {
+            let mut values = input.values;
+            values.sources = linked_sources(Vec::new(), input.saved.sources, &check_links(&docx)?)?;
             let meta = self.read_meta(&started.record_id)?;
             check_revision(&meta, expected)?;
-            self.replace_content(&started, meta, input.values, &docx, true, true)
+            self.replace_content(&started, meta, values, &docx, true, true)
         });
         let outcome = result.as_ref().map(|_| AuditResult::Ok).unwrap_or_else(audit::audit_result);
         // As in `audited`: a final append failure does not turn a durable save into a failed one.
