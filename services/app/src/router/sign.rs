@@ -930,11 +930,14 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
                 crate::sign_drafts::LedgerKind::OwnerNotice
             }
         };
-        // Invitations are idempotent once finished; an unfinished (reserved)
-        // entry needs explicit confirmation. Completed copies and owner
-        // notices always need confirmation before a duplicate.
+        // An accepted invitation is never sent again, and a refused one did not go out. An
+        // invitation with no certain result needs explicit confirmation. Completed copies and
+        // owner notices always need confirmation before a duplicate.
         let duplicate = match kind {
-            InvitationBodyKind::Invitation => sub.ledger.iter().any(|e| e.kind == ledger_kind && e.slot == slot && e.outcome.is_none()),
+            InvitationBodyKind::Invitation => sub
+                .ledger
+                .iter()
+                .any(|e| e.kind == ledger_kind && e.slot == slot && matches!(e.outcome, None | Some(crate::sign_drafts::LedgerOutcome::Uncertain))),
             _ => sub.ledger.iter().any(|e| e.kind == ledger_kind && e.slot == slot),
         };
         if duplicate && !confirm_duplicate {
@@ -996,7 +999,7 @@ fn reserve_or_retry(
 ) -> Result<(), Fault> {
     let existing = a.store.submission(id, owner).map_err(store_error)?.is_some_and(|s| s.ledger.iter().any(|e| e.kind == kind && e.slot == slot));
     if existing {
-        a.store.retry_ledger_entry(id, owner, request_id, kind, slot).map_err(store_error)
+        a.store.retry_ledger_entry(id, owner, request_id, kind, slot, true).map_err(store_error)
     } else {
         a.store.reserve_ledger_entry(id, owner, request_id, kind, slot).map_err(store_error)
     }
@@ -1102,9 +1105,12 @@ fn deliver_slot(
     };
     let existing =
         sub.ledger.iter().find(|e| e.kind == crate::sign_drafts::LedgerKind::Invitation && e.slot == crate::sign_drafts::LedgerSlot::Index(slot));
-    if let Some(entry) = existing
-        && (entry.outcome.is_some() || !confirm_duplicate)
-    {
+    let may_repeat = |outcome| match outcome {
+        Some(crate::sign_drafts::LedgerOutcome::Accepted) => false,
+        Some(crate::sign_drafts::LedgerOutcome::Failed) => true,
+        Some(crate::sign_drafts::LedgerOutcome::Uncertain) | None => confirm_duplicate,
+    };
+    if existing.is_some_and(|entry| !may_repeat(entry.outcome)) {
         return;
     }
     let Ok(link) = a.sign.firm.recipient_link(request, owner, recipient.id) else { return };
@@ -1112,7 +1118,14 @@ fn deliver_slot(
         return;
     }
     let reserved = if existing.is_some() {
-        a.store.retry_ledger_entry(id, owner, request, crate::sign_drafts::LedgerKind::Invitation, crate::sign_drafts::LedgerSlot::Index(slot))
+        a.store.retry_ledger_entry(
+            id,
+            owner,
+            request,
+            crate::sign_drafts::LedgerKind::Invitation,
+            crate::sign_drafts::LedgerSlot::Index(slot),
+            confirm_duplicate,
+        )
     } else {
         a.store.reserve_ledger_entry(id, owner, request, crate::sign_drafts::LedgerKind::Invitation, crate::sign_drafts::LedgerSlot::Index(slot))
     };

@@ -219,8 +219,9 @@ Retry rules:
 
 - Reserve the ledger entry before the message goes to the transport. A
   restart never sends a reserved entry again by itself.
-- `failed` (the transport refused before acceptance) is retried by the poller
-  up to 3 times with backoff, then stays `failed`.
+- A `failed` invitation (the transport refused before acceptance) is retried by
+  the poller 5, 15 and 60 minutes after the last attempt, then stays `failed`.
+  The poller does not retry completed copies and owner notices.
 - `uncertain` (deadline passed after the message may have been accepted) is
   never retried by itself.
 - Staff may send a `failed` or `uncertain` message again from `/app/sign`.
@@ -377,7 +378,7 @@ send. The hosted service already validates and records them.
 | Restart between artifact writes | Filing runs again; same bytes; `meta.bin` last |
 | Artifact hash mismatch | Discard; retry next poll; after 3 mismatches show `filing_failed` |
 | Hosted recipient list differs from the snapshot | Send nothing; show `recipients_mismatch` |
-| Mail server refuses | `failed`; poller retries up to 3 times |
+| Mail server refuses | `failed`; poller retries an invitation up to 3 times |
 | Mail deadline passes | `uncertain`; staff decide |
 | Signer declines or link expires | Close; owner notice; no more invitations |
 | Owner deactivated | Lifecycle continues; staff with a live link can still read and file |

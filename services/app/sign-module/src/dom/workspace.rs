@@ -57,6 +57,7 @@ struct Workspace {
     invitations: HtmlButtonElement,
     lifecycle: HtmlElement,
     copy_resend: HtmlButtonElement,
+    invite_again: HtmlButtonElement,
     mail_label: HtmlElement,
     /// Shown in place of the request when the requested draft does not open.
     unopened: HtmlElement,
@@ -100,6 +101,7 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
         invitations: by(doc, "sign-invitations").ok_or_else(missing)?,
         lifecycle: by(doc, "sign-lifecycle").ok_or_else(missing)?,
         copy_resend: by(doc, "sign-copy-resend").ok_or_else(missing)?,
+        invite_again: by(doc, "sign-invite-again").ok_or_else(missing)?,
         mail_label: by(doc, "sign-mail-state").ok_or_else(missing)?,
         unopened: by(doc, "sign-unopened").ok_or_else(missing)?,
         unopened_reason: by(doc, "sign-unopened-reason").ok_or_else(missing)?,
@@ -169,6 +171,8 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
     listen(w.invitations.as_ref(), "click", move |_| spawn_local(p.clone().invitations()))?;
     let p = w.clone();
     listen(w.copy_resend.as_ref(), "click", move |_| spawn_local(p.clone().resend_copy()))?;
+    let p = w.clone();
+    listen(w.invite_again.as_ref(), "click", move |_| spawn_local(p.clone().invite_again()))?;
     let p = w.clone();
     listen(w.reopen.as_ref(), "click", move |_| {
         if let Some(id) = requested_draft() {
@@ -292,6 +296,8 @@ impl Workspace {
         self.invitations.set_hidden(!accepted || self.mail.borrow().as_deref() != Some("pending"));
         self.copy_resend.set_hidden(!f.copy_available());
         self.copy_resend.set_disabled(f.busy);
+        self.invite_again.set_hidden(f.refused_invitations().is_empty());
+        self.invite_again.set_disabled(f.busy);
         self.invitations.set_disabled(f.signed_out || f.busy);
         if let Some(body) = self.page.doc.body() {
             if f.busy || f.dirty || reviewing {
@@ -724,10 +730,11 @@ impl Workspace {
         let result = self.request("GET", &format!("{ROOT}/drafts/{}/status", saved.id), None).await;
         let code = result.as_ref().ok().and_then(|(http, value)| crate::flow::status_code(*http, value)).map(str::to_owned);
         let mail = result.as_ref().ok().and_then(|(http, value)| crate::flow::mail_state(*http, value));
-        if let Ok((_, value)) = &result
-            && let Some(text) = crate::flow::lifecycle_text(value)
-        {
-            self.lifecycle.set_text_content(Some(&text));
+        if let Ok((_, value)) = &result {
+            self.flow.borrow_mut().observed_invitations(value);
+            if let Some(text) = crate::flow::lifecycle_text(value) {
+                self.lifecycle.set_text_content(Some(&text));
+            }
         }
         // An unavailable or unrecognized status is not proof that no send occurred.
         let accepted = self.flow.borrow().saved.as_ref().is_some_and(|s| s.status == "send_accepted");
@@ -753,7 +760,7 @@ impl Workspace {
         let text = match state {
             Some("pending") => "Invitations: some have not been attempted. You may choose Send pending invitations.",
             Some("accepted") => "Invitations: the firm's mail service accepted all messages. Delivery is not confirmed.",
-            Some("failed") => "Invitations: at least one message was refused by the firm's mail service. Check with your firm.",
+            Some("failed") => "Invitations: at least one message was refused by the firm's mail service. The app tries again up to 3 times.",
             Some("uncertain") => "Invitations: the mail outcome is uncertain. Check status; do not retry blindly.",
             _ if self.flow.borrow().saved.as_ref().is_some_and(|s| s.status == "send_accepted") => {
                 "Invitation status is not available. Check status for a confirmed signing request."
@@ -779,6 +786,33 @@ impl Workspace {
             self.page.say("The invitation outcome was not confirmed. Check status before another invitation action.");
         }
         let _ = self.check.focus();
+    }
+    async fn invite_again(self: Rc<Self>) {
+        let Some(saved) = self.flow.borrow().saved.clone() else { return };
+        if self.flow.borrow().busy {
+            return;
+        }
+        let slots = self.flow.borrow().refused_invitations().to_vec();
+        self.busy(true);
+        for slot in slots {
+            let body = json!({"kind": "invitation", "slot": slot});
+            if self.request("POST", &format!("{ROOT}/drafts/{}/invitations", saved.id), Some(body)).await.is_err() {
+                break;
+            }
+        }
+        self.busy(false);
+        // The status reply, not the POST reply, says what happened to each invitation.
+        self.clone().check_status().await;
+        if self.flow.borrow().signed_out {
+            return;
+        }
+        if self.flow.borrow().refused_invitations().is_empty() {
+            self.page.say("The refused invitations were tried again. The status of each invitation is shown separately.");
+            let _ = self.check.focus();
+        } else {
+            self.page.say("At least one invitation was not sent. Ask your administrator to check the firm's email, then try again.");
+            let _ = self.invite_again.focus();
+        }
     }
     async fn resend_copy(self: Rc<Self>) {
         let Some(saved) = self.flow.borrow().saved.clone() else { return };
