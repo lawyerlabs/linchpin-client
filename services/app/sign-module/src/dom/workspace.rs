@@ -290,7 +290,8 @@ impl Workspace {
         self.check.set_hidden(f.saved.is_none());
         let accepted = f.saved.as_ref().is_some_and(|s| s.status == "send_accepted");
         self.invitations.set_hidden(!accepted || self.mail.borrow().as_deref() != Some("pending"));
-        self.copy_resend.set_hidden(true); // shown by check_status when a record is filed
+        self.copy_resend.set_hidden(!f.copy_available());
+        self.copy_resend.set_disabled(f.busy);
         self.invitations.set_disabled(f.signed_out || f.busy);
         if let Some(body) = self.page.doc.body() {
             if f.busy || f.dirty || reviewing {
@@ -723,12 +724,10 @@ impl Workspace {
         let result = self.request("GET", &format!("{ROOT}/drafts/{}/status", saved.id), None).await;
         let code = result.as_ref().ok().and_then(|(http, value)| crate::flow::status_code(*http, value)).map(str::to_owned);
         let mail = result.as_ref().ok().and_then(|(http, value)| crate::flow::mail_state(*http, value));
-        if let Ok((_, value)) = &result {
-            if let Some(text) = crate::flow::lifecycle_text(value) {
-                self.lifecycle.set_text_content(Some(&text));
-            }
-            let filed = value.get("lifecycle").and_then(|l| l.get("state")).and_then(Value::as_str) == Some("filed");
-            self.copy_resend.set_hidden(!filed);
+        if let Ok((_, value)) = &result
+            && let Some(text) = crate::flow::lifecycle_text(value)
+        {
+            self.lifecycle.set_text_content(Some(&text));
         }
         // An unavailable or unrecognized status is not proof that no send occurred.
         let accepted = self.flow.borrow().saved.as_ref().is_some_and(|s| s.status == "send_accepted");
@@ -802,6 +801,7 @@ impl Workspace {
         } else {
             self.page.say("The completed copy was not confirmed. Check status before retrying.");
         }
+        let _ = self.copy_resend.focus();
     }
     async fn delete(self: Rc<Self>) {
         let Some(saved) = self.flow.borrow().saved.clone() else { return };

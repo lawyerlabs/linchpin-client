@@ -15,6 +15,8 @@ pub struct Flow {
     pub signed_out: bool,
     /// The requested draft did not open, so this page holds no request to edit or save.
     pub unopened: bool,
+    /// The service reported that the open request has a filed record.
+    filed: bool,
     reviewed: Option<(String, String, String)>,
 }
 
@@ -24,6 +26,7 @@ impl Flow {
             return;
         }
         self.saved = Some(Saved { id, revision, status });
+        self.filed = false;
         self.dirty = false;
         self.reviewed = None;
     }
@@ -57,6 +60,11 @@ impl Flow {
     /// A reply that arrives after the page locked is refused, even if it is a success.
     pub fn accepts_reply(&mut self, status: u16, value: &serde_json::Value) -> bool {
         !self.signed_out && !self.observe_http(status, value)
+    }
+
+    /// Only a filed record has a completed copy to send again.
+    pub fn copy_available(&self) -> bool {
+        !self.signed_out && self.saved.is_some() && self.filed
     }
 
     /// The saved revision has a status from which a send may start.
@@ -100,6 +108,7 @@ impl Flow {
     pub fn observed(&mut self, status: &str) {
         self.reviewed = None;
         if let Some(saved) = &mut self.saved {
+            self.filed |= status == "filed";
             if saved.status == "send_accepted" {
                 return;
             }
@@ -303,6 +312,26 @@ mod tests {
         assert_eq!(mail_state(200, &json!({"status":"send_accepted","mail":"pending"})), Some("pending"));
         assert_eq!(mail_state(200, &json!({"status":"draft","mail":"pending"})), None);
         assert_eq!(mail_state(503, &json!({"status":"send_accepted","mail":"pending"})), None);
+    }
+
+    #[test]
+    fn a_copy_is_available_only_for_the_open_filed_request() {
+        let mut state = Flow::default();
+        state.saved("id".into(), "rev".into(), "send_accepted".into());
+        for status in ["in_progress", "completed", "declined"] {
+            state.observed(status);
+            assert!(!state.copy_available(), "{status}");
+        }
+        state.observed("filed");
+        assert!(state.copy_available());
+        // A later status check without an answer does not remove the filed record.
+        state.observed("outcome_unknown");
+        assert!(state.copy_available());
+        state.saved("other".into(), "rev".into(), "send_accepted".into());
+        assert!(!state.copy_available(), "another request");
+        state.observed("filed");
+        assert!(state.observe_http(401, &serde_json::json!({"error": "signed_out"})));
+        assert!(!state.copy_available(), "signed out");
     }
 
     #[test]
