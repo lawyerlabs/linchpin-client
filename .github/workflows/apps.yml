@@ -5,9 +5,9 @@ on:
   # delete/add pair when services/linchpin-web becomes services/app.
   push:
     branches: [dev, main]
-    paths: ["apps/**", "crates/**", "ee/crates/**", "deploy/firm/backup/rehearsal/**", "linchpin/contracts/draft/**", "linchpin/contracts/firm-apps/fixtures/**", "linchpin/contracts/shared/mcp/session-admission/**", "ee/services/draft/**", "ee/services/plugins/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "services/auth/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/**", ".github/scripts/**"]
+    paths: ["apps/**", "assets/**", "crates/**", "ee/crates/**", "deploy/firm/backup/rehearsal/**", "linchpin/contracts/draft/**", "linchpin/contracts/firm-apps/fixtures/**", "linchpin/contracts/shared/mcp/session-admission/**", "ee/services/draft/**", "ee/services/plugins/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "services/auth/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/**", ".github/scripts/**"]
   pull_request:
-    paths: ["apps/**", "crates/**", "ee/crates/**", "deploy/firm/backup/rehearsal/**", "linchpin/contracts/draft/**", "linchpin/contracts/firm-apps/fixtures/**", "linchpin/contracts/shared/mcp/session-admission/**", "ee/services/draft/**", "ee/services/plugins/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "services/auth/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/**", ".github/scripts/**"]
+    paths: ["apps/**", "assets/**", "crates/**", "ee/crates/**", "deploy/firm/backup/rehearsal/**", "linchpin/contracts/draft/**", "linchpin/contracts/firm-apps/fixtures/**", "linchpin/contracts/shared/mcp/session-admission/**", "ee/services/draft/**", "ee/services/plugins/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "services/auth/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/**", ".github/scripts/**"]
   workflow_dispatch:
     inputs:
       product:
@@ -53,6 +53,7 @@ jobs:
         if: steps.select.outputs.packages != ''
         with:
           wasm: ${{ steps.select.outputs.share == 'true' || steps.select.outputs.linchpin-web == 'true' }}
+          save: ${{ steps.select.outputs.all }}
           rebuild: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild }}
       - name: Formatting
         if: steps.select.outputs.packages != ''

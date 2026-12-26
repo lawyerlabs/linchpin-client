@@ -147,6 +147,7 @@ if __name__ == "__main__":
     packages = list(dict.fromkeys(package for group in groups for package in resolved[group]))
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write("packages=" + " ".join(packages) + "\n")
+        output.write(f"all={'true' if groups == select(metadata, root, None) else 'false'}\n")
         for group in GROUPS:
             output.write(f"{group}={'true' if group in groups else 'false'}\n")
         output.write(f"{EE_CRATES_GROUP}={'true' if EE_CRATES_GROUP in groups else 'false'}\n")
