@@ -359,4 +359,5 @@ The firm name, address, lawyers and invitation text are in two files: `firm-sett
 - If you add the block to a deployment that has settings in `sign.state_dir`, stop linchpin-app and
   move both files first. Otherwise startup refuses, so that the firm never sees empty settings.
 
-The firm backup must include both files and must not include Sign drafts or `draft.key`.
+The firm backup must include both files and must not include Sign drafts. It must include the filed
+Sign records, `sign.state_dir/records/`, with the key that encrypts them, `sign.state_dir/draft.key`.

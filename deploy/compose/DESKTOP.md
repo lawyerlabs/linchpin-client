@@ -314,9 +314,8 @@ delete it, and do not copy it while Linchpin runs. Use [a backup](#back-up-and-r
 
 ## Back up and restore
 
-**Warning:** The backup does not include Sign drafts, pending Sign requests or filed signed records
-(signed PDFs, certificates and audit logs). Download filed records from the Sign page and keep a
-copy.
+**Warning:** The backup does not include Sign drafts or Sign requests that are not filed yet. A
+restored Linchpin does not file a request that was not filed at the time of the backup.
 
 `backup` makes one encrypted file of the stack in `backups/`. It includes the Tailscale
 devices, so a restored stack keeps its address and its passkeys. The stack must be stopped:
@@ -332,7 +331,10 @@ docker compose up -d
 - Each backup is read back and compared before it gets its name.
 - `docker compose run --rm backup check` proves that the saved key opens the newest backup.
 - `docker compose run --rm backup new-key` replaces the key for later backups.
-- Sign drafts, pending Sign requests and filed signed records are not included.
+- Filed signed records (signed PDFs, certificates and audit logs) are included, with the key that
+  opens them, `data/app-state/draft.key`. Backups from earlier Linchpin versions do not have them.
+  Make a new backup after an update. An earlier version cannot restore the new backup.
+- Sign drafts and Sign requests that are not filed yet are not included.
 - Draft documents and their key are included (ADR 0026).
 - Saved plugin keys are included, but they are encrypted. The key that opens them,
   `data/plugins-vault-key/plugin-vault.key`, is not included. After a restore on another computer,
