@@ -332,9 +332,33 @@ def plugins_learn_nothing(page, origin, state):
     assert page.locator("#sign-note").input_value() == "synthetic private note"
 
 
+def a_published_share_keeps_its_tools(page, origin, state):
+    state.tools = True
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.goto(origin + "/app/sign")
+    page.add_style_tag(url="/app/shell.css")
+    # The real script makes the openers. The page then gets the state of a published share.
+    page.evaluate("""() => {
+        const grid = document.querySelector('.product-grid'), tools = grid.querySelector('.product-panel-open');
+        const setup = tools.cloneNode(true);
+        setup.id = 'setup-opener';
+        setup.setAttribute('aria-controls', 'share-workspace-body');
+        tools.before(setup);
+        const share = document.createElement('div');
+        share.id = 'share-compose';
+        share.dataset.step = 'result';
+        grid.replaceWith(share);
+        share.append(grid);
+    }""")
+    assert page.locator("#setup-opener").is_hidden()
+    page.locator(".product-panel-open:not(#setup-opener)").click()
+    page.get_by_role("tab", name="Plugins").click()
+    assert page.get_by_role("link", name="Plugins for Sign").is_visible()
+
+
 CASES = [unfinished_work_is_visible, new_work_asks_first, each_start_page, search_keeps_work, ended_session_discards_work, lost_connection_shows_nothing,
          other_forms_block_a_switch, failed_start_offers_a_new_tab, times_are_local, closed_rail_has_places, right_strip,
-         plugins_learn_nothing]
+         plugins_learn_nothing, a_published_share_keeps_its_tools]
 
 
 def main():

@@ -39,4 +39,4 @@ Thus the Plugins tab can show when no plugin declares the app. The list then say
 | Service unavailable or slow | `sign_and_share_do_not_wait_for_the_plugin_service` |
 | No document data | `an_entry_sends_nothing_about_the_open_document` |
 
-`plugins_learn_nothing` in `scripts/test-workspace-browser.py` checks the Referer, the opener and the kept work in Chromium. It uses the real `shell.js` and stand-in pages. CI does not run this script.
+`plugins_learn_nothing` in `scripts/test-workspace-browser.py` checks the Referer, the opener and the kept work in Chromium. `a_published_share_keeps_its_tools` checks that the Tools button stays on a narrow screen. They use the real `shell.js` and stand-in pages. CI does not run this script.
