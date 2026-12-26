@@ -1471,7 +1471,7 @@ mod member_links {
     #[test]
     fn a_link_is_one_way_and_not_transitive() {
         let mut w = world();
-        // One admin login: Ada's email budget is 3 per hour.
+        // One admin login: Ada's email budget is 6 per hour.
         let (tok, csrf) = admin_session(&mut w);
         let ids: Vec<String> = ["bob", "carol", "dave"]
             .iter()
