@@ -284,6 +284,7 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
         ("/instance/vault-key/plugin-vault.key", "/instance/state/master.key", inside),
         ("/instance/vault-key/plugin-vault.key", "/instance/vault-key/../state/master.key", inside),
         ("/instance/canlii-key", "/instance/state/plain", inside),
+        ("\"canlii_key_mount\"", "\"key_mounts\": {\"firm.legalx\": \"/instance/state/plain\"}, \"canlii_key_mount\"", inside),
         ("/instance/state/plugins.db", "/instance/vault-key/plugins.db", "the plugin database is not in the data that an update copies"),
         ("/instance/state/plugins.db", "/tmp/plugins.db", "the plugin database is not in the data that an update copies"),
         ("/instance/state/receipt", "/instance/vault-key", "a plugin receipt is not in the data that an update copies"),

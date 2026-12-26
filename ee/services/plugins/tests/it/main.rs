@@ -10,7 +10,7 @@ use linchpin_auth_client::{
     admission::{Phase, PluginOperation},
     entitlement::ModuleId,
 };
-use linchpin_plugins_service::{Boundary, Failure, Outcome, Service, routes};
+use linchpin_plugins_service::{Boundary, Failure, KeyMount, Outcome, Service, routes};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -197,6 +197,22 @@ impl Fixture {
         let reply = self.app.clone().oneshot(request).await.unwrap();
         let data = to_bytes(reply.into_body(), 2 * 1024 * 1024).await.unwrap();
         serde_json::from_slice::<Value>(&data).unwrap()["revision"].as_str().unwrap_or("none").to_owned()
+    }
+
+    /// Installs a second package with the same secret name and its own destination.
+    async fn install_other(&self) {
+        let fixtures: Value = serde_json::from_str(APPROVALS).unwrap();
+        let mut manifest: Value = serde_json::from_str(fixtures["manifests"]["existing_read"].as_str().unwrap()).unwrap();
+        manifest["id"] = json!("firm.other");
+        let mut approval = fixtures["reference_approvals"]["existing_read"].clone();
+        approval["package_id"] = json!("firm.other");
+        let (status, uploaded) = self.call("POST", MANAGE, ADMIN, &manifest.to_string(), None).await;
+        assert_eq!(status, 201, "{uploaded}");
+        let digest = uploaded["digest"].as_str().unwrap();
+        approval["manifest_sha256"] = json!(digest);
+        approval["backend"]["destination"] = json!(Synthetic(self.flags.clone()).destination("firm.other"));
+        assert_eq!(self.call("PUT", &format!("{MANAGE}/firm.other/{digest}/approval"), ADMIN, &approval.to_string(), None).await.0, 204);
+        assert_eq!(self.call("POST", &format!("{MANAGE}/firm.other/{digest}/enable"), ADMIN, "", None).await.0, 204);
     }
 
     async fn stage(&self, write: bool, whitespace: bool) -> (String, Value) {
@@ -396,18 +412,7 @@ async fn canlii_key_mount_projects_atomically_and_is_isolated_to_canlii() {
     assert_eq!(read_mount().as_deref(), Some("mount-fake-three"));
     assert_eq!(f.call("DELETE", &format!("{MANAGE}/{PACKAGE}/keys/api_key"), ADMIN, "", None).await.0, 204);
     // Second package, same secret name, own destination: mount stays untouched.
-    let fixtures: Value = serde_json::from_str(APPROVALS).unwrap();
-    let mut other_manifest: Value = serde_json::from_str(fixtures["manifests"]["existing_read"].as_str().unwrap()).unwrap();
-    other_manifest["id"] = json!("firm.other");
-    let mut other_approval = fixtures["reference_approvals"]["existing_read"].clone();
-    other_approval["package_id"] = json!("firm.other");
-    let (status, uploaded) = f.call("POST", MANAGE, ADMIN, &other_manifest.to_string(), None).await;
-    assert_eq!(status, 201, "{uploaded}");
-    let other_digest = uploaded["digest"].as_str().unwrap().to_owned();
-    other_approval["manifest_sha256"] = json!(other_digest);
-    other_approval["backend"]["destination"] = json!(Synthetic(f.flags.clone()).destination("firm.other"));
-    assert_eq!(f.call("PUT", &format!("{MANAGE}/firm.other/{other_digest}/approval"), ADMIN, &other_approval.to_string(), None).await.0, 204);
-    assert_eq!(f.call("POST", &format!("{MANAGE}/firm.other/{other_digest}/enable"), ADMIN, "", None).await.0, 204);
+    f.install_other().await;
     // Mount unchanged while no CanLII key is saved.
     assert_eq!(f.call("PUT", &format!("{MANAGE}/firm.other/keys/api_key"), ADMIN, &json!({"value": "other-fake"}).to_string(), None).await.0, 204);
     assert_eq!(read_mount(), None);
@@ -424,6 +429,93 @@ async fn canlii_key_mount_projects_atomically_and_is_isolated_to_canlii() {
     assert!(std::fs::read_dir(&mount).unwrap().all(|e| e.unwrap().file_name() == "canlii"));
     let audit = f.call("GET", "/management/v1/audit", ADMIN, "", None).await.1;
     assert!(!audit.to_string().contains("mount-fake"));
+}
+
+#[tokio::test]
+async fn each_package_folder_gets_only_the_key_of_that_package() {
+    let mut f = Fixture::new();
+    let (canlii, other) = (f.db.with_file_name("canlii-mount"), f.db.with_file_name("other-mount"));
+    let mounts = [KeyMount::canlii(&canlii), KeyMount::new("firm.other", &other)];
+    let open = |f: &Fixture| routes(Arc::new(Service::open_with_folders(&f.db, Synthetic(f.flags.clone()), &mounts, None).unwrap()));
+    let files = |folder: &std::path::Path| {
+        let files = std::fs::read_dir(folder).unwrap().map(|file| file.unwrap());
+        files.map(|file| (file.file_name().into_string().unwrap(), std::fs::read_to_string(file.path()).unwrap())).collect::<Vec<_>>()
+    };
+    let one = |name: &str, value: &str| vec![(name.to_owned(), value.to_owned())];
+    let other_key = format!("{MANAGE}/firm.other/keys/api_key");
+    f.app = open(&f);
+    f.staged_ready(false).await;
+    f.install_other().await;
+    assert_eq!(f.set_key(ADMIN, "api_key", "canlii-fake").await.0, 204);
+    assert!(files(&other).is_empty());
+
+    for value in ["other-fake", "other-replaced"] {
+        assert_eq!(f.call("PUT", &other_key, ADMIN, &json!({"value": value}).to_string(), None).await.0, 204);
+        assert_eq!((files(&canlii), files(&other)), (one("canlii", "canlii-fake"), one("api_key", value)));
+    }
+    // The folders are in memory, so a start writes both copies again.
+    std::fs::remove_file(canlii.join("canlii")).unwrap();
+    std::fs::remove_file(other.join("api_key")).unwrap();
+    f.app = open(&f);
+    assert_eq!((files(&canlii), files(&other)), (one("canlii", "canlii-fake"), one("api_key", "other-replaced")));
+
+    assert_eq!(f.call("DELETE", &other_key, ADMIN, "", None).await.0, 204);
+    assert_eq!((files(&canlii), files(&other)), (one("canlii", "canlii-fake"), vec![]));
+    assert_eq!(f.call("PUT", &other_key, ADMIN, &json!({"value": "other-again"}).to_string(), None).await.0, 204);
+    assert_eq!(f.call("POST", &format!("{MANAGE}/firm.other/uninstall"), ADMIN, "", None).await.0, 204);
+    assert_eq!((files(&canlii), files(&other)), (one("canlii", "canlii-fake"), vec![]));
+    // A copy that stayed after the uninstall is removed at the next start.
+    std::fs::write(other.join("api_key"), "stale-fake").unwrap();
+    f.app = open(&f);
+    assert!(files(&other).is_empty());
+    let audit = f.call("GET", "/management/v1/audit", ADMIN, "", None).await.1.to_string();
+    assert!(!audit.contains("-fake") && !audit.contains("other-"));
+}
+
+#[test]
+fn plugins_never_share_a_key_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    let refused =
+        |mounts: &[KeyMount]| Service::open_with_folders(&path("state/plugins.sqlite"), Synthetic(Arc::new(Flags::default())), mounts, None).is_err();
+    let canlii = KeyMount::canlii(path("keys"));
+    assert!(refused(&[canlii.clone(), KeyMount::new("firm.other", path("keys"))]), "same folder");
+    assert!(refused(&[canlii.clone(), KeyMount::new("firm.other", path("keys/inside"))]), "inside");
+    assert!(refused(&[KeyMount::new("firm.other", path("keys/inside")), canlii.clone()]), "around");
+    assert!(refused(&[canlii.clone(), KeyMount::new(PACKAGE, path("second"))]), "two folders for one package");
+    assert!(refused(&[canlii.clone(), KeyMount::new("firm.other", path("state"))]), "service state");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(path("keys"), path("alias")).unwrap();
+        assert!(refused(&[canlii.clone(), KeyMount::new("firm.other", path("alias"))]), "link to the folder");
+    }
+    assert!(!refused(&[canlii, KeyMount::new("firm.other", path("other"))]), "separate folders");
+}
+
+#[test]
+fn a_key_folder_needs_a_configured_backend() {
+    use linchpin_plugins_service::runtime::{Config, Runtime};
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    std::fs::write(path("management"), "a".repeat(64)).unwrap();
+    std::fs::write(path("staff"), "b".repeat(64)).unwrap();
+    let start = |package: &str| {
+        let config = json!({
+            "listen": "127.0.0.1:8784", "database": path("plugins.sqlite"), "auth_origin": "https://auth.example",
+            "auth_installation_id": format!("lpa_{}", "1".repeat(32)),
+            "product_installation_id": format!("lps_{}", "2".repeat(32)),
+            "management_credential_file": path("management"), "staff_credential_file": path("staff"),
+            "deployment_id": "33333333-3333-4333-8333-333333333333", "receipt_file": path("receipt"),
+            "receipt_keys": {}, "backends": {"firm.legalx": {"destination": "https://x.example/v2/action", "credential_file": path("token")}},
+            "canlii_key_mount": path("canlii"), "key_mounts": {package: path("legalx")},
+        });
+        std::fs::write(path("config.json"), config.to_string()).unwrap();
+        let config = Config::read(&path("config.json")).unwrap();
+        assert_eq!(config.key_mounts(), [KeyMount::canlii(path("canlii")), KeyMount::new(package, path("legalx"))]);
+        Runtime::new(config).is_ok()
+    };
+    assert!(start("firm.legalx"));
+    assert!(!start("firm.legalxx"));
 }
 
 struct AllowAll;
@@ -1061,17 +1153,17 @@ fn linked_database_is_refused_and_databases_that_share_a_vault_share_the_lock() 
     assert!(Service::open(&link, service()).is_err());
     assert!(!mount.join("real.sqlite").exists());
 
-    let lock = lock_state(&state.join("one.sqlite"), None, None).unwrap();
-    assert!(lock_state(&state.join("two.sqlite"), None, None).is_err());
+    let lock = lock_state(&state.join("one.sqlite"), &[], None).unwrap();
+    assert!(lock_state(&state.join("two.sqlite"), &[], None).is_err());
     let alias = dir.path().join("alias");
     std::os::unix::fs::symlink(&state, &alias).unwrap();
-    assert!(lock_state(&alias.join("one.sqlite"), None, None).is_err());
+    assert!(lock_state(&alias.join("one.sqlite"), &[], None).is_err());
     drop(lock);
-    lock_state(&state.join("two.sqlite"), None, None).unwrap();
+    lock_state(&state.join("two.sqlite"), &[], None).unwrap();
     // Two services cannot share the folder of a vault key.
     let key = dir.path().join("vault-key/key");
-    let lock = lock_state(&dir.path().join("a/one.sqlite"), None, Some(&key)).unwrap();
-    assert!(lock_state(&dir.path().join("b/two.sqlite"), None, Some(&key)).is_err());
+    let lock = lock_state(&dir.path().join("a/one.sqlite"), &[], Some(&key)).unwrap();
+    assert!(lock_state(&dir.path().join("b/two.sqlite"), &[], Some(&key)).is_err());
     drop(lock);
 }
 
@@ -1138,14 +1230,14 @@ fn second_process_start_is_refused_before_it_touches_key_files() {
     std::fs::write(path("config.json"), config.to_string()).unwrap();
     let start = || Command::new(env!("CARGO_BIN_EXE_linchpin-plugins-service")).arg(path("config.json")).output().unwrap();
 
-    let lock = linchpin_plugins_service::runtime::lock_state(&db, None, None).unwrap();
+    let lock = linchpin_plugins_service::runtime::lock_state(&db, &[], None).unwrap();
     assert!(!start().status.success());
     assert_eq!(std::fs::read_to_string(mount.join("canlii")).unwrap(), "current-fake");
     assert!(!db.exists());
     drop(lock);
     // A restored copy of the service state that still names the mount in use.
     std::fs::create_dir(path("restored")).unwrap();
-    let lock = linchpin_plugins_service::runtime::lock_state(&path("restored").join("plugins.sqlite"), Some(&mount), None).unwrap();
+    let lock = linchpin_plugins_service::runtime::lock_state(&path("restored").join("plugins.sqlite"), &[KeyMount::canlii(&mount)], None).unwrap();
     assert!(!start().status.success());
     assert_eq!(std::fs::read_to_string(mount.join("canlii")).unwrap(), "current-fake");
     drop(lock);
@@ -1391,7 +1483,7 @@ fn startup_keeps_other_files_when_the_vault_is_a_link_to_the_state_folder() {
     std::os::unix::fs::symlink(&state, state.join("plugin-keys")).unwrap();
     std::fs::write(state.join("module-receipt"), "receipt").unwrap();
     let (db, key) = (state.join("plugins.sqlite"), dir.path().join("vault-key/key"));
-    let open = || Service::open_with_folders(&db, Synthetic(Arc::new(Flags::default())), None, Some(&key)).is_ok();
+    let open = || Service::open_with_folders(&db, Synthetic(Arc::new(Flags::default())), &[], Some(&key)).is_ok();
     assert!(open());
     let size = std::fs::metadata(&db).unwrap().len();
     assert!(size > 0 && open());
@@ -1426,7 +1518,7 @@ fn the_vault_key_is_never_in_the_vault_or_the_mount() {
     let dir = tempfile::tempdir().unwrap();
     let (state, mount) = (dir.path().join("state"), dir.path().join("mount"));
     let db = state.join("plugins.sqlite");
-    let open = |key: PathBuf| Service::open_with_folders(&db, Synthetic(Arc::new(Flags::default())), Some(&mount), Some(&key));
+    let open = |key: PathBuf| Service::open_with_folders(&db, Synthetic(Arc::new(Flags::default())), &[KeyMount::canlii(&mount)], Some(&key));
     for folder in [state.join("plugin-keys"), state.join("plugin-keys/sub"), mount.clone(), mount.join("sub")] {
         assert!(open(folder.join("key")).is_err());
         assert!(!folder.join("key").exists());

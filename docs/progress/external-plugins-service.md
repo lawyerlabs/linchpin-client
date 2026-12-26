@@ -26,6 +26,7 @@ Pass the binary a JSON configuration file with these fields.
 | `deployment_id`, `receipt_file`, `receipt_keys` | LM1 deployment ID, receipt file, and a key-ID to unpadded base64url public-key map |
 | `backends` | Package-ID to object map. Each object has the exact HTTPS `destination` and a dedicated `credential_file` |
 | `canlii_key_mount` | Optional folder for the projected `firm.canlii`/`api_key` file, mounted read-only at `/run/plugin-keys` with `CANLII_API_KEY_FILE=/run/plugin-keys/canlii`. The copy is plain text, so the folder must be in memory (tmpfs) |
+| `key_mounts` | Optional map of package ID to folder, for each other backend that needs its key, for example `{"firm.legalx": "/instance/legalx-key"}`. The service writes the `api_key` of that package to the file `api_key` in the folder. The same rules apply as for `canlii_key_mount`. The package must be in `backends` |
 | `vault_key_file` | Optional file with the key that encrypts saved plugin keys. The default is `plugin-vault.key` beside the database. The service makes it on the first start |
 
 For CanLII, set the destination to the complete HTTPS URL ending in
@@ -34,20 +35,20 @@ with the same dedicated bearer, and expects 204. Dispatch sends only the
 valid wire v2 action JSON and the backend bearer. The CanLII API key belongs
 in the separate backend mount. Keep the database, receipt and all bearer
 files in protected deployment state. Only one service process can use a
-database folder or a `canlii_key_mount` folder; a second process stops at
+database folder or a key folder; a second process stops at
 startup. The same is true for the folder of `vault_key_file`. The locks are the empty files
 `plugin-keys/service.lock`, beside the database, and `service.lock` in the
-`canlii_key_mount` folder and in the folder of the vault key. The database path must
+key folders and in the folder of the vault key. The database path must
 not be a link.
 
-**Saved plugin keys are encrypted** (AES-256-GCM) with the key in `vault_key_file`. That file must not be in `plugin-keys/` or in the `canlii_key_mount` folder; the service refuses to start if it is. At startup, the service removes a saved key that is plain text, and the administrator saves it again. Old copies can stay in backups or in free disk space.
+**Saved plugin keys are encrypted** (AES-256-GCM) with the key in `vault_key_file`. That file must not be in `plugin-keys/` or in a key folder; the service refuses to start if it is. At startup, the service removes a saved key that is plain text, and the administrator saves it again. Old copies can stay in backups or in free disk space.
 
 - Keep a separate copy of `vault_key_file`, for example in a password manager. Do not put it in the same backup as `plugin-keys/`.
 - If the file is lost, the service makes a new one, and each saved key shows as `missing`. The administrator saves the plugin keys again.
 - If the file is damaged or its mode is wider than 0600, the service does not start.
 - The encryption does not protect against a person who has the full disk, or root on the running server.
 
-Key routes (management only): `PUT /management/v1/packages/{id}/keys/{secret}` sets a key, `DELETE` removes it, and `GET /management/v1/packages/{id}/keys` reports `configured`, `missing`, or `incomplete`. `incomplete` means a set, delete, or uninstall change did not finish; staff calls return `503 setup_required` until an administrator repeats the change. For an unfinished set or delete, set or delete that key again, or uninstall. For an unfinished uninstall, uninstall again. A required key that is missing makes staff calls return `503 setup_required`. The CanLII key is also projected to `canlii_key_mount` when configured. Mount the `canlii_key_mount` folder read-only at `/run/plugin-keys` and set `CANLII_API_KEY_FILE=/run/plugin-keys/canlii`; the folder must be separate from service state, and the service refuses a mount that overlaps the vault or database folder. A version switch is refused (409) while an undeclared key is saved.
+Key routes (management only): `PUT /management/v1/packages/{id}/keys/{secret}` sets a key, `DELETE` removes it, and `GET /management/v1/packages/{id}/keys` reports `configured`, `missing`, or `incomplete`. `incomplete` means a set, delete, or uninstall change did not finish; staff calls return `503 setup_required` until an administrator repeats the change. For an unfinished set or delete, set or delete that key again, or uninstall. For an unfinished uninstall, uninstall again. A required key that is missing makes staff calls return `503 setup_required`. The CanLII key is also projected to `canlii_key_mount` when configured. Mount the `canlii_key_mount` folder read-only at `/run/plugin-keys` and set `CANLII_API_KEY_FILE=/run/plugin-keys/canlii`; the folder must be separate from service state, and the service refuses a mount that overlaps the vault or database folder. For `key_mounts`, mount the folder of a package read-only in the container of that package only. Two packages cannot share a folder, and a folder cannot be inside another one. A version switch is refused (409) while an undeclared key is saved.
 
 Operator rule for CanLII: the container user ID must equal the owner of the key file. Start the CanLII container with the plugin service's user ID (`--user <uid>:<gid>`); the image default user 10001 cannot read the owner-only key file when the service runs with a different user ID and gets `setup_required` while a key is set. Mount the backend token in a separate directory from the key mount.
 
