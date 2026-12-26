@@ -124,7 +124,6 @@ fn code_name(code: ErrorCode) -> &'static str {
         ErrorCode::NotAvailable => "not_available",
         ErrorCode::Conflict => "conflict",
         ErrorCode::TooLarge => "too_large",
-        ErrorCode::TooManyUploads => "too_many_uploads",
         ErrorCode::AllowanceExceeded => "allowance_exceeded",
         ErrorCode::RateLimited => "rate_limited",
         ErrorCode::ServiceUnavailable => "service_unavailable",

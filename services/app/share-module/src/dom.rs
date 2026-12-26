@@ -26,7 +26,7 @@ const MAX_TOTAL: u64 = linchpin_share_workflow::manifest::MAX_TOTAL;
 
 thread_local! {
     /// The reviewed share, held between Review and Publish, and between a failed publish and Retry.
-    static WORKFLOW: RefCell<Option<Workflow>> = const { RefCell::new(None) };
+    static WORKFLOW: RefCell<Option<(Workflow, bool)>> = const { RefCell::new(None) };
 }
 
 /// Every element of the page, loaded once. The module does nothing if one is missing.
@@ -161,7 +161,7 @@ impl Page {
         let page = self.clone();
         listen(self.publish.as_ref(), "click", move |_| spawn_local(page.clone().publish()))?;
         let page = self.clone();
-        listen(self.back.as_ref(), "click", move |_| page.change())?;
+        listen(self.back.as_ref(), "click", move |_| page.clone().change())?;
         let page = self.clone();
         listen(self.copy_link.as_ref(), "click", move |_| spawn_local(page.clone().copy(page.link.value(), "Link copied.", true)))?;
         let page = self.clone();
@@ -259,7 +259,7 @@ impl Page {
             Err(_) => return self.say(GENERIC_REVIEW),
         }
         self.fill_summary(&w);
-        WORKFLOW.with(|c| *c.borrow_mut() = Some(w));
+        WORKFLOW.with(|c| *c.borrow_mut() = Some((w, false)));
         self.show(Step::Review);
         self.publish.set_disabled(false);
         let _ = self.publish.focus();
@@ -291,13 +291,20 @@ impl Page {
 
     /// Returns to the compose form. The reviewed workflow is dropped, and a failed publish is
     /// cancelled.
-    fn change(&self) {
-        if let (Some(w), Some(window)) = (WORKFLOW.with(|c| c.borrow_mut().take()), web_sys::window()) {
-            spawn_local(async move { flow::abandon(&w, &Browser { window }).await });
-        }
+    fn change(self: Rc<Self>) {
+        let dropped = WORKFLOW.with(|c| c.borrow_mut().take());
         self.show(Step::Draft);
         let _ = self.review.focus();
         self.say("");
+        if let (Some((w, commit_open)), Some(window)) = (dropped, web_sys::window()) {
+            spawn_local(async move {
+                let told = flow::abandon(&w, commit_open, &Browser { window }).await;
+                // A new review has its own status.
+                if let Some(text) = told.filter(|_| !self.draft.hidden()) {
+                    self.say(text);
+                }
+            });
+        }
     }
 
     /// "Share something else": while the link is uncopied (`data-share-busy`), ask first.
@@ -328,14 +335,14 @@ impl Page {
     /// Publishes the reviewed share, or repeats a failed one. The workflow is taken out for the
     /// call and put back afterwards, so Retry has the same plan.
     async fn publish(self: Rc<Self>) {
-        let Some(mut w) = WORKFLOW.with(|c| c.borrow_mut().take()) else { return self.say(Stop::Retry.message()) };
+        let Some((mut w, mut commit_open)) = WORKFLOW.with(|c| c.borrow_mut().take()) else { return self.say(Stop::Retry.message()) };
         let Some(window) = web_sys::window() else { return self.say(Stop::Retry.message()) };
         self.set_busy(true);
         let transport = Browser { window };
         let mut rng = random;
-        let result = flow::publish(&mut w, &transport, &self.origin, &mut rng).await;
+        let result = flow::publish(&mut w, &transport, &self.origin, &mut rng, &mut commit_open).await;
         let password = w.options().password.as_ref().map(|p| p.expose().to_owned());
-        WORKFLOW.with(|c| *c.borrow_mut() = Some(w));
+        WORKFLOW.with(|c| *c.borrow_mut() = Some((w, commit_open)));
         match result {
             Ok(done) => {
                 // The link fields are in this form, so clear the draft before they are filled.
