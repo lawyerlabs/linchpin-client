@@ -160,6 +160,8 @@ pub struct AppState {
     pub capture: Option<crate::capture::Capture>,
     /// `None` when browser Sign is not configured.
     pub sign: Option<Arc<SignState>>,
+    /// The firm mail setting read at start; `None` when mail is off.
+    pub mail: Option<linchpin_sendmail::MailDelivery>,
     /// `None` when licence delivery is not configured.
     pub licence: Option<Arc<LicenceState>>,
     /// `None` when neither `firm_settings` nor `sign` is configured.
@@ -1250,11 +1252,8 @@ async fn admin_sharing(State(s): State<AppState>, headers: HeaderMap) -> Respons
 }
 
 async fn admin_email(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let mail_state = match &s.sign {
-        None => "Sign is not configured, so firm mail is not configured.",
-        Some(sign) if sign.mail.is_some() => "Firm mail is configured for Sign. Delivery is not confirmed on this page.",
-        Some(_) => "Firm mail is not configured for Sign.",
-    };
+    let mail_state =
+        if s.mail.is_some() { "Firm mail is configured. Delivery is not confirmed on this page." } else { "Firm mail is not configured." };
     // Gate first so denied sessions do not trigger the Auth read.
     let (token, _) = match admin_gate(&s, &headers).await {
         Ok(t) => t,
@@ -2033,14 +2032,13 @@ fn settings_items(s: &AppState, firm: &FirmName) -> [(&'static str, &'static str
         FirmName::NotConfigured => "Not configured",
         FirmName::Unavailable => "Unavailable",
     };
-    let mail = s.sign.as_ref().is_some_and(|sign| sign.mail.is_some());
     [
         ("/app/admin/firm", "Firm details", firm_status),
         ("/app/admin/people", "People", "Manage people and access"),
         ("/app/admin/signing", "Signing", pick(s.sign.is_some(), "Sign configured", "Sign not configured")),
         ("/app/admin/sharing", "Sharing", pick(s.share_management.is_some(), "Share management configured", "Share management not configured")),
         ("/app/admin/recording", "Recording", pick(s.capture.is_some(), "Record configured", "Record not configured")),
-        ("/app/admin/email", "Email", pick(mail, "Firm mail configured", "Firm mail not configured")),
+        ("/app/admin/email", "Email", pick(s.mail.is_some(), "Firm mail configured", "Firm mail not configured")),
         ("/app/admin/plugins", "External Plugins", pick(s.plugins.is_some(), "Configured", "Not configured")),
         ("/app/admin/plan", "Plan and usage", pick(s.plan.is_some(), "Plan configured", "Plan not configured")),
         ("/app/admin/audit", "Audit", "Not available yet"),

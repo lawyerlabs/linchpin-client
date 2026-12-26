@@ -50,8 +50,10 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 mod private_file;
+mod setting;
 pub mod smtp;
 pub use private_file::read_private;
+pub use setting::{MailSetting, OffWord};
 pub use smtp::{SmtpConfig, SmtpTls};
 
 /// Delivery failure. `Display` is a fixed phrase that never quotes a
@@ -251,8 +253,8 @@ fn wait_for_exit(child: &mut Child, deadline: Instant) -> Result<(), MailError> 
 }
 
 /// The configured mail delivery: `{ "executable": "/abs/path" }` or
-/// `{ "smtp": { ... } }`. One shape for Auth `email_delivery` and Sign
-/// `sign.mail`.
+/// `{ "smtp": { ... } }`. One shape for the shared `mail_file`, Auth
+/// `email_delivery` and Sign `sign.mail`.
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MailDelivery {
@@ -275,6 +277,8 @@ pub enum MailConfigError {
     RelativePasswordFile,
     PasswordFile,
     Tls,
+    RelativeSettingFile,
+    SettingFile,
     /// The sendmail-executable transport drives a child process group, which is
     /// unix-only; on Windows only the SMTP transport is available.
     ExecutableUnsupported,
@@ -293,6 +297,8 @@ impl MailConfigError {
             Self::RelativePasswordFile => "mail smtp.password_file must be an absolute path",
             Self::PasswordFile => "mail smtp.password_file is missing, unreadable, empty or not private to the service user",
             Self::Tls => "mail TLS client could not be built",
+            Self::RelativeSettingFile => "mail_file must be an absolute path",
+            Self::SettingFile => "mail_file is missing, unreadable, not private to the service user or not a mail setting",
             Self::ExecutableUnsupported => "sendmail executable transport is unavailable on this platform",
         }
     }

@@ -38,7 +38,11 @@ The first administrator can also sign in without mail. The operator runs
 works once, for 15 minutes, until any sign-in has completed. The link registers
 a passkey and signs in the administrator that setup created. It needs
 `staff_bind_address`, because only the staff listener serves the page. The
-operator can also turn mail off with `"email_delivery": "disabled"`. See the
+operator can also turn mail off with `"email_delivery": "disabled"`. Set
+`"mail_file"` instead of `email_delivery` to read the same value from a private
+file that the browser application also reads. The file holds the setting only:
+`{ "smtp": { ... } }`, `{ "executable": "..." }` or `"disabled"`. The service
+user or root owns it, and no other account can read it. See the
 [ADR 0012 amendment](../../docs/adr/linchpin/0012-staff-sign-in-and-private-network.md#amendment-first-administrator-link-2026-12-23).
 
 The sign-in limits count each client address. Behind Tailscale Serve, set

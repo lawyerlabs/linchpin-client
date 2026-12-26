@@ -60,6 +60,7 @@ fn make_staff_state() -> AppState {
         sign: None,
         licence: None,
         firm_settings: None,
+        mail: None,
         firm_reviews: Arc::default(),
         credential_checks: Default::default(),
         deployment_id: None,
@@ -83,6 +84,7 @@ fn make_staff_state_with_plan(plan: Arc<dyn PlanExchange>) -> AppState {
         sign: None,
         licence: None,
         firm_settings: None,
+        mail: None,
         firm_reviews: Arc::default(),
         credential_checks: Default::default(),
         deployment_id: None,
@@ -106,6 +108,7 @@ fn make_state(accept: bool) -> AppState {
         sign: None,
         licence: None,
         firm_settings: None,
+        mail: None,
         firm_reviews: Arc::default(),
         credential_checks: Default::default(),
         deployment_id: None,
@@ -129,6 +132,7 @@ fn make_state_with_plan(accept: bool, plan: Arc<dyn PlanExchange>) -> AppState {
         sign: None,
         licence: None,
         firm_settings: None,
+        mail: None,
         firm_reviews: Arc::default(),
         credential_checks: Default::default(),
         deployment_id: None,
@@ -493,6 +497,21 @@ async fn email_page_warns_only_when_auth_reports_that_sign_in_email_is_off() {
     }
 }
 
+/// The page and the settings list describe the firm mail setting itself, with Sign off.
+#[tokio::test]
+async fn email_page_shows_firm_mail_without_sign() {
+    let mail = Some(linchpin_sendmail::MailDelivery::Executable("/usr/sbin/sendmail".into()));
+    let app = AppState { mail, ..make_state(true) };
+    assert!(app.sign.is_none());
+    for (path, text) in [("/app/admin/email", "Firm mail is configured."), ("/app/admin", "Firm mail configured")] {
+        let cookie = format!("__Host-auth-session={SESSION}");
+        let request = Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, cookie).body(Body::empty()).unwrap();
+        let response = routes(app.clone()).oneshot(request).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+        assert!(std::str::from_utf8(&body).unwrap().contains(text), "{path}");
+    }
+}
+
 /// Configured Sign serves the workspace page and the module; the page uploads nothing.
 #[tokio::test]
 async fn sign_configured_serves_workspace_and_module() {
@@ -827,8 +846,8 @@ async fn admin_sections_show_truthful_states() {
         }
     };
     let email = get("/app/admin/email").await;
-    assert!(email.contains("Sign is not configured, so firm mail is not configured."));
-    assert!(!email.contains("Firm mail is configured for Sign"));
+    assert!(email.contains("Firm mail is not configured."));
+    assert!(!email.contains("Firm mail is configured"));
     assert!(email.contains("Email settings are not shown or changed on this page."));
     assert!(get("/app/admin/audit").await.contains("Audit records are not shown or available on this page yet."));
     assert!(get("/app/admin/signing").await.contains("Sign is not configured."));
@@ -867,6 +886,7 @@ fn counting_state(is_admin: bool, tls_calls: Arc<std::sync::atomic::AtomicUsize>
         sign: None,
         licence: None,
         firm_settings: None,
+        mail: None,
         firm_reviews: Arc::default(),
         credential_checks: Default::default(),
         deployment_id: None,
@@ -904,6 +924,7 @@ fn counting_identity_state(is_admin: bool, calls: Arc<std::sync::atomic::AtomicU
         sign: None,
         licence: None,
         firm_settings: None,
+        mail: None,
         firm_reviews: Arc::default(),
         credential_checks: Default::default(),
         deployment_id: None,
@@ -1156,6 +1177,7 @@ fn share_state(auth: Option<AuthError>, answer: Result<Reply, ForwardError>, wit
         sign: None,
         licence: None,
         firm_settings: None,
+        mail: None,
         firm_reviews: Arc::default(),
         credential_checks: Default::default(),
         deployment_id: None,
@@ -1710,6 +1732,7 @@ fn lic_state(lic: Arc<dyn LicenceAuthority>, plan: Arc<dyn PlanExchange>) -> App
         sign: None,
         licence,
         firm_settings: None,
+        mail: None,
         firm_reviews: Arc::default(),
         credential_checks: Default::default(),
         deployment_id: None,
@@ -1916,6 +1939,7 @@ mod firm_name {
             sign: None,
             licence: None,
             firm_settings: store,
+            mail: None,
             firm_reviews: Arc::default(),
             credential_checks: Default::default(),
             deployment_id: None,
@@ -2571,6 +2595,7 @@ mod sign_relay {
             sign: Some(Arc::new(sign)),
             licence: None,
             firm_settings: None,
+            mail: None,
             firm_reviews: Arc::default(),
             credential_checks: Default::default(),
             deployment_id: None,
@@ -3001,6 +3026,7 @@ mod destination_shell {
             sign: None,
             licence: None,
             firm_settings: store,
+            mail: None,
             firm_reviews: Arc::default(),
             credential_checks: Default::default(),
             deployment_id: None,
