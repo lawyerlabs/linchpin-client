@@ -159,14 +159,15 @@ impl Desk {
         let editor = editor.then(|| bundle(&dir.path().join("editor")));
         Self::start(dir, editor, None)
     }
-    /// `program` is the Draft service program that does Apply.
+    /// `program` is the Draft service program that does Apply. Without it, an export gives the saved file.
     fn start(dir: tempfile::TempDir, editor: Option<EditorFiles>, program: Option<std::path::PathBuf>) -> Self {
         logs();
         let world = Arc::new(Mutex::new(World { person: Ok(ADA), linked: false, plugin: ACTIVE, lost: None, calls: vec![] }));
         let fake = Fake(world.clone());
         let store = Store::open(&dir.path().join("state")).unwrap();
         let real_apply = program.is_some();
-        let apply = ApplyRunner::new(program.unwrap_or("/nonexistent".into()), Duration::from_secs(60), Duration::from_secs(1));
+        let program = program.unwrap_or(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/it/draft-child.sh").into());
+        let apply = ApplyRunner::new(program, Duration::from_secs(60), Duration::from_secs(1));
         let service = Service::new(store, fake.clone(), fake.clone(), "lps_00000000000000000000000000000001".to_owned(), apply);
         let wire = Wire { world: world.clone(), real_apply, service: linchpin_draft_service::http::routes(Arc::new(service)) };
         let draft = Arc::new(DraftState::new(Arc::new(fake), Arc::new(wire), editor).unwrap());
