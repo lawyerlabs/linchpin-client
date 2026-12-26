@@ -224,21 +224,27 @@ def token(text):
     return match[1] if match else sys.exit("no sign-in link was printed")
 
 
+def unpack(download, directory, project, overlay=OVERLAY):
+    """Unzip the download into an empty directory, with synthetic devices and a project of its own."""
+    with zipfile.ZipFile(download) as archive:
+        archive.extractall(directory)
+    (stack,) = Path(directory).iterdir()
+    settings = (stack / ".env").read_text()
+    settings = re.sub(r"(?m)^COMPOSE_PROJECT_NAME=.*$", f"COMPOSE_PROJECT_NAME={project}", settings)
+    settings = re.sub(r"(?m)^RUN_UID=.*$", f"RUN_UID={os.getuid()}", settings)
+    settings = re.sub(r"(?m)^RUN_GID=.*$", f"RUN_GID={os.getgid()}", settings)
+    settings = re.sub(r"(?m)^(COMPOSE_FILE=.*)$", r"\1:rehearsal.yaml", settings)
+    (stack / ".env").write_text(settings)
+    (stack / "rehearsal.yaml").write_text(overlay)
+    (stack / "device.py").write_text(DEVICE)
+    return stack
+
+
 def main():
     forget_other_stacks()
     with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
-        with zipfile.ZipFile(sys.argv[1]) as archive:
-            archive.extractall(directory)
-        (stack,) = Path(directory).iterdir()
-        settings = (stack / ".env").read_text()
         project = f"pilot-rehearsal-{os.getpid()}"
-        settings = re.sub(r"(?m)^COMPOSE_PROJECT_NAME=.*$", f"COMPOSE_PROJECT_NAME={project}", settings)
-        settings = re.sub(r"(?m)^RUN_UID=.*$", f"RUN_UID={os.getuid()}", settings)
-        settings = re.sub(r"(?m)^RUN_GID=.*$", f"RUN_GID={os.getgid()}", settings)
-        settings = re.sub(r"(?m)^(COMPOSE_FILE=.*)$", r"\1:rehearsal.yaml", settings)
-        (stack / ".env").write_text(settings)
-        (stack / "rehearsal.yaml").write_text(OVERLAY)
-        (stack / "device.py").write_text(DEVICE)
+        stack = unpack(sys.argv[1], directory, project)
         try:
             # People start the stack too early. Setup must still work.
             compose(stack, "up", "-d")
