@@ -258,9 +258,9 @@ settings do not apply to them.
 - When `meta.bin` is written, the request moves to `filed`. The draft file stays.
 - No automatic expiry. A delete removes the directory and writes an audit line
   with owner, actor and request ID.
-- The provider copy is not deleted by Linchpin. While the firm backup is not
-  qualified, the provider copy is the only second copy. The feature page must
-  say that filed records are not backed up.
+- The provider copy is not deleted by Linchpin. The guided setup's manual backup
+  includes filed records and `draft.key`. While the firm backup is not
+  qualified, the provider copy must stay. The feature page must say this.
 
 ### Acting for a colleague
 
@@ -464,8 +464,9 @@ One PR per row, in this order. Rows 3 and 4 can run in parallel.
 
 ## Open items
 
-- **Backup.** Filed records are not backed up until the firm backup role is
-  qualified. The release cannot claim durable filing before then.
+- **Backup.** The guided setup's manual backup includes filed records. The
+  firm backup role is not qualified. The release cannot claim durable filing
+  before then.
 - **Link expiry period.** Decided: the hosted service sets an explicit
   `meta.envelopeExpirationPeriod` `{unit: day, amount: 30}` on envelope create
   and update (linchpin-ops PR #10). The provider default is not relied on.

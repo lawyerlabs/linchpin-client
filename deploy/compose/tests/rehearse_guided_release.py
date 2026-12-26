@@ -72,9 +72,9 @@ class Guided(rehearse_release.Rehearsal):
         self.tool("prepare", self.stack, release, "--approve", name)
         pilot.in_terminal(self.stack, ["restore"], [("(not shown):", key), ("Type yes:", "yes")])
         self.tool("install", self.stack, release, "--approve", name)
-        # A backup has only the firm settings of the app folder.
-        self.assert_in_service(revision, before, lambda name: name.startswith("app-state/")
-                               and name not in ("app-state/firm-settings.bin", "app-state/firm.key"))
+        # Of the app folder, a backup has only the firm settings and the filed Sign records with their key.
+        kept = ("app-state/firm-settings.bin", "app-state/firm.key", "app-state/draft.key", "app-state/records")
+        self.assert_in_service(revision, before, lambda name: name.startswith("app-state/") and not name.startswith(kept))
         self.probe()
 
 

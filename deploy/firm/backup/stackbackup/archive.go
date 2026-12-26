@@ -22,7 +22,7 @@ import (
 const (
 	manifestName = "linchpin-backup.json"
 	format       = "linchpin-staff-backup"
-	version      = 3
+	version      = 4
 	maxManifest  = 64 << 10
 )
 
@@ -47,9 +47,12 @@ var firstVolumes = []string{"setup-data", "auth-state", "app-state", "share-stat
 // secondVolumes are the folders of an archive of version 2, from before the shared mail setting.
 var secondVolumes = slices.DeleteFunc(slices.Clone(volumes), func(volume string) bool { return volume == "mail-config" })
 
-// appStateFiles are the only files of app-state that a backup has. Sign drafts, their key and the
-// pending sends stay out (ADR 0017, decision 1).
-var appStateFiles = []string{"firm-settings.bin", "firm.key"}
+// appStateFiles and records, the folder of the filed Sign records, are all that a backup has of
+// app-state. draft.key encrypts the records, so they go together. Sign drafts and the pending
+// sends, which are in the drafts, stay out (ADR 0017, decision 1).
+var appStateFiles = []string{"firm-settings.bin", "firm.key", "draft.key"}
+
+const records = "records"
 
 // manifest is the first record of an archive.
 type manifest struct {
@@ -70,7 +73,7 @@ func describe(h *tar.Header, sum []byte) string {
 // included reports whether a path below a volume belongs in the archive.
 func included(volume, name string) bool {
 	if volume == "app-state" && name != "." {
-		return slices.Contains(appStateFiles, name)
+		return slices.Contains(appStateFiles, name) || name == records || strings.HasPrefix(name, records+"/")
 	}
 	return !(volume == "setup-data" && (name == marker || name == setupLock))
 }
@@ -227,7 +230,8 @@ func readArchive(in io.Reader, identity age.Identity, target *os.Root, to owner)
 	}
 	volumes := volumes
 	switch m.Version {
-	case version:
+	// Version 3 has the same folders. It is from before the filed records.
+	case version, 3:
 	case 2:
 		volumes = secondVolumes
 	case 1:

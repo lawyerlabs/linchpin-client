@@ -7,8 +7,9 @@
 //!
 //! Backup: only this store's two files (`firm-settings.bin` and `firm.key`)
 //! belong in the firm backup, under a `firm-settings/` manifest prefix. The
-//! rest of a shared `sign.state_dir` (drafts and `draft.key`) stays outside
-//! the backup (ADR 0017 decision 1); `firm.key` is distinct from `draft.key`.
+//! drafts in a shared `sign.state_dir` stay outside the backup (ADR 0017
+//! decision 1). The backup takes `draft.key` for the filed records only;
+//! `firm.key` is distinct from it.
 
 use aes_gcm::Aes256Gcm;
 use aes_gcm::aead::{Aead, KeyInit, Nonce, Payload};

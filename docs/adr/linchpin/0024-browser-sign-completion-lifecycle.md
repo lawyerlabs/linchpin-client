@@ -8,6 +8,8 @@ lists the known gaps.
 
 **Date:** 2026-12-20
 
+**Amended (2026-12-26):** The guided setup's backup includes the filed records and `draft.key`, which encrypts them. Drafts stay out. This changes the backup consequence below.
+
 Builds on [ADR 0015](0015-firm-container-stack.md) decision 4 and
 [ADR 0017](0017-sign-pwa-drafts-and-recovery-ids.md). Keeps
 [ADR 0003](0003-shared-signing-service.md) and
