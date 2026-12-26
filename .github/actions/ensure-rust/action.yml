@@ -1,10 +1,16 @@
 name: Ensure Rust toolchain
-description: Install rustup (and the stable toolchain) when the runner's ~/.cargo/bin has none. Idempotent.
+description: Install the pinned Rust toolchain and select it for the later steps. Idempotent.
+inputs:
+  toolchain:
+    description: Rust version. Change it in its own pull request, because a new Clippy can report new lints.
+    default: 1.100.1
 runs:
   using: composite
   steps:
     - name: Ensure rustup and cargo
       shell: bash
+      env:
+        TOOLCHAIN: ${{ inputs.toolchain }}
       run: |
         # rustup installs under the runner user's home, whose name differs per runner.
         cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
@@ -12,11 +18,9 @@ runs:
         echo "$cargo_bin" >> "$GITHUB_PATH"
         if ! command -v rustup >/dev/null 2>&1; then
           curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
-          export PATH="$cargo_bin:$PATH"
         fi
-        if ! rustup toolchain list 2>/dev/null | grep -q .; then
-          rustup toolchain install stable --profile minimal
-        fi
-        rustup component add rustfmt clippy
+        rustup toolchain install "$TOOLCHAIN" --profile minimal --component rustfmt --component clippy
+        export RUSTUP_TOOLCHAIN="$TOOLCHAIN"
+        echo "RUSTUP_TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
         rustc --version
         cargo --version
