@@ -515,6 +515,27 @@ fn draft_data_must_be_in_the_copied_folder() {
     assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
 }
 
+#[test]
+fn a_rollback_restores_the_mail_setting() {
+    let fixture = Fixture::new();
+    let project = fixture.read("fake.project.json");
+    let state = r#"{"type": "bind", "source": "@STACK@/auth-state", "target": "/instance/state"}"#;
+    let mail = r#"{"type": "bind", "source": "@STACK@/mail-config", "target": "/instance/mail"}"#;
+    assert!(project.contains(state));
+    fs::create_dir(fixture.path("mail-config")).unwrap();
+    fixture.write("mail-config/mail.json", "mail");
+    fixture.write("fake.project.json", &project.replace(state, &format!("{state}, {mail}")));
+    assert_eq!(fixture.install(1), Ok(()));
+    fixture.make_bad(2);
+    assert_eq!(fixture.update(2), Ok(Updated::RolledBack));
+    assert_eq!(fixture.read("mail-config/mail.json"), "mail");
+    assert_eq!(fixture.read("auth-state/users.db"), "users");
+
+    // The mail setting does not take the place of the auth data.
+    fixture.write("fake.project.json", &project.replace(state, mail));
+    assert_eq!(fixture.update(2), Err(Error::Stack("the data of a service was not found")));
+}
+
 /// The project with the Share service of the guided setup.
 fn with_share(project: &str) -> String {
     let start = serde_json::to_string(&SHARE_START.replace('$', "$$")).unwrap();
