@@ -435,12 +435,12 @@ impl Store {
             |r| r.get(0),
         )?;
         if live >= DELEGATED_PER_SESSION_AUDIENCE {
-            if !matches!(audience, LINCHPIN_APP_SESSION_AUDIENCE | SHARE_STAFF_AUDIENCE) {
+            if !matches!(audience, LINCHPIN_APP_SESSION_AUDIENCE | SHARE_STAFF_AUDIENCE | SIGN_STAFF_AUDIENCE) {
                 return Err(AuthError::RateLimited);
             }
-            // The app takes one new token for each page check and each Share request, and one
-            // publication is several requests. A refusal here would stop a person who works
-            // quickly, so the oldest tokens end early instead.
+            // The app takes one new token for each page check and each Share or Sign request. One
+            // publication, or one signing request, is several requests. A refusal here would stop
+            // a person who works quickly, so the oldest tokens end early instead.
             tx.execute(
                 "DELETE FROM delegated_tokens WHERE session_id = ?1 AND audience = ?2 AND rowid NOT IN \
                  (SELECT rowid FROM delegated_tokens WHERE session_id = ?1 AND audience = ?2 ORDER BY rowid DESC LIMIT ?3)",
