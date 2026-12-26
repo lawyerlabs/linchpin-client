@@ -10,7 +10,11 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use linchpin_auth_server::{mail::FakeSink, router, store::passkey::StartedCeremony};
+use linchpin_auth_server::{
+    mail::{FakeSink, FirmMail, MailSource, MailTransport},
+    router,
+    store::{notice::NoticeWorker, passkey::StartedCeremony},
+};
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, SocketAddr};
 use std::process::Command;
@@ -262,7 +266,9 @@ fn app(email_off: bool) -> (Router, Router, Arc<FakeSink>, String, Setup) {
     let token = s.store.create_bootstrap_link().unwrap().to_string();
     let served = Store::open(&s.data, s.clock.clone()).unwrap();
     let sink = Arc::new(FakeSink::new());
-    let browser = router::Browser::new(served, ORIGIN.into(), RP_ID.into(), sink.clone()).unwrap().with_email_off(email_off);
+    let off = || Arc::new(FirmMail::auth(MailSource::Fixed(serde_json::from_str("\"disabled\"").unwrap())));
+    let transport: Arc<dyn MailTransport> = if email_off { off() } else { sink.clone() };
+    let browser = router::Browser::new(served, ORIGIN.into(), RP_ID.into(), transport).unwrap();
     (router::staff_routes(browser.clone()), router::routes(browser), sink, token, s)
 }
 
@@ -368,6 +374,41 @@ async fn email_off_refuses_codes_for_every_address_without_issuing_one() {
     assert_eq!(member.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(count(&s.data, "SELECT COUNT(*) FROM login_transactions"), 0);
     assert!(sink.deliveries().is_empty());
+}
+
+/// One running service follows the shared file: codes and queued notices start
+/// when mail is turned on, and stop when the file is unsafe.
+#[tokio::test]
+async fn a_changed_mail_file_needs_no_restart() {
+    let mut s = setup();
+    let path = s.data.parent().unwrap().join("mail.json");
+    let write = |text: &str, mode| {
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    write("\"disabled\"", 0o600);
+    let mail = Arc::new(FirmMail::auth(MailSource::File(path.clone())));
+    let started = s.store.start_login("ada@example.invalid", PEER).unwrap();
+    s.store.verify_code(&started.transaction_id, &started.csrf_token, &started.code.unwrap()).unwrap();
+    let mut worker = NoticeWorker::new(Store::open(&s.data, s.clock.clone()).unwrap(), mail.clone());
+    let browser = router::Browser::new(Store::open(&s.data, s.clock.clone()).unwrap(), ORIGIN.into(), RP_ID.into(), mail).unwrap();
+    let staff = router::staff_routes(browser);
+    let offers_codes = async || send(&staff, "GET", "/login", &[], String::new()).await.body.contains("action=\"/login\"");
+    let attempts = || count(&s.data, "SELECT COALESCE(SUM(attempts), 0) FROM notices");
+
+    assert!(!offers_codes().await);
+    assert_eq!(worker.run_due().unwrap(), Default::default());
+    assert_eq!(attempts(), 0, "a notice waits while mail is off");
+
+    // The executable refuses every message, so the attempt shows that it was used.
+    let refuses = r#"{"executable":"/bin/false"}"#;
+    write(refuses, 0o644);
+    assert!(!offers_codes().await);
+    assert_eq!(worker.run_due().unwrap(), Default::default());
+    write(refuses, 0o600);
+    assert!(offers_codes().await);
+    assert_eq!(worker.run_due().unwrap().failed, 1);
+    assert_eq!(attempts(), 1);
 }
 
 // ---- command ----

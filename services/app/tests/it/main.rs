@@ -500,10 +500,25 @@ async fn email_page_warns_only_when_auth_reports_that_sign_in_email_is_off() {
 /// The page and the settings list describe the firm mail setting itself, with Sign off.
 #[tokio::test]
 async fn email_page_shows_firm_mail_without_sign() {
-    let mail = Some(linchpin_sendmail::MailDelivery::Executable("/usr/sbin/sendmail".into()));
-    let app = AppState { mail, ..make_state(true) };
+    use linchpin_sendmail::{FirmMail, MailSource};
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mail.json");
+    let write = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    let app = AppState { mail: Some(Arc::new(FirmMail::sign(MailSource::File(path.clone())))), ..make_state(true) };
     assert!(app.sign.is_none());
-    for (path, text) in [("/app/admin/email", "Firm mail is configured."), ("/app/admin", "Firm mail configured")] {
+    // The same running application follows the file.
+    let (on, off) = (r#"{"executable":"/usr/sbin/sendmail"}"#, "\"disabled\"");
+    for (setting, path, text) in [
+        (off, "/app/admin/email", "Firm mail is not configured."),
+        (on, "/app/admin/email", "Firm mail is configured."),
+        (on, "/app/admin", "Firm mail configured"),
+        (off, "/app/admin", "Firm mail not configured"),
+    ] {
+        write(setting);
         let cookie = format!("__Host-auth-session={SESSION}");
         let request = Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, cookie).body(Body::empty()).unwrap();
         let response = routes(app.clone()).oneshot(request).await.unwrap();

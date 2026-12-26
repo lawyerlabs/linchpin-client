@@ -53,7 +53,7 @@ mod private_file;
 mod setting;
 pub mod smtp;
 pub use private_file::read_private;
-pub use setting::{MailSetting, OffWord};
+pub use setting::{FirmMail, MailSetting, MailSource, OffWord};
 pub use smtp::{SmtpConfig, SmtpTls};
 
 /// Delivery failure. `Display` is a fixed phrase that never quotes a
@@ -112,6 +112,11 @@ const POLL: Duration = Duration::from_millis(25);
 pub trait MailTransport: Send + Sync {
     /// Delivers one message to one validated recipient.
     fn deliver(&self, recipient: &str, message: &str) -> Result<(), MailError>;
+
+    /// Whether a message can be submitted now. Only [`FirmMail`] can be off.
+    fn is_on(&self) -> bool {
+        true
+    }
 }
 
 /// The real transport: the operator-configured sendmail-compatible executable.
@@ -328,10 +333,12 @@ impl MailDelivery {
         self.build(timeout.min(SENDMAIL_TIMEOUT), MAX_MESSAGE_BYTES)
     }
 
-    /// The large-message transport (Sign): deadline capped to
-    /// [`SIGN_MAIL_TIMEOUT`], size to [`MAX_LARGE_MESSAGE_BYTES`].
-    pub fn transport_with_limits(&self, timeout: Duration, max_bytes: usize) -> Result<Box<dyn MailTransport>, MailConfigError> {
-        self.build(timeout.min(SIGN_MAIL_TIMEOUT), max_bytes.min(MAX_LARGE_MESSAGE_BYTES))
+    /// Checks that the SMTP password, if there is one, can be read now.
+    fn check_password(&self) -> Result<(), MailConfigError> {
+        match self {
+            Self::Smtp(smtp) => smtp.check_password(),
+            Self::Executable(_) => Ok(()),
+        }
     }
 
     fn build(&self, timeout: Duration, max_bytes: usize) -> Result<Box<dyn MailTransport>, MailConfigError> {

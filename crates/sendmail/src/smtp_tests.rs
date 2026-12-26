@@ -460,3 +460,52 @@ fn secrets_stay_out_of_debug_and_errors() {
     let inline = r#"{"smtp":{"host":"h","port":1,"tls":"starttls","from":"a@b.c","password":"x"}}"#;
     assert!(serde_json::from_str::<MailDelivery>(inline).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn each_message_uses_the_setting_as_it_is_then() {
+    use crate::{FirmMail, MailSource};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mail.json");
+    let write = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        set_mode(&path, 0o600);
+    };
+    let server = |stub: &Stub, password: &str| {
+        let file = dir.path().join(password);
+        std::fs::write(&file, password).unwrap();
+        set_mode(&file, 0o600);
+        serde_json::json!({ "smtp": { "host": "127.0.0.1", "port": stub.port, "tls": "plain", "from": FROM, "username": "sign", "password_file": file } })
+            .to_string()
+    };
+    let plain = || stub(Script { tls: SmtpTls::Plain, offer_starttls: false, ..Script::default() });
+    let (first, second) = (plain(), plain());
+    let mail = FirmMail::auth(MailSource::File(path.clone()));
+
+    write("\"disabled\"");
+    assert!(!mail.is_on());
+    assert_eq!(mail.deliver(TO, MESSAGE), Err(MailError::Failed));
+
+    let wait = Duration::from_secs(10);
+    write(&server(&first, "earlier"));
+    assert!(mail.is_on());
+    assert_eq!(mail.deliver(TO, MESSAGE), Ok(()));
+    let earlier = first.done.recv_timeout(wait).unwrap();
+    write(&server(&second, "changed"));
+    assert_eq!(mail.deliver(TO, MESSAGE), Ok(()));
+    let changed = second.done.recv_timeout(wait).unwrap();
+    assert!(earlier.complete && changed.complete);
+    assert_ne!(earlier.auth, changed.auth);
+
+    // An unsafe setting stops mail. The last good server is not used.
+    let last = plain();
+    write(&server(&last, "last"));
+    set_mode(&path, 0o644);
+    assert!(!mail.is_on());
+    assert_eq!(mail.deliver(TO, MESSAGE), Err(MailError::Failed));
+    set_mode(&path, 0o600);
+    set_mode(&dir.path().join("last"), 0o644);
+    assert!(!mail.is_on());
+    assert_eq!(mail.deliver(TO, MESSAGE), Err(MailError::Failed));
+    assert!(last.done.try_recv().is_err(), "no connection was made");
+}

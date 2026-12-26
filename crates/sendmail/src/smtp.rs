@@ -100,6 +100,17 @@ impl SmtpConfig {
             _ => Err(MailConfigError::Credentials),
         }
     }
+
+    fn credentials(&self) -> Result<Option<(String, Zeroizing<String>)>, MailConfigError> {
+        match (&self.username, &self.password_file) {
+            (Some(user), Some(path)) => Ok(Some((user.clone(), read_password(path)?))),
+            _ => Ok(None),
+        }
+    }
+
+    pub(crate) fn check_password(&self) -> Result<(), MailConfigError> {
+        self.credentials().map(drop)
+    }
 }
 
 /// Reads the password file: one value, a trailing newline allowed. A file that
@@ -160,10 +171,7 @@ impl SmtpTransport {
 
     fn build(config: &SmtpConfig, tls_config: Arc<rustls::ClientConfig>, timeout: Duration, max_bytes: usize) -> Result<Self, MailConfigError> {
         config.validate()?;
-        let credentials = match (&config.username, &config.password_file) {
-            (Some(user), Some(path)) => Some((user.clone(), read_password(path)?)),
-            _ => None,
-        };
+        let credentials = config.credentials()?;
         let from = recipient(&config.from).map_err(|_| MailConfigError::From)?;
         Ok(Self { host: config.host.clone(), port: config.port, tls: config.tls, from, credentials, tls_config, timeout, max_bytes })
     }
