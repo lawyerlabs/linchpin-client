@@ -17,6 +17,8 @@ for administration only. Supersedes the navigation and ownership sections of
 **Amended (2026-12-24):** [ADR 0028](0028-browser-only-staff-app.md) replaces decision 7. Native Admin is removed before
 full parity, and `crates/linchpin-workspace` is removed with it.
 
+**Proposed amendment (2026-12-26):** [one mail setting for each firm](#amendment-one-mail-setting-for-each-firm-2026-12-26).
+
 ## Context
 
 Firm administration is split across four surfaces:
@@ -183,3 +185,90 @@ listener.
 - After decision 5, no AI component has a listener that accepts a sign-in.
 - Setup verifies a manifest with role `app` and rejects one with role
   `linchpin-web`.
+
+## Amendment: one mail setting for each firm (2026-12-26)
+
+**Status:** Proposed. The owner accepts it by approving the merge. Not implemented.
+Each change to Auth still needs owner approval before its PR merges.
+
+Replaces the "Emailed sign-in codes, Sign mail" row in decision 3. Amends
+[ADR 0012](0012-staff-sign-in-and-private-network.md) (first administrator link,
+"Not included"), [ADR 0015](0015-firm-container-stack.md) section 5 and
+[ADR 0017](0017-sign-pwa-drafts-and-recovery-ids.md) section 3. Plan:
+[one mail setting](../../plans/one-mail-setting.md).
+
+### Context
+
+A firm sees one application, but two services send email. Auth sends sign-in codes
+and notices. The application sends Sign email. Each service has its own mail
+setting: `email_delivery` in Auth and `sign.mail` in the application.
+
+- The guided setup writes the same setting twice and copies the password file.
+  Nothing makes the two copies stay equal.
+- `deploy/linux/install.sh` sets up mail for Auth only.
+- The Email page shows only if Sign has a mail setting. It cannot change anything.
+- The records do not agree. Decision 3 above and ADR 0015 say that the Linchpin
+  relay sends mail. ADR 0017 says that the firm's mail server sends Sign mail. The
+  guided setup uses the firm's mail server for both.
+
+### Decision
+
+1. **One mail server for each firm.** The firm's mail server sends all email from
+   the firm stack: sign-in codes, notices and Sign email. The guided stack does not
+   use the Linchpin relay. This amendment does not remove the relay from the
+   Linchpin API.
+2. **One setting.** The setting is `mail.json` and its password file, in a folder
+   that has nothing else in it. Both services read it. `mail.json` holds the
+   present `email_delivery` value: an SMTP server, an executable or `"disabled"`.
+3. **Auth owns the setting.** Only Auth and setup can write it. The application
+   gets the folder read-only. The folder is separate because the application must
+   not read Auth's TLS key.
+4. **No second setting for Sign.** With the shared setting, `sign.mail` is refused.
+   A deployment that an operator configures by hand can keep the two earlier
+   settings. A service refuses to start if it has both forms.
+5. **An administrator changes it in the browser.** The Email page shows the server,
+   port and sender address, and never the password. Its Change link opens a page
+   that Auth serves on the same address, as the Passkeys page is now. The password
+   goes from the browser to Auth only. The application does not receive it from the
+   browser.
+6. **A change needs a passkey.** An administrator session is not sufficient. The
+   administrator uses a passkey for each change. A person who controls the mail
+   server can read the sign-in codes of all staff, so this is an account-security
+   change.
+7. **Enter the password again.** The page never keeps the saved password for a
+   changed setting. If it did, a new server address could receive the old password.
+8. **Test before save.** Auth sends a code to the administrator through the new
+   server. It saves the setting only after the administrator enters that code. Until
+   then the earlier setting stays in use.
+9. **Tell the other administrators.** Before the change, Auth sends a notice to each
+   active administrator through the earlier server, if there is one. A server that
+   does not work cannot stop the change. The audit record says if the notice failed.
+10. **Setup stays a way to repair mail.** If wrong or expired settings stop sign-in
+    codes, a person with access to the server can run setup again. The browser page
+    cannot turn email off.
+
+### Alternatives
+
+- **Keep two settings and compare them.** Rejected. It reports a difference but does
+  not prevent it.
+- **Auth sends all email for the application.** Rejected. Sign messages contain
+  signing links and completed PDFs of up to 10 MiB. Auth would handle client
+  documents, and a fault in Sign mail could delay sign-in codes.
+- **The application owns the setting.** Rejected. The application would then control
+  where sign-in codes go. Auth is the identity authority (decision 1).
+- **Keep the setting in Auth's database.** Rejected. Setup could not repair it
+  without Auth, and the application would need a network call that returns the
+  password.
+- **Send the form through the application, as for People.** Rejected. The
+  application would then receive the mail password from the browser.
+
+### Consequences
+
+- Sign gets mail as soon as the firm sets up mail, on each platform.
+- The application can still read the mail password, as it can now. It needs the
+  password to send Sign email.
+- The mail folder becomes part of the backup.
+- A stack that uses the shared setting cannot go back to an earlier version without
+  the backup from before the change.
+- An administrator without a passkey must register one before they can change mail.
+- Changes that setup makes are not in Auth's audit record.

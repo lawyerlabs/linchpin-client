@@ -4,6 +4,8 @@
 ([docs/intent/278-sign-pwa.md](../../intent/278-sign-pwa.md)). Auth and Sign
 owner review applies to this decision and each implementing change.
 
+**Proposed amendment (2026-12-26):** [ADR 0023](0023-single-admin-console.md#amendment-one-mail-setting-for-each-firm-2026-12-26) gives Auth and Sign one mail setting.
+
 **Issues:** Epic #273 (internal).
 Sign PWA #278 (internal).
 Builds on [ADR 0014](0014-staff-browser-access.md) and
