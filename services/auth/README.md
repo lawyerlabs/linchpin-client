@@ -42,7 +42,9 @@ operator can also turn mail off with `"email_delivery": "disabled"`. Set
 `"mail_file"` instead of `email_delivery` to read the same value from a private
 file that the browser application also reads. The file holds the setting only:
 `{ "smtp": { ... } }`, `{ "executable": "..." }` or `"disabled"`. The service
-user or root owns it, and no other account can read it. See the
+user or root owns it, and no other account can read it. Both services read the
+file for each message, so a change needs no restart. If the file is missing or
+unsafe, no mail goes out, and queued notices and invitations wait. See the
 [ADR 0012 amendment](../../docs/adr/linchpin/0012-staff-sign-in-and-private-network.md#amendment-first-administrator-link-2026-12-23).
 
 The sign-in limits count each client address. Behind Tailscale Serve, set

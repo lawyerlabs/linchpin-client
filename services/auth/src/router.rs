@@ -92,8 +92,8 @@ pub struct Browser {
     admission: bool,
     /// Reports `private_firm` on `/internal/v1/tls/mode`; set from startup config.
     private_tls: bool,
-    /// The operator turned mail off: no code can be sent.
-    email_off: bool,
+    /// The transport of the mail worker, for [`Browser::email_off`].
+    transport: Arc<dyn mail::MailTransport>,
     /// Serves the first-administrator link. Only `staff_routes` turns it on, so
     /// the private full listener never does.
     bootstrap: bool,
@@ -122,11 +122,12 @@ impl Browser {
         let status = healthy.clone();
         let outcomes = Arc::new(Mutex::new(MailOutcomes::default()));
         let worker_outcomes = outcomes.clone();
+        let worker_transport = transport.clone();
         std::thread::Builder::new().name("auth-code-mail".into()).spawn(move || {
             while let Some(delivery) = receiver.blocking_recv() {
                 // Submission failure is not confirmation of delivery. Keep
                 // the queue bounded and let the user retry after cooldown.
-                record_outcome(&worker_outcomes, transport.deliver(&delivery.recipient, &delivery.message));
+                record_outcome(&worker_outcomes, worker_transport.deliver(&delivery.recipient, &delivery.message));
             }
             status.store(false, Ordering::Release);
         })?;
@@ -141,7 +142,7 @@ impl Browser {
             mail_outcomes: outcomes,
             admission: false,
             private_tls: false,
-            email_off: false,
+            transport,
             bootstrap: false,
             staff_proxy: None,
         })
@@ -165,10 +166,9 @@ impl Browser {
         self
     }
 
-    /// Records that the operator turned mail off.
-    pub fn with_email_off(mut self, off: bool) -> Self {
-        self.email_off = off;
-        self
+    /// Mail is off now, or its setting cannot be read: no code can be sent.
+    fn email_off(&self) -> bool {
+        !self.transport.is_on()
     }
 
     async fn store<T: Send + 'static>(&self, operation: impl FnOnce(&mut Store) -> Result<T, AuthError> + Send + 'static) -> Result<T, AuthError> {
@@ -341,7 +341,7 @@ async fn browser_form_post(browser: &Browser, peer: SocketAddr, path: &str, head
     if !browser_post(path) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if browser.email_off && matches!(path, "/login" | "/login/resend" | "/login/verify") {
+    if browser.email_off() && matches!(path, "/login" | "/login/resend" | "/login/verify") {
         return (StatusCode::SERVICE_UNAVAILABLE, EMAIL_OFF).into_response();
     }
     if single_header(headers, "content-type") != Some("application/x-www-form-urlencoded") {
@@ -494,7 +494,7 @@ async fn page(browser: &Browser, headers: &HeaderMap, continuation: Option<&str>
             Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         }
     }
-    if !browser.email_off
+    if !browser.email_off()
         && let Some(binding) = cookie(headers, PREAUTH)
         && let Some((id, csrf)) = binding.split_once('.')
         && id.len() == 32
@@ -523,7 +523,7 @@ async fn page(browser: &Browser, headers: &HeaderMap, continuation: Option<&str>
     let copied = nonce.clone();
     let Ok(proof) = browser.store(move |s| s.mint_preauth_proof(&copied)).await else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
     let passkey = form_with("/passkeys/login/start", &proof, "", "Sign in with passkey", &format!(" data-passkey=\"login\"{back}"));
-    if browser.email_off {
+    if browser.email_off() {
         let mut response =
             document("Staff sign-in", &format!("{notice}{passkey}<p>{EMAIL_OFF} If you do not have a passkey, ask your administrator.</p>"));
         set_cookie(&mut response, PREAUTH, &nonce, 1800);
@@ -546,7 +546,7 @@ async fn page(browser: &Browser, headers: &HeaderMap, continuation: Option<&str>
 async fn account_notices(browser: &Browser, session: &crate::store::challenge::AuthorizedSession) -> String {
     let user = session.user_id.clone();
     let mut notices = String::new();
-    if browser.email_off && session.is_admin {
+    if browser.email_off() && session.is_admin {
         notices.push_str(
             "<p><strong>Email is off on this server.</strong> New staff cannot sign in, and sign-in notices are not sent. \
              Your passkey is the only way into your account. Ask the server operator to set up email.</p>",
@@ -567,7 +567,7 @@ async fn bootstrap_page(browser: &Browser) -> Response {
     let Ok(nonce) = ids::random_token() else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
     let copied = nonce.clone();
     let Ok(proof) = browser.store(move |s| s.mint_preauth_proof(&copied)).await else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
-    let warning = if browser.email_off {
+    let warning = if browser.email_off() {
         "<p><strong>Email is off on this server.</strong> Until it is set up, this passkey is the only way into your account, and new staff cannot sign in.</p>"
     } else {
         ""
@@ -1209,7 +1209,7 @@ async fn mail_status_handler(browser: &Browser, headers: &HeaderMap, body: Body)
     match browser.store(move |s| s.service_credential_bound(&service, &request.audience)).await {
         Ok(true) => {
             // Past outcomes say nothing about future sends once the worker has stopped.
-            let worker_running = !browser.email_off && browser.mail_healthy.load(Ordering::Acquire) && !browser.mail.is_closed();
+            let worker_running = !browser.email_off() && browser.mail_healthy.load(Ordering::Acquire) && !browser.mail.is_closed();
             let outcomes = browser.mail_outcomes.lock().unwrap_or_else(|e| e.into_inner());
             let reply = serde_json::json!({
                 "worker_running": worker_running,

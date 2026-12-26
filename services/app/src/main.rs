@@ -226,12 +226,12 @@ fn main() -> ExitCode {
         }),
     };
     let mail = match config.mail() {
-        Ok(mail) => mail,
+        Ok(mail) => mail.map(Arc::new),
         Err(message) => return fail(message),
     };
     let sign = match config.sign {
         None => None,
-        Some(ref sc) => match build_sign(sc, mail.as_ref(), config.licence.as_ref(), &server, &config.auth_installation_id, &auth_trust) {
+        Some(ref sc) => match build_sign(sc, mail.clone(), config.licence.as_ref(), &server, &config.auth_installation_id, &auth_trust) {
             Ok(sign) => {
                 if sign.is_some() {
                     checks.sign = Some(router::CredentialCheck { checked_at: router::now_secs() });
@@ -452,7 +452,7 @@ fn build_share(sc: &linchpin_app::config::ShareConfig, server: &Server, installa
 /// Build the Sign boundary from server-owned configuration, never browser headers.
 fn build_sign(
     sc: &linchpin_app::config::SignConfig,
-    mail: Option<&linchpin_app::config::SignMailConfig>,
+    mail: Option<Arc<linchpin_sendmail::FirmMail>>,
     licence: Option<&linchpin_app::config::LicenceConfig>,
     server: &Server,
     issuer: &str,
@@ -485,7 +485,9 @@ fn build_sign(
     let drafts = Arc::new(linchpin_app::sign_drafts::DraftStore::open(&sc.state_dir).map_err(|e| format!("sign.state_dir: {e}"))?);
     let records = Arc::new(linchpin_app::sign_records::RecordStore::new(drafts.records_dir(), Arc::clone(&drafts)));
     // Reads the SMTP password file now, so a missing secret refuses the start.
-    let mail = mail.map(linchpin_app::sign_mail::transport).transpose()?;
+    if let Some(mail) = &mail {
+        linchpin_app::sign_mail::check(mail)?;
+    }
     Ok(Some(router::SignState {
         exchange: Arc::new(exchange),
         admission: Arc::new(admission),
@@ -493,7 +495,7 @@ fn build_sign(
         files: Arc::new(files),
         installation_id: installation_id.clone(),
         drafts: Some(drafts),
-        mail,
+        mail: mail.map(|mail| mail as Arc<dyn linchpin_sendmail::MailTransport>),
         records: Some(records),
     }))
 }

@@ -126,7 +126,13 @@ impl NoticeWorker {
     /// outside any transaction and then marked in its own transaction. A send
     /// failure is a marked outcome, never a failed pass; only a store error
     /// aborts the pass with `Err`.
+    ///
+    /// While mail is off nothing is sent or marked: notices stay queued and go
+    /// out once it is on.
     pub fn run_due(&mut self) -> Result<DeliveryReport, AuthError> {
+        if !self.transport.is_on() {
+            return Ok(DeliveryReport::default());
+        }
         let due = self.store.due_notices(NOTICE_BATCH)?;
         let mut report = DeliveryReport::default();
         for notice in due {

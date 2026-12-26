@@ -160,8 +160,8 @@ pub struct AppState {
     pub capture: Option<crate::capture::Capture>,
     /// `None` when browser Sign is not configured.
     pub sign: Option<Arc<SignState>>,
-    /// The firm mail setting read at start; `None` when mail is off.
-    pub mail: Option<linchpin_sendmail::MailDelivery>,
+    /// The firm mail; `None` without a setting. It can also be off; see [`AppState::mail_on`].
+    pub mail: Option<Arc<linchpin_sendmail::FirmMail>>,
     /// `None` when licence delivery is not configured.
     pub licence: Option<Arc<LicenceState>>,
     /// `None` when neither `firm_settings` nor `sign` is configured.
@@ -240,6 +240,20 @@ pub struct SignState {
     pub drafts: Option<Arc<crate::sign_drafts::DraftStore>>,
     pub mail: Option<Arc<dyn linchpin_sendmail::MailTransport>>,
     pub records: Option<Arc<crate::sign_records::RecordStore>>,
+}
+
+impl SignState {
+    /// The mail transport, if mail is on now.
+    pub(crate) fn mail_on(&self) -> Option<&dyn linchpin_sendmail::MailTransport> {
+        self.mail.as_deref().filter(|mail| mail.is_on())
+    }
+}
+
+impl AppState {
+    /// Whether firm mail is on now.
+    fn mail_on(&self) -> bool {
+        self.mail.as_deref().is_some_and(linchpin_sendmail::MailTransport::is_on)
+    }
 }
 
 /// Browser Share wiring: session exchange, staff forwarder and the module.
@@ -1252,8 +1266,7 @@ async fn admin_sharing(State(s): State<AppState>, headers: HeaderMap) -> Respons
 }
 
 async fn admin_email(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let mail_state =
-        if s.mail.is_some() { "Firm mail is configured. Delivery is not confirmed on this page." } else { "Firm mail is not configured." };
+    let mail_state = if s.mail_on() { "Firm mail is configured. Delivery is not confirmed on this page." } else { "Firm mail is not configured." };
     // Gate first so denied sessions do not trigger the Auth read.
     let (token, _) = match admin_gate(&s, &headers).await {
         Ok(t) => t,
@@ -1892,7 +1905,7 @@ fn sign_section_html(
                 html_escape(&d.destination_id),
                 html_escape(&d.destination_name)
             ),
-            if d.firm_mail_ready && ss.mail.is_some() { "Ready" } else { "Not ready" },
+            if d.firm_mail_ready && ss.mail_on().is_some() { "Ready" } else { "Not ready" },
         ),
     };
     let checked = match checked_at {
@@ -2038,7 +2051,7 @@ fn settings_items(s: &AppState, firm: &FirmName) -> [(&'static str, &'static str
         ("/app/admin/signing", "Signing", pick(s.sign.is_some(), "Sign configured", "Sign not configured")),
         ("/app/admin/sharing", "Sharing", pick(s.share_management.is_some(), "Share management configured", "Share management not configured")),
         ("/app/admin/recording", "Recording", pick(s.capture.is_some(), "Record configured", "Record not configured")),
-        ("/app/admin/email", "Email", pick(s.mail.is_some(), "Firm mail configured", "Firm mail not configured")),
+        ("/app/admin/email", "Email", pick(s.mail_on(), "Firm mail configured", "Firm mail not configured")),
         ("/app/admin/plugins", "External Plugins", pick(s.plugins.is_some(), "Configured", "Not configured")),
         ("/app/admin/plan", "Plan and usage", pick(s.plan.is_some(), "Plan configured", "Plan not configured")),
         ("/app/admin/audit", "Audit", "Not available yet"),

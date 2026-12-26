@@ -216,7 +216,11 @@ pub(super) async fn destination_view(s: &AppState, headers: &HeaderMap) -> Resul
         let d = a.sign.firm.destination(user).map_err(|e| Box::new(sign_firm_error(e)))?;
         a.phase(&first, op, Phase::Disclosure, id, Some(user))?;
         let name = d.destination_name.as_deref().filter(|name| !name.is_empty()).unwrap_or(&d.destination_id).to_owned();
-        Ok(DestinationView { destination_id: d.destination_id, destination_name: name, firm_mail_ready: d.firm_mail_ready && a.sign.mail.is_some() })
+        Ok(DestinationView {
+            destination_id: d.destination_id,
+            destination_name: name,
+            firm_mail_ready: d.firm_mail_ready && a.sign.mail_on().is_some(),
+        })
     })
     .await
     .unwrap_or_else(|_| Err(failure(StatusCode::SERVICE_UNAVAILABLE, "disconnected")))
@@ -391,7 +395,7 @@ pub(super) async fn send(State(s): State<AppState>, Path(id): Path<String>, head
         if matches!(existing.submission.as_ref().map(|s| &s.status), Some(SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted)) {
             return Err(failure(StatusCode::CONFLICT, "outcome_unknown"));
         }
-        if a.sign.mail.is_none() {
+        if a.sign.mail_on().is_none() {
             return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "firm_mail_unavailable"));
         }
         if is_sequential_multi(&existing.package) {
@@ -634,7 +638,7 @@ fn message_template<'a>(draft: Option<&'a serde_json::Value>, firm: Option<&'a s
 
 /// Only mail slots that have never been attempted. Read/status never calls this.
 fn deliver(a: &Access, id: &str, owner: &str, sub: &Submission, package: &serde_json::Value, (subject, message): (&str, &str)) {
-    let Some(mail) = &a.sign.mail else { return };
+    let Some(mail) = a.sign.mail_on() else { return };
     let Ok(expected) = mailboxes(package) else { return };
     let request = &sub.request_id;
     let Ok(recipients) = a.sign.firm.recipients(request, owner) else { return };
@@ -667,8 +671,7 @@ fn deliver(a: &Access, id: &str, owner: &str, sub: &Submission, package: &serde_
         {
             continue;
         }
-        let outcome =
-            sign_mail::send_invitation(mail.as_ref(), &a.identity.profile.display_name, &a.identity.profile.email, email, &link, subject, message);
+        let outcome = sign_mail::send_invitation(mail, &a.identity.profile.display_name, &a.identity.profile.email, email, &link, subject, message);
         let finished = match outcome {
             DeliveryOutcome::Accepted => crate::sign_drafts::LedgerOutcome::Accepted,
             DeliveryOutcome::Failed => crate::sign_drafts::LedgerOutcome::Failed,
@@ -892,7 +895,7 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
         }
         let op = SignOperation::SubmissionSend;
         let first = a.check(op, Phase::Admission, &sub.request_id, Some(&owner))?;
-        if a.sign.mail.is_none() {
+        if a.sign.mail_on().is_none() {
             return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "firm_mail_unavailable"));
         }
         match kind {
@@ -975,7 +978,7 @@ fn finish_resend(
 
 /// Resend one completed copy from the filed record, attaching the signed PDF.
 fn deliver_completed_copy(a: &Access, id: &str, owner: &str, sub: &Submission, slot: crate::sign_drafts::LedgerSlot) {
-    let Some(mail) = &a.sign.mail else { return };
+    let Some(mail) = a.sign.mail_on() else { return };
     let Some(snapshot) = &sub.snapshot else { return };
     let (to_name, to_mailbox) = match slot {
         crate::sign_drafts::LedgerSlot::Index(i) => match snapshot.signers.get(usize::from(i)) {
@@ -994,7 +997,7 @@ fn deliver_completed_copy(a: &Access, id: &str, owner: &str, sub: &Submission, s
         return;
     }
     let outcome = sign_mail::send_completed_copy(
-        mail.as_ref(),
+        mail,
         &sign_mail::CompletedCopy {
             to_name,
             to_mailbox,
@@ -1011,7 +1014,7 @@ fn deliver_completed_copy(a: &Access, id: &str, owner: &str, sub: &Submission, s
 
 /// Resend the owner notice for a closed request.
 fn deliver_owner_notice(a: &Access, id: &str, owner: &str, sub: &Submission) {
-    let Some(mail) = &a.sign.mail else { return };
+    let Some(mail) = a.sign.mail_on() else { return };
     let Some(snapshot) = &sub.snapshot else { return };
     let event = match sub.status {
         SubmissionStatus::Declined => sign_mail::OwnerNoticeEvent::Declined,
@@ -1024,7 +1027,7 @@ fn deliver_owner_notice(a: &Access, id: &str, owner: &str, sub: &Submission) {
         return;
     }
     let outcome = sign_mail::send_owner_notice(
-        mail.as_ref(),
+        mail,
         &snapshot.owner_name,
         &snapshot.owner_mailbox,
         &snapshot.owner_mailbox,
@@ -1045,7 +1048,7 @@ fn deliver_slot(
     (subject, message): (&str, &str),
     (slot, confirm_duplicate): (u8, bool),
 ) {
-    let Some(mail) = &a.sign.mail else { return };
+    let Some(mail) = a.sign.mail_on() else { return };
     let Ok(expected) = mailboxes(package) else { return };
     let Some(email) = expected.get(usize::from(slot)) else { return };
     let request = &sub.request_id;
@@ -1074,8 +1077,7 @@ fn deliver_slot(
     if reserved.is_err() {
         return;
     }
-    let outcome =
-        sign_mail::send_invitation(mail.as_ref(), &a.identity.profile.display_name, &a.identity.profile.email, email, &link, subject, message);
+    let outcome = sign_mail::send_invitation(mail, &a.identity.profile.display_name, &a.identity.profile.email, email, &link, subject, message);
     let finished = match outcome {
         DeliveryOutcome::Accepted => crate::sign_drafts::LedgerOutcome::Accepted,
         DeliveryOutcome::Failed => crate::sign_drafts::LedgerOutcome::Failed,

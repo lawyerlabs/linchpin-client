@@ -1,9 +1,7 @@
 //! One-shot firm invitation delivery. Signing links are transient secrets: this
 //! module never returns them, stores them durably, or includes them in errors.
 
-use std::sync::Arc;
-
-use linchpin_sendmail::{MAX_LARGE_MESSAGE_BYTES, MailConfigError, MailDelivery, MailError, MailTransport, SIGN_MAIL_TIMEOUT};
+use linchpin_sendmail::{FirmMail, MAX_LARGE_MESSAGE_BYTES, MailConfigError, MailError, MailTransport};
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
@@ -19,10 +17,10 @@ pub enum DeliveryOutcome {
     Uncertain,
 }
 
-/// Builds the configured transport with the Sign deadline and message cap.
+/// Checks at the start that the setting can be used; mail that is off passes.
 /// The error is a fixed phrase naming the `sign.mail` setting.
-pub fn transport(config: &MailDelivery) -> Result<Arc<dyn MailTransport>, String> {
-    config.transport_with_limits(SIGN_MAIL_TIMEOUT, MAX_LARGE_MESSAGE_BYTES).map(Arc::from).map_err(|e| match e {
+pub fn check(mail: &FirmMail) -> Result<(), String> {
+    mail.open().map(drop).map_err(|e| match e {
         MailConfigError::RelativeExecutable => "sign.mail.executable must be an absolute path".to_owned(),
         other => format!("sign.{}", other.reason()),
     })
@@ -254,6 +252,8 @@ fn valid_link(link: &str) -> bool {
 mod tests {
     use super::*;
     use linchpin_sendmail::{FakeSink, MailError};
+    use linchpin_sendmail::{MailSetting, MailSource};
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const OWNER: &str = "Synthetic Owner";
@@ -266,7 +266,8 @@ mod tests {
     fn mail(json: &str) -> Result<crate::config::SignConfig, String> {
         let sign: crate::config::SignConfig =
             serde_json::from_str(&format!(r#"{{"module_dir":"/m","state_dir":"/s","mail":{json}}}"#)).map_err(|_| "malformed".to_owned())?;
-        transport(sign.mail.as_ref().ok_or("absent")?).map(|_| sign)
+        let setting = MailSetting::Delivery(sign.mail.clone().ok_or("absent")?);
+        check(&FirmMail::sign(MailSource::Fixed(setting))).map(|()| sign)
     }
 
     #[test]

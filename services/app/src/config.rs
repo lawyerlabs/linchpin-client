@@ -2,6 +2,8 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use linchpin_sendmail::{FirmMail, MailSetting, MailSource};
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -71,13 +73,16 @@ pub struct Config {
 }
 
 impl Config {
-    /// The firm mail delivery, or `None` when mail is off. Reads `mail_file` now,
-    /// so a missing or unsafe setting refuses the start.
-    pub fn mail(&self) -> Result<Option<SignMailConfig>, &'static str> {
+    /// The firm mail, or `None` without a setting. Reads `mail_file` now, so a
+    /// missing or unsafe setting refuses the start; later each message reads it.
+    pub fn mail(&self) -> Result<Option<FirmMail>, &'static str> {
         match (&self.mail_file, self.sign.as_ref().and_then(|sign| sign.mail.as_ref())) {
             (Some(_), Some(_)) => Err("set mail_file or sign.mail, not both"),
-            (Some(path), None) => linchpin_sendmail::MailSetting::load(path).map(|setting| setting.into_delivery()).map_err(|error| error.reason()),
-            (None, mail) => Ok(mail.cloned()),
+            (Some(path), None) => {
+                let mail = FirmMail::sign(MailSource::File(path.clone()));
+                mail.setting().map(|_| Some(mail)).map_err(|error| error.reason())
+            }
+            (None, mail) => Ok(mail.map(|delivery| FirmMail::sign(MailSource::Fixed(MailSetting::Delivery(delivery.clone()))))),
         }
     }
 }
@@ -261,9 +266,12 @@ mod tests {
         assert!(with_file().mail().unwrap_err().starts_with("mail_file is missing"));
 
         write(r#"{"executable":"/usr/sbin/sendmail"}"#, 0o600);
-        assert!(matches!(with_file().mail(), Ok(Some(SignMailConfig::Executable(path))) if path == "/usr/sbin/sendmail"));
+        let mail = with_file().mail().unwrap().unwrap();
+        let delivery = || mail.setting().unwrap().into_delivery();
+        assert!(matches!(delivery(), Some(SignMailConfig::Executable(path)) if path == "/usr/sbin/sendmail"));
         write(r#""disabled""#, 0o600);
-        assert!(matches!(with_file().mail(), Ok(None)));
+        assert!(with_file().mail().is_ok(), "mail that is off does not refuse the start");
+        assert!(delivery().is_none(), "the same value follows the file");
         write(r#""disabled""#, 0o644);
         assert!(with_file().mail().is_err(), "a setting that others can read is refused");
 

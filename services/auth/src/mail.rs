@@ -4,17 +4,7 @@
 //! Messages are LF-terminated, the local-MTA pipe convention, and carry no
 //! `From` header: the sendmail configuration owns the sender identity.
 
-pub use linchpin_sendmail::{FakeSink, MailError, MailTransport, SENDMAIL_TIMEOUT, SendmailTransport};
-
-/// The transport when the operator has turned mail off. The router refuses code
-/// requests first, so nothing should reach it; anything that does fails.
-pub struct MailOff;
-
-impl MailTransport for MailOff {
-    fn deliver(&self, _: &str, _: &str) -> Result<(), MailError> {
-        Err(MailError::Failed)
-    }
-}
+pub use linchpin_sendmail::{FakeSink, FirmMail, MailError, MailSource, MailTransport, SENDMAIL_TIMEOUT, SendmailTransport};
 
 /// RFC 2822 form of a Unix-epoch time (`chrono`), for the `Date` header and
 /// the body. The epoch itself backs an unrepresentable input so no caller can

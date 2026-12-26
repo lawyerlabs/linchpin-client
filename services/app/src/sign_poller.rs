@@ -22,6 +22,10 @@ fn now_utc() -> chrono::DateTime<chrono::Utc> {
 }
 
 pub fn poll_once(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, mail: &Arc<dyn MailTransport>) -> (usize, usize, usize, usize) {
+    // While mail is off nothing moves: an attempt would use up its one ledger entry.
+    if !mail.is_on() {
+        return (0, 0, 0, 0);
+    }
     let active = match drafts.active_submissions() {
         Ok(v) => v,
         Err(e) => {
@@ -430,8 +434,12 @@ mod tests {
     #[derive(Default)]
     struct FakeMail {
         sent: std::sync::Mutex<Vec<(String, String)>>,
+        off: std::sync::atomic::AtomicBool,
     }
     impl MailTransport for FakeMail {
+        fn is_on(&self) -> bool {
+            !self.off.load(std::sync::atomic::Ordering::Relaxed)
+        }
         fn deliver(&self, recipient: &str, message: &str) -> Result<(), MailError> {
             self.sent.lock().unwrap().push((recipient.to_owned(), message.to_owned()));
             Ok(())
@@ -487,6 +495,20 @@ mod tests {
         let entries = ledger(&store, &id);
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().all(|(_, _, o)| *o == Some(LedgerOutcome::Accepted)));
+    }
+
+    #[test]
+    fn invitations_wait_while_mail_is_off_and_go_out_when_it_is_on() {
+        let store = test_store();
+        let (id, _rid) = accepted(&store, &[("Signer One", "one@example.test")]);
+        let signers = vec![(11, "one@example.test", 1, SignerStatus::Pending)];
+        let firm = Arc::new(FakeFirm::new(ext(EnvelopeState::InProgress, SigningOrder::Sequential, signers)));
+        let mail = Arc::new(FakeMail { off: true.into(), ..Default::default() });
+        poll(&store, &firm, &mail);
+        assert!(ledger(&store, &id).is_empty(), "no attempt is used while mail is off");
+        mail.off.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(poll(&store, &firm, &mail).1, 1);
+        assert_eq!(mail.sent.lock().unwrap()[0].0, "one@example.test");
     }
 
     #[test]
