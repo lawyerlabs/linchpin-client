@@ -95,11 +95,10 @@ class Rehearsal:
 
         with ThreadPoolExecutor(len(self.services)) as pool:
             images = [{"role": role, "reference": found} for role, found in zip(ROLES, pool.map(reference, ROLES))]
-        payloads = [{"role": role, "sha256": "b" * 64} for role in ("setup", "docs-msi", "credential-store-provisioner")]
         manifest = self.work / f"{name}.manifest.json"
         manifest.write_text(json.dumps({
             "schema": 4, "product": "linchpin", "release_id": name, "revision": revision, "release_type": "feature",
-            "state": "published", "channel": "stable", "images": images, "payloads": payloads}))
+            "state": "published", "channel": "stable", "images": images}))
         envelope = self.work / f"{name}.json"
         envelope.write_text(run(self.args.signer, "-key-id", KEY_ID, str(manifest),
                                 env={"LINCHPIN_RELEASE_SIGNING_KEY": SEED}) + "\n")

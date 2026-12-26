@@ -206,6 +206,7 @@ fn v3_envelope(raw: &str) -> String {
 fn v4_value() -> serde_json::Value {
     let mut value = v3_value();
     value["schema"] = 4.into();
+    value.as_object_mut().unwrap().remove("payloads");
     let mut images = value["images"].as_array().unwrap().clone();
     for role in ["plugins", "draft", "canlii"] {
         images.push(serde_json::json!({"role": role, "reference": format!("ghcr.io/lawyerlabs/linchpin/{role}@sha256:{}", "a".repeat(64))}));
@@ -486,6 +487,7 @@ fn v4_fixture_verifies_and_proposes_plugins_and_draft() {
     let release = verify(raw).unwrap();
     assert_eq!(release.manifest().release_id, "synthetic-stack-interop-v4");
     assert_eq!(release.image_roles().len(), 9);
+    assert!(release.manifest().payloads.is_empty());
     let artifact = deployment::propose_verified(&release, r"C:\FirmData", r"D:\FirmBackup").unwrap();
     for name in ["plugins", "draft"] {
         let service = artifact.services().iter().find(|s| s.name() == name).unwrap();
@@ -543,16 +545,20 @@ fn v4_requires_exact_nine_ordered_roles() {
 }
 
 #[test]
-fn v4_uses_v3_channel_and_payload_rules() {
+fn v4_requires_the_channel_and_refuses_payloads() {
     let mut beta = v4_value();
     beta["channel"] = "beta".into();
     assert!(matches!(verify_configured_test(v4_envelope(&beta.to_string()).as_bytes()), Err(VerifyError::Channel)));
     let mut v = v4_value();
-    v["payloads"].as_array_mut().unwrap().pop();
-    assert!(verify_configured_test(v4_envelope(&v.to_string()).as_bytes()).is_err());
-    let mut v = v4_value();
-    v["payloads"].as_array_mut().unwrap().swap(0, 1);
-    assert!(verify_configured_test(v4_envelope(&v.to_string()).as_bytes()).is_err());
+    v.as_object_mut().unwrap().remove("channel");
+    assert!(matches!(verify_configured_test(v4_envelope(&v.to_string()).as_bytes()), Err(VerifyError::Manifest)));
+    // The complete schema 3 list, and one payload.
+    let all = v3_value()["payloads"].clone();
+    for payloads in [all.clone(), serde_json::json!([all[0]])] {
+        let mut v = v4_value();
+        v["payloads"] = payloads;
+        assert!(matches!(verify_configured_test(v4_envelope(&v.to_string()).as_bytes()), Err(VerifyError::Manifest)), "{v}");
+    }
     assert!(verify_configured_test(&synthetic_v4("published")).is_ok());
     assert!(verify_configured_test(&synthetic_v3("published")).is_ok());
 }
