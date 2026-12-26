@@ -513,8 +513,8 @@ STEPS = (the_first_link_makes_one_administrator, an_administrator_opens_each_pag
          the_free_plan_stops_at_its_limit, a_removed_passkey_does_not_sign_in)
 
 
-def use(walk, evidence):
-    for step in STEPS:
+def use(walk, evidence, steps):
+    for step in steps:
         name = step.__name__.replace("_", " ")
         try:
             step(walk)
@@ -530,22 +530,29 @@ def use(walk, evidence):
     print("ok - no link, code or password is in the container logs")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def main(description=__doc__, steps=STEPS, overlay="", options=(), before_setup=None, after_setup=None):
+    """Another rehearsal can use other steps. It can also change the stack folder before and after setup."""
+    parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("download", type=Path, help="the ZIP of make-pilot-zip.py")
     parser.add_argument("--chromium", required=True)
     parser.add_argument("--evidence", required=True, type=Path, help="folder for pictures of a failure")
+    for name, meaning in options:
+        parser.add_argument(name, required=True, help=meaning)
     args = parser.parse_args()
     args.evidence.mkdir(parents=True, exist_ok=True)
     pilot.forget_other_stacks()
     with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
-        stack = pilot.unpack(args.download, directory, f"browser-rehearsal-{os.getpid()}", OVERLAY)
+        stack = pilot.unpack(args.download, directory, f"browser-rehearsal-{os.getpid()}", OVERLAY + overlay)
         accepted = certificate(stack / "front", pilot.HOST, pilot.SHARE_HOST)
         (stack / "front/front.py").write_text(FRONT)
         certificate(stack / "relay", RELAY)
+        if before_setup:
+            before_setup(stack, args)
         try:
             pilot.compose(stack, "up", "-d")
             link = pilot.token(pilot.in_terminal(stack, ["init"], pilot.ANSWERS))
+            if after_setup:
+                after_setup(stack)
             pilot.compose(stack, "up", "-d")
             pilot.compose(stack, "exec", "-T", "edge", "python3", "-c", pilot.PROBE)
             pilot.compose(stack, "exec", "-T", "share-edge", "python3", "-c", pilot.SHARE_PROBE)
@@ -554,7 +561,7 @@ def main():
                 browser = playwright.chromium.launch(executable_path=args.chromium, args=[
                     "--no-sandbox", f"--ignore-certificate-errors-spki-list={accepted}",
                     f"--host-resolver-rules=MAP {pilot.HOST}:443 {front},MAP {pilot.SHARE_HOST}:443 {front}"])
-                use(Walk(browser, stack, link, f"http://{mail}", f"http://{relay}"), args.evidence)
+                use(Walk(browser, stack, link, f"http://{mail}", f"http://{relay}"), args.evidence, steps)
                 browser.close()
         finally:
             pilot.compose(stack, "--profile", "setup", "down", "-v")

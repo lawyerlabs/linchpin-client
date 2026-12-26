@@ -391,6 +391,31 @@ class ShareAndSignTests(unittest.TestCase):
         self.assertRegex((desktop_setup.PLUGINS / "canlii/token").read_text(), "^[0-9a-f]{64}$")
         desktop_setup.renew_certificate.assert_called_with(desktop_setup.PLUGINS / "canlii-tls", "canlii", "canlii-proxy")
 
+    def test_legalx_is_in_the_settings_only_while_its_file_is_in_the_stack(self):
+        without = self.plugins()
+        self.assertNotIn("firm.legalx", without["backends"])
+        self.assertFalse((desktop_setup.PLUGINS / "legalx").exists())
+        plugins = self.plugins(LINCHPIN_LEGALX="on")
+        self.assertEqual(plugins["backends"], {**without["backends"], "firm.legalx": {
+            "destination": "https://legalx-proxy:8443/v2/action",
+            "credential_file": "/instance/config/legalx/token", "ca_file": "/instance/config/ca.pem"}})
+        self.assertEqual(plugins["key_mounts"], {"firm.legalx": "/instance/legalx-key"})
+        token = (desktop_setup.PLUGINS / "legalx/token").read_text()
+        self.assertRegex(token, "^[0-9a-f]{64}$")
+        self.assertNotEqual(token, (desktop_setup.PLUGINS / "canlii/token").read_text())
+        desktop_setup.renew_certificate.assert_called_with(desktop_setup.PLUGINS / "legalx-tls", "legalx", "legalx-proxy")
+        self.assertEqual(self.plugins(LINCHPIN_LEGALX="on"), plugins)
+        # The plugin service does not start if a key folder is not in the stack.
+        self.assertEqual(self.plugins(), {**without, "key_mounts": {}})
+
+    def test_setup_keeps_a_legalx_backend_of_the_operator(self):
+        path = desktop_setup.PLUGINS / "plugins.json"
+        own = {"firm.legalx": {"destination": "https://x.invalid/v2/action", "credential_file": "/c"}}
+        path.write_text(json.dumps({**self.plugins(), "backends": own, "key_mounts": {"firm.legalx": "/other"}}))
+        for environment in ({}, {"LINCHPIN_LEGALX": "on"}):
+            plugins = self.plugins(**environment)
+            self.assertEqual((plugins["backends"]["firm.legalx"], plugins["key_mounts"]), (own["firm.legalx"], {"firm.legalx": "/other"}))
+
     def test_a_later_run_keeps_the_draft_settings_of_the_operator(self):
         self.plugins()
         path = desktop_setup.DRAFT / "draft.json"

@@ -43,7 +43,7 @@ After the installation, setup, `admin-link` and `backup` use the images of the i
 1. Copy `compose.release.yaml` to the stack folder.
 2. In `.env`, add `:compose.release.yaml` to the end of `COMPOSE_FILE`.
 
-Each service that is not in the release must have an image with a `sha256` digest.
+Each service that is not in the release must have an image with a `sha256` digest. An example is the optional [LegalX backend](DESKTOP.md#use-the-legalx-plugin). A release does not update it.
 
 > **Warning:** The release signature covers only the Linchpin services. You select the other images in the stack files.
 
