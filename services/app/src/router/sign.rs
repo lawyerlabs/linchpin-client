@@ -785,7 +785,7 @@ fn mail_summary(a: &Access, id: &str) -> serde_json::Value {
 
 /// Lifecycle object from stored state: snapshot signers joined with the last
 /// hosted progress and the mail ledger. No hosted call.
-fn lifecycle(id: &str, sub: &Submission) -> serde_json::Value {
+pub(crate) fn lifecycle(id: &str, sub: &Submission) -> serde_json::Value {
     let snapshot = sub.snapshot.as_ref();
     let order = snapshot.map(|s| s.signing_order.as_str()).unwrap_or("parallel");
     let sequential = order == "sequential";
@@ -842,13 +842,17 @@ fn lifecycle(id: &str, sub: &Submission) -> serde_json::Value {
                 })
             })
     });
-    let attention = if matches!(sub.status, SubmissionStatus::InProgress | SubmissionStatus::Completed)
-        && sub.last_checked_at.is_some_and(|t| t + chrono::Duration::minutes(30) < now_utc())
-    {
-        Some("hosted_unavailable")
-    } else {
-        None
-    };
+    // A stored fault says more than the age of the last check, so it comes first.
+    let open = matches!(sub.status, SubmissionStatus::Accepted | SubmissionStatus::InProgress | SubmissionStatus::Completed);
+    let fault = sub.fault.filter(|_| open).map(|f| match f {
+        crate::sign_drafts::PollFault::RecipientsMismatch => "recipients_mismatch",
+        crate::sign_drafts::PollFault::FilingFailed => "filing_failed",
+    });
+    let attention = fault.or_else(|| {
+        (matches!(sub.status, SubmissionStatus::InProgress | SubmissionStatus::Completed)
+            && sub.last_checked_at.is_some_and(|t| t + chrono::Duration::minutes(30) < now_utc()))
+        .then_some("hosted_unavailable")
+    });
     serde_json::json!({
         "state": match sub.status {
             SubmissionStatus::Accepted => "accepted",
@@ -914,6 +918,9 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
             InvitationBodyKind::Invitation => {
                 if !matches!(sub.status, SubmissionStatus::Accepted | SubmissionStatus::InProgress) {
                     return Err(failure(StatusCode::CONFLICT, "not_accepted"));
+                }
+                if sub.fault == Some(crate::sign_drafts::PollFault::RecipientsMismatch) {
+                    return Err(failure(StatusCode::CONFLICT, "recipients_mismatch"));
                 }
                 crate::sign_drafts::LedgerKind::Invitation
             }
@@ -1046,7 +1053,9 @@ fn deliver_completed_copy(
         crate::sign_drafts::LedgerSlot::Owner => (snapshot.owner_name.as_str(), snapshot.owner_mailbox.as_str()),
         crate::sign_drafts::LedgerSlot::Sender => (snapshot.sender_name.as_str(), snapshot.sender_mailbox.as_str()),
     };
-    let signed = record_store(a)?.read_artifact(id, firm_sign::ArtifactKind::Signed).map_err(record_error)?;
+    let records = record_store(a)?;
+    let signed = records.read_artifact(id, firm_sign::ArtifactKind::Signed).map_err(record_error)?;
+    let last_signed_at = records.read_meta(id).map_err(record_error)?.and_then(|meta| meta.last_signed_at());
     reserve_or_retry(a, id, owner, &sub.request_id, crate::sign_drafts::LedgerKind::CompletedCopy, slot)?;
     let outcome = sign_mail::send_completed_copy(
         mail,
@@ -1057,7 +1066,7 @@ fn deliver_completed_copy(
             title: &snapshot.title,
             firm_name: &snapshot.firm_name,
             owner_name: &snapshot.owner_name,
-            completed_at: now_utc(),
+            last_signed_at,
             signed_pdf_bytes: Some(&signed),
         },
     );
@@ -1373,6 +1382,8 @@ mod tests {
                 SignerProgress { slot: 1, state: SignerState::Pending, signed_at: None },
             ],
             last_checked_at: Some(chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap()),
+            fault: None,
+            filing_failures: 0,
         }
     }
 

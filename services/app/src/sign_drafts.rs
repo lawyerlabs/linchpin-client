@@ -181,7 +181,25 @@ pub struct Submission {
     pub signer_progress: Vec<SignerProgress>,
     #[serde(default)]
     pub last_checked_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Why the background work cannot go on; cleared when the cause is gone.
+    #[serde(default)]
+    pub fault: Option<PollFault>,
+    /// Filing attempts that failed in a row.
+    #[serde(default)]
+    pub filing_failures: u8,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PollFault {
+    /// The hosted recipient list differs from the Send snapshot. Nothing is sent or filed.
+    RecipientsMismatch,
+    /// Signed, but the record could not be filed several times in a row.
+    FilingFailed,
+}
+
+/// One failed attempt can be a short outage; this many in a row is a fault.
+const FILING_FAILURES_SHOWN: u8 = 3;
 
 impl Submission {
     /// The name for the owner notice of a closed request: the signer who declined, or whose link expired.
@@ -514,6 +532,8 @@ impl DraftStore {
             snapshot: None,
             signer_progress: Vec::new(),
             last_checked_at: None,
+            fault: None,
+            filing_failures: 0,
         };
         draft.submission = Some(submission.clone());
         draft.saved_at = (self.clock)();
@@ -567,6 +587,7 @@ impl DraftStore {
         self.write(&draft)
     }
 
+    /// A check whose recipient list matched the Send snapshot.
     pub fn update_signer_progress(
         &self,
         id: &str,
@@ -575,6 +596,38 @@ impl DraftStore {
         progress: Vec<SignerProgress>,
         checked_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), DraftError> {
+        self.poll_result(id, owner, request_id, |sub| {
+            sub.signer_progress = progress;
+            sub.last_checked_at = Some(checked_at);
+            sub.fault = None;
+        })
+    }
+
+    /// A check whose recipient list did not match. The signer progress stays as it was.
+    pub fn record_recipient_mismatch(
+        &self,
+        id: &str,
+        owner: &str,
+        request_id: &str,
+        checked_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), DraftError> {
+        self.poll_result(id, owner, request_id, |sub| {
+            sub.last_checked_at = Some(checked_at);
+            sub.fault = Some(PollFault::RecipientsMismatch);
+        })
+    }
+
+    /// An attempt to file the signed record that did not finish. `mark_filed` clears it.
+    pub fn record_filing_failure(&self, id: &str, owner: &str, request_id: &str) -> Result<(), DraftError> {
+        self.poll_result(id, owner, request_id, |sub| {
+            sub.filing_failures = sub.filing_failures.saturating_add(1);
+            if sub.filing_failures >= FILING_FAILURES_SHOWN {
+                sub.fault = Some(PollFault::FilingFailed);
+            }
+        })
+    }
+
+    fn poll_result(&self, id: &str, owner: &str, request_id: &str, f: impl FnOnce(&mut Submission)) -> Result<(), DraftError> {
         check_id(id)?;
         validate_principal(owner)?;
         let _guard = self.lock();
@@ -583,8 +636,7 @@ impl DraftStore {
         if submission.request_id != request_id {
             return Err(DraftError::SubmissionConflict);
         }
-        submission.signer_progress = progress;
-        submission.last_checked_at = Some(checked_at);
+        f(submission);
         draft.saved_at = (self.clock)();
         self.write(&draft)
     }
@@ -737,6 +789,10 @@ impl DraftStore {
             return Err(DraftError::SubmissionConflict);
         }
         submission.status = to;
+        if to == SubmissionStatus::Filed {
+            submission.fault = None;
+            submission.filing_failures = 0;
+        }
         if closed {
             submission.closed_at = Some((self.clock)());
         }
@@ -1102,6 +1158,8 @@ mod tests {
                 snapshot: None,
                 signer_progress: Vec::new(),
                 last_checked_at: None,
+                fault: None,
+                filing_failures: 0,
             }),
             package: serde_json::json!({}),
             pdf: Zeroizing::new(Vec::new()),

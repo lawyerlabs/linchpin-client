@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::{
     firm_sign::{ArtifactKind, EnvelopeState, FirmError, FirmForward, Settled, SignerStatus},
     sign_drafts::{
-        DraftStore, LedgerEntry, LedgerKind, LedgerOutcome, LedgerSlot, SendSnapshot, SignerProgress, SignerState, SubmissionOutcome,
+        DraftStore, LedgerEntry, LedgerKind, LedgerOutcome, LedgerSlot, SendSnapshot, SignerProgress, SignerState, Submission, SubmissionOutcome,
         SubmissionStatus,
     },
     sign_mail::{self, DeliveryOutcome, OwnerNoticeEvent},
@@ -68,7 +68,13 @@ fn poll_submission(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, mail: 
             Ok((0, 0))
         }
         SubmissionStatus::Accepted | SubmissionStatus::InProgress => poll_in_progress(drafts, firm, mail, id, &draft.owner, &request_id, &snapshot),
-        SubmissionStatus::Completed => poll_completed(drafts, firm, mail, id, &draft.owner, &request_id, &snapshot),
+        SubmissionStatus::Completed => {
+            let filed = poll_completed(drafts, firm, mail, id, &draft.owner, sub, &snapshot);
+            if filed.is_err() {
+                let _ = drafts.record_filing_failure(id, &draft.owner, &request_id);
+            }
+            filed
+        }
         _ => Ok((0, 0)),
     }
 }
@@ -140,6 +146,7 @@ fn poll_in_progress(
         || ext.recipients.iter().zip(&snapshot.signers).any(|(r, s)| linchpin_sendmail::recipient(&r.email).as_ref() != Ok(&s.mailbox))
     {
         log::warn!("sign poller {id}: recipient mismatch, sending nothing");
+        let _ = drafts.record_recipient_mismatch(id, owner, request_id, now_utc());
         return Ok((0, 0));
     }
     let progress: Vec<SignerProgress> = ext
@@ -158,7 +165,10 @@ fn poll_in_progress(
             signed_at: r.signed_at.as_deref().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok().map(|t| t.with_timezone(&chrono::Utc))),
         })
         .collect();
-    let _ = drafts.update_signer_progress(id, owner, request_id, progress, now_utc());
+    // Stop here if this write fails: filing takes each signing time from the stored progress.
+    drafts.update_signer_progress(id, owner, request_id, progress, now_utc()).map_err(|e| {
+        log::warn!("sign poller {id}: progress not stored: {e:?}");
+    })?;
     let _ = drafts.advance_to_in_progress(id, owner, request_id);
     match ext.state {
         EnvelopeState::Completed => {
@@ -259,9 +269,10 @@ fn poll_completed(
     mail: &Arc<dyn MailTransport>,
     id: &str,
     owner: &str,
-    request_id: &str,
+    sub: &Submission,
     snapshot: &SendSnapshot,
 ) -> Result<(usize, usize), ()> {
+    let request_id = sub.request_id.as_str();
     let mut hashes = HashMap::new();
     let mut signed_bytes: Option<Vec<u8>> = None;
     let record_store = crate::sign_records::RecordStore::new(drafts.records_dir(), Arc::clone(drafts));
@@ -279,22 +290,29 @@ fn poll_completed(
         hashes.insert(kind.as_path().to_owned(), reply.sha256_hex.clone());
         record_store.write_artifact(id, kind, &reply.bytes).map_err(|_| ())?;
     }
-    let now = now_utc();
+    let signed_at = |slot: usize| sub.signer_progress.iter().find(|p| usize::from(p.slot) == slot).and_then(|p| p.signed_at);
     let meta = crate::sign_records::RecordMeta {
         id: id.to_owned(),
         owner_id: owner.to_owned(),
         sender_id: snapshot.sender_user_id.clone(),
         title: snapshot.title.clone(),
         signing_order: snapshot.signing_order.clone(),
-        completed_at: Some(now.to_rfc3339()),
-        filed_at: now.to_rfc3339(),
+        // The hosted service gives no completion time. Filing time is not a substitute.
+        completed_at: None,
+        filed_at: now_utc().to_rfc3339(),
         signers: snapshot
             .signers
             .iter()
-            .map(|s| crate::sign_records::SignerMeta { name: s.name.clone(), email: s.mailbox.clone(), signed_at: None })
+            .enumerate()
+            .map(|(i, s)| crate::sign_records::SignerMeta {
+                name: s.name.clone(),
+                email: s.mailbox.clone(),
+                signed_at: signed_at(i).map(|t| t.to_rfc3339()),
+            })
             .collect(),
         artifact_sha256: hashes,
     };
+    let last_signed_at = meta.last_signed_at();
     record_store.write_meta(id, &meta).map_err(|_| ())?;
     drafts.mark_filed(id, owner, request_id).map_err(|_| ())?;
     // Completed copies: signers, owner, sender if different.
@@ -320,7 +338,7 @@ fn poll_completed(
                 title: &snapshot.title,
                 firm_name: &snapshot.firm_name,
                 owner_name: &snapshot.owner_name,
-                completed_at: now,
+                last_signed_at,
                 signed_pdf_bytes: signed_bytes.as_deref(),
             },
         );
@@ -603,6 +621,80 @@ mod tests {
         let records = crate::sign_records::RecordStore::new(store.records_dir(), Arc::clone(&store));
         assert!(!records.exists(&id));
         assert_eq!(store.read(&id).unwrap().submission.unwrap().status, SubmissionStatus::Completed);
+    }
+
+    /// What the status reply tells the Sign page, read from a store opened again as after a restart.
+    fn attention_after_restart(dir: &std::path::Path, id: &str) -> serde_json::Value {
+        let store = DraftStore::open(dir).unwrap();
+        crate::router::sign::lifecycle(id, &store.read(id).unwrap().submission.unwrap())["attention"].clone()
+    }
+
+    fn pending(email: &str) -> RecipientsExtended {
+        ext(EnvelopeState::InProgress, SigningOrder::Parallel, vec![(11, email, 1, SignerStatus::Pending)])
+    }
+
+    #[test]
+    fn a_recipient_mismatch_is_shown_until_the_lists_match() {
+        let store = test_store();
+        let dir = store.records_dir().parent().unwrap().to_owned();
+        let (id, _rid) = accepted(&store, &[("Signer One", "one@example.test")]);
+        let firm = Arc::new(FakeFirm::new(pending("other@example.test")));
+        let mail = Arc::new(FakeMail::default());
+        poll(&store, &firm, &mail);
+        drop(store);
+        assert_eq!(attention_after_restart(&dir, &id), "recipients_mismatch");
+        assert!(mail.sent.lock().unwrap().is_empty());
+        let store = Arc::new(DraftStore::open(&dir).unwrap());
+        firm.set(pending("one@example.test"));
+        poll(&store, &firm, &mail);
+        drop(store);
+        assert_eq!(attention_after_restart(&dir, &id), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn repeated_filing_failure_is_shown_until_the_record_is_filed() {
+        let store = test_store();
+        let dir = store.records_dir().parent().unwrap().to_owned();
+        let (id, rid) = accepted(&store, &[("Signer One", "one@example.test")]);
+        store.advance_to_completed(&id, OWNER, &rid).unwrap();
+        let firm = Arc::new(FakeFirm::new(ext(EnvelopeState::Completed, SigningOrder::Parallel, vec![])));
+        firm.with_artifact(ArtifactKind::Signed, b"signed-pdf", false);
+        firm.with_artifact(ArtifactKind::Certificate, b"certificate", true);
+        firm.with_artifact(ArtifactKind::AuditLog, b"audit-log", true);
+        let mail = Arc::new(FakeMail::default());
+        poll(&store, &firm, &mail);
+        let sub = store.read(&id).unwrap().submission.unwrap();
+        assert_eq!(crate::router::sign::lifecycle(&id, &sub)["attention"], serde_json::Value::Null, "one failure is not yet a fault");
+        poll(&store, &firm, &mail);
+        poll(&store, &firm, &mail);
+        drop(store);
+        assert_eq!(attention_after_restart(&dir, &id), "filing_failed");
+        assert!(mail.sent.lock().unwrap().is_empty());
+        let store = Arc::new(DraftStore::open(&dir).unwrap());
+        firm.with_artifact(ArtifactKind::Signed, b"signed-pdf", true);
+        assert_eq!(poll(&store, &firm, &mail).2, 1);
+        drop(store);
+        assert_eq!(attention_after_restart(&dir, &id), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn the_filed_record_has_the_hosted_signing_times_and_no_invented_completion_time() {
+        let store = test_store();
+        let (id, _rid) = accepted(&store, &[("Signer One", "one@example.test")]);
+        let signed = vec![(11, "one@example.test", 1, SignerStatus::Signed)];
+        let firm = Arc::new(FakeFirm::new(ext(EnvelopeState::Completed, SigningOrder::Parallel, signed)));
+        for kind in [ArtifactKind::Signed, ArtifactKind::Certificate, ArtifactKind::AuditLog] {
+            firm.with_artifact(kind, b"pdf", true);
+        }
+        let mail = Arc::new(FakeMail::default());
+        poll(&store, &firm, &mail);
+        poll(&store, &firm, &mail);
+        let records = crate::sign_records::RecordStore::new(store.records_dir(), Arc::clone(&store));
+        let meta = records.read_meta(&id).unwrap().expect("filed record");
+        assert_eq!(meta.signers[0].signed_at.as_deref(), Some("2026-12-20T15:04:05+00:00"));
+        assert_eq!(meta.completed_at, None, "the hosted service gives no completion time");
+        let sent = mail.sent.lock().unwrap();
+        assert!(sent[0].1.contains("Last signature: 2026-12-20T15:04:05") && !sent[0].1.contains("Completed:"), "{}", sent[0].1);
     }
 
     #[test]

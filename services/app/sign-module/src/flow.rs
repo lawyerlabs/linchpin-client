@@ -74,7 +74,7 @@ impl Flow {
     pub fn observed_invitations(&mut self, value: &serde_json::Value) {
         let Some(lifecycle) = value.get("lifecycle") else { return };
         let text = |v: &serde_json::Value, key: &str| v.get(key).and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
-        let open = matches!(text(lifecycle, "state").as_str(), "accepted" | "in_progress");
+        let open = matches!(text(lifecycle, "state").as_str(), "accepted" | "in_progress") && text(lifecycle, "attention") != "recipients_mismatch";
         let signers = lifecycle.get("signers").and_then(serde_json::Value::as_array).into_iter().flatten();
         self.refused = signers
             .filter(|s| open && text(s, "invitation") == "failed" && text(s, "state") == "pending")
@@ -195,9 +195,25 @@ pub fn lifecycle_text(value: &serde_json::Value) -> Option<String> {
         }
     }
     if let Some(attention) = lifecycle.get("attention").and_then(serde_json::Value::as_str) {
-        lines.push(format!("Needs attention: {attention}"));
+        lines.push(format!("Needs attention: {}", attention_message(attention)));
     }
     Some(lines.join("\n"))
+}
+
+/// What is wrong and what to do, for each `attention` code of a status reply.
+fn attention_message(code: &str) -> &'static str {
+    match code {
+        "recipients_mismatch" => {
+            "The signing service lists different signers from the ones in this request. The app does not send or file anything while this is so. Tell your administrator now, and give them the request title."
+        }
+        "filing_failed" => {
+            "Everyone has signed, but the app could not file the signed documents. The app keeps trying. Do not send the request again. If this message stays for more than one hour, tell your administrator."
+        }
+        "hosted_unavailable" => {
+            "The app could not check this request with the signing service for more than 30 minutes. The signer states can be out of date. Check again later. If this message stays, tell your administrator."
+        }
+        _ => "Tell your administrator, and give them the request title.",
+    }
 }
 
 /// Mail state is meaningful only on an authoritative accepted-signing response.
@@ -312,6 +328,20 @@ mod tests {
             )
         );
         assert_eq!(lifecycle_text(&json!({"status": "draft"})), None);
+    }
+
+    #[test]
+    fn each_fault_code_reads_as_its_own_plain_message() {
+        let text = |code: &str| {
+            let value = serde_json::json!({"lifecycle": {"state": "completed", "signers": [], "attention": code}});
+            lifecycle_text(&value).unwrap_or_default()
+        };
+        let messages = ["recipients_mismatch", "filing_failed", "hosted_unavailable"].map(|code| {
+            let message = text(code);
+            assert!(!message.contains(code) && message.contains("administrator"), "{message}");
+            message
+        });
+        assert!(messages[0] != messages[1] && messages[1] != messages[2] && messages[0] != messages[2]);
     }
 
     #[test]
