@@ -11,6 +11,8 @@ Sign and Share owner review applies to each implementing change.
 
 **Setup amendment (lawyerlabs/linchpin-ops#122):** Accepted by the operator on 2026-12-24. Linchpin has no Windows program. Windows is only a host for WSL. The Compose guided setup replaces the setup app in Decision 8. See the amendment at the end of this record.
 
+**Proposed amendment (2026-12-26):** [ADR 0023](0023-single-admin-console.md#amendment-one-mail-setting-for-each-firm-2026-12-26) makes the firm's mail server the sender of all mail from the guided stack. It replaces section 5 for that stack.
+
 **Issues:** Epic #273 (internal).
 Sign PWA #278 (internal).
 Builds on [ADR 0012](0012-staff-sign-in-and-private-network.md),

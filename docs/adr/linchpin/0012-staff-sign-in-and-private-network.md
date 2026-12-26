@@ -14,6 +14,8 @@
 
 **Amended (2026-12-24):** [ADR 0028](0028-browser-only-staff-app.md) retires decision 2 (desktop flow).
 
+**Proposed amendment (2026-12-26):** [ADR 0023](0023-single-admin-console.md#amendment-one-mail-setting-for-each-firm-2026-12-26) adds mail settings in the browser.
+
 ## Context
 
 A law firm runs Linchpin Sign and Share on its own server. The firm controls its users, credentials, keys and email delivery. [`services/auth/`](../../../services/auth/README.md) is the home for the shared authentication work. Before this ADR, that documentation listed the sign-in method, the desktop flow and the network exposure as open decisions.
