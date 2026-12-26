@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""Draft pages in a real browser: the real editor, Draft service and Apply program.
+
+Auth, plugin access and Share are fakes of the app tests (services/app/tests/it/draft.rs). All
+data is synthetic, and the browser can reach only this computer. Requires Playwright, Chromium
+and openssl. Build the programs first:
+
+    cargo test -p linchpin-app -p linchpin-draft-service --test it --no-run
+    cargo build -p linchpin-draft-service
+
+--app-tests is the "it" test program of linchpin-app. --editor-dir is the bundle of linchpinDocs
+(docs/operations/dev-images.md). This is browser automation, not a check by a person.
+
+Each part has its own app, browser and document, so one run shows every part that fails. --only
+runs the named parts.
+"""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import io
+import os
+from pathlib import Path
+import re
+import socket
+import ssl
+import subprocess
+import tempfile
+import threading
+import time
+import traceback
+import zipfile
+
+from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
+
+HOST = "firm.example.ts.net"
+ORIGIN = f"https://{HOST}"
+SESSION = "0123456789abcdef" * 4
+SIZES = [(390, 844), (1050, 900), (1600, 1000)]
+EDITOR_WAIT = 90_000
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def pump(source, target):
+    try:
+        while data := source.recv(65536):
+            target.sendall(data)
+    except OSError:
+        pass
+    for sock in (source, target):
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
+def serve_tls(port, app_port, folder):
+    """The session cookie needs HTTPS, and the app has only HTTP."""
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "1",
+                    "-subj", f"/CN={HOST}", "-keyout", folder / "key", "-out", folder / "cert"], check=True, capture_output=True)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(folder / "cert", folder / "key")
+    listener = socket.create_server(("127.0.0.1", port))
+
+    def one(raw):
+        try:
+            client = context.wrap_socket(raw, server_side=True)
+            app = socket.create_connection(("127.0.0.1", app_port))
+        except OSError:
+            raw.close()
+            return
+        threading.Thread(target=pump, args=(client, app), daemon=True).start()
+        pump(app, client)
+
+    def loop():
+        while True:
+            threading.Thread(target=one, args=(listener.accept()[0],), daemon=True).start()
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
+def words(docx):
+    with zipfile.ZipFile(io.BytesIO(docx)) as package:
+        return "".join(re.findall(r"<w:t(?: [^>]*)?>([^<]*)", package.read("word/document.xml").decode()))
+
+
+class Desk:
+    def __init__(self, browser, evidence, part):
+        self.browser, self.evidence, self.part, self.problems, self.addresses = browser, evidence, part, [], []
+        self.document = None
+
+    def context(self, size=(1600, 1000), scheme="light"):
+        context = self.browser.new_context(ignore_https_errors=True, accept_downloads=True, color_scheme=scheme,
+                                           viewport={"width": size[0], "height": size[1]}, has_touch=size[0] < 500)
+        context.on("page", self.watch)
+        self.sign_in(context)
+        return context
+
+    def sign_in(self, context):
+        context.add_cookies([{"name": "__Host-auth-session", "value": SESSION, "url": ORIGIN + "/", "secure": True}])
+
+    def watch(self, page):
+        page.on("pageerror", lambda error: self.problems.append(f"page error: {error}"))
+        page.on("console", lambda m: self.problems.append(f"console: {m.text} {m.location.get('url')}") if m.type == "error" else None)
+        page.on("request", lambda request: self.addresses.append(request.url))
+
+    def shot(self, page, name):
+        path = self.evidence / f"{self.part}-{name}.png"
+        try:
+            page.screenshot(path=path)
+        except PlaywrightError:  # Chromium can refuse one picture on a busy computer.
+            page.wait_for_timeout(1000)
+            page.screenshot(path=path)
+
+    def fits(self, page, name):
+        wide, seen = page.evaluate("[document.scrollingElement.scrollWidth, innerWidth]")
+        assert wide <= seen, f"{name}: the page is {wide} px wide in a window of {seen} px"
+
+
+def editor_text(page):
+    return page.evaluate("async () => JSON.stringify(await window.wordcraft.docInspect())")
+
+
+def until(page, what, why, seconds=60):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if what():
+            return
+        page.wait_for_timeout(200)
+    raise AssertionError(why)
+
+
+def editor_ready(page):
+    expect(page.locator("#draft-loading")).to_be_hidden(timeout=EDITOR_WAIT)
+    expect(page.locator("#draft-failed")).to_be_hidden()
+
+
+def type_text(page, text):
+    """Type into the prompt below MATERIAL FACTS. The court text and the headings are locked."""
+    box = page.locator("#wordcraft_canvas").bounding_box()
+    # The editor is a canvas: it has no element to find. From the top, this scroll always shows the prompt here.
+    x, y = box["x"] + box["width"] / 2, box["y"] + 297
+    page.mouse.move(x, y)
+    for distance in (-9000, 1500):
+        page.mouse.wheel(0, distance)
+        page.wait_for_timeout(1500)
+    page.mouse.click(x, y)
+    page.wait_for_timeout(500)
+    page.keyboard.press("End")
+    page.keyboard.type(f" {text}")
+    until(page, lambda: text in editor_text(page), f"{text!r} is not in the editor", 20)
+    expect(page.locator("#draft-state")).to_contain_text("Not saved")
+
+
+def save(page):
+    page.locator("#draft-save").click()
+    expect(page.locator("#draft-state")).to_contain_text(re.compile("^Saved"), timeout=60_000)
+
+
+def tool(page, name):
+    """The strip on the right opens the panel with this view."""
+    page.locator(".tool-strip").get_by_role("button", name=name, exact=True).click()
+
+
+def fill_proceeding(page):
+    page.get_by_role("button", name="New proceeding", exact=True).click()
+    page.locator("[name='p.court_name']").select_option("scj")
+    # Some choices load the page again.
+    page.wait_for_load_state()
+    page.locator("[name='p.proceeding_type']").select_option("action")
+    page.wait_for_load_state("networkidle")
+    for name, value in {
+        "court_location": "Toronto", "court_file_number": "SYN-0001", "first_parties.0": "Synthetic Plaintiff One Inc.",
+        "second_parties.0": "Synthetic Defendant Ltd.", "firm_name": "Synthetic Law Firm LLP",
+        "lawyer_address": "1 Test Street\nToronto, Ontario\nX0X 0X0", "lawyer_name": "Synthetic Lawyer",
+        "lawyer_lso_number": "00000A", "lawyer_phone": "416-555-0100", "lawyer_email": "lawyer@example.invalid",
+    }.items():
+        page.locator(f"[name='p.{name}']").fill(value)
+    page.locator("[name='p.lawyer_for']").select_option("first")
+
+
+def open_document(page):
+    page.goto(ORIGIN + "/app/draft")
+    page.get_by_role("button", name=re.compile("^Open: Statement of Claim")).first.click()
+
+
+def create(desk):
+    """A context and a page with a new document in the editor."""
+    context = desk.context()
+    page = context.new_page()
+    page.goto(ORIGIN + "/app/draft")
+    fill_proceeding(page)
+    page.get_by_role("button", name="Save and start a document").click()
+    page.get_by_role("button", name="Continue", exact=True).click()
+    desk.shot(page, "new-document")
+    page.get_by_role("button", name="Review", exact=True).click()
+    desk.shot(page, "review")
+    page.get_by_role("button", name="Create document", exact=True).click()
+    page.locator("#draft-editor").wait_for()
+    desk.document = page.locator("#draft-editor").get_attribute("data-id")
+    editor_ready(page)
+    return context, page
+
+
+def edit(desk):
+    """Type, save, reload, Apply and download."""
+    _, page = create(desk)
+    assert "Synthetic Plaintiff One Inc." in editor_text(page), "the new document has the parties"
+
+    type_text(page, "FIRSTEDIT")
+    save(page)
+    tool(page, "Versions")
+    expect(page.locator("[data-draft-restore='1']")).to_be_visible()
+    # The browser sends the create form again. It opens the same document.
+    page.reload()
+    editor_ready(page)
+    assert page.locator("#draft-editor").get_attribute("data-id") == desk.document, "a reload opens another document"
+    until(page, lambda: "FIRSTEDIT" in editor_text(page), "the saved text is not there after a reload")
+
+    # Apply changes the document and keeps the typed text.
+    page.locator("[name='p.second_parties.0']").fill("Changed Defendant Ltd.")
+    expect(page.locator("#draft-unapplied")).to_be_visible()
+    desk.shot(page, "unapplied")
+    page.locator("#draft-apply").click()
+    expect(page.locator("#draft-unapplied")).to_be_hidden(timeout=60_000)
+    until(page, lambda: "Changed Defendant Ltd." in editor_text(page), "Apply did not change the open document")
+    assert "FIRSTEDIT" in editor_text(page), "Apply keeps the typed text"
+
+    with page.expect_download() as word:
+        page.locator(".draft-menu > summary").click()
+        page.get_by_role("button", name="Download Word", exact=True).click()
+    text = words(Path(word.value.path()).read_bytes())
+    assert "FIRSTEDIT" in text and "Changed Defendant Ltd." in text and word.value.suggested_filename.endswith(".docx")
+    with page.expect_download(timeout=90_000) as pdf:
+        page.locator(".draft-menu > summary").click()
+        page.get_by_role("button", name="Download PDF", exact=True).click()
+    assert Path(pdf.value.path()).read_bytes().startswith(b"%PDF-") and pdf.value.suggested_filename.endswith(".pdf")
+
+
+def restore(desk):
+    """Restore the version from before the first edit, type again, and give the file to Share."""
+    context, page = create(desk)
+    type_text(page, "FIRSTEDIT")
+    save(page)
+    tool(page, "Versions")
+    desk.shot(page, "versions")
+    page.locator("[data-draft-restore]").last.click()
+    expect(page.locator("#draft-message")).to_contain_text("is restored", timeout=60_000)
+    until(page, lambda: "FIRSTEDIT" not in editor_text(page), "the restored text is not in the editor")
+    page.get_by_role("button", name="Close Document details", exact=True).click()
+    type_text(page, "SECONDEDIT")
+    save(page)
+
+    # Share gets the file and keeps its own review step.
+    page.locator(".draft-menu > summary").click()
+    with context.expect_page() as opened:
+        page.get_by_role("button", name="Open Word in Share", exact=True).click()
+    share = opened.value
+    until(share, lambda: share.evaluate("document.getElementById('share-files')?.files.length") == 1, "Share did not get the file")
+    assert share.evaluate("document.getElementById('share-files').files[0].name").endswith(".docx")
+    assert share.locator("#share-publish").is_hidden(), "nothing is published without review"
+    desk.shot(share, "share")
+    share.close()
+
+
+def session(desk):
+    """The session ends with unsaved text."""
+    context, page = create(desk)
+    type_text(page, "LOCKEDEDIT")
+    context.clear_cookies()
+    page.locator("#draft-save").click()
+    expect(page.locator("#draft-locked")).to_be_visible()
+    expect(page.locator("#draft-fields")).to_be_hidden()
+    desk.shot(page, "locked")
+    page.locator("#draft-unlock").click()
+    expect(page.locator("#draft-locked-state")).to_contain_text("not signed in")
+    desk.sign_in(context)
+    page.locator("#draft-unlock").click()
+    expect(page.locator("#draft-locked")).to_be_hidden()
+    expect(page.locator("#draft-state")).to_contain_text(re.compile("^Saved"), timeout=60_000)
+    assert "LOCKEDEDIT" in editor_text(page)
+
+
+def conflict(desk):
+    """Two tabs change one document."""
+    context, page = create(desk)
+    other = context.new_page()
+    open_document(other)
+    editor_ready(other)
+    type_text(other, "OTHERTAB")
+    save(other)
+    type_text(page, "MYTEXT")
+    page.locator("#draft-save").click()
+    expect(page.locator("#draft-conflict")).to_be_visible(timeout=60_000)
+    desk.shot(page, "conflict")
+    page.get_by_role("button", name="Save my text as a new document").click()
+    page.wait_for_url(ORIGIN + "/app/draft/open")
+    editor_ready(page)
+    until(page, lambda: "MYTEXT" in editor_text(page), "the new document does not have the text")
+    assert "OTHERTAB" not in editor_text(page)
+
+
+def looks(desk, size):
+    """The pages fit the window, light and dark."""
+    create(desk)
+    for scheme in ("light", "dark"):
+        context, name = desk.context(size, scheme), f"{size[0]}-{scheme}"
+        page = context.new_page()
+        page.goto(ORIGIN + "/app/draft")
+        desk.fits(page, f"list {name}")
+        buttons = page.get_by_role("button", name=re.compile("^(Open|Delete): "))
+        for box in [button.bounding_box() for button in buttons.all()]:
+            assert box["x"] + box["width"] <= size[0], f"list {name}: a button is outside the window"
+        desk.shot(page, f"list-{name}")
+        page.get_by_role("button", name="New proceeding", exact=True).click()
+        page.wait_for_load_state()
+        desk.fits(page, f"proceeding {name}")
+        desk.shot(page, f"proceeding-{name}")
+        open_document(page)
+        editor_ready(page)
+        page.wait_for_timeout(1500)
+        desk.fits(page, f"editor {name}")
+        opener = page.get_by_role("button", name="Document details" if size[0] < 700 else "Versions", exact=True)
+        expect(opener).to_be_visible()
+        box = page.locator("#wordcraft_canvas").bounding_box()
+        assert box["width"] >= 300 and box["height"] >= 300, f"editor {name}: the document area is {box}"
+        desk.shot(page, f"editor-{name}")
+        context.close()
+
+
+def without_editor(desk):
+    """The program files do not load, for example on an old browser."""
+    create(desk)
+    context = desk.context()
+    context.route("**/app/draft/editor/**", lambda route: route.abort())
+    page = context.new_page()
+    seen = len(desk.problems)
+    open_document(page)
+    expect(page.locator("#draft-failed")).to_be_visible(timeout=EDITOR_WAIT)
+    expect(page.locator("#draft-apply")).to_be_enabled()
+    with page.expect_download() as word:
+        page.locator(".draft-menu > summary").click()
+        page.get_by_role("button", name="Download Word", exact=True).click()
+    assert "Synthetic Plaintiff One Inc." in words(Path(word.value.path()).read_bytes())
+    desk.shot(page, "no-editor")
+    context.close()
+    # The browser reports the files that this check stopped.
+    desk.problems[seen:] = [p for p in desk.problems[seen:] if "/app/draft/editor/" not in p]
+
+
+PARTS = {
+    "edit": edit, "restore": restore, "session": session, "conflict": conflict, "without-editor": without_editor,
+    **{f"looks-{size[0]}": lambda desk, size=size: looks(desk, size) for size in SIZES},
+}
+
+
+def run(part, args):
+    """Runs one part with its own app and browser. Returns the reason if it fails."""
+    started = time.monotonic()
+    port, app_port = free_port(), free_port()
+    with tempfile.TemporaryDirectory(prefix="draft-browser-") as folder:
+        app = subprocess.Popen([args.app_tests, "--ignored", "--exact", "draft::serve_the_browser_test"], stdout=subprocess.DEVNULL,
+                               env=dict(os.environ, DRAFT_BROWSER_EDITOR=str(args.editor_dir.resolve()),
+                                        DRAFT_BROWSER_PROGRAM=str(args.draft_service.resolve()), DRAFT_BROWSER_PORT=str(app_port)))
+        try:
+            for _ in range(100):
+                assert app.poll() is None, "the app stopped before it was ready"
+                try:
+                    socket.create_connection(("127.0.0.1", app_port), timeout=1).close()
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            serve_tls(port, app_port, Path(folder))
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(executable_path=args.chromium, args=[
+                    "--no-sandbox", "--ignore-certificate-errors", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
+                    "--ignore-gpu-blocklist", f"--host-resolver-rules=MAP {HOST}:443 127.0.0.1:{port}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
+                desk = Desk(browser, args.evidence, part)
+                try:
+                    PARTS[part](desk)
+                except Exception:
+                    for number, page in enumerate(page for context in browser.contexts for page in context.pages):
+                        desk.shot(page, f"failed-{number}")
+                    raise
+                browser.close()
+            outside = [a for a in desk.addresses if not a.startswith((ORIGIN, "data:", "blob:"))]
+            assert not outside, f"requests to other places: {outside}"
+            assert not any(desk.document in a for a in desk.addresses), "an address has a document ID"
+            # A refused save answers 401 or 409, and the browser reports each one.
+            unexpected = [p for p in desk.problems if not re.search(r"status of (401|409).*/app/draft/api/", p)]
+            assert not unexpected, "\n".join(unexpected)
+        except Exception:
+            print(f"FAILED - {part}", flush=True)
+            return f"{part}: {traceback.format_exc()}"
+        finally:
+            app.kill()
+            app.wait()
+    print(f"ok - {part} ({time.monotonic() - started:.0f} s)", flush=True)
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for name in ("--app-tests", "--draft-service", "--editor-dir", "--chromium", "--evidence"):
+        parser.add_argument(name, required=True, type=Path)
+    parser.add_argument("--only", nargs="+", choices=PARTS, default=list(PARTS))
+    parser.add_argument("--jobs", type=int, default=3, help="parts at the same time (default: 3)")
+    args = parser.parse_args()
+    args.evidence.mkdir(parents=True, exist_ok=True)
+    with ThreadPoolExecutor(args.jobs) as pool:
+        failed = [reason for reason in pool.map(lambda part: run(part, args), args.only) if reason]
+    if failed:
+        raise SystemExit("\n".join(failed) + f"\nDraft browser test FAILED: {len(failed)} of {len(args.only)} parts")
+    print("Draft browser test PASSED")
+
+
+if __name__ == "__main__":
+    main()

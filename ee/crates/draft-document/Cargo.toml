@@ -1,0 +1,27 @@
+[package]
+name = "linchpin-draft-document"
+version = "0.1.0"
+edition.workspace = true
+license-file = "../../LICENSE"
+rust-version.workspace = true
+publish = false
+description = "Draft: builds the Word file of a court document and applies changed field values (ADR 0026)"
+
+[lib]
+name = "linchpin_draft_document"
+path = "src/lib.rs"
+
+[dependencies]
+craft-docx = { workspace = true }
+craft-wordmodel = { workspace = true }
+linchpin-draft-contract = { path = "../draft-contract" }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true

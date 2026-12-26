@@ -148,44 +148,6 @@ mod private_roots_tests {
     }
 }
 
-#[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Tokens {
-    pub device_id: String,
-    pub access_token: Secret,
-    pub refresh_token: Secret,
-    /// Absolute server expiry; the client also caps its conservative local lifetime.
-    pub access_expires_at: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SessionInfo {
-    pub user_id: String,
-    pub display_name: String,
-    pub device_id: String,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StaffUser {
-    pub user_id: String,
-    pub display_name: String,
-    pub email: String,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct StaffPage {
-    pub users: Vec<StaffUser>,
-    #[serde(deserialize_with = "present_staff_cursor")]
-    pub next_after: Option<String>,
-}
-
-fn present_staff_cursor<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<String>, D::Error> {
-    <Option<String> as serde::Deserialize>::deserialize(deserializer)
-}
-
 /// A short-lived bearer for exactly one audience (ADR 0013). The app holds it
 /// in memory and sends it only to that audience's product, never to Auth.
 #[derive(Debug, serde::Deserialize)]
@@ -279,50 +241,6 @@ impl Transport {
             .tls_config(tls)
             .build();
         Ok(Self { agent: config.into(), server })
-    }
-
-    pub(crate) fn server(&self) -> &Server {
-        &self.server
-    }
-
-    /// A read-only reachability check before opening a browser or callback listener.
-    pub(crate) fn probe(&self, timeout: Duration) -> Result<()> {
-        let response = self
-            .agent
-            .head(self.server.endpoint("auth.js").as_str())
-            .config()
-            .timeout_global(Some(timeout.min(CALL_TIMEOUT)))
-            .build()
-            .call()
-            .map_err(|error| map_transport(&error))?;
-        match response.status().as_u16() {
-            200 => Ok(()),
-            502..=504 => Err(Error::Unavailable),
-            _ => Err(Error::Protocol),
-        }
-    }
-
-    pub(crate) fn post<T: serde::de::DeserializeOwned>(&self, path: &str, body: &serde_json::Value) -> Result<Option<T>> {
-        self.post_with_timeout(path, body, CALL_TIMEOUT)
-    }
-
-    pub(crate) fn post_with_timeout<T: serde::de::DeserializeOwned>(
-        &self,
-        path: &str,
-        body: &serde_json::Value,
-        timeout: Duration,
-    ) -> Result<Option<T>> {
-        let bytes = zeroize::Zeroizing::new(serde_json::to_vec(body).map_err(|_| Error::Protocol)?);
-        let response = self
-            .agent
-            .post(self.server.endpoint(path).as_str())
-            .header("Content-Type", "application/json")
-            .config()
-            .timeout_global(Some(timeout.min(CALL_TIMEOUT)))
-            .build()
-            .send(&bytes[..])
-            .map_err(|e| map_transport(&e))?;
-        answer(response)
     }
 
     pub(crate) fn product_plan(
@@ -477,40 +395,32 @@ impl Transport {
         answer(response)
     }
 
-    pub(crate) fn delegate(&self, access: &Secret, audience: &str) -> Result<Delegated> {
-        let bearer = zeroize::Zeroizing::new(format!("Bearer {}", access.expose()));
-        let body = zeroize::Zeroizing::new(serde_json::to_vec(&serde_json::json!({ "audience": audience })).map_err(|_| Error::Protocol)?);
+    /// `POST /internal/v1/draft/linked-owners` with the Draft service credential.
+    pub(crate) fn draft_linked_owners<T: serde::de::DeserializeOwned>(
+        &self,
+        credential: &Secret,
+        product_installation_id: &str,
+        subject: &Secret,
+    ) -> Result<Option<T>> {
+        let bytes = zeroize::Zeroizing::new(
+            serde_json::to_vec(&serde_json::json!({
+                "product_installation_id": product_installation_id,
+                "subject_token": subject.expose(),
+            }))
+            .map_err(|_| Error::Protocol)?,
+        );
+        let bearer = zeroize::Zeroizing::new(format!("Bearer {}", credential.expose()));
         let response = self
             .agent
-            .post(self.server.endpoint("native/delegate").as_str())
+            .post(self.server.endpoint("internal/v1/draft/linked-owners").as_str())
             .header("Content-Type", "application/json")
             .header("Authorization", bearer.as_str())
-            .send(&body[..])
+            .config()
+            .timeout_global(Some(CALL_TIMEOUT))
+            .build()
+            .send(&bytes[..])
             .map_err(|e| map_transport(&e))?;
-        answer(response)?.ok_or(Error::Protocol)
-    }
-
-    pub(crate) fn session(&self, access: &Secret) -> Result<SessionInfo> {
-        let bearer = zeroize::Zeroizing::new(format!("Bearer {}", access.expose()));
-        let response = self
-            .agent
-            .get(self.server.endpoint("native/session").as_str())
-            .header("Authorization", bearer.as_str())
-            .call()
-            .map_err(|e| map_transport(&e))?;
-        answer(response)?.ok_or(Error::Protocol)
-    }
-
-    pub(crate) fn staff_page(&self, access: &Secret, after: &str) -> Result<StaffPage> {
-        let bearer = zeroize::Zeroizing::new(format!("Bearer {}", access.expose()));
-        let response = self
-            .agent
-            .get(self.server.endpoint("native/admin/users").as_str())
-            .query("after", after)
-            .header("Authorization", bearer.as_str())
-            .call()
-            .map_err(|e| map_transport(&e))?;
-        answer(response)?.ok_or(Error::Protocol)
+        answer(response)
     }
 }
 
@@ -534,6 +444,7 @@ pub fn map_status(status: u16, body: &[u8]) -> Error {
         Some("last_active_admin") if status == 409 => Error::LastActiveAdmin,
         Some("email_in_use") if status == 409 => Error::Conflict("email_in_use"),
         Some("staff_limit_reached") if status == 409 => Error::Conflict("staff_limit_reached"),
+        Some("draft_link_limit_reached") if status == 409 => Error::Conflict("draft_link_limit_reached"),
         Some("recovery_not_ready") if status == 409 => Error::Conflict("recovery_not_ready"),
         Some("admin_required") if status == 403 => Error::Denied,
         Some("account_disabled") => Error::AccountDisabled,
@@ -554,8 +465,67 @@ fn map_transport(e: &ureq::Error) -> Error {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::thread::{self, JoinHandle};
+    use std::time::Instant;
+
+    // Synthetic HTTP fixtures only; production Server parsing and TLS stay unchanged.
+    pub(crate) fn loopback() -> (Transport, TcpListener) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server = Server(Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap());
+        let config = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).timeout_global(Some(Duration::from_secs(2))).build();
+        (Transport { server, agent: config.into() }, listener)
+    }
+
+    pub(crate) fn respond(
+        listener: TcpListener,
+        status: u16,
+        reply: impl FnOnce(&serde_json::Value) -> String + Send + 'static,
+    ) -> JoinHandle<(String, serde_json::Value)> {
+        thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+                    Err(e) => panic!("fixture did not receive a request: {e}"),
+                }
+            };
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut head = String::new();
+            let mut length = None;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = Some(value.trim().parse::<usize>().unwrap());
+                }
+                head.push_str(&line);
+            }
+            let length = length.unwrap();
+            assert!(length < 16 * 1024);
+            let mut bytes = vec![0; length];
+            reader.read_exact(&mut bytes).unwrap();
+            let body = serde_json::from_slice(&bytes).unwrap();
+            let response = reply(&body);
+            write!(
+                stream,
+                "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                response.len()
+            )
+            .unwrap();
+            (head, body)
+        })
+    }
 
     #[test]
     fn module_aware_appends_capability_query() {

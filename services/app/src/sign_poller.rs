@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::{
-    firm_sign::{ArtifactKind, EnvelopeState, FirmError, FirmForward, SignerStatus},
+    firm_sign::{ArtifactKind, EnvelopeState, FirmError, FirmForward, Settled, SignerStatus},
     sign_drafts::{
         DraftStore, LedgerKind, LedgerOutcome, LedgerSlot, SendSnapshot, SignerProgress, SignerState, SubmissionOutcome, SubmissionStatus,
     },
@@ -22,6 +22,10 @@ fn now_utc() -> chrono::DateTime<chrono::Utc> {
 }
 
 pub fn poll_once(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, mail: &Arc<dyn MailTransport>) -> (usize, usize, usize, usize) {
+    // While mail is off nothing moves: an attempt would use up its one ledger entry.
+    if !mail.is_on() {
+        return (0, 0, 0, 0);
+    }
     let active = match drafts.active_submissions() {
         Ok(v) => v,
         Err(e) => {
@@ -55,31 +59,26 @@ fn poll_submission(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, mail: 
     let snapshot = snapshot.clone();
     let request_id = sub.request_id.clone();
     match sub.status {
-        SubmissionStatus::OutcomeUnknown => poll_outcome_unknown(drafts, firm, id, &draft.owner, &request_id, sub.body_hash),
+        SubmissionStatus::OutcomeUnknown => {
+            poll_outcome_unknown(drafts, firm, id, &draft.owner, &request_id, sub.body_hash);
+            Ok((0, 0))
+        }
         SubmissionStatus::Accepted | SubmissionStatus::InProgress => poll_in_progress(drafts, firm, mail, id, &draft.owner, &request_id, &snapshot),
         SubmissionStatus::Completed => poll_completed(drafts, firm, mail, id, &draft.owner, &request_id, &snapshot),
         _ => Ok((0, 0)),
     }
 }
 
-fn poll_outcome_unknown(
-    drafts: &Arc<DraftStore>,
-    firm: &Arc<dyn FirmForward>,
-    id: &str,
-    owner: &str,
-    request_id: &str,
-    body_hash: [u8; 32],
-) -> Result<(usize, usize), ()> {
-    let reply = match firm.send(crate::firm_sign::Request {
+fn poll_outcome_unknown(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, id: &str, owner: &str, request_id: &str, body_hash: [u8; 32]) {
+    let Ok(reply) = firm.send(crate::firm_sign::Request {
         method: crate::firm_sign::Method::Get,
         submission_id: request_id,
         user_id: owner,
         body: &[],
         owner_id: None,
         actor_id: None,
-    }) {
-        Ok(r) => r,
-        Err(_) => return Ok((0, 0)),
+    }) else {
+        return;
     };
     #[derive(serde::Deserialize)]
     struct Wire {
@@ -88,34 +87,17 @@ fn poll_outcome_unknown(
         status: Option<String>,
         reason: Option<String>,
     }
-    let Ok(wire) = serde_json::from_slice::<Wire>(&reply.body) else { return Ok((0, 0)) };
+    let Ok(wire) = serde_json::from_slice::<Wire>(&reply.body) else { return };
     let hash: String = body_hash.iter().map(|n| format!("{n:02x}")).collect();
     if wire.request_id.as_deref() != Some(request_id) || wire.snapshot_sha256.as_deref() != Some(hash.as_str()) {
-        return Ok((0, 0));
+        return;
     }
-    let outcome = match (reply.status, wire.status.as_deref(), wire.reason.as_deref()) {
-        (200, Some("send_accepted"), Some("")) => Some(SubmissionOutcome::Accepted { request_id: request_id.to_owned(), body_hash }),
-        (429, Some("rejected"), Some("allowance_exhausted")) => Some(SubmissionOutcome::Rejected),
-        (
-            400 | 409 | 413 | 415,
-            Some("rejected"),
-            Some(
-                "invalid_request"
-                | "invalid_package"
-                | "not_canonical"
-                | "invalid_pdf"
-                | "pdf_hash_mismatch"
-                | "pdf_too_large"
-                | "destination_mismatch"
-                | "unsupported_media_type",
-            ),
-        ) => Some(SubmissionOutcome::Rejected),
-        _ => None,
+    let outcome = match crate::firm_sign::settled(reply.status, wire.status.as_deref(), wire.reason.as_deref()) {
+        Some(Settled::Accepted) => SubmissionOutcome::Accepted { request_id: request_id.to_owned(), body_hash },
+        Some(Settled::AllowanceExhausted | Settled::Rejected) => SubmissionOutcome::Rejected,
+        None => return,
     };
-    if let Some(outcome) = outcome {
-        let _ = drafts.resolve_submission(id, owner, request_id, outcome);
-    }
-    Ok((0, 0))
+    let _ = drafts.resolve_submission(id, owner, request_id, outcome);
 }
 
 fn ledger_has(drafts: &DraftStore, id: &str, kind: LedgerKind, slot: LedgerSlot) -> bool {
@@ -192,11 +174,8 @@ fn poll_in_progress(
         if ledger_has(drafts, id, LedgerKind::Invitation, slot) {
             continue;
         }
-        let link = match firm.recipient_link(request_id, owner, r.id) {
-            Ok(l) => l,
-            Err(FirmError::NotYourTurn) => continue,
-            Err(_) => continue,
-        };
+        // An error includes "not this signer's turn yet"; the next poll tries again.
+        let Ok(link) = firm.recipient_link(request_id, owner, r.id) else { continue };
         if drafts.reserve_ledger_entry(id, owner, request_id, LedgerKind::Invitation, slot).is_err() {
             continue;
         }
@@ -455,8 +434,12 @@ mod tests {
     #[derive(Default)]
     struct FakeMail {
         sent: std::sync::Mutex<Vec<(String, String)>>,
+        off: std::sync::atomic::AtomicBool,
     }
     impl MailTransport for FakeMail {
+        fn is_on(&self) -> bool {
+            !self.off.load(std::sync::atomic::Ordering::Relaxed)
+        }
         fn deliver(&self, recipient: &str, message: &str) -> Result<(), MailError> {
             self.sent.lock().unwrap().push((recipient.to_owned(), message.to_owned()));
             Ok(())
@@ -512,6 +495,20 @@ mod tests {
         let entries = ledger(&store, &id);
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().all(|(_, _, o)| *o == Some(LedgerOutcome::Accepted)));
+    }
+
+    #[test]
+    fn invitations_wait_while_mail_is_off_and_go_out_when_it_is_on() {
+        let store = test_store();
+        let (id, _rid) = accepted(&store, &[("Signer One", "one@example.test")]);
+        let signers = vec![(11, "one@example.test", 1, SignerStatus::Pending)];
+        let firm = Arc::new(FakeFirm::new(ext(EnvelopeState::InProgress, SigningOrder::Sequential, signers)));
+        let mail = Arc::new(FakeMail { off: true.into(), ..Default::default() });
+        poll(&store, &firm, &mail);
+        assert!(ledger(&store, &id).is_empty(), "no attempt is used while mail is off");
+        mail.off.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(poll(&store, &firm, &mail).1, 1);
+        assert_eq!(mail.sent.lock().unwrap()[0].0, "one@example.test");
     }
 
     #[test]

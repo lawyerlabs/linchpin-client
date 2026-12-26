@@ -1,0 +1,128 @@
+# Test stack with the images built from dev. Synthetic data only. See DEV.md.
+# Apply after compose.yaml; dev-setup.py writes the .env that does this.
+x-dev: &dev
+  pull_policy: missing
+  user: "${RUN_UID:?set RUN_UID}:${RUN_GID:?set RUN_GID}"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp]
+  restart: unless-stopped
+  network_mode: service:edge
+
+x-health: &health
+  interval: 5s
+  timeout: 3s
+  retries: 12
+
+services:
+  edge:
+    pull_policy: missing
+    ports:
+      - "127.0.0.1:${MAIL_HOST_PORT:?set MAIL_HOST_PORT}:8025"
+    extra_hosts:
+      # The plugin service calls the CanLII backend by the name in its certificate.
+      - "${CANLII_TLS_NAME:?set CANLII_TLS_NAME}:127.0.0.1"
+      # Blocks every live CanLII call. Remove it only with approval for live calls.
+      - "api.canlii.org:127.0.0.1"
+    volumes:
+      - ./edge.dev.conf:/etc/linchpin-edge.d/dev.conf:ro
+      - ./canlii-tls:/instance/canlii-tls:ro
+
+  mail:
+    <<: *dev
+    image: axllent/mailpit@sha256:e22dce5b36f93c77082e204a3942fb6b283b7896e057458400a4c88344c3df68
+    environment:
+      MP_SMTP_BIND_ADDR: 127.0.0.1:1025
+      MP_DATABASE: /tmp/mailpit.db
+      MP_DISABLE_VERSION_CHECK: "true"
+
+  auth:
+    image: ghcr.io/lawyerlabs/linchpin-dev/auth:${LINCHPIN_DEV_TAG:-dev}
+    pull_policy: missing
+    volumes:
+      # Only Auth can change the mail setting.
+      - ./mail-config:/instance/mail
+    healthcheck:
+      <<: *health
+      test: [CMD, bash, -c, "</dev/tcp/127.0.0.1/8080 && </dev/tcp/127.0.0.1/8443"]
+
+  plugins:
+    <<: *dev
+    image: ghcr.io/lawyerlabs/linchpin-dev/plugins:${LINCHPIN_DEV_TAG:-dev}
+    command: [/instance/config/plugins.json]
+    depends_on:
+      auth: {condition: service_healthy}
+    volumes:
+      - ./plugins-config:/instance/config:ro
+      - ./plugins-state:/instance/state
+      - ./plugins-vault-key:/instance/vault-key
+      - canlii-key:/instance/canlii-key
+      - ./canlii-token:/instance/canlii-token:ro
+      - ./draft-package:/instance/draft-package:ro
+    healthcheck:
+      <<: *health
+      test: [CMD, bash, -c, "</dev/tcp/127.0.0.1/8784"]
+
+  draft:
+    <<: *dev
+    image: ghcr.io/lawyerlabs/linchpin-dev/draft:${LINCHPIN_DEV_TAG:-dev}
+    command: [/instance/config/draft.json]
+    # Apply runs in a child process. Both share this limit.
+    mem_limit: 2g
+    depends_on:
+      auth: {condition: service_healthy}
+      plugins: {condition: service_healthy}
+    volumes:
+      - ./draft-config:/instance/config:ro
+      - ./draft-state:/instance/state
+    healthcheck:
+      <<: *health
+      test: [CMD, bash, -c, "</dev/tcp/127.0.0.1/8098"]
+
+  # The key folder is read-only here. Only the plugin service writes to it.
+  canlii:
+    <<: *dev
+    # linchpin-stack accepts only a digest here. See RELEASE.md.
+    image: ${LINCHPIN_CANLII_IMAGE:-ghcr.io/lawyerlabs/linchpin-dev/canlii:${LINCHPIN_DEV_TAG:-dev}}
+    environment:
+      CANLII_LISTEN: 127.0.0.1:18444
+      CANLII_API_KEY_FILE: /run/plugin-keys/canlii
+      CANLII_BACKEND_TOKEN_FILE: /run/plugin-token/token
+    volumes:
+      - canlii-key:/run/plugin-keys:ro
+      - ./canlii-token:/run/plugin-token:ro
+    healthcheck:
+      <<: *health
+      test: [CMD, bash, -c, "</dev/tcp/127.0.0.1/18444"]
+
+  app:
+    image: ghcr.io/lawyerlabs/linchpin-dev/app:${LINCHPIN_DEV_TAG:-dev}
+    pull_policy: missing
+    volumes:
+      - ./mail-config:/instance/mail:ro
+    depends_on:
+      auth: {condition: service_healthy}
+      plugins: {condition: service_healthy}
+      draft: {condition: service_healthy}
+    healthcheck:
+      <<: *health
+      test: [CMD, bash, -c, "</dev/tcp/127.0.0.1/7000"]
+
+  init:
+    image: ghcr.io/lawyerlabs/linchpin-dev/auth:${LINCHPIN_DEV_TAG:-dev}
+    pull_policy: missing
+
+  admin-link:
+    image: ghcr.io/lawyerlabs/linchpin-dev/auth:${LINCHPIN_DEV_TAG:-dev}
+    pull_policy: missing
+    volumes:
+      - ./mail-config:/instance/mail:ro
+
+volumes:
+  # The plain-text copy of the CanLII key. It is in memory only, and the plugin service writes it again at each start.
+  canlii-key:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=1m,mode=0700,uid=${RUN_UID},gid=${RUN_GID}"

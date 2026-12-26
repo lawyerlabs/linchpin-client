@@ -604,6 +604,12 @@ mod windows {
             }
             Err(_) => return outcome(StepResult::Failed, "Setup could not read the approved release file."),
         };
+        if !release.windows_can_start() {
+            return outcome(
+                StepResult::Failed,
+                "The release is verified, but this Setup cannot start its plugin service. Nothing was changed. Use a newer Setup.",
+            );
+        }
         if wslc::validate_companion_metadata(&release, &executable.with_file_name("release-images")).is_err() {
             return outcome(
                 StepResult::Failed,

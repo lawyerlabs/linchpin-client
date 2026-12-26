@@ -1,0 +1,520 @@
+{
+  "template": {
+    "slug": "on-court-notice-of-application",
+    "name": "Notice of Application",
+    "description": "Ontario court document: Notice of Application.",
+    "matter_type_code": "21",
+    "review_status": "unreviewed",
+    "metadata": {
+      "schema": "court-template/v1",
+      "template_version": 2,
+      "document_type": "notice_of_application",
+      "title": "NOTICE OF APPLICATION",
+      "court_level": "onsc",
+      "form": {
+        "number": "14E",
+        "version_date": "2020-09-01",
+        "source_url": "https://ontariocourtforms.on.ca/static/media/uploads/courtforms/civil/14e/rcp-e-14e-0920.docx"
+      },
+      "layout_parts": [
+        "court_heading",
+        "body",
+        "signature_block",
+        "backsheet"
+      ],
+      "numbering": "section",
+      "shared": {
+        "uses": [],
+        "requires": [],
+        "fixed": {
+          "proceeding_type": "application"
+        }
+      },
+      "inputs": [
+        {
+          "key": "hearing_method",
+          "type": "choice",
+          "label": "How will the application be heard?",
+          "group": "Hearing",
+          "required": true,
+          "options": [
+            {
+              "id": "in_person",
+              "label": "In person"
+            },
+            {
+              "id": "telephone",
+              "label": "By telephone conference"
+            },
+            {
+              "id": "video",
+              "label": "By video conference"
+            }
+          ]
+        },
+        {
+          "key": "hearing_timing",
+          "type": "choice",
+          "label": "When is the hearing?",
+          "group": "Hearing",
+          "required": true,
+          "options": [
+            {
+              "id": "set_date",
+              "label": "Date and time set"
+            },
+            {
+              "id": "registrar",
+              "label": "Day to be set by the registrar"
+            }
+          ]
+        },
+        {
+          "key": "hearing_date",
+          "type": "date",
+          "label": "Hearing date",
+          "group": "Hearing",
+          "required": false
+        },
+        {
+          "key": "hearing_time",
+          "type": "time",
+          "label": "Hearing time",
+          "group": "Hearing",
+          "required": false
+        },
+        {
+          "key": "hearing_location",
+          "type": "lines",
+          "label": "Hearing location",
+          "group": "Hearing",
+          "required": false
+        },
+        {
+          "key": "telephone_details",
+          "type": "lines",
+          "label": "Telephone number and access code",
+          "group": "Hearing",
+          "required": false
+        },
+        {
+          "key": "video_details",
+          "type": "lines",
+          "label": "Video link and access code",
+          "group": "Hearing",
+          "required": false
+        },
+        {
+          "key": "service_email",
+          "type": "text",
+          "label": "Service email",
+          "group": "Service by email",
+          "required": false
+        },
+        {
+          "key": "service_recipient",
+          "type": "text",
+          "label": "Service recipient",
+          "group": "Service by email",
+          "required": false
+        },
+        {
+          "key": "deponent_name",
+          "type": "text",
+          "label": "Deponent name",
+          "group": "Evidence",
+          "required": true
+        },
+        {
+          "key": "affidavit_date",
+          "type": "date",
+          "label": "Affidavit date",
+          "group": "Evidence",
+          "required": true
+        },
+        {
+          "key": "court_office_address",
+          "type": "lines",
+          "label": "Address of court office",
+          "group": "Court office",
+          "required": false,
+          "help": "Leave empty to write it by hand."
+        }
+      ],
+      "review": null
+    }
+  },
+  "blocks": [
+    {
+      "slug": "on-court-notice-of-application-to-respondent",
+      "kind": "paragraph",
+      "text": "TO THE RESPONDENT",
+      "include": "always",
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-notice-of-application-b002",
+      "kind": "paragraph",
+      "text": "A LEGAL PROCEEDING HAS BEEN COMMENCED by the Applicant. The claim made by the Applicant appears on the following page.",
+      "include": "always",
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-notice-of-application-b003",
+      "kind": "paragraph",
+      "text": "THIS APPLICATION will come on for a hearing",
+      "include": "always",
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-notice-of-application-hearing-in-person",
+      "kind": "paragraph",
+      "text": "in person",
+      "include": {
+        "when": {
+          "hearing_method": [
+            "in_person"
+          ]
+        }
+      },
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-notice-of-application-hearing-telephone",
+      "kind": "paragraph",
+      "text": "by telephone conference",
+      "include": {
+        "when": {
+          "hearing_method": [
+            "telephone"
+          ]
+        }
+      },
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-notice-of-application-hearing-video",
+      "kind": "paragraph",
+      "text": "by video conference",
+      "include": {
+        "when": {
+          "hearing_method": [
+            "video"
+          ]
+        }
+      },
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-notice-of-application-hearing-location",
+      "kind": "paragraph",
+      "text": "at the following location: {{hearing_location}}",
+      "include": {
+        "when": {
+          "hearing_method": [
+            "in_person"
+          ]
+        }
+      },
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-notice-of-application-hearing-location-telephone",
+      "kind": "paragraph",
+      "text": "at the following location: {{telephone_details}}",
+      "include": {
+        "when": {
+          "hearing_method": [
+            "telephone"
+          ]
+        }
+      },
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-notice-of-application-hearing-location-video",
+      "kind": "paragraph",
+      "text": "at the following location: {{video_details}}",
+      "include": {
+        "when": {
+          "hearing_method": [
+            "video"
+          ]
+        }
+      },
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-notice-of-application-hearing-set-date",
+      "kind": "paragraph",
+      "text": "on {{hearing_date}} at {{hearing_time}}",
+      "include": {
+        "when": {
+          "hearing_timing": [
+            "set_date"
+          ]
+        }
+      },
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-notice-of-application-hearing-registrar",
+      "kind": "paragraph",
+      "text": "on a day to be set by the registrar.",
+      "include": {
+        "when": {
+          "hearing_timing": [
+            "registrar"
+          ]
+        }
+      },
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-notice-of-application-b006",
+      "kind": "paragraph",
+      "text": "IF YOU WISH TO OPPOSE THIS APPLICATION, to receive notice of any step in the application or to be served with any documents in the application, you or an Ontario lawyer acting for you must forthwith prepare a notice of appearance in Form 38A prescribed by the Rules of Civil Procedure, serve it on the Applicant’s lawyer or, where the Applicant does not have a lawyer, serve it on the Applicant, and file it, with proof of service, in this court office, and you or your lawyer must appear at the hearing.",
+      "include": "always",
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-notice-of-application-b007",
+      "kind": "paragraph",
+      "text": "IF YOU WISH TO PRESENT AFFIDAVIT OR OTHER DOCUMENTARY EVIDENCE TO THE COURT OR TO EXAMINE OR CROSS-EXAMINE WITNESSES ON THE APPLICATION, you or your lawyer must, in addition to serving your notice of appearance, serve a copy of the evidence on the Applicant’s lawyer or, where the Applicant does not have a lawyer, serve it on the Applicant, and file it, with proof of service, in the court office where the application is to be heard as soon as possible, but at least four days before the hearing.",
+      "include": "always",
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-notice-of-application-b008",
+      "kind": "paragraph",
+      "text": "IF YOU FAIL TO APPEAR AT THE HEARING, JUDGMENT MAY BE GIVEN IN YOUR ABSENCE AND WITHOUT FURTHER NOTICE TO YOU. IF YOU WISH TO OPPOSE THIS APPLICATION BUT ARE UNABLE TO PAY LEGAL FEES, LEGAL AID MAY BE AVAILABLE TO YOU BY CONTACTING A LOCAL LEGAL AID OFFICE.",
+      "include": "always",
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-notice-of-application-issued-by",
+      "kind": "paragraph",
+      "text": "Date __________________________ Issued by __________________________",
+      "locked": true,
+      "include": "always",
+      "numbered": false
+    },
+    {
+      "slug": "on-court-notice-of-application-issued-registrar",
+      "kind": "paragraph",
+      "text": "Local registrar",
+      "locked": true,
+      "include": "always",
+      "numbered": false
+    },
+    {
+      "slug": "on-court-notice-of-application-issued-court-office",
+      "kind": "paragraph",
+      "text": "Address of court office: {{court_office_address}}",
+      "locked": true,
+      "include": "always",
+      "numbered": false
+    },
+    {
+      "slug": "on-court-notice-of-application-b009",
+      "kind": "heading",
+      "text": "APPLICATION",
+      "include": "suggested",
+      "level": 1,
+      "locked": false
+    },
+    {
+      "slug": "on-court-notice-of-application-b010",
+      "kind": "paragraph",
+      "text": "The Applicant makes application for:",
+      "include": "always",
+      "numbered": true,
+      "locked": true,
+      "level": 1
+    },
+    {
+      "slug": "on-court-notice-of-application-relief-prompt",
+      "kind": "prompt",
+      "text": "State each item of relief sought, in numbered paragraphs.",
+      "include": "always",
+      "numbered": true,
+      "level": 2
+    },
+    {
+      "slug": "on-court-notice-of-application-b011",
+      "kind": "paragraph",
+      "text": "If necessary, an Order declaring service on the Respondents of any notice of application, application record, report, pleading, factum, draft order, summons, subpoena, document or other material in these proceedings (collectively, \"Served Materials\") may be effected by email to {{service_email}} of {{service_recipient}};",
+      "include": "optional",
+      "numbered": true,
+      "locked": false,
+      "level": 2
+    },
+    {
+      "slug": "on-court-notice-of-application-b012",
+      "kind": "paragraph",
+      "text": "An Order that any service of the Served Materials by email shall be effective on the date such service is effective pursuant to the terms of the Rules of Civil Procedure, as applicable, and where not so provided for therein, the next business day following sending of such;",
+      "include": "optional",
+      "numbered": true,
+      "locked": false,
+      "level": 2
+    },
+    {
+      "slug": "on-court-notice-of-application-b013",
+      "kind": "paragraph",
+      "text": "If necessary, an Order abridging the time for service of the Notice of Application and Application Record such that the Application is properly returnable on the date the Application is heard and dispensing with further service;",
+      "include": "suggested",
+      "numbered": true,
+      "locked": false,
+      "level": 2
+    },
+    {
+      "slug": "on-court-notice-of-application-b014",
+      "kind": "prompt",
+      "text": "Write this paragraph.",
+      "include": "suggested",
+      "numbered": true,
+      "level": 2
+    },
+    {
+      "slug": "on-court-notice-of-application-b015",
+      "kind": "paragraph",
+      "text": "the costs of this proceeding, plus all applicable taxes; and",
+      "include": "suggested",
+      "numbered": true,
+      "locked": false,
+      "level": 2
+    },
+    {
+      "slug": "on-court-notice-of-application-b016",
+      "kind": "paragraph",
+      "text": "such further and other Relief as to this Honourable Court may seem just.",
+      "include": "suggested",
+      "numbered": true,
+      "locked": false,
+      "level": 2
+    },
+    {
+      "slug": "on-court-notice-of-application-b017",
+      "kind": "heading",
+      "text": "The grounds for the application are:",
+      "include": "suggested",
+      "level": 1,
+      "locked": false
+    },
+    {
+      "slug": "on-court-notice-of-application-b018",
+      "kind": "heading",
+      "text": "The Parties",
+      "include": "suggested",
+      "level": 1,
+      "locked": false
+    },
+    {
+      "slug": "on-court-notice-of-application-b019",
+      "kind": "prompt",
+      "text": "Write this paragraph.",
+      "include": "suggested",
+      "numbered": true,
+      "level": 2
+    },
+    {
+      "slug": "on-court-notice-of-application-b020",
+      "kind": "heading",
+      "text": "The Nature of The Case",
+      "include": "suggested",
+      "level": 1,
+      "locked": false
+    },
+    {
+      "slug": "on-court-notice-of-application-b021",
+      "kind": "prompt",
+      "text": "Write this paragraph.",
+      "include": "suggested",
+      "numbered": true,
+      "level": 2
+    },
+    {
+      "slug": "on-court-notice-of-application-b022",
+      "kind": "heading",
+      "text": "Relief Sought",
+      "include": "suggested",
+      "level": 1,
+      "locked": false
+    },
+    {
+      "slug": "on-court-notice-of-application-b023",
+      "kind": "prompt",
+      "text": "Write this paragraph.",
+      "include": "suggested",
+      "numbered": true,
+      "level": 2
+    },
+    {
+      "slug": "on-court-notice-of-application-b024",
+      "kind": "prompt",
+      "text": "State the rules relied on for this application.",
+      "include": "suggested",
+      "numbered": true,
+      "level": 2
+    },
+    {
+      "slug": "on-court-notice-of-application-b025",
+      "kind": "paragraph",
+      "text": "Such further and other grounds as the lawyers may advise.",
+      "include": "suggested",
+      "numbered": true,
+      "locked": false,
+      "level": 2
+    },
+    {
+      "slug": "on-court-notice-of-application-b026",
+      "kind": "paragraph",
+      "text": "The following documentary evidence will be used at the hearing of the application:",
+      "include": "suggested",
+      "numbered": true,
+      "locked": false,
+      "level": 1
+    },
+    {
+      "slug": "on-court-notice-of-application-b027",
+      "kind": "paragraph",
+      "text": "The affidavit of {{deponent_name}}, dated {{affidavit_date}};",
+      "include": "suggested",
+      "numbered": true,
+      "locked": false,
+      "level": 2
+    },
+    {
+      "slug": "on-court-notice-of-application-b028",
+      "kind": "paragraph",
+      "text": "Such further and other evidence as the lawyers may advise and this Honourable Court may permit.",
+      "include": "suggested",
+      "numbered": true,
+      "locked": false,
+      "level": 2
+    },
+    {
+      "slug": "on-court-notice-of-application-rule17-prompt",
+      "kind": "prompt",
+      "text": "State the facts, and the specific provisions of Rule 17, relied on in support of service outside Ontario without a court order.",
+      "include": "optional",
+      "numbered": true,
+      "level": 1,
+      "label": "Service outside Ontario"
+    }
+  ]
+}

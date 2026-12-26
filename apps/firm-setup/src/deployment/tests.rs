@@ -1,12 +1,13 @@
 use super::*;
+use crate::release::{IMAGE_ROLES, IMAGE_ROLES_V4};
 
 fn images() -> Vec<ImageInput<'static>> {
-    ROLES.iter().map(|role| ImageInput { role, reference: format!("ghcr.io/lawyerlabs/linchpin/{role}@sha256:{}", "a".repeat(64)) }).collect()
+    IMAGE_ROLES.iter().map(|role| ImageInput { role, reference: format!("ghcr.io/lawyerlabs/linchpin/{role}@sha256:{}", "a".repeat(64)) }).collect()
 }
 
 #[test]
 fn exact_signed_roles_map_to_fixed_services_without_hosted_signing() {
-    let artifact = propose(&images(), r"C:\Linchpin\Data", r"D:\Backups").unwrap();
+    let artifact = propose(&images(), &IMAGE_ROLES, r"C:\Linchpin\Data", r"D:\Backups").unwrap();
     assert_eq!(artifact.services().len(), 7);
     let staff = artifact.services().iter().find(|s| s.name() == "tailscale-staff").unwrap();
     let recipient = artifact.services().iter().find(|s| s.name() == "tailscale-recipient").unwrap();
@@ -26,7 +27,7 @@ fn exact_signed_roles_map_to_fixed_services_without_hosted_signing() {
 #[test]
 fn invalid_role_sets_and_image_references_fail_closed() {
     let good = images();
-    let check = |images: &[ImageInput<'_>]| propose(images, r"C:\Linchpin\Data", r"D:\Backups").is_err();
+    let check = |images: &[ImageInput<'_>]| propose(images, &IMAGE_ROLES, r"C:\Linchpin\Data", r"D:\Backups").is_err();
     assert!(check(&good[..5]));
     let mut bad = images();
     bad.push(ImageInput { role: "signing", reference: good[0].reference.clone() });
@@ -51,7 +52,7 @@ fn invalid_role_sets_and_image_references_fail_closed() {
 
 #[test]
 fn host_roots_are_explicit_and_separate() {
-    let reject = |data, backup| propose(&images(), data, backup).is_err();
+    let reject = |data, backup| propose(&images(), &IMAGE_ROLES, data, backup).is_err();
     assert!(reject("relative", r"D:\Backups"));
     assert!(reject(r"C:\Data\..\Secrets", r"D:\Backups"));
     assert!(reject(r"C:\Data", r"c:\data\backup"));
@@ -60,7 +61,27 @@ fn host_roots_are_explicit_and_separate() {
     for path in [r"C:\Data.", r"C:\Data:stream", r"C:\CON", r"C:\a\\b", r"C:\data\."] {
         assert!(reject(path, r"D:\Backups"));
     }
-    let artifact = propose(&images(), r"C:\Data", r"C:\Database").unwrap();
+    let artifact = propose(&images(), &IMAGE_ROLES, r"C:\Data", r"C:\Database").unwrap();
     assert!(artifact.mounts().iter().any(|m| m.host() == r"C:\Data\auth"));
     assert!(artifact.mounts().iter().any(|m| m.host() == r"C:\Database"));
+}
+
+#[test]
+fn schema_4_roles_add_the_plugins_and_draft_services_and_mounts() {
+    let mut images = images();
+    for role in ["plugins", "draft"] {
+        images.push(ImageInput { role, reference: format!("ghcr.io/lawyerlabs/linchpin/{role}@sha256:{}", "a".repeat(64)) });
+    }
+    let artifact = propose(&images, &IMAGE_ROLES_V4, r"C:\Linchpin\Data", r"D:\Backups").unwrap();
+    assert_eq!(artifact.services().len(), 9);
+    for name in ["plugins", "draft"] {
+        let service = artifact.services().iter().find(|s| s.name() == name).unwrap();
+        assert_eq!(service.role(), name);
+        assert_eq!(service.network(), Network::StaffNamespace);
+        assert_eq!(service.health(), Health::Unavailable);
+        assert!(artifact.mounts().iter().any(|m| m.service() == name
+            && m.host() == format!(r"C:\Linchpin\Data\{name}")
+            && m.container() == format!("/var/lib/linchpin/{name}")
+            && !m.read_only()));
+    }
 }

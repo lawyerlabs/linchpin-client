@@ -1,0 +1,180 @@
+LINCHPIN STAFF APP - PILOT @VERSION@
+
+This is a pilot. Use it only with test data. It has no update tool yet.
+
+YOU NEED
+  - Linux: Docker Engine with Docker Compose 2.24.4 or newer. If Docker asks
+    for permission, put "sudo" before each command.
+    Windows: WSL, with Docker Engine in it or with Docker Desktop.
+    Mac: Docker Desktop. Mac is not tested.
+  - A Tailscale account that can add devices to your firm's network. To let
+    people outside the firm receive files, it must be an administrator account.
+  - The Tailscale app, signed in, on the computer that you will use to sign in.
+  - The name and email of the first administrator.
+
+INSTALL
+  WARNING: On Windows, unzip the download in your WSL home folder, not on a
+  Windows drive. Linchpin keeps its data in this folder, and a Windows drive
+  does not keep the owners of the files.
+
+  1. Open a terminal and use "cd" to go to this folder. On Windows, use a WSL
+     terminal. Run "id -u" and "id -g". If a result is not 1000, open the file
+     .env and set RUN_UID and RUN_GID to the results.
+
+  2. Start the setup and answer the questions:
+
+       docker compose run --rm init
+
+     Setup shows two pages where you add Linchpin to your Tailscale network.
+     The first is for your staff. The second gives Share a public address for
+     the people who receive files. Approve each page once, then return to the
+     terminal. Wait until setup says "Setup is complete". It then prints a
+     sign-in link. The link is like a password. Do not share it.
+
+  3. Start Linchpin:
+
+       docker compose up -d
+
+  4. Open the sign-in link and select "Create passkey and sign in".
+     The first time, the page can show a security or connection error for about
+     1 minute, while Tailscale gets the certificate. Wait, then open it again.
+
+  5. Add a second passkey on another device, on the page /passkeys.
+
+TO SEND FILES WITH SHARE
+
+  Open the page /app/share. The people who receive your files do not need
+  Tailscale. A new public address can take 10 minutes to work.
+
+SIGN
+
+  Sign is off until Linchpin connects your firm to its signing service.
+
+IF THE LINK EXPIRED (after 15 minutes)
+
+       docker compose run --rm admin-link
+
+ADD OR CHANGE THE MAIL SERVER
+
+  In Linchpin, open Settings, then Email. Select "Set up email" or "Change
+  email server". You need a passkey. Linchpin tests the new server with a code
+  before it uses it.
+
+  If no administrator can sign in, use the setup.
+
+  WARNING: Keep a passkey that works. Setup does not send a test email.
+
+  1. Run the setup again. Answer "y" to the question about email:
+
+       docker compose run --rm init
+
+  2. Sign in with an emailed code to test the new settings.
+
+STOP AND START
+
+       docker compose stop
+       docker compose up -d
+
+WARNING: The folder "data" has all Linchpin data. Do not delete it.
+
+BACK UP
+
+  Linchpin does not make backups by itself. Nobody can use it during a backup.
+
+  1. Stop Linchpin, make the backup and start Linchpin:
+
+       docker compose stop
+       docker compose run --rm backup
+       docker compose up -d
+
+     The first backup shows your firm's recovery key. Save it in a password
+     manager or print it. Without the key, nobody can open the backups. With
+     it, anyone can. Linchpin does not keep it.
+
+  2. Copy the new file from the folder "backups" to another computer or drive.
+
+  3. Make sure that your saved key opens the backup:
+
+       docker compose run --rm backup check
+
+  A backup has all Linchpin data except Sign drafts, Sign requests that wait to
+  be sent, and the key that opens the saved plugin keys. If you lose the recovery key, make a new one, then a new backup:
+
+       docker compose run --rm backup new-key
+
+RESTORE ON A NEW COMPUTER
+
+  WARNING: Stop the original Linchpin first, and never start it again. The
+  restored Linchpin uses the same name and address.
+
+  1. On the new computer, unzip the same version of this download. Do not run
+     the setup.
+  2. If you changed the file .env on the original, make the same changes. But
+     set RUN_UID and RUN_GID for the new computer, as in step 1 of INSTALL.
+  3. Copy the backup into the folder "backups". Restore uses the newest file:
+
+       docker compose run --rm restore
+
+  4. Start Linchpin. Passkeys and the address stay the same:
+
+       docker compose up -d
+
+  5. Look at the page People and at the files that you shared. Access that you
+     removed after the backup is active again. Remove it again.
+
+IF LINCHPIN DOES NOT OPEN
+
+  1. See which parts run:
+
+       docker compose ps
+
+  2. Start the parts again:
+
+       docker compose restart
+
+  3. If it still does not open, read the last messages:
+
+       docker compose logs --tail 50 edge auth app
+
+  Tailscale signs a device out after a time, normally 180 days. To prevent
+  this, open https://login.tailscale.com/admin/machines and disable key expiry
+  for the Linchpin devices.
+
+MOVE THE DATA OF AN EARLIER SETUP
+
+  Earlier versions kept the data in Docker, not in the folder "data". Do this
+  once, if you used such a version on this computer.
+
+  WARNING: Do not answer "y" to "Is this a new installation?". That answer
+  starts an empty Linchpin.
+
+  1. In the folder of the earlier version, stop Linchpin and make a backup:
+
+       docker compose stop
+       docker compose run --rm backup
+
+  2. If you changed the file .env of the earlier version, make the same changes
+     in this folder. But set RUN_UID and RUN_GID as in step 1 of INSTALL.
+  3. Move the data, run the setup and start Linchpin:
+
+       docker compose -f compose.yaml -f compose.desktop.yaml -f compose.move.yaml run --rm move
+       docker compose run --rm init
+       docker compose up -d
+
+  The earlier data stays in Docker. After the move, do not start the earlier
+  version again. Both have the same Tailscale identity.
+
+NEWER VERSIONS
+
+  WARNING: Do not go back to an older version after you start a newer one.
+  A newer version can change the stored data. The older version then does not
+  start, and nobody can sign in until you start the newer version again.
+
+LICENCES
+
+  Linchpin's licences are in this folder. The licences of all parts of the
+  image are inside it, in /opt/linchpin/notices and /usr/share/doc.
+
+CHECK THE DOWNLOAD (optional, needs the GitHub command line tool)
+
+       gh attestation verify linchpin-staff-@VERSION@.zip --repo lawyerlabs/linchpin-client --signer-workflow lawyerlabs/linchpin-client/.github/workflows/staff-pilot.yml

@@ -1,9 +1,14 @@
 # linchpin-app front door — setup and qualification
 
-This is the host-binary qualification setup. The target [firm container stack](../../docs/adr/linchpin/0015-firm-container-stack.md) has its own setup and recovery requirements. Auth must register the session-only linchpin-app audience before this setup can start against it.
+This runbook covers host-binary qualification. For the Linux staff app and
+Auth with Docker, use the [Compose setup guide](../compose/README.md) and
+its one-time `setup` profile. The
+[full firm container stack](../../docs/adr/linchpin/0015-firm-container-stack.md)
+has separate setup and recovery requirements.
 
 This directory contains the deployment artefacts for the Linchpin staff PWA
-front door (issue #274, ADR 0014).
+front door (issue #274, ADR 0014). Auth must register the session-only
+linchpin-app audience before this setup can start against it.
 
 ---
 
@@ -68,6 +73,11 @@ auth-server admission credential \
 1. Copy `example-config.json` to `/etc/linchpin/linchpin-app.json` and fill in
    the real values.  `expected_hostname` must be the exact tailnet hostname
    the firm will use (e.g. `firm-server.tailXXXX.ts.net`).
+
+   The `draft` block is for the Draft plugin. Remove it if the firm does not run
+   the Draft service. `credential_file` is an Auth service credential for
+   `linchpin:draft:staff`. `editor_dir` is the folder of the editor files. If the
+   editor files are missing, staff can still change details and download Word files.
 
 2. Start `linchpin-app`:
 
@@ -252,12 +262,14 @@ before enabling Sign. Deploy compatible Auth and linchpin-app builds together:
 older strict clients cannot read the updated internal delegation response.
 An older `sign` block with only `module_dir` and `state_dir` leaves Sign
 disabled without interrupting Admin or Share; add all three hosted binding
-settings together to enable it.
+settings together to enable it. Such a block still opens `state_dir` for the
+firm details. The guided Compose setup uses it for that purpose.
 
 - `module_dir`: `sign.js` and `sign_bg.wasm` from `scripts/build-web-sign-module.sh`.
 - `state_dir`: private writable directory for encrypted drafts and Send and
   invitation recovery state. Use a persistent volume, not an ephemeral
-  container layer. Keep this directory outside the firm backup. The key and
+  container layer. Keep this directory outside the firm backup, except the
+  two firm settings files; see below. The key and
   records must remain together across restarts; losing the key loses access
   to local drafts and pending status.
 - `firm_origin`: bare HTTPS origin of the hosted firm signing service.
@@ -278,11 +290,21 @@ settings together to enable it.
     local relay). The server certificate is always verified against the system
     trust store. `password_file` is an absolute path to a file that holds only
     the password or API key; it is read at start-up, and a missing, unreadable
-    or empty file refuses the start. Omit `username` and `password_file`
-    together for a relay without authentication. `from` is the envelope sender
-    and the `From` header. AUTH uses PLAIN, or LOGIN when PLAIN is not
+    or empty file refuses the start. The file must be private. On Linux and
+    macOS it is a regular file, not a link, owned by the service user or root,
+    with no group or other access (mode 0600 or 0400). On Windows only the
+    service user and SYSTEM can access it. Docker secrets with the default mode
+    0444 are refused. Set the secret owner to the service user and the mode to
+    0400. For a file-based Compose secret, set them on the host file. Omit `username` and `password_file` together for a relay
+    without authentication. `from` is the envelope sender and the `From`
+    header. AUTH uses PLAIN, or LOGIN when PLAIN is not
     offered; OAuth2 is not supported. A message with non-ASCII text is sent
     only to a server that offers 8BITMIME, and is refused otherwise.
+
+  To use the mail setting of Auth, set the top-level field `mail_file` instead of
+  `mail`. It is the absolute path of a private file that holds one of these two
+  forms, or `"disabled"`. The file has the same access rules as `password_file`.
+  The service does not start with both fields, or if it cannot read the file.
 
   With SMTP, a message counts as accepted only after the server replies to the
   end of the message. A refusal at any step is a failure. No reply after the
@@ -296,3 +318,42 @@ create a fresh request to work around an unknown result. For an accepted Send,
 Never resend an uncertain invitation without reconciliation. Multiple sequential
 signers and completion emails are unavailable pending verified provider
 contracts. These settings are not installed-Windows qualification evidence.
+
+## Record (optional)
+
+Record saves staff recordings on this server and makes transcripts here. No audio or text leaves
+the server. Without a `capture` block, staff do not see Record.
+
+```json
+"capture": {
+  "data_dir": "/var/lib/linchpin/linchpin-app-capture",
+  "model_dir": "/opt/linchpin/whisper"
+}
+```
+
+- `data_dir`: a private, writable, persistent directory for this process only. It holds encrypted
+  recordings and `capture.key`. Keep them together: without the key, the recordings cannot be read.
+- `model_dir`: a read-only directory with `config.json`, `tokenizer.json` and `model.safetensors` of a
+  multilingual [OpenAI Whisper](https://huggingface.co/openai) model. The English-only `.en` models do
+  not work. Linchpin does not download or include a model. Compare the SHA-256 of `model.safetensors`
+  with the value that the publisher shows. The app does not start if a file is missing.
+- Staff need HTTPS and a current Chrome or Edge.
+- **Backup:** the firm backup must not include `data_dir`. If its disk is lost, the recordings are lost.
+- **Space:** about 15 MB for each hour, until the audio expires. Transcripts stay until staff delete
+  them.
+- **Notice:** set the firm's own text in Settings, under Recording.
+- **Trial data:** startup refuses a `data_dir` with a `capture.sqlite` file from the trial, because it is
+  not encrypted. Move it to a safe place first.
+
+## Firm settings without Sign (optional)
+
+The firm name, address, lawyers and invitation text are in two files: `firm-settings.bin` and its key,
+`firm.key`.
+
+- Without a `firm_settings` block, they are in `sign.state_dir`. If there is no `sign` block, firm
+  settings are not available.
+- Set `firm_settings.state_dir` to a private, persistent directory to use firm settings without Sign.
+- If you add the block to a deployment that has settings in `sign.state_dir`, stop linchpin-app and
+  move both files first. Otherwise startup refuses, so that the firm never sees empty settings.
+
+The firm backup must include both files and must not include Sign drafts or `draft.key`.

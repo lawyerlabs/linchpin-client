@@ -5,15 +5,15 @@ on:
   # delete/add pair when services/linchpin-web becomes services/app.
   push:
     branches: [dev, main]
-    paths: ["apps/**", "crates/**", "ee/crates/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
+    paths: ["apps/**", "crates/**", "ee/crates/**", "linchpin/contracts/draft/**", "linchpin/contracts/shared/mcp/session-admission/**", "ee/services/draft/**", "ee/services/plugins/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
   pull_request:
-    paths: ["apps/**", "crates/**", "ee/crates/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
+    paths: ["apps/**", "crates/**", "ee/crates/**", "linchpin/contracts/draft/**", "linchpin/contracts/shared/mcp/session-admission/**", "ee/services/draft/**", "ee/services/plugins/**", "ee/services/share/**", "services/linchpin-web/**", "services/app/**", "Cargo.toml", "**/Cargo.toml", "Cargo.lock", "rustfmt.toml", "rust-toolchain*", ".cargo/**", ".github/workflows/apps.yml", ".github/actions/prepare-apps/**", ".github/scripts/**"]
   workflow_dispatch:
     inputs:
       product:
         description: Apps to check
         type: choice
-        options: [all, sign, share, admin, linchpin-web, ee-crates]
+        options: [all, share, linchpin-web, mcp, plugins, draft, firm-setup, ee-crates]
         default: all
       rebuild:
         description: Discard this runner's app build output before compiling
@@ -30,7 +30,7 @@ concurrency:
 
 jobs:
   check:
-    runs-on: [self-hosted, linux, local-ci]
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
@@ -46,13 +46,13 @@ jobs:
         id: select
         shell: bash
         run: |
-          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:/home/ghrunner/.cargo/bin:$PATH"
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
           python3 .github/scripts/test_select_app_checks.py
           python3 .github/scripts/select-app-checks.py
       - uses: ./.github/actions/prepare-apps
         if: steps.select.outputs.packages != ''
         with:
-          wasm: ${{ steps.select.outputs.sign == 'true' || steps.select.outputs.share == 'true' || steps.select.outputs.linchpin-web == 'true' }}
+          wasm: ${{ steps.select.outputs.share == 'true' || steps.select.outputs.linchpin-web == 'true' }}
           rebuild: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild }}
       - name: Formatting
         if: steps.select.outputs.packages != ''
@@ -76,7 +76,19 @@ jobs:
           read -ra packages <<< "$PACKAGES"
           args=()
           for package in "${packages[@]}"; do args+=(-p "$package"); done
+          # The runner can leave its own files open in this shell. The Draft Apply program refuses to run with one.
+          for file in /proc/$$/fd/*; do
+            number=${file##*/}
+            if [[ $number -gt 2 && $number -ne 255 && -e $file ]]; then echo "Closing $number: $(readlink "$file")"; exec {number}>&-; fi
+          done
           cargo test "${args[@]}" --locked
+      # Default builds leave Share MCP out, so the steps above cover only its refusal.
+      - name: Share MCP lint
+        if: steps.select.outputs.share == 'true'
+        run: cargo clippy -p linchpin-share-cli --features mcp --all-targets --locked -- -D warnings
+      - name: Share MCP tests
+        if: steps.select.outputs.share == 'true'
+        run: cargo test -p linchpin-share-cli --features mcp --locked
       - name: Graph evaluator formatting
         if: steps.select.outputs.ee-crates == 'true'
         run: cargo fmt --manifest-path ee/crates/graph/eval/Cargo.toml --all --check
@@ -86,9 +98,6 @@ jobs:
       - name: Graph evaluator tests
         if: steps.select.outputs.ee-crates == 'true'
         run: cargo test --manifest-path ee/crates/graph/eval/Cargo.toml --locked
-      - name: Sign library WASM compatibility
-        if: steps.select.outputs.sign == 'true'
-        run: cargo check -p linchpin-sign --lib --target wasm32-unknown-unknown --locked
       - name: Share browser modules
         if: steps.select.outputs.share == 'true'
         run: cargo check -p linchpin-share-workflow -p linchpin-share-viewer --target wasm32-unknown-unknown --locked

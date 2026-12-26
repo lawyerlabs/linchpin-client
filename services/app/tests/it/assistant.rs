@@ -259,3 +259,51 @@ async fn loopback_preflight_passes_entitlement_gate_with_chat_grant() {
     let v: Value = serde_json::from_str(&body).unwrap();
     assert!(v["preflight_token"].as_str().is_some_and(|t| !t.is_empty()));
 }
+
+#[tokio::test]
+async fn preflight_rejects_a_long_source_id() {
+    let body = json!({"source_ids": ["x".repeat(65)]}).to_string();
+    let (s, body) = post(assistant_state(), "/app/assistant/api/preflight", &body, Some(&format!("https://{HOST}")), Some(&session())).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["reason"], "invalid_request");
+}
+
+/// This test has one server thread, so a model call that blocks it would delay the health check.
+#[tokio::test]
+async fn a_slow_model_does_not_stop_other_requests() {
+    let model = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let state = AssistantState::loopback(&format!("http://{}", model.local_addr().unwrap()), "test-model");
+    let (called, wait_for_call) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let stub = std::thread::spawn(move || {
+        let connection = model.accept().unwrap();
+        called.send(()).unwrap();
+        // Holds the connection open without a reply.
+        let held = released.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
+        drop(connection);
+        held
+    });
+    let app = || {
+        let mut s = loopback_state(Some(plan_stub_with_chat(true)));
+        s.assistant = state.clone();
+        s
+    };
+    let origin = format!("https://{HOST}");
+    let (_, body) = post(app(), "/app/assistant/api/preflight", r#"{"source_ids":["doc_7f3a"]}"#, Some(&origin), Some(&session())).await;
+    let token = serde_json::from_str::<Value>(&body).unwrap()["preflight_token"].as_str().unwrap().to_owned();
+    let request = json!({
+        "preflight_token": token,
+        "policy_revision": linchpin_app::assistant::POLICY_REVISION,
+        "source_ids": ["doc_7f3a"],
+        "question": "When does the lease end?",
+    })
+    .to_string();
+    let run_app = app();
+    let run = tokio::spawn(async move { post(run_app, "/app/assistant/api/runs", &request, Some(&origin), Some(&session())).await });
+    tokio::task::spawn_blocking(move || wait_for_call.recv().unwrap()).await.unwrap();
+    let health = Request::builder().uri("/health").header(header::HOST, HOST).body(Body::empty()).unwrap();
+    assert_eq!(routes(app()).oneshot(health).await.unwrap().status(), StatusCode::OK);
+    let _ = release.send(());
+    assert!(tokio::task::spawn_blocking(move || stub.join().unwrap()).await.unwrap(), "the health check waited for the model");
+    run.await.unwrap();
+}

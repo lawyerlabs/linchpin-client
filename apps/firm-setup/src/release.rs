@@ -13,6 +13,7 @@ pub(crate) mod tests;
 
 const DOMAIN_V2: &[u8] = b"linchpin-release-v2\0";
 const DOMAIN_V3: &[u8] = b"linchpin-release-v3\0";
+const DOMAIN_V4: &[u8] = b"linchpin-release-v4\0";
 pub(crate) const MAX_ENVELOPE_BYTES: usize = 16 * 1024;
 const MAX_REVISION: u64 = (1 << 53) - 1;
 // The normal firm-stack build accepts only the payload-manifest schema; retired
@@ -20,6 +21,11 @@ const MAX_REVISION: u64 = (1 << 53) - 1;
 const MIN_SCHEMA: u64 = 3;
 const CHANNEL: &str = "stable";
 const REPOSITORY: &str = "ghcr.io/lawyerlabs/linchpin/";
+/// The repository of the images that this build's trust mode may pull.
+#[cfg(not(feature = "synthetic-release"))]
+pub(crate) const PULL_REPOSITORY: &str = REPOSITORY;
+#[cfg(feature = "synthetic-release")]
+pub(crate) const PULL_REPOSITORY: &str = "127.0.0.1:5055/linchpin-synthetic/";
 // The synthetic Windows pilot is a documented exception: its schema-2 fixture is
 // still accepted under the pilot key/domain until the T05 pilot root replaces it.
 #[cfg(feature = "windows-pilot")]
@@ -29,6 +35,15 @@ const ACCEPTED_SCHEMA: u64 = MIN_SCHEMA;
 #[cfg(feature = "windows-pilot")]
 const PILOT_REPOSITORY: &str = "ghcr.io/lawyerlabs/linchpin-pilot/";
 pub(crate) const IMAGE_ROLES: [&str; 6] = ["app", "auth", "share", "init", "backup", "tailscale"];
+pub(crate) const IMAGE_ROLES_V4: [&str; 8] = ["app", "auth", "share", "init", "backup", "tailscale", "plugins", "draft"];
+
+fn image_roles_for_schema(schema: u64) -> Option<&'static [&'static str]> {
+    match schema {
+        2 | 3 => Some(&IMAGE_ROLES),
+        4 => Some(&IMAGE_ROLES_V4),
+        _ => None,
+    }
+}
 const PAYLOAD_ROLES_V3: [&str; 3] = ["setup", "docs-msi", "credential-store-provisioner"];
 type Key = (&'static str, [u8; 32]);
 // Public only. Changing trust roots requires an application update.
@@ -56,6 +71,16 @@ const PILOT_KEYS: &[Key] = &[(
     [
         109, 144, 44, 40, 143, 186, 146, 178, 19, 140, 148, 221, 143, 71, 138, 216, 178, 71, 250, 235, 9, 80, 133, 29, 158, 137, 236, 170, 77, 29,
         129, 142,
+    ],
+)];
+
+// The public test seed (32 bytes of 42) makes this key, so it protects nothing.
+#[cfg(feature = "synthetic-release")]
+const SYNTHETIC_KEYS: &[Key] = &[(
+    "synthetic-b600306c",
+    [
+        25, 127, 107, 35, 225, 108, 133, 50, 198, 171, 200, 56, 250, 205, 94, 167, 137, 190, 12, 118, 178, 146, 3, 52, 3, 155, 250, 139, 61, 54, 141,
+        97,
     ],
 )];
 
@@ -88,11 +113,11 @@ pub struct Manifest {
     pub revision: u64,
     pub release_type: ReleaseType,
     pub state: ReleaseState,
-    /// Signed channel; schema 3 only, absent from schema 2.
+    /// Signed channel; schemas 3 and 4, absent from schema 2.
     #[serde(default)]
     pub channel: Option<String>,
     pub images: Vec<Image>,
-    /// Signed update payloads; schema 3 only, absent from schema 2.
+    /// Signed update payloads; schemas 3 and 4, absent from schema 2.
     #[serde(default)]
     pub payloads: Vec<Payload>,
 }
@@ -145,6 +170,18 @@ impl VerifiedRelease {
         self.manifest.state == ReleaseState::Published && self.manifest.schema >= ACCEPTED_SCHEMA
     }
 
+    /// The exact ordered image roles of this release's schema.
+    pub(crate) fn image_roles(&self) -> &'static [&'static str] {
+        // Verification refuses a schema without a role list. An empty list matches no release.
+        image_roles_for_schema(self.manifest.schema).unwrap_or_default()
+    }
+
+    /// Whether the Windows setup can start every service of this release. It cannot start the plugin
+    /// service yet, so it must refuse schema 4 before it changes anything.
+    pub fn windows_can_start(&self) -> bool {
+        self.image_roles() == IMAGE_ROLES
+    }
+
     pub(crate) fn manifest_hash(&self) -> [u8; 32] {
         self.manifest_hash
     }
@@ -180,7 +217,15 @@ pub fn verify_configured(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {
 /// Verify an envelope with the release trust compiled into this build: the
 /// dedicated synthetic pilot root under `windows-pilot`, otherwise the normal
 /// firm-stack root.
-#[cfg(not(feature = "windows-pilot"))]
+#[cfg(feature = "synthetic-release")]
+pub fn verify_configured(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {
+    require_configured(verify_with_keys_at(raw, SYNTHETIC_KEYS, PULL_REPOSITORY)?, CHANNEL)
+}
+
+/// Verify an envelope with the release trust compiled into this build: the
+/// dedicated synthetic pilot root under `windows-pilot`, otherwise the normal
+/// firm-stack root.
+#[cfg(not(any(feature = "windows-pilot", feature = "synthetic-release")))]
 pub fn verify_configured(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {
     verify_envelope(raw)
 }
@@ -240,6 +285,7 @@ fn verify_with_keys_at(raw: &[u8], keys: &[Key], repository: &str) -> Result<Ver
     let domain = match decoded.schema {
         2 => DOMAIN_V2,
         3 => DOMAIN_V3,
+        4 => DOMAIN_V4,
         _ => return Err(VerifyError::Manifest),
     };
     let mut message = Vec::with_capacity(domain.len() + manifest.len());
@@ -256,10 +302,7 @@ fn verify_with_keys_at(raw: &[u8], keys: &[Key], repository: &str) -> Result<Ver
 
 impl Manifest {
     fn valid(&self, repository: &str) -> bool {
-        let roles: &[&str] = match self.schema {
-            2 | 3 => &IMAGE_ROLES,
-            _ => return false,
-        };
+        let Some(roles) = image_roles_for_schema(self.schema) else { return false };
         self.product == "linchpin"
             && valid_id(&self.release_id)
             && (1..=MAX_REVISION).contains(&self.revision)
@@ -268,11 +311,11 @@ impl Manifest {
             && self.attachments_valid()
     }
 
-    /// Schema 3 carries a signed channel and an exact, ordered payload allowlist;
+    /// Schemas 3 and 4 carry a signed channel and an exact, ordered payload allowlist;
     /// schema 2 must not carry either field.
     fn attachments_valid(&self) -> bool {
         match self.schema {
-            3 => {
+            3 | 4 => {
                 self.channel.as_deref().is_some_and(valid_id)
                     && self.payloads.len() == PAYLOAD_ROLES_V3.len()
                     && self.payloads.iter().zip(PAYLOAD_ROLES_V3).all(|(payload, role)| payload.valid_for(role))

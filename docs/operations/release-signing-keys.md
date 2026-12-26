@@ -55,6 +55,48 @@ digests); signing a placeholder with the real key would publish a valid release 
 Rotate it like a release key, signing with the release key. If both are lost or leaked,
 firms must reinstall Setup by hand: there is no remote recovery.
 
+## App plugin key (`app-plugin-20261223-f1f677a0`)
+
+An app plugin turns on product code that is already in a signed release. ADR 0026 decision 2
+requires a separate key for its manifest. Draft is the only app plugin.
+
+| Item | Rule |
+|---|---|
+| Key | Ed25519, used only for app plugin manifests. Its signature domain is `linchpin-app-plugin-v1`, so its signature is not valid for a release, and a release signature is not valid here. |
+| Id | `app-plugin-<yyyymmdd>-<first 4 bytes of sha256(public key), hex>` |
+| Private key | Owner's Bitwarden only. Never in GitHub, CI, a firm stack or this repository. |
+| Public key | Compiled into `ee/services/plugins`. No setting can change it. |
+| Signed files | The manifest and its signature are in `ee/services/plugins/draft-package/` and ship in the plugin service image at `/opt/linchpin/draft-package/`. |
+
+The owner signs by hand, because the manifest changes only when the firm must approve
+something new. A normal release does not change it and needs no new signature. A changed
+manifest needs a new signature and a new approval by each firm. Until a firm approves it,
+staff of that firm cannot use Draft.
+
+**First key.** The private key is only in the owner's Bitwarden since 2026-12-23. An agent
+made it on the development server at the owner's request, and the server copy was deleted.
+
+**Sign.** Run this from the repository root. Paste the seed from Bitwarden, then press Enter.
+The seed does not show, and it does not enter the shell history:
+
+    (cd deploy/firm/release-signer && go build -o /dev/shm/release-signer .) && \
+    (read -rs LINCHPIN_RELEASE_SIGNING_KEY; export LINCHPIN_RELEASE_SIGNING_KEY; \
+      /dev/shm/release-signer -app-plugin -key-id app-plugin-20261223-f1f677a0 \
+      ee/services/plugins/draft-package/manifest.json > ee/services/plugins/draft-package/manifest.sig)
+
+`the_shipped_manifest_verifies_with_the_operator_key` checks the result. The signer adds no
+newline, and the service refuses a signature file that has one.
+
+**Rotate.** Make a new key, sign the same manifest bytes, and replace the public key and the
+signature in one release. The manifest digest does not change, so firms do not approve again.
+
+**Leak.** Rotate at once. The leaked key alone cannot reach a firm: the service refuses every
+upload of an app plugin, and the manifest comes only from a release that the release key
+signed.
+
+**Loss.** Rotate. No recovery key is needed, because the release key delivers the new public
+key.
+
 ## Pilot key
 
 `windows-pilot-5a362ce126c2` is synthetic and compiled only under `windows-pilot`. The

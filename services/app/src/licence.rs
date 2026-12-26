@@ -2,10 +2,10 @@
 //!
 //! `LicenceAuthority` abstracts the two licensing operations so tests can stub
 //! them without touching the network.  The credential is a 32-byte random
-//! secret kept server-side in a Zeroizing buffer; only its SHA-256 hex digest
-//! crosses the network (in `activate_code`).  The base64url-encoded credential
-//! is used only in `fetch` as a bearer assertion.  Neither the credential nor
-//! the code is ever logged or included in a response body.
+//! secret kept server-side in a Zeroizing buffer. Bundle activation sends its
+//! SHA-256 hex digest. Bundle fetch and the module routes send
+//! its base64url encoding. Neither the credential nor the code is ever logged
+//! or included in a response body.
 //!
 //! # Wire protocol (authority contract, implemented by the peer)
 //!
@@ -25,7 +25,7 @@ use zeroize::Zeroizing;
 // ── types ─────────────────────────────────────────────────────────────────────
 
 /// Returned by a successful authority call.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Receipt {
     /// Opaque receipt string forwarded verbatim to `PlanExchange::activate`.
     pub receipt: String,
@@ -33,6 +33,12 @@ pub struct Receipt {
     pub revision: u64,
     /// Unix timestamp when this entitlement expires.
     pub expires_at: i64,
+}
+
+impl std::fmt::Debug for Receipt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Receipt").field("receipt", &"[redacted]").field("revision", &self.revision).field("expires_at", &self.expires_at).finish()
+    }
 }
 
 /// All error cases the authority can return.
@@ -59,6 +65,39 @@ pub trait LicenceAuthority: Send + Sync + 'static {
     fn activate_code(&self, code: &str) -> Result<Receipt, LicenceError>;
     /// Fetch the current receipt using the deployment credential.
     fn fetch(&self) -> Result<Receipt, LicenceError>;
+    /// Module routes send the base64url credential, including on activation.
+    fn activate_module(&self, module: Module, code: &str) -> Result<Receipt, LicenceError>;
+    fn fetch_module(&self, module: Module) -> Result<Receipt, LicenceError>;
+}
+
+/// Only an LP2 receipt with a future `expires_at` entitles sequential
+/// sending. The envelope version and key-ID prefix are checked without
+/// logging or verifying the receipt itself; the authority is reached over
+/// HTTPS with the deployment credential.
+pub fn receipt_entitled(receipt: &Receipt, now: i64) -> bool {
+    is_lp2(&receipt.receipt) && receipt.expires_at > now
+}
+
+pub(crate) fn is_lp2(receipt: &str) -> bool {
+    let mut segments = receipt.split('.');
+    segments.next() == Some("LP2") && segments.next().is_some_and(|key_id| key_id.starts_with("lp2-") && !key_id.starts_with("lm1-"))
+}
+
+/// The modules that an administrator can activate on the External Plugins pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Module {
+    ExternalPlugins,
+    Draft,
+}
+
+impl Module {
+    /// Name in the licensing service's routes.
+    fn name(self) -> &'static str {
+        match self {
+            Self::ExternalPlugins => "external_plugins",
+            Self::Draft => "draft",
+        }
+    }
 }
 
 // ── credential management ─────────────────────────────────────────────────────
@@ -186,11 +225,12 @@ pub struct HttpLicenceAuthority {
     origin: String,
     deployment_id: String,
     credential: Credential,
+    agent: ureq::Agent,
 }
 
 impl HttpLicenceAuthority {
     pub fn new(origin: String, deployment_id: String, credential: Credential) -> Self {
-        Self { origin, deployment_id, credential }
+        Self { origin, deployment_id, credential, agent: make_agent() }
     }
 }
 
@@ -204,8 +244,7 @@ impl LicenceAuthority for HttpLicenceAuthority {
         })
         .to_string();
         let url = format!("{}/v1/bundle/activate", self.origin);
-        let agent = make_agent();
-        match agent.post(&url).header("Content-Type", "application/json").send(body.as_str()) {
+        match self.agent.post(&url).header("Content-Type", "application/json").send(body.as_str()) {
             Ok(mut resp) => {
                 let status = resp.status().as_u16();
                 let rb = resp.body_mut().with_config().limit(RESPONSE_LIMIT).read_to_string().map_err(|_| LicenceError::Unavailable)?;
@@ -231,8 +270,7 @@ impl LicenceAuthority for HttpLicenceAuthority {
         })
         .to_string();
         let url = format!("{}/v1/bundle/receipt", self.origin);
-        let agent = make_agent();
-        match agent.post(&url).header("Content-Type", "application/json").send(body.as_str()) {
+        match self.agent.post(&url).header("Content-Type", "application/json").send(body.as_str()) {
             Ok(mut resp) => {
                 let status = resp.status().as_u16();
                 let rb = resp.body_mut().with_config().limit(RESPONSE_LIMIT).read_to_string().map_err(|_| LicenceError::Unavailable)?;
@@ -246,6 +284,37 @@ impl LicenceAuthority for HttpLicenceAuthority {
                 }
             }
             Err(_) => Err(LicenceError::Unavailable),
+        }
+    }
+    fn activate_module(&self, module: Module, code: &str) -> Result<Receipt, LicenceError> {
+        self.module_request(module, Some(code))
+    }
+
+    fn fetch_module(&self, module: Module) -> Result<Receipt, LicenceError> {
+        self.module_request(module, None)
+    }
+}
+
+impl HttpLicenceAuthority {
+    fn module_request(&self, module: Module, code: Option<&str>) -> Result<Receipt, LicenceError> {
+        let mut body = serde_json::json!({"deployment": self.deployment_id, "credential": self.credential.b64()});
+        if let Some(code) = code {
+            body["code"] = serde_json::json!(code);
+        }
+        let action = if code.is_some() { "activate" } else { "receipt" };
+        let url = format!("{}/v1/module/{}/{action}", self.origin, module.name());
+        let mut response =
+            self.agent.post(&url).header("Content-Type", "application/json").send(body.to_string()).map_err(|_| LicenceError::Unavailable)?;
+        match response.status().as_u16() {
+            200 => {
+                let raw = response.body_mut().with_config().limit(RESPONSE_LIMIT).read_to_string().map_err(|_| LicenceError::Unavailable)?;
+                parse_receipt(&raw)
+            }
+            403 if code.is_some() => Err(LicenceError::CodeRefused),
+            403 => Err(LicenceError::NotLinked),
+            409 => Err(LicenceError::NotRenewable),
+            429 => Err(LicenceError::RateLimited),
+            _ => Err(LicenceError::Unavailable),
         }
     }
 }
@@ -275,5 +344,27 @@ pub fn licence_error_message(e: LicenceError) -> &'static str {
         }
         LicenceError::RateLimited => "Too many requests. Wait a moment and try again.",
         LicenceError::Unavailable => "The licensing service is unavailable. Check the connection and try again.",
+    }
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+
+    fn receipt(envelope: &str, expires_at: i64) -> Receipt {
+        Receipt { receipt: envelope.to_owned(), revision: 1, expires_at }
+    }
+
+    #[test]
+    fn lp2_unexpired_is_entitled() {
+        assert!(receipt_entitled(&receipt("LP2.lp2-key.payload.sig", 2_000), 1_000));
+    }
+
+    #[test]
+    fn non_lp2_or_expired_is_not_entitled() {
+        assert!(!receipt_entitled(&receipt("LP1.other.payload.sig", 2_000), 1_000));
+        assert!(!receipt_entitled(&receipt("LP2.lm1-key.payload.sig", 2_000), 1_000));
+        assert!(!receipt_entitled(&receipt("LP2.lp2-key.payload.sig", 1_000), 1_000));
+        assert!(!receipt_entitled(&receipt("garbage", 2_000), 1_000));
     }
 }

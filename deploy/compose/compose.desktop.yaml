@@ -1,0 +1,323 @@
+# The guided staff stack. All data is in the folder data/. Apply after compose.yaml; desktop.env does this. See DESKTOP.md.
+x-tailscale: &tailscale
+  image: tailscale/tailscale@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  restart: unless-stopped
+
+x-tailscale-environment: &tailscale-environment
+  TS_STATE_DIR: /var/lib/tailscale
+  TS_SOCKET: /run/linchpin-tailscale/tailscaled.sock
+  TS_AUTH_ONCE: "true"
+  # At this limit the container restarts and the approval page changes. Give a person time to approve.
+  TS_BOOT_TIMEOUT: 24h
+  TS_USERSPACE: "true"
+  TS_ACCEPT_DNS: "false"
+  TS_SERVE_CONFIG: /etc/linchpin/serve.json
+
+x-share: &share
+  user: "${RUN_UID:?set RUN_UID}:${RUN_GID:?set RUN_GID}"
+  read_only: true
+  init: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp]
+  restart: unless-stopped
+  network_mode: service:net
+
+# Backup and restore. See DESKTOP.md. Both refuse to run while the stack runs. They are root,
+# because the Tailscale devices and Linchpin's programs own their files as different users.
+x-backup: &backup
+  image: ${LINCHPIN_RELEASE_BACKUP_IMAGE:-${LINCHPIN_IMAGE}}
+  pull_policy: ${LINCHPIN_PULL_POLICY:-never}
+  profiles: [setup]
+  user: "0:0"
+  read_only: true
+  cap_drop: [ALL]
+  cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+  security_opt: [no-new-privileges:true]
+  restart: "no"
+  # They see a running program at its address on this network. They send nothing.
+  network_mode: service:net
+  # The output can have the recovery key, so no log keeps it.
+  logging: {driver: none}
+  environment:
+    TS_HOSTNAME: ${TS_HOSTNAME:?set TS_HOSTNAME}
+    LINCHPIN_IMAGE: ${LINCHPIN_IMAGE:?set LINCHPIN_IMAGE}
+    RUN_UID: ${RUN_UID:?set RUN_UID}
+    RUN_GID: ${RUN_GID:?set RUN_GID}
+  entrypoint: [/opt/linchpin/bin/linchpin-backup]
+
+x-health: &health
+  interval: 5s
+  timeout: 3s
+  retries: 12
+
+services:
+  # Holds the network that the staff device and the programs share. It does nothing else, so it
+  # does not restart. If the staff device held this network, its restart would leave the programs
+  # on the old one, and staff could not open Linchpin.
+  net:
+    <<: *tailscale
+    hostname: ${TS_HOSTNAME:?set TS_HOSTNAME}
+    user: "${RUN_UID:?set RUN_UID}:${RUN_GID:?set RUN_GID}"
+    read_only: true
+    init: true
+    entrypoint: [/bin/sleep, infinity]
+    networks:
+      default: {}
+      share-recipients:
+        ipv4_address: ${SHARE_NETWORK:-10.197.7}.2
+        aliases: [share-recipients]
+
+  # The staff device. Only the firm's tailnet reaches it. Tailscale also passes each other port
+  # of this device to 127.0.0.1, so the stack listens on 127.0.0.2 and serve.json is the only way in.
+  edge: !override
+    <<: *tailscale
+    network_mode: service:net
+    environment:
+      <<: *tailscale-environment
+      TS_HOSTNAME: ${TS_HOSTNAME:?set TS_HOSTNAME}
+    volumes:
+      - ./data/tailnet-state:/var/lib/tailscale
+      - staff-socket:/run/linchpin-tailscale
+      - ./serve.json:/etc/linchpin/serve.json:ro
+
+  # The public device, for the people who receive files. It has another hostname than the
+  # staff device, so that no browser sends it a staff cookie (ADR 0015, decision 3).
+  share-edge:
+    <<: *tailscale
+    hostname: ${TS_HOSTNAME:?set TS_HOSTNAME}-share
+    environment:
+      <<: *tailscale-environment
+      TS_HOSTNAME: ${TS_HOSTNAME:?set TS_HOSTNAME}-share
+    volumes:
+      - ./data/share-tailnet-state:/var/lib/tailscale
+      - share-socket:/run/linchpin-tailscale
+      - ./share-serve.json:/etc/linchpin/serve.json:ro
+    networks:
+      share-egress: {}
+      share-recipients:
+        ipv4_address: ${SHARE_NETWORK:-10.197.7}.3
+
+  # Setup writes public-url last. Until then this waits, and Share is off.
+  share:
+    <<: *share
+    pull_policy: ${LINCHPIN_PULL_POLICY:-never}
+    image: ${LINCHPIN_RELEASE_SHARE_IMAGE:-${LINCHPIN_IMAGE}}
+    environment:
+      # Share calls only Auth, which has a certificate from the stack's own CA.
+      SSL_CERT_FILE: /instance/config/ca.pem
+      RECIPIENT_ADDRESS: ${SHARE_NETWORK:-10.197.7}.2
+      PUBLIC_DEVICE_ADDRESS: ${SHARE_NETWORK:-10.197.7}.3
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        until [ -s /instance/config/public-url ]; do sleep 2; done
+        exec /opt/linchpin/bin/share-server serve \
+          --db /instance/share-state/share.sqlite --blobs /instance/share-state/blobs \
+          --listen 127.0.0.2:8081 --recipient-listen "$$RECIPIENT_ADDRESS:8082" \
+          --trusted-proxy "$$PUBLIC_DEVICE_ADDRESS" --public-url "$$(cat /instance/config/public-url)" \
+          --viewer-dir /opt/linchpin/share-viewer --plan-config /instance/config/plan.json \
+          --plan-management-config /instance/config/plan-management.json \
+          --sender-management-config /instance/config/senders.json \
+          --staff-config /instance/config/staff.json
+    volumes:
+      - ./data/share-config:/instance/config:ro
+      - ./data/share-state:/instance/share-state
+    healthcheck:
+      <<: *health
+      # Without the public device, Share is off. That is not a fault.
+      test: [CMD, bash, -c, "[ ! -s /instance/config/public-url ] || </dev/tcp/127.0.0.2/8081"]
+
+  # Private HTTPS in front of Share's management listeners, for the app.
+  share-manage:
+    <<: *share
+    image: nginx@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        until [ -s /instance/config/public-url ]; do sleep 2; done
+        exec nginx -c /etc/share-manage.conf -g "daemon off;"
+    volumes:
+      - ./share-manage.conf:/etc/share-manage.conf:ro
+      - ./data/share-config:/instance/config:ro
+
+  # Each program has its own image in a signed release. Without a release, LINCHPIN_IMAGE has all programs.
+  auth:
+    image: ${LINCHPIN_RELEASE_AUTH_IMAGE:-${LINCHPIN_IMAGE}}
+    # Without it, a service ignores the stop signal and a stop waits 10 seconds.
+    init: true
+    network_mode: service:net
+    healthcheck:
+      <<: *health
+      test: [CMD, bash, -c, "</dev/tcp/127.0.0.2/8080 && </dev/tcp/127.0.0.2/8443"]
+    volumes: !override
+      - ./data/auth-config:/instance/config:ro
+      # Only Auth can change the mail setting.
+      - ./data/mail-config:/instance/mail
+      - ./data/auth-state:/instance/state
+
+  app:
+    image: ${LINCHPIN_RELEASE_APP_IMAGE:-${LINCHPIN_IMAGE}}
+    init: true
+    network_mode: service:net
+    healthcheck:
+      <<: *health
+      test: [CMD, bash, -c, "</dev/tcp/127.0.0.2/7000"]
+    environment:
+      # The stack's own CA, for the Share management address. The directory has the public CAs.
+      SSL_CERT_FILE: /instance/config/ca.pem
+      SSL_CERT_DIR: /etc/ssl/certs
+    volumes: !override
+      - ./data/app-config:/instance/config:ro
+      - ./data/mail-config:/instance/mail:ro
+      - ./data/app-state:/instance/app-state
+
+  # External Plugins. It starts after setup, and an administrator activates it in the app.
+  plugins:
+    <<: *share
+    image: ${LINCHPIN_RELEASE_PLUGINS_IMAGE:-${LINCHPIN_IMAGE}}
+    pull_policy: ${LINCHPIN_PULL_POLICY:-never}
+    entrypoint: [/opt/linchpin/bin/linchpin-plugins-service]
+    command: [/instance/config/plugins.json]
+    healthcheck:
+      <<: *health
+      test: [CMD, bash, -c, "</dev/tcp/127.0.0.2/8784"]
+    volumes:
+      - ./data/plugins-config:/instance/config:ro
+      - ./data/plugins-state:/instance/state
+      # The key of the saved plugin keys. It is never in a backup.
+      - ./data/plugins-vault-key:/instance/vault-key
+      - ./data/draft-package:/instance/draft-package:ro
+
+  draft:
+    <<: *share
+    image: ${LINCHPIN_RELEASE_DRAFT_IMAGE:-${LINCHPIN_IMAGE}}
+    pull_policy: ${LINCHPIN_PULL_POLICY:-never}
+    entrypoint: [/opt/linchpin/bin/linchpin-draft-service]
+    command: [/instance/config/draft.json]
+    healthcheck:
+      <<: *health
+      test: [CMD, bash, -c, "</dev/tcp/127.0.0.2/8785"]
+    # A document change runs in a child process. Both share this limit.
+    mem_limit: 2g
+    volumes:
+      - ./data/draft-config:/instance/config:ro
+      - ./data/draft-state:/instance/state
+
+  # The guided setup. It asks its questions in the terminal and prints the first
+  # administrator's link, so no log keeps its output.
+  init:
+    image: ${LINCHPIN_RELEASE_INIT_IMAGE:-${LINCHPIN_IMAGE}}
+    depends_on: [edge, share-edge]
+    logging: {driver: none}
+    user: "0:0"
+    cap_add: [CHOWN, SETUID, SETGID]
+    # Only the enrolment at the licensing service uses the network, and only when .env has its address.
+    network_mode: !reset null
+    networks: [setup]
+    environment:
+      RUN_UID: ${RUN_UID:?set RUN_UID}
+      RUN_GID: ${RUN_GID:?set RUN_GID}
+      LINCHPIN_LICENCE_ORIGIN: ${LINCHPIN_LICENCE_ORIGIN:-}
+      LINCHPIN_SIGN_ORIGIN: ${LINCHPIN_SIGN_ORIGIN:-}
+      LINCHPIN_LICENCE_KEYS: ${LINCHPIN_LICENCE_KEYS:-}
+      LINCHPIN_CATALOGUE_KEYS: ${LINCHPIN_CATALOGUE_KEYS:-}
+    entrypoint: [/usr/bin/python3, /instance/desktop-setup.py]
+    volumes: !override
+      - ./bootstrap.sh:/instance/bootstrap.sh:ro
+      - ./desktop-setup.py:/instance/desktop-setup.py:ro
+      - ./data/auth-state:/instance/state
+      - ./data/auth-config:/instance/config
+      - ./data/mail-config:/instance/mail
+      - ./data/app-config:/instance/app
+      - ./data/app-state:/instance/app-state
+      - ./data/share-config:/instance/share
+      - ./data/share-state:/instance/share-state
+      - ./data/plugins-config:/instance/plugins
+      - ./data/plugins-state:/instance/plugins-state
+      - ./data/plugins-vault-key:/instance/plugins-vault-key
+      - ./data/draft-config:/instance/draft
+      - ./data/draft-state:/instance/draft-state
+      - ./data/draft-package:/instance/draft-package
+      - ./data/setup-data:/instance/setup
+      - staff-socket:/run/linchpin-tailscale:ro
+      - share-socket:/run/linchpin-share-tailscale:ro
+
+  admin-link:
+    image: ${LINCHPIN_RELEASE_AUTH_IMAGE:-${LINCHPIN_IMAGE}}
+    volumes: !override
+      - ./data/auth-config:/instance/config:ro
+      - ./data/mail-config:/instance/mail:ro
+      - ./data/auth-state:/instance/state
+
+  # The folder names here are the names in linchpin-backup.
+  backup:
+    <<: *backup
+    command: [create]
+    volumes:
+      - ./compose.yaml:/stack.yaml:ro
+      - ./backups:/backups
+      - ./data/setup-data:/data/setup-data
+      - ./data/auth-state:/data/auth-state:ro
+      - ./data/mail-config:/data/mail-config:ro
+      - ./data/auth-config:/data/auth-config:ro
+      - ./data/app-config:/data/app-config:ro
+      - ./data/app-state:/data/app-state:ro
+      - ./data/share-config:/data/share-config:ro
+      - ./data/share-state:/data/share-state:ro
+      - ./data/plugins-config:/data/plugins-config:ro
+      - ./data/plugins-state:/data/plugins-state:ro
+      - ./data/draft-config:/data/draft-config:ro
+      - ./data/draft-state:/data/draft-state:ro
+      - ./data/draft-package:/data/draft-package:ro
+      - ./data/tailnet-state:/data/tailnet-state:ro
+      - ./data/share-tailnet-state:/data/share-tailnet-state:ro
+      - staff-socket:/run/linchpin-tailscale:ro
+      - share-socket:/run/linchpin-share-tailscale:ro
+
+  restore:
+    <<: *backup
+    entrypoint: [/opt/linchpin/bin/linchpin-backup, restore]
+    volumes:
+      - ./compose.yaml:/stack.yaml:ro
+      - ./backups:/backups:ro
+      - ./data/setup-data:/data/setup-data
+      - ./data/auth-state:/data/auth-state
+      - ./data/mail-config:/data/mail-config
+      - ./data/auth-config:/data/auth-config
+      - ./data/app-config:/data/app-config
+      - ./data/app-state:/data/app-state
+      - ./data/share-config:/data/share-config
+      - ./data/share-state:/data/share-state
+      - ./data/plugins-config:/data/plugins-config
+      - ./data/plugins-state:/data/plugins-state
+      # Not in a backup. Restore only gives the empty folder to the plugin service.
+      - ./data/plugins-vault-key:/data/plugins-vault-key
+      - ./data/draft-config:/data/draft-config
+      - ./data/draft-state:/data/draft-state
+      - ./data/draft-package:/data/draft-package
+      - ./data/tailnet-state:/data/tailnet-state
+      - ./data/share-tailnet-state:/data/share-tailnet-state
+      - staff-socket:/run/linchpin-tailscale:ro
+      - share-socket:/run/linchpin-share-tailscale:ro
+
+networks:
+  setup: {}
+  share-egress: {}
+  # Only the public device and Share's recipient listener. If this range is already in use,
+  # set SHARE_NETWORK in .env to the first three parts of a free one.
+  share-recipients:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${SHARE_NETWORK:-10.197.7}.0/29
+
+volumes:
+  # Only the sockets of the two devices. They are in memory, because they are no data.
+  staff-socket: &socket
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,mode=0755"}
+  share-socket: *socket

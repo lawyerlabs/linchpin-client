@@ -1,0 +1,36 @@
+{
+  "court_name": "scj",
+  "court_location": "Toronto",
+  "court_file_number": "SYN-0001",
+  "proceeding_type": "action",
+  "application_under": "Rule 0.00 of the Synthetic Rules",
+  "first_parties": [
+    "Synthetic Plaintiff One Inc.",
+    "Synthetic Plaintiff Two"
+  ],
+  "second_parties": [
+    "Synthetic Defendant Ltd."
+  ],
+  "firm_name": "Synthetic Law Firm LLP",
+  "lawyer_address": "1 Test Street\nToronto, Ontario\nX0X 0X0",
+  "lawyer_name": "Synthetic Lawyer",
+  "lawyer_lso_number": "00000A",
+  "lawyer_phone": "416-555-0100",
+  "lawyer_email": "lawyer@example.invalid",
+  "lawyer_for": {"side": "first"},
+  "other_lawyers": [
+    {
+      "firm_name": "Other Synthetic Firm",
+      "address": "2 Test Street\nToronto, Ontario",
+      "name": "Other Lawyer",
+      "lso_number": "P00000",
+      "phone": "416-555-0101 ext. 5",
+      "email": "other@example.invalid",
+      "acts_for": {"side": "second", "name": "Synthetic Defendant Ltd."}
+    },
+    {
+      "name": "Synthetic Self-Represented Party",
+      "address": "3 Test Street\nToronto, Ontario"
+    }
+  ]
+}

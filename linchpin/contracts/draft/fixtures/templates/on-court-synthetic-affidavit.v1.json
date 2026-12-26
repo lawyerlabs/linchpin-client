@@ -1,0 +1,193 @@
+{
+  "template": {
+    "slug": "on-court-synthetic-affidavit",
+    "name": "Synthetic affidavit",
+    "description": "Synthetic test content. Not approved wording.",
+    "matter_type_code": "21",
+    "review_status": "reviewed",
+    "metadata": {
+      "schema": "court-template/v1",
+      "template_version": 1,
+      "document_type": "affidavit",
+      "title": "AFFIDAVIT",
+      "court_level": "onsc",
+      "form": {
+        "number": "4D",
+        "version_date": "2026-01-01",
+        "source_url": "https://example.invalid/synthetic-form"
+      },
+      "layout_parts": [
+        "court_heading",
+        "body",
+        "jurat",
+        "backsheet"
+      ],
+      "numbering": "document",
+      "shared": {
+        "uses": [],
+        "requires": [
+          "court_file_number"
+        ]
+      },
+      "inputs": [
+        {
+          "key": "deponent_name",
+          "type": "text",
+          "label": "Full name",
+          "group": "Deponent",
+          "required": true,
+          "help": "The person who makes the affidavit."
+        },
+        {
+          "key": "deponent_location",
+          "type": "text",
+          "label": "City or town",
+          "group": "Deponent",
+          "required": true
+        },
+        {
+          "key": "deponent_connection",
+          "type": "choice",
+          "label": "Is the deponent connected to a party?",
+          "group": "Deponent",
+          "required": true,
+          "options": [
+            {
+              "id": "connected",
+              "label": "Yes"
+            },
+            {
+              "id": "none",
+              "label": "No"
+            }
+          ]
+        },
+        {
+          "key": "deponent_capacity",
+          "type": "text",
+          "label": "Position",
+          "group": "Deponent",
+          "required": true
+        },
+        {
+          "key": "oath",
+          "type": "choice",
+          "label": "Oath or affirmation",
+          "group": "Deponent",
+          "required": true,
+          "options": [
+            {
+              "id": "swear",
+              "label": "Oath",
+              "text": "MAKE OATH AND SAY"
+            },
+            {
+              "id": "affirm",
+              "label": "Affirmation",
+              "text": "AFFIRM"
+            }
+          ]
+        },
+        {
+          "key": "oath_method",
+          "type": "choice",
+          "label": "How the deponent takes the oath or affirmation",
+          "group": "Deponent",
+          "required": true,
+          "options": [
+            {
+              "id": "in_person",
+              "label": "In person"
+            },
+            {
+              "id": "video_same_place",
+              "label": "By video conference, in the same city or town"
+            },
+            {
+              "id": "video_other_place",
+              "label": "By video conference, in different cities or towns"
+            }
+          ]
+        },
+        {
+          "key": "source_name",
+          "type": "text",
+          "label": "Source of information",
+          "group": "Information",
+          "required": false
+        }
+      ],
+      "review": {
+        "reviewer": "Synthetic Reviewer",
+        "date": "2026-12-23",
+        "template_version": 1,
+        "content_sha256": "940920c032e8f7d1095e2fb33c857e67bf9cf6d62483c8523b322a36087522c7"
+      }
+    }
+  },
+  "blocks": [
+    {
+      "slug": "on-court-synthetic-affidavit-opening-connected",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] I, {{deponent_name}}, of the {{deponent_location}}, {{deponent_capacity}}, {{oath}}:",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "deponent_connection": [
+            "connected"
+          ]
+        }
+      }
+    },
+    {
+      "slug": "on-court-synthetic-affidavit-opening",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] I, {{deponent_name}}, of the {{deponent_location}}, {{oath}}:",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "deponent_connection": [
+            "none"
+          ]
+        }
+      }
+    },
+    {
+      "slug": "on-court-synthetic-affidavit-knowledge",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] I know these matters myself.",
+      "locked": false,
+      "numbered": true,
+      "level": 1,
+      "include": "suggested"
+    },
+    {
+      "slug": "on-court-synthetic-affidavit-source",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] {{source_name}} told me about the other matters.",
+      "locked": false,
+      "numbered": true,
+      "level": 1,
+      "include": "suggested"
+    },
+    {
+      "slug": "on-court-synthetic-affidavit-facts",
+      "kind": "prompt",
+      "text": "Write the facts here.",
+      "numbered": true,
+      "level": 1,
+      "include": "always"
+    },
+    {
+      "slug": "on-court-synthetic-affidavit-exhibit",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] The exhibit is attached.",
+      "locked": false,
+      "numbered": true,
+      "level": 2,
+      "include": "optional"
+    }
+  ]
+}

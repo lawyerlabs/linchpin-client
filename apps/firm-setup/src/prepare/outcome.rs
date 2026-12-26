@@ -3,12 +3,12 @@
 //! Linux-only prototype for a caller-vetted, isolated local directory on a filesystem
 //! supporting atomic rename and file/directory fsync. It is not a production store or
 //! protection against an actor who can modify that directory. A persistent exclusive
-//! marker deliberately requires manual investigation after interruption or an uncertain
-//! write; there is no automatic recovery or resume. This is a trusted-caller
+//! marker stops all attempts after an interruption or an uncertain write. Only an explicit
+//! `clear` removes it; there is no automatic recovery or resume. This is a trusted-caller
 //! storage primitive, not evidence of confirmation or a pull by itself. The
 //! coordinator must call `begin_for` before any pull and publish the actual checked result.
 
-use crate::release::{IMAGE_ROLES, VerifiedRelease};
+use crate::release::{IMAGE_ROLES, IMAGE_ROLES_V4, VerifiedRelease};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -103,6 +103,7 @@ pub struct Attempt {
     directory: PathBuf,
     id: u64,
     identity: ReleaseIdentity,
+    roles: &'static [&'static str],
 }
 
 impl Attempt {
@@ -112,7 +113,7 @@ impl Attempt {
 
     /// Consumes the token even on failure. An uncertain result remains interrupted.
     pub fn finish(self, terminal: Terminal) -> Result<(), Error> {
-        if !valid_terminal(&terminal) {
+        if !valid_terminal(&terminal, self.roles) {
             return Err(Error::InvalidOutcome);
         }
         if read_record(&self.directory)? != Some(Record { format: 2, attempt: self.id, identity: self.identity.clone(), terminal: None }) {
@@ -142,7 +143,19 @@ pub(crate) fn begin_for(directory: &Path, release: &VerifiedRelease) -> Result<A
         Some(_) => return Err(Error::Corrupt),
     };
     write_record(directory, &Record { format: 2, attempt: id, identity: identity.clone(), terminal: None })?;
-    Ok(Attempt { directory: directory.to_owned(), id, identity })
+    Ok(Attempt { directory: directory.to_owned(), id, identity, roles: release.image_roles() })
+}
+
+/// Forget all attempts. An image download changes no service, so a new attempt is safe. The
+/// caller must know that no other attempt is active. The marker goes last.
+pub(crate) fn clear(directory: &Path) -> Result<(), Error> {
+    for name in [RECORD, LOCK] {
+        match fs::remove_file(directory.join(name)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(Error::Storage),
+            _ => sync_directory(directory)?,
+        }
+    }
+    Ok(())
 }
 
 /// Read without creating files. The marker fences unconfirmed writes and abandoned owners.
@@ -174,14 +187,19 @@ fn marker_exists(directory: &Path) -> Result<bool, Error> {
     }
 }
 
-fn valid_terminal(terminal: &Terminal) -> bool {
+fn valid_terminal(terminal: &Terminal, expected: &[&str]) -> bool {
     let (roles, prepared) = match terminal {
         Terminal::Prepared { verified_roles } => (verified_roles, true),
         Terminal::Failed { verified_roles, .. } => (verified_roles, false),
     };
-    roles.len() <= IMAGE_ROLES.len()
-        && (!prepared || roles.len() == IMAGE_ROLES.len())
-        && roles.iter().zip(IMAGE_ROLES).all(|(actual, expected)| actual == expected)
+    roles.len() <= expected.len()
+        && (!prepared || roles.len() == expected.len())
+        && roles.iter().zip(expected).all(|(actual, expected)| actual == expected)
+}
+
+// Read-back has no schema: a complete record is valid under either role list.
+fn valid_terminal_readback(terminal: &Terminal) -> bool {
+    valid_terminal(terminal, &IMAGE_ROLES) || valid_terminal(terminal, &IMAGE_ROLES_V4)
 }
 
 fn read_record(directory: &Path) -> Result<Option<Record>, Error> {
@@ -201,7 +219,7 @@ fn read_record(directory: &Path) -> Result<Option<Record>, Error> {
     if record.format != 2
         || record.attempt == 0
         || !record.identity.valid()
-        || record.terminal.as_ref().is_some_and(|terminal| !valid_terminal(terminal))
+        || record.terminal.as_ref().is_some_and(|terminal| !valid_terminal_readback(terminal))
     {
         return Err(Error::Corrupt);
     }

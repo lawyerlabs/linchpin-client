@@ -49,7 +49,7 @@ pub struct PasskeyRecord {
 }
 
 /// Ceremony state lifetime (plan: five minutes).
-const CEREMONY_TTL: i64 = 300;
+pub(crate) const CEREMONY_TTL: i64 = 300;
 
 /// Administrator recovery authorization lifetime (plan D2/D6).
 pub(crate) const RECOVERY_TTL: i64 = 900;
@@ -70,39 +70,9 @@ impl Store {
         let key = Zeroizing::new(self.hmac_key.clone());
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (user_id, _admin) = authorize_session_tx(&tx, &key, token, csrf, now)?;
-        let (email, display_name): (String, String) =
-            tx.query_row("SELECT email, display_name FROM users WHERE id = ?1 AND active = 1", params![user_id], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
-        let mut exclude = Vec::new();
-        let mut stmt = tx.prepare("SELECT credential_id FROM passkeys WHERE user_id = ?1 AND revoked = 0")?;
-        let rows = stmt.query_map(params![user_id], |row| row.get::<_, Vec<u8>>(0))?;
-        for credential in rows {
-            exclude.push(credential?);
-        }
-        drop(stmt);
-        let user_uuid = Uuid::parse_str(&user_id).map_err(|_| AuthError::Crypto("member identifier is not a UUID"))?;
-        let (mut options, state) =
-            webauthn.start_passkey_registration(user_uuid, &email, &display_name, Some(exclude)).map_err(|_| AuthError::PasskeyRejected)?;
-        // Discoverable sign-in needs a resident key; this is an option hint, not
-        // a server-side verification difference.
-        if let Some(selection) = options.public_key.authenticator_selection.as_mut() {
-            selection.require_resident_key = true;
-            selection.resident_key = Some(ResidentKeyRequirement::Required);
-        }
-        let rp_id = options.public_key.rp.id.clone();
-        let origin = configured_origin(webauthn)?;
-        let ceremony_id = ids::random_id()?;
-        let binding = hmac_tag(&key, b"ceremony-session", &ceremony_id, &sha256_hex(token.as_bytes()))?;
-        let state = serde_json::to_string(&state).map_err(|_| AuthError::Crypto("cannot persist the ceremony state"))?;
-        let options = serde_json::to_string(&options).map_err(|_| AuthError::Crypto("cannot encode the registration options"))?;
-        Self::purge_ceremonies(&tx, now)?;
-        tx.execute(
-            "INSERT INTO passkey_ceremonies \
-             (id, firm_id, user_id, kind, binding_hash, state, rp_id, origin, expires_at, consumed, created_at) \
-             VALUES (?1, 'firm', ?2, 'registration', ?3, ?4, ?5, ?6, ?7, 0, ?8)",
-            params![ceremony_id, user_id, binding, state, rp_id, origin, now + CEREMONY_TTL, now],
-        )?;
+        let session_hash = sha256_hex(token.as_bytes());
+        let owner = CeremonyOwner { user_id: &user_id, purpose: b"ceremony-session", binding: &session_hash, bootstrap_link: None };
+        let (ceremony_id, options) = insert_registration(&tx, &key, webauthn, &owner, now)?;
         tx.commit()?;
         Ok(StartedCeremony { ceremony_id, csrf_token: None, options })
     }
@@ -153,42 +123,9 @@ impl Store {
             return Err(AuthError::PasskeyRejected);
         }
         // From here the ceremony is spent whatever the outcome.
-        let state: PasskeyRegistration =
-            match tx.query_row("SELECT state FROM passkey_ceremonies WHERE id = ?1", params![ceremony_id], |row| row.get::<_, String>(0)) {
-                Ok(text) => match serde_json::from_str(&text) {
-                    Ok(state) => state,
-                    Err(_) => return reject_ceremony(tx, now, Some(&user_id)),
-                },
-                Err(_) => return reject_ceremony(tx, now, Some(&user_id)),
-            };
-        let registration: RegisterPublicKeyCredential = match serde_json::from_str(response) {
-            Ok(registration) => registration,
-            Err(_) => return reject_ceremony(tx, now, Some(&user_id)),
-        };
-        let passkey = match webauthn.finish_passkey_registration(&registration, &state) {
-            Ok(passkey) => passkey,
-            Err(_) => return reject_ceremony(tx, now, Some(&user_id)),
-        };
-        let credential_id = passkey.cred_id().as_slice().to_vec();
-        let taken: i64 =
-            tx.query_row("SELECT COUNT(*) FROM passkeys WHERE credential_id = ?1 AND revoked = 0", params![credential_id], |row| row.get(0))?;
-        if taken != 0 {
+        if !register_credential(&tx, webauthn, &rp_id, &user_id, ceremony_id, response, now)? {
             return reject_ceremony(tx, now, Some(&user_id));
         }
-        let stored = match serde_json::to_string(&passkey) {
-            Ok(stored) => stored,
-            Err(_) => return reject_ceremony(tx, now, Some(&user_id)),
-        };
-        let inserted = tx.execute(
-            "INSERT INTO passkeys (id, firm_id, user_id, credential_id, rp_id, passkey, created_at, revoked) \
-             VALUES (?1, 'firm', ?2, ?3, ?4, ?5, ?6, 0)",
-            params![ids::random_id()?, user_id, credential_id, rp_id, stored, now],
-        );
-        if inserted.is_err() {
-            return reject_ceremony(tx, now, Some(&user_id));
-        }
-        tx.execute("UPDATE users SET ever_registered_passkey = 1 WHERE id = ?1", params![user_id])?;
-        audit(&tx, now, "passkey_registered", "succeeded", Some(&user_id), Some(&user_id), None)?;
         tx.commit()?;
         Ok(())
     }
@@ -435,6 +372,111 @@ impl Store {
     }
 }
 
+/// Who a registration ceremony is for and what the finishing browser must hold.
+pub(super) struct CeremonyOwner<'a> {
+    pub user_id: &'a str,
+    /// Domain separator, so a session ceremony and a link ceremony never verify
+    /// as each other.
+    pub purpose: &'static [u8],
+    pub binding: &'a str,
+    pub bootstrap_link: Option<&'a str>,
+}
+
+/// Creates one registration ceremony and returns its id and browser options.
+/// The caller has already authorized the member.
+pub(super) fn insert_registration(
+    tx: &rusqlite::Transaction<'_>,
+    key: &[u8],
+    webauthn: &Webauthn,
+    owner: &CeremonyOwner<'_>,
+    now: i64,
+) -> Result<(String, String), AuthError> {
+    let (email, display_name): (String, String) =
+        tx.query_row("SELECT email, display_name FROM users WHERE id = ?1 AND active = 1", params![owner.user_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+    let mut exclude = Vec::new();
+    let mut stmt = tx.prepare("SELECT credential_id FROM passkeys WHERE user_id = ?1 AND revoked = 0")?;
+    let rows = stmt.query_map(params![owner.user_id], |row| row.get::<_, Vec<u8>>(0))?;
+    for credential in rows {
+        exclude.push(credential?);
+    }
+    drop(stmt);
+    let user_uuid = Uuid::parse_str(owner.user_id).map_err(|_| AuthError::Crypto("member identifier is not a UUID"))?;
+    let (mut options, state) =
+        webauthn.start_passkey_registration(user_uuid, &email, &display_name, Some(exclude)).map_err(|_| AuthError::PasskeyRejected)?;
+    // Discoverable sign-in needs a resident key; this is an option hint, not
+    // a server-side verification difference.
+    if let Some(selection) = options.public_key.authenticator_selection.as_mut() {
+        selection.require_resident_key = true;
+        selection.resident_key = Some(ResidentKeyRequirement::Required);
+    }
+    let rp_id = options.public_key.rp.id.clone();
+    let origin = configured_origin(webauthn)?;
+    let ceremony_id = ids::random_id()?;
+    let binding = hmac_tag(key, owner.purpose, &ceremony_id, owner.binding)?;
+    let state = serde_json::to_string(&state).map_err(|_| AuthError::Crypto("cannot persist the ceremony state"))?;
+    let options = serde_json::to_string(&options).map_err(|_| AuthError::Crypto("cannot encode the registration options"))?;
+    Store::purge_ceremonies(tx, now)?;
+    tx.execute(
+        "INSERT INTO passkey_ceremonies \
+         (id, firm_id, user_id, kind, binding_hash, state, rp_id, origin, expires_at, consumed, created_at, bootstrap_link_id) \
+         VALUES (?1, 'firm', ?2, 'registration', ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9)",
+        params![ceremony_id, owner.user_id, binding, state, rp_id, origin, now + CEREMONY_TTL, now, owner.bootstrap_link],
+    )?;
+    Ok((ceremony_id, options))
+}
+
+/// Verifies the authenticator's response to an already-spent ceremony and stores
+/// the passkey. `false` is the one generic rejection; the caller records it.
+pub(super) fn register_credential(
+    tx: &rusqlite::Transaction<'_>,
+    webauthn: &Webauthn,
+    rp_id: &str,
+    user_id: &str,
+    ceremony_id: &str,
+    response: &str,
+    now: i64,
+) -> Result<bool, AuthError> {
+    let state: PasskeyRegistration =
+        match tx.query_row("SELECT state FROM passkey_ceremonies WHERE id = ?1", params![ceremony_id], |row| row.get::<_, String>(0)) {
+            Ok(text) => match serde_json::from_str(&text) {
+                Ok(state) => state,
+                Err(_) => return Ok(false),
+            },
+            Err(_) => return Ok(false),
+        };
+    let registration: RegisterPublicKeyCredential = match serde_json::from_str(response) {
+        Ok(registration) => registration,
+        Err(_) => return Ok(false),
+    };
+    let passkey = match webauthn.finish_passkey_registration(&registration, &state) {
+        Ok(passkey) => passkey,
+        Err(_) => return Ok(false),
+    };
+    let credential_id = passkey.cred_id().as_slice().to_vec();
+    let taken: i64 =
+        tx.query_row("SELECT COUNT(*) FROM passkeys WHERE credential_id = ?1 AND revoked = 0", params![credential_id], |row| row.get(0))?;
+    if taken != 0 {
+        return Ok(false);
+    }
+    let stored = match serde_json::to_string(&passkey) {
+        Ok(stored) => stored,
+        Err(_) => return Ok(false),
+    };
+    let inserted = tx.execute(
+        "INSERT INTO passkeys (id, firm_id, user_id, credential_id, rp_id, passkey, created_at, revoked) \
+         VALUES (?1, 'firm', ?2, ?3, ?4, ?5, ?6, 0)",
+        params![ids::random_id()?, user_id, credential_id, rp_id, stored, now],
+    );
+    if inserted.is_err() {
+        return Ok(false);
+    }
+    tx.execute("UPDATE users SET ever_registered_passkey = 1 WHERE id = ?1", params![user_id])?;
+    audit(tx, now, "passkey_registered", "succeeded", Some(user_id), Some(user_id), None)?;
+    Ok(true)
+}
+
 /// Records the one generic rejected outcome (no secret, no position detail) and
 /// commits the ceremony's spent state.
 fn reject_passkey(tx: rusqlite::Transaction<'_>, now: i64) -> Result<Session, AuthError> {
@@ -450,7 +492,7 @@ fn reject_ceremony(tx: rusqlite::Transaction<'_>, now: i64, subject: Option<&str
 }
 
 /// One fixed, secret-free audit row.
-fn audit(
+pub(super) fn audit(
     tx: &rusqlite::Transaction<'_>,
     now: i64,
     event: &str,
@@ -466,7 +508,7 @@ fn audit(
     Ok(())
 }
 
-fn configured_origin(webauthn: &Webauthn) -> Result<String, AuthError> {
+pub(super) fn configured_origin(webauthn: &Webauthn) -> Result<String, AuthError> {
     let [origin] = webauthn.get_allowed_origins() else {
         return Err(AuthError::Crypto("exactly one ceremony origin is required"));
     };

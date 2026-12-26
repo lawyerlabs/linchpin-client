@@ -1,0 +1,35 @@
+{
+  "affidavit": {
+    "deponent_name": "Synthetic Deponent",
+    "deponent_location": "City of Toronto",
+    "deponent_connection": "connected",
+    "deponent_capacity": "the Plaintiff",
+    "oath": "affirm",
+    "oath_method": "in_person",
+    "source_name": "Synthetic Source"
+  },
+  "notice_of_motion": {
+    "moving_party": {
+      "side": "second",
+      "name": "Synthetic Defendant Ltd."
+    },
+    "hearing_date": "2027-01-05",
+    "hearing_time": "10:00",
+    "hearing_method": "video",
+    "writing_reason": "consent",
+    "courthouse_address": "9 Test Avenue\nToronto",
+    "video_details": "https://video.example.invalid/room\nCode 0000",
+    "affidavit_deponent": "Synthetic Deponent"
+  },
+  "statement_of_claim": {
+    "amount_claimed": "1250000.50",
+    "interest_rate": "4.5",
+    "claimants": [
+      "Synthetic Plaintiff One Inc.",
+      "Synthetic Plaintiff Two"
+    ],
+    "against": {
+      "side": "second"
+    }
+  }
+}

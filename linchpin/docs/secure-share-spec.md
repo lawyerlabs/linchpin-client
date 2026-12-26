@@ -179,7 +179,7 @@ Rate-limit the public surface by client IP: by default 120 requests a minute for
 | `POST /api/v1/shares` | Create an uncommitted share: `{share_id, idempotency_key, header, link_proof, open_proof, expires_in_secs, read_once}` |
 | `PUT /api/v1/shares/{id}/objects/{i}/parts/{p}` | Upload one part of an object (rules below) |
 | `POST /api/v1/shares/{id}/commit` | `{idempotency_key}`. Checks that every object is complete and has its declared size, then makes the share readable. |
-| `GET /api/v1/shares` | The caller's own shares: ID, created, expiry, read-once, size, state, and each open with its time and IP. No content. |
+| `GET /api/v1/shares` | The caller's own shares: ID, created, expiry, read-once, size, state, and the newest 50 opens with their time and IP. No content. |
 | `DELETE /api/v1/shares/{id}` | Deletes the caller's own share and its ciphertext |
 
 Idempotency:
@@ -189,7 +189,7 @@ Idempotency:
 - The service purges uncommitted shares after 1 hour.
 - A part holds at most 127 whole ciphertext chunks (127 × 65,552 bytes, just under 8 MiB). Only the last part of an object may be shorter.
 - Parts are write-once. A second PUT of the same part, or any PUT after commit, returns `conflict`.
-- Each device may hold at most 3 uncommitted shares and 300 MiB of uncommitted parts. Extra creates return `too_large`.
+- Each device may hold at most 3 uncommitted shares and 300 MiB of uncommitted parts. An extra create or part returns `rate_limited`. Commit or delete an uncommitted share to make room.
 - The service keeps a tombstone for each purged `share_id` for good; audit retention does not remove it. A purged ID can never be created again.
 
 ### 6.4 Public surface
@@ -266,7 +266,7 @@ Errors use `{"error": "<code>"}`, the same pattern as the hosted signing adapter
 | `not_available` | 404 | The share is missing, expired, consumed or locked |
 | `conflict` | 409 | The share ID is taken, or the idempotency key does not match |
 | `too_large` | 413 | A limit in §6.6 was exceeded |
-| `rate_limited` | 429 | Too many requests |
+| `rate_limited` | 429 | Too many requests, or a limit on uncommitted shares (§6.3) |
 | `service_unavailable` | 503 | Storage or another dependency failed. Nothing changed. |
 
 Parse JSON strictly. Reject unknown fields (`deny_unknown_fields`) and duplicate keys. `serde_json` accepts duplicate keys by default, so add a check that rejects them.

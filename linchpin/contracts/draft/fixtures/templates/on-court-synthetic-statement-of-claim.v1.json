@@ -1,0 +1,143 @@
+{
+  "template": {
+    "slug": "on-court-synthetic-statement-of-claim",
+    "name": "Synthetic statement of claim",
+    "description": "Synthetic test content. Not approved wording.",
+    "matter_type_code": "21",
+    "review_status": "reviewed",
+    "metadata": {
+      "schema": "court-template/v1",
+      "template_version": 1,
+      "document_type": "statement_of_claim",
+      "title": "STATEMENT OF CLAIM",
+      "court_level": "onsc",
+      "form": {
+        "number": "14A",
+        "version_date": "2026-01-01",
+        "source_url": "https://example.invalid/synthetic-form"
+      },
+      "layout_parts": [
+        "court_heading",
+        "body",
+        "signature_block",
+        "backsheet"
+      ],
+      "numbering": "document",
+      "shared": {
+        "uses": [
+          "proceeding_type",
+          "court_location",
+          "first_parties"
+        ],
+        "requires": [],
+        "fixed": {
+          "proceeding_type": "action"
+        }
+      },
+      "inputs": [
+        {
+          "key": "amount_claimed",
+          "type": "money",
+          "label": "Amount claimed",
+          "group": "Claim",
+          "required": true
+        },
+        {
+          "key": "interest_rate",
+          "type": "number",
+          "label": "Interest rate, percent a year",
+          "group": "Claim",
+          "required": false
+        },
+        {
+          "key": "claimants",
+          "type": "names",
+          "label": "Who makes this claim?",
+          "group": "Claim",
+          "required": true
+        },
+        {
+          "key": "against",
+          "type": "party",
+          "label": "Against",
+          "group": "Claim",
+          "required": false
+        }
+      ],
+      "review": {
+        "reviewer": "Synthetic Reviewer",
+        "date": "2026-12-23",
+        "template_version": 1,
+        "content_sha256": "954742710832ceb8c7a82f7aae06ce80d2e0829b28fba378179c04c80c006916"
+      }
+    }
+  },
+  "blocks": [
+    {
+      "slug": "on-court-synthetic-statement-of-claim-notice",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] A proceeding was started in {{court_location}}.",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "proceeding_type": [
+            "action"
+          ]
+        }
+      }
+    },
+    {
+      "slug": "on-court-synthetic-statement-of-claim-claim",
+      "kind": "heading",
+      "text": "[SYNTHETIC] CLAIM",
+      "locked": false,
+      "level": 2,
+      "include": "always"
+    },
+    {
+      "slug": "on-court-synthetic-statement-of-claim-amount",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] {{claimants}} claim from {{against}}:",
+      "locked": true,
+      "numbered": true,
+      "level": 1,
+      "include": "always"
+    },
+    {
+      "slug": "on-court-synthetic-statement-of-claim-damages",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] damages of {{amount_claimed}};",
+      "locked": false,
+      "numbered": true,
+      "level": 2,
+      "include": "always"
+    },
+    {
+      "slug": "on-court-synthetic-statement-of-claim-interest",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] interest at {{interest_rate}} percent;",
+      "locked": false,
+      "numbered": true,
+      "level": 2,
+      "include": "suggested"
+    },
+    {
+      "slug": "on-court-synthetic-statement-of-claim-detail",
+      "kind": "prompt",
+      "text": "Give the details.",
+      "numbered": true,
+      "level": 3,
+      "include": "optional"
+    },
+    {
+      "slug": "on-court-synthetic-statement-of-claim-parties",
+      "kind": "paragraph",
+      "text": "[SYNTHETIC] {{first_parties}} live in Ontario.",
+      "locked": false,
+      "numbered": true,
+      "level": 1,
+      "include": "always"
+    }
+  ]
+}

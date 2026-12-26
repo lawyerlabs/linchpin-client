@@ -13,6 +13,8 @@ pub struct Flow {
     pub dirty: bool,
     pub busy: bool,
     pub signed_out: bool,
+    /// The requested draft did not open, so this page holds no request to edit or save.
+    pub unopened: bool,
     reviewed: Option<(String, String, String)>,
 }
 
@@ -57,8 +59,19 @@ impl Flow {
         !self.signed_out && !self.observe_http(status, value)
     }
 
+    /// The saved revision has a status from which a send may start.
+    pub fn saved_is_sendable(&self) -> bool {
+        self.saved.as_ref().is_some_and(|s| matches!(s.status.as_str(), "draft" | "not_sent"))
+    }
+
     pub fn reviewable(&self) -> bool {
-        !self.signed_out && !self.busy && !self.dirty && self.saved.as_ref().is_some_and(|s| matches!(s.status.as_str(), "draft" | "not_sent"))
+        !self.signed_out && !self.busy && !self.dirty && self.saved_is_sendable()
+    }
+
+    /// The next step is review: the request is new, changed, or saved and ready to send.
+    pub fn review_is_next(&self) -> bool {
+        let changeable = self.saved.as_ref().is_none_or(|s| matches!(s.status.as_str(), "draft" | "not_sent" | "rejected" | "allowance_exhausted"));
+        !self.unopened && if self.dirty || self.saved.is_none() { changeable } else { self.saved_is_sendable() }
     }
 
     pub fn review(&mut self, destination: String, complete: bool) -> bool {
@@ -92,7 +105,7 @@ impl Flow {
             }
             saved.status = match status {
                 "draft" | "not_sent" | "rejected" | "allowance_exhausted" | "send_accepted" => status,
-                "sequential_unavailable" => "draft",
+                "sequential_unavailable" | "plan_check_unavailable" => "draft",
                 _ => "outcome_unknown",
             }
             .to_owned();
@@ -102,6 +115,7 @@ impl Flow {
     pub fn editable(&self) -> bool {
         !self.signed_out
             && !self.busy
+            && !self.unopened
             && self.saved.as_ref().is_none_or(|s| matches!(s.status.as_str(), "draft" | "not_sent" | "rejected" | "allowance_exhausted"))
     }
 }
@@ -117,7 +131,7 @@ pub fn send_code(http: u16, value: &serde_json::Value) -> Option<&str> {
     let valid = if (200..300).contains(&http) {
         code == "send_accepted"
     } else {
-        matches!(code, "rejected" | "allowance_exhausted" | "outcome_unknown" | "sequential_unavailable")
+        matches!(code, "rejected" | "allowance_exhausted" | "outcome_unknown" | "sequential_unavailable" | "plan_check_unavailable")
     };
     valid.then_some(code)
 }
@@ -290,6 +304,27 @@ mod tests {
     }
 
     #[test]
+    fn review_is_offered_only_when_a_send_may_follow() {
+        let mut state = Flow::default();
+        assert!(state.review_is_next(), "a new request");
+        for (status, unchanged, changed) in [
+            ("draft", true, true),
+            ("not_sent", true, true),
+            ("rejected", false, true),
+            ("allowance_exhausted", false, true),
+            ("outcome_unknown", false, false),
+            ("send_accepted", false, false),
+        ] {
+            state.saved("id".into(), "rev".into(), status.into());
+            assert_eq!(state.review_is_next(), unchanged, "{status}");
+            state.edited();
+            assert_eq!(state.review_is_next(), changed, "{status}, changed");
+        }
+        let failed = Flow { unopened: true, ..Flow::default() };
+        assert!(!failed.review_is_next(), "a draft that did not open");
+    }
+
+    #[test]
     fn lost_send_response_cannot_be_retried_until_durable_not_sent() {
         let mut state = Flow::default();
         state.saved("id".into(), "rev1".into(), "draft".into());
@@ -310,5 +345,14 @@ mod tests {
         assert!(!state.review("firm".into(), true));
         state.observed("draft");
         assert!(!state.review("firm".into(), true));
+    }
+    #[test]
+    fn unfinished_plan_check_leaves_the_request_unsent() {
+        let reply = serde_json::json!({"error": "plan_check_unavailable"});
+        assert_eq!(send_code(503, &reply), Some("plan_check_unavailable"));
+        let mut flow = Flow { saved: Some(Saved { id: "a".into(), revision: "b".into(), status: "draft".into() }), ..Flow::default() };
+        flow.send_started();
+        flow.observed("plan_check_unavailable");
+        assert!(flow.editable());
     }
 }

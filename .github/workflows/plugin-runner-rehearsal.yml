@@ -1,0 +1,24 @@
+name: Plugin runner rehearsal
+
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/plugin-runner-rehearsal.yml'
+      - 'deploy/firm/rehearsal/plugin_runner/**'
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      FIXTURE_IMAGE: python@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker pull "$FIXTURE_IMAGE"
+      - run: python3 deploy/firm/rehearsal/plugin_runner/probe.py "$FIXTURE_IMAGE"

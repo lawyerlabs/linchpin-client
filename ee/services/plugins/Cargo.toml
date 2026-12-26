@@ -1,0 +1,38 @@
+[package]
+name = "linchpin-plugins-service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
+linchpin-auth-client = { path = "../../../crates/auth-client" }
+linchpin-plugin-contract.workspace = true
+linchpin-sealed-store = { workspace = true }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+base64.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+getrandom.workspace = true
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier"] }
+url = "2.5"
+
+[dev-dependencies]
+# ring and rusqlite are already in the lockfile (auth-client / main deps);
+# reused here only to mint a synthetic LM1 receipt and checkpoint the WAL.
+ring = "0.17"
+rusqlite = { version = "0.41", features = ["bundled"] }
+linchpin-canlii-plugin = { path = "../../../crates/canlii-plugin" }
+tempfile = "3"
+tower = { version = "0.5", default-features = false, features = ["util"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true

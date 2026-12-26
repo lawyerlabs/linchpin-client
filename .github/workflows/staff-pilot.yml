@@ -1,0 +1,133 @@
+name: Staff pilot
+
+# Builds the pilot staff image for Intel/AMD and ARM, and the download that a law firm unzips.
+# Every run installs the download in real containers. A pull request or a merge to dev stops there.
+# The run on dev finds code changes elsewhere in the repository that break this image.
+#
+# Publishing needs a `staff-v*-pilot.*` tag on main, the repository variable STAFF_PILOT_RELEASES set to
+# `enabled`, and approval in the `staff-pilot` environment. The GitHub release stays a draft.
+# These are not firm-stack release images: see docs/operations/staff-pilot.md.
+
+on:
+  push:
+    branches: [dev]
+    tags: ["staff-v*-pilot.*"]
+  pull_request:
+    paths:
+      - "deploy/compose/**"
+      - ".github/workflows/staff-pilot.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staff-pilot-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      IMAGE: local/linchpin-staff:${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the setup scripts
+        run: python3 -m unittest discover -s deploy/compose/tests
+      - name: Build the image
+        run: |
+          docker build -f deploy/compose/Dockerfile.desktop -t "$IMAGE" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+      - name: Install the download in real containers
+        run: |
+          python3 deploy/compose/make-pilot-zip.py test "$IMAGE" "$RUNNER_TEMP/pilot.zip"
+          python3 deploy/compose/tests/rehearse_pilot_zip.py "$RUNNER_TEMP/pilot.zip"
+      - name: Save the tested image
+        if: github.ref_type == 'tag'
+        run: docker save "$IMAGE" | gzip > "staff-${{ matrix.arch }}.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_type == 'tag'
+        with:
+          name: staff-${{ matrix.arch }}
+          path: staff-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.ref_type == 'tag' && vars.STAFF_PILOT_RELEASES == 'enabled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: staff-pilot
+    permissions:
+      contents: write # the draft release
+      packages: write # the image
+      id-token: write # the signature
+      attestations: write
+    env:
+      IMAGE: ghcr.io/lawyerlabs/linchpin-pilot/staff
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the tag
+        run: |
+          if ! [[ "$GITHUB_REF_NAME" =~ ^staff-v([0-9]+\.[0-9]+\.[0-9]+-pilot\.[0-9]+)$ ]]; then
+            echo "::error::Use a tag such as staff-v0.1.0-pilot.1"; exit 1
+          fi
+          echo "VERSION=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main ||
+            { echo "::error::The tag must be on main"; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: staff-*
+          merge-multiple: true
+      - name: Publish the tested images as one version
+        id: image
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if docker buildx imagetools inspect "$IMAGE:$VERSION" > /dev/null 2>&1; then
+            echo "::error::$VERSION is already published. Use a new version."; exit 1
+          fi
+          for arch in amd64 arm64; do
+            docker load -i "staff-$arch.tar.gz"
+            docker tag "local/linchpin-staff:$arch" "$IMAGE:$VERSION-$arch"
+            docker push "$IMAGE:$VERSION-$arch"
+          done
+          docker buildx imagetools create -t "$IMAGE:$VERSION" "$IMAGE:$VERSION-amd64" "$IMAGE:$VERSION-arm64"
+          digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{.Manifest.Digest}}')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Make the download
+        run: |
+          python3 deploy/compose/make-pilot-zip.py "$VERSION" "$IMAGE@${{ steps.image.outputs.digest }}" \
+            "linchpin-staff-$VERSION.zip"
+      - name: Sign the image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+      - name: Sign the download
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: linchpin-staff-${{ env.VERSION }}.zip
+      - name: Make the draft release
+        run: |
+          gh release create "$GITHUB_REF_NAME" "linchpin-staff-$VERSION.zip" --draft --prerelease --verify-tag \
+            --title "Linchpin staff app pilot $VERSION" \
+            --notes "Pilot for Windows, Mac and Linux with Docker. Test data only. Unzip the download and open START-HERE.txt."
+      - name: Sign out of the registry
+        if: always()
+        run: docker logout ghcr.io

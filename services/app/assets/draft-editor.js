@@ -1,0 +1,520 @@
+// The Draft editor page: open, save, Apply, download and hand-off to Share.
+// Unsaved work is only in this tab. Nothing here writes to browser storage, and no address holds an ID.
+const byId = (id) => document.getElementById(id);
+const root = byId('draft-editor');
+const canvas = byId('wordcraft_canvas');
+const fields = byId('draft-fields');
+const id = root.dataset.id;
+const readOnly = root.dataset.readOnly === 'true';
+const version = root.dataset.version ? Number(root.dataset.version) : null;
+const AUTOSAVE_MS = 60000;
+const EDITOR_MS = 60000;
+
+let revision = Number(root.dataset.revision);
+let versionList = null;   // the version list on the page
+let fileName = 'Document';
+let savedAt = null;
+let ready = false;       // the editor runs
+let opened = false;      // the editor has the document
+let failed = false;      // the editor cannot run
+let dirty = false;       // the editor has changes that it did not give to this page
+let pending = null;      // text from the editor that the server did not confirm
+let unsure = false;      // the server can have the pending text
+let unapplied = false;   // the side panels have changes that are not in the document
+let conflict = false;
+let locked = false;
+let working = '';           // the words for the work in progress
+let problem = '';        // the last save failed
+let waiting = null;      // the next file from the editor goes here
+
+class Fault extends Error {
+  constructor(code, message, reply) { super(message || code); this.code = code; this.reply = reply || {}; }
+}
+
+// The editor puts its own text field next to the canvas, so that is inside the form of the panels.
+function inEditor(event) { return byId('draft-canvas').contains(event.target); }
+
+// ── state on the page ────────────────────────────────────────────────────────
+
+function unsaved() { return dirty || pending !== null; }
+
+function show() {
+  const busy = working !== '';
+  let words;
+  if (busy) { words = working; }
+  else if (conflict) { words = 'Conflict. Your changes are not saved.'; }
+  else if (unsaved()) { words = problem ? 'Not saved. ' + problem : 'Not saved'; }
+  else if (savedAt) { words = 'Saved ' + savedAt.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}); }
+  if (words && !readOnly) { setText(byId('draft-state'), words); }
+  byId('draft-unapplied').hidden = !unapplied || readOnly;
+  byId('draft-conflict').hidden = !conflict;
+  const stop = busy || conflict || locked;
+  for (const [name, off] of [['draft-save', stop || !opened], ['draft-apply', stop || !(opened || failed)], ['draft-discard', stop], ['draft-copy', busy], ['draft-newer', busy]]) {
+    if (byId(name)) { byId(name).disabled = off; }
+  }
+  root.querySelectorAll('[data-draft-restore], [data-draft-export]').forEach((button) => { button.disabled = stop; });
+  // shell.js asks before the page closes or updates while this is set.
+  if (!readOnly && (unsaved() || unapplied || conflict || busy)) { document.body.dataset.busy = 'draft'; } else { delete document.body.dataset.busy; }
+}
+
+function setText(node, words) { if (node.textContent !== words) { node.textContent = words; } }
+
+function message(words) {
+  const box = byId('draft-message');
+  box.textContent = words;
+  box.hidden = !words;
+}
+
+// ── server ───────────────────────────────────────────────────────────────────
+
+const OFFLINE = 'Linchpin cannot be reached. Check your connection. Your work is still in this tab.';
+
+async function call(name, body) {
+  const form = body instanceof URLSearchParams;
+  let response;
+  let reply;
+  try {
+    response = await fetch('/app/draft/api/' + name, {
+      method: 'POST',
+      cache: 'no-store',
+      redirect: 'error',
+      headers: {'Content-Type': form ? 'application/x-www-form-urlencoded' : 'application/json', 'X-Linchpin-Person': root.dataset.person},
+      body: form ? body.toString() : JSON.stringify(body)
+    });
+    reply = await response.json();
+  } catch (_) {
+    throw new Fault('outcome_unknown', OFFLINE);
+  }
+  if (response.ok) { return reply; }
+  if (reply.error === 'signed_out') { lock(); throw new Fault('signed_out', 'Your session ended. Sign in again.'); }
+  if (reply.error === 'other_person') { leave(); throw new Fault('other_person', 'Another person signed in.'); }
+  throw new Fault(reply.error, reply.message || 'Draft cannot do this now. Try again later.', reply);
+}
+
+// The session ended: the work stays in the tab, and nobody can see it until the same person signs in.
+function lock() {
+  if (locked) { return; }
+  locked = true;
+  fields.hidden = true;
+  byId('draft-locked').hidden = false;
+  byId('draft-unlock').focus();
+  show();
+}
+
+// A different person signed in, so this tab must not show or keep the document.
+function leave() {
+  pending = null;
+  dirty = unapplied = conflict = false;
+  delete document.body.dataset.busy;
+  root.remove();
+  location.replace('/app/');
+}
+
+async function unlock() {
+  const state = byId('draft-locked-state');
+  state.textContent = 'Checking…';
+  try {
+    await call('person', {});
+  } catch (fault) {
+    state.textContent = fault.code === 'signed_out' ? 'You are not signed in yet.' : fault.message;
+    return;
+  }
+  state.textContent = '';
+  locked = false;
+  fields.hidden = false;
+  byId('draft-locked').hidden = true;
+  show();
+  canvas.focus();
+  if (unsaved()) { run('Saving…', () => save('manual')); }
+}
+
+// One piece of work at a time, in order.
+let chain = Promise.resolve();
+function run(words, job) {
+  const next = chain.then(async () => {
+    working = words;
+    message('');
+    show();
+    try {
+      await job();
+    } catch (fault) {
+      if (!(fault instanceof Fault)) { console.error('Draft page error'); }
+      if (!locked && fault.code !== 'conflict') { message(fault instanceof Fault ? fault.message : 'Something went wrong. Your work is still in this tab.'); }
+    } finally {
+      working = '';
+      show();
+    }
+  });
+  chain = next;
+  return next;
+}
+
+// ── bytes ────────────────────────────────────────────────────────────────────
+
+function encode(bytes) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(',') + 1));
+    reader.onerror = () => reject(new Fault('file', 'The browser could not read the document.'));
+    reader.readAsDataURL(new Blob([bytes]));
+  });
+}
+
+function decode(text) { return Uint8Array.from(atob(text), (c) => c.charCodeAt(0)); }
+
+// ── editor ───────────────────────────────────────────────────────────────────
+
+// Runs one editor command and gives the file that the editor makes.
+function editorFile(command, extension) {
+  if (!ready || !opened) { return Promise.reject(new Fault('editor', 'The editor is not ready.')); }
+  return new Promise((resolve, reject) => {
+    const finish = (end, value) => { clearTimeout(timer); waiting = null; end(value); };
+    const timer = setTimeout(() => finish(reject, new Fault('editor', 'The editor did not answer. Try again.')), EDITOR_MS);
+    waiting = {extension, give: (bytes) => finish(resolve, bytes)};
+    Promise.resolve().then(() => window.wordcraft.execute(command, {})).catch(() => {
+      if (waiting) { finish(reject, new Fault('editor', 'The editor could not make the file. Try again.')); }
+    });
+  });
+}
+
+canvas.addEventListener('wordcraft:save', (event) => {
+  const name = String(event.detail.name).toLowerCase();
+  const bytes = new Uint8Array(event.detail.bytes);
+  if (waiting && name.endsWith(waiting.extension)) { waiting.give(bytes); return; }
+  // The person used a command inside the editor.
+  if (readOnly) { message('This document is open to read only. Use Download.'); return; }
+  if (name.endsWith('.docx') && !event.detail.saveAs) {
+    pending = bytes;
+    run('Saving…', () => save('manual'));
+  } else if (name.endsWith('.pdf')) {
+    run('Making the PDF…', () => exportFile('pdf'));
+  } else {
+    message('Draft keeps Word files only. Use Download to get a copy.');
+  }
+});
+canvas.addEventListener('wordcraft:dirty', (event) => {
+  dirty = !readOnly && !!event.detail.dirty;
+  show();
+});
+canvas.addEventListener('wordcraft:failed', editorFailed);
+
+function editorFailed() {
+  failed = true;
+  ready = false;
+  byId('draft-canvas').hidden = true;
+  byId('draft-failed').hidden = false;
+  show();
+}
+
+async function startEditor() {
+  if (!root.dataset.js) { throw new Fault('editor'); }
+  const running = new Promise((resolve, reject) => {
+    canvas.addEventListener('wordcraft:ready', resolve, {once: true});
+    canvas.addEventListener('wordcraft:failed', reject, {once: true});
+  });
+  const {default: init} = await import('/app/draft/editor/' + root.dataset.js);
+  await init({module_or_path: '/app/draft/editor/' + root.dataset.wasm});
+  await running;
+  ready = true;
+}
+
+// ── documents ────────────────────────────────────────────────────────────────
+
+function setPanels(reply) {
+  byId('draft-shared').innerHTML = reply.shared;
+  byId('draft-details').innerHTML = reply.details;
+  const focus = fields.querySelector('[autofocus]');
+  if (focus) { focus.focus(); }
+}
+
+// Shows the newest saved revision. The caller saves first: this replaces the open text.
+async function openDocument() {
+  const reply = await call('open', {id, version, read_only: readOnly});
+  setPanels(reply);
+  setVersions(reply.versions);
+  root.querySelector('.product-taskbar h1').textContent = reply.title;
+  byId('draft-incomplete').hidden = !reply.incomplete;
+  setRevision(reply.revision);
+  fileName = reply.name;
+  savedAt = new Date(reply.updated);
+  unapplied = false;
+  if (ready) {
+    const bytes = decode(reply.docx);
+    canvas.dispatchEvent(new CustomEvent('wordcraft:open', {detail: {name: fileName + '.docx', bytes: bytes.buffer}}));
+    opened = true;
+    byId('draft-loading').hidden = true;
+  }
+}
+
+// An unchanged list keeps its buttons, so the keyboard focus stays on them.
+function setVersions(list) {
+  if (!list || list === versionList) { return; }
+  versionList = list;
+  byId('draft-versions').innerHTML = list;
+}
+
+function setRevision(next) {
+  revision = next;
+  root.dataset.revision = String(next);
+  byId('draft-word').elements.revision.value = String(next);
+}
+
+async function save(kind) {
+  if (conflict) { throw new Fault('conflict'); }
+  // Newer text replaces the text that did not reach the server.
+  if (dirty) { pending = await editorFile('file.save', '.docx'); }
+  if (pending === null) { return; }
+  const sent = pending;
+  const docx = await encode(sent);
+  try {
+    let reply;
+    try {
+      reply = await call('save', {id, revision, kind, docx});
+    } catch (fault) {
+      if (fault.code !== 'conflict' || !unsure) { throw fault; }
+      // The earlier save can have worked although its answer did not arrive.
+      const now = await call('open', {id, version: null, read_only: false});
+      if (now.docx !== docx) { throw fault; }
+      reply = now;
+    }
+    setRevision(reply.revision);
+    setVersions(reply.versions);
+    if (pending === sent) { pending = null; }
+    unsure = false;
+    problem = '';
+    savedAt = new Date();
+  } catch (fault) {
+    if (fault.code === 'outcome_unknown' || fault.code === 'unconfirmed') { unsure = true; }
+    if (fault.code === 'conflict') { conflict = true; }
+    problem = fault.code === 'conflict' ? '' : fault.message;
+    throw fault;
+  }
+}
+
+function fieldValues(step) {
+  const body = new URLSearchParams();
+  for (const [name, value] of new FormData(fields)) { body.append(name, value); }
+  body.set('revision', String(revision));
+  body.set('do', step);
+  return body;
+}
+
+// The open text and the panels wait while the server changes the document.
+function hold(on) {
+  ['draft-shared', 'draft-details', 'draft-canvas'].forEach((name) => { byId(name).inert = on; });
+  if (on && document.activeElement) { document.activeElement.blur(); }
+}
+
+// Opens the revision that the server made. Text that a person typed during that time stays here.
+async function openChanged() {
+  if (unsaved()) { conflict = true; throw new Fault('conflict'); }
+  await openDocument();
+}
+
+async function apply() {
+  await save('manual');
+  // Changes that a person makes in a panel during Apply would be lost, so the panels wait.
+  const values = fieldValues('refresh');
+  hold(true);
+  try {
+    await call('apply', values);
+    await openChanged();
+    message('');
+  } catch (fault) {
+    if (fault.code === 'conflict') { conflict = true; }
+    if (fault.code === 'values') { showProblem(fault.reply); }
+    throw fault;
+  } finally {
+    hold(false);
+  }
+}
+
+// Opens the panel with the wrong value and goes to the field.
+function showProblem(reply) {
+  setPanels(reply);
+  const group = fields.querySelector('[data-product-tabs="' + reply.panel + '"]');
+  if (group.hidden) {
+    const opener = fields.querySelector('.product-panel-open[aria-controls="' + reply.panel + '-body"]');
+    if (opener) { opener.click(); }
+  }
+  const tab = byId(reply.panel + '-view-0-tab');
+  if (tab) { tab.click(); }
+  const field = byId(reply.field);
+  if (field) { field.focus(); }
+}
+
+async function restore(number) {
+  if (unapplied) { throw new Fault('unapplied', 'Apply or undo the changes to the details first. Then restore the version.'); }
+  await save('manual');
+  hold(true);
+  try {
+    await call('restore', {id, revision, version: number});
+    await openChanged();
+  } catch (fault) {
+    if (fault.code === 'conflict') { conflict = true; }
+    throw fault;
+  } finally {
+    hold(false);
+  }
+  message('Version ' + number + ' is restored. The text before it is in Versions.');
+}
+
+// ── files out ────────────────────────────────────────────────────────────────
+
+const WORD = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+// Each file is one saved revision, and the server records the revision before the file leaves.
+async function exportFile(format, share) {
+  if (!readOnly) { await save('manual'); }
+  const pdf = format.endsWith('pdf');
+  let bytes = null;
+  if (pdf) {
+    if (failed) { throw new Fault('editor', 'The editor makes the PDF, and it could not start. Download the Word file.'); }
+    bytes = await editorFile('file.exportPdf', '.pdf');
+    if (unsaved()) { throw new Fault('changed', 'The document changed while the PDF was made. Try again.'); }
+  }
+  let reply;
+  try {
+    reply = await call('export', {id, revision, format});
+  } catch (fault) {
+    if (fault.code === 'conflict' && !readOnly) { conflict = true; }
+    throw fault.code === 'conflict' && readOnly ? new Fault('newer', fault.message + ' Open it from the list.') : fault;
+  }
+  const file = new File([pdf ? bytes : decode(reply.docx)], fileName + (pdf ? '.pdf' : '.docx'), {type: pdf ? 'application/pdf' : WORD});
+  if (share) { await share(file); } else { download(file); }
+}
+
+function download(file) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(file);
+  link.download = file.name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
+// Opens Share now, because a browser permits a new tab only during the click. The file follows when
+// Share is ready. Share keeps its own review step.
+function shareTab() {
+  const tab = window.open('/app/share');
+  let heard;
+  const shareReady = new Promise((resolve) => {
+    heard = (event) => {
+      if (event.origin === location.origin && event.source === tab && event.data === 'linchpin:share-ready') { resolve(); }
+    };
+    window.addEventListener('message', heard);
+  });
+  const stop = () => window.removeEventListener('message', heard);
+  return {
+    open: !!tab,
+    close: () => { stop(); if (tab) { tab.close(); } },
+    async give(file) {
+      const late = new Promise((_, reject) => { setTimeout(() => reject(new Fault('share', 'Share did not start. Download the file and add it in Share.')), 60000); });
+      try { await Promise.race([shareReady, late]); } finally { stop(); }
+      tab.postMessage({type: 'linchpin:share-file', file}, location.origin);
+    }
+  };
+}
+
+function exportClick(format) {
+  if (!format.startsWith('share_')) {
+    run(format === 'pdf' ? 'Making the PDF…' : 'Preparing the file…', () => exportFile(format));
+    return;
+  }
+  const tab = shareTab();
+  if (!tab.open) { message('The browser blocked the Share tab. Permit new tabs for Linchpin, then try again.'); return; }
+  run('Opening Share…', async () => {
+    try { await exportFile(format, tab.give); } catch (fault) { tab.close(); throw fault; }
+  });
+}
+
+// ── controls ─────────────────────────────────────────────────────────────────
+
+function on(name, job) { if (byId(name)) { byId(name).addEventListener('click', job); } }
+on('draft-save', () => run('Saving…', () => save('manual')));
+on('draft-apply', () => run('Applying…', apply));
+on('draft-unlock', unlock);
+on('draft-discard', () => run('Updating…', async () => {
+  const reply = await call('open', {id, version: null, read_only: false});
+  if (reply.revision !== revision) { conflict = true; throw new Fault('conflict'); }
+  setPanels(reply);
+  unapplied = false;
+}));
+on('draft-newer', () => {
+  dirty = unapplied = conflict = false;
+  pending = null;
+  show();
+  byId('draft-reopen').submit();
+});
+on('draft-copy', () => run('Saving…', async () => {
+  if (dirty) { pending = await editorFile('file.save', '.docx'); }
+  if (pending === null) { throw new Fault('empty', 'There is no changed text to save. Open the newer version.'); }
+  const reply = await call('copy', {id, revision, docx: await encode(pending)});
+  dirty = unapplied = conflict = false;
+  pending = null;
+  working = '';
+  show();
+  byId('draft-reopen').elements.id.value = reply.id;
+  byId('draft-reopen').submit();
+}));
+
+root.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-draft-export], [data-draft-restore]');
+  if (!button) { return; }
+  // Without the editor script, this button sends the plain download form.
+  event.preventDefault();
+  if (button.dataset.draftRestore) { run('Restoring…', () => restore(Number(button.dataset.draftRestore))); }
+  else {
+    button.closest('details').open = false;
+    exportClick(button.dataset.draftExport);
+  }
+});
+
+if (!readOnly) {
+  const changed = () => { unapplied = true; show(); };
+  fields.addEventListener('input', (event) => { if (!inEditor(event)) { changed(); } });
+  const update = (step, focus) => {
+    changed();
+    run('Updating…', async () => {
+      const body = fieldValues(step);
+      body.set('focus', focus);
+      setPanels(await call('panels', body));
+    });
+  };
+  fields.addEventListener('change', (event) => {
+    if (event.target.matches('[data-refresh]')) { update('refresh', event.target.name); }
+  });
+  fields.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const button = event.submitter;
+    // Enter in a field uses the first button of the form. It must not move the focus.
+    if (button && button.name === 'do' && !button.classList.contains('visually-hidden')) { update(button.value, ''); }
+  });
+  setInterval(() => {
+    if (unsaved() && !conflict && !locked && !working) { run('Saving…', () => save('autosave')); }
+  }, AUTOSAVE_MS);
+  window.addEventListener('online', () => {
+    if (pending !== null && !conflict && !locked) { run('Saving…', () => save('autosave')); }
+  });
+} else {
+  fields.addEventListener('submit', (event) => event.preventDefault());
+}
+
+// Ctrl+S outside the editor. Inside it, the editor sends the file itself.
+document.addEventListener('keydown', (event) => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 's') { return; }
+  if (inEditor(event)) { return; }
+  event.preventDefault();
+  if (!readOnly && !locked && !conflict && opened) { run('Saving…', () => save('manual')); }
+});
+
+// Somebody can sign out or sign in as another person while this tab is in the background.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && !locked) { call('person', {}).catch(() => {}); }
+});
+
+// ── start ────────────────────────────────────────────────────────────────────
+
+show();
+startEditor().catch(editorFailed).then(() => run('Opening…', openDocument));

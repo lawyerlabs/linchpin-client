@@ -1,0 +1,646 @@
+{
+  "schema": 1,
+  "description": "Synthetic approval conformance vectors for manifest schema 2. The approval serial shape below is PROPOSED and labelled as such; it is not an accepted contract shape. It binds the exact raw manifest SHA-256, package ID, per-action grants (operation, action, inputs, effect), approved HTTPS destination for an existing backend or digest-pinned image for a container backend, egress hosts, link hosts and declared key IDs. Every valid vector exact-matches its raw manifest and reference approval; each invalid vector changes one bound field.",
+  "approval_serial_shape": {
+    "status": "proposed",
+    "note": "No approval serial shape has been accepted by the referenced drafts; this object exists only to make the conformance vectors concrete.",
+    "fields": {
+      "schema": "integer 1 for this proposed shape",
+      "package_id": "must equal manifest id",
+      "manifest_sha256": "lowercase hex SHA-256 of the exact raw manifest UTF-8 bytes",
+      "grants": "array of exact action grants, each with action, operation, inputs and effect",
+      "backend": "existing with destination (exact approved HTTPS URL) or container with image_digest (sha256:<64 hex>)",
+      "egress": "exact approved hostnames; empty array for an existing backend with no declared egress",
+      "link_hosts": "exact approved hostnames matching manifest link_hosts",
+      "key_ids": "declared key IDs matching manifest backend key_ids"
+    }
+  },
+  "manifests": {
+    "existing_read": "{\"schema\":2,\"id\":\"firm.canlii\",\"version\":\"0.3.0\",\"label\":\"CanLII research\",\"apps\":[\"plugins\"],\"pane\":[{\"type\":\"text\",\"id\":\"database_id\",\"label\":\"Database ID\"},{\"type\":\"text\",\"id\":\"case_id\",\"label\":\"Case ID\"},{\"type\":\"button\",\"label\":\"Find case\",\"action\":\"research_case\"},{\"type\":\"status\",\"label\":\"Result\",\"action\":\"research_case\"}],\"actions\":[{\"id\":\"research_case\",\"operation\":\"canlii.research_case\",\"inputs\":[\"database_id\",\"case_id\"],\"effect\":\"read\",\"result\":\"card/v1\"}],\"service\":\"firm-canlii\",\"backend\":{\"type\":\"existing\",\"secrets\":[{\"id\":\"api_key\",\"label\":\"CanLII API key\",\"required\":true}]},\"link_hosts\":[\"www.canlii.org\"]}",
+    "container_read": "{\"schema\":2,\"id\":\"firm.canlii\",\"version\":\"0.3.0\",\"label\":\"CanLII research\",\"apps\":[\"plugins\"],\"pane\":[{\"type\":\"text\",\"id\":\"database_id\",\"label\":\"Database ID\"},{\"type\":\"text\",\"id\":\"case_id\",\"label\":\"Case ID\"},{\"type\":\"button\",\"label\":\"Find case\",\"action\":\"research_case\"},{\"type\":\"status\",\"label\":\"Result\",\"action\":\"research_case\"}],\"actions\":[{\"id\":\"research_case\",\"operation\":\"canlii.research_case\",\"inputs\":[\"database_id\",\"case_id\"],\"effect\":\"read\",\"result\":\"card/v1\"}],\"service\":\"firm-canlii\",\"backend\":{\"type\":\"container\",\"image\":\"ghcr.io/lawyerlabs/linchpin-canlii@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"port\":8443,\"egress\":[\"api.canlii.org\"],\"secrets\":[{\"id\":\"api_key\",\"label\":\"CanLII API key\",\"required\":true}]},\"link_hosts\":[\"www.canlii.org\"]}"
+  },
+  "manifest_sha256": {
+    "existing_read": "2fea8a9ebc42495f9cabc8ecb38f45d54f7f524554141d3cb2ecadc22389b43f",
+    "container_read": "ba5c7d3a4b550a9b80154d678d08f62e865bfcb7b242d260bc4d7dab1f774df0"
+  },
+  "reference_approvals": {
+    "existing_read": {
+      "schema": 1,
+      "package_id": "firm.canlii",
+      "manifest_sha256": "2fea8a9ebc42495f9cabc8ecb38f45d54f7f524554141d3cb2ecadc22389b43f",
+      "grants": [
+        {
+          "action": "research_case",
+          "operation": "canlii.research_case",
+          "inputs": [
+            "database_id",
+            "case_id"
+          ],
+          "effect": "read"
+        }
+      ],
+      "backend": {
+        "type": "existing",
+        "destination": "https://canlii.firm.example/v1"
+      },
+      "egress": [],
+      "link_hosts": [
+        "www.canlii.org"
+      ],
+      "key_ids": [
+        "api_key"
+      ]
+    },
+    "container_read": {
+      "schema": 1,
+      "package_id": "firm.canlii",
+      "manifest_sha256": "ba5c7d3a4b550a9b80154d678d08f62e865bfcb7b242d260bc4d7dab1f774df0",
+      "grants": [
+        {
+          "action": "research_case",
+          "operation": "canlii.research_case",
+          "inputs": [
+            "database_id",
+            "case_id"
+          ],
+          "effect": "read"
+        }
+      ],
+      "backend": {
+        "type": "container",
+        "image_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      },
+      "egress": [
+        "api.canlii.org"
+      ],
+      "link_hosts": [
+        "www.canlii.org"
+      ],
+      "key_ids": [
+        "api_key"
+      ]
+    }
+  },
+  "vectors": [
+    {
+      "name": "existing_exact_match_valid",
+      "reference_approval": "existing_read",
+      "manifest": "existing_read",
+      "approval": {
+        "schema": 1,
+        "package_id": "firm.canlii",
+        "manifest_sha256": "2fea8a9ebc42495f9cabc8ecb38f45d54f7f524554141d3cb2ecadc22389b43f",
+        "grants": [
+          {
+            "action": "research_case",
+            "operation": "canlii.research_case",
+            "inputs": [
+              "database_id",
+              "case_id"
+            ],
+            "effect": "read"
+          }
+        ],
+        "backend": {
+          "type": "existing",
+          "destination": "https://canlii.firm.example/v1"
+        },
+        "egress": [],
+        "link_hosts": [
+          "www.canlii.org"
+        ],
+        "key_ids": [
+          "api_key"
+        ]
+      },
+      "expected": "valid",
+      "reason": "exact_bound_fields_match"
+    },
+    {
+      "name": "container_exact_match_valid",
+      "reference_approval": "container_read",
+      "manifest": "container_read",
+      "approval": {
+        "schema": 1,
+        "package_id": "firm.canlii",
+        "manifest_sha256": "ba5c7d3a4b550a9b80154d678d08f62e865bfcb7b242d260bc4d7dab1f774df0",
+        "grants": [
+          {
+            "action": "research_case",
+            "operation": "canlii.research_case",
+            "inputs": [
+              "database_id",
+              "case_id"
+            ],
+            "effect": "read"
+          }
+        ],
+        "backend": {
+          "type": "container",
+          "image_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        "egress": [
+          "api.canlii.org"
+        ],
+        "link_hosts": [
+          "www.canlii.org"
+        ],
+        "key_ids": [
+          "api_key"
+        ]
+      },
+      "expected": "valid",
+      "reason": "exact_bound_fields_match"
+    },
+    {
+      "name": "changed_raw_manifest_whitespace_invalid",
+      "reference_approval": "existing_read",
+      "manifest_raw": "{\"schema\":2,\"id\":\"firm.canlii\",\"version\":\"0.3.0\",\"label\":\"CanLII research\",\"apps\":[\"plugins\"],\"pane\":[{\"type\":\"text\",\"id\":\"database_id\",\"label\":\"Database ID\"},{\"type\":\"text\",\"id\":\"case_id\",\"label\":\"Case ID\"},{\"type\":\"button\",\"label\":\"Find case\",\"action\":\"research_case\"},{\"type\":\"status\",\"label\":\"Result\",\"action\":\"research_case\"}],\"actions\":[{\"id\":\"research_case\",\"operation\":\"canlii.research_case\",\"inputs\":[\"database_id\",\"case_id\"],\"effect\":\"read\",\"result\":\"card/v1\"}],\"service\":\"firm-canlii\",\"backend\":{\"type\":\"existing\",\"secrets\":[{\"id\":\"api_key\",\"label\":\"CanLII API key\",\"required\":true}]},\"link_hosts\":[\"www.canlii.org\"]} ",
+      "approval": {
+        "schema": 1,
+        "package_id": "firm.canlii",
+        "manifest_sha256": "2fea8a9ebc42495f9cabc8ecb38f45d54f7f524554141d3cb2ecadc22389b43f",
+        "grants": [
+          {
+            "action": "research_case",
+            "operation": "canlii.research_case",
+            "inputs": [
+              "database_id",
+              "case_id"
+            ],
+            "effect": "read"
+          }
+        ],
+        "backend": {
+          "type": "existing",
+          "destination": "https://canlii.firm.example/v1"
+        },
+        "egress": [],
+        "link_hosts": [
+          "www.canlii.org"
+        ],
+        "key_ids": [
+          "api_key"
+        ]
+      },
+      "expected": "invalid",
+      "reason": "manifest_digest_mismatch"
+    },
+    {
+      "name": "changed_manifest_digest_field_invalid",
+      "reference_approval": "existing_read",
+      "manifest": "existing_read",
+      "approval": {
+        "schema": 1,
+        "package_id": "firm.canlii",
+        "manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "grants": [
+          {
+            "action": "research_case",
+            "operation": "canlii.research_case",
+            "inputs": [
+              "database_id",
+              "case_id"
+            ],
+            "effect": "read"
+          }
+        ],
+        "backend": {
+          "type": "existing",
+          "destination": "https://canlii.firm.example/v1"
+        },
+        "egress": [],
+        "link_hosts": [
+          "www.canlii.org"
+        ],
+        "key_ids": [
+          "api_key"
+        ]
+      },
+      "expected": "invalid",
+      "reason": "manifest_digest_mismatch"
+    },
+    {
+      "name": "changed_package_id_invalid",
+      "reference_approval": "existing_read",
+      "manifest": "existing_read",
+      "approval": {
+        "schema": 1,
+        "package_id": "firm.canlii.other",
+        "manifest_sha256": "2fea8a9ebc42495f9cabc8ecb38f45d54f7f524554141d3cb2ecadc22389b43f",
+        "grants": [
+          {
+            "action": "research_case",
+            "operation": "canlii.research_case",
+            "inputs": [
+              "database_id",
+              "case_id"
+            ],
+            "effect": "read"
+          }
+        ],
+        "backend": {
+          "type": "existing",
+          "destination": "https://canlii.firm.example/v1"
+        },
+        "egress": [],
+        "link_hosts": [
+          "www.canlii.org"
+        ],
+        "key_ids": [
+          "api_key"
+        ]
+      },
+      "expected": "invalid",
+      "reason": "package_id_mismatch"
+    },
+    {
+      "name": "changed_operation_invalid",
+      "reference_approval": "existing_read",
+      "manifest": "existing_read",
+      "approval": {
+        "schema": 1,
+        "package_id": "firm.canlii",
+        "manifest_sha256": "2fea8a9ebc42495f9cabc8ecb38f45d54f7f524554141d3cb2ecadc22389b43f",
+        "grants": [
+          {
+            "action": "research_case",
+            "operation": "canlii.graph_case",
+            "inputs": [
+              "database_id",
+              "case_id"
+            ],
+            "effect": "read"
+          }
+        ],
+        "backend": {
+          "type": "existing",
+          "destination": "https://canlii.firm.example/v1"
+        },
+        "egress": [],
+        "link_hosts": [
+          "www.canlii.org"
+        ],
+        "key_ids": [
+          "api_key"
+        ]
+      },
+      "expected": "invalid",
+      "reason": "operation_mismatch"
+    },
+    {
+      "name": "changed_action_invalid",
+      "reference_approval": "existing_read",
+      "manifest": "existing_read",
+      "approval": {
+        "schema": 1,
+        "package_id": "firm.canlii",
+        "manifest_sha256": "2fea8a9ebc42495f9cabc8ecb38f45d54f7f524554141d3cb2ecadc22389b43f",
+        "grants": [
+          {
+            "action": "graph_case",
+            "operation": "canlii.research_case",
+            "inputs": [
+              "database_id",
+              "case_id"
+            ],
+            "effect": "read"
+          }
+        ],
+        "backend": {
+          "type": "existing",
+          "destination": "https://canlii.firm.example/v1"
+        },
+        "egress": [],
+        "link_hosts": [
+          "www.canlii.org"
+        ],
+        "key_ids": [
+          "api_key"
+        ]
+      },
+      "expected": "invalid",
+      "reason": "action_mismatch"
+    },
+    {
+      "name": "changed_inputs_invalid",
+      "reference_approval": "existing_read",
+      "manifest": "existing_read",
+      "approval": {
+        "schema": 1,
+        "package_id": "firm.canlii",
+        "manifest_sha256": "2fea8a9ebc42495f9cabc8ecb38f45d54f7f524554141d3cb2ecadc22389b43f",
+        "grants": [
+          {
+            "action": "research_case",
+            "operation": "canlii.research_case",
+            "inputs": [
+              "database_id",
+              "case_id",
+              "statute_id"
+            ],
+            "effect": "read"
+          }
+        ],
+        "backend": {
+          "type": "existing",
+          "destination": "https://canlii.firm.example/v1"
+        },
+        "egress": [],
+        "link_hosts": [
+          "www.canlii.org"
+        ],
+        "key_ids": [
+          "api_key"
+        ]
+      },
+      "expected": "invalid",
+      "reason": "inputs_mismatch"
+    },
+    {
+      "name": "changed_effect_invalid",
+      "reference_approval": "existing_read",
+      "manifest": "existing_read",
+      "approval": {
+        "schema": 1,
+        "package_id": "firm.canlii",
+        "manifest_sha256": "2fea8a9ebc42495f9cabc8ecb38f45d54f7f524554141d3cb2ecadc22389b43f",
+        "grants": [
+          {
+            "action": "research_case",
+            "operation": "canlii.research_case",
+            "inputs": [
+              "database_id",
+              "case_id"
+            ],
+            "effect": "write"
+          }
+        ],
+        "backend": {
+          "type": "existing",
+          "destination": "https://canlii.firm.example/v1"
+        },
+        "egress": [],
+        "link_hosts": [
+          "www.canlii.org"
+        ],
+        "key_ids": [
+          "api_key"
+        ]
+      },
+      "expected": "invalid",
+      "reason": "effect_mismatch"
+    },
+    {
+      "name": "changed_destination_invalid",
+      "reference_approval": "existing_read",
+      "manifest": "existing_read",
+      "approval": {
+        "schema": 1,
+        "package_id": "firm.canlii",
+        "manifest_sha256": "2fea8a9ebc42495f9cabc8ecb38f45d54f7f524554141d3cb2ecadc22389b43f",
+        "grants": [
+          {
+            "action": "research_case",
+            "operation": "canlii.research_case",
+            "inputs": [
+              "database_id",
+              "case_id"
+            ],
+            "effect": "read"
+          }
+        ],
+        "backend": {
+          "type": "existing",
+          "destination": "https://other.firm.example/v1"
+        },
+        "egress": [],
+        "link_hosts": [
+          "www.canlii.org"
+        ],
+        "key_ids": [
+          "api_key"
+        ]
+      },
+      "expected": "invalid",
+      "reason": "destination_mismatch"
+    },
+    {
+      "name": "changed_image_digest_invalid",
+      "reference_approval": "container_read",
+      "manifest": "container_read",
+      "approval": {
+        "schema": 1,
+        "package_id": "firm.canlii",
+        "manifest_sha256": "ba5c7d3a4b550a9b80154d678d08f62e865bfcb7b242d260bc4d7dab1f774df0",
+        "grants": [
+          {
+            "action": "research_case",
+            "operation": "canlii.research_case",
+            "inputs": [
+              "database_id",
+              "case_id"
+            ],
+            "effect": "read"
+          }
+        ],
+        "backend": {
+          "type": "container",
+          "image_digest": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        "egress": [
+          "api.canlii.org"
+        ],
+        "link_hosts": [
+          "www.canlii.org"
+        ],
+        "key_ids": [
+          "api_key"
+        ]
+      },
+      "expected": "invalid",
+      "reason": "image_digest_mismatch"
+    },
+    {
+      "name": "changed_egress_invalid",
+      "reference_approval": "container_read",
+      "manifest": "container_read",
+      "approval": {
+        "schema": 1,
+        "package_id": "firm.canlii",
+        "manifest_sha256": "ba5c7d3a4b550a9b80154d678d08f62e865bfcb7b242d260bc4d7dab1f774df0",
+        "grants": [
+          {
+            "action": "research_case",
+            "operation": "canlii.research_case",
+            "inputs": [
+              "database_id",
+              "case_id"
+            ],
+            "effect": "read"
+          }
+        ],
+        "backend": {
+          "type": "container",
+          "image_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        "egress": [
+          "api.canlii.org",
+          "evil.example"
+        ],
+        "link_hosts": [
+          "www.canlii.org"
+        ],
+        "key_ids": [
+          "api_key"
+        ]
+      },
+      "expected": "invalid",
+      "reason": "egress_mismatch"
+    },
+    {
+      "name": "changed_link_hosts_invalid",
+      "reference_approval": "container_read",
+      "manifest": "container_read",
+      "approval": {
+        "schema": 1,
+        "package_id": "firm.canlii",
+        "manifest_sha256": "ba5c7d3a4b550a9b80154d678d08f62e865bfcb7b242d260bc4d7dab1f774df0",
+        "grants": [
+          {
+            "action": "research_case",
+            "operation": "canlii.research_case",
+            "inputs": [
+              "database_id",
+              "case_id"
+            ],
+            "effect": "read"
+          }
+        ],
+        "backend": {
+          "type": "container",
+          "image_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        "egress": [
+          "api.canlii.org"
+        ],
+        "link_hosts": [
+          "www.canlii.org",
+          "evil.example"
+        ],
+        "key_ids": [
+          "api_key"
+        ]
+      },
+      "expected": "invalid",
+      "reason": "link_hosts_mismatch"
+    },
+    {
+      "name": "changed_key_ids_invalid",
+      "reference_approval": "container_read",
+      "manifest": "container_read",
+      "approval": {
+        "schema": 1,
+        "package_id": "firm.canlii",
+        "manifest_sha256": "ba5c7d3a4b550a9b80154d678d08f62e865bfcb7b242d260bc4d7dab1f774df0",
+        "grants": [
+          {
+            "action": "research_case",
+            "operation": "canlii.research_case",
+            "inputs": [
+              "database_id",
+              "case_id"
+            ],
+            "effect": "read"
+          }
+        ],
+        "backend": {
+          "type": "container",
+          "image_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        "egress": [
+          "api.canlii.org"
+        ],
+        "link_hosts": [
+          "www.canlii.org"
+        ],
+        "key_ids": [
+          "api_key",
+          "other"
+        ]
+      },
+      "expected": "invalid",
+      "reason": "key_ids_mismatch"
+    },
+    {
+      "name": "non_https_destination_invalid",
+      "reference_approval": "existing_read",
+      "manifest": "existing_read",
+      "approval": {
+        "schema": 1,
+        "package_id": "firm.canlii",
+        "manifest_sha256": "2fea8a9ebc42495f9cabc8ecb38f45d54f7f524554141d3cb2ecadc22389b43f",
+        "grants": [
+          {
+            "action": "research_case",
+            "operation": "canlii.research_case",
+            "inputs": [
+              "database_id",
+              "case_id"
+            ],
+            "effect": "read"
+          }
+        ],
+        "backend": {
+          "type": "existing",
+          "destination": "http://canlii.firm.example/v1"
+        },
+        "egress": [],
+        "link_hosts": [
+          "www.canlii.org"
+        ],
+        "key_ids": [
+          "api_key"
+        ]
+      },
+      "expected": "invalid",
+      "reason": "destination_not_https"
+    },
+    {
+      "name": "wildcard_egress_invalid",
+      "reference_approval": "container_read",
+      "manifest": "container_read",
+      "approval": {
+        "schema": 1,
+        "package_id": "firm.canlii",
+        "manifest_sha256": "ba5c7d3a4b550a9b80154d678d08f62e865bfcb7b242d260bc4d7dab1f774df0",
+        "grants": [
+          {
+            "action": "research_case",
+            "operation": "canlii.research_case",
+            "inputs": [
+              "database_id",
+              "case_id"
+            ],
+            "effect": "read"
+          }
+        ],
+        "backend": {
+          "type": "container",
+          "image_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        "egress": [
+          "*.canlii.org"
+        ],
+        "link_hosts": [
+          "www.canlii.org"
+        ],
+        "key_ids": [
+          "api_key"
+        ]
+      },
+      "expected": "invalid",
+      "reason": "wildcard_host"
+    }
+  ]
+}

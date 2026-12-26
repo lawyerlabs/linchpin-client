@@ -1,0 +1,348 @@
+//go:build linux
+
+package main
+
+import (
+	"archive/tar"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"slices"
+	"strings"
+	"syscall"
+
+	"filippo.io/age"
+)
+
+const (
+	manifestName = "linchpin-backup.json"
+	format       = "linchpin-staff-backup"
+	version      = 3
+	maxManifest  = 64 << 10
+)
+
+// volumes are the stack's data folders, in archive order. A restore writes them in this order and
+// removes an earlier attempt in the opposite order. Auth, the app and Share do not start without
+// their configuration, so it comes after all the data: no program can start on half-restored data.
+// The mail setting is before the configuration of Auth and the app, which name it.
+// The Tailscale devices come last, so an incomplete stack never gets the firm's address.
+// The key of the saved plugin keys is in another folder. It is not here, because a copy that has
+// both opens each saved key.
+var volumes = []string{"setup-data", "auth-state", "app-state", "share-state", "plugins-state", "draft-state", "draft-package",
+	"mail-config", "auth-config", "app-config", "share-config", "plugins-config", "draft-config", "tailnet-state", "share-tailnet-state"}
+
+// vaultKey is the folder of that key.
+const vaultKey = "plugins-vault-key"
+
+// firstVolumes are the folders of an archive of version 1, and of a stack in Docker volumes. These
+// are from before External Plugins and Draft.
+var firstVolumes = []string{"setup-data", "auth-state", "app-state", "share-state",
+	"auth-config", "app-config", "share-config", "tailnet-state", "share-tailnet-state"}
+
+// secondVolumes are the folders of an archive of version 2, from before the shared mail setting.
+var secondVolumes = slices.DeleteFunc(slices.Clone(volumes), func(volume string) bool { return volume == "mail-config" })
+
+// appStateFiles are the only files of app-state that a backup has. Sign drafts, their key and the
+// pending sends stay out (ADR 0017, decision 1).
+var appStateFiles = []string{"firm-settings.bin", "firm.key"}
+
+// manifest is the first record of an archive.
+type manifest struct {
+	Format   string `json:"format"`
+	Version  int    `json:"version"`
+	Created  string `json:"created"`
+	Hostname string `json:"hostname"`
+	Image    string `json:"image"`
+}
+
+// contents maps each archived path to its type, owner, mode and SHA-256.
+type contents map[string]string
+
+func describe(h *tar.Header, sum []byte) string {
+	return fmt.Sprintf("%c %d:%d %o %x", h.Typeflag, h.Uid, h.Gid, h.Mode, sum)
+}
+
+// included reports whether a path below a volume belongs in the archive.
+func included(volume, name string) bool {
+	if volume == "app-state" && name != "." {
+		return slices.Contains(appStateFiles, name)
+	}
+	return !(volume == "setup-data" && (name == marker || name == setupLock))
+}
+
+// walk calls visit for each included folder and regular file, and refuses every other file type.
+func walk(root *os.Root, volumes []string, included func(volume, name string) bool, visit func(name string, info fs.FileInfo) error) error {
+	for _, volume := range volumes {
+		err := fs.WalkDir(root.FS(), volume, func(name string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			relative := "."
+			if name != volume {
+				relative = strings.TrimPrefix(name, volume+"/")
+			}
+			if !included(volume, relative) {
+				if entry.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() && !info.Mode().IsRegular() {
+				return fmt.Errorf("%s is not a file or a folder", name)
+			}
+			return visit(name, info)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// state is what must not change while a backup reads the data.
+func state(info fs.FileInfo) string {
+	inode := uint64(0)
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		inode = stat.Ino
+	}
+	return fmt.Sprint(inode, info.Size(), info.ModTime().UnixNano(), info.Mode())
+}
+
+// writeArchive encrypts the stack's data to out. The caller has stopped the stack; a change that
+// happens anyway is an error, so that no archive mixes two states.
+func writeArchive(out io.Writer, root *os.Root, m manifest, recipients ...age.Recipient) (contents, error) {
+	encrypted, err := age.Encrypt(out, recipients...)
+	if err != nil {
+		return nil, err
+	}
+	archive := tar.NewWriter(encrypted)
+	head, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	if err = archive.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: manifestName, Mode: 0o600, Size: int64(len(head))}); err != nil {
+		return nil, err
+	}
+	if _, err = archive.Write(head); err != nil {
+		return nil, err
+	}
+	written, seen := contents{}, map[string]string{}
+	err = walk(root, volumes, included, func(name string, info fs.FileInfo) error {
+		seen[name] = state(info)
+		owner, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return errors.New("this system does not show the owner of a file")
+		}
+		header := &tar.Header{Typeflag: tar.TypeDir, Name: name, Mode: int64(info.Mode().Perm()),
+			Uid: int(owner.Uid), Gid: int(owner.Gid), Format: tar.FormatPAX}
+		sum := sha256.New()
+		if info.IsDir() {
+			header.Name += "/"
+			if err := archive.WriteHeader(header); err != nil {
+				return err
+			}
+		} else {
+			header.Typeflag, header.Size = tar.TypeReg, info.Size()
+			if err := archive.WriteHeader(header); err != nil {
+				return err
+			}
+			file, err := root.Open(name)
+			if err != nil {
+				return err
+			}
+			_, err = io.Copy(io.MultiWriter(archive, sum), file)
+			if err = errors.Join(err, file.Close()); err != nil {
+				return fmt.Errorf("read %s: %w", name, err)
+			}
+		}
+		written[name] = describe(header, sum.Sum(nil))
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	count := 0
+	err = walk(root, volumes, included, func(name string, info fs.FileInfo) error {
+		count++
+		if seen[name] != state(info) {
+			return fmt.Errorf("%s changed during the backup", name)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if count != len(seen) {
+		return nil, errors.New("a file was removed during the backup")
+	}
+	return written, errors.Join(archive.Close(), encrypted.Close())
+}
+
+// authenticated names the cause when the encrypted file was changed or cut short.
+type authenticated struct{ io.Reader }
+
+func (r authenticated) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		err = fmt.Errorf("the backup is damaged: %w", err)
+	}
+	return n, err
+}
+
+// readArchive authenticates and checks a whole archive. With a target, it also writes the data
+// there. A backup's public key can encrypt, so a valid archive is still untrusted input: every
+// name must be a clean path below a known volume, and os.Root keeps each write inside target.
+// Files of the programs get the given owner, because each stack can have its own user.
+func readArchive(in io.Reader, identity age.Identity, target *os.Root, to owner) (manifest, contents, error) {
+	var m manifest
+	plain, err := age.Decrypt(in, identity)
+	if err != nil {
+		var wrongKey *age.NoIdentityMatchError
+		if errors.As(err, &wrongKey) {
+			return m, nil, errors.New("this recovery key does not open this backup, or the start of the file is damaged")
+		}
+		return m, nil, fmt.Errorf("the backup is damaged: %w", err)
+	}
+	plain = authenticated{plain}
+	archive := tar.NewReader(plain)
+	header, err := archive.Next()
+	if err != nil || header.Name != manifestName || header.Size > maxManifest {
+		return m, nil, errors.New("this file is not a Linchpin backup")
+	}
+	head, err := io.ReadAll(archive)
+	if err != nil {
+		return m, nil, err
+	}
+	if err = json.Unmarshal(head, &m); err != nil || m.Format != format {
+		return m, nil, errors.New("this file is not a Linchpin backup")
+	}
+	volumes := volumes
+	switch m.Version {
+	case version:
+	case 2:
+		volumes = secondVolumes
+	case 1:
+		volumes = firstVolumes
+	default:
+		return m, nil, errors.New("another version of Linchpin made this backup. Use the version that made it")
+	}
+	found := contents{}
+	for {
+		header, err = archive.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return m, nil, fmt.Errorf("the backup is damaged: %w", err)
+		}
+		name := strings.TrimSuffix(header.Name, "/")
+		volume, relative, nested := strings.Cut(name, "/")
+		if !nested {
+			relative = "."
+		}
+		if !fs.ValidPath(name) || !slices.Contains(volumes, volume) || !included(volume, relative) ||
+			header.Mode != header.Mode&0o777 || found[name] != "" {
+			return m, nil, fmt.Errorf("the backup has an entry that is not permitted: %q", header.Name)
+		}
+		if target != nil {
+			to.apply(header)
+		}
+		sum := sha256.New()
+		switch header.Typeflag {
+		case tar.TypeDir:
+			if target != nil {
+				err = makeFolder(target, name, header)
+			}
+		case tar.TypeReg:
+			if found[path.Dir(name)] == "" {
+				return m, nil, fmt.Errorf("the backup has a file without its folder: %q", header.Name)
+			}
+			if target == nil {
+				_, err = io.Copy(sum, archive)
+			} else {
+				err = makeFile(target, name, header, io.TeeReader(archive, sum))
+			}
+		default:
+			return m, nil, fmt.Errorf("the backup has an entry that is not permitted: %q", header.Name)
+		}
+		if err != nil {
+			return m, nil, fmt.Errorf("%s: %w", name, err)
+		}
+		found[name] = describe(header, sum.Sum(nil))
+	}
+	// Read to the end: only the last part of the file proves that nothing is missing.
+	if _, err = io.Copy(io.Discard, plain); err != nil {
+		return m, nil, err
+	}
+	for _, volume := range volumes {
+		if found[volume] == "" {
+			return m, nil, fmt.Errorf("the backup is incomplete: %s is missing", volume)
+		}
+	}
+	return m, found, nil
+}
+
+// owner is the user that runs Linchpin's programs. The zero value keeps the owner of each file.
+type owner struct{ uid, gid int }
+
+// apply gives a program's file to this user. The Tailscale devices run as root and own their files.
+func (o owner) apply(header *tar.Header) {
+	if o.uid != 0 && header.Uid != 0 {
+		header.Uid, header.Gid = o.uid, o.gid
+	}
+}
+
+// check refuses a user that does not own the stack's folder: that person could not read the data.
+// A file of root says nothing. Docker shows some shared folders so.
+func (o owner) check(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Uid != 0 && int(stat.Uid) != o.uid {
+		return fmt.Errorf("the user %d owns this folder. In the file .env, set RUN_UID=%d and RUN_GID=%d", stat.Uid, stat.Uid, stat.Gid)
+	}
+	return nil
+}
+
+// syncFolders makes the names of the restored files durable. makeFile does this for their content.
+func syncFolders(root *os.Root, restored contents) error {
+	for name, entry := range restored {
+		if entry[0] != tar.TypeDir {
+			continue
+		}
+		folder, err := root.Open(name)
+		if err != nil {
+			return err
+		}
+		if err = errors.Join(folder.Sync(), folder.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func makeFolder(target *os.Root, name string, header *tar.Header) error {
+	if err := target.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return errors.Join(target.Lchown(name, header.Uid, header.Gid), target.Chmod(name, fs.FileMode(header.Mode)))
+}
+
+func makeFile(target *os.Root, name string, header *tar.Header, content io.Reader) error {
+	file, err := target.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(file, content)
+	return errors.Join(err, file.Chown(header.Uid, header.Gid), file.Chmod(fs.FileMode(header.Mode)), file.Sync(), file.Close())
+}

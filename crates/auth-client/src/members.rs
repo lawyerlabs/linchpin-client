@@ -23,14 +23,6 @@ pub struct Member {
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MemberDevice {
-    pub id: String,
-    pub name: String,
-    pub created_at: i64,
-}
-
 /// A live link letting `caller_id` act on the owner's resources.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,12 +37,6 @@ pub struct MemberLink {
 #[serde(deny_unknown_fields)]
 struct Members {
     members: Vec<Member>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Devices {
-    devices: Vec<MemberDevice>,
 }
 
 /// A live passkey of one member. Only the id, relying party and creation time are shown.
@@ -128,15 +114,6 @@ impl MembersClient {
         self.done("set-admin", session_token, &json!({ "user_id": user_id, "is_admin": is_admin }))
     }
 
-    pub fn devices(&self, session_token: &Secret, user_id: &str) -> Result<Vec<MemberDevice>> {
-        let reply: Devices = self.call("devices", session_token, &json!({ "user_id": user_id }))?;
-        reply.devices.iter().all(valid_device).then_some(reply.devices).ok_or(Error::Protocol)
-    }
-
-    pub fn revoke_device(&self, session_token: &Secret, device_id: &str) -> Result<()> {
-        self.done("revoke-device", session_token, &json!({ "device_id": device_id }))
-    }
-
     /// Grants a one-time recovery code for the member. Show it once; never log it.
     pub fn recovery(&self, session_token: &Secret, user_id: &str) -> Result<Secret> {
         let reply: Recovery = self.call("recovery", session_token, &json!({ "user_id": user_id }))?;
@@ -175,6 +152,26 @@ impl MembersClient {
         self.done("links/revoke", session_token, &json!({ "caller_id": caller_id, "owner_id": owner_id }))
     }
 
+    /// Draft links (product "draft"); the Sign methods above omit `product`
+    /// and the server defaults to Sign.
+    pub fn draft_links(&self, session_token: &Secret, owner_id: &str) -> Result<Vec<MemberLink>> {
+        let reply: Links = self.call("links", session_token, &json!({ "owner_id": owner_id, "product": "draft" }))?;
+        reply.links.iter().all(valid_link).then_some(reply.links).ok_or(Error::Protocol)
+    }
+    /// Grants a Draft link. The caller must have shown the administrator the
+    /// all-client-files warning (a Draft link opens ALL of the owner's client
+    /// files, not by matter) before confirming; this sends that acknowledgement.
+    pub fn grant_draft_link(&self, session_token: &Secret, caller_id: &str, owner_id: &str) -> Result<()> {
+        self.done(
+            "links/grant",
+            session_token,
+            &json!({ "caller_id": caller_id, "owner_id": owner_id, "product": "draft", "acknowledged": "all_client_files" }),
+        )
+    }
+    pub fn revoke_draft_link(&self, session_token: &Secret, caller_id: &str, owner_id: &str) -> Result<()> {
+        self.done("links/revoke", session_token, &json!({ "caller_id": caller_id, "owner_id": owner_id, "product": "draft" }))
+    }
+
     fn call<T: serde::de::DeserializeOwned>(&self, operation: &str, session_token: &Secret, fields: &serde_json::Value) -> Result<T> {
         self.transport.members(&self.credential, operation, session_token, fields)?.ok_or(Error::Protocol)
     }
@@ -201,10 +198,6 @@ fn email_ok(value: &str) -> bool {
 
 fn valid_member(m: &Member) -> bool {
     is_user_id(&m.id) && email_ok(&m.email) && text_ok(&m.display_name, 128) && m.created_at >= 0
-}
-
-fn valid_device(d: &MemberDevice) -> bool {
-    is_user_id(&d.id) && text_ok(&d.name, 128) && d.created_at >= 0
 }
 
 fn valid_passkey(p: &MemberPasskey) -> bool {
@@ -261,10 +254,55 @@ mod tests {
     }
 
     #[test]
+    fn draft_link_public_methods_send_product_and_acknowledgement() {
+        for operation in ["links/grant", "links/revoke", "links"] {
+            let (transport, listener) = crate::transport::tests::loopback();
+            let client = MembersClient { transport, credential: Secret::new("a".repeat(64)) };
+            let status = if operation == "links" { 200 } else { 204 };
+            let server = crate::transport::tests::respond(listener, status, move |_| {
+                if operation == "links" { json!({"links": []}).to_string() } else { String::new() }
+            });
+            let session = Secret::new("b".repeat(64));
+            let caller = "c".repeat(32);
+            let owner = "d".repeat(32);
+            match operation {
+                "links/grant" => client.grant_draft_link(&session, &caller, &owner).unwrap(),
+                "links/revoke" => client.revoke_draft_link(&session, &caller, &owner).unwrap(),
+                _ => assert!(client.draft_links(&session, &owner).unwrap().is_empty()),
+            }
+            let (head, body) = server.join().unwrap();
+            assert!(head.starts_with(&format!("POST /internal/v1/members/{operation} ")));
+            assert!(head.to_ascii_lowercase().contains(&format!("authorization: bearer {}", "a".repeat(64))));
+            let mut expected = json!({"session_token": session.expose(), "owner_id": owner, "product": "draft"});
+            if operation != "links" {
+                expected["caller_id"] = json!(caller);
+            }
+            if operation == "links/grant" {
+                expected["acknowledged"] = json!("all_client_files");
+            }
+            assert_eq!(body, expected);
+        }
+    }
+
+    #[test]
+    fn draft_link_limit_is_preserved_by_the_public_client() {
+        let (transport, listener) = crate::transport::tests::loopback();
+        let client = MembersClient { transport, credential: Secret::new("a".repeat(64)) };
+        let server = crate::transport::tests::respond(listener, 409, |_| json!({"error": "draft_link_limit_reached"}).to_string());
+        assert_eq!(
+            client.grant_draft_link(&Secret::new("b".repeat(64)), &"c".repeat(32), &"d".repeat(32)),
+            Err(Error::Conflict("draft_link_limit_reached"))
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
     fn conflicts_and_lookups_map_to_specific_errors() {
         assert_eq!(map_status(409, br#"{"error":"last_active_admin"}"#), Error::LastActiveAdmin);
         assert_eq!(map_status(409, br#"{"error":"email_in_use"}"#), Error::Conflict("email_in_use"));
         assert_eq!(map_status(409, br#"{"error":"staff_limit_reached"}"#), Error::Conflict("staff_limit_reached"));
+        assert_eq!(map_status(409, br#"{"error":"draft_link_limit_reached"}"#), Error::Conflict("draft_link_limit_reached"));
+        assert_eq!(map_status(400, br#"{"error":"draft_link_limit_reached"}"#), Error::Protocol);
         assert_eq!(map_status(409, br#"{"error":"recovery_not_ready"}"#), Error::Conflict("recovery_not_ready"));
         assert_eq!(map_status(404, br#"{"error":"not_found"}"#), Error::NotFound);
         assert_eq!(map_status(403, br#"{"error":"not_permitted"}"#), Error::Denied);

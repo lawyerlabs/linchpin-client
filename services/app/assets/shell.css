@@ -33,6 +33,8 @@ button { min-height: var(--size-control-md); padding: 8px 12px; }
 .sign-drop-zone { display: flex; align-items: center; justify-content: center; min-height: calc(100dvh - 140px); padding: 24px; border: 2px dashed var(--line-control-edge); border-radius: var(--radius-surface); text-align: center; cursor: pointer; }
 .sign-drop-zone.is-dragging { border: 3px solid var(--accent-strong); background: var(--state-selected); }
 .sign-drop-zone:focus-within { outline: 3px solid var(--line-focus); outline-offset: 2px; }
+.product-preview-content:has(#sign-unopened:not([hidden])) #sign-empty-instruction { display: none; }
+.ask-dialog { max-width: min(32rem, calc(100vw - 32px)); padding: 16px 24px; border: 1px solid var(--line-border); border-radius: var(--radius-surface); background: var(--surface-panel); color: var(--text-normal); overflow-wrap: anywhere; }
 .sign-drop-link { text-decoration: underline; }
 /* With a PDF showing, the zone shrinks to a strip so the file can still be replaced. */
 .product-preview-content:has(#sign-viewer:not([hidden])) .sign-drop-zone { min-height: 0; padding: 8px; margin-bottom: 12px; }
@@ -51,11 +53,12 @@ button { min-height: var(--size-control-md); padding: 8px 12px; }
     font: inherit;
     font-size: var(--type-caption-size);
     overflow: hidden;
-    padding: 0 4px;
+    padding: 0 1px;
     text-align: center;
-    /* Small boxes show one line; the full label stays in the accessible name. */
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    /* The label wraps to fill the box. The tooltip and the accessible name have all of it. */
+    line-height: 1.1;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 /* Sign overlay boxes are sized over the page raster; keep them out of the 44px control floor. */
 .sign-field { min-height: 0; touch-action: none; }
@@ -72,40 +75,56 @@ button { min-height: var(--size-control-md); padding: 8px 12px; }
 /* Staff workspace: native disclosures retain keyboard and no-script operation. */
 .staff-shell { display: flex; min-height: 100dvh; align-items: stretch; }
 .staff-shell :is(input, select, canvas, img, fieldset, .sign-overlay) { min-width: 0; max-width: 100%; }
-/* 2px side padding keeps the 44px rail links inside the 48px rail. */
-.app-rail { flex: 0 0 var(--size-rail-width); display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px 2px; background: var(--surface-panel); border-right: 1px solid var(--line-border); }
-.app-rail .brand { display: block; width: var(--size-rail-button); height: var(--size-rail-button); }
-.app-rail ul { display: flex; flex-direction: column; }
-.app-rail a { display: grid; place-items: center; width: var(--size-control-md); min-height: var(--size-control-md); height: var(--size-control-md); padding: 0; border: 1px solid transparent; border-radius: var(--radius-control); color: var(--accent-strong); }
-.app-rail a:hover { background: var(--state-hover); }
-.app-rail a[aria-current="page"] { border-color: var(--accent-strong); background: var(--state-selected); color: var(--accent-strong); }
-.app-rail svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-.rail-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* The rail is open (names, and the active app's places) or closed (icons with short names). */
+.app-rail { flex: 0 0 4.5rem; display: flex; flex-direction: column; gap: 8px; padding: 8px 4px; background: var(--surface-panel); border-right: 1px solid var(--line-border); position: sticky; top: 0; align-self: flex-start; height: 100dvh; overflow-y: auto; }
+.app-rail[data-rail="open"] { flex-basis: 15rem; padding: 8px; }
+.rail-head { display: flex; align-items: center; gap: 8px; min-height: var(--size-control-md); }
+.app-rail .brand { display: block; flex: none; width: var(--size-rail-button); height: var(--size-rail-button); }
+.app-rail ul { display: flex; flex-direction: column; flex-wrap: nowrap; gap: 4px; }
+.app-rail :is(a, .rail-toggle) { display: flex; align-items: center; gap: 12px; width: 100%; min-height: var(--size-control-md); padding: 4px 8px; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--accent-strong); text-align: start; }
+.app-rail .rail-toggle[hidden] { display: none; }
+.app-rail :is(a, .rail-toggle):hover { background: var(--state-hover); }
+.app-rail a[aria-current="page"] { border-color: var(--accent-strong); background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
+/* Unfinished work that is out of view; the link title says the same. */
+.app-rail a[data-unfinished] { position: relative; }
+.app-rail a[data-unfinished]::after { content: ""; position: absolute; inset-block-start: 6px; inset-inline-start: 26px; width: 10px; height: 10px; border: 2px solid var(--surface-panel); border-radius: 50%; background: var(--accent-strong); }
+.app-rail[data-rail="closed"] a[data-unfinished]::after { inset-inline-start: calc(50% + 8px); }
+.app-rail .rail-active { font-weight: 600; }
+.app-rail svg { flex: none; width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .app-rail .rail-account { margin-top: auto; }
-/* Firm name is too long for the 48px rail. It stays in the accessibility tree; Admin shows and edits it. */
-.app-rail .firm-name { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.assistant > summary { cursor: pointer; padding: 16px; font-weight: 600; }
-.assistant p { padding: 0 16px 16px; }
+.app-rail .firm-name { margin: 0; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.app-rail li nav ul { gap: 0; margin: 4px 0 4px 1.1rem; padding-inline-start: 8px; border-inline-start: 1px solid var(--line-border); }
+.app-rail li nav ul a { min-height: 2.25rem; }
+/* The closed rail keeps the open app's places one click away. The Settings page lists its own. The phone bar has no room. */
+.app-rail[data-rail="closed"] li nav[aria-label="Admin sections"] { display: none; }
+.app-rail[data-rail="closed"] li nav ul { margin: 2px 0; padding: 0; border: 0; }
+.app-rail[data-rail="closed"] li nav ul a { min-height: 1.75rem; }
+@media (max-width: 700px) { .app-rail[data-rail="closed"] li nav { display: none; } }
+.app-rail[data-rail="closed"] .rail-head { justify-content: center; }
+.app-rail[data-rail="closed"] :is(a, .rail-toggle) { flex-direction: column; justify-content: center; gap: 2px; padding: 4px 0; font-size: var(--type-caption-size); text-align: center; }
+.app-rail[data-rail="closed"] .rail-active { border-color: var(--accent-strong); background: var(--state-selected); color: var(--text-on-selected); }
+/* The firm name is too long for the closed rail. It stays in the accessibility tree. */
+.app-rail[data-rail="closed"] .firm-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .staff-shell main { flex: 1 1 0; min-width: 0; width: 100%; overflow-wrap: anywhere; }
 /* Product controls remain in their original forms and fieldsets. Native disclosures
    offer keyboard-operable sections without taking over product event handling. */
 .product-grid { overflow-wrap: normal; --workspace-width: minmax(14rem, var(--size-dock-column)); --tools-width: minmax(14rem, var(--size-dock-column)); display: grid; grid-template-columns: var(--workspace-width) minmax(16rem, 1fr) var(--tools-width); gap: 0; align-items: stretch; min-height: 100dvh; }
-.product-grid:has(> .product-workspace[data-collapsed="yes"]) { --workspace-width: 3.5rem; }
-.product-grid:has(> .product-tools[data-collapsed="yes"]) { --tools-width: 3.5rem; }
+.product-grid:not(:has(> .product-workspace:not([hidden]))) { --workspace-width: 0px; }
+.product-grid:not(:has(> .product-tools:not([hidden]))) { --tools-width: 0px; }
+.product-grid:has(> .product-strip:not([hidden])) { --workspace-width: 4.5rem; }
+.product-grid > :is(.product-workspace, .product-strip) { grid-area: 1 / 1; }
+.product-grid > .product-preview { grid-area: 1 / 2; }
+.product-grid > .product-tools { grid-area: 1 / 3; }
+.product-panel[hidden] { display: none !important; }
 .product-panel-heading { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 4px; }
 .product-rail-icon { display: grid; place-items: center; min-width: var(--size-control-md); min-height: var(--size-control-md); padding: 0; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--accent-strong); }
 .product-rail-icon:hover { background: var(--state-hover); }
 .product-rail-icon svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.product-panel[data-collapsed="yes"] .product-panel-heading h2 { display: none; }
-.product-rail-context:not([hidden]) { position: relative; display: flex; min-height: var(--size-control-md); }
-.product-context-tip { position: absolute; z-index: 3; inset-block-start: 100%; inset-inline-end: 0; width: min(16rem, calc(100vw - 1rem)); padding: 8px 12px; background: var(--surface-background); color: var(--text-normal); border: 1px solid var(--line-border); border-radius: var(--radius-surface); box-shadow: var(--elevation-shadow); }
-.product-shortcuts:not([hidden]) { display: flex; flex-direction: column; gap: 4px; border-top: 1px solid var(--line-border); padding-top: 4px; }
 .product-grid > * { min-width: 0; }
 .product-grid code { overflow-wrap: anywhere; }
 .product-panel h2, .product-preview h2 { margin: 0 0 12px; font-size: var(--type-body-size); }
 .product-panel details { padding: 8px 0; }
 .product-panel summary { font-weight: 600; }
-.product-panel .assistant p { padding: 0; }
 .product-panel fieldset { margin: 0 0 16px; }
 .product-panel :is(input:not([type=checkbox]), select) { max-width: 100%; }
 .product-tablist { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--line-border); margin: 0 0 12px; padding-bottom: 4px; }
@@ -132,24 +151,11 @@ button { min-height: var(--size-control-md); padding: 8px 12px; }
 @media (max-width: 700px) {
  .product-grid { display: flex; flex-direction: column; }
  .product-grid > * { width: 100%; }
- .product-panel[data-collapsed="yes"] { display: flex; align-items: start; flex-wrap: wrap; gap: 4px; }
- .product-rail-context:empty { display: none; }
- .product-context-tip { inset-inline-end: auto; inset-inline-start: 0; width: min(16rem, calc(100vw - 8rem)); }
- .product-shortcuts:not([hidden]) { flex-direction: row; flex-wrap: wrap; border-top: 0; border-inline-start: 1px solid var(--line-border); padding-top: 0; padding-inline-start: 4px; }
- .app-rail { flex-wrap: wrap; }
- .app-rail .rail-account { margin-left: auto; }
 }
 
 /* Integrated staff product surface, shared by Sign and Share. */
 body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); color: var(--text-normal); }
 .staff-shell:has(.product-grid) { flex-wrap: nowrap; align-content: stretch; }
-.staff-shell:has(.product-grid) .app-rail {
- flex: 0 0 var(--size-rail-width); flex-direction: column; flex-wrap: nowrap; align-items: center;
- align-self: flex-start; position: sticky; top: 0; height: 100dvh; overflow-y: auto;
- border-right: 1px solid var(--line-border); border-bottom: 0;
-}
-.staff-shell:has(.product-grid) .app-rail ul { flex-direction: column; }
-.staff-shell:has(.product-grid) .app-rail .rail-account { margin: auto 0 0; }
 .staff-shell main.product-main:has(.product-grid) { padding: 0; }
 /* The taskbar title is the page h1 while the workspace shows; display:none also removes the outer h1 from the accessibility tree. */
 .product-main:has(#share-compose:not([hidden])) > h1, .product-main:has(#sign-workspace:not([hidden])) > h1 { display: none; }
@@ -159,45 +165,99 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
 .product-panel-heading h2 { margin: 0; font-size: var(--type-heading-size); }
 .product-workspace > .product-panel-heading { margin-bottom: 12px; }
 .workspace-items { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+[data-continue-list] { margin-bottom: 24px; }
 .workspace-item { display: block; padding: 8px 12px; border-radius: var(--radius-control); color: var(--accent-text); text-decoration: none; overflow-wrap: anywhere; }
 .workspace-item strong, .workspace-item span { display: block; }
 .workspace-item span { margin-top: 4px; color: var(--text-muted); font-size: var(--type-caption-size); }
-.product-panel .workspace-firm { margin: -4px 0 8px; color: var(--text-muted); font-size: var(--type-caption-size); }
 .product-panel p { margin: 12px 0; }
 .product-panel details { border: 0; }
 .product-preview { border: 0; border-radius: var(--radius-panel); background: var(--surface-canvas); padding: 0; min-height: 100dvh; }
 .product-preview-content { padding: 16px; }
+.capture-playback { max-width: 100%; }
+[data-transcripts] input[type="search"] { max-width: 100%; }
+[data-transcripts] li { overflow-wrap: anywhere; }
+[data-transcripts] h2:not(:first-child) { margin-top: 24px; }
+/* A long recording has one time for each minute. */
+[data-transcript] ol { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; padding: 0; list-style: none; }
 .product-tablist { flex-wrap: nowrap; gap: 0; margin: 12px -16px 0; padding: 0 16px; }
 .product-tablist button { flex: 1; border: 0; border-bottom: 2px solid transparent; border-radius: var(--radius-panel); }
 .product-tablist button[aria-selected="true"] { border: 0; border-bottom: 2px solid var(--accent-strong); background: transparent; }
-.product-panel[data-collapsed="yes"] { padding: 4px; }
-.product-panel[data-collapsed="yes"] .product-panel-heading { min-height: var(--size-control-md); }
-.product-rail-context:not([hidden]) { min-height: var(--size-control-md); }
 .product-signed-in { margin-top: auto; font-size: var(--type-caption-size); color: var(--text-muted); }
 .product-taskbar { min-height: var(--size-panel-header); padding: 8px 24px; background: var(--surface-page); border-bottom: 1px solid var(--line-border); display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .product-taskbar h1, .product-taskbar h2 { margin: 0; font-size: var(--type-title-size); line-height: var(--type-title-line); }
+.product-taskbar > div:first-of-type { flex: 1; min-width: 0; }
+.product-taskbar .product-panel-open[hidden], .product-taskbar-panels[hidden] { display: none; }
+/* The icon strips. A closed left panel leaves one in its place; the right strip is always there. */
+.product-strip, .tool-strip { display: flex; flex-direction: column; gap: 4px; padding: 8px 4px; background: var(--surface-panel); position: sticky; top: 0; height: 100dvh; overflow-y: auto; }
+.product-strip { border-right: 1px solid var(--line-border); }
+.tool-strip { flex: 0 0 4.5rem; align-self: flex-start; border-left: 1px solid var(--line-border); }
+.tool-strip ul { display: contents; }
+.tool-strip li { list-style: none; }
+.strip-item-tools { display: flex; flex-direction: column; gap: 4px; }
+.strip-item-tools:empty { display: none; }
+:is(.strip-app-tools:has(li) + .strip-item-tools) { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--line-border); }
+:is(.product-strip, .tool-strip) button { width: 100%; }
+.strip-button { gap: 2px; padding: 4px 0; font: var(--type-caption-size)/1.3 var(--type-family); cursor: pointer; }
+.strip-button[aria-expanded="true"] { border-color: var(--accent-strong); background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
+.strip-button[data-recording] { border-color: var(--status-bad-fg); color: var(--status-bad-fg); font-weight: 600; }
+:is(.product-strip, .tool-strip)[hidden], .tool-panel[hidden] { display: none; }
+.tool-panel { flex: 0 0 min(var(--size-dock-column), 40vw); align-self: flex-start; position: sticky; top: 0; height: 100dvh; overflow-y: auto; padding: 12px 16px; background: var(--surface-panel); border-left: 1px solid var(--line-border); }
+.tool-panel :is([data-record], [data-stop]) { background: var(--accent-strong); color: var(--text-on-strong); border-color: var(--accent-strong); font-weight: 600; }
+.tool-panel [data-firm-notice] { white-space: pre-line; overflow-wrap: anywhere; }
+.tool-panel [data-elapsed] { align-self: center; font-variant-numeric: tabular-nums; }
+.tool-panel button[hidden] { display: none; }
+@media (min-width: 701px) {
+ .product-taskbar .product-panel-open, .product-taskbar-panels { display: none; }
+}
+@media (max-width: 700px) {
+ .product-strip, .tool-strip :is(.strip-toggle, .strip-item-tools) { display: none; }
+ /* The app-wide tools are the last place in the bottom bar. */
+ .tool-strip { position: fixed; z-index: 5; inset: auto 0 0 auto; width: 4.5rem; height: auto; padding: 4px; border: 0; background: none; }
+ .tool-strip:not(:has(li)) { display: none; }
+ .staff-shell:has(.tool-strip:not([hidden]) li) .app-rail[data-rail="closed"] { padding-right: 4.5rem; }
+ .staff-shell:has(.app-rail[data-rail="open"][data-rail-ready]) .tool-strip { display: none; }
+ .tool-strip [data-recording] svg { display: none; }
+ .tool-panel { position: fixed; z-index: 3; inset: 0 0 4rem; height: auto; align-self: stretch; border: 0; }
+}
+.product-taskbar-panels { justify-content: flex-end; }
 .product-taskbar p { margin: 0; color: var(--text-muted); font-size: var(--type-caption-size); }
 .product-taskbar button, #share-empty-add { border: 1px solid var(--line-control-edge); border-radius: var(--radius-control); background: var(--surface-page); color: var(--accent-strong); font: inherit; cursor: pointer; }
-#share-open-review, .product-taskbar [data-panel-tab="sign-tools-view-1-tab"] { background: var(--accent-strong); color: var(--text-on-strong); border-color: var(--accent-strong); font-weight: 600; }
+.product-taskbar :is(#share-review, #share-publish, #sign-review, #sign-send) { background: var(--accent-strong); color: var(--text-on-strong); border-color: var(--accent-strong); font-weight: 600; }
 .share-preview-content h2 { font-size: var(--type-title-size); }
 .share-preview-content p { color: var(--text-muted); }
 /* Panels pin to the viewport and scroll inside, so their headings and collapse buttons stay reachable in short or zoomed windows (#405). Stacked layouts keep natural height. */
 .product-panel { position: sticky; top: 0; height: 100dvh; overflow-y: auto; overscroll-behavior: contain; }
 .product-panel-heading { position: sticky; top: -12px; margin-top: -12px; padding-top: 12px; background: var(--surface-panel); z-index: 2; }
-.product-panel[data-collapsed="yes"] .product-panel-heading { top: -4px; margin-top: -4px; padding-top: 4px; }
 @media (max-width: 1100px) {
  .product-grid { --workspace-width: minmax(11rem, 15rem); --tools-width: minmax(11rem, 15rem); }
 }
 @media (max-width: 700px) {
  .product-panel { position: static; height: auto; overflow: visible; }
- .product-panel-heading, .product-panel[data-collapsed="yes"] .product-panel-heading { position: static; top: auto; margin-top: 0; padding-top: 0; }
+ .product-panel-heading { position: static; top: auto; margin-top: 0; padding-top: 0; }
  .product-grid { display: flex; min-height: 100dvh; }
  .product-grid > * { width: 100%; }
  .product-panel { border: 0; border-bottom: 1px solid var(--line-border); }
- .product-panel[data-collapsed="yes"] { padding: 0 4px; flex-wrap: nowrap; }
  .product-preview { min-height: 60vh; flex: 1; }
  .product-taskbar { flex-wrap: wrap; padding: 8px 16px; }
- .product-taskbar > div { width: 100%; }
+ .product-taskbar { justify-content: flex-start; }
+ /* The title has its own row; the buttons share the next one. */
+ .product-taskbar > div:first-of-type { order: -1; flex-basis: 100%; }
+ .product-taskbar { gap: 4px; }
+ .product-taskbar button { padding: 8px 4px; }
+ .product-taskbar .product-actions { gap: 4px; }
+ .product-preview-content { padding: 12px 16px; }
+ #sign-viewer > p { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 8px; }
+ /* Previous, Next and the page list in Request setup reach every page. */
+ #sign-page-numbers { display: none; }
+ /* The rail becomes a bottom bar. Menu opens the full rail over the page. */
+ .app-rail, .app-rail[data-rail="open"] { position: fixed; z-index: 4; inset: auto 0 0; height: auto; max-height: 100dvh; border-right: 0; border-top: 1px solid var(--line-border); }
+ .app-rail[data-rail="open"][data-rail-ready] { inset: 0; height: 100dvh; }
+ .app-rail[data-rail="closed"] { flex-direction: row; justify-content: space-around; gap: 0; padding: 4px; }
+ .app-rail[data-rail="closed"] ul { display: contents; }
+ .app-rail[data-rail="closed"] li { flex: 1 1 0; min-width: 0; }
+ .app-rail[data-rail="closed"] .rail-toggle { flex: 1 1 0; order: 1; }
+ .app-rail[data-rail="closed"] .rail-head, .app-rail[data-rail="closed"][data-rail-ready] .rail-extra { display: none; }
+ .staff-shell main.product-main { padding-bottom: 4.5rem; }
  .share-preview-content { margin: 12px; padding: 16px; }
 }
 
@@ -228,16 +288,31 @@ button[type="submit"]:hover:not(:disabled), #share-publish:hover:not(:disabled),
 input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-end: 8px; padding: 4px 8px; border: 1px solid var(--line-control-edge); border-radius: var(--radius-control); background: var(--surface-page); color: var(--accent-strong); font: inherit; cursor: pointer; }
 :where(fieldset) { min-width: 0; margin: 0; padding: 0; border: 0; }
 :where(legend) { padding: 0; margin-bottom: 8px; font-weight: 600; }
-.product-panel summary, .assistant > summary { display: flex; align-items: center; gap: .5rem; min-height: var(--size-control-md); list-style: none; cursor: pointer; }
-.product-panel summary::-webkit-details-marker, .assistant > summary::-webkit-details-marker { display: none; }
-.product-panel summary::before, .assistant > summary::before { content: ""; flex: none; width: .45rem; height: .45rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
-.product-panel details[open] > summary::before, .assistant[open] > summary::before { transform: rotate(45deg); }
+.product-panel summary { display: flex; align-items: center; gap: .5rem; min-height: var(--size-control-md); list-style: none; cursor: pointer; }
+.product-panel summary::-webkit-details-marker { display: none; }
+.product-panel summary::before { content: ""; flex: none; width: .45rem; height: .45rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.product-panel details[open] > summary::before { transform: rotate(45deg); }
 @media (forced-colors: active) {
   :where(input[type="checkbox"], input[type="radio"]) { appearance: auto; }
   :where(select) { appearance: auto; }
 }
 
 :where(table) { border-collapse: collapse; }
+/* A wide table scrolls by itself, so the page fits a phone. */
+.table-scroll { overflow-x: auto; }
+/* Lists of work: readable names first, and a filter that wraps on narrow screens. */
+.list-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.list-filter p { margin: 0; min-width: 0; max-width: 100%; }
+.list-filter select { max-width: 100%; }
+.list-filter label { display: block; margin-bottom: 4px; }
+.list-table { width: 100%; background: var(--surface-page); }
+.list-table tbody th { font-weight: 500; overflow-wrap: anywhere; min-width: 10rem; }
+.list-table td { white-space: nowrap; }
+@media (max-width: 700px) {
+  .list-table :is(th, td) { padding-inline: 6px; }
+  .list-table tbody th { min-width: 6rem; }
+  .list-table td { white-space: normal; }
+}
 :where(th, td) { padding: 8px 12px; text-align: start; border-bottom: 1px solid var(--line-border); }
 
 /* Reduced motion: remove nonessential transitions, animations and smooth scroll. */
@@ -253,10 +328,24 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 .product-tools .product-tablist button { flex: 1 1 auto; white-space: nowrap; }
 
 
-/* Sent shares list (#405). */
-#share-sent-list { list-style: none; margin: 0; padding: 0; }
-#share-sent-list li { margin: 0 0 0.75rem; }
-#share-delete-confirm { margin-top: 0.75rem; }
+/* One step at a time in the Share workspace. A published share has no setup left to change. */
+.product-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.product-preview > [role="status"]:not(:empty) { margin: 12px 24px 0; }
+#share-compose[data-step="result"] :is(.product-workspace, .product-strip, .product-panel-open, #share-task-meta) { display: none; }
+.product-panel h3 { margin: 16px 0 0; font-size: var(--type-label-size); }
+.list-table th > div { font-weight: 400; color: var(--text-muted); }
+.product-actions button[hidden], [data-sign-drop]:has(#sign-file[hidden]) { display: none; }
+#sign-reviewed { max-width: 70ch; margin-bottom: 16px; }
+#sign-reviewed p { overflow-wrap: anywhere; }
+/* Results of an action stay in view while a long document scrolls. */
+#sign-status:not(:empty) { position: sticky; bottom: 0; z-index: 3; margin: 0; padding: 8px 24px; background: var(--surface-page); border-top: 1px solid var(--line-border); }
+@media (min-width: 701px) {
+  .product-taskbar { position: sticky; top: 0; z-index: 2; }
+  html:has(.product-taskbar) { scroll-padding-top: 4.5rem; }
+}
+@media (max-width: 700px) {
+  #sign-status:not(:empty) { bottom: 4.5rem; }
+}
 /* T5b: share layout; prose stays readable up to 70ch. */
 .product-preview:has(> .share-preview-content) { display: flex; flex-direction: column; }
 .share-preview-content { flex: 1; max-width: none; margin: 12px; padding: 24px; background: none; }
@@ -276,3 +365,50 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
    The mark is inlined so it renders with no network and no service-worker cache entry. */
 .offline { max-width: 32rem; margin: 0 auto; padding: 48px 24px; }
 .offline .brand { display: block; width: var(--size-rail-width); height: var(--size-rail-width); margin-bottom: 16px; }
+.plugin-value { white-space: pre-wrap; overflow-wrap: anywhere; }
+.plugin-result { overflow-wrap: anywhere; }
+
+/* Draft (ADR 0026). */
+.muted { color: var(--text-muted); }
+button.draft-step[type="submit"] { background: var(--surface-page); border-color: var(--line-control-edge); color: var(--accent-strong); font-weight: 500; }
+button.draft-step[type="submit"]:hover:not(:disabled) { background: var(--state-hover); filter: none; }
+.draft-actions, .draft-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+td.draft-actions { display: table-cell; }
+td.draft-actions form { display: inline-block; margin-inline-end: 8px; }
+.draft-section { margin-top: 32px; }
+.draft-form { max-width: 44rem; }
+.draft-group { margin: 0 0 24px; }
+.draft-group > legend { font-size: var(--type-heading-size); }
+.draft-field { margin: 0 0 16px; }
+.draft-field > label { display: block; margin-bottom: 4px; font-weight: 500; }
+.draft-field > :is(input, select, textarea) { width: 100%; }
+.draft-field > p, .draft-list > p { margin: 4px 0; }
+.draft-field > button { margin-top: 8px; }
+.draft-list { margin: 0 0 16px; }
+.draft-list > h4 { margin: 0 0 4px; font-size: inherit; font-weight: 500; }
+.draft-row { padding: 0 0 8px 12px; margin: 0 0 12px; border-inline-start: 2px solid var(--line-border); }
+.draft-row > p { margin: 0; }
+.draft-row .draft-field { margin-bottom: 8px; }
+.draft-paragraphs, .draft-versions { margin: 0; padding: 0; list-style: none; }
+.draft-paragraphs li { display: flex; align-items: flex-start; margin: 0 0 12px; }
+.draft-paragraphs small { display: block; color: var(--text-muted); }
+.draft-versions li { padding: 8px 0; border-bottom: 1px solid var(--line-border); }
+.draft-message { margin: 12px 16px; padding: 12px 16px; border: 1px solid var(--line-border); border-radius: var(--radius-surface); background: var(--status-warn-bg); }
+.draft-message[hidden] { display: none; }
+.draft-message p { margin: 0 0 8px; }
+.draft-menu { position: relative; }
+.draft-menu > summary { display: flex; align-items: center; min-height: var(--size-control-md); padding: 8px 12px; border: 1px solid var(--line-control-edge); border-radius: var(--radius-control); background: var(--surface-page); color: var(--accent-strong); cursor: pointer; }
+.draft-menu > div { position: absolute; inset-inline-end: 0; z-index: 3; display: grid; gap: 4px; min-width: 14rem; margin-top: 4px; padding: 8px; border: 1px solid var(--line-border); border-radius: var(--radius-surface); background: var(--surface-page); }
+#draft-apply { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--text-on-strong); font-weight: 600; }
+#draft-fields[hidden] { display: none; }
+#draft-fields .product-preview { display: flex; flex-direction: column; height: 100dvh; min-height: 0; }
+/* The text field of the editor follows the cursor, also below the window. */
+#draft-canvas { position: relative; overflow: clip; flex: 1; min-height: 20rem; }
+#draft-canvas[hidden] { display: none; }
+#draft-loading { position: absolute; inset: 40% 16px auto; margin: 0; text-align: center; pointer-events: none; }
+#wordcraft_canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; max-width: none; }
+@media (max-width: 700px) {
+  .draft-menu > div { inset-inline: 0 auto; }
+  #draft-fields .product-preview { height: auto; min-height: 100dvh; }
+  #draft-canvas { min-height: 75dvh; }
+}

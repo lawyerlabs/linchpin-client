@@ -1,7 +1,7 @@
 # First-party firm image build targets
 
 **Draft, unqualified; image builds and runtime have not been verified.** These
-are three first-party image targets, not a deployable firm stack or release
+are four first-party image targets, not a deployable firm stack or release
 artifact. They replace neither the host-binary runbook nor the unqualified
 single-image draft in Git (`feat/firm-image-draft`). The draft omitted the Sign
 module and Auth's mail adapter and used mutable builder inputs.
@@ -29,7 +29,7 @@ References must be `name@sha256:<64 lowercase hex digits>`. The builder checks
 this format and fails on a tag or missing input; the digest and the identity,
 provenance and suitability of the referenced images still need independent
 verification. Image resolution can happen before that check. There is no
-mutable fallback. All three targets use numeric UID/GID `10001:10001`; arrange
+mutable fallback. All four targets use numeric UID/GID `10001:10001`; arrange
 mount ownership and permissions accordingly, without baking secrets into an
 image. Example syntax, with placeholders replaced locally by approved digest
 references and a clean source context:
@@ -65,10 +65,22 @@ provide network isolation, initialization or recovery.
   `/opt/linchpin/staff-sign-module` when those features are enabled. The
   generated JS and WASM are built using the repository scripts. Its Sign mail
   transport is separate from Auth's mail adapter and still requires a suitable
-  configured transport.
+  configured transport. For Draft, configure `draft.editor_dir` as
+  `/opt/linchpin/draft-editor`. That folder is empty unless you build with
+  `--build-context draft-editor=FOLDER`; see [dev images](../../docs/operations/dev-images.md#draft-editor).
+- `plugins`: pass the path of the JSON configuration file. It is in release
+  schema 4 only.
+- `draft`: pass the path of the JSON configuration file. It is in release
+  schema 4 only. The service listens on loopback only, so it must share the
+  network namespace of Auth and `plugins`. Give it at least 2 GB of memory. Mount
+  `state_dir` as persistent storage; it holds all documents and their key. The
+  service starts its own program again for each Apply, so the container needs a
+  process limit above 1.
 - `auth`: pass `serve --config FILE` and any required admission options.
   Configure `email_delivery.smtp` for an SMTP relay. Mount its password as a
-  runtime file when authentication is required. Auth also supports a
+  runtime file when authentication is required. The image user (UID 10001) must
+  own the file, with mode 0600 or 0400. Do not use a link. Auth and the app
+  refuse a Docker secret with the default owner root and mode 0444. Auth also supports a
   sendmail-compatible executable supplied by the operator. Auth initialization
   and admission setup are separate from image startup.
 - `share`: the server and recipient viewer are built from the private

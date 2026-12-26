@@ -1,0 +1,360 @@
+# Install the staff app with the guided setup
+
+This runs Auth, the web app and Share in Docker on Linux. On Windows, it runs in WSL. The
+stack has two Tailscale devices, so the computer itself does not need Tailscale:
+
+- The staff device. Only the firm's tailnet can open it.
+- The Share device. It has a public address for the people who receive files. It
+  serves only the recipient pages.
+
+One guided command does the setup and gives the first administrator a sign-in
+link.
+
+You need:
+
+- Linux: Docker Engine. Windows: WSL, with Docker Engine in it or Docker Desktop.
+  Mac: Docker Desktop. Mac is not tested.
+- Docker Compose 2.24.4 or newer.
+- Git.
+- A Tailscale account that can add devices to the firm's tailnet.
+- For Share: a Tailscale Owner, Admin or Network admin. This person permits
+  [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) for the tailnet.
+- The first administrator's name and email.
+
+A mail server is optional. You can add it later. See
+[Run without email](README.md#run-without-email) for the limits.
+
+## Install
+
+**Warning:** setup prints a sign-in link. The link is a credential. Run setup in
+your own terminal. Do not run it through an agent or a tool that keeps the
+output.
+
+**Warning:** On Windows, use a WSL terminal for all commands. Keep the folder in
+the WSL home folder, not below `/mnt/c`. Linchpin's data is in this folder, and
+a Windows drive does not keep the owners of the files.
+
+1. Get the files:
+
+   ```sh
+   git clone https://github.com/lawyerlabs/linchpin-client.git
+   cd linchpin-client/deploy/compose
+   cp desktop.env .env
+   mkdir data backups
+   ```
+
+   Run `id -u` and `id -g`. If a result is not `1000`, set `RUN_UID` and
+   `RUN_GID` in `.env` to the results.
+
+2. Run setup and answer the questions. The first run builds Linchpin from
+   source, which can take a long time:
+
+   ```sh
+   docker compose run --rm init
+   ```
+
+   Setup shows one Tailscale page for each of the two devices. Approve each
+   page once, then return to the terminal. If the tailnet does not permit
+   Funnel, setup shows the page where you permit it. Wait until setup says
+   `Setup is complete`.
+
+   To install without Share, press Ctrl+C when setup waits for device 2. You can
+   run setup again later to add Share.
+
+3. Start Linchpin:
+
+   ```sh
+   docker compose up -d
+   ```
+
+4. On a device in the firm's tailnet, open the link that setup printed. Select
+   **Create passkey and sign in**.
+5. Open `/passkeys` and register a second passkey on another device.
+6. Open `/app/admin/onboarding`. Use the checklist to add the firm details and
+   the people.
+
+The link works once and expires after 15 minutes. To get a new link:
+
+```sh
+docker compose run --rm admin-link
+```
+
+After the first completed sign-in, no command makes a link.
+
+## Use Share
+
+A signed-in person opens `/app/share`, publishes files and sends the link. To stop
+one person's sending, open **People**, select the person and select **Disable
+Share sender**.
+
+Recipients open the link in a browser. They do not need Tailscale. A new public
+address can take up to 10 minutes to work.
+
+The Free plan permits 5 publications in each calendar month (UTC) for the firm.
+
+## Use a paid Share plan
+
+Share applies a paid licence only if it has Linchpin's public licence keys, and an
+administrator can enter a licence code only if this deployment is enrolled.
+
+1. Get the `LINCHPIN_LICENCE_KEYS` value and the licensing address from Linchpin.
+2. Add them to `.env`. Copy the keys exactly:
+
+   ```sh
+   LINCHPIN_LICENCE_KEYS=<key ID>:<key>,<key ID>:<key>
+   LINCHPIN_LICENCE_ORIGIN=https://licence.example.invalid
+   ```
+
+3. Run `docker compose run --rm init` again. Setup enrols this deployment.
+4. Run `docker compose restart app share share-manage`.
+5. Sign in as an administrator and open **Plan and usage** (`/app/admin/plan`).
+6. Enter the code in **Licence code** and select **Activate licence**.
+
+If you did not add Sign, the page can say "The licence was applied to Share but not
+to Sign." Confirm the paid plan in the Share part of the page. After you
+[add Sign](#add-sign), Sign reads the same licence from the licensing service. This
+setup does not prove that a real purchase works.
+
+Setup adds the keys in `.env` to Share's `data/share-config/plan.json`. A key with
+the same key ID replaces the saved key. Other saved keys stay, and an empty value
+changes nothing. A wrong value stops setup before anything changes.
+
+**Warning:** Share stops new publications if you remove the key of the applied
+licence.
+
+To remove a key, delete it from `.env` and from `keys` in
+`data/share-config/plan.json`. Then run `docker compose restart share share-manage`.
+
+## Add Sign
+
+**Warning:** Sign sends documents to services that Linchpin operates. Get the
+firm's approval first.
+
+Sign is in the image, but it stays off until this deployment is enrolled.
+
+1. Set up email. Sign cannot send invitations without it.
+2. Get the two service addresses from Linchpin. Add them to `.env`:
+
+   ```sh
+   LINCHPIN_LICENCE_ORIGIN=https://licence.example.invalid
+   LINCHPIN_SIGN_ORIGIN=https://sign.example.invalid
+   ```
+
+3. Run `docker compose run --rm init` again. Setup enrols this deployment and
+   prints its deployment ID.
+4. Run `docker compose restart app`.
+5. Give the deployment ID to Linchpin. Linchpin adds the firm to the signing
+   service. Until then, `/app/sign` opens but cannot send.
+
+## Use External Plugins and Draft
+
+The plugin service and Draft run in the stack, but nobody can use them until an
+administrator activates them.
+
+1. Get these values from Linchpin, and add them to `.env`. The keys are public:
+
+   ```sh
+   LINCHPIN_LICENCE_ORIGIN=https://licence.example.invalid
+   LINCHPIN_LICENCE_KEYS=<key ID>:<key>
+   LINCHPIN_CATALOGUE_KEYS=<key ID>:<key>
+   ```
+
+2. Run `docker compose run --rm init` again. Setup enrols this deployment.
+3. Run `docker compose restart app plugins`.
+4. In **Settings**, open **External Plugins** and enter the activation code.
+
+Draft also needs its signed package. Put `manifest.json` and `manifest.sig` in
+`data/draft-package/`, then run `docker compose restart plugins`.
+
+A plugin backend, for example CanLII, is not in this setup.
+
+## What setup does
+
+1. It connects the two Tailscale devices. It shows the page where you add each
+   device to your tailnet. It also tells you if HTTPS or Funnel is off in the
+   tailnet.
+2. It asks for the first administrator and, optionally, the mail server. It does
+   not show the mail password. It stores the password in `data/mail-config`, in
+   a file that only your user can read.
+3. It creates the certificates, the Auth store, the service credentials, the
+   settings of the plugin service and Draft, the Share store and the storage for firm details in the folder `data/`.
+4. It prints the link. Docker keeps no log of the setup output.
+
+If setup stops, run the same command again. It continues. If Auth initialization
+was interrupted, give the same administrator name and email.
+
+## Add or change email
+
+An administrator can add or change the mail server in the browser. You need a
+passkey that you registered before you signed in. After you register a new
+passkey, sign out and sign in again.
+
+1. In **Settings**, open **Email**. Select **Set up email** or
+   **Change email server**.
+2. Enter the mail server and its password. Select **Test with a passkey**.
+3. Linchpin sends a code to your address through the new server. Enter the code.
+
+The earlier server stays in use until you enter the code. Linchpin then tells
+each administrator about the change through the earlier server. You do not
+restart Linchpin. The mail server must support STARTTLS or TLS. It cannot be a
+program on the same computer.
+
+If no administrator can sign in, use setup on the server:
+
+**Warning:** Setup does not send a test email. Keep a passkey that works until
+you have signed in with an emailed code. Without it, wrong mail settings can
+stop your sign-in.
+
+**Warning:** Do not change the mail server in the browser while setup runs.
+
+1. Run `docker compose run --rm init` again.
+2. Answer `y` to the email question. Setup shows the mail server in use, but not
+   its password. Enter all the mail settings again.
+3. Sign in with an emailed code to test the settings.
+
+Sign-in emails and Sign use the same mail setting. If an earlier setup has two
+different mail servers, setup shows both, and you select one.
+
+If Linchpin refuses the new settings, the earlier settings stay in use. The page
+and setup cannot turn email off again. In setup, the mail server must support
+STARTTLS.
+
+## Update an earlier setup
+
+**Warning:** After `git pull`, do not start the stack before you run setup. The
+staff address does not work until setup has updated the stack's settings.
+
+**Warning:** Make [a backup](#back-up-and-restore) before the update. Setup moves
+the mail settings to `data/mail-config`, and an earlier version cannot read them
+there.
+
+If the folder `data/auth-config` is absent or empty, the data of your setup is
+still in Docker volumes. First [move the data](#move-the-data-of-an-earlier-setup).
+For all other setups, use these commands:
+
+```sh
+git pull
+docker compose build
+docker compose run --rm init
+docker compose up -d
+```
+
+Setup keeps the administrator, the passkeys and the settings. It adds the
+storage for firm details, and it shows the Tailscale page for the Share device.
+
+The stack's internal certificates are valid for 825 days. Setup replaces a
+certificate that has less than 90 days left. Run setup at least once each year.
+
+## Move the data of an earlier setup
+
+Earlier versions kept the data in Docker volumes. This version keeps it in the
+folder `data/`. If `docker volume ls` shows `<project>_auth-state`, move the data
+once. `<project>` is the value of `COMPOSE_PROJECT_NAME` in `.env`, normally
+`linchpin-staff`.
+
+**Warning:** Do not answer `y` to `Is this a new installation?`. That answer
+starts an empty Linchpin.
+
+1. With the earlier version, stop Linchpin and make a backup:
+
+   ```sh
+   docker compose stop
+   docker compose run --rm backup
+   ```
+
+2. Get the new version:
+
+   ```sh
+   git pull
+   mkdir -p data
+   docker compose build
+   ```
+
+3. In `.env`, set `RUN_UID` and `RUN_GID` to the results of `id -u` and `id -g`.
+   Do not change `COMPOSE_PROJECT_NAME` or `TS_HOSTNAME`.
+4. Move the data, then run setup and start Linchpin:
+
+   ```sh
+   docker compose -f compose.yaml -f compose.desktop.yaml -f compose.move.yaml run --rm move
+   docker compose run --rm init
+   docker compose up -d
+   ```
+
+The move copies each file and compares it with the earlier one. It includes the
+Sign drafts. It refuses to run while the earlier stack runs, or if `data/`
+already has data. If it stops, run it again before you start Linchpin.
+
+The Docker volumes do not change. They still have a copy of all data and
+credentials. Keep them until you have signed in and looked at your files.
+
+**Warning:** After the move, do not start the earlier version. Both have the same
+Tailscale identity, and changes in one are not in the other.
+
+## Check the stack
+
+```sh
+docker compose ps
+docker compose exec edge tailscale --socket=/run/linchpin-tailscale/tailscaled.sock serve status
+docker compose exec share-edge tailscale --socket=/run/linchpin-tailscale/tailscaled.sock serve status
+```
+
+The services `net`, `edge`, `auth`, `app`, `plugins`, `draft`, `share-edge`,
+`share` and `share-manage` must be up. The second command must show `/` and `/app/` on the staff address,
+with no Funnel. The third command must show `Funnel on`, and only `/s/`,
+`/v1/shares/` and `/assets/`. The stack opens no ports on this computer.
+
+If Docker reports that a network range overlaps, set `SHARE_NETWORK` in `.env`
+to the first three parts of a free range, for example `SHARE_NETWORK=10.198.7`.
+
+**Warning:** The folder `data/` has all Linchpin data and credentials. Do not
+delete it, and do not copy it while Linchpin runs. Use [a backup](#back-up-and-restore).
+
+## Back up and restore
+
+`backup` makes one encrypted file of the whole stack in `backups/`. It includes the Tailscale
+devices, so a restored stack keeps its address and its passkeys. The stack must be stopped:
+
+```sh
+docker compose stop
+docker compose run --rm backup
+docker compose up -d
+```
+
+- The first backup shows the recovery key once and asks for it again. The stack keeps only the
+  public half, so later backups ask nothing and `run --rm -T backup` works in a script.
+- Each backup is read back and compared before it gets its name.
+- `docker compose run --rm backup check` proves that the saved key opens the newest backup.
+- `docker compose run --rm backup new-key` replaces the key for later backups.
+- Sign drafts and pending Sign requests are not included (ADR 0017, decision 1).
+- Draft documents and their key are included (ADR 0026).
+- Saved plugin keys are included, but they are encrypted. The key that opens them,
+  `data/plugins-vault-key/plugin-vault.key`, is not included. After a restore on another computer,
+  an administrator saves each plugin key again.
+- The file is an `age` file that holds a tar archive. The `age` tool can also open it.
+
+`docker compose run --rm restore` restores the newest file in `backups/` into an installation
+without data. It never replaces data. Use the same Linchpin version and the same `TS_HOSTNAME`.
+
+**Warning:** Stop the original stack first and never start it again. Both have the same Tailscale
+identity. Access that was removed after the backup is active again after a restore.
+
+If a restore stops, run it again. Until it finishes, setup and backup refuse to run. Linchpin does
+not start on half-restored data. If you ran `docker compose up -d`, run `docker compose stop` first.
+
+## Limitations
+
+- Sign needs the licensing and signing services that Linchpin operates. See
+  [Add Sign](#add-sign).
+- Sign can send to one signer, or to several signers at the same time. Signing in
+  sequence needs a paid Sign plan. Sign reads it from the licensing service.
+- Share uses the Free plan until `LINCHPIN_LICENCE_KEYS` gives it an `lp2-` key and a paid receipt is presented. See [Use a paid Share plan](#use-a-paid-share-plan).
+- Draft has no editor in the image from this repository. Staff can change the
+  details of a document and download the Word file.
+- There is no published release. The first setup builds an image from source. When a signed
+  release is available, [install it with `linchpin-stack`](RELEASE.md#prepare-the-guided-setup).
+- One checkout runs one stack. For a second stack, use a second checkout with
+  other names in `.env`.
+- Docker Desktop on Windows or Mac, a completed Tailscale enrolment, a real
+  public address (Funnel), the hosted Sign services, real mail delivery
+  and recovery after a restart are not tested on this path. Test them on a pilot
+  before you rely on it.

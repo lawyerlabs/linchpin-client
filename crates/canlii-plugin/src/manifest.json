@@ -1,0 +1,103 @@
+{
+  "schema": 2,
+  "id": "firm.canlii",
+  "version": "0.3.0",
+  "label": "CanLII research",
+  "service": "firm-canlii",
+  "pane": [
+    {
+      "type": "text",
+      "id": "database_id",
+      "label": "Database ID (e.g. onsc, ons)"
+    },
+    {
+      "type": "text",
+      "id": "case_id",
+      "label": "Case ID (e.g. 2024onsc1)"
+    },
+    {
+      "type": "text",
+      "id": "statute_id",
+      "label": "Statute ID (e.g. rso-1990-c-a1)"
+    },
+    {
+      "type": "button",
+      "label": "Look up case",
+      "action": "research_case"
+    },
+    {
+      "type": "button",
+      "label": "Citation graph",
+      "action": "graph_case"
+    },
+    {
+      "type": "button",
+      "label": "Look up statute",
+      "action": "research_statute"
+    },
+    {
+      "type": "status",
+      "label": "Result",
+      "action": "research_case"
+    },
+    {
+      "type": "status",
+      "label": "Result",
+      "action": "graph_case"
+    },
+    {
+      "type": "status",
+      "label": "Result",
+      "action": "research_statute"
+    }
+  ],
+  "actions": [
+    {
+      "id": "research_case",
+      "operation": "canlii.research_case",
+      "inputs": [
+        "database_id",
+        "case_id"
+      ],
+      "result": "card/v1",
+      "effect": "read"
+    },
+    {
+      "id": "graph_case",
+      "operation": "canlii.graph_case",
+      "inputs": [
+        "database_id",
+        "case_id"
+      ],
+      "result": "card/v1",
+      "effect": "read"
+    },
+    {
+      "id": "research_statute",
+      "operation": "canlii.research_statute",
+      "inputs": [
+        "database_id",
+        "statute_id"
+      ],
+      "result": "card/v1",
+      "effect": "read"
+    }
+  ],
+  "apps": [
+    "plugins"
+  ],
+  "backend": {
+    "type": "existing",
+    "secrets": [
+      {
+        "id": "api_key",
+        "label": "CanLII API key",
+        "required": true
+      }
+    ]
+  },
+  "link_hosts": [
+    "www.canlii.org",
+    "canlii.ca"
+  ]
+}

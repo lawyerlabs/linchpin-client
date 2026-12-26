@@ -1,0 +1,35 @@
+name: CI gate
+
+# The one check that branch rules require. Every other workflow is path-filtered, so their check
+# names cannot be required. This job reads their pull_request filters, waits for each run that
+# those filters start, and fails if one of them fails. A new workflow needs no change here.
+
+on:
+  pull_request:
+    branches: [dev, main]
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: ci-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci-gate:
+    name: ci-gate
+    runs-on: ubuntu-latest
+    # Longer than the longest workflow that this job waits for, plus its time in the queue.
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Test the gate
+        run: python3 .github/scripts/test_ci_gate.py
+      - name: Wait for the checks that apply
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/ci_gate.py

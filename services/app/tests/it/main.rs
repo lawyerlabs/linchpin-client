@@ -5,16 +5,24 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use linchpin_app::{
-    licence::{LicenceAuthority, LicenceError, Receipt},
+    licence::{LicenceAuthority, LicenceError, Module, Receipt},
     plan::{PlanBridgeError, PlanExchange},
     router::{AppState, Exchange, LicenceState, routes},
 };
-use linchpin_auth_client::{Error as AuthError, Result as AuthResult, Secret, admission::PlanProduct, plan::PlanSnapshot};
+use linchpin_auth_client::{Error as AuthError, MailStatus, Result as AuthResult, Secret, admission::PlanProduct, plan::PlanSnapshot};
 use std::sync::Arc;
 use tower::ServiceExt;
 
 mod assistant;
+mod capture;
+mod draft;
+mod firm_details;
+mod plugin_pages;
+mod plugins;
+mod share_auth;
+mod share_sent;
 mod sign_drafts;
+mod sign_lists;
 mod sign_poller;
 mod sign_records;
 
@@ -52,6 +60,7 @@ fn make_staff_state() -> AppState {
         sign: None,
         licence: None,
         firm_settings: None,
+        mail: None,
         firm_reviews: Arc::default(),
         credential_checks: Default::default(),
         deployment_id: None,
@@ -60,6 +69,9 @@ fn make_staff_state() -> AppState {
         members: None,
         share_management: None,
         assistant: None,
+        capture: None,
+        plugins: None,
+        draft: None,
     }
 }
 
@@ -72,6 +84,7 @@ fn make_staff_state_with_plan(plan: Arc<dyn PlanExchange>) -> AppState {
         sign: None,
         licence: None,
         firm_settings: None,
+        mail: None,
         firm_reviews: Arc::default(),
         credential_checks: Default::default(),
         deployment_id: None,
@@ -80,6 +93,9 @@ fn make_staff_state_with_plan(plan: Arc<dyn PlanExchange>) -> AppState {
         members: None,
         share_management: None,
         assistant: None,
+        capture: None,
+        plugins: None,
+        draft: None,
     }
 }
 
@@ -92,6 +108,7 @@ fn make_state(accept: bool) -> AppState {
         sign: None,
         licence: None,
         firm_settings: None,
+        mail: None,
         firm_reviews: Arc::default(),
         credential_checks: Default::default(),
         deployment_id: None,
@@ -100,6 +117,9 @@ fn make_state(accept: bool) -> AppState {
         members: None,
         share_management: None,
         assistant: None,
+        capture: None,
+        plugins: None,
+        draft: None,
     }
 }
 
@@ -112,6 +132,7 @@ fn make_state_with_plan(accept: bool, plan: Arc<dyn PlanExchange>) -> AppState {
         sign: None,
         licence: None,
         firm_settings: None,
+        mail: None,
         firm_reviews: Arc::default(),
         credential_checks: Default::default(),
         deployment_id: None,
@@ -120,6 +141,9 @@ fn make_state_with_plan(accept: bool, plan: Arc<dyn PlanExchange>) -> AppState {
         members: None,
         share_management: None,
         assistant: None,
+        capture: None,
+        plugins: None,
+        draft: None,
     }
 }
 
@@ -311,6 +335,7 @@ async fn staff_shell_routes_and_profile_plan_entry() {
         ("/app/share", "/app/share"),
         ("/app/settings", "/app/settings"),
         ("/app/profile", "/app/profile"),
+        ("/app/search", "/app/search"),
     ] {
         let request = Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
         let response = routes(make_staff_state()).oneshot(request).await.unwrap();
@@ -322,23 +347,25 @@ async fn staff_shell_routes_and_profile_plan_entry() {
         assert!(!body.contains("<span class=\"brand\""), "{path}");
         assert!(body.contains(&format!("href=\"{active}\" aria-current=\"page\"")), "{path}");
         let rail = body.split("</nav>").next().unwrap();
-        let positions: Vec<_> = [">Home</span>", ">Sign</span>", ">Share</span>", ">Settings</span>", ">Profile</span>", ">Sign out</span>"]
+        let positions: Vec<_> = [">Home</span>", ">Search</span>", ">Sign</span>", ">Share</span>", ">Settings</span>", ">Profile</span>"]
             .iter()
             .map(|label| rail.find(label).unwrap())
             .collect();
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
         // Staff: no Admin link in the rail.
         assert!(!rail.contains("/app/admin"), "staff rail must not show /app/admin at {path}");
-        assert!(body.contains("<summary>Start a task</summary>") || body.contains("<summary>Go to</summary>"));
-        assert!(body.contains("<h2>Workspace</h2>") && body.contains("<h2>Tools</h2>"));
-        if matches!(path, "/app/" | "/app/settings" | "/app/profile") {
-            assert!(body.contains("<ul class=\"workspace-items\">"), "{path}");
-            assert!(body.contains("<a class=\"workspace-item\""), "{path}");
-        }
-        assert!(body.contains("<summary>Ask Assistant</summary>") && body.contains("Assistant is currently unavailable."));
+        // Every signed-in page can start in-memory switching (ADR 0027), under one policy.
+        assert!(body.contains("<div class=\"staff-shell\" data-session-tag=\""), "{path}");
+        // Sign-out lives on Profile; the rail link only opened the account page.
+        assert!(!rail.contains("Sign out"), "{path}");
+        // A page shows a side panel only when it has content for one.
+        assert!(!body.contains("product-panel"), "no empty panel at {path}");
+        assert!(!body.contains("Ask Assistant"), "no placeholder tab at {path}");
+        let expected = if matches!(path, "/app/sign" | "/app/share") { "data-rail=\"closed\"" } else { "data-rail=\"open\"" };
+        assert!(rail.contains(expected), "{path}");
         if path == "/app/profile" {
             // Staff profile page must NOT show the Plan & usage link.
-            assert!(!body.contains("href=\"/app/admin\">Plan &amp; usage"), "staff profile must not link to admin");
+            assert!(!body.contains("href=\"/app/admin\">Settings"), "staff profile must not link to admin");
             assert!(body.contains("href=\"/\">Manage your account"));
         }
         let (status, _) = req(false, path, Some(HOST), None).await;
@@ -390,12 +417,12 @@ async fn admin_profile_plan_link_shown_only_for_admin() {
     let request = Request::builder().uri("/app/profile").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
     let response = routes(make_state(true)).oneshot(request).await.unwrap();
     let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 65536).await.unwrap().to_vec()).unwrap();
-    assert!(body.contains("href=\"/app/admin\">Plan &amp; usage"), "admin profile must link to admin");
+    assert!(body.contains("href=\"/app/admin\">Settings"), "admin profile must link to admin");
     // Staff does not get link.
     let request = Request::builder().uri("/app/profile").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
     let response = routes(make_staff_state()).oneshot(request).await.unwrap();
     let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 65536).await.unwrap().to_vec()).unwrap();
-    assert!(!body.contains("href=\"/app/admin\">Plan &amp; usage"), "staff profile must not link to admin");
+    assert!(!body.contains("href=\"/app/admin\">Settings"), "staff profile must not link to admin");
 }
 
 // ── #276: profile, workspace frames, public assets ───────────────────────────
@@ -423,6 +450,97 @@ async fn sign_frame_shows_unavailable() {
     let body = axum::body::to_bytes(r.into_body(), 65536).await.unwrap();
     // ADR 0014: an unavailable workspace says so.
     assert!(std::str::from_utf8(&body).unwrap().contains("not available yet"), "ADR 0014: frame must name unavailability");
+    assert!(!std::str::from_utf8(&body).unwrap().contains("desktop app"));
+}
+
+/// Home offers only the tasks that this server can do.
+#[tokio::test]
+async fn home_names_products_that_are_not_set_up() {
+    let get = |state| async move {
+        let cookie = format!("__Host-auth-session={SESSION}");
+        let request = Request::builder().uri("/app/").header(header::HOST, HOST).header(header::COOKIE, cookie).body(Body::empty()).unwrap();
+        let response = routes(state).oneshot(request).await.unwrap();
+        String::from_utf8(axum::body::to_bytes(response.into_body(), 65536).await.unwrap().to_vec()).unwrap()
+    };
+    let none = get(make_state(true)).await;
+    assert!(none.contains("Share is not set up on this server.") && none.contains("Sign is not set up on this server."));
+    assert!(!none.contains("Share files") && !none.contains("Request signatures"), "no task for a product that is not set up");
+    let sign = get(sign_relay::state(Ok(Reply { status: 200, body: b"{}".to_vec() })).0).await;
+    assert!(
+        sign.contains("<a class=\"workspace-item\" href=\"/app/sign\"><strong>Request signatures</strong>") && !sign.contains("Sign is not set up")
+    );
+}
+
+/// Without sign-in email a new member cannot sign in, so the pages say it.
+#[tokio::test]
+async fn email_page_warns_only_when_auth_reports_that_sign_in_email_is_off() {
+    struct Mail(Option<bool>);
+    impl Exchange for Mail {
+        fn exchange(&self, _t: Secret) -> AuthResult<()> {
+            Ok(())
+        }
+        fn exchange_identity(&self, _t: Secret) -> AuthResult<(String, bool)> {
+            Ok((ADMIN_ID.to_owned(), true))
+        }
+        fn mail_status(&self) -> AuthResult<MailStatus> {
+            let worker_running = self.0.ok_or(AuthError::Unavailable)?;
+            Ok(MailStatus { worker_running, failed: 0, last_failure_at: None, last_success_at: None, last_failure_kind: None })
+        }
+    }
+    for (state, warns) in [(Some(false), true), (Some(true), false), (None, false)] {
+        let app = AppState { bridge: Arc::new(Mail(state)), ..make_state(true) };
+        let cookie = format!("__Host-auth-session={SESSION}");
+        let request =
+            Request::builder().uri("/app/admin/email").header(header::HOST, HOST).header(header::COOKIE, cookie).body(Body::empty()).unwrap();
+        let response = routes(app).oneshot(request).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+        assert_eq!(std::str::from_utf8(&body).unwrap().contains("cannot send sign-in emails"), warns);
+    }
+}
+
+/// The page and the settings list describe the firm mail setting itself, with Sign off.
+#[tokio::test]
+async fn email_page_shows_firm_mail_without_sign() {
+    use linchpin_sendmail::{FirmMail, MailSource};
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mail.json");
+    let write = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    let app = AppState { mail: Some(Arc::new(FirmMail::sign(MailSource::File(path.clone())))), ..make_state(true) };
+    assert!(app.sign.is_none());
+    // The same running application follows the file.
+    let (program, off) = (r#"{"executable":"/usr/sbin/sendmail"}"#, "\"disabled\"");
+    let password = dir.path().join("synthetic-password-file");
+    std::fs::write(&password, "synthetic").unwrap();
+    std::fs::set_permissions(&password, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let smtp = serde_json::json!({ "smtp": {
+        "host": "smtp.example.invalid", "port": 2525, "tls": "starttls", "from": "mail@example.invalid",
+        "username": "synthetic-user", "password_file": password,
+    } })
+    .to_string();
+    for (setting, path, text) in [
+        (off, "/app/admin/email", "Firm mail is not configured."),
+        (off, "/app/admin/email", "<a href=\"/mail\">Set up email</a>"),
+        (program, "/app/admin/email", "The server operator controls email"),
+        (&smtp, "/app/admin/email", "<dd>smtp.example.invalid</dd><dt>Port</dt><dd>2525</dd><dt>Security</dt><dd>STARTTLS</dd>"),
+        (&smtp, "/app/admin/email", "<dt>Sender</dt><dd>mail@example.invalid</dd>"),
+        (&smtp, "/app/admin/email", "<a href=\"/mail\">Change email server</a>"),
+        ("not a setting", "/app/admin/email", "cannot read the mail setting"),
+        (&smtp, "/app/admin", "Firm mail configured"),
+        (off, "/app/admin", "Firm mail not configured"),
+    ] {
+        write(setting);
+        let cookie = format!("__Host-auth-session={SESSION}");
+        let request = Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, cookie).body(Body::empty()).unwrap();
+        let response = routes(app.clone()).oneshot(request).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+        let body = std::str::from_utf8(&body).unwrap();
+        assert!(body.contains(text), "{path} {text}");
+        assert!(!body.contains("synthetic-"), "the page shows the user name or the password file");
+    }
 }
 
 /// Configured Sign serves the workspace page and the module; the page uploads nothing.
@@ -454,8 +572,11 @@ async fn sign_configured_serves_workspace_and_module() {
     let at = |needle: &str| body.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
     assert!(at("<summary>Request</summary>") < at("<summary>Document</summary>"));
     assert!(at("<summary>Document</summary>") < at("id=\"sign-thumbnails\""));
-    assert!(at("id=\"sign-thumbnails\"") < at("id=\"sign-draft-controls\""));
-    assert!(body.contains("id=\"sign-refresh\"") && body.contains("id=\"sign-drafts\""));
+    // Actions are in the workspace header and Review is a workspace step; Tools holds only field tools.
+    assert!(at("id=\"sign-save\"") < at("id=\"sign-send\"") && at("id=\"sign-send\"") < at("id=\"sign-reviewed\""));
+    assert!(at("id=\"sign-reviewed\"") < at("id=\"sign-viewer\"") && at("id=\"sign-viewer\"") < at("id=\"sign-field-editor\""));
+    assert!(!body.contains("<summary>Review</summary>"));
+    assert!(!body.contains("id=\"sign-drafts\"") && !body.contains("id=\"sign-records\""), "saved work is listed on its own pages");
     assert!(body.contains("data-workspace-name=\"Sign\"") && !body.contains("<summary>Drafts</summary>"));
     assert!(body.contains("role=\"group\" aria-label=\"Field placement canvas\"") && !body.contains("role=\"application\""));
     assert!(!body.contains("not available yet"));
@@ -581,16 +702,26 @@ async fn onboarding_requires_an_admin_session_and_lists_setup_destinations() {
     let body = std::str::from_utf8(&body).unwrap();
     let (_, checklist) = body.split_once("<ol aria-label=\"Firm setup checklist\">").expect("named firm setup checklist");
     let (checklist, _) = checklist.split_once("</ol>").expect("closed checklist");
-    for href in
-        ["/app/admin/people", "/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/audit", "/app/admin/system", "/app/admin"]
-    {
+    for (href, status) in [
+        ("/app/admin/firm", "Not configured"),
+        ("/app/admin/people", "Manage people and access"),
+        ("/app/admin/signing", "Sign not configured"),
+        ("/app/admin/sharing", "Share management not configured"),
+        ("/app/admin/email", "Firm mail not configured"),
+        ("/app/admin/plugins", "Not configured"),
+        ("/app/admin/plan", "Plan not configured"),
+        ("/app/admin/audit", "Not available yet"),
+        ("/app/admin/system", "Connection and identifiers"),
+    ] {
         assert!(
             checklist
                 .split("</li>")
-                .any(|item| item.contains(&format!("href=\"{href}\"")) && item.contains("<span class=\"status\">Not verified</span>")),
-            "missing unverified checklist item for {href}"
+                .any(|item| item.contains(&format!("href=\"{href}\"")) && item.contains(&format!("<span class=\"status\">{status}</span>"))),
+            "missing checklist item for {href}"
         );
     }
+    assert!(body.contains("It does not confirm that a service works."), "configuration must not look like verification");
+    assert!(body.contains("href=\"/app/admin/onboarding\" aria-current=\"page\""), "the checklist must keep the settings navigation");
     let admin = routes(make_state(true))
         .oneshot(Request::builder().uri("/app/admin").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
         .await
@@ -610,7 +741,7 @@ async fn admin_unconfigured_shows_unavailable() {
 async fn admin_plan_read_ok() {
     let cookie = format!("__Host-auth-session={SESSION}");
     let state = make_state_with_plan(true, Arc::new(StubPlan));
-    let b = Request::builder().uri("/app/admin").header(header::HOST, HOST).header(header::COOKIE, &cookie);
+    let b = Request::builder().uri("/app/admin/plan").header(header::HOST, HOST).header(header::COOKIE, &cookie);
     let r = routes(state).oneshot(b.body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     let body = axum::body::to_bytes(r.into_body(), 65536).await.unwrap();
@@ -618,9 +749,88 @@ async fn admin_plan_read_ok() {
     assert!(text.contains("Sign"), "Sign section missing");
     assert!(text.contains("Share"), "Share section missing");
     assert!(text.contains("Free"), "plan kind missing");
-    assert!(text.contains("<h1>Admin</h1>"), "admin home heading missing");
-    assert!(text.contains("href=\"/app/admin/people\""), "People link missing from admin home");
-    assert!(text.contains("<h2 id=\"h-firm\">Firm</h2>"), "Firm section missing");
+    assert!(text.contains("<h1>Plan and usage</h1>"), "plan heading missing");
+    assert!(
+        text.contains("href=\"/app/admin/plan\" aria-current=\"page\"") || text.contains("href=\"/app/admin/plan\" aria-current"),
+        "plan nav current missing"
+    );
+    assert!(text.contains("<h2 id=\"h-licence\">Licence</h2>"), "Licence section missing");
+}
+
+#[tokio::test]
+async fn admin_settings_directory_groups_all_destinations() {
+    let cookie = || format!("__Host-auth-session={SESSION}");
+    let get = |state: axum::Router, path: &'static str, nav: bool, cookie: String| async move {
+        let mut req = Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie);
+        if nav {
+            req = req.header("x-linchpin-navigation", "1");
+        }
+        let r = state.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        (r.status(), r.headers().clone(), String::from_utf8(axum::body::to_bytes(r.into_body(), 65536).await.unwrap().to_vec()).unwrap())
+    };
+    let (status, _, text) = get(routes(make_state(true)), "/app/admin", false, cookie()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(text.contains("<h1>Settings</h1>"));
+    assert!(!text.contains("<form"), "directory landing must have no inline editable forms");
+    // Links grouped under their headings, in order.
+    let groups: [(&str, &[&str]); 4] = [
+        ("<h2 id=\"h-get-started\">Get started</h2>", &["/app/admin/onboarding"]),
+        ("<h2 id=\"h-settings-firm\">Firm and access</h2>", &["/app/admin/firm", "/app/admin/people"]),
+        (
+            "<h2 id=\"h-settings-tools\">Tools and integrations</h2>",
+            &["/app/admin/signing", "/app/admin/sharing", "/app/admin/recording", "/app/admin/email", "/app/admin/plugins"],
+        ),
+        ("<h2 id=\"h-settings-plan\">Plan and operations</h2>", &["/app/admin/plan", "/app/admin/audit", "/app/admin/system"]),
+    ];
+    let mut last = 0;
+    for (i, (heading, hrefs)) in groups.iter().enumerate() {
+        let pos = text.find(heading).unwrap_or_else(|| panic!("missing heading {heading}"));
+        assert!(pos > last, "heading order wrong for {heading}");
+        last = pos;
+        // Bound to the next group heading (or end of body for the last group)
+        // so a link in the wrong group fails.
+        let end = groups.get(i + 1).and_then(|(next, _)| text[pos + 1..].find(next)).map(|off| pos + 1 + off).unwrap_or(text.len());
+        let section = &text[pos..end];
+        for href in *hrefs {
+            assert!(section.contains(&format!("href=\"{href}\" data-settings-destination")), "group {heading} missing {href}");
+            // Each target is reachable and admin-gated. People is the only
+            // target that may be SERVICE_UNAVAILABLE (unconfigured members).
+            let (s, _, _) = get(routes(make_state(true)), href, false, cookie()).await;
+            let expected = if href == &"/app/admin/people" { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };
+            assert_eq!(s, expected, "admin target {href}");
+            let (s, _, _) = get(routes(make_staff_state()), href, false, cookie()).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "staff target {href}");
+        }
+    }
+    // Audit stays unavailable; External Plugins is a real link (plugins: None here).
+    assert!(
+        text.contains("<li><a href=\"/app/admin/audit\" data-settings-destination>Audit</a> <span class=\"status\">Not available yet</span></li>")
+    );
+    assert!(text.contains(
+        "<li><a href=\"/app/admin/plugins\" data-settings-destination>External Plugins</a> <span class=\"status\">Not configured</span></li>"
+    ));
+    assert!(text.contains("Plan not configured"), "local-config status (s.plan) expected");
+    // Firm/plan owning sections keep their forms; nav marks the real Plan route.
+    let (_, _, firm) = get(routes(make_state(true)), "/app/admin/firm", false, cookie()).await;
+    assert!(firm.contains("<form method=\"post\" action=\"/app/admin/firm/name\""));
+    let (_, _, plan) = get(routes(make_state(true)), "/app/admin/plan", false, cookie()).await;
+    assert!(plan.contains("<h1>Plan and usage</h1>"));
+    assert!(plan.contains("href=\"/app/admin/plan\" aria-current=\"page\""));
+    // /app/settings renders the same directory for admins under shell navigation
+    // (fetch redirect:error), with the session-tag header; staff stay placeholder.
+    let (status, headers, settings) = get(routes(make_state(true)), "/app/settings", true, cookie()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(settings.contains("<h1>Settings</h1>") && settings.contains("Firm and access"));
+    assert!(headers.contains_key("x-linchpin-session-tag"), "navigation request must get session tag");
+    assert_eq!(settings.matches("aria-current").count(), 1, "/app/settings must mark exactly one current link");
+    assert!(settings.contains("href=\"/app/settings\" aria-current=\"page\""), "rail Settings is current on the alias");
+    let (_, _, admin_page) = get(routes(make_state(true)), "/app/admin", false, cookie()).await;
+    assert_eq!(admin_page.matches("aria-current").count(), 1, "/app/admin must mark exactly one current link");
+    assert!(admin_page.contains("href=\"/app/admin\" aria-current=\"page\""));
+    assert!(!admin_page.contains("href=\"/app/settings\" aria-current"));
+    let (status, _, staff) = get(routes(make_staff_state()), "/app/settings", true, cookie()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(staff.contains("Workspace settings are not available yet."));
 }
 
 #[tokio::test]
@@ -634,7 +844,10 @@ async fn admin_sections_require_admin() {
             .unwrap();
         assert_eq!(r.status(), StatusCode::OK, "admin on {path}");
         let body = String::from_utf8(axum::body::to_bytes(r.into_body(), 65536).await.unwrap().to_vec()).unwrap();
-        assert!(body.contains("<nav aria-label=\"Admin sections\">"), "nav on {path}");
+        let main = body.split_once("<main").unwrap().1;
+        assert!(body.contains("<nav aria-label=\"Admin sections\">") && !main.contains("Admin sections"), "sections in the rail on {path}");
+        assert!(body.contains("href=\"/app/settings\" class=\"rail-active\""), "Settings stays marked on {path}");
+        assert!(body.contains(&format!("href=\"{path}\" aria-current=\"page\"")), "{path}");
         for other in paths {
             assert!(body.contains(&format!("href=\"{other}\"")), "nav link {other} on {path}");
         }
@@ -664,9 +877,9 @@ async fn admin_sections_show_truthful_states() {
         }
     };
     let email = get("/app/admin/email").await;
-    assert!(email.contains("Sign is not configured, so firm mail is not configured."));
-    assert!(!email.contains("Firm mail is configured for Sign"));
-    assert!(email.contains("Email settings are not shown or changed on this page."));
+    assert!(email.contains("Firm mail is not configured."));
+    assert!(!email.contains("Firm mail is configured"));
+    assert!(email.contains("The server operator controls email") && !email.contains("href=\"/mail\""));
     assert!(get("/app/admin/audit").await.contains("Audit records are not shown or available on this page yet."));
     assert!(get("/app/admin/signing").await.contains("Sign is not configured."));
     let sharing = get("/app/admin/sharing").await;
@@ -704,6 +917,7 @@ fn counting_state(is_admin: bool, tls_calls: Arc<std::sync::atomic::AtomicUsize>
         sign: None,
         licence: None,
         firm_settings: None,
+        mail: None,
         firm_reviews: Arc::default(),
         credential_checks: Default::default(),
         deployment_id: None,
@@ -712,7 +926,71 @@ fn counting_state(is_admin: bool, tls_calls: Arc<std::sync::atomic::AtomicUsize>
         members: None,
         share_management: None,
         assistant: None,
+        capture: None,
+        plugins: None,
+        draft: None,
     }
+}
+
+/// Counts identity exchanges so a double gate is visible.
+struct CountingIdentityBridge {
+    is_admin: bool,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+impl Exchange for CountingIdentityBridge {
+    fn exchange(&self, _t: Secret) -> AuthResult<()> {
+        Ok(())
+    }
+    fn exchange_identity(&self, _t: Secret) -> AuthResult<(String, bool)> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok((ADMIN_ID.to_owned(), self.is_admin))
+    }
+}
+fn counting_identity_state(is_admin: bool, calls: Arc<std::sync::atomic::AtomicUsize>) -> AppState {
+    AppState {
+        bridge: Arc::new(CountingIdentityBridge { is_admin, calls }),
+        expected_hostname: Arc::from(HOST),
+        plan: None,
+        share: None,
+        sign: None,
+        licence: None,
+        firm_settings: None,
+        mail: None,
+        firm_reviews: Arc::default(),
+        credential_checks: Default::default(),
+        deployment_id: None,
+        auth_installation_id: "lpa_test".into(),
+        sign_installation_id: None,
+        members: None,
+        share_management: None,
+        assistant: None,
+        capture: None,
+        plugins: None,
+        draft: None,
+    }
+}
+#[tokio::test]
+async fn settings_and_admin_each_exchange_once_and_cancel_links_own_sections() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    for (path, is_admin) in [("/app/settings", true), ("/app/admin", true), ("/app/settings", false)] {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let r = routes(counting_identity_state(is_admin, calls.clone()))
+            .oneshot(Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "{path}");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "{path} must exchange exactly once");
+    }
+    // Cancel/back links return to the owning section, not the directory.
+    let firm = routes(make_state(true))
+        .oneshot(Request::builder().uri("/app/admin/firm").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let firm = String::from_utf8(axum::body::to_bytes(firm.into_body(), 65536).await.unwrap().to_vec()).unwrap();
+    assert!(firm.contains("action=\"/app/admin/firm/name\""));
+    // Invitation Cancel links are asserted on the POST review pages in the
+    // firm_name / invitation suites (the invite form only renders when Sign
+    // is configured).
 }
 
 #[tokio::test]
@@ -784,6 +1062,7 @@ async fn admin_activate_sign_ok() {
                 .method("POST")
                 .uri("/app/admin/sign/activate")
                 .header(header::HOST, HOST)
+                .header(header::ORIGIN, ORIGIN)
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .header(header::COOKIE, &cookie)
                 .body(Body::from(body_str))
@@ -792,6 +1071,27 @@ async fn admin_activate_sign_ok() {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn admin_forms_without_an_origin_are_refused() {
+    const BODY: &str = "receipt=x&code=x&name=Acme&expected=&review=r&subject=S&message=M&expected_subject=S&expected_message=M";
+    for path in [
+        "/app/admin/sign/activate",
+        "/app/admin/licence/code",
+        "/app/admin/licence/check",
+        "/app/admin/firm/name",
+        "/app/admin/firm/name/confirm",
+        "/app/admin/sign/invitation/review",
+        "/app/admin/sign/invitation/confirm",
+        "/app/admin/sign/invitation/reset",
+        "/app/admin/sign/invitation/reset/confirm",
+    ] {
+        let mut request = form_post(path, BODY);
+        request.headers_mut().remove(header::ORIGIN);
+        let (status, body) = send(make_state_with_plan(true, Arc::new(StubPlan)), request).await;
+        assert_eq!((status, body.as_str()), (StatusCode::FORBIDDEN, "cross-origin request refused"), "{path}");
+    }
 }
 
 #[tokio::test]
@@ -844,6 +1144,7 @@ async fn admin_activate_unknown_product_is_404() {
                 .method("POST")
                 .uri("/app/admin/unknown/activate")
                 .header(header::HOST, HOST)
+                .header(header::ORIGIN, ORIGIN)
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .header(header::COOKIE, &cookie)
                 .body(Body::from("receipt=x"))
@@ -907,6 +1208,7 @@ fn share_state(auth: Option<AuthError>, answer: Result<Reply, ForwardError>, wit
         sign: None,
         licence: None,
         firm_settings: None,
+        mail: None,
         firm_reviews: Arc::default(),
         credential_checks: Default::default(),
         deployment_id: None,
@@ -915,6 +1217,9 @@ fn share_state(auth: Option<AuthError>, answer: Result<Reply, ForwardError>, wit
         members: None,
         share_management: None,
         assistant: None,
+        capture: None,
+        plugins: None,
+        draft: None,
     };
     (state, up)
 }
@@ -1152,12 +1457,15 @@ async fn share_page_composes_ids_only_when_configured() {
             && body.contains("id=\"share-files\" multiple aria-describedby=\"share-files-replace\"")
             && body.contains("for=\"share-files\"")
     );
-    // Share setup holds the message, Files holds the selection, and Sent remains available after them.
+    // Setup and files are on the left; the workspace holds the draft, review and result steps.
     let summary_at = |label: &str| body.find(&format!("<summary>{label}</summary>")).unwrap();
-    assert!(summary_at("Share setup") < summary_at("Files") && summary_at("Files") < summary_at("Sent"));
+    assert!(summary_at("Share setup") < summary_at("Files"));
     let at = |id: &str| body.find(&format!("id=\"{id}\"")).unwrap();
-    assert!(at("share-note") < at("share-file-list") && at("share-file-list") < at("share-add-files"));
-    assert!(at("share-add-files") < at("share-sent-list") && at("share-sent-list") < at("share-review"));
+    assert!(at("share-note") < at("share-expiry") && at("share-expiry") < at("share-file-list") && at("share-file-list") < at("share-add-files"));
+    assert!(at("share-add-files") < at("share-review") && at("share-review") < at("share-draft"));
+    assert!(at("share-draft") < at("share-reviewed") && at("share-reviewed") < at("share-result"));
+    assert!(!body.contains("product-tools") && !body.contains("share-sent-list"), "no right panel, and Sent is its own page");
+    assert!(body.contains("<a href=\"/app/share/sent\">Sent</a>"));
     assert!(body.contains("aria-label=\"Share workspace\"") && body.contains("data-workspace-name=\"Share\""));
     assert!(!body.contains("share-open-review") && body.matches("id=\"share-review\"").count() == 1);
     assert!(body.contains("aria-label=\"QR code for the recipient link\"") && body.contains("Send the password separately."));
@@ -1316,6 +1624,7 @@ fn upstream_request() -> Upstream {
         path: "/staff/v1/shares".into(),
         content_type: "application/json",
         bearer: TOKEN.into(),
+        headers: vec![],
         body: axum::body::Bytes::from_static(b"{}"),
     }
 }
@@ -1387,6 +1696,12 @@ impl StubLicence {
 }
 
 impl LicenceAuthority for StubLicence {
+    fn activate_module(&self, _: Module, _: &str) -> Result<Receipt, LicenceError> {
+        Err(LicenceError::Unavailable)
+    }
+    fn fetch_module(&self, _: Module) -> Result<Receipt, LicenceError> {
+        Err(LicenceError::Unavailable)
+    }
     fn activate_code(&self, _code: &str) -> Result<Receipt, LicenceError> {
         self.result.lock().unwrap().take().unwrap_or(Err(LicenceError::Unavailable))
     }
@@ -1448,6 +1763,7 @@ fn lic_state(lic: Arc<dyn LicenceAuthority>, plan: Arc<dyn PlanExchange>) -> App
         sign: None,
         licence,
         firm_settings: None,
+        mail: None,
         firm_reviews: Arc::default(),
         credential_checks: Default::default(),
         deployment_id: None,
@@ -1456,6 +1772,9 @@ fn lic_state(lic: Arc<dyn LicenceAuthority>, plan: Arc<dyn PlanExchange>) -> App
         members: None,
         share_management: None,
         assistant: None,
+        capture: None,
+        plugins: None,
+        draft: None,
     }
 }
 
@@ -1464,6 +1783,7 @@ fn form_post(uri: &str, body: &'static str) -> Request<Body> {
         .method("POST")
         .uri(uri)
         .header(header::HOST, HOST)
+        .header(header::ORIGIN, ORIGIN)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
         .body(Body::from(body))
@@ -1505,6 +1825,12 @@ async fn licence_refusals_show_a_message_and_apply_nothing() {
 /// Counts authority calls, to prove a refused admission never reaches it.
 struct CountingLicence(Mutex<u32>);
 impl LicenceAuthority for CountingLicence {
+    fn activate_module(&self, _: Module, _: &str) -> Result<Receipt, LicenceError> {
+        Err(LicenceError::Unavailable)
+    }
+    fn fetch_module(&self, _: Module) -> Result<Receipt, LicenceError> {
+        Err(LicenceError::Unavailable)
+    }
     fn activate_code(&self, _code: &str) -> Result<Receipt, LicenceError> {
         *self.0.lock().unwrap() += 1;
         Err(LicenceError::Unavailable)
@@ -1565,7 +1891,7 @@ async fn licence_routes_need_session_and_same_origin() {
 #[tokio::test]
 async fn licence_admin_page_has_labelled_controls_and_fingerprint() {
     let cookie = format!("__Host-auth-session={SESSION}");
-    let r = Request::builder().uri("/app/admin").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    let r = Request::builder().uri("/app/admin/plan").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
     let (_, body) = send(lic_state(StubLicence::ok(), StubPlanLicence::new(false)), r).await;
     assert!(body.contains("aabbccdd11223344"));
     assert!(body.contains("<label for=\"licence-code\">Licence code</label>") && body.contains("id=\"licence-code\""));
@@ -1644,6 +1970,7 @@ mod firm_name {
             sign: None,
             licence: None,
             firm_settings: store,
+            mail: None,
             firm_reviews: Arc::default(),
             credential_checks: Default::default(),
             deployment_id: None,
@@ -1652,6 +1979,9 @@ mod firm_name {
             members: None,
             share_management: None,
             assistant: None,
+            capture: None,
+            plugins: None,
+            draft: None,
         }
     }
 
@@ -1670,7 +2000,16 @@ mod firm_name {
 
     fn admin_get() -> Request<Body> {
         Request::builder()
-            .uri("/app/admin")
+            .uri("/app/admin/firm")
+            .header(header::HOST, HOST)
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn section_get(path: &'static str) -> Request<Body> {
+        Request::builder()
+            .uri(path)
             .header(header::HOST, HOST)
             .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
             .body(Body::empty())
@@ -1687,10 +2026,12 @@ mod firm_name {
         let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
         let (status, body) = send_on(app.clone(), set_name("name=Acme+Law+LLP", Some(&origin()))).await;
         assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("href=\"/app/admin/firm\">Cancel"), "firm confirm Cancel returns to Firm details");
         let token = review_token(&body);
         let (status, saved) = send_on(app.clone(), confirm_req("Acme Law LLP", &token, SESSION)).await;
         assert_eq!(status, StatusCode::OK);
         assert!(saved.contains("id=\"firm-name-saved\""), "success must be announced");
+        assert!(saved.contains("href=\"/app/admin/firm\">Back to Firm details"), "saved page returns to Firm details");
         let stored = store.read().unwrap();
         assert_eq!(stored.firm_name.as_deref(), Some("Acme Law LLP"));
         assert_eq!(stored.firm_name_actor.as_deref(), Some(ADMIN_ID));
@@ -1759,6 +2100,7 @@ mod firm_name {
         let saved = "subject=Please+sign+%7Bdocument_title%7D&message=Line+one%0D%0ALine+two+from+%7Bsender_name%7D";
         let (status, review) = send_on(app.clone(), post_to("/app/admin/sign/invitation/review", saved)).await;
         assert_eq!(status, StatusCode::OK);
+        assert!(review.contains("href=\"/app/admin/signing\">Cancel"), "invitation confirm Cancel returns to Signing");
         assert!(store.read().unwrap().invite_subject.is_none(), "review step must not write");
         let token = review_token(&review);
         let confirm = format!("subject=Please+sign+%7Bdocument_title%7D&message=Line+one%0D%0ALine+two+from+%7Bsender_name%7D&review={token}");
@@ -1768,12 +2110,13 @@ mod firm_name {
         assert_eq!(stored.invite_subject.as_deref(), Some("Please sign {document_title}"));
         assert_eq!(stored.invite_message.as_deref(), Some("Line one\nLine two from {sender_name}"));
         assert_eq!(stored.invite_actor.as_deref(), Some(ADMIN_ID));
-        let (_, page) = send_on(app.clone(), admin_get()).await;
+        let (_, page) = send_on(app.clone(), section_get("/app/admin/signing")).await;
         assert!(page.contains("value=\"Please sign {document_title}\""));
         assert!(page.contains("Subject: Please sign Engagement letter"), "preview fills synthetic values");
         assert!(page.contains("https://sign.example.invalid/"));
 
         let (status, review) = send_on(app.clone(), post_to("/app/admin/sign/invitation/reset", "")).await;
+        assert!(review.contains("href=\"/app/admin/signing\">Cancel"), "reset confirm Cancel returns to Signing");
         assert_eq!(status, StatusCode::OK);
         assert!(store.read().unwrap().invite_subject.is_some(), "reset review must not write");
         let token = review_token(&review);
@@ -1781,7 +2124,7 @@ mod firm_name {
         assert_eq!(status, StatusCode::OK);
         let stored = store.read().unwrap();
         assert!(stored.invite_subject.is_none() && stored.invite_message.is_none());
-        let (_, page) = send_on(app, admin_get()).await;
+        let (_, page) = send_on(app, section_get("/app/admin/signing")).await;
         assert!(page.contains(&format!("value=\"{}\"", linchpin_app::invite_template::DEFAULT_SUBJECT)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1930,7 +2273,7 @@ mod firm_name {
         let last = record.len() - 1;
         record[last] ^= 0xff;
         std::fs::write(&path, &record).unwrap();
-        let (status, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
+        let (status, body) = send(state(Arc::new(Stub(true)), Some(store)), section_get("/app/admin/signing")).await;
         assert_eq!(status, StatusCode::OK);
         assert!(!body.contains("Subject: Please sign"), "built-in preview must not replace an unreadable store");
         assert!(!body.contains("name=\"subject\" type=\"text\" required maxlength"), "no editable form over unknown saved text");
@@ -2090,9 +2433,10 @@ mod firm_name {
         let (store, dir) = store();
         let mut app_state = state(Arc::new(Stub(true)), Some(store));
         app_state.plan = None;
-        let (status, body) = send(app_state, admin_get()).await;
+        let (status, body) = send(app_state.clone(), admin_get()).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("id=\"h-firm\""), "firm section must render without Plan");
+        let (_, body) = send(app_state, section_get("/app/admin/system")).await;
         assert!(body.contains("id=\"h-security\""), "security section must render without Plan");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2103,7 +2447,8 @@ mod firm_name {
         std::fs::write(dir.join("firm-settings.bin"), b"not a record").unwrap();
         let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
         assert!(body.contains("Unavailable"));
-        assert!(!body.contains("Not set"));
+        assert!(body.contains("Firm name (Editable): <strong>Unavailable</strong>"));
+        assert!(!body.contains("Firm name not set"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2124,7 +2469,7 @@ mod firm_name {
     #[tokio::test]
     async fn tls_mode_is_shown_only_when_auth_reports_it() {
         let (store, dir) = store();
-        let (_, body) = send(state(Arc::new(TlsStub("reverse_proxy")), Some(store)), admin_get()).await;
+        let (_, body) = send(state(Arc::new(TlsStub("reverse_proxy")), Some(store)), section_get("/app/admin/system")).await;
         assert!(body.contains("id=\"h-tls\""));
         assert!(body.contains("reverse_proxy"));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2133,7 +2478,7 @@ mod firm_name {
     #[tokio::test]
     async fn tls_mode_is_unavailable_when_auth_cannot_report_it() {
         let (store, dir) = store();
-        let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
+        let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), section_get("/app/admin/system")).await;
         assert!(body.contains("Auth TLS mode (Shown)</dt><dd>Unavailable"));
         assert!(!body.contains("private_firm"));
         assert!(!body.contains("reverse_proxy"));
@@ -2143,7 +2488,7 @@ mod firm_name {
     #[tokio::test]
     async fn credential_rows_say_not_checked_without_a_successful_read() {
         let (store, dir) = store();
-        let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
+        let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), section_get("/app/admin/system")).await;
         assert!(body.contains("Licensing credential (Status)</dt><dd>Not checked"));
         assert!(!body.contains("Licensing credential (Status)</dt><dd>Set"));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2167,7 +2512,7 @@ mod sign_relay {
 
     pub(super) struct Auth {
         exchange: Mutex<Option<AuthResult<SignIdentity>>>,
-        refusal: Mutex<Option<(SignOperation, Phase, AdmissionError)>>,
+        pub(super) refusal: Mutex<Option<(SignOperation, Phase, AdmissionError)>>,
         calls: Mutex<Vec<(SignOperation, Phase, String, String)>>,
     }
 
@@ -2199,12 +2544,13 @@ mod sign_relay {
             if self.refusal.lock().unwrap().as_ref().is_some_and(|(o, p, _)| *o == operation && *p == phase) {
                 return Err(self.refusal.lock().unwrap().take().unwrap().2);
             }
-            Ok(SignGrant {
-                deadline: std::time::Instant::now() + std::time::Duration::from_secs(2),
-                user_id: USER.into(),
-                device_id: "device".into(),
-                owner_user_id: None,
-            })
+            Ok(SignGrant::new(
+                std::time::Instant::now() + std::time::Duration::from_secs(2),
+                USER.into(),
+                "device".into(),
+                None,
+                owner.map(str::to_owned),
+            ))
         }
     }
 
@@ -2280,6 +2626,7 @@ mod sign_relay {
             sign: Some(Arc::new(sign)),
             licence: None,
             firm_settings: None,
+            mail: None,
             firm_reviews: Arc::default(),
             credential_checks: Default::default(),
             deployment_id: None,
@@ -2288,6 +2635,9 @@ mod sign_relay {
             members: None,
             share_management: None,
             assistant: None,
+            capture: None,
+            plugins: None,
+            draft: None,
         };
         (app, auth, firm)
     }
@@ -2368,6 +2718,80 @@ mod sign_relay {
         }
         assert_eq!(send(app, draft_call("POST", "/short/send", confirm)).await.0, StatusCode::BAD_REQUEST);
         assert!(firm.calls.lock().unwrap().is_empty());
+    }
+
+    /// Answers every fetch the same way and counts the calls.
+    pub(super) struct Authority(Result<(&'static str, i64), LicenceError>, Mutex<u32>);
+    impl LicenceAuthority for Authority {
+        fn activate_code(&self, _: &str) -> Result<Receipt, LicenceError> {
+            self.fetch()
+        }
+        fn activate_module(&self, _: Module, _: &str) -> Result<Receipt, LicenceError> {
+            Err(LicenceError::Unavailable)
+        }
+        fn fetch_module(&self, _: Module) -> Result<Receipt, LicenceError> {
+            Err(LicenceError::Unavailable)
+        }
+        fn fetch(&self) -> Result<Receipt, LicenceError> {
+            *self.1.lock().unwrap() += 1;
+            self.0.map(|(receipt, expires_at)| Receipt { receipt: receipt.into(), revision: 1, expires_at })
+        }
+    }
+
+    const PAID: Result<(&str, i64), LicenceError> = Ok(("LP2.lp2-test.payload.sig", i64::MAX));
+
+    /// Sends a new two-recipient draft. Returns the reply, whether a submission
+    /// was reserved, the hosted POST count and the authority call count.
+    async fn send_two(order: &str, answer: Result<(&'static str, i64), LicenceError>) -> ((StatusCode, String), bool, usize, u32) {
+        let dir = sign_drafts::Dir::new();
+        let (mut app, _, firm) = mount(Err(FirmError::NotSent), &dir);
+        let authority = Arc::new(Authority(answer, Mutex::new(0)));
+        app.licence = Some(Arc::new(LicenceState { authority: authority.clone(), fingerprint: "test".into() }));
+        let package = serde_json::json!({"signing_order": order, "recipients": [{"email": "a@example.invalid"}, {"email": "b@example.invalid"}]});
+        let created = send(app.clone(), draft_call("POST", "", serde_json::json!({"pdf": "JVBERi0xLjQKJSVFT0YK", "package": package}))).await;
+        let d: serde_json::Value = serde_json::from_str(&created.1).unwrap();
+        let id = d["id"].as_str().unwrap().to_owned();
+        let confirm = serde_json::json!({"revision": d["revision"], "destination_id": "synthetic-dest"});
+        let reply = send(app.clone(), draft_call("POST", &format!("/{id}/send"), confirm)).await;
+        let reserved = app.sign.as_ref().unwrap().drafts.as_ref().unwrap().submission(&id, USER).unwrap().is_some();
+        let posts = firm.calls.lock().unwrap().len();
+        let calls = *authority.1.lock().unwrap();
+        (reply, reserved, posts, calls)
+    }
+
+    #[tokio::test]
+    async fn sequential_send_without_a_paid_plan_is_refused_before_reservation() {
+        for answer in [
+            Ok(("LP2.lp2-test.payload.sig", 1)),
+            Ok(("LP1.other.payload.sig", i64::MAX)),
+            Err(LicenceError::NotLinked),
+            Err(LicenceError::NotRenewable),
+        ] {
+            let (reply, reserved, posts, calls) = send_two("sequential", answer).await;
+            assert_eq!(reply, (StatusCode::UNPROCESSABLE_ENTITY, r#"{"error":"sequential_unavailable"}"#.into()), "{answer:?}");
+            assert_eq!((reserved, posts, calls), (false, 0, 1), "{answer:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn sequential_send_with_an_unfinished_plan_check_can_be_retried() {
+        for answer in [Err(LicenceError::RateLimited), Err(LicenceError::Unavailable)] {
+            let (reply, reserved, posts, _) = send_two("sequential", answer).await;
+            assert_eq!(reply, (StatusCode::SERVICE_UNAVAILABLE, r#"{"error":"plan_check_unavailable"}"#.into()), "{answer:?}");
+            assert_eq!((reserved, posts), (false, 0), "{answer:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn paid_sequential_send_reaches_the_hosted_service() {
+        let (_, reserved, posts, calls) = send_two("sequential", PAID).await;
+        assert_eq!((reserved, posts, calls), (true, 1, 1));
+    }
+
+    #[tokio::test]
+    async fn parallel_send_never_asks_for_the_plan() {
+        let (_, _, posts, calls) = send_two("parallel", Err(LicenceError::NotLinked)).await;
+        assert_eq!((posts, calls), (1, 0));
     }
 
     fn draft_call(method: &str, path: &str, payload: serde_json::Value) -> Request<Body> {
@@ -2612,7 +3036,7 @@ mod destination_shell {
     }
 
     fn admin_get() -> Request<Body> {
-        sign_get("/app/admin")
+        sign_get("/app/admin/signing")
     }
 
     fn sign_get(path: &str) -> Request<Body> {
@@ -2633,6 +3057,7 @@ mod destination_shell {
             sign: None,
             licence: None,
             firm_settings: store,
+            mail: None,
             firm_reviews: Arc::default(),
             credential_checks: Default::default(),
             deployment_id: None,
@@ -2641,6 +3066,9 @@ mod destination_shell {
             members: None,
             share_management: None,
             assistant: None,
+            capture: None,
+            plugins: None,
+            draft: None,
         }
     }
 
@@ -2651,7 +3079,7 @@ mod destination_shell {
         let (_, body) = send(app, admin_get()).await;
         assert!(body.contains("<dt>Destination ID (Shown)</dt><dd><code>synthetic-dest</code></dd>"), "{body}");
         assert!(body.contains("<dt>Destination name (Shown)</dt><dd>Synthetic Destination</dd>"), "{body}");
-        assert!(body.contains("Firm mail configured (Status)</dt><dd>Ready Checked at Unix time "), "{body}");
+        assert!(body.contains("Firm mail configured (Status)</dt><dd>Ready Checked <time datetime=\"20"), "{body}");
     }
 
     #[tokio::test]
@@ -2664,7 +3092,7 @@ mod destination_shell {
         assert!(body.contains("Not permitted for this account."), "{body}");
         assert!(!body.contains("synthetic-dest"), "denied destination must not be disclosed");
         assert!(!body.contains("Synthetic Destination"));
-        assert!(!body.contains("Checked at Unix time"));
+        assert!(!body.contains(" Checked 20"));
     }
 
     #[tokio::test]
@@ -2675,26 +3103,28 @@ mod destination_shell {
         let (_, body) = send(app, admin_get()).await;
         assert!(body.contains("<dd>Unavailable</dd>"), "{body}");
         assert!(!body.contains("synthetic-dest"));
-        assert!(!body.contains("Checked at Unix time"));
+        assert!(!body.contains(" Checked 20"));
     }
 
     #[tokio::test]
     async fn admin_sign_section_has_no_check_time_when_sign_is_not_configured() {
         let (_, body) = send(state(Arc::new(Stub(true)), None), admin_get()).await;
         assert!(body.contains("Sign is not configured."), "{body}");
-        assert!(!body.contains("Checked at Unix time"), "{body}");
+        assert!(!body.contains(" Checked 20"), "{body}");
     }
 
     #[tokio::test]
     async fn admin_sign_section_names_hosted_sign_as_destination_owner() {
         let dir = sign_drafts::Dir::new();
         let (app, _, _) = sign_app(None, &dir);
-        let (_, body) = send(app, admin_get()).await;
+        let (_, body) = send(app.clone(), admin_get()).await;
         assert!(body.contains("changes the filing destination in the hosted Sign service"), "{body}");
         assert!(!body.contains("outside this page"), "{body}");
-        assert!(body.contains("<code>expected_hostname</code>"), "{body}");
-        assert!(body.contains("<code>licence.deployment_id</code>"), "{body}");
-        assert!(body.contains("<code>tls</code>"), "{body}");
+        let (_, firm) = send(app.clone(), sign_get("/app/admin/firm")).await;
+        assert!(firm.contains("<code>expected_hostname</code>"), "{firm}");
+        assert!(firm.contains("<code>licence.deployment_id</code>"), "{firm}");
+        let (_, system) = send(app, sign_get("/app/admin/system")).await;
+        assert!(system.contains("<code>tls</code>"), "{system}");
     }
 
     #[tokio::test]
@@ -2713,7 +3143,7 @@ mod destination_shell {
         store.set_firm_name("<img src=x onerror=alert(1)> & Co", ADMIN_ID).unwrap();
         let (_, body) = send(state(Arc::new(StaffStub), Some(store)), sign_get("/app/profile")).await;
         assert!(body.contains("&lt;img src=x onerror=alert(1)&gt; &amp; Co"), "{body}");
-        assert!(body.contains("<p class=\"workspace-firm\">&lt;img src=x onerror=alert(1)&gt; &amp; Co</p>"), "{body}");
+        assert!(body.contains("<p class=\"firm-name\">&lt;img src=x onerror=alert(1)&gt; &amp; Co</p>"), "{body}");
         assert!(!body.contains("<img src=x"), "firm name must be escaped");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2723,7 +3153,7 @@ mod destination_shell {
         let (store, dir) = store();
         std::fs::write(dir.join("firm-settings.bin"), b"not a record").unwrap();
         let (_, body) = send(state(Arc::new(StaffStub), Some(store)), sign_get("/app/profile")).await;
-        assert!(body.contains("<p class=\"workspace-firm\">Firm name unavailable</p>"), "{body}");
+        assert!(body.contains("<p class=\"firm-name\">Firm name unavailable</p>"), "{body}");
         assert!(!body.contains("Firm name not set"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2733,18 +3163,19 @@ mod destination_shell {
         let (store, dir) = store();
         let mut app = state(Arc::new(Stub(true)), Some(store));
         app.plan = None;
-        let (status, body) = send(app, admin_get()).await;
+        let (status, body) = send(app.clone(), sign_get("/app/admin/firm")).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("id=\"h-firm\""));
-        assert!(body.contains("id=\"h-sign\""));
         assert!(body.contains("id=\"h-firm-info\""));
+        let (_, body) = send(app, admin_get()).await;
+        assert!(body.contains("id=\"h-sign\""));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
     async fn identifiers_show_hostname_once() {
         let (store, dir) = store();
-        let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
+        let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), sign_get("/app/admin/firm")).await;
         assert_eq!(body.matches("<dt>Firm hostname (Shown)</dt>").count(), 1, "hostname row must appear once");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2755,7 +3186,7 @@ mod destination_shell {
 mod people {
     use super::*;
     use linchpin_app::people::{
-        Member, MemberDevice, MemberLink, MemberPasskey, Members, ShareAdd, ShareEnrolment, ShareManagement, ShareManagementError, ShareSender,
+        Member, MemberLink, MemberPasskey, Members, ShareAdd, ShareEnrolment, ShareManagement, ShareManagementError, ShareSender,
     };
     use std::sync::Mutex;
 
@@ -2774,12 +3205,13 @@ mod people {
         staff: Mutex<bool>,
         list_fails: Mutex<bool>,
         extra_member: Mutex<bool>,
-        extra_device: Mutex<bool>,
         extra_passkey: Mutex<bool>,
         extra_link: Mutex<bool>,
-        no_devices: Mutex<bool>,
         no_passkeys: Mutex<bool>,
         no_links: Mutex<bool>,
+        draft_link: Mutex<bool>,
+        draft_links_fail: Mutex<bool>,
+        draft_limit: Mutex<bool>,
     }
     impl Fake {
         fn log(&self, s: String) {
@@ -2830,20 +3262,6 @@ mod people {
             self.log(format!("admin {id} {admin}"));
             self.admin_result.lock().unwrap().take().map_or(Ok(()), Err)
         }
-        fn devices(&self, _: &Secret, _: &str) -> AuthResult<Vec<MemberDevice>> {
-            if *self.no_devices.lock().unwrap() {
-                return Ok(vec![]);
-            }
-            let mut devices = vec![MemberDevice { id: DID.into(), name: "Laptop".into(), created_at: 0 }];
-            if *self.extra_device.lock().unwrap() {
-                devices.push(MemberDevice { id: OTHER.into(), name: "Phone".into(), created_at: 0 });
-            }
-            Ok(devices)
-        }
-        fn revoke_device(&self, _: &Secret, id: &str) -> AuthResult<()> {
-            self.log(format!("revoke {id}"));
-            Ok(())
-        }
         fn recovery(&self, _: &Secret, id: &str) -> AuthResult<Secret> {
             self.log(format!("recovery {id}"));
             Ok(Secret::from_string("SYNTH-RECOVERY-CODE".into()))
@@ -2864,6 +3282,21 @@ mod people {
         }
         fn revoke_link(&self, _: &Secret, caller: &str, owner: &str) -> AuthResult<()> {
             self.log(format!("unlink {caller} {owner}"));
+            Ok(())
+        }
+        fn draft_links(&self, _: &Secret, owner: &str) -> AuthResult<Vec<MemberLink>> {
+            if *self.draft_links_fail.lock().unwrap() {
+                return Err(AuthError::Unavailable);
+            }
+            let link = MemberLink { caller_id: OTHER.into(), display_name: "Dee <i>".into(), email: "dee@example.invalid".into(), created_at: 0 };
+            Ok((owner == UID && *self.draft_link.lock().unwrap()).then_some(link).into_iter().collect())
+        }
+        fn grant_draft_link(&self, _: &Secret, caller: &str, owner: &str) -> AuthResult<()> {
+            self.log(format!("draft_grant {caller} {owner}"));
+            if *self.draft_limit.lock().unwrap() { Err(AuthError::Conflict("draft_link_limit_reached")) } else { Ok(()) }
+        }
+        fn revoke_draft_link(&self, _: &Secret, caller: &str, owner: &str) -> AuthResult<()> {
+            self.log(format!("draft_unlink {caller} {owner}"));
             Ok(())
         }
         fn passkeys(&self, _: &Secret, _: &str) -> AuthResult<Vec<MemberPasskey>> {
@@ -2979,7 +3412,9 @@ mod people {
         state
     }
 
+    /// Like a browser, a POST without another `origin` names this deployment.
     fn call(method: &str, uri: &str, body: &'static str, origin: Option<&str>) -> Request<Body> {
+        let origin = origin.or((method == "POST").then_some(ORIGIN));
         let mut b = Request::builder()
             .method(method)
             .uri(uri)
@@ -3012,6 +3447,7 @@ mod people {
     async fn admin_list_escapes_names() {
         let fake = Arc::new(Fake::default());
         let (s, body) = send(state(true, &fake), call("GET", "/app/admin/people", "", None)).await;
+        assert!(body.contains("tabindex=\"0\"><table>"), "the table must scroll inside the page on a phone");
         assert_eq!(s, StatusCode::OK);
         assert!(body.contains("a@example.invalid") && body.contains("Ada &lt;b&gt;") && !body.contains("Ada <b>"));
     }
@@ -3058,8 +3494,14 @@ mod people {
         let fake = Arc::new(Fake::default());
         let (s, _) = send(state(true, &fake), call("POST", &format!("/app/admin/people/{UID}/recovery"), "", Some("https://evil.example"))).await;
         assert_eq!(s, StatusCode::FORBIDDEN);
+        let mut no_origin = call("POST", "/app/admin/people/add", "email=n%40example.invalid&display_name=New&is_admin=1", None);
+        no_origin.headers_mut().remove(header::ORIGIN);
+        assert_eq!(send(state(true, &fake), no_origin).await.0, StatusCode::FORBIDDEN);
         let (s, _) = send(state(true, &fake), call("POST", "/app/admin/people/not-an-id/role", "is_admin=1", None)).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
+        let remove = format!("/app/admin/people/{UID}/passkeys/{PID}/remove");
+        let (s, _) = send(state(true, &fake), post_owned(&remove, format!("confirm={}", "x".repeat(8192)))).await;
+        assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
         assert!(fake.calls().is_empty());
     }
 
@@ -3169,6 +3611,7 @@ mod people {
         Request::builder()
             .method("POST")
             .uri(uri)
+            .header(header::ORIGIN, ORIGIN)
             .header(header::HOST, HOST)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
@@ -3181,6 +3624,7 @@ mod people {
             .method("POST")
             .uri(uri)
             .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .header(header::COOKIE, format!("__Host-auth-session={session}"))
             .body(Body::from(body))
@@ -3570,57 +4014,6 @@ mod people {
     }
 
     #[tokio::test]
-    async fn auth_device_sign_out_confirm_shows_target_and_requires_token() {
-        let fake = Arc::new(Fake { extra_device: Mutex::new(true), ..Default::default() });
-        let confirm = format!("/app/admin/people/{UID}/devices/{DID}/confirm?action=revoke");
-        let (status, body) = send(state(true, &fake), call("GET", &confirm, "", None)).await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(body.contains("Member: <strong>Ada &lt;b&gt;</strong> (a@example.invalid)"));
-        assert!(body.contains("Device: <strong>Laptop</strong>") && body.contains(&format!("<code>{DID}</code>")));
-        assert!(body.contains("Signed in → Signed out") && body.contains("This is permanent"));
-        assert!(body.contains("data-guard") && body.contains("Sign out device"));
-        assert!(fake.mutations().is_empty());
-        let token = confirm_token(&body);
-        let post = format!("/app/admin/people/{UID}/devices/{DID}/revoke");
-        let (status, _) = send(state(true, &fake), post_owned(&post, String::new())).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "direct POST must be refused");
-        assert!(fake.mutations().is_empty());
-
-        let wrong_target = format!("/app/admin/people/{UID}/devices/{OTHER}/revoke");
-        let (status, _) = send(state(true, &fake), post_owned(&wrong_target, format!("confirm={token}"))).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "token is bound to the device");
-        assert!(fake.mutations().is_empty());
-
-        let success = Arc::new(Fake::default());
-        let (_, body) = send(state(true, &success), call("GET", &confirm, "", None)).await;
-        let token = confirm_token(&body);
-        let (status, _) = send(state(true, &success), post_owned(&post, format!("confirm={token}"))).await;
-        assert_eq!(status, StatusCode::SEE_OTHER);
-        assert_eq!(success.mutations(), [format!("revoke {DID}")]);
-        let (status, _) = send(state(true, &success), post_owned(&post, format!("confirm={token}"))).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "replayed token must be refused");
-        assert_eq!(success.mutations(), [format!("revoke {DID}")]);
-    }
-
-    #[tokio::test]
-    async fn auth_device_sign_out_rejects_missing_or_changed_target() {
-        let fake = Arc::new(Fake::default());
-        let missing_confirm = format!("/app/admin/people/{UID}/devices/{OTHER}/confirm?action=revoke");
-        let (status, _) = send(state(true, &fake), call("GET", &missing_confirm, "", None)).await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-
-        let (status, body) =
-            send(state(true, &fake), call("GET", &format!("/app/admin/people/{UID}/devices/{DID}/confirm?action=revoke"), "", None)).await;
-        assert_eq!(status, StatusCode::OK);
-        let token = confirm_token(&body);
-        *fake.no_devices.lock().unwrap() = true;
-        let (status, _) =
-            send(state(true, &fake), post_owned(&format!("/app/admin/people/{UID}/devices/{DID}/revoke"), format!("confirm={token}"))).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "removed device refuses stale token");
-        assert!(fake.mutations().is_empty());
-    }
-
-    #[tokio::test]
     async fn passkey_confirm_shows_target_and_rejects_wrong_or_stale_token() {
         let fake = Arc::new(Fake { extra_passkey: Mutex::new(true), ..Default::default() });
         let confirm = format!("/app/admin/people/{UID}/passkeys/{PID}/confirm");
@@ -3709,6 +4102,283 @@ mod people {
         let (status, _) = send(state(true, &success), post_owned(&post, format!("caller_id={DID}&confirm={token}"))).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(success.mutations(), [format!("unlink {DID} {UID}")]);
+    }
+
+    /// The plugin service's inventory, with Draft in the given install state.
+    struct DraftInventory(&'static str);
+    impl linchpin_app::plugins::PluginForward for DraftInventory {
+        fn forward(&self, request: linchpin_app::plugins::Upstream) -> Result<linchpin_app::share::Reply, linchpin_app::share::ForwardError> {
+            if self.0 == "unreachable" {
+                return Err(linchpin_app::share::ForwardError::NotSent);
+            }
+            assert_eq!(request.path, "/management/v1/packages");
+            let digest = "a".repeat(64);
+            let body = serde_json::json!({
+                "activation": "not_activated",
+                "packages": [{"package": "linchpin.draft", "digest": digest, "state": self.0}, {"package": "firm.other", "digest": digest, "state": "ready"}],
+                "apps": [{"package": "linchpin.draft", "activation": "active"}],
+            });
+            Ok(linchpin_app::share::Reply { status: 200, body: body.to_string().into_bytes() })
+        }
+    }
+
+    fn state_with_draft(fake: &Arc<Fake>, install: &'static str) -> AppState {
+        let mut state = state(true, fake);
+        state.plugins = Some(Arc::new(linchpin_app::router::PluginState {
+            catalogue: None,
+            not_activated: Default::default(),
+            exchange: Arc::new(plugins::Exchange),
+            staff: None,
+            forward: Arc::new(DraftInventory(install)),
+        }));
+        state
+    }
+
+    fn two_members() -> Arc<Fake> {
+        Arc::new(Fake { extra_member: Mutex::new(true), ..Default::default() })
+    }
+
+    async fn draft_grant_token(fake: &Arc<Fake>, owner: &str, caller: &str) -> String {
+        let confirm = format!("/app/admin/people/{owner}/draft-links/grant/confirm?caller_id={caller}");
+        let (status, body) = send(state(true, fake), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        confirm_token(&body)
+    }
+
+    #[tokio::test]
+    async fn draft_grant_warns_then_grants_once_after_confirmation() {
+        let fake = two_members();
+        let confirm = format!("/app/admin/people/{UID}/draft-links/grant/confirm?caller_id={OTHER}");
+        let (status, body) = send(state(true, &fake), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Owner: <strong>Ada &lt;b&gt;</strong> (a@example.invalid)"));
+        assert!(body.contains("Caller: <strong>Other</strong> (other@example.invalid)"));
+        assert!(body.contains("Other can open, change and delete all of Ada &lt;b&gt;’s client files in Draft"));
+        assert!(body.contains("now") && body.contains("later") && body.contains("one matter"));
+        assert!(body.contains("data-guard") && body.contains("Cancel"));
+        assert!(fake.mutations().is_empty(), "the warning page grants nothing");
+
+        let post = format!("/app/admin/people/{UID}/draft-links/grant");
+        let form = format!("caller_id={OTHER}&confirm={}", confirm_token(&body));
+        let response = routes(state(true, &fake)).oneshot(post_owned(&post, form.clone())).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], format!("/app/admin/people/{UID}?done=draft_link_granted"));
+        assert_eq!(fake.mutations(), [format!("draft_grant {OTHER} {UID}")]);
+        let (status, _) = send(state(true, &fake), post_owned(&post, form)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "a used token must be refused");
+        assert_eq!(fake.mutations().len(), 1);
+
+        let swapped = format!("/app/admin/people/{OTHER}/draft-links/grant/confirm?caller_id={UID}");
+        let (_, body) = send(state(true, &fake), call("GET", &swapped, "", None)).await;
+        assert!(body.contains("Caller: <strong>Ada &lt;b&gt;</strong>") && !body.contains("Ada <b>"), "the caller name is escaped too");
+    }
+
+    #[tokio::test]
+    async fn draft_grant_refuses_every_other_confirm_token() {
+        let fake = two_members();
+        *fake.draft_link.lock().unwrap() = true;
+        *fake.extra_link.lock().unwrap() = true;
+        let post = format!("/app/admin/people/{UID}/draft-links/grant");
+        let page_token = async |path: &str| {
+            let (status, body) = send(state(true, &fake), call("GET", path, "", None)).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            confirm_token(&body)
+        };
+        let (status, _) = send(state(true, &fake), post_owned(&post, format!("caller_id={OTHER}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "missing token");
+        for (what, token) in [
+            ("Sign link", page_token(&format!("/app/admin/people/{UID}/links/confirm?caller_id={OTHER}")).await),
+            ("Draft revoke", page_token(&format!("/app/admin/people/{UID}/draft-links/confirm?caller_id={OTHER}")).await),
+            ("other caller and owner", draft_grant_token(&fake, OTHER, UID).await),
+        ] {
+            let (status, _) = send(state(true, &fake), post_owned(&post, format!("caller_id={OTHER}&confirm={token}"))).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{what} token");
+        }
+        let token = draft_grant_token(&fake, UID, OTHER).await;
+        let (status, _) = send(state(true, &fake), post_owned(&post, format!("caller_id={DID}&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "the token is bound to the caller");
+        let token = draft_grant_token(&fake, UID, OTHER).await;
+        let (status, _) = send(state(true, &fake), post_with_session(&post, format!("caller_id={OTHER}&confirm={token}"), OTHER_SESSION)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "the token is bound to the session");
+        // A Draft grant token does not revoke, for Draft or for Sign.
+        for revoke in ["draft-links/revoke", "links/revoke"] {
+            let token = draft_grant_token(&fake, UID, OTHER).await;
+            let (status, _) =
+                send(state(true, &fake), post_owned(&format!("/app/admin/people/{UID}/{revoke}"), format!("caller_id={OTHER}&confirm={token}")))
+                    .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{revoke}");
+        }
+        assert!(fake.mutations().is_empty(), "{:?}", fake.mutations());
+    }
+
+    #[tokio::test]
+    async fn draft_access_is_admin_only_same_origin_and_bounded() {
+        let fake = two_members();
+        *fake.draft_link.lock().unwrap() = true;
+        let base = format!("/app/admin/people/{UID}/draft-links");
+        for page in ["confirm", "grant/confirm"] {
+            let (status, _) = send(state(false, &fake), call("GET", &format!("{base}/{page}?caller_id={OTHER}"), "", None)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{page}");
+            let (status, _) = send(state(true, &fake), call("GET", &format!("{base}/{page}?caller_id=nope"), "", None)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{page}");
+        }
+        for (action, page) in [("grant", "grant/confirm"), ("revoke", "confirm")] {
+            let (_, body) = send(state(true, &fake), call("GET", &format!("{base}/{page}?caller_id={OTHER}"), "", None)).await;
+            let form = format!("caller_id={OTHER}&confirm={}", confirm_token(&body));
+            let post = format!("{base}/{action}");
+            let (status, _) = send(state(false, &fake), post_owned(&post, form.clone())).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "staff {action}");
+            let (status, _) = send(state(true, &fake), post_with_origin(&post, form.clone(), "https://evil.example")).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "cross-origin {action}");
+            let (status, _) = send(state(true, &fake), post_owned(&post, format!("{form}&pad={}", "x".repeat(4096)))).await;
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{action}");
+        }
+        assert!(fake.mutations().is_empty());
+    }
+
+    #[tokio::test]
+    async fn draft_grant_explains_refusals() {
+        let fake = two_members();
+        *fake.draft_limit.lock().unwrap() = true;
+        let token = draft_grant_token(&fake, UID, OTHER).await;
+        let post = format!("/app/admin/people/{UID}/draft-links/grant");
+        let (status, body) = send(state(true, &fake), post_owned(&post, format!("caller_id={OTHER}&confirm={token}"))).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(body.contains("already has 32 live Draft links"));
+
+        *fake.inactive.lock().unwrap() = true;
+        for (caller, reason) in [(UID, "themselves"), (OTHER, "must be active")] {
+            let confirm = format!("/app/admin/people/{UID}/draft-links/grant/confirm?caller_id={caller}");
+            let (status, body) = send(state(true, &fake), call("GET", &confirm, "", None)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(body.contains(reason) && !body.contains("name=\"confirm\""), "{body}");
+        }
+        let (status, _) =
+            send(state(true, &fake), call("GET", &format!("/app/admin/people/{UID}/draft-links/grant/confirm?caller_id={DID}"), "", None)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "unknown caller");
+    }
+
+    #[tokio::test]
+    async fn draft_revoke_confirms_and_leaves_sign_links() {
+        let fake = Arc::new(Fake { draft_link: Mutex::new(true), extra_link: Mutex::new(true), ..Default::default() });
+        let confirm = format!("/app/admin/people/{UID}/draft-links/confirm?caller_id={OTHER}");
+        let (status, body) = send(state(true, &fake), call("GET", &confirm, "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Caller: <strong>Dee &lt;i&gt;</strong>") && body.contains("Active → Revoked"));
+        assert!(body.contains("can no longer open Ada &lt;b&gt;’s client files in Draft"));
+        let post = format!("/app/admin/people/{UID}/draft-links/revoke");
+        let (_, sign) = send(state(true, &fake), call("GET", &format!("/app/admin/people/{UID}/links/confirm?caller_id={OTHER}"), "", None)).await;
+        for form in [format!("caller_id={OTHER}"), format!("caller_id={OTHER}&confirm={}", confirm_token(&sign))] {
+            let (status, _) = send(state(true, &fake), post_owned(&post, form)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+        assert!(fake.mutations().is_empty());
+        let response =
+            routes(state(true, &fake)).oneshot(post_owned(&post, format!("caller_id={OTHER}&confirm={}", confirm_token(&body)))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], format!("/app/admin/people/{UID}?done=draft_link_revoked"));
+        assert_eq!(fake.mutations(), [format!("draft_unlink {OTHER} {UID}")]);
+    }
+
+    #[tokio::test]
+    async fn draft_section_follows_the_plugin_state_and_live_links() {
+        let path = format!("/app/admin/people/{UID}");
+        let page = async |state: AppState| {
+            let (status, body) = send(state, call("GET", &path, "", None)).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(body.contains("Sign links") && body.contains("Recovery"));
+            body
+        };
+        let (section, grant) = ("id=\"h-draft-links\"", "/draft-links/grant/confirm\"");
+        let none = Arc::new(Fake::default());
+        assert!(!page(state(true, &none)).await.contains(section), "plugins not configured");
+        for install in ["approved", "disabled", "removed"] {
+            assert!(!page(state_with_draft(&none, install)).await.contains(section), "{install}");
+        }
+        let body = page(state_with_draft(&none, "ready")).await;
+        assert!(body.contains(section) && body.contains(grant) && body.contains("No Draft access."));
+
+        let unknown = page(state_with_draft(&none, "unreachable")).await;
+        assert!(unknown.contains("its status cannot be read") && !unknown.contains(grant));
+
+        // Member pages share one inventory reply, good or bad: a second read would use another session token.
+        let later = |first: AppState, install| {
+            let mut plugins = Arc::try_unwrap(first.plugins.unwrap()).ok().unwrap();
+            plugins.forward = Arc::new(DraftInventory(install));
+            let mut state = state(true, &none);
+            state.plugins = Some(Arc::new(plugins));
+            state
+        };
+        let first = state_with_draft(&none, "ready");
+        page(first.clone()).await;
+        let second = later(first, "unreachable");
+        assert!(page(second.clone()).await.contains(grant));
+        let failed = state_with_draft(&none, "unreachable");
+        page(failed.clone()).await;
+        assert!(!page(later(failed, "ready")).await.contains(grant));
+
+        // A change to a package ends the memory, also when its reply is lost.
+        send(second.clone(), call("POST", "/app/admin/plugins/packages/linchpin.draft/disable", "", Some("https://firm.example.ts.net"))).await;
+        assert!(!page(second).await.contains(grant));
+
+        let linked = Arc::new(Fake { draft_link: Mutex::new(true), ..Default::default() });
+        for state in [state(true, &linked), state_with_draft(&linked, "disabled")] {
+            let body = page(state).await;
+            assert!(body.contains(section) && body.contains(&format!("/draft-links/confirm?caller_id={OTHER}")), "live links can be revoked");
+            assert!(body.contains("Dee &lt;i&gt;") && !body.contains("Dee <i>"));
+            assert!(!body.contains(grant), "no new access while Draft is not enabled");
+        }
+    }
+
+    /// Holds the first inventory read until the test releases it. Every other read gets `rest`.
+    struct HeldInventory {
+        first: Mutex<Option<(std::sync::mpsc::SyncSender<()>, std::sync::mpsc::Receiver<()>, &'static str)>>,
+        rest: &'static str,
+    }
+    impl linchpin_app::plugins::PluginForward for HeldInventory {
+        fn forward(&self, request: linchpin_app::plugins::Upstream) -> Result<linchpin_app::share::Reply, linchpin_app::share::ForwardError> {
+            if request.path != "/management/v1/packages" {
+                return Err(linchpin_app::share::ForwardError::Unknown);
+            }
+            let first = self.first.lock().unwrap().take();
+            let Some((held, released, install)) = first else { return DraftInventory(self.rest).forward(request) };
+            held.send(()).unwrap();
+            released.recv().unwrap();
+            DraftInventory(install).forward(request)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_inventory_reply_does_not_replace_a_newer_draft_state() {
+        let path = format!("/app/admin/people/{UID}");
+        let grant = "/draft-links/grant/confirm\"";
+        for (late, rest, disable, granted) in [("ready", "disabled", true, false), ("unreachable", "ready", false, true)] {
+            let ((held, is_held), (release, released)) = (std::sync::mpsc::sync_channel(1), std::sync::mpsc::channel());
+            let mut state = state_with_draft(&Arc::new(Fake::default()), rest);
+            let mut plugins = Arc::try_unwrap(state.plugins.unwrap()).ok().unwrap();
+            plugins.forward = Arc::new(HeldInventory { first: Mutex::new(Some((held, released, late))), rest });
+            state.plugins = Some(Arc::new(plugins));
+            let slow = tokio::spawn(send(state.clone(), call("GET", &path, "", None)));
+            tokio::task::spawn_blocking(move || is_held.recv().unwrap()).await.unwrap();
+            if disable {
+                let url = "/app/admin/plugins/packages/linchpin.draft/disable";
+                send(state.clone(), call("POST", url, "", Some("https://firm.example.ts.net"))).await;
+            } else {
+                assert!(send(state.clone(), call("GET", &path, "", None)).await.1.contains(grant));
+            }
+            release.send(()).unwrap();
+            slow.await.unwrap();
+            assert_eq!(send(state, call("GET", &path, "", None)).await.1.contains(grant), granted, "late {late}");
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_draft_links_read_keeps_the_member_page() {
+        let fake = Arc::new(Fake { draft_links_fail: Mutex::new(true), ..Default::default() });
+        let (status, body) = send(state(true, &fake), call("GET", &format!("/app/admin/people/{UID}"), "", None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Draft access cannot be read") && !body.contains("No Draft access."));
+        assert!(body.contains("Sign links") && body.contains("bo@example.invalid") && body.contains("Recovery"));
     }
 
     #[tokio::test]
@@ -3831,5 +4501,49 @@ mod people {
         let (status, _) = send(state_with_share(true, &fake, share.clone()), post_owned(&post, format!("confirm={token}"))).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(*share.calls.lock().unwrap(), ["revoke dev_live"]);
+    }
+}
+
+/// The plan page of hosted Sign: its app state, and the Sign section of `body`.
+fn hosted_plan_state(lic: Arc<dyn LicenceAuthority>, plan: Arc<dyn PlanExchange>) -> AppState {
+    let (mut app, _, _) = sign_relay::state(Err(linchpin_app::firm_sign::FirmError::NotSent));
+    app.plan = Some(plan);
+    app.licence = Some(Arc::new(LicenceState { authority: lic, fingerprint: "aabbccdd11223344".into() }));
+    app
+}
+
+fn sign_section(body: &str) -> &str {
+    let rest = &body[body.find("<h2 id=\"h-sign\">").expect("Sign section")..];
+    &rest[..rest.find("</section>").unwrap()]
+}
+
+#[tokio::test]
+async fn hosted_sign_plan_page_points_to_the_licence_check() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    let get = Request::builder().uri("/app/admin/plan").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    let (_, body) = send(hosted_plan_state(StubLicence::ok(), StubPlanLicence::new(false)), get).await;
+    let sign = sign_section(&body);
+    assert!(sign.contains("Select Check for licence to see it"), "{sign}");
+    assert!(!sign.contains("Plan:") && !sign.contains("Used this month"), "{sign}");
+    assert!(!body.contains("action=\"/app/admin/sign/activate\""));
+}
+
+#[tokio::test]
+async fn hosted_sign_plan_page_shows_only_what_the_receipt_says() {
+    for (receipt, expires_at, plan_name, applied) in [
+        ("LP2.lp2-test.payload.sig", i64::from(u32::MAX), "Paid</p>", "Licence applied to Sign and Share"),
+        ("LP2.lp2-test.payload.sig", 1, "Free (paid plan expired)</p>", "It does not give Sign a paid plan"),
+        ("LP1.other.payload.sig", i64::from(u32::MAX), "Free</p>", "It does not give Sign a paid plan"),
+    ] {
+        let lic = Arc::new(StubLicence { result: Mutex::new(Some(Ok(Receipt { receipt: receipt.into(), revision: 1, expires_at }))) });
+        let plan = StubPlanLicence::new(false);
+        let (status, body) = send(hosted_plan_state(lic, plan.clone()), form_post("/app/admin/licence/check", "")).await;
+        assert_eq!(status, StatusCode::OK, "{receipt}");
+        assert!(body.contains(applied), "{receipt}");
+        let sign = sign_section(&body);
+        assert!(sign.contains(plan_name), "{sign}");
+        assert!(!sign.contains("Used this month") && !sign.contains("Resets"), "{sign}");
+        let names: Vec<_> = plan.applied.lock().unwrap().iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, ["share"], "{receipt}");
     }
 }

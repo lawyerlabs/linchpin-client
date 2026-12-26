@@ -86,6 +86,17 @@ fn retry_recovers_stored_parts_and_a_lost_commit_response() {
 }
 
 #[test]
+fn the_unfinished_upload_limits_read_as_rate_limited_on_create_and_on_a_part() {
+    for limits in [Limits { max_uncommitted_shares: 0, ..Limits::default() }, Limits { max_uncommitted_bytes: 1, ..Limits::default() }] {
+        let server = Server::start_with(limits);
+        let client = server.client("device.json");
+        client.enrol(&server.url, &server.code(), "Test laptop").unwrap();
+        let mut workflow = reviewed("note", &[("report.txt", b"bytes")], None);
+        assert_eq!(service_code(client.upload(&mut workflow, &mut counter())), Some(ErrorCode::RateLimited));
+    }
+}
+
+#[test]
 fn a_reviewed_share_uploads_and_a_recipient_opens_it() {
     let (_server, client) = sender();
     let mut password_rng = counter();

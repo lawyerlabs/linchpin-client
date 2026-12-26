@@ -1,6 +1,9 @@
 # Linchpin native UI design
 
-The native workspace guidance below applies to the existing desktop apps.
+Staff use only the browser application
+([ADR 0028](docs/adr/linchpin/0028-browser-only-staff-app.md)). The native Sign,
+Share and Admin apps are removed. The native guidance below is a historical
+record; it applies now only to the Firm Setup window.
 The staff PWA uses the browser presentation and accessibility decisions in
 [ADR 0014](docs/adr/linchpin/0014-staff-browser-access.md). See the
 [ADR index](docs/adr/linchpin/INDEX.md) for cross-product scope.
@@ -11,6 +14,98 @@ The [Linchpin browser application workspace specification](linchpin/docs/staff-w
 governs browser workspace behavior. Use the
 [approved Linchpin browser application prototype](linchpin/plans/prototypes/current/staff-web-workspace.html)
 for visual comparison. The native Geist reference below retains its desktop scope.
+
+### Panel placement
+
+The staff PWA has four regions. Each region answers one question.
+
+| Region | Question | Collapsible |
+| --- | --- | --- |
+| Rail | Where am I going? | Yes, to app icons with short names |
+| Left panel | How is this task set up? | Yes |
+| Workspace | Which item, or the open item | No |
+| Right panel | What can I do with the open item? | Yes |
+
+Left and right mean logical Start and End. This rule applies to every staff PWA
+app and to Settings. Where the prototype places an item differently, this rule
+takes precedence. It is a design target and does not claim that the current apps
+conform.
+
+#### Two states
+
+| State | Rail | Left panel | Workspace | Right panel |
+| --- | --- | --- | --- | --- |
+| **List:** the user looks for an item | Open | None | Table with sort and filter | None |
+| **Item:** the user works on an item | Closed | Task setup | The document or form | Tools for the open item |
+
+The rail starts open for lists and closed for items. If the user changes it,
+keep that choice for the session.
+
+#### Where an item goes
+
+Ask these questions in order. Stop at the first yes.
+
+1. Does it take the user to different work, such as another app, an area, a
+   saved view, drafts, sent items or records? Put it in the rail.
+2. Does it choose what the workspace shows inside the open task, such as a page,
+   file or section? Put it on the left.
+3. Would it stay the same if the user opened another item in this task, such as
+   recipients, a message or an expiry date? Put it on the left.
+4. Does it describe or change the open item or the selection? Put it on the
+   right.
+5. Is it a personal or firm-wide default? Put it in Settings.
+
+#### Rail
+
+- The open rail shows names. The active app's areas and views sit below its
+  name. Other apps stay closed.
+- The closed rail shows each app with an icon and a short visible name. The open
+  app's areas and views are below it as text, one click away. Do not give them
+  icons. Settings places show only in the open rail, because the Settings page
+  lists them. The phone bar shows apps only.
+- Home is first, and app-wide Search is directly below it. Settings and Profile
+  are at the bottom.
+- The rail holds destinations, not actions.
+
+#### Apps
+
+| App | Rail, below the app name | Left: the task | Workspace: the item | Right: the open item |
+| --- | --- | --- | --- | --- |
+| Sign | New request, Drafts, Filed records | Tabs: Request (title, message, recipients, order) and Document (pages) | PDF | Field type, assigned recipient, selected field |
+| Share | New share, Sent | Tabs: Share setup (message, recipients or link audience, link settings) and Files | File preview | None |
+| Draft (proposed) | Documents | Documents in the task, and the details they share: court file, parties, lawyer | Editor | Details for this document, such as the deponent |
+| Capture | Transcripts | None | Transcript with playback | Record is an app-wide tool, with its consent |
+| Settings | Sections | None | Form | None |
+| Bookkeeping (example of a larger app) | Areas, with saved views below each | None | Bill or invoice | Fields and files |
+
+#### Supporting rules
+
+- **Lists are for finding work.** Each row shows a readable name, state and date.
+  Never use an internal ID as the name. Design and test lists with 200 items.
+- **Review is a step, not a tab.** The workspace shows exactly what will go out.
+  The panels stay visible and read-only. The final send or publish action is in
+  the workspace header. A change to what will go out still invalidates the
+  review. Each send needs its own review; there is no bulk send.
+- **The workspace header has one main action.** Other actions look secondary.
+- **The right strip has two groups.** App-wide tools, such as Record and later the
+  Assistant, are above the separator and stay the same everywhere. Tools for the
+  open task or document, such as Fields, are below it. Show a tool only when it
+  works.
+- **No content means no panel.** Do not fill a side for symmetry.
+- **A collapsed side panel leaves an icon strip.** Each icon opens its tab. The
+  [staff workspace prototype](linchpin/plans/prototypes/current/staff-web-workspace.html)
+  shows both strips.
+- **Unfinished work is never hidden, reopened or cleared by surprise.** When it is
+  out of view, the rail marks its app and Home lists it under Continue. A command
+  that starts new work asks first: continue the named item, or start new. A page
+  that cannot open an item says so and does not show an empty form in its place.
+- **Each item has one home.** Another panel can show its value, but not a second
+  control for it.
+- **The left panel has at most two tabs:** one for setup, and one for pages,
+  files or documents.
+
+[ADR 0026](docs/adr/linchpin/0026-draft-app-plugin.md) puts all of a document's
+fields in Draft's right panel. It governs Draft until an amendment is approved.
 
 ## Current authoritative workspace direction
 

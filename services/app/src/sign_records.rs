@@ -65,7 +65,7 @@ impl RecordStore {
     }
 
     fn dir(&self, id: &str) -> Result<PathBuf, RecordError> {
-        if !(id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) {
+        if !crate::firm_sign::valid_hex32(id) {
             return Err(RecordError::NotFound);
         }
         Ok(self.records_dir.join(id))
@@ -82,7 +82,7 @@ impl RecordStore {
         let dir = self.dir(id)?;
         std::fs::create_dir_all(&dir).map_err(|e| RecordError::Io(e.to_string()))?;
         let blob = self.drafts.encrypt_record(plain, &Self::aad(id, filename))?;
-        crate::sign_drafts::atomic_write(&dir, &dir.join(filename), &blob).map_err(RecordError::from)?;
+        linchpin_sealed_store::atomic_write(&dir, &dir.join(filename), &blob).map_err(DraftError::from)?;
         Ok(())
     }
 

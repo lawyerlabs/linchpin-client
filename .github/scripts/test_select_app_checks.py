@@ -2,7 +2,9 @@
 
 import copy
 import importlib.util
+import json
 from pathlib import Path
+import tomllib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -18,14 +20,14 @@ class SelectionTests(unittest.TestCase):
         self.root = Path("/synthetic")
         names = set(package for group in selection.GROUPS.values() for package in group)
         locations = {
-            "linchpin-sign": "apps/sign", "linchpin-admin": "apps/admin",
-            "linchpin-share": "apps/share", "linchpin-share-cli": "apps/share-cli",
+            "linchpin-share-cli": "apps/share-cli",
             "linchpin-share-server": "ee/services/share", "linchpin-share-viewer": "ee/services/share/viewer",
+            "linchpin-plugins-service": "ee/services/plugins", "linchpin-draft-service": "ee/services/draft", "capture-mcp": "apps/capture-mcp",
+            "linchpin-firm-setup": "apps/firm-setup",
             "linchpin-web": "services/linchpin-web", "linchpin-web-share-module": "services/linchpin-web/share-module",
             "linchpin-app-sign-module": "services/app/sign-module",
         }
-        names.add("linchpin-theme")
-        names.update({"linchpin-assistant", "linchpin-graph"})
+        names.update({"linchpin-assistant", "linchpin-graph", "linchpin-sendmail"})
         locations.update({
             "linchpin-assistant": "ee/crates/assistant",
             "linchpin-graph": "ee/crates/graph",
@@ -33,14 +35,16 @@ class SelectionTests(unittest.TestCase):
         locations.update({name: "crates/" + name.removeprefix("linchpin-") for name in names if name not in locations})
         self.locations = locations
         graph = {name: [] for name in names}
-        graph["linchpin-sign"] = ["linchpin-workspace"]
-        graph["linchpin-admin"] = ["linchpin-workspace", "linchpin-share-client", "linchpin-share-server", "linchpin-assistant"]
         graph["linchpin-assistant"] = ["linchpin-graph"]
-        graph["linchpin-workspace"] = ["linchpin-theme"]
-        graph["linchpin-share"] = ["linchpin-theme", "linchpin-share-client"]
+        graph["linchpin-share-cli"] = ["linchpin-share-client"]
         graph["linchpin-share-client"] = ["linchpin-share-workflow"]
-        graph["linchpin-web"] = ["linchpin-auth-client"]
+        graph["linchpin-web"] = ["linchpin-auth-client", "linchpin-assistant"]
         graph["linchpin-web-share-module"] = ["linchpin-share-workflow"]
+        graph["linchpin-plugins-service"] = ["linchpin-auth-client"]
+        graph["linchpin-draft-service"] = ["linchpin-auth-client", "linchpin-sealed-store"]
+        graph["linchpin-canlii-plugin"] = []
+        graph["linchpin-firm-setup"] = ["linchpin-sendmail"]
+        graph["linchpin-mcp-admission"] = ["linchpin-mcp-http-transport"]
         self.metadata = {"packages": [
             {"name": name, "manifest_path": str(self.root / locations[name] / "Cargo.toml"),
              "dependencies": [{"path": str(self.root / locations[dep])} for dep in graph[name]]}
@@ -79,24 +83,57 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(selection.select(metadata, self.root, ["services/app/share-module/src/lib.rs"]), ["linchpin-web"])
 
     def test_local_edit_selects_only_its_app(self):
-        self.assertEqual(self.selected(["apps/sign/src/ui.rs"]), ["sign"])
-        self.assertEqual(self.selected(["apps/admin/src/ui.rs"]), ["admin"])
-        self.assertEqual(self.selected(["apps/share/src/ui.rs"]), ["share"])
+        self.assertEqual(self.selected(["apps/share-cli/src/main.rs"]), ["share"])
+        self.assertEqual(self.selected(["services/linchpin-web/src/main.rs"]), ["linchpin-web"])
 
-    def test_shared_theme_and_upstream_pin_changes_select_all(self):
-        for path in ["crates/linchpin-theme/src/lib.rs", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"]:
+    def test_toolchain_and_upstream_pin_changes_select_all(self):
+        for path in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"]:
             with self.subTest(path=path):
                 self.assertEqual(self.selected([path]), self.all_groups())
 
-    def test_transitive_dev_dependency_selects_admin_and_share(self):
-        self.assertEqual(self.selected(["crates/share-client/src/lib.rs"]), ["share", "admin"])
-        self.assertEqual(self.selected(["crates/share-workflow/src/lib.rs"]), ["share", "admin", "linchpin-web"])
+    def test_transitive_dependency_selects_each_dependent(self):
+        self.assertEqual(self.selected(["crates/share-client/src/lib.rs"]), ["share"])
+        self.assertEqual(self.selected(["crates/share-workflow/src/lib.rs"]), ["share", "linchpin-web"])
 
     def test_linchpin_web_and_its_share_module_select_linchpin_web(self):
         self.assertEqual(self.selected(["services/linchpin-web/src/router.rs"]), ["linchpin-web"])
         self.assertEqual(self.selected(["services/app/sign-module/src/render.rs"]), ["linchpin-web"])
         self.assertEqual(self.selected(["services/linchpin-web/share-module/src/lib.rs"]), ["linchpin-web"])
-        self.assertEqual(self.selected(["crates/auth-client/src/admission.rs"]), ["linchpin-web"])
+        self.assertEqual(self.selected(["crates/auth-client/src/admission.rs"]), ["linchpin-web", "plugins", "draft"])
+
+    def test_plugin_service_edit_selects_plugins(self):
+        self.assertEqual(self.selected(["ee/services/plugins/src/lib.rs"]), ["plugins"])
+
+    def test_draft_service_edit_selects_draft(self):
+        self.assertEqual(self.selected(["ee/services/draft/src/store.rs"]), ["draft"])
+
+    def test_firm_setup_and_its_dependencies_select_firm_setup(self):
+        for path in ["apps/firm-setup/src/stack.rs", "crates/sendmail/src/lib.rs"]:
+            with self.subTest(path=path):
+                self.assertEqual(self.selected([path]), ["firm-setup"])
+
+    def test_workflow_starts_for_every_selectable_package(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/apps.yml").read_text(encoding="utf-8")
+        triggers = [json.loads(line.split(":", 1)[1]) for line in workflow.splitlines() if line.strip().startswith("paths:")]
+        self.assertEqual(len(triggers), 2, "push and pull_request")
+        selectable = set(package for group in selection.GROUPS.values() for package in group)
+        members = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["members"]
+        for member in members:
+            name = tomllib.loads((root / member / "Cargo.toml").read_text(encoding="utf-8"))["package"]["name"]
+            if name not in selectable:
+                continue
+            for paths in triggers:
+                with self.subTest(member=member):
+                    self.assertTrue(any(path.endswith("/**") and f"{member}/".startswith(path[:-2]) for path in paths))
+
+    def test_mcp_crate_change_selects_mcp(self):
+        for crate in ["mcp-admission", "mcp-http-transport", "canlii-plugin"]:
+            with self.subTest(crate=crate):
+                self.assertEqual(self.selected([f"crates/{crate}/src/lib.rs"]), ["mcp"])
+        for path in ["apps/capture-mcp/src/main.rs", "linchpin/contracts/shared/mcp/session-admission/vectors/basic.json"]:
+            with self.subTest(path=path):
+                self.assertEqual(self.selected([path]), ["mcp"])
 
     def test_deleted_crate_unknown_to_current_graph_checks_all(self):
         self.assertEqual(self.selected(["crates/removed/src/lib.rs"]), self.all_groups())
@@ -106,7 +143,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.selected(paths), self.all_groups())
 
     def test_cross_app_move_checks_both_owners(self):
-        self.assertEqual(self.selected(["apps/sign/src/old.rs", "apps/admin/src/new.rs"]), ["sign", "admin"])
+        self.assertEqual(self.selected(["apps/share-cli/src/old.rs", "crates/mcp-admission/src/new.rs"]), ["share", "mcp"])
 
     def test_manual_scope_and_no_comparison_base(self):
         self.assertEqual(self.selected(None), self.all_groups())
@@ -124,8 +161,19 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(selection.ee_crates(self.metadata, self.root), ["linchpin-assistant", "linchpin-graph"])
 
     def test_ee_crate_change_selects_ee_crates_and_dependents(self):
-        self.assertEqual(self.selected(["ee/crates/assistant/src/lib.rs"]), ["admin", "ee-crates"])
-        self.assertEqual(self.selected(["ee/crates/graph/src/lib.rs"]), ["admin", "ee-crates"])
+        self.assertEqual(self.selected(["ee/crates/assistant/src/lib.rs"]), ["linchpin-web", "ee-crates"])
+        self.assertEqual(self.selected(["ee/crates/graph/src/lib.rs"]), ["linchpin-web", "ee-crates"])
+
+    def test_draft_contract_data_selects_the_crate_that_checks_it(self):
+        path = "linchpin/contracts/draft/release/release.json"
+        self.assertEqual(self.selected([path]), self.all_groups(), "without the crate, check all")
+        metadata = copy.deepcopy(self.metadata)
+        metadata["packages"].append({
+            "name": "linchpin-draft-contract",
+            "manifest_path": str(self.root / "ee/crates/draft-contract/Cargo.toml"),
+            "dependencies": [],
+        })
+        self.assertEqual(self.selected([path], metadata=metadata), ["ee-crates"])
 
     def test_root_and_github_changes_select_ee_crates(self):
         for path in ["Cargo.toml", "Cargo.lock", ".github/workflows/apps.yml"]:
@@ -147,11 +195,11 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.selected(["Cargo.toml"], metadata=metadata), list(selection.GROUPS))
         self.assertEqual(self.selected(None, metadata=metadata), list(selection.GROUPS))
         self.assertEqual(self.selected(None, "ee-crates", metadata), [])
-        self.assertEqual(self.selected(["apps/sign/src/ui.rs"], metadata=metadata), ["sign"])
+        self.assertEqual(self.selected(["apps/share-cli/src/main.rs"], metadata=metadata), ["share"])
         self.assertEqual(self.selected(["ee/crates/assistant/src/lib.rs"], metadata=metadata), list(selection.GROUPS))
 
     def test_docs_only_does_not_claim_app_execution(self):
-        self.assertEqual(self.selected(["apps/admin/README.md"]), [])
+        self.assertEqual(self.selected(["docs/README.md"]), [])
 
 
 if __name__ == "__main__":

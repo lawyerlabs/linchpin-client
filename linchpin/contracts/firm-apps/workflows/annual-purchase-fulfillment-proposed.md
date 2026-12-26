@@ -1,38 +1,33 @@
-# Proposed annual purchase fulfillment
+# Proposed licence purchase fulfillment
 
-Status: Proposed. This design is not authorized for live operation. Owner
-decisions of 2026-12-15 are in [§12](#12-owner-decisions-and-open-items).
+Status: Proposed. This design is not authorized for live operation. It follows
+[ADR 0029](../../../../docs/adr/linchpin/0029-licence-sales.md). Earlier
+owner decisions, with the ones that ADR 0029 replaces, are in
+[§12](#12-owner-decisions-and-open-items).
 
-This is part 1 of #306. It designs fulfillment for the planned CAD $100 annual
-Sign and Share bundle. The authority interfaces described here are planned in
-#303 and do not yet exist. This document does not authorize live payment
-processing, credentials, provider calls, real email or any deployment.
+This is part 1 of #306. It covers any offer. One-year Sign and Share is the
+first offer type. The sales API in §4 does not exist yet. This document does not
+authorize live payment processing, credentials, provider calls, real email or
+any deployment.
 
 ## 1. Purchase flow
 
-Use the shared billing package and the accepted central ingress (ADR 002).
+1. The buyer selects an offer. The sales front end asks for the province and
+   refuses a sale outside the sales area.
+2. The sales front end creates a Stripe Checkout Session for one server-side
+   price, in payment mode. It never accepts a price or term from the browser.
+3. Stripe sends the event to the sales front end, which verifies the signature.
+4. The sales front end reads the Checkout Session from Stripe and does the
+   checks in §2.
+5. It calls the authority's **issue** operation with the offer ID and the
+   Checkout Session ID as the purchase reference.
+6. It saves the order with the code ID only, then sends the email.
+7. The buyer enters the code in Linchpin Web. The authority binds the code to
+   the deployment.
 
-1. The product service creates a Checkout Session with
-   `@lawtrepreneur/billing` `createCheckoutSession`.
-2. Use `product: "linchpin-annual"`, `mode: "payment"`, `amountCents: 10000`,
-   `currency: "cad"`, and a server-owned item name. Keep the success and
-   cancel URLs server-side. Do not trust client-supplied price or term data.
-3. Stripe sends the event to the shared `wh-listener` ingress. The ingress
-   verifies the Stripe signature and routes by `metadata.product`.
-4. The product handler passes the verified event to `processWebhookEvent`
-   with the shared Postgres event store and its product-local fulfillment
-   handler.
-5. The fulfillment handler verifies the event, then mints a single-use
-   bundle code bound to the Checkout Session ID.
-6. The purchaser receives the code. The purchaser redeems it in Admin, and
-   the authority's planned activation path binds the code to a deployment.
-
-Every purchase mints a code. The code is the base mechanism: the purchaser
-does not need to know the deployment ID at checkout, and the code works for
-manual sales, gifts and recovery. When checkout starts from Admin, the
-authority also redeems the code at once and Admin fetches the receipt, so the
-customer copies nothing (section 1A). Both paths use the same redemption
-function, so there is one issuance path into the issuer.
+One purchase gives one code for each receipt type in the offer. The buyer does
+not need the deployment ID to pay. Codes also work for manual sales, gifts and
+recovery.
 
 The authority owns activation and term math. Per #303, it will offer
 `bundle code create` and `POST /v1/bundle/activate {deployment, code}`. A
@@ -45,6 +40,9 @@ a late renewal resets the anchor. The paid span is capped at five years.
 Fulfillment does not compute this term.
 
 ## 1A. Direct delivery from Admin (owner decision 2026-12-15)
+
+Status: deferred by ADR 0029. The first sales use codes. The mint route named
+below is the current route, which §4 replaces.
 
 The owner chose both delivery paths. Direct delivery adds three parts.
 
@@ -92,25 +90,27 @@ for the deployment, so it never reaches a browser. Checkout from Admin
 Renewal from Admin is the same flow: checkout with the bound digest, then
 auto-redeem extends the term, then **Check for licence**. No code is shown.
 
-## 2. Verification before minting
+## 2. Verification before issue
 
-Verify all of these conditions before minting a code:
+Issue a code only when all of these conditions are true:
 
-- `event.type` is `checkout.session.completed`.
-- The Checkout Session ID is present and non-empty.
-- `session.payment_status` is `paid`.
-- `session.metadata.product` equals the configured product ID.
-- `session.amount_total` equals `10000`.
-- `session.currency` equals `cad`.
+- The Checkout Session ID is present and has the expected format.
+- `mode` is `payment` and `payment_status` is `paid`.
+- The session has one line item, with quantity one and a known price.
+- That price belongs to one active offer.
+- There is no discount.
+- The currency and live or test mode match the server configuration.
+- The amount before tax equals the offer price.
+- The billing address is in the sales area.
+- The payment has no full refund and no open dispute.
 
-Read expected product, amount and currency from server configuration. Never
-take price or term from metadata, query parameters or the browser. Reject
-any mismatch. Record a non-secret reason, such as `unpaid` or
-`wrong_amount`. Do not log credentials, code values, signatures or full
-payment payloads. Do not mint and do not retry a terminal policy rejection.
+Read expected values from server configuration. Never take a price or term from
+metadata, query parameters or the browser. If a condition fails on a paid
+session, issue no code, save the order for operator review and record a
+non-secret reason. Tell the buyer that the order is under review. Do not log
+credentials, code values, signatures or full payment payloads.
 
-The planned authority activation rejects a caller's claimed price, term or
-paid status. Fulfillment must not pass those values.
+The authority accepts no price, term or paid status from a caller.
 
 ## 3. Durable deduplication and code storage
 
@@ -138,80 +138,81 @@ recovery, and version the derivation input if keys rotate. An encrypted stored
 copy is a viable alternative, but it adds a stored secret and key-rotation
 work.
 
-Delivery: show the code on the Checkout success page from a server-side lookup
-by Checkout Session ID. The page can re-derive the same code. Also send the
-code by email when email is authorized. Until email is authorized, deliver by
-an operator procedure. Do not store the plaintext for delivery.
+The input shown above is the existing `LP2` derivation and does not change.
+Other receipt types use their own prefix and include the offer item.
 
-The shared event store still owns event status. A replay after a local mint
-conflict returns the existing code. A concurrent delivery returns
-`in_progress`, which is a retryable response.
+Delivery: send the code by email and show it on the order page. The order page
+gets the code from the authority each time. The sales front end does not store
+or log the plaintext code, and its administrators see only the code ID.
 
-## 4. Internal mint handoff security
+The sales front end owns event status. Two deliveries of one event, or two
+events for one Checkout Session, give one order. The order records when its
+email was sent, so a retry can send an email that was missed.
 
-Recommend an authenticated internal endpoint `POST /v1/bundle/mint` in the
-authority. The fulfillment handler sends the Checkout Session ID as
-`purchase_ref` and the code digest. The code plaintext stays with the
-fulfillment side for delivery.
+## 4. Private sales API
 
-Use the same HMAC scheme as `POST /v1/events`. The current handler reads the
-raw body (maximum 8192 bytes) and verifies hex
-`HMAC-SHA-256(secret, exact_body_bytes)` from `X-Linchpin-Signature` in
-constant time. A new endpoint should use the same construction and strict
-input checks. Recommend a separate secret for minting, such as
-`LINCHPIN_BUNDLE_MINT_SECRET`, so compromise of one path does not open the
-other. Do not reuse the billing event secret without a domain prefix.
+The authority has one signed route with three operations. It replaces
+`POST /v1/bundle/mint`.
 
-The route must be reachable only on the private network or operator TLS
-proxy. Do not expose it on the public origin. Reject missing or bad
-signatures with 401, invalid bodies with 400, and store errors with 503.
-Make the operation idempotent on `purchase_ref`. A repeat returns the same
-code record, not a second code. Logs name only the error class and reason.
-Never log the signature, digest, code or raw body.
+| Operation | Request | Result |
+|---|---|---|
+| Issue | Offer ID, purchase reference | One code and code ID for each receipt type, with its status |
+| Cancel | Purchase reference | For each code: cancelled, already cancelled or used |
+| Status | Purchase references | For each code: unused, used or cancelled, with the licence end date |
+
+- **Signature:** `X-Linchpin-Signature` carries hex `HMAC-SHA-256` over the
+  exact body, checked in constant time. The body names the operation, so a
+  signed status request cannot be used as a cancel request. The secret is
+  separate from the billing event secret and the code key.
+- **Exposure:** the API has its own private listener. It is never on the public
+  address.
+- **Offers:** the authority reads a reviewed offer file. An unknown offer is
+  refused. The same reference with a different offer returns 409.
+- **Repeat:** each operation is safe to repeat. Issue after cancel returns the
+  cancelled status and no code.
+- **Cancel against activation:** both lock the same code row, so one wins. A
+  used licence does not change.
+- **Errors:** a missing or bad signature returns 401, an invalid body 400 and a
+  store error 503. Logs contain only the error class and reason.
 
 ## 5. Crash and replay matrix
 
-| Case | State when fault occurs | Required result |
-|---|---|---|
-| Crash before mint | No `bundle_codes` row | Event is not complete. Retry verifies and mints once. |
-| Crash after mint commit, before event complete | Code row exists, event open | Retry calls mint. Unique `purchase_ref` preserves one row. Handler re-derives the same code. |
-| Duplicate event delivery after complete | Code row exists, event processed | Shared store returns `already_processed`. No mint. |
-| Concurrent delivery | One worker owns the event | Other worker gets `in_progress` and retries. One code row exists. |
-| Two events for one Checkout Session | Different event IDs, same session | Unique `purchase_ref` allows one code. Both paths derive the same code. |
-| Out-of-order non-purchase events | Refund or unrelated event arrives early | Do not mint for a non-`checkout.session.completed` event. Hold for operator review if needed. |
-| Auto-redeem binding conflict | Grant bound to another digest | Code is minted and not redeemed. Purchaser receives the code. |
-| Crash after auto-redeem, before event complete | Code redeemed, event open | Retry returns the existing code row. Redemption retry returns the deployment's current receipt. Term is not extended twice. |
-| Fetch after lost response | Receipt stored | Fetch returns the deployment's current receipt. Applying it again is an exact retry in Sign and Share. |
-| Refund before redemption | Code exists, unused | Proposal: revoke the code. See open decisions. |
-| Refund after redemption | Receipt installed offline | Proposal: no automatic revocation. Operator handles fraud or chargeback. |
+| Case | Required result |
+|---|---|
+| Authority unavailable | No order is saved. The event fails and Stripe retries it. |
+| Crash after issue, before the order is saved | The retry gets the same code and saves one order. |
+| Crash after the order is saved, before the email is sent | A retry sends the email. |
+| Duplicate or concurrent events | One order and one set of codes. |
+| Two buyers pay at the same time | Each payment gives its own order. |
+| Refund arrives before the order | The refund is kept. The later order issues no code. |
+| Refund at the same time as code entry | One wins. If the code was used, the case goes to operator review. |
+| Authority unavailable during a refund | The refund event is retried until the authority answers. |
+| Activation answer is lost | Activation again returns the current receipt. The term does not increase. |
+| Event never arrives | The daily comparison with Stripe reports it. |
 
-## 6. Refunds
+## 6. Refunds and disputes
 
-Owner decision (2026-12-15): refunds are manual. See [§12](#12-owner-decisions-and-open-items).
-The proposal below matches it.
+An operator approves each refund. The window is 30 days from purchase. A later
+refund is at the owner's discretion.
 
-Proposal:
+| Case | Result |
+|---|---|
+| Full refund, code unused | Cancel the code automatically. |
+| Full refund, first purchase, code used | Operator review. The operator can run `bundle revoke`. |
+| Full refund, renewal, code used | Operator review. Do not run `bundle revoke`, because it also removes paid terms. |
+| Partial refund | The licence does not change. Notify the operator. |
+| Dispute opened | Cancel an unused code. A used licence goes to operator review. |
+| Dispute won | The operator issues a replacement if the code was cancelled. |
 
-- Refund before redemption revokes the unredeemed code. A later redemption
-  fails at the authority.
-- Refund after redemption does not automatically revoke the installed
-  receipt. The receipt works offline until its paid expiry. Immediate remote
-  revocation is not possible while a deployment is offline.
-- For fraud or chargeback, an operator can use a proposed `bundle revoke`
-  command to block renewal. State its offline limit truthfully.
+After a full refund on a used licence, the order page hides the code and says
+that the seller will contact the buyer about the licence. An installed receipt
+can work offline until its expiry.
 
 ## 7. Tax
 
-Owner decision (2026-12-15): tax is out of scope for this contract. See
-[§12](#12-owner-decisions-and-open-items).
-
-The design does not hardcode tax. The owner and accountant must choose
-between Stripe Tax and a fixed tax-inclusive CAD $100 price. Confirm GST/HST
-treatment for Canadian SaaS sales and any provincial rules.
-
-If tax is added later, keep the base product amount distinct from tax. The
-`amountCents: 10000` verification rule applies only to the approved price
-model. Update this contract before changing the expected total.
+Stripe Tax adds tax to the listed price. The check in §2 uses the amount before
+tax. The owner confirms the tax treatment with the accountant before the first
+real purchase.
 
 ## 8. Transfer
 
@@ -223,14 +224,16 @@ The owner should confirm what term and purchase identity a move preserves.
 
 ## 9. Customer notices
 
-All customer notices are future work. None is authorized now.
+- Send an order email with the code after issue. Report a failed email to the
+  operator.
+- Send renewal reminders 30 and 7 days before expiry, for the latest purchase
+  only.
+- Collect terms acceptance at checkout and record the accepted version. The
+  wording is separate work.
+- If a payment is received but the code is not ready, say that the payment was
+  received and that the code will follow by email.
 
-- Send a receipt email after verified purchase.
-- Send a renewal reminder before expiry. This needs authorized email and a
-  delivery decision.
-- Collect terms acceptance at checkout and record which version was accepted.
-  This needs approved wording and a consent record decision.
-- Until email is authorized, use operator delivery for the code and receipt.
+Real email needs separate authorization.
 
 ## 10. Operator recovery
 
@@ -238,16 +241,24 @@ All customer notices are future work. None is authorized now.
   key. If the key is unavailable, verify the purchase and issue a
   replacement under operator policy. The database stores only the hash.
 - Wrong deployment redeemed the code: use `bundle move` after verification.
-- Duplicate purchase: out of scope; no default is set (§12). The owner will
-  probably refund the second payment by hand.
-- Stuck event: inspect the shared event status and the authority code row.
+- Duplicate purchase: each payment gets its own code. Notify the operator when
+  one buyer buys the same offer twice in 30 days.
+- Operator review: show the order, reason, code ID, licence state and possible
+  actions. Record who decided, what they did and when. Never show the code.
+- Stuck event: inspect the sales front end's event status and the authority code row.
   Replay the verified event or clear an expired claim under operator
   procedure. The idempotent path must not create a second code or extend the
   term twice.
-- Missing or corrupt code row: verify payment and the shared event record,
+- Missing or corrupt code row: verify payment and the event record,
   then reconcile with an operator-issued code only under documented policy.
 
 ## 11. Synthetic qualification plan (part 2)
+
+The items below record the coverage of the current `POST /v1/bundle/mint` route
+for the first offer. Repeat them against the sales API. Also test each row of
+§5 and §6, a private-listener check from outside, an unknown offer, a signed
+request used for a different operation, and an offer with more than one receipt
+type.
 
 Part 2 should implement these checks with stub Stripe events and temporary
 storage. Use no live Stripe calls, secrets or email.
@@ -301,6 +312,13 @@ the session ID while the key is held. All stored codes remain hash-only.
 
 ## 12. Owner decisions and open items
 
+### Decided by the operator on 2026-12-24
+
+[ADR 0029](../../../../docs/adr/linchpin/0029-licence-sales.md) records these
+decisions. It replaces these items of the 2026-12-15 list:
+manual code delivery, no refund webhooks, tax out of scope, and no rule for a
+duplicate purchase. The other items stay in effect.
+
 ### Decided by the owner on 2026-12-15
 
 Launch is operated by hand. These decisions need no new code.
@@ -346,11 +364,8 @@ Launch is operated by hand. These decisions need no new code.
 ### Still open
 
 - Live billing go-live approval (§13).
-- Terms acceptance wording, display and record retention.
-- Success page display policy for the code, including replay visibility.
+- Terms acceptance wording and record retention.
 - Effective term and audit record for `bundle move`.
-- Whether the product handler is deployed by the product service or another
-  approved component.
 
 ## 13. Explicit boundary
 

@@ -1,7 +1,7 @@
 //! Local, unverified stack proposal. This module cannot apply a deployment.
 //! Only authenticated, published metadata can construct a proposal outside this module.
 
-use crate::release::{IMAGE_ROLES as ROLES, VerifiedRelease};
+use crate::release::VerifiedRelease;
 
 #[cfg(test)]
 #[path = "deployment/tests.rs"]
@@ -112,15 +112,15 @@ pub fn propose_verified(release: &VerifiedRelease, data: &str, backup: &str) -> 
         return Err(Error::NotPublished);
     }
     let images: Vec<_> = manifest.images.iter().map(|image| ImageInput { role: &image.role, reference: image.reference.clone() }).collect();
-    propose(&images, data, backup)
+    propose(&images, release.image_roles(), data, backup)
 }
 
 /// Construct an inert proposal from an exact ordered role set and local Windows roots.
 /// This performs no signature verification or filesystem access.
-fn propose(images: &[ImageInput<'_>], data: &str, backup: &str) -> Result<Artifact, Error> {
-    if images.len() != ROLES.len()
-        || !images.iter().zip(ROLES).all(|(image, role)| {
-            image.role == role
+fn propose(images: &[ImageInput<'_>], roles: &[&'static str], data: &str, backup: &str) -> Result<Artifact, Error> {
+    if images.len() != roles.len()
+        || !images.iter().zip(roles).all(|(image, role)| {
+            image.role == *role
                 && image
                     .reference
                     .strip_prefix(&format!("ghcr.io/lawyerlabs/linchpin/{role}@sha256:"))
@@ -132,7 +132,7 @@ fn propose(images: &[ImageInput<'_>], data: &str, backup: &str) -> Result<Artifa
     if !valid_root(data) || !valid_root(backup) || overlaps(data, backup) {
         return Err(Error::Paths);
     }
-    let specs = [
+    let mut specs = vec![
         ("app", 0, Network::StaffNamespace, Health::LoopbackHttp { port: 7000, path: "/health", timeout_seconds: 2, deadline_seconds: 30 }),
         ("auth", 1, Network::StaffNamespace, Health::Unavailable),
         ("share", 2, Network::StaffNamespace, Health::Unavailable),
@@ -141,11 +141,17 @@ fn propose(images: &[ImageInput<'_>], data: &str, backup: &str) -> Result<Artifa
         ("init", 3, Network::None, Health::Unavailable),
         ("backup", 4, Network::None, Health::Unavailable),
     ];
+    // Schema 4 only. Each of these services gets its own data folder and no container engine access.
+    let added: Vec<_> = [("plugins", "/var/lib/linchpin/plugins"), ("draft", "/var/lib/linchpin/draft")]
+        .into_iter()
+        .filter_map(|(name, folder)| Some((name, roles.iter().position(|role| *role == name)?, folder)))
+        .collect();
+    specs.extend(added.iter().map(|&(name, index, _)| (name, index, Network::StaffNamespace, Health::Unavailable)));
     let services = specs
         .into_iter()
-        .map(|(name, index, network, health)| Service { name, role: ROLES[index], image: images[index].reference.clone(), network, health })
+        .map(|(name, index, network, health)| Service { name, role: roles[index], image: images[index].reference.clone(), network, health })
         .collect();
-    let mounts = [
+    let mut mount_specs = vec![
         ("auth", "auth", "/var/lib/linchpin/auth", false),
         ("share", "share", "/var/lib/linchpin/share", false),
         ("app", "app", "/var/lib/linchpin/app", false),
@@ -153,16 +159,18 @@ fn propose(images: &[ImageInput<'_>], data: &str, backup: &str) -> Result<Artifa
         ("tailscale-recipient", "tailscale-recipient", "/var/lib/tailscale", false),
         ("init", "", "/var/lib/linchpin", false),
         ("backup", "", "/source", true),
-    ]
-    .into_iter()
-    .map(|(service, suffix, container, read_only)| Mount {
-        service,
-        host: if suffix.is_empty() { data.to_owned() } else { format!("{data}\\{suffix}") },
-        container,
-        read_only,
-    })
-    .chain(std::iter::once(Mount { service: "backup", host: backup.to_owned(), container: "/backup", read_only: false }))
-    .collect();
+    ];
+    mount_specs.extend(added.iter().map(|&(name, _, folder)| (name, name, folder, false)));
+    let mounts = mount_specs
+        .into_iter()
+        .map(|(service, suffix, container, read_only)| Mount {
+            service,
+            host: if suffix.is_empty() { data.to_owned() } else { format!("{data}\\{suffix}") },
+            container,
+            read_only,
+        })
+        .chain(std::iter::once(Mount { service: "backup", host: backup.to_owned(), container: "/backup", read_only: false }))
+        .collect();
     Ok(Artifact { services, mounts })
 }
 

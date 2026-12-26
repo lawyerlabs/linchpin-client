@@ -5,6 +5,7 @@
 //! it is not a monotonic counter protected against an administrator replacing or
 //! deleting local files. A later install must verify the current feed separately.
 
+use crate::locked::Locked;
 use crate::release::{MAX_ENVELOPE_BYTES, ReleaseState, VerifiedRelease, VerifyError, verify_configured};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -117,17 +118,17 @@ fn load(directory: &Path, verify: Verify) -> Result<Option<VerifiedRelease>, Rec
 /// administrator modifying the state directory. It never changes accepted metadata.
 pub struct PreparationGuard<'a> {
     directory: &'a Path,
-    _lock: File,
+    _lock: Locked,
 }
 
 impl<'a> PreparationGuard<'a> {
     pub fn acquire(directory: &'a Path) -> Result<Self, RecordError> {
         let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(directory.join(LOCK)).map_err(RecordError::Io)?;
-        match lock.try_lock() {
-            Ok(()) => (),
+        let lock = match Locked::exclusive(lock) {
+            Ok(lock) => lock,
             Err(std::fs::TryLockError::WouldBlock) => return Err(RecordError::Busy),
             Err(std::fs::TryLockError::Error(error)) => return Err(RecordError::Io(error)),
-        }
+        };
         Ok(Self { directory, _lock: lock })
     }
 

@@ -117,29 +117,11 @@ pub fn message_for(code: Option<ErrorCode>, attempts_remaining: Option<u32>) -> 
     }
 }
 
-/// A human size, 1000-based: "12 KB", and one decimal from MB up.
-pub fn size_label(bytes: u64) -> String {
-    const STEP: f64 = 1000.0;
-    let b = bytes as f64;
-    if b < STEP {
-        return format!("{bytes} B");
-    }
-    let kb = b / STEP;
-    if kb.round() < STEP {
-        return format!("{} KB", kb.round() as u64);
-    }
-    let mb = kb / STEP;
-    if mb < STEP {
-        return format!("{mb:.1} MB");
-    }
-    format!("{:.1} GB", mb / STEP)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use linchpin_share_workflow::header::Header;
-    use linchpin_share_workflow::wire::Timestamp;
+    use linchpin_share_workflow::wire::{Timestamp, size_label};
 
     type Test<T = ()> = std::result::Result<T, String>;
 

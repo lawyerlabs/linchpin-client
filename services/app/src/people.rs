@@ -1,7 +1,7 @@
 //! Member administration seam for the People pages (#385).
 //! Production uses `MembersClient`; tests inject a fake so no network is called.
 
-pub use linchpin_auth_client::members::{Member, MemberDevice, MemberLink, MemberPasskey};
+pub use linchpin_auth_client::members::{Member, MemberLink, MemberPasskey};
 use linchpin_auth_client::{Result as AuthResult, Secret, members::MembersClient};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -13,12 +13,14 @@ pub trait Members: Send + Sync + 'static {
     fn add(&self, session: &Secret, email: &str, display_name: &str, is_admin: bool) -> AuthResult<String>;
     fn set_active(&self, session: &Secret, user_id: &str, active: bool) -> AuthResult<()>;
     fn set_admin(&self, session: &Secret, user_id: &str, is_admin: bool) -> AuthResult<()>;
-    fn devices(&self, session: &Secret, user_id: &str) -> AuthResult<Vec<MemberDevice>>;
-    fn revoke_device(&self, session: &Secret, device_id: &str) -> AuthResult<()>;
     fn recovery(&self, session: &Secret, user_id: &str) -> AuthResult<Secret>;
     fn links(&self, session: &Secret, owner_id: &str) -> AuthResult<Vec<MemberLink>>;
     fn grant_link(&self, session: &Secret, caller_id: &str, owner_id: &str) -> AuthResult<()>;
     fn revoke_link(&self, session: &Secret, caller_id: &str, owner_id: &str) -> AuthResult<()>;
+    fn draft_links(&self, session: &Secret, owner_id: &str) -> AuthResult<Vec<MemberLink>>;
+    /// Sends the all-client-files acknowledgement: call this only after the administrator confirmed that warning.
+    fn grant_draft_link(&self, session: &Secret, caller_id: &str, owner_id: &str) -> AuthResult<()>;
+    fn revoke_draft_link(&self, session: &Secret, caller_id: &str, owner_id: &str) -> AuthResult<()>;
     fn passkeys(&self, session: &Secret, user_id: &str) -> AuthResult<Vec<MemberPasskey>>;
     fn remove_passkey(&self, session: &Secret, passkey_id: &str) -> AuthResult<()>;
     fn strict_new_device(&self, session: &Secret) -> AuthResult<bool>;
@@ -38,12 +40,6 @@ impl Members for MembersClient {
     fn set_admin(&self, session: &Secret, user_id: &str, is_admin: bool) -> AuthResult<()> {
         MembersClient::set_admin(self, session, user_id, is_admin)
     }
-    fn devices(&self, session: &Secret, user_id: &str) -> AuthResult<Vec<MemberDevice>> {
-        MembersClient::devices(self, session, user_id)
-    }
-    fn revoke_device(&self, session: &Secret, device_id: &str) -> AuthResult<()> {
-        MembersClient::revoke_device(self, session, device_id)
-    }
     fn recovery(&self, session: &Secret, user_id: &str) -> AuthResult<Secret> {
         MembersClient::recovery(self, session, user_id)
     }
@@ -55,6 +51,15 @@ impl Members for MembersClient {
     }
     fn revoke_link(&self, session: &Secret, caller_id: &str, owner_id: &str) -> AuthResult<()> {
         MembersClient::revoke_link(self, session, caller_id, owner_id)
+    }
+    fn draft_links(&self, session: &Secret, owner_id: &str) -> AuthResult<Vec<MemberLink>> {
+        MembersClient::draft_links(self, session, owner_id)
+    }
+    fn grant_draft_link(&self, session: &Secret, caller_id: &str, owner_id: &str) -> AuthResult<()> {
+        MembersClient::grant_draft_link(self, session, caller_id, owner_id)
+    }
+    fn revoke_draft_link(&self, session: &Secret, caller_id: &str, owner_id: &str) -> AuthResult<()> {
+        MembersClient::revoke_draft_link(self, session, caller_id, owner_id)
     }
     fn passkeys(&self, session: &Secret, user_id: &str) -> AuthResult<Vec<MemberPasskey>> {
         MembersClient::passkeys(self, session, user_id)
@@ -184,6 +189,8 @@ impl ShareManagementClient {
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_connect(Some(Duration::from_secs(5)))
+            // The management address is private, so its certificate can come from the firm's own CA.
+            .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
             .build()
             .into();
         Self { agent, origin: origin.trim_end_matches('/').to_owned(), installation: installation.to_owned(), exchange }

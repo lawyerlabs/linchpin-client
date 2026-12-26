@@ -23,8 +23,6 @@ linchpin-share-client = { path = "../../crates/share-client" }
 linchpin-share-workflow = { path = "../../crates/share-workflow" }
 craft-mcp-server = { workspace = true, optional = true }
 serde_json = { workspace = true }
-getrandom = { workspace = true }
-zeroize = { workspace = true }
 
 [dev-dependencies]
 linchpin-share-server = { path = "../../ee/services/share" }

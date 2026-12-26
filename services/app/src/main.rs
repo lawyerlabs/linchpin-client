@@ -9,6 +9,7 @@
 
 use linchpin_app::{
     config::Config,
+    firm_sign::lower_hex,
     people::{Members, ShareManagement, ShareManagementClient},
     router,
 };
@@ -34,6 +35,48 @@ impl log::Log for StderrLogger {
     fn flush(&self) {}
 }
 static LOGGER: StderrLogger = StderrLogger;
+
+/// Directory for the firm settings store, or `None` when unconfigured.
+/// An explicit `firm_settings` block wins; absent, fall back to
+/// `sign.state_dir` exactly as before. When the explicit directory differs
+/// from `sign.state_dir` and a record exists only in the Sign directory,
+/// refuse: starting would silently lose the firm's settings.
+fn resolve_firm_settings_dir(config: &Config) -> Result<Option<PathBuf>, String> {
+    let Some(explicit) = config.firm_settings.as_ref().map(|c| c.state_dir.clone()) else {
+        return Ok(config.sign.as_ref().map(|sc| sc.state_dir.clone()));
+    };
+    let exists = |dir: &std::path::Path| {
+        linchpin_app::firm_settings::settings_record_exists(dir).map_err(|e| format!("cannot check for firm settings: {}", e.kind()))
+    };
+    if let Some(sign_dir) = config.sign.as_ref().map(|sc| sc.state_dir.clone())
+        && !same_path(&explicit, &sign_dir)
+        && exists(&sign_dir)?
+        && !exists(&explicit)?
+    {
+        return Err("firm_settings.state_dir differs from sign.state_dir but firm settings exist only in sign.state_dir; move firm-settings.bin and firm.key to firm_settings.state_dir first".to_owned());
+    }
+    Ok(Some(explicit))
+}
+
+type FirmSettings = (Option<Arc<linchpin_app::firm_settings::FirmSettingsStore>>, Option<linchpin_sealed_store::StateLock>);
+
+/// Opens the firm settings. Keep the lock while the store is in use.
+fn open_firm_settings(config: &Config, sign_drafts_open: bool) -> Result<FirmSettings, String> {
+    use linchpin_app::firm_settings::{FirmSettingsStore, lock_state_dir};
+    let Some(dir) = resolve_firm_settings_dir(config)? else { return Ok((None, None)) };
+    let failed = |e| format!("firm settings folder: {e}");
+    // An open Sign draft store already holds the lock of its folder.
+    let locked = sign_drafts_open && config.sign.as_ref().is_some_and(|sc| same_path(&dir, &sc.state_dir));
+    let lock = if locked { None } else { Some(lock_state_dir(&dir).map_err(failed)?) };
+    Ok((Some(Arc::new(FirmSettingsStore::open(&dir).map_err(failed)?)), lock))
+}
+
+fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
 
 fn build_assistant(config: &Config) -> Result<Option<std::sync::Arc<linchpin_app::assistant::AssistantState>>, String> {
     let Some(a) = config.assistant.as_ref() else { return Ok(None) };
@@ -90,7 +133,7 @@ fn main() -> ExitCode {
         Ok(s) => s.trim().to_owned(),
         Err(_) => return fail("service credential file is not valid UTF-8"),
     };
-    if !is_hex64(&cred_str) {
+    if !lower_hex(&cred_str, 64) {
         return fail("service credential must be 64 lowercase hex characters");
     }
     let credential = Secret::from_string(cred_str.clone());
@@ -182,9 +225,13 @@ fn main() -> ExitCode {
             Err(msg) => return fail(&msg),
         }),
     };
+    let mail = match config.mail() {
+        Ok(mail) => mail.map(Arc::new),
+        Err(message) => return fail(message),
+    };
     let sign = match config.sign {
         None => None,
-        Some(ref sc) => match build_sign(sc, config.licence.as_ref(), &server, &config.auth_installation_id, &auth_trust) {
+        Some(ref sc) => match build_sign(sc, mail.clone(), config.licence.as_ref(), &server, &config.auth_installation_id, &auth_trust) {
             Ok(sign) => {
                 if sign.is_some() {
                     checks.sign = Some(router::CredentialCheck { checked_at: router::now_secs() });
@@ -197,8 +244,8 @@ fn main() -> ExitCode {
     let licence = match config.licence {
         None => None,
         Some(ref lc) => {
-            if config.plan.as_ref().is_none_or(|p| p.admission.is_none()) {
-                return fail("licence requires plan.admission to also be configured");
+            if config.plan.as_ref().is_none_or(|p| p.admission.is_none()) && config.plugins.is_none() {
+                return fail("licence requires plan.admission or plugins to also be configured");
             }
             if !lc.origin.starts_with("https://") {
                 return fail("licence.origin must be an https:// URL");
@@ -224,12 +271,9 @@ fn main() -> ExitCode {
         .as_ref()
         .map(|s| (Some(s.firm.clone() as std::sync::Arc<dyn linchpin_app::firm_sign::FirmForward>), s.mail.clone()))
         .unwrap_or((None, None));
-    let firm_settings = match config.sign.as_ref() {
-        Some(sc) => match linchpin_app::firm_settings::FirmSettingsStore::open(&sc.state_dir) {
-            Ok(store) => Some(Arc::new(store)),
-            Err(e) => return fail(&format!("sign.state_dir (firm settings): {e}")),
-        },
-        None => None,
+    let (firm_settings, _firm_settings_lock) = match open_firm_settings(&config, sign_drafts.is_some()) {
+        Ok(opened) => opened,
+        Err(msg) => return fail(&msg),
     };
     let assistant = match build_assistant(&config) {
         Ok(a) => a,
@@ -238,12 +282,26 @@ fn main() -> ExitCode {
     let deployment_id = config.licence.as_ref().map(|l| l.deployment_id.clone());
     let sign_installation_id = config.sign.as_ref().and_then(|sc| sc.installation_id.clone());
     let auth_installation_id = config.auth_installation_id.clone();
+    let capture = match config.capture.map(linchpin_app::capture::Capture::open).transpose() {
+        Ok(capture) => capture,
+        Err(e) => return fail(&format!("capture configuration: {e}")),
+    };
+    let plugins = match config.plugins.as_ref().map(|pc| build_plugins(pc, &server, &config.auth_installation_id, &auth_trust)).transpose() {
+        Ok(plugins) => plugins,
+        Err(e) => return fail(&e),
+    };
+    let draft = match config.draft.as_ref().map(|dc| build_draft(dc, &server, &config.auth_installation_id, &auth_trust)).transpose() {
+        Ok(draft) => draft,
+        Err(e) => return fail(&e),
+    };
     let state = router::AppState {
+        capture,
         bridge,
         expected_hostname: Arc::from(config.expected_hostname.as_str()),
         plan,
         share,
         sign,
+        mail,
         licence,
         firm_settings,
         firm_reviews: std::sync::Arc::new(router::FirmNameReviews::default()),
@@ -254,6 +312,8 @@ fn main() -> ExitCode {
         members: Some(members),
         share_management,
         assistant,
+        plugins,
+        draft,
     };
 
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime").block_on(async move {
@@ -309,6 +369,70 @@ async fn shutdown() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+/// Validates the `plugins` block. Errors name the field, never a secret.
+fn build_plugins(
+    pc: &linchpin_app::config::PluginsConfig,
+    server: &Server,
+    installation: &str,
+    trust: &Trust,
+) -> Result<std::sync::Arc<router::PluginState>, String> {
+    use linchpin_app::plugins;
+    plugins::check_origin(&pc.origin).map_err(str::to_owned)?;
+    let bridge = |field: &str, path: &std::path::Path, audience: &str| {
+        let cred = read_cred(path).map_err(|e| format!("cannot read plugins.{field}: {e}"))?;
+        plugins::bridge(server.clone(), cred, audience, installation, trust).map_err(|_| "cannot build plugins session bridge".to_owned())
+    };
+    let staff = match &pc.staff_credential_file {
+        Some(path) => {
+            Some(std::sync::Arc::new(bridge("staff_credential_file", path, plugins::STAFF_AUDIENCE)?) as std::sync::Arc<dyn plugins::PluginExchange>)
+        }
+        None => None,
+    };
+    let catalogue = match &pc.catalogue {
+        Some(cc) => {
+            use linchpin_app::catalogue::{Catalogue, HttpSource, KEEP, RETRY, parse_keys};
+            let source = HttpSource::new(&cc.url).map_err(str::to_owned)?;
+            let keys = parse_keys(&cc.keys).map_err(str::to_owned)?;
+            Some(std::sync::Arc::new(Catalogue::new(Box::new(source), keys, KEEP, RETRY)))
+        }
+        None => None,
+    };
+    Ok(std::sync::Arc::new(router::PluginState {
+        exchange: std::sync::Arc::new(bridge("credential_file", &pc.credential_file, plugins::AUDIENCE)?),
+        staff,
+        forward: std::sync::Arc::new(linchpin_app::share::HttpForward::with_limit(&pc.origin, plugins::MAX_REPLY)),
+        not_activated: Default::default(),
+        catalogue,
+    }))
+}
+
+/// Validates the `draft` block. A missing or changed editor does not stop the application: staff must
+/// always be able to get their documents, so Draft starts without its editor and says so.
+fn build_draft(
+    dc: &linchpin_app::config::DraftConfig,
+    server: &Server,
+    installation: &str,
+    trust: &Trust,
+) -> Result<Arc<linchpin_app::draft::DraftState>, String> {
+    use linchpin_app::{draft, share};
+    use linchpin_auth_client::session_bridge::SessionBridge;
+    if !share::is_loopback_origin(&dc.origin) {
+        return Err("draft.origin must be an http:// loopback IP address and port".to_owned());
+    }
+    let cred = read_cred(&dc.credential_file).map_err(|e| format!("cannot read draft.credential_file: {e}"))?;
+    let bridge =
+        SessionBridge::new(server.clone(), trust, cred, draft::AUDIENCE, installation).map_err(|_| "cannot build draft session bridge".to_owned())?;
+    let editor = match draft::EditorFiles::load(&dc.editor_dir) {
+        Ok(files) => Some(files),
+        Err(e) => {
+            log::error!("the Draft editor is off: draft.editor_dir: {e}");
+            None
+        }
+    };
+    let forward = share::HttpForward::with_limit(&dc.origin, draft::MAX_REPLY);
+    draft::DraftState::new(Arc::new(bridge), Arc::new(forward), editor).map(Arc::new)
+}
+
 /// Validates the `share` block and loads its files. Errors name the field, never a secret.
 fn build_share(sc: &linchpin_app::config::ShareConfig, server: &Server, installation: &str, trust: &Trust) -> Result<router::ShareState, String> {
     use linchpin_app::share;
@@ -328,6 +452,7 @@ fn build_share(sc: &linchpin_app::config::ShareConfig, server: &Server, installa
 /// Build the Sign boundary from server-owned configuration, never browser headers.
 fn build_sign(
     sc: &linchpin_app::config::SignConfig,
+    mail: Option<Arc<linchpin_sendmail::FirmMail>>,
     licence: Option<&linchpin_app::config::LicenceConfig>,
     server: &Server,
     issuer: &str,
@@ -360,7 +485,9 @@ fn build_sign(
     let drafts = Arc::new(linchpin_app::sign_drafts::DraftStore::open(&sc.state_dir).map_err(|e| format!("sign.state_dir: {e}"))?);
     let records = Arc::new(linchpin_app::sign_records::RecordStore::new(drafts.records_dir(), Arc::clone(&drafts)));
     // Reads the SMTP password file now, so a missing secret refuses the start.
-    let mail = sc.mail.as_ref().map(linchpin_app::sign_mail::transport).transpose()?;
+    if let Some(mail) = &mail {
+        linchpin_app::sign_mail::check(mail)?;
+    }
     Ok(Some(router::SignState {
         exchange: Arc::new(exchange),
         admission: Arc::new(admission),
@@ -368,7 +495,7 @@ fn build_sign(
         files: Arc::new(files),
         installation_id: installation_id.clone(),
         drafts: Some(drafts),
-        mail,
+        mail: mail.map(|mail| mail as Arc<dyn linchpin_sendmail::MailTransport>),
         records: Some(records),
     }))
 }
@@ -404,7 +531,7 @@ fn load_auth_trust(path: Option<&std::path::Path>) -> std::io::Result<Trust> {
 fn read_cred(path: &std::path::Path) -> std::io::Result<Secret> {
     let bytes = read_bounded(path, 256)?;
     let s = std::str::from_utf8(&bytes).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "not valid UTF-8"))?.trim().to_owned();
-    if !is_hex64(&s) {
+    if !lower_hex(&s, 64) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "must be 64 lowercase hex characters"));
     }
     Ok(Secret::from_string(s))
@@ -426,19 +553,63 @@ fn read_bounded(path: &std::path::Path, limit: u64) -> std::io::Result<Vec<u8>> 
     Ok(buf)
 }
 
-fn is_hex64(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cfg_with(sign: Option<&str>, firm: Option<&str>) -> Config {
+        let mut s = r#"{"listen":"127.0.0.1:7000","auth_origin":"https://localhost:8443","auth_installation_id":"lpa_test","audience":"linchpin:app:session","service_credential_file":"unused","expected_hostname":"localhost""#.to_owned();
+        if let Some(d) = sign {
+            s.push_str(&format!(r#","sign":{{"module_dir":"m","state_dir":"{d}"}}"#));
+        }
+        if let Some(d) = firm {
+            s.push_str(&format!(r#","firm_settings":{{"state_dir":"{d}"}}"#));
+        }
+        s.push('}');
+        serde_json::from_str(&s).unwrap()
+    }
+
+    #[test]
+    fn firm_settings_resolution_fallback_and_explicit() {
+        assert_eq!(resolve_firm_settings_dir(&cfg_with(None, None)).unwrap(), None);
+        assert_eq!(resolve_firm_settings_dir(&cfg_with(Some("/sign"), None)).unwrap(), Some(PathBuf::from("/sign")));
+        assert_eq!(resolve_firm_settings_dir(&cfg_with(None, Some("/firm"))).unwrap(), Some(PathBuf::from("/firm")));
+        assert_eq!(resolve_firm_settings_dir(&cfg_with(Some("/sign"), Some("/sign"))).unwrap(), Some(PathBuf::from("/sign")));
+    }
+
+    #[test]
+    fn firm_settings_open_without_sign_and_only_once() {
+        let dir = std::env::temp_dir().join(format!("linchpin-firm-alone-{}", std::process::id()));
+        let config = cfg_with(None, dir.to_str());
+        let first = open_firm_settings(&config, false).unwrap();
+        assert!(first.0.is_some());
+        assert!(open_firm_settings(&config, false).is_err(), "a second process cannot use the folder");
+        drop(first);
+        assert!(open_firm_settings(&config, false).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn firm_settings_relocation_with_existing_record_refuses() {
+        let base = std::env::temp_dir().join(format!("linchpin-firm-reloc-{}", std::process::id()));
+        let sign_dir = base.join("sign");
+        let firm_dir = base.join("firm");
+        std::fs::create_dir_all(&sign_dir).unwrap();
+        std::fs::write(sign_dir.join("firm-settings.bin"), b"synthetic").unwrap();
+        let err = resolve_firm_settings_dir(&cfg_with(Some(sign_dir.to_str().unwrap()), Some(firm_dir.to_str().unwrap()))).unwrap_err();
+        assert!(err.contains("firm_settings.state_dir"), "{err}");
+        // Once the record exists in the new directory too, startup proceeds.
+        std::fs::create_dir_all(&firm_dir).unwrap();
+        std::fs::write(firm_dir.join("firm-settings.bin"), b"synthetic").unwrap();
+        assert_eq!(resolve_firm_settings_dir(&cfg_with(Some(sign_dir.to_str().unwrap()), Some(firm_dir.to_str().unwrap()))).unwrap(), Some(firm_dir));
+        std::fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn legacy_sign_config_leaves_the_other_workspaces_available() {
         let config = serde_json::from_str(r#"{"module_dir":"unopened-module", "state_dir":"unopened-state"}"#).unwrap();
         let server = Server::parse("https://auth.example.invalid").unwrap();
-        assert!(build_sign(&config, None, &server, "unused", &Trust::Platform).unwrap().is_none());
+        assert!(build_sign(&config, None, None, &server, "unused", &Trust::Platform).unwrap().is_none());
     }
 
     #[test]
