@@ -109,6 +109,8 @@ fn rejects_short_late_and_repeated_operations() {
 #[ignore = "needs the Go backup fixture; .github/workflows/apps.yml builds it"]
 fn go_fixture_child_restores_the_inspected_archive() {
     let binary = std::env::var_os("LINCHPIN_CUTOVER_BACKUP_TEST_BINARY").expect("set LINCHPIN_CUTOVER_BACKUP_TEST_BINARY");
+    // The real child encrypts and restores an archive, which can take seconds on a busy machine.
+    let deadline = || Instant::now() + Duration::from_secs(60);
     let mut fixture = Fixture::start(Path::new(&binary)).unwrap();
     let first = fixture.inspect(deadline()).unwrap();
     assert_eq!(fixture.restore(deadline()).unwrap(), first);
