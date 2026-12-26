@@ -335,9 +335,10 @@ fn local_rehearsal_verifier_rejects_untrusted_envelopes() {
 /// Explicit opt-in test seam; emits only verified ordered rows when a path is supplied.
 #[cfg(feature = "compose-rehearsal")]
 #[test]
+#[ignore = "deploy/firm/rehearsal/rehearse_signed_local.py starts this"]
 fn verify_supplied_local_rehearsal_envelope() {
     use std::io::Read as _;
-    let Some(path) = std::env::var_os("LINCHPIN_REHEARSAL_ENVELOPE") else { return };
+    let path = std::env::var_os("LINCHPIN_REHEARSAL_ENVELOPE").expect("set LINCHPIN_REHEARSAL_ENVELOPE");
     let mut raw = Vec::new();
     std::fs::File::open(path).unwrap().take((super::MAX_ENVELOPE_BYTES + 1) as u64).read_to_end(&mut raw).unwrap();
     let refs = verified_local_rehearsal_refs(&raw).expect("untrusted rehearsal envelope");

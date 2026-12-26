@@ -177,14 +177,12 @@ fn shared_connector_acceptance() {
 }
 
 /// Live exercise only: initialize + tools/list against a real server
-/// with a static bearer from the environment. Skipped unless
-/// MCP_LIVE_URL and MCP_LIVE_TOKEN are set.
+/// with a static bearer from the environment.
 #[test]
+#[ignore = "live: requires MCP_LIVE_URL and MCP_LIVE_TOKEN"]
 fn live_server_initialize_and_list_tools() {
-    let (Ok(url), Ok(token)) = (std::env::var("MCP_LIVE_URL"), std::env::var("MCP_LIVE_TOKEN")) else {
-        eprintln!("skipping live test: MCP_LIVE_URL/MCP_LIVE_TOKEN not set");
-        return;
-    };
+    let url = std::env::var("MCP_LIVE_URL").expect("set MCP_LIVE_URL");
+    let token = std::env::var("MCP_LIVE_TOKEN").expect("set MCP_LIVE_TOKEN");
     use linchpin_mcp_http_transport::HttpTransport;
     let reg = Arc::new(AdmissionRegistry::new());
     reg.grant("agent-live", "staff-live", "admin", None);

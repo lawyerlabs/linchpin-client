@@ -106,8 +106,9 @@ fn rejects_short_late_and_repeated_operations() {
 }
 
 #[test]
+#[ignore = "needs the Go backup fixture; .github/workflows/apps.yml builds it"]
 fn go_fixture_child_restores_the_inspected_archive() {
-    let Some(binary) = std::env::var_os("LINCHPIN_CUTOVER_BACKUP_TEST_BINARY") else { return };
+    let binary = std::env::var_os("LINCHPIN_CUTOVER_BACKUP_TEST_BINARY").expect("set LINCHPIN_CUTOVER_BACKUP_TEST_BINARY");
     let mut fixture = Fixture::start(Path::new(&binary)).unwrap();
     let first = fixture.inspect(deadline()).unwrap();
     assert_eq!(fixture.restore(deadline()).unwrap(), first);
