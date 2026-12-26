@@ -310,11 +310,8 @@ pub(super) async fn download(State(s): State<AppState>, headers: HeaderMap, Form
     if !valid_id(&body.id) {
         return Err(staff.bad());
     }
-    let (path, request) = match body.version {
-        Some(version) => ("documents/versions/read", json!({"id": body.id, "version": version})),
-        None => ("documents/export", json!({"id": body.id, "revision": body.revision, "format": "word"})),
-    };
-    let file: File = staff.call(path, request).await.map_err(|fail| {
+    let request = json!({"id": body.id, "revision": body.version.unwrap_or(body.revision), "version": body.version.is_some(), "format": "word"});
+    let file: File = staff.call("documents/export", request).await.map_err(|fail| {
         if fail.is("conflict") {
             staff.stop(StatusCode::CONFLICT, "There is a newer version of this document. Open it from the list, then download it.")
         } else {

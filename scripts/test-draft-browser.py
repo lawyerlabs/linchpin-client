@@ -2,8 +2,8 @@
 """Draft pages in a real browser: the real editor, Draft service and Apply program.
 
 Auth, plugin access and Share are fakes of the app tests (services/app/tests/it/draft.rs). All
-data is synthetic, and the browser can reach only this computer. Requires Playwright, Chromium
-and openssl. Build the programs first:
+data is synthetic, and the browser can reach only this computer. Requires Playwright, pypdf,
+Chromium and openssl. Build the programs first:
 
     cargo test -p linchpin-app -p linchpin-draft-service --test it --no-run
     cargo build -p linchpin-draft-service
@@ -30,6 +30,7 @@ import time
 import traceback
 import zipfile
 
+import pypdf
 from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
 
 HOST = "firm.example.ts.net"
@@ -37,6 +38,8 @@ ORIGIN = f"https://{HOST}"
 SESSION = "0123456789abcdef" * 4
 SIZES = [(390, 844), (1050, 900), (1600, 1000)]
 EDITOR_WAIT = 90_000
+# A prompt of the statement of claim.
+PROMPT = "State the precise relief claimed"
 
 
 def free_port():
@@ -183,6 +186,10 @@ def fill_proceeding(page):
     page.locator("[name='p.lawyer_for']").select_option("first")
 
 
+def pdf_words(pdf):
+    return " ".join(" ".join(page.extract_text() for page in pypdf.PdfReader(io.BytesIO(pdf)).pages).split())
+
+
 def open_document(page):
     page.goto(ORIGIN + "/app/draft")
     page.get_by_role("button", name=re.compile("^Open: Statement of Claim")).first.click()
@@ -230,15 +237,21 @@ def edit(desk):
     until(page, lambda: "Changed Defendant Ltd." in editor_text(page), "Apply did not change the open document")
     assert "FIRSTEDIT" in editor_text(page), "Apply keeps the typed text"
 
+    assert PROMPT in editor_text(page), "the document has a prompt that nobody replaced"
     with page.expect_download() as word:
         page.locator(".draft-menu > summary").click()
         page.get_by_role("button", name="Download Word", exact=True).click()
     text = words(Path(word.value.path()).read_bytes())
+    assert PROMPT not in text, "the Word file has a prompt"
     assert "FIRSTEDIT" in text and "Changed Defendant Ltd." in text and word.value.suggested_filename.endswith(".docx")
     with page.expect_download(timeout=90_000) as pdf:
         page.locator(".draft-menu > summary").click()
         page.get_by_role("button", name="Download PDF", exact=True).click()
-    assert Path(pdf.value.path()).read_bytes().startswith(b"%PDF-") and pdf.value.suggested_filename.endswith(".pdf")
+    file = Path(pdf.value.path()).read_bytes()
+    assert file.startswith(b"%PDF-") and pdf.value.suggested_filename.endswith(".pdf")
+    text = pdf_words(file)
+    assert "Changed Defendant Ltd." in text and PROMPT not in text, "the PDF has a prompt, or not the text of the document"
+    assert PROMPT in editor_text(page), "a download changed the document"
 
 
 def restore(desk):

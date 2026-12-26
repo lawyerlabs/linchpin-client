@@ -1,4 +1,4 @@
-//! Apply in a child process with hard limits (lawyerlabs/linchpin-ops#83). The Word reader can use
+//! Apply and the export of a Word file in a child process with hard limits (lawyerlabs/linchpin-ops#83). The Word reader can use
 //! far more memory than its input, so the parent never runs it on an uploaded file. The child is the
 //! same binary with a private argument. It gets the input on stdin and answers on stdout: `D` and
 //! the document, or `R` and the refusal as JSON.
@@ -35,7 +35,7 @@ pub const WALL_LIMIT: Duration = Duration::from_secs(40);
 pub const QUEUE_LIMIT: Duration = Duration::from_secs(5);
 
 /// Every refusal the child can send. An unknown code is a broken child.
-const CODES: [&str; 20] = [
+const CODES: [&str; 21] = [
     "block_changed",
     "block_missing",
     "block_repeated",
@@ -50,6 +50,7 @@ const CODES: [&str; 20] = [
     "part_missing",
     "part_moved",
     "part_repeated",
+    "prompt_left",
     "template_version",
     "unbalanced",
     "unknown_tag",
@@ -144,6 +145,13 @@ impl ApplyRunner {
         self.rebuild(job)
     }
 
+    /// The file for an export: without the prompts that staff did not replace. A file that has none
+    /// comes back unchanged.
+    pub fn without_prompts(&self, docx: Vec<u8>) -> Result<Vec<u8>, Error> {
+        let _slot = self.slot()?;
+        self.child(None, docx)
+    }
+
     fn slot(&self) -> Result<Slot<'_>, Error> {
         let running = self.running.lock().map_err(|_| Error::Unavailable)?;
         let (mut running, _) = self.freed.wait_timeout_while(running, self.queue, |n| *n >= MAX_CHILDREN).map_err(|_| Error::Unavailable)?;
@@ -156,9 +164,14 @@ impl ApplyRunner {
 
     fn rebuild(&self, job: &mut ApplyJob) -> Result<Vec<u8>, Error> {
         let docx = std::mem::take(&mut job.docx);
+        self.child(Some(&job.input), docx)
+    }
+
+    /// Runs a child with the input of an Apply, or without one for an export.
+    fn child(&self, input: Option<&ApplyInput>, docx: Vec<u8>) -> Result<Vec<u8>, Error> {
         // Validate before the document library can expand or parse an upload.
         check_docx(&docx)?;
-        let header = serde_json::to_vec(&job.input).map_err(|_| Error::Unavailable)?;
+        let header = serde_json::to_vec(&input).map_err(|_| Error::Unavailable)?;
         let (status, answer) = self.exchange(header, docx)?;
         let rebuilt = read_answer(status, answer)?;
         check_docx(&rebuilt)?;
@@ -304,11 +317,15 @@ fn answer() -> io::Result<()> {
     stdin.read_exact(&mut length)?;
     let mut header = vec![0; u32::from_le_bytes(length) as usize];
     stdin.read_exact(&mut header)?;
-    let input: ApplyInput = serde_json::from_slice(&header)?;
+    let input: Option<ApplyInput> = serde_json::from_slice(&header)?;
     drop(header);
     let mut docx = Vec::new();
     stdin.read_to_end(&mut docx)?;
-    let (kind, body) = match rebuild(&input, &docx) {
+    let result = match &input {
+        Some(input) => rebuild(input, &docx),
+        None => document::without_prompts(&docx).map(|cleaned| cleaned.unwrap_or(docx)).map_err(document_refused),
+    };
+    let (kind, body) = match result {
         Ok(rebuilt) => (b"D", rebuilt),
         Err(Error::Refused { code, at }) => (b"R", serde_json::to_vec(&Refusal { code: code.to_owned(), at })?),
         Err(e) => return Err(io::Error::other(e)),
@@ -336,6 +353,7 @@ mod tests {
         for source in [
             include_str!("../../../crates/draft-document/src/apply.rs"),
             include_str!("../../../crates/draft-document/src/build.rs"),
+            include_str!("../../../crates/draft-document/src/export.rs"),
             include_str!("../../../crates/draft-document/src/layout.rs"),
         ] {
             for rest in source.split("Refused::new(").skip(1) {
