@@ -680,6 +680,17 @@ document.addEventListener('keydown', (event) => {
   if (!readOnly && !locked && !conflict && opened) { run('Saving…', () => save('manual')); }
 });
 
+// The editor uses Tab and Escape itself, so only F6 takes the keyboard out of the document.
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'F6' || event.ctrlKey || event.altKey || event.metaKey || locked) { return; }
+  event.preventDefault();
+  event.stopPropagation();
+  if (!inEditor(event)) { if (ready) { canvas.focus(); } return; }
+  const next = event.shiftKey ? '.product-taskbar .draft-actions :is(button, summary)' : '.tool-strip button, .product-taskbar-panels button';
+  const place = Array.from(document.querySelectorAll(next)).find((node) => node.getClientRects().length && !node.disabled);
+  if (place) { place.focus(); }
+}, true);
+
 // Somebody can sign out or sign in as another person while this tab is in the background.
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && !locked) { call('person', {}).catch(() => {}); }

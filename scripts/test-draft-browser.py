@@ -16,7 +16,9 @@ runs the named parts.
 """
 
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
+import html
 import io
 import json
 import os
@@ -29,6 +31,7 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.request
 import zipfile
 
 import pypdf
@@ -36,7 +39,10 @@ from playwright.sync_api import Error as PlaywrightError, expect, sync_playwrigh
 
 HOST = "firm.example.ts.net"
 ORIGIN = f"https://{HOST}"
-SESSION = "0123456789abcdef" * 4
+SESSION = "0123456789abcdef" * 4  # Ada
+BO = "2" * 64
+# A name with marks that HTML and Word also use.
+PLAINTIFF = 'Synthétique & Søn <b>"One"</b> Inc.'
 SIZES = [(390, 844), (1050, 900), (1600, 1000)]
 EDITOR_WAIT = 90_000
 # A prompt of the statement of claim.
@@ -89,23 +95,30 @@ def serve_tls(port, app_port, folder):
 
 def words(docx):
     with zipfile.ZipFile(io.BytesIO(docx)) as package:
-        return "".join(re.findall(r"<w:t(?: [^>]*)?>([^<]*)", package.read("word/document.xml").decode()))
+        return html.unescape("".join(re.findall(r"<w:t(?: [^>]*)?>([^<]*)", package.read("word/document.xml").decode())))
 
 
 class Desk:
-    def __init__(self, browser, evidence, part):
+    def __init__(self, browser, evidence, part, app_port):
         self.browser, self.evidence, self.part, self.problems, self.addresses = browser, evidence, part, [], []
+        self.app_port = app_port
+        # A refused save answers 401 or 409, and the browser reports each one.
+        self.refusals = {401, 409}
         self.document = None
 
-    def context(self, size=(1600, 1000), scheme="light"):
+    def world(self, change):
+        """Changes the fakes behind the app (`serve_the_browser_test`)."""
+        urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{self.app_port}/browser-test/{change}", method="POST"), timeout=10).close()
+
+    def context(self, size=(1600, 1000), scheme="light", session=SESSION):
         context = self.browser.new_context(ignore_https_errors=True, accept_downloads=True, color_scheme=scheme,
                                            viewport={"width": size[0], "height": size[1]}, has_touch=size[0] < 500)
         context.on("page", self.watch)
-        self.sign_in(context)
+        self.sign_in(context, session)
         return context
 
-    def sign_in(self, context):
-        context.add_cookies([{"name": "__Host-auth-session", "value": SESSION, "url": ORIGIN + "/", "secure": True}])
+    def sign_in(self, context, session=SESSION):
+        context.add_cookies([{"name": "__Host-auth-session", "value": session, "url": ORIGIN + "/", "secure": True}])
 
     def watch(self, page):
         page.on("pageerror", lambda error: self.problems.append(f"page error: {error}"))
@@ -175,7 +188,7 @@ def tool(page, name):
     page.locator(".tool-strip").get_by_role("button", name=name, exact=True).click()
 
 
-def fill_proceeding(page):
+def fill_proceeding(page, first="Synthetic Plaintiff One Inc."):
     page.get_by_role("button", name="New proceeding", exact=True).click()
     page.locator("[name='p.court_name']").select_option("scj")
     # Some choices load the page again.
@@ -183,7 +196,7 @@ def fill_proceeding(page):
     page.locator("[name='p.proceeding_type']").select_option("action")
     page.wait_for_load_state("networkidle")
     for name, value in {
-        "court_location": "Toronto", "court_file_number": "SYN-0001", "first_parties.0": "Synthetic Plaintiff One Inc.",
+        "court_location": "Toronto", "court_file_number": "SYN-0001", "first_parties.0": first,
         "second_parties.0": "Synthetic Defendant Ltd.", "firm_name": "Synthetic Law Firm LLP",
         "lawyer_address": "1 Test Street\nToronto, Ontario\nX0X 0X0", "lawyer_name": "Synthetic Lawyer",
         "lawyer_lso_number": "00000A", "lawyer_phone": "416-555-0100", "lawyer_email": "lawyer@example.invalid",
@@ -197,13 +210,27 @@ def pdf_words(pdf):
 
 
 def open_document(page):
+    """Opens the newest statement of claim of the list. Gives the bytes that the page gets."""
     page.goto(ORIGIN + "/app/draft")
-    page.get_by_role("button", name=re.compile("^Open: Statement of Claim")).first.click()
+    return open_from_list(page)
 
 
-def create(desk):
+def open_from_list(page, name="Statement of Claim"):
+    with page.expect_response("**/app/draft/api/open", timeout=EDITOR_WAIT) as opened:
+        page.get_by_role("button", name=re.compile(f"^Open: {re.escape(name)}")).first.click()
+    return base64.b64decode(opened.value.json()["docx"])
+
+
+def refused(page, words):
+    """Saves, and the server refuses. The page says so and keeps the text."""
+    page.locator("#draft-save").click()
+    expect(page.locator("#draft-state")).to_contain_text("Not saved.", timeout=60_000)
+    expect(page.locator("#draft-state")).to_contain_text(words)
+
+
+def create(desk, session=SESSION):
     """A context and a page with a new document in the editor."""
-    context = desk.context()
+    context = desk.context(session=session)
     page = context.new_page()
     page.goto(ORIGIN + "/app/draft")
     fill_proceeding(page)
@@ -486,7 +513,298 @@ def without_editor(desk):
     desk.problems[seen:] = [p for p in desk.problems[seen:] if "/app/draft/editor/" not in p]
 
 
+def people(desk):
+    """Bo makes a document and opens it on a second device. Ada uses it while she has a Draft link."""
+    desk.refusals |= {403, 404}
+    _, page = create(desk, BO)
+    type_text(page, "BOTEXT")
+    with page.expect_request("**/app/draft/api/save") as sent:
+        save(page)
+    saved = base64.b64decode(sent.value.post_data_json["docx"])
+    page.goto(ORIGIN + "/app/draft")
+    page.close()
+    page = desk.context(session=BO).new_page()
+    assert open_document(page) == saved, "the second device gets another file"
+    editor_ready(page)
+    until(page, lambda: "BOTEXT" in editor_text(page), "the second device does not have the text")
+
+    # Ada has no link: she sees nothing of Bo.
+    ada = desk.context().new_page()
+    ada.goto(ORIGIN + "/app/draft")
+    expect(ada.get_by_text("There are no documents.")).to_be_visible()
+    expect(ada.get_by_label("Whose documents")).to_have_count(0)
+    desk.world("linked")
+    ada.reload()
+    ada.get_by_label("Whose documents").select_option(index=1)
+    ada.get_by_role("button", name="Show", exact=True).click()
+    open_from_list(ada)
+    editor_ready(ada)
+    type_text(ada, "ADATEXT")
+    save(ada)
+
+    # Bo has the older revision. Both texts stay.
+    type_text(page, "BOLATE")
+    page.locator("#draft-save").click()
+    expect(page.locator("#draft-conflict")).to_be_visible(timeout=60_000)
+    assert "BOLATE" in editor_text(page), "a conflict lost the text"
+    page.once("dialog", lambda dialog: dialog.accept())
+    with page.expect_navigation():
+        page.get_by_role("button", name="Open the newer version and lose my changes").click()
+    editor_ready(page)
+    until(page, lambda: "ADATEXT" in editor_text(page) and "BOLATE" not in editor_text(page), "Bo does not have the text of Ada")
+
+    # Bo ends the link while Ada has text that is not saved.
+    type_text(ada, "ADALATE")
+    desk.world("not-linked")
+    refused(ada, "")
+    assert "ADALATE" in editor_text(ada), "a refused save lost the text"
+    desk.shot(ada, "no-link")
+    ada.close(run_before_unload=False)
+
+    # Restore the first version, delete the document and recover it.
+    tool(page, "Versions")
+    page.locator("[data-draft-restore='1']").click()
+    expect(page.locator("#draft-message")).to_contain_text("is restored", timeout=60_000)
+    until(page, lambda: "BOTEXT" not in editor_text(page), "the first version is not in the editor")
+    before = open_document(page)
+    editor_ready(page)
+    page.goto(ORIGIN + "/app/draft")
+    page.get_by_role("button", name=re.compile("^Delete: Statement of Claim")).click()
+    page.get_by_role("button", name="Delete", exact=True).click()
+    expect(page.get_by_text("There are no documents.")).to_be_visible()
+    page.get_by_text("Deleted items", exact=True).click()
+    page.get_by_role("button", name=re.compile("^Recover: ")).click()
+    expect(page.get_by_text("The item is recovered.")).to_be_visible()
+    assert open_from_list(page) == before, "the recovered document is another file"
+    editor_ready(page)
+
+
+def documents(desk):
+    """One proceeding gives each type of document. A later change to it changes none of them."""
+    page = desk.context().new_page()
+    page.goto(ORIGIN + "/app/draft")
+    fill_proceeding(page, PLAINTIFF)
+    page.get_by_role("button", name="Save proceeding", exact=True).click()
+    page.goto(ORIGIN + "/app/draft")
+    kinds = page.get_by_label("Document", exact=True).locator("option").all_inner_texts()
+    assert len(kinds) == 6, kinds
+    made, incomplete = {}, 0
+
+    def start(kind):
+        page.goto(ORIGIN + "/app/draft")
+        page.get_by_label("Document", exact=True).select_option(label=kind)
+        page.get_by_role("button", name="Continue", exact=True).click()
+        page.get_by_role("button", name="Review", exact=True).click()
+        with page.expect_response("**/app/draft/api/open", timeout=EDITOR_WAIT) as opened:
+            page.get_by_role("button", name="Create document", exact=True).click()
+        file = base64.b64decode(opened.value.json()["docx"])
+        editor_ready(page)
+        return file
+
+    for number, kind in enumerate(kinds):
+        made[kind] = start(kind)
+        assert PLAINTIFF in words(made[kind]), f"{kind}: the file does not have the party as it was typed"
+        until(page, lambda: json.dumps(PLAINTIFF, ensure_ascii=False)[1:-1] in editor_text(page), f"{kind}: the editor does not have the party as it was typed")
+        incomplete += page.locator("#draft-incomplete").is_visible()
+        desk.shot(page, f"kind-{number}")
+
+    page.goto(ORIGIN + "/app/draft")
+    # The affidavits need more details. A document without them can be saved, and the list says so.
+    assert incomplete, "no document is incomplete"
+    expect(page.get_by_role("cell", name="Incomplete", exact=True)).to_have_count(incomplete)
+    page.locator("form[action='/app/draft/proceeding']").get_by_role("button", name=re.compile("^Open: ")).click()
+    page.locator("[name='p.second_parties.0']").fill("Later Defendant Ltd.")
+    page.get_by_role("button", name="Save proceeding", exact=True).click()
+    expect(page.get_by_text("The proceeding is saved.")).to_be_visible()
+    for kind in kinds:
+        page.goto(ORIGIN + "/app/draft")
+        assert open_from_list(page, kind.split(" (")[0] + " - ") == made[kind], f"{kind}: a change to the proceeding changed the document"
+    assert "Later Defendant Ltd." in words(start(kinds[0])), "a new document does not have the new party"
+
+
+def faults(desk):
+    """The network stops, Auth stops, the licence ends and the access ends. No text is lost."""
+    desk.refusals |= {402, 403, 503}
+    context, page = create(desk)
+    type_text(page, "FIRSTFAULT")
+    seen = len(desk.problems)
+    context.set_offline(True)
+    refused(page, "Linchpin cannot be reached.")
+    desk.shot(page, "offline")
+    context.set_offline(False)
+    desk.problems[seen:] = [p for p in desk.problems[seen:] if "ERR_INTERNET_DISCONNECTED" not in p]
+    assert "FIRSTFAULT" in editor_text(page)
+    save(page)
+
+    type_text(page, "SECONDFAULT")
+    desk.world("auth-stopped")
+    refused(page, "")
+    desk.shot(page, "auth-stopped")
+    other = context.new_page()
+    assert other.goto(ORIGIN + "/app/draft").status == 503
+    assert "Synthetic" not in other.content(), "a page without Auth shows client text"
+    desk.world("auth-running")
+    assert "SECONDFAULT" in editor_text(page)
+    save(page)
+
+    # After the licence ends, staff can read, download, delete and recover.
+    type_text(page, "THIRDFAULT")
+    desk.world("licence-expired")
+    refused(page, "")
+    desk.shot(page, "licence")
+    other.goto(ORIGIN + "/app/draft")
+    expect(other.get_by_role("button", name="New proceeding")).to_have_count(0)
+    expect(other.get_by_role("button", name="Continue", exact=True)).to_have_count(0)
+    desk.shot(other, "licence-list")
+    open_from_list(other)
+    editor_ready(other)
+    until(other, lambda: "SECONDFAULT" in editor_text(other), "the saved document does not open")
+    expect(other.locator("#draft-save")).to_have_count(0)
+    with other.expect_download() as word:
+        other.locator(".draft-menu > summary").click()
+        other.get_by_role("button", name="Download Word", exact=True).click()
+    assert "SECONDFAULT" in words(Path(word.value.path()).read_bytes())
+    other.goto(ORIGIN + "/app/draft")
+    other.get_by_role("button", name=re.compile("^Delete: Statement of Claim")).click()
+    other.get_by_role("button", name="Delete", exact=True).click()
+    other.get_by_text("Deleted items", exact=True).click()
+    other.get_by_role("button", name=re.compile("^Recover: ")).click()
+    expect(other.get_by_text("The item is recovered.")).to_be_visible()
+
+    desk.world("no-access")
+    assert other.goto(ORIGIN + "/app/draft").status == 403
+    other.goto(ORIGIN + "/app/")
+    expect(other.locator("a[href='/app/draft']")).to_have_count(0)
+    desk.world("licence-active")
+    other.close()
+    assert "THIRDFAULT" in editor_text(page), "the text is not in the tab"
+
+
+def keyboard(desk):
+    """Each task outside the document, without a mouse."""
+    page = desk.context().new_page()
+    page.goto(ORIGIN + "/app/draft")
+
+    def go(target, key="Tab", steps=150):
+        """Moves the focus until it is on the target."""
+        expect(target).to_be_visible()
+        for _ in range(steps):
+            if target.evaluate("node => node === document.activeElement"):
+                return
+            page.keyboard.press(key)
+        raise AssertionError(f"the keyboard does not reach {target}")
+
+    def press(target, key="Tab"):
+        go(target, key)
+        page.keyboard.press("Enter")
+
+    def button(name):
+        return page.get_by_role("button", name=name, exact=True)
+
+    def choose(name, letters, value):
+        go(page.locator(f"[name='p.{name}']"))
+        page.keyboard.type(letters)
+        until(page, lambda: page.locator(f"[name='p.{name}']").input_value() == value, f"the keyboard did not choose {value}", 10)
+        page.wait_for_load_state("networkidle")
+
+    press(button("New proceeding"))
+    page.wait_for_load_state("networkidle")
+    choose("court_name", "Sup", "scj")
+    choose("proceeding_type", "Act", "action")
+    for name, value in {"court_location": "Toronto", "first_parties.0": "Synthetic Plaintiff One Inc.", "second_parties.0": "Synthetic Defendant Ltd."}.items():
+        go(page.locator(f"[name='p.{name}']"))
+        page.keyboard.type(value)
+    press(button("Save and start a document"))
+    press(button("Continue"))
+    press(button("Review"))
+    press(button("Create document"))
+    page.locator("#draft-editor").wait_for()
+    desk.document = page.locator("#draft-editor").get_attribute("data-id")
+    editor_ready(page)
+
+    # The editor uses Tab, so F6 and Shift+F6 leave the document.
+    in_document = lambda: page.evaluate("document.activeElement.closest('#draft-canvas') !== null")
+    page.keyboard.press("F6")
+    if not in_document():
+        page.keyboard.press("F6")
+    assert in_document(), "F6 does not go to the document"
+    page.keyboard.press("Tab")
+    assert in_document(), "Tab is not a key of the editor now, so check the words about F6"
+    page.keyboard.press("Control+z")
+    # A save in progress disables the buttons for a moment.
+    until(page, lambda: page.evaluate("!document.body.dataset.busy"), "the save does not end")
+    page.keyboard.press("Shift+F6")
+    expect(page.locator("#draft-apply")).to_be_focused()
+    field = page.locator("[name='p.second_parties.0']")
+    go(field, "Shift+Tab")
+    page.keyboard.press("Control+a")
+    page.keyboard.type("Keyboard Defendant Ltd.")
+    press(page.locator("#draft-apply"))
+    expect(page.locator("#draft-unapplied")).to_be_hidden(timeout=60_000)
+    until(page, lambda: "Keyboard Defendant Ltd." in editor_text(page), "Apply did not change the document")
+    if in_document():
+        page.keyboard.press("Shift+F6")
+    press(page.locator(".draft-menu > summary"))
+    with page.expect_download() as word:
+        press(button("Download Word"))
+    assert "Keyboard Defendant Ltd." in words(Path(word.value.path()).read_bytes())
+    page.keyboard.press("F6")
+    assert in_document()
+    page.keyboard.press("F6")
+    press(page.locator(".tool-strip").get_by_role("button", name="Versions", exact=True))
+    press(page.locator("[data-draft-restore='1']"))
+    expect(page.locator("#draft-message")).to_contain_text("is restored", timeout=60_000)
+    desk.shot(page, "versions")
+
+    page.goto(ORIGIN + "/app/draft")
+    press(page.get_by_role("button", name=re.compile("^Delete: Statement of Claim")))
+    press(button("Delete"))
+    press(page.get_by_text("Deleted items", exact=True))
+    press(page.get_by_role("button", name=re.compile("^Recover: ")))
+    expect(page.get_by_text("The item is recovered.")).to_be_visible()
+
+
+def stored(page):
+    """All that the browser keeps for the app, as text."""
+    return page.evaluate("""async () => {
+      const parts = [JSON.stringify(localStorage), JSON.stringify(sessionStorage), JSON.stringify(history.state), document.cookie];
+      for (const {name} of await indexedDB.databases()) {
+        parts.push('database ' + name);
+        const base = await new Promise((resolve, reject) => { const ask = indexedDB.open(name); ask.onsuccess = () => resolve(ask.result); ask.onerror = reject; });
+        for (const store of base.objectStoreNames) {
+          const read = base.transaction(store).objectStore(store);
+          for (const ask of [read.getAllKeys(), read.getAll()]) {
+            await new Promise((resolve, reject) => { ask.onsuccess = resolve; ask.onerror = reject; });
+            parts.push(JSON.stringify(ask.result));
+          }
+        }
+        base.close();
+      }
+      for (const name of await caches.keys()) {
+        const cache = await caches.open(name);
+        for (const request of await cache.keys()) { parts.push(request.url, await (await cache.match(request)).text()); }
+      }
+      return parts.join('\\n');
+    }""")
+
+
+def nothing_stays(desk):
+    """No client text, party, or ID is in browser storage, a cache or an address."""
+    private = re.compile(r"Synth[eé]ti|Defendant Ltd|SYN-0001|(?:FIRST|SECOND|THIRD)(?:EDIT|FAULT)|BOTEXT|ADATEXT|MYWORDS|" + (desk.document or "no-id"))
+    for context in desk.browser.contexts:
+        for page in context.pages:
+            if page.url.startswith(ORIGIN):
+                found = private.search(stored(page))
+                assert not found, f"the browser keeps {found[0]!r}"
+    for address in desk.addresses:
+        # A blob or data address is only in the memory of the tab.
+        if address.startswith(ORIGIN):
+            found = private.search(address) or re.search(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", address)
+            assert not found, f"an address has {found[0]!r}: {address}"
+
+
 PARTS = {
+    "people": people, "documents": documents, "faults": faults, "keyboard": keyboard,
     "edit": edit, "outline": outline, "research": research, "restore": restore, "session": session, "conflict": conflict, "without-editor": without_editor,
     **{f"looks-{size[0]}": lambda desk, size=size: looks(desk, size) for size in SIZES},
 }
@@ -513,9 +831,10 @@ def run(part, args):
                 browser = playwright.chromium.launch(executable_path=args.chromium, args=[
                     "--no-sandbox", "--ignore-certificate-errors", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
                     "--ignore-gpu-blocklist", f"--host-resolver-rules=MAP {HOST}:443 127.0.0.1:{port}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
-                desk = Desk(browser, args.evidence, part)
+                desk = Desk(browser, args.evidence, part, app_port)
                 try:
                     PARTS[part](desk)
+                    nothing_stays(desk)
                 except Exception:
                     for number, page in enumerate(page for context in browser.contexts for page in context.pages):
                         desk.shot(page, f"failed-{number}")
@@ -523,9 +842,8 @@ def run(part, args):
                 browser.close()
             outside = [a for a in desk.addresses if not a.startswith((ORIGIN, "data:", "blob:"))]
             assert not outside, f"requests to other places: {outside}"
-            assert not any(desk.document in a for a in desk.addresses), "an address has a document ID"
-            # A refused save answers 401 or 409, and the browser reports each one.
-            unexpected = [p for p in desk.problems if not re.search(r"status of (401|409).*/app/draft/api/", p)]
+            refusals = "|".join(map(str, desk.refusals))
+            unexpected = [p for p in desk.problems if not re.search(rf"status of ({refusals}).*/app/", p)]
             assert not unexpected, "\n".join(unexpected)
         except Exception:
             print(f"FAILED - {part}", flush=True)

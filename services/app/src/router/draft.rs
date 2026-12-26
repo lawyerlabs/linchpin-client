@@ -269,6 +269,17 @@ struct Owner {
     display_name: String,
 }
 
+/// What the Draft service says about a person: whose documents they can open, and the licence.
+#[derive(Deserialize)]
+struct Access {
+    owners: Vec<Owner>,
+    licence_active: bool,
+}
+
+async fn access(draft: &Arc<DraftState>, token: &str, person: &str) -> Result<Access, Fail> {
+    call(draft, token, "owners", &json!({"caller": person})).await
+}
+
 /// An admitted person, with everything a page needs.
 struct Staff {
     draft: Arc<DraftState>,
@@ -307,14 +318,9 @@ impl Staff {
             AuthError::Denied => refuse(&shell, StatusCode::FORBIDDEN, NO_ACCESS),
             _ => stop(disconnected()),
         })?;
-        #[derive(Deserialize)]
-        struct Wire {
-            owners: Vec<Owner>,
-            licence_active: bool,
-        }
         let tag = session_tag(&session);
-        let wire: Wire = match call(&draft, &token, "owners", &json!({"caller": person})).await {
-            Ok(wire) => wire,
+        let access = match access(&draft, &token, &person).await {
+            Ok(access) => access,
             Err(fail) => {
                 draft.set_menu(&tag, fail.is("not_authorized").then_some(false));
                 let (status, words) = fail.explain(&draft, None);
@@ -332,8 +338,8 @@ impl Staff {
             shell,
             token,
             person,
-            owners: wire.owners,
-            active: wire.licence_active,
+            owners: access.owners,
+            active: access.licence_active,
         })
     }
 

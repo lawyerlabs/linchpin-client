@@ -8,7 +8,7 @@ use super::super::plugin_pages::Client;
 use super::super::{AppState, AuthError, api_error, exact_origin, host_ok, html_escape, media_type_is, misdirected, page, session_cookie};
 use super::form::{self, Entered, Step, View};
 use super::research::{self, Source, sources};
-use super::{Draft, ENTER, EXPIRED, Fail, Page, Staff, Stop, call, call_raw, delegate, hidden, titled, valid_id, when};
+use super::{Draft, ENTER, EXPIRED, Fail, Page, Staff, Stop, access, call, call_raw, delegate, hidden, titled, valid_id, when};
 use crate::draft::DraftState;
 use axum::{
     Form,
@@ -218,7 +218,8 @@ fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>, researc
          <details data-product-tab data-panel-id=\"outline\"><summary>Outline</summary><div id=\"draft-outline\"><p id=\"draft-outline-state\" role=\"status\">The outline needs the editor.</p>\
          <ul id=\"draft-headings\" class=\"draft-outline\"></ul></div></details></section>\
          <section class=\"product-preview\" aria-label=\"Document\">\
-         <header class=\"product-taskbar\"><div><h1>{title}</h1><p>{kind}{incomplete}</p><p id=\"draft-state\" role=\"status\">{state}</p></div><div class=\"draft-actions\">{edit}{files}</div></header>\
+         <header class=\"product-taskbar\"><div><h1>{title}</h1><p>{kind}{incomplete}</p><p id=\"draft-state\" role=\"status\">{state}</p>\
+         <p class=\"draft-keys\">Keyboard: F6 goes from the document to the panels. Shift+F6 goes to these buttons.</p></div><div class=\"draft-actions\">{edit}{files}</div></header>\
          <div id=\"draft-message\" class=\"draft-message\" role=\"alert\" tabindex=\"-1\" hidden></div>\
          <div id=\"draft-unapplied\" class=\"draft-message\" hidden><p><strong>You changed details that are not in the document yet.</strong> Apply puts them in. It also clears the Undo history.</p>\
          <p><button type=\"button\" id=\"draft-discard\">Undo the changes to the details</button></p></div>\
@@ -245,7 +246,7 @@ fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>, researc
         shared = panels.shared,
         details = panels.details,
         sources = sources(&open.sources),
-        research = if research { research::TAB } else { "" },
+        research = if research && staff.active { research::TAB } else { "" },
         versions = versions(&document.versions, &document.saved, read_only),
         title = html_escape(titled(&document.title)),
         kind = html_escape(&kind),
@@ -387,6 +388,7 @@ fn failed(draft: &DraftState, document: Option<&Document>, fail: &Fail) -> Respo
 struct Call {
     draft: Arc<DraftState>,
     token: String,
+    person: String,
     plugins: Option<Client>,
 }
 
@@ -413,7 +415,7 @@ async fn admit(s: &AppState, headers: &HeaderMap) -> Result<Call, Box<Response>>
     if named != Some(person_tag(&person).as_str()) {
         return refuse(StatusCode::FORBIDDEN, "other_person");
     }
-    Ok(Call { draft, token, plugins: Client::new(s, session) })
+    Ok(Call { draft, token, person, plugins: Client::new(s, session) })
 }
 
 pub(super) async fn api(State(s): State<AppState>, Path(name): Path<String>, headers: HeaderMap, body: Bytes) -> Response {
@@ -450,6 +452,12 @@ pub(super) async fn api(State(s): State<AppState>, Path(name): Path<String>, hea
 /// Reads the research plugins, or sends the typed words to one of them.
 async fn research_call(caller: &Call, run: bool, body: &Bytes) -> Response {
     let Some(plugins) = &caller.plugins else { return api_error(StatusCode::NOT_FOUND, "not_found") };
+    // Only the Draft service knows who has access and if the licence is active.
+    match access(&caller.draft, &caller.token, &caller.person).await {
+        Ok(access) if access.licence_active => {}
+        Ok(_) => return answer(StatusCode::FORBIDDEN, &json!({"error": "licence_inactive", "message": EXPIRED})),
+        Err(fail) => return failed(&caller.draft, None, &fail),
+    }
     if !run {
         return answer(StatusCode::OK, &json!({"html": research::pane(plugins).await}));
     }

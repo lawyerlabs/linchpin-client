@@ -626,7 +626,9 @@ fn document_export(service: &Service, token: &Secret, body: ExportDocument) -> O
     };
     let op = Op::DocumentExport;
     let (first, owner) = service.admit_record(token, AuditKind::Draft, op, &body.id)?;
-    let person = service.admit_plugin(&first, Licence::NotNeeded)?;
+    // A firm can always download its documents. A hand-off to Share needs the licence.
+    let licence = if matches!(body.format, Format::Word | Format::Pdf) { Licence::NotNeeded } else { Licence::Needed };
+    let person = service.admit_plugin(&first, licence)?;
     let saved = service.store().export_file(&body.id, body.revision, body.version);
     // The store is not locked here. The PDF comes from the editor, which leaves out the prompts too.
     let docx = if file { saved.and_then(|docx| service.apply.without_prompts(docx)) } else { saved };

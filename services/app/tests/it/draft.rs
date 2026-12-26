@@ -21,6 +21,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const BO: &str = "22222222222222222222222222222222";
+/// The session of Bo in the browser test. Each other test has one session.
+const BO_SESSION: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const TITLE: &str = "Synthetic Plaintiff One Inc.";
 const FORM: &str = "application/x-www-form-urlencoded";
 const JSON: &str = "application/json";
@@ -41,9 +43,23 @@ struct Fake(Arc<Mutex<World>>);
 
 impl DraftExchange for Fake {
     fn delegate(&self, session: Secret) -> AuthResult<(Secret, String)> {
-        assert_eq!(session.expose(), SESSION);
-        let person = self.0.lock().unwrap().person.map_err(|error| error())?;
+        let mut person = self.0.lock().unwrap().person.map_err(|error| error())?;
+        if session.expose() == BO_SESSION {
+            person = BO;
+        } else {
+            assert_eq!(session.expose(), SESSION);
+        }
         Ok((Secret::from_string(person.repeat(2)), person.to_owned()))
+    }
+}
+
+/// The browser test stops Auth for every page, not only for Draft.
+impl Exchange for Fake {
+    fn exchange(&self, session: Secret) -> AuthResult<()> {
+        self.delegate(session).map(|_| ())
+    }
+    fn exchange_identity(&self, session: Secret) -> AuthResult<(String, bool)> {
+        self.delegate(session).map(|(_, person)| (person, false))
     }
 }
 
@@ -495,6 +511,11 @@ async fn an_expired_licence_leaves_read_download_delete_and_recover() {
     desk.post("/app/draft/new", &start).await.says(403, words);
     desk.post("/app/draft/proceeding", &[("owner", ADA)]).await.says(403, words);
     desk.api("copy", &tag, JSON, json!({"id": id, "revision": 1, "docx": "UEs="}).to_string()).await.says(403, "licence_inactive");
+    let export = async |format: &str| desk.api("export", &tag, JSON, json!({"id": id, "revision": 1, "format": format}).to_string()).await;
+    export("pdf").await.says(200, "\"revision\"");
+    for format in ["share_word", "share_pdf"] {
+        export(format).await.says(403, "licence_inactive");
+    }
     let item = [("kind", "document"), ("id", id.as_str()), ("owner", ADA)];
     let confirm = hidden(desk.post("/app/draft/delete", &item[..2]).await.text(), "confirm");
     desk.post("/app/draft/delete/confirm", &[&item[..], &[("confirm", &confirm)]].concat()).await.says(200, "The item is deleted.");
@@ -696,6 +717,17 @@ async fn research_sends_only_the_typed_words_and_offers_citations_with_approved_
     assert!(html.contains("<br>Citation: Synthetic One v. &quot;Two&quot;, 2099 ONSC 1 (CanLII) <button"), "{html}");
     assert!(html.contains("data-research-insert=\"2098 ONSC 2\" data-url=\"https://www.example.org/two\" data-name=\"Demo source\" data-fetched=\"2026-12-23T10:00:00Z\""), "{html}");
     assert_eq!(html.matches("data-research-insert").count(), 2, "only an approved link makes a citation: {html}");
+
+    // A tab that was open when the licence ended or the access stopped sends nothing.
+    for (state, code) in [(EXPIRED, "licence_inactive"), (NO_ACCESS, "not_authorized")] {
+        desk.world().plugin = state;
+        run(search(&revision, "find")).await.says(403, code);
+        desk.api("research", &tag, JSON, "{}".to_owned()).await.says(403, code);
+    }
+    assert_eq!(plugin.backend.requests().len(), 1);
+    desk.world().plugin = EXPIRED;
+    assert!(!desk.post("/app/draft/open", &[("id", data(&page, "id"))]).await.text().contains("<summary>Research</summary>"));
+    desk.world().plugin = ACTIVE;
     assert!(!html.contains("evil.example"));
 
     // A request has no place for a document, and a refused one goes nowhere.
@@ -823,7 +855,25 @@ async fn serve_the_browser_test() {
     };
     let plugin = super::plugin_pages::Desk::ready_with(&research_manifest()).await;
     plugin.backend.answer(200, &research_card());
-    let state = AppState { draft: Some(desk.draft.clone()), share: Some(Arc::new(share)), ..plugin.state(make_staff_state()) };
+    let bridge = Arc::new(Fake(desk.world.clone()));
+    let state = AppState { bridge, draft: Some(desk.draft.clone()), share: Some(Arc::new(share)), ..plugin.state(make_staff_state()) };
+    // The script changes the world with these addresses. The app does not have them.
+    let world = desk.world.clone();
+    let change = move |axum::extract::Path(change): axum::extract::Path<String>| async move {
+        let mut world = world.lock().unwrap();
+        match change.as_str() {
+            "auth-stopped" => world.person = Err(|| AuthError::Unavailable),
+            "auth-running" => world.person = Ok(ADA),
+            "linked" => world.linked = true,
+            "not-linked" => world.linked = false,
+            "licence-expired" => world.plugin = EXPIRED,
+            "licence-active" => world.plugin = ACTIVE,
+            "no-access" => world.plugin = NO_ACCESS,
+            _ => return StatusCode::NOT_FOUND,
+        }
+        StatusCode::OK
+    };
+    let app = axum::Router::new().route("/browser-test/{change}", axum::routing::post(change)).fallback_service(routes(state));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", set("DRAFT_BROWSER_PORT").parse::<u16>().unwrap())).await.unwrap();
-    axum::serve(listener, routes(state)).await.unwrap();
+    axum::serve(listener, app).await.unwrap();
 }
