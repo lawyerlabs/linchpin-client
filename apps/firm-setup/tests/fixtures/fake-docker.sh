@@ -62,6 +62,7 @@ case "$*" in
       echo broken >plugins-vault-key/written-by-new-release
       rm -r plugins-state/receipt
       echo broken >draft-state/key
+      if [ -e mail-config ]; then echo broken >mail-config/mail.json; fi
       if [ -e share-state ]; then echo broken >share-state/share.sqlite; fi
       exit 1
     fi

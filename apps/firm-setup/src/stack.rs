@@ -77,11 +77,14 @@ const INIT: &str = "init";
 const REQUIRED: [&str; 4] = ["app", "auth", "plugins", "draft"];
 /// A firm can have a stack without Share. If the service is in the stack, it must also be healthy.
 const SHARE: &str = "share";
+/// The mail setting, which only `auth` can change. Its copy is separate from the copy of the auth data.
+const MAIL: (&str, &str) = ("auth", "/instance/mail");
 /// The data that a rollback restores. The Draft data includes the key of the documents, because
 /// they cannot be read without it.
-const DATA: [(&str, &str); 5] = [
+const DATA: [(&str, &str); 6] = [
     ("app", "/instance/app-state"),
     ("auth", "/instance/state"),
+    MAIL,
     (SHARE, "/instance/share-state"),
     ("plugins", "/instance/state"),
     ("draft", "/instance/state"),
@@ -951,7 +954,8 @@ struct DraftState {
     state_dir: PathBuf,
 }
 
-/// The data that a rollback restores, as service names and folders on this computer.
+/// The data that a rollback restores, as names in the copy and folders on this computer. The name is
+/// the service, or `mail` for the mail setting.
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct Data {
     project: String,
@@ -1066,7 +1070,8 @@ impl Project {
     /// rollback would not restore it.
     fn data(&self) -> Result<Data, Error> {
         let mut folders = Vec::new();
-        for (name, _) in DATA {
+        // `auth` has two of these folders.
+        for (name, _) in DATA.into_iter().filter(|place| *place != MAIL) {
             for volume in self.services.get(name).map(|service| service.volumes.as_slice()).unwrap_or_default() {
                 let place = (name, volume.target.as_str());
                 // The service reads this mount in place of the file or folder that is copied.
@@ -1083,7 +1088,8 @@ impl Project {
                 // A Docker volume can be a part or a second name of other data.
                 let folder = if volume.kind == "bind" { Path::new(&volume.source).canonicalize().ok() } else { None };
                 let folder = folder.as_deref().and_then(Path::to_str).filter(|folder| !folder.contains(','));
-                folders.push((name.to_owned(), folder.ok_or(Error::Stack("the data of a service is not in a folder"))?.to_owned()));
+                let copy = if place == MAIL { "mail" } else { name };
+                folders.push((copy.to_owned(), folder.ok_or(Error::Stack("the data of a service is not in a folder"))?.to_owned()));
             }
         }
         let share = self.services.contains_key(SHARE).then_some(SHARE);
