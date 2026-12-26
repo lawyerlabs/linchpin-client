@@ -168,12 +168,17 @@ All new code goes in `services/app/`, outside `ee/` (ADR 0024 decision 8).
    service answered with a recipient list.
 5. **Fault.** The submission holds `recipients_mismatch` or `filing_failed`, and
    the number of filing attempts that failed in a row. Older records have neither.
+6. **Copies to send.** The submission holds `copies_pending`. The write that
+   moves a request to `filed` sets it. The poller clears it when each person has
+   a `completed_copy` entry. A request filed by an earlier version does not have
+   it.
 
 ### Background poller
 
 One task in `linchpin-app`, beside the draft sweep.
 
-- It reads submissions in `outcome_unknown`, `in_progress` and `completed`.
+- It reads submissions in `outcome_unknown`, `in_progress` and `completed`, and
+  `filed` submissions with `copies_pending`.
 - Interval: 90 to 150 seconds, chosen for each cycle. It does not back off after a
   hosted failure. One request at a time per firm stack.
 - `outcome_unknown`: it calls the existing status read. It moves the request
@@ -186,7 +191,11 @@ One task in `linchpin-app`, beside the draft sweep.
   - on envelope `completed`, it moves the request to `completed`;
   - on `declined`, `expired` or `cancelled`, it closes the request and sends
     the notice to the owner.
-- `completed`: it files the record, then sends the completed copies.
+- `completed`: it files the record, moves the request to `filed` with
+  `copies_pending`, then sends the completed copies.
+- `filed` with `copies_pending`: it sends each completed copy that has no ledger
+  entry, with the signed PDF from the filed record. See
+  [Completed copies](#completed-copies).
 
 **Authority.** The poller has no session and makes no Auth check. It may only:
 read hosted state for an accepted request; send an invitation or a completed
@@ -242,6 +251,20 @@ The completed-copy template and owner-notice templates are English, with
 English as the translation key. The firm's invitation subject and message
 settings do not apply to them.
 
+### Completed copies
+
+- A stop loses no copy: the next poll sends each copy that has no entry. It does
+  not file the record again.
+- A copy that has an entry is never sent again by the poller. This includes an
+  entry with no result, which a stop during a send leaves.
+- If the filed record is missing or cannot be read, the poller sends no copy and
+  clears `copies_pending`.
+- **Older requests.** A request filed by an earlier version has no
+  `copies_pending`, so the poller sends it no mail. If a person there has no
+  accepted copy, staff see `copy_not_sent` and decide.
+- **Restored records.** A backup has filed records, but no drafts and no ledger.
+  The poller works only from drafts, so a restored record causes no mail.
+
 ### Filed records
 
 - A record is stored under `<state_dir>/records/<request_id>/`:
@@ -261,6 +284,8 @@ settings do not apply to them.
   `signed_at`. Linchpin does not rewrite it.
 - Limit: 16 MiB per artifact.
 - When `meta.bin` is written, the request moves to `filed`. The draft file stays.
+  If a stop comes between these two steps, the next poll keeps the written record
+  and only moves the request.
 - No automatic expiry. A delete removes the directory and writes an audit line
   with owner, actor and request ID.
 - The provider copy is not deleted by Linchpin. The guided setup's manual backup
@@ -318,6 +343,7 @@ same-origin, CSRF, `no-store` and body-limit rules:
     {"slot": 1, "name": "…", "email": "…", "state": "pending", "signed_at": null, "invitation": "uncertain"}
   ],
   "completed_copies": "pending",
+  "unsent_copies": [],
   "record_id": null,
   "attention": null
 }
@@ -330,6 +356,7 @@ with the next step for staff.
 |---|---|---|
 | `recipients_mismatch` | The hosted recipient list differs from the Send snapshot | A later check matches |
 | `filing_failed` | 3 filing attempts in a row did not finish | The record is filed |
+| `copy_not_sent` | The request is `filed`, and a completed copy is `failed` or `uncertain`, or the poller will not send one that has no accepted result. `unsent_copies` names the people | Each of those copies is `accepted` |
 | `hosted_unavailable` | No stored fault, and the last successful check is more than 30 minutes old | A check succeeds |
 
 ## Hosted API contract
@@ -388,6 +415,8 @@ send. The hosted service already validates and records them.
 | Hosted service down during a poll | Try again at the next cycle; keep the state; show `hosted_unavailable` after 30 minutes without a successful check |
 | Restart during a poll | Next poll repeats the read; ledger reservations stop repeat mail |
 | Restart between artifact writes | Filing runs again; same bytes; `meta.bin` last |
+| Stop after filing, before or between completed copies | The next poll sends the copies with no entry |
+| Stop during the send of a completed copy | Not sent again; show `copy_not_sent` |
 | Artifact hash mismatch | Do not file; retry at the next poll; after 3 failed attempts show `filing_failed` |
 | Other filing failure (artifact read or record write) | The same as a hash mismatch |
 | Hosted recipient list differs from the snapshot | Send nothing; file nothing from this check; write a log line; show `recipients_mismatch`; refuse a manual invitation resend (`409 recipients_mismatch`) |
@@ -429,6 +458,7 @@ Through the highest available seam, with relational assertions (rule 28):
     signer is `signed`, and once only across a restart;
   - `not_your_turn` is not counted as a failure;
   - completion files three artifacts, then sends completed copies once each;
+  - after a stop, only the completed copies with no entry are sent;
   - a hash mismatch files nothing;
   - a recipient mismatch sends nothing;
   - decline and expiry send one notice to the owner and no more invitations;

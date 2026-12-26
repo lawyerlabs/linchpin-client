@@ -197,6 +197,11 @@ pub fn lifecycle_text(value: &serde_json::Value) -> Option<String> {
     if let Some(attention) = lifecycle.get("attention").and_then(serde_json::Value::as_str) {
         lines.push(format!("Needs attention: {}", attention_message(attention)));
     }
+    let unsent: Vec<&str> =
+        lifecycle.get("unsent_copies").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
+    if !unsent.is_empty() {
+        lines.push(format!("Signed copy not confirmed for: {}", unsent.join(", ")));
+    }
     Some(lines.join("\n"))
 }
 
@@ -208,6 +213,9 @@ fn attention_message(code: &str) -> &'static str {
         }
         "filing_failed" => {
             "Everyone has signed, but the app could not file the signed documents. The app keeps trying. Do not send the request again. If this message stays for more than one hour, tell your administrator."
+        }
+        "copy_not_sent" => {
+            "The signed documents are filed, but the app cannot confirm that each person got the signed copy by email. The app does not send these copies again. Ask each person listed below. If a person did not get it, download the signed document from Filed records and send it to them. For the owner, you can also use Send completed copy again. If you cannot do this, tell your administrator."
         }
         "hosted_unavailable" => {
             "The app could not check this request with the signing service for more than 30 minutes. The signer states can be out of date. Check again later. If this message stays, tell your administrator."
@@ -336,7 +344,7 @@ mod tests {
             let value = serde_json::json!({"lifecycle": {"state": "completed", "signers": [], "attention": code}});
             lifecycle_text(&value).unwrap_or_default()
         };
-        let messages = ["recipients_mismatch", "filing_failed", "hosted_unavailable"].map(|code| {
+        let messages = ["recipients_mismatch", "filing_failed", "copy_not_sent", "hosted_unavailable"].map(|code| {
             let message = text(code);
             assert!(!message.contains(code) && message.contains("administrator"), "{message}");
             message

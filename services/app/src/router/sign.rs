@@ -828,27 +828,16 @@ pub(crate) fn lifecycle(id: &str, sub: &Submission) -> serde_json::Value {
         })
         .collect();
     let copies_done = snapshot.is_some_and(|s| {
-        let mut targets: Vec<crate::sign_drafts::LedgerSlot> = (0..s.signers.len()).map(|i| crate::sign_drafts::LedgerSlot::Index(i as u8)).collect();
-        targets.push(crate::sign_drafts::LedgerSlot::Owner);
-        if s.sender_mailbox != s.owner_mailbox {
-            targets.push(crate::sign_drafts::LedgerSlot::Sender);
-        }
-        !targets.is_empty()
-            && targets.iter().all(|slot| {
-                sub.ledger.iter().any(|e| {
-                    e.kind == crate::sign_drafts::LedgerKind::CompletedCopy
-                        && e.slot == *slot
-                        && e.outcome == Some(crate::sign_drafts::LedgerOutcome::Accepted)
-                })
-            })
+        s.copy_targets().iter().all(|t| sub.completed_copy(t.slot).is_some_and(|e| e.outcome == Some(crate::sign_drafts::LedgerOutcome::Accepted)))
     });
+    let unsent: Vec<String> = sub.unsent_copies().iter().map(|t| format!("{} <{}>", t.name, t.mailbox)).collect();
     // A stored fault says more than the age of the last check, so it comes first.
     let open = matches!(sub.status, SubmissionStatus::Accepted | SubmissionStatus::InProgress | SubmissionStatus::Completed);
     let fault = sub.fault.filter(|_| open).map(|f| match f {
         crate::sign_drafts::PollFault::RecipientsMismatch => "recipients_mismatch",
         crate::sign_drafts::PollFault::FilingFailed => "filing_failed",
     });
-    let attention = fault.or_else(|| {
+    let attention = fault.or((!unsent.is_empty()).then_some("copy_not_sent")).or_else(|| {
         (matches!(sub.status, SubmissionStatus::InProgress | SubmissionStatus::Completed)
             && sub.last_checked_at.is_some_and(|t| t + chrono::Duration::minutes(30) < now_utc()))
         .then_some("hosted_unavailable")
@@ -868,6 +857,7 @@ pub(crate) fn lifecycle(id: &str, sub: &Submission) -> serde_json::Value {
         "checked_at": sub.last_checked_at.map(|t| t.to_rfc3339()),
         "signers": signers,
         "completed_copies": if copies_done { "done" } else { "pending" },
+        "unsent_copies": unsent,
         "record_id": (sub.status == SubmissionStatus::Filed).then(|| id.to_string()),
         "attention": attention,
     })
@@ -1384,6 +1374,7 @@ mod tests {
             last_checked_at: Some(chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap()),
             fault: None,
             filing_failures: 0,
+            copies_pending: false,
         }
     }
 
