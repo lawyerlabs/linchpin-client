@@ -353,13 +353,7 @@ fn host_ok(headers: &HeaderMap, expected: &str) -> bool {
     v.to_str().map(|s| s == expected).unwrap_or(false)
 }
 
-/// A browser always sends `Origin` on a cross-site POST. When present it must
-/// be this deployment.
-fn origin_ok(headers: &HeaderMap, host: &str) -> bool {
-    headers.get(header::ORIGIN).is_none_or(|o| o.to_str().is_ok_and(|o| o == format!("https://{host}")))
-}
-
-/// POST API requests require exactly one same-origin `Origin` value.
+/// Every POST requires exactly one same-origin `Origin` value.
 fn exact_origin(headers: &HeaderMap, host: &str) -> bool {
     let mut values = headers.get_all(header::ORIGIN).iter();
     let Some(value) = values.next() else { return false };
@@ -799,8 +793,7 @@ fn share_front(s: &AppState, headers: &HeaderMap, mutating: bool) -> Result<(Arc
     if !host_ok(headers, &s.expected_hostname) {
         return Err(Box::new(misdirected()));
     }
-    let origin_ok = if mutating { exact_origin(headers, &s.expected_hostname) } else { origin_ok(headers, &s.expected_hostname) };
-    if !origin_ok {
+    if (mutating || headers.contains_key(header::ORIGIN)) && !exact_origin(headers, &s.expected_hostname) {
         return Err(Box::new(api_error(StatusCode::FORBIDDEN, "forbidden_origin")));
     }
     let Some(session) = session_cookie(headers) else { return Err(Box::new(api_error(StatusCode::UNAUTHORIZED, "signed_out"))) };
@@ -1316,7 +1309,7 @@ async fn activate(State(s): State<AppState>, Path(product): Path<String>, header
         Ok(t) => t,
         Err(r) => return *r,
     };
-    if !origin_ok(&headers, &s.expected_hostname) {
+    if !exact_origin(&headers, &s.expected_hostname) {
         return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
     }
     let target = match product.as_str() {
@@ -1384,7 +1377,7 @@ async fn licence_action(
         Ok(t) => t,
         Err(r) => return *r,
     };
-    if !origin_ok(&headers, &s.expected_hostname) {
+    if !exact_origin(&headers, &s.expected_hostname) {
         return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
     }
     let view = page_state(&s, &headers).await;
@@ -1548,7 +1541,7 @@ async fn firm_name(State(s): State<AppState>, headers: HeaderMap, Form(form): Fo
         Ok(t) => t,
         Err(r) => return *r,
     };
-    if !origin_ok(&headers, &s.expected_hostname) {
+    if !exact_origin(&headers, &s.expected_hostname) {
         return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
     }
     let firm = read_firm_name(&s).await;
@@ -1582,7 +1575,7 @@ async fn firm_name_confirm(State(s): State<AppState>, headers: HeaderMap, Form(f
         Ok(t) => t,
         Err(r) => return *r,
     };
-    if !origin_ok(&headers, &s.expected_hostname) {
+    if !exact_origin(&headers, &s.expected_hostname) {
         return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
     }
     let firm = read_firm_name(&s).await;
@@ -1642,7 +1635,7 @@ async fn invite_review(State(s): State<AppState>, headers: HeaderMap, Form(form)
         Ok(t) => t,
         Err(r) => return *r,
     };
-    if !origin_ok(&headers, &s.expected_hostname) {
+    if !exact_origin(&headers, &s.expected_hostname) {
         return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
     }
     if s.firm_settings.is_none() {
@@ -1685,7 +1678,7 @@ async fn invite_confirm(State(s): State<AppState>, headers: HeaderMap, Form(form
         Ok(t) => t,
         Err(r) => return *r,
     };
-    if !origin_ok(&headers, &s.expected_hostname) {
+    if !exact_origin(&headers, &s.expected_hostname) {
         return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
     }
     let Some(store) = s.firm_settings.clone() else {
@@ -1709,7 +1702,7 @@ async fn invite_reset(State(s): State<AppState>, headers: HeaderMap) -> Response
         Ok(t) => t,
         Err(r) => return *r,
     };
-    if !origin_ok(&headers, &s.expected_hostname) {
+    if !exact_origin(&headers, &s.expected_hostname) {
         return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
     }
     if s.firm_settings.is_none() {
@@ -1736,7 +1729,7 @@ async fn invite_reset_confirm(State(s): State<AppState>, headers: HeaderMap, For
         Ok(t) => t,
         Err(r) => return *r,
     };
-    if !origin_ok(&headers, &s.expected_hostname) {
+    if !exact_origin(&headers, &s.expected_hostname) {
         return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
     }
     let Some(store) = s.firm_settings.clone() else {
