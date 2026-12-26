@@ -200,9 +200,11 @@ fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>) -> Resp
          <p>Then come back here. Sign in as the same person.</p>\
          <p><button type=\"button\" id=\"draft-unlock\">I signed in</button></p><p id=\"draft-locked-state\" role=\"status\"></p></section>\
          <form id=\"draft-fields\" autocomplete=\"off\" novalidate>{ENTER}{id_field}{template_field}{template_version_field}\
-         <div class=\"product-grid\" data-workspace-name=\"Shared details\">\
-         <section class=\"product-panel product-workspace\" data-panel-name=\"Shared details\" aria-label=\"Shared details\" data-product-tabs=\"draft-workspace\"><h2>Shared details</h2>\
-         <details open data-product-tab><summary>Shared details</summary><div id=\"draft-shared\">{shared}</div></details></section>\
+         <div class=\"product-grid\" data-workspace-name=\"Workspace\">\
+         <section class=\"product-panel product-workspace\" data-panel-name=\"Workspace\" aria-label=\"Workspace\" data-product-tabs=\"draft-workspace\"><h2>Workspace</h2>\
+         <details open data-product-tab><summary>Shared details</summary><div id=\"draft-shared\">{shared}</div></details>\
+         <details data-product-tab data-panel-id=\"outline\"><summary>Outline</summary><div id=\"draft-outline\"><p id=\"draft-outline-state\" role=\"status\">The outline needs the editor.</p>\
+         <ul id=\"draft-headings\" class=\"draft-outline\"></ul></div></details></section>\
          <section class=\"product-preview\" aria-label=\"Document\">\
          <header class=\"product-taskbar\"><div><h1>{title}</h1><p>{kind}{incomplete}</p><p id=\"draft-state\" role=\"status\">{state}</p></div><div class=\"draft-actions\">{edit}{files}</div></header>\
          <div id=\"draft-message\" class=\"draft-message\" role=\"alert\" tabindex=\"-1\" hidden></div>\
@@ -217,7 +219,8 @@ fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>) -> Resp
          <div id=\"draft-canvas\"><p id=\"draft-loading\">Loading the editor. The first time can take a minute.</p><canvas id=\"wordcraft_canvas\" data-host=\"page\"></canvas></div></section>\
          <section class=\"product-panel product-tools\" data-panel-name=\"Document details\" aria-label=\"Document details\" data-product-tabs=\"draft-tools\"><h2>Document details</h2>\
          <details open data-product-tab><summary>Details</summary><div id=\"draft-details\">{details}</div></details>\
-         <details data-product-tab><summary>Versions</summary><div id=\"draft-versions\">{versions}</div></details></section>\
+         <details data-product-tab><summary>Versions</summary><div id=\"draft-versions\">{versions}</div></details>\
+         <details data-product-tab><summary>Ask Assistant</summary><p>Ask Assistant is not available yet. Nothing from this document goes to an assistant.</p></details></section>\
          </div></form></div><script type=\"module\" src=\"/app/draft/page.js\"></script>",
         person = person_tag(&staff.person),
         id = html_escape(&document.id),

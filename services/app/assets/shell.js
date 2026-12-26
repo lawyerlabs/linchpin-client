@@ -132,6 +132,8 @@
     'Shared details': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
     Details: 'M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6',
     Versions: 'M12 7v5l3 2M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5',
+    Outline: 'M4 6h16M8 12h12M12 18h8',
+    'Ask Assistant': 'M4 4h16v12H10l-6 5z',
     'Share setup': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1'
   };
   function railIcon(button, glyph) {

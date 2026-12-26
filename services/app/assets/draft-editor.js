@@ -218,6 +218,71 @@ async function startEditor() {
   ready = true;
 }
 
+// ── outline ──────────────────────────────────────────────────────────────────
+
+let headings = [];        // the headings on the page
+const MAX_BLOCKS = 2000;  // the editor describes no more than this
+
+// The words of each heading, its level, and its place among the parts of the document.
+async function readHeadings() {
+  const {blocks} = await window.wordcraft.docInspect();
+  const found = blocks.flatMap((block) => {
+    const level = /^Heading ?([1-9])$/.exec(block.style || '');
+    const words = (block.text || '').replace(/\s+/g, ' ').trim();
+    return block.type === 'paragraph' && level && words ? [{words, level: Math.min(Number(level[1]), 3), block: block.index}] : [];
+  });
+  return {found, complete: blocks.length < MAX_BLOCKS};
+}
+
+async function outline() {
+  if (!ready || !opened) { return; }
+  let now;
+  try { now = await readHeadings(); } catch (_) { setText(byId('draft-outline-state'), 'The outline cannot be read now.'); return; }
+  const list = byId('draft-headings');
+  const same = now.found.length === headings.length && now.found.every((h, i) => h.words === headings[i].words && h.level === headings[i].level);
+  headings = now.found;
+  setText(byId('draft-outline-state'), !headings.length ? 'This document has no headings.' : now.complete ? '' : 'This document is long. The outline shows only its first part.');
+  if (same) { return; }
+  // The keyboard focus stays at the same place in the list.
+  const focus = Array.from(list.querySelectorAll('button')).indexOf(document.activeElement);
+  list.replaceChildren(...headings.map((heading) => {
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    item.dataset.level = String(heading.level);
+    button.type = 'button';
+    button.textContent = heading.words;
+    item.append(button);
+    return item;
+  }));
+  if (focus >= 0) {
+    const buttons = list.querySelectorAll('button');
+    (buttons[Math.min(focus, buttons.length - 1)] || byId('draft-workspace-outline-tab')).focus();
+  }
+}
+
+// The text can have changed after the list was made, so this finds the heading again.
+async function goTo(number) {
+  const wanted = headings[number];
+  await outline();
+  const same = headings.filter((h) => h.words === wanted.words);
+  if (!same.length) { message('That heading is not in the document now.'); return; }
+  const target = same.reduce((a, b) => Math.abs(b.block - wanted.block) < Math.abs(a.block - wanted.block) ? b : a).block;
+  // The editor counts paragraphs, and a table before the heading has many. Each step comes closer.
+  let paragraph = target + 1;
+  for (let step = 0; step < 50; step += 1) {
+    const {focus} = await window.wordcraft.execute('edit.goto', {paragraph});
+    if (focus.path[0] === target) {
+      // On a phone the open panel pushes the document off the screen.
+      if (matchMedia('(max-width: 700px)').matches) { root.querySelector('.product-workspace .product-panel-heading button').click(); }
+      canvas.focus();
+      canvas.scrollIntoView({block: 'nearest'});
+      return;
+    }
+    paragraph += target - focus.path[0];
+  }
+  throw new Fault('editor', 'The editor could not go to that heading.');
+}
+
 // ── documents ────────────────────────────────────────────────────────────────
 
 function setPanels(reply) {
@@ -243,6 +308,7 @@ async function openDocument() {
     canvas.dispatchEvent(new CustomEvent('wordcraft:open', {detail: {name: fileName + '.docx', bytes: bytes.buffer}}));
     opened = true;
     byId('draft-loading').hidden = true;
+    await outline();
   }
 }
 
@@ -283,6 +349,7 @@ async function save(kind) {
     unsure = false;
     problem = '';
     savedAt = new Date();
+    outline();
   } catch (fault) {
     if (fault.code === 'outcome_unknown' || fault.code === 'unconfirmed') { unsure = true; }
     if (fault.code === 'conflict') { conflict = true; }
@@ -458,6 +525,13 @@ on('draft-copy', () => run('Saving…', async () => {
   byId('draft-reopen').elements.id.value = reply.id;
   byId('draft-reopen').submit();
 }));
+
+['pointerenter', 'focusin'].forEach((name) => { byId('draft-outline').addEventListener(name, outline); });
+byId('draft-headings').addEventListener('click', (event) => {
+  const button = event.target.closest('button');
+  const number = Array.from(byId('draft-headings').querySelectorAll('button')).indexOf(button);
+  if (number >= 0) { goTo(number).catch(() => message('The editor could not go to that heading.')); }
+});
 
 root.addEventListener('click', (event) => {
   const button = event.target.closest('[data-draft-export], [data-draft-restore]');

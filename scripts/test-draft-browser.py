@@ -241,6 +241,48 @@ def edit(desk):
     assert Path(pdf.value.path()).read_bytes().startswith(b"%PDF-") and pdf.value.suggested_filename.endswith(".pdf")
 
 
+def outline(desk):
+    """The outline follows the text and goes to a heading, also with only a keyboard."""
+    _, page = create(desk)
+    page.locator("#draft-workspace-outline-tab").click()
+    rows = page.locator("#draft-headings button")
+    assert rows.count() >= 2, "the outline does not have the headings"
+    expect(page.locator("#draft-outline-state")).to_have_text("")
+    def place():
+        return page.evaluate("""async () => {
+          const {blocks, selection} = await window.wordcraft.docInspect();
+          return blocks.find((block) => block.index === selection.focus.path[0]).text.replace(/\\s+/g, ' ').trim();
+        }""")
+    def picture():
+        page.wait_for_timeout(1500)
+        return page.locator("#wordcraft_canvas").screenshot()
+    first, last = rows.first.inner_text(), rows.last.inner_text()
+    rows.first.click()
+    until(page, lambda: place() == first, "the outline did not go to the first heading", 20)
+    top = picture()
+    rows.last.focus()
+    page.keyboard.press("Enter")
+    until(page, lambda: place() == last, "the keyboard did not go to the last heading", 20)
+    assert page.evaluate("document.activeElement.closest('#draft-canvas') !== null"), "the focus is not in the document"
+    assert picture() != top, "the document did not scroll to the heading"
+    desk.shot(page, "outline")
+
+    # A heading that a person makes is in the outline.
+    type_text(page, "OWNHEADING")
+    page.keyboard.press("Control+Alt+1")
+    page.wait_for_timeout(500)
+    page.locator("#draft-workspace-outline-tab").click()
+    rows.first.focus()
+    expect(rows.filter(has_text="OWNHEADING")).to_have_count(1, timeout=20_000)
+
+    tool(page, "Ask Assistant")
+    expect(page.get_by_text("Ask Assistant is not available yet.")).to_be_visible()
+    desk.shot(page, "assistant")
+    crowded = page.locator(".product-tools .product-tablist button").evaluate_all(
+        "tabs => tabs.filter(tab => tab.scrollWidth > tab.clientWidth).map(tab => tab.textContent)")
+    assert not crowded, f"tabs without space for their names: {crowded}"
+
+
 def restore(desk):
     """Restore the version from before the first edit, type again, and give the file to Share."""
     context, page = create(desk)
@@ -329,6 +371,16 @@ def looks(desk, size):
         box = page.locator("#wordcraft_canvas").bounding_box()
         assert box["width"] >= 300 and box["height"] >= 300, f"editor {name}: the document area is {box}"
         desk.shot(page, f"editor-{name}")
+        if size[0] < 700:
+            page.get_by_role("button", name="Workspace", exact=True).click()
+            page.locator("#draft-workspace-outline-tab").click()
+            desk.fits(page, f"outline {name}")
+            desk.shot(page, f"outline-{name}")
+            page.locator("#draft-headings button").last.click()
+            expect(page.locator("#draft-headings")).to_be_hidden()
+            expect(page.locator("#wordcraft_canvas")).to_be_in_viewport()
+            page.wait_for_timeout(1500)
+            desk.shot(page, f"heading-{name}")
         context.close()
 
 
@@ -353,7 +405,7 @@ def without_editor(desk):
 
 
 PARTS = {
-    "edit": edit, "restore": restore, "session": session, "conflict": conflict, "without-editor": without_editor,
+    "edit": edit, "outline": outline, "restore": restore, "session": session, "conflict": conflict, "without-editor": without_editor,
     **{f"looks-{size[0]}": lambda desk, size=size: looks(desk, size) for size in SIZES},
 }
 

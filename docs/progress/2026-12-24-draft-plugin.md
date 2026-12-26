@@ -16,7 +16,7 @@ ADR 0026).
 - **Deployment:** a `draft` image, the `draft` role in release schema 4, and Draft in
   the dev Compose stack.
 
-There is no "Ask Assistant" tab and no document outline in Draft.
+The outline and the "Ask Assistant" tab came later: `2026-12-26-draft-panels.md`.
 
 The app sends the editor program files without a session check. They are public code
 with no client data. The app sends them only to a browser that accepts Brotli.
