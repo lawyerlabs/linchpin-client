@@ -40,8 +40,11 @@ tailscale serve (on the firm server)
   tailnet peers, enforce and verify an explicit deny for `/internal/` on the
   browser-facing path. The supplied Tailscale script does not provide this
   restriction; do not treat this setup as qualified until it is enforced.
-- Separately provision a TLS proxy bound only to loopback for linchpin-app's Auth
-  calls. Its certificate must match `auth_origin` (including an IP SAN when
+- linchpin-app calls Auth over HTTPS. If Auth uses `"tls": "private_firm"` (the
+  Linux installer does), Auth serves TLS on loopback itself. Point `auth_origin`
+  and `auth_ca_file` at it. No separate proxy is necessary.
+- With `"tls": "reverse_proxy"`, provision a TLS proxy bound only to loopback for
+  linchpin-app's Auth calls. Its certificate must match `auth_origin` (including an IP SAN when
   using `127.0.0.1`); protect its private key and do not expose this endpoint
   publicly. Configure `auth_ca_file` with its PEM CA bundle. This replaces,
   rather than extends, platform roots for Auth only. Omit the field to use
@@ -228,8 +231,8 @@ the licensing authority (`POST /v1/firm/enrol`) before the first purchase and
 provision that exact file before linchpin-app starts. An absent, unreadable or
 invalid file refuses startup; the service never generates a replacement. After
 enrolment, the authority refuses a licence code sent with any other credential,
-and the code stays unused. Firm mail uses the same file
-(`LINCHPIN_FIRM_CREDENTIAL_FILE`). The Auth product credentials used by
+and the code stays unused. The app's mail does not use this file; it uses
+`mail_file`. The Auth product credentials used by
 `plan.admission` remain separate and are not the firm licence credential.
 
 ## Browser Share (optional)
@@ -315,9 +318,9 @@ acceptance means the local mail server or SMTP server accepted the message, not 
 recipient received it. After loss of a response, use **Check status**; do not
 create a fresh request to work around an unknown result. For an accepted Send,
 **Send pending invitations** attempts only invitations not started previously.
-Never resend an uncertain invitation without reconciliation. Multiple sequential
-signers and completion emails are unavailable pending verified provider
-contracts. These settings are not installed-Windows qualification evidence.
+Never resend an uncertain invitation without reconciliation. Signers can sign in
+any order. Signing in sequence needs a paid Sign plan. The app emails completed
+copies to each signer and the owner. Live delivery is not qualified. These settings are not installed-Windows qualification evidence.
 
 ## Record (optional)
 

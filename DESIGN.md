@@ -107,9 +107,11 @@ Ask these questions in order. Stop at the first yes.
 [ADR 0026](docs/adr/linchpin/0026-draft-app-plugin.md) puts all of a document's
 fields in Draft's right panel. It governs Draft until an amendment is approved.
 
-## Current authoritative workspace direction
+## Historical implementation plan and evidence
 
-The owner approved the [Geist workspace concept](linchpin/plans/prototypes/current/linchpin-workspace-geist.html), with icon-only destinations on both supporting panes. This is the current visual authority for the next shared native Sign/Admin refinement. It combines Linchpin sidebar organization, Unified document composition and distilled framing.
+### Earlier native workspace direction
+
+The owner approved the [Geist workspace concept](linchpin/plans/prototypes/current/linchpin-workspace-geist.html), with icon-only destinations on both supporting panes. It was the visual authority for the native Sign/Admin apps, which are now removed. It combines Linchpin sidebar organization, Unified document composition and distilled framing.
 
 Use three primary regions with local headers: Start context/navigation, centre work and End contextual tools. The centre header owns active-item identity, state and relevant quick/task actions; **there is no full-width application toolbar**. Start has identity, workspace/search access and a bottom-anchored settings/account area, exposed only where real capabilities exist. Both side panes may remain open, resize and collapse independently; remember layout by app/task type, constrained to the current window. Geist is the selected interface face; native font packaging remains a separate implementation requirement.
 
@@ -117,9 +119,9 @@ The [design brief](linchpin/docs/ui-foundation/workspace-design-brief.md) record
 
 The [prototype archive](linchpin/plans/prototypes/archive/README.md), including both Sign studies, is historical evidence only. Where older sections below call a prototype current or approved, those descriptions belong to that historical checkpoint and do not override this section. Written product/safety rules and existing app document ownership remain in force. Existing Word native chrome is not replaced by this Sign/Admin composition.
 
-## Historical implementation plan and evidence
+### Earlier plan
 
-The remaining sections retain the earlier implementation plan and its evidence. Their visual-source and composition directions are superseded by the current authoritative section above; product safety and native acceptance obligations still apply.
+The remaining sections retain the earlier implementation plan and its evidence. Their visual-source and composition directions are superseded by the earlier native workspace direction above; product safety and native acceptance obligations still apply.
 
 This document records the owner-agreed correction plan for the shared Linchpin UI foundation. The current Sign and separate PDF frontend demonstrate Craft integration and bounded functional behavior. **Visual conformance to the selected layout and approved product journeys remains open.** Passing compilation, tests or accessibility-tree checks alone does not establish design acceptance.
 
@@ -209,6 +211,8 @@ Direct Craft consumption is the current implementation choice. Revisit it after 
 Any shared crate owns only proven presentation configuration/composition. Sign retains recipients, fields, review and local-draft policy. PDF retains its frontend/backend boundary and document/edit/save ownership. No application crate becomes another application's dependency; no document or recovery framework is introduced through styling.
 
 ## Safety boundaries
+
+This section records the native Sign app. Current note (2026-12-26): browser Sign shows the PDF pages and sends only after an explicit Send. Placement accuracy is still not verified.
 
 - Preserve local-only preparation and zero upload/provider calls before a future explicit Send. Send remains disabled in the present local-preparation build.
 - Preserve model-owned autosave, failed-save close protection, retry, explicit Resume/Discard, recovery guidance and review invalidation.

@@ -1,6 +1,6 @@
 ---
 name: linchpin-install
-description: Help a user install Linchpin (firm Auth and the Linchpin web app) on a Linux host, via the systemd installer in deploy/linux/install.sh, the Docker Compose sample in deploy/compose/, or the Docker Desktop guide in deploy/compose/DESKTOP.md, including preflight, Tailscale Serve, mail setup, and truthful verification. Use when the user asks to install, set up, deploy, or troubleshoot a Linchpin server, Auth, or the staff web app; not for building native Sign/Share apps from source alone.
+description: Help a user install Linchpin (firm Auth and the Linchpin web app) on a Linux host, via the systemd installer in deploy/linux/install.sh, the Docker Compose sample in deploy/compose/, or the Docker Desktop guide in deploy/compose/DESKTOP.md, including preflight, Tailscale Serve, mail setup, and truthful verification. Use when the user asks to install, set up, deploy, or troubleshoot a Linchpin server, Auth, or the staff web app; not for building Linchpin from source alone.
 ---
 # Install Linchpin
 
@@ -117,7 +117,12 @@ preserved on repeat runs, but it refuses some unsafe states instead of
 proceeding — a hostname differing from the installed Auth config,
 partial or unreadable TLS state, and a legacy credential without its
 config — so a re-run is not guaranteed to complete; check the script's
-output and the guards before assuming success. It builds Auth and the
+output and the guards before assuming success. A repeat run can also
+move the mail settings to one setting that Auth and the app share; if
+the two differ, the installer stops until `MAIL_SETTING` is `auth` or
+`sign`. Ask the operator which one. **Warning:** an earlier version
+cannot read the moved setting, so do not downgrade without a backup made
+before the update. It builds Auth and the
 app, installs binaries/config, enables two systemd services, and
 configures Tailscale Serve mounts. It does not deploy browser
 Sign/Share Wasm modules unless their build artifacts are present.
@@ -138,8 +143,9 @@ storage.
 
 ### Docker Desktop path
 
-Follow `deploy/compose/DESKTOP.md`. Prerequisites are Docker Desktop
-with the Linux container backend, Docker Compose 2.24.4 or newer, and a
+Follow `deploy/compose/DESKTOP.md`. Prerequisites are Docker Engine (on
+Linux or inside WSL) or Docker Desktop with the Linux container backend,
+Docker Compose 2.24.4 or newer, Git, and a
 tailnet with MagicDNS and HTTPS enabled. The operator runs the guided
 setup, `docker compose run --rm init`, in their own terminal. Never run
 it yourself: it asks for the mail password and prints the first
@@ -172,12 +178,12 @@ pending.
 
 - The systemd installer targets a Linux host with `sudo` and
 `systemctl`; the Compose sample builds on a Linux host matching the
-target architecture. The Docker Desktop guide requires the Linux
-container backend and is manual and partly untested (see above).
+target architecture. The guided setup needs Linux containers and is
+partly untested (see above).
 NixOS and BSD are unsupported.
 - Non-default systemd layouts (`PREFIX`/`DATA`/`CONF` overrides) are
-rejected by the installer. The Windows production installer is in
-progress; no production installer exists yet.
+rejected by the installer. Linchpin has no Windows program (ADR 0015);
+Windows runs the Linux guided setup in WSL, which is not tested.
 - Production use with real client data is out of scope: Alpha,
 synthetic data only.
 - **Unverified unless you checked:** that the chosen ref contains the
