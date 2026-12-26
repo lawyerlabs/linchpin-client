@@ -1,7 +1,8 @@
 # First-party firm image build targets
 
 **Draft, unqualified; image builds and runtime have not been verified.** These
-are four first-party image targets, not a deployable firm stack or release
+are seven first-party image targets (`app`, `auth`, `share`, `plugins`, `draft`, `init`,
+`backup`), not a deployable firm stack or release
 artifact. They replace neither the host-binary runbook nor the unqualified
 single-image draft in Git (`feat/firm-image-draft`). The draft omitted the Sign
 module and Auth's mail adapter and used mutable builder inputs.
@@ -16,7 +17,8 @@ tree as the context. Include the tracked root notices.
 The build downloads the locked Cargo dependencies, the Rust WASM target,
 and `wasm-bindgen-cli` 0.2.129.
 
-Provide these explicit, approved **digest references**, with no default:
+These build arguments have **digest references** pinned as defaults in the Dockerfile.
+Override them only with approved references:
 
 - `RUST_IMAGE`: Linux Rust builder with Rust/Cargo 1.95 or later, rustup,
   shell, grep, C toolchain and dependencies needed by the workspace.
@@ -26,10 +28,10 @@ Provide these explicit, approved **digest references**, with no default:
   packages during the build.
 
 References must be `name@sha256:<64 lowercase hex digits>`. The builder checks
-this format and fails on a tag or missing input; the digest and the identity,
+this format and fails on a tag or empty input; the digest and the identity,
 provenance and suitability of the referenced images still need independent
 verification. Image resolution can happen before that check. There is no
-mutable fallback. All four targets use numeric UID/GID `10001:10001`; arrange
+mutable fallback. All targets use numeric UID/GID `10001:10001`; arrange
 mount ownership and permissions accordingly, without baking secrets into an
 image. Example syntax, with placeholders replaced locally by approved digest
 references and a clean source context:
@@ -41,7 +43,7 @@ docker build -f deploy/firm/Dockerfile --target app \
 docker build -f deploy/firm/Dockerfile --target auth \
   --build-arg RUST_IMAGE="$RUST_IMAGE" \
   --build-arg RUNTIME_IMAGE="$RUNTIME_IMAGE" -t local/linchpin-auth:review .
-# Run this target from the private checkout to build the official Share image.
+# The Share target builds code from ee/; ee/LICENSE applies to it.
 docker build -f deploy/firm/Dockerfile --target share \
   --build-arg RUST_IMAGE="$RUST_IMAGE" --build-arg RUNTIME_IMAGE="$RUNTIME_IMAGE" \
   -t local/linchpin-share:review .
@@ -83,12 +85,16 @@ provide network isolation, initialization or recovery.
   refuse a Docker secret with the default owner root and mode 0444. Auth also supports a
   sendmail-compatible executable supplied by the operator. Auth initialization
   and admission setup are separate from image startup.
-- `share`: the server and recipient viewer are built from the private
+- `share`: the server and recipient viewer are built from the
   `ee/services/share/` tree and the image includes its licence. The installer
   uses the existing `share` role in the signed release and pulls the official
   image by digest. Share runs on the firm's machine with local state. Pass `serve` and the required options, including `--viewer-dir
   /opt/linchpin/share-viewer`; the generated viewer files are included. Its
   database and blob directories require persistent writable mounts.
+
+- `init`: Python with `auth-server` and `share-server`. The guided setup runs it
+  with its scripts from the stack folder.
+- `backup`: the `linchpin-backup` program of the guided setup.
 
 Consult the current binary usage, configuration and contracts before running;
 this document does not supply production configuration or validate topology.
@@ -104,5 +110,5 @@ runtime/Windows qualification remain outstanding.
 
 For a source-only core snapshot, omit `ee/`, use
 `scripts/prepare-core-cargo.py` on the reviewed snapshot, and generate its
-Cargo lockfile from the reduced workspace. The private workspace retains
+Cargo lockfile from the reduced workspace. The full workspace retains
 the integration tests that exercise the real Share server.

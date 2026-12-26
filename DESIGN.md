@@ -12,8 +12,8 @@ The staff PWA uses the browser presentation and accessibility decisions in
 
 The [Linchpin browser application workspace specification](linchpin/docs/staff-web-workspace.md)
 governs browser workspace behavior. Use the
-[approved Linchpin browser application prototype](linchpin/plans/prototypes/current/staff-web-workspace.html)
-for visual comparison. The native Geist reference below retains its desktop scope.
+[Linchpin browser application prototype](linchpin/plans/prototypes/current/staff-web-workspace.html)
+to compare typography, spacing and colour. It is historical for layout. The native Geist reference below retains its desktop scope.
 
 ### Panel placement
 

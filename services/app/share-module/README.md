@@ -31,4 +31,5 @@ Needs the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` 0.2.129. The ou
   signed-out, multi-part file.
 - Clippy on the native and `wasm32-unknown-unknown` targets; the build script.
 
-Not verified: a run in a real browser.
+`deploy/compose/tests/rehearse_browser.py` publishes and opens a share in Chromium with synthetic
+data and synthetic Tailscale devices. No workflow runs it. Other browsers were not verified.

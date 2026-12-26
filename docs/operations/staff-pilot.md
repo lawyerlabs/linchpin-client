@@ -3,9 +3,9 @@
 The workflow `.github/workflows/staff-pilot.yml` makes the pilot for Docker on Windows, Mac and Linux:
 
 - One image for Intel/AMD and ARM: `ghcr.io/lawyerlabs/linchpin-pilot/staff`.
-- One download, `linchpin-staff-<version>.zip`. It names the exact Linchpin image and the exact official Tailscale image. A firm needs no Git and builds nothing.
+- One download, `linchpin-staff-<version>.zip`. It names the exact Linchpin, Tailscale and nginx images. A firm needs no Git and builds nothing.
 
-The two containers are one Compose stack. Tailscale stays in its own container, so the Linchpin programs cannot read its device key.
+The containers are one Compose stack. Tailscale stays in its own containers, so the Linchpin programs cannot read its device key.
 
 > **Warning:** This is a pilot for test data. It has no update tool. Backups are manual: see [DESKTOP.md](../../deploy/compose/DESKTOP.md#back-up-and-restore). It is not the signed firm-stack release, which reserves `ghcr.io/lawyerlabs/linchpin/<role>` and has its own signing key.
 
@@ -42,12 +42,13 @@ python3 deploy/compose/tests/rehearse_browser.py pilot.zip --chromium /usr/bin/g
 The image has these files in `/opt/linchpin/notices`:
 
 - Linchpin's own licences, `NOTICE`, `ATTRIBUTION.md`, and `EE-LICENSE` for the code from `ee/`.
-- `RUST-LIBRARIES-auth-server.txt` and `RUST-LIBRARIES-linchpin-app.txt`: each library, its version, source address and licence text.
+- `RUST-LIBRARIES-<name>.txt` for each program and browser module (`auth-server`, `linchpin-app`, `share-server`, `plugins-service`, `draft-service`, `share-module`, `sign-module`, `share-viewer`): each library, its version, source address and licence text.
+- `GO-STANDARD-LIBRARY.txt` and `GO-LIBRARY-*.txt`: the licences of the backup program.
 - `RUST-STANDARD-LIBRARY.html`, and the licence of the Geist font.
 
 Ubuntu keeps the licences of its own packages in `/usr/share/doc`.
 
-Each build makes the two library lists again from `Cargo.lock`. The build stops if a library has a licence that is not in `deploy/compose/licences/about.toml`. Follow `standards/licences.md` before you add one there.
+Each build makes the Rust library lists again from `Cargo.lock`. The build stops if a library has a licence that is not in `deploy/compose/licences/about.toml`. Follow `standards/licences.md` before you add one there.
 
 ## Check a download
 
