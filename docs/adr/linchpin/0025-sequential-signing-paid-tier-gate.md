@@ -2,6 +2,8 @@
 
 **Status:** Accepted by the operator on 2026-12-20.
 
+**Plan source amendment:** Accepted by the operator on 2026-12-25. The licensing authority's receipt replaces the Sign plan read. See the amendment at the end of this record.
+
 **Date:** 2026-12-20
 
 Amends [ADR 0024](0024-browser-sign-completion-lifecycle.md) decision 2, which
@@ -91,7 +93,7 @@ paid tier.
   pre-ADR-0024 behaviour (`sequential_unavailable` in `mailboxes()`), and
   ADR 0024 decision 2 replaced it with supported sequential signing.
 
-## Amendment 2026-12-25 (proposed, for operator review; corrected same day)
+## Amendment 2026-12-25 (accepted by the operator)
 
 The plan for this gate comes from one source: the licensing authority's
 bundle receipt (`POST /v1/bundle/receipt`, deployment + licence credential in

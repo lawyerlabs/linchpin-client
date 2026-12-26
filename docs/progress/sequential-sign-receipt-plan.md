@@ -18,4 +18,4 @@ Tests: route tests for refusal, expiry, non-LP2, paid, temporary failure and
 parallel sends; admin plan page tests; client handling of the new code. The
 unit tests of the removed functions are gone with them.
 
-ADR 0025 has a dated, proposed amendment.
+ADR 0025 has a dated amendment, accepted by the operator on 2026-12-25.
