@@ -16,7 +16,7 @@ from rehearse_release import COMPOSE, bad, run
 
 
 class Guided(rehearse_release.Rehearsal):
-    services = ("app", "auth", "share", "plugins", "draft")
+    services = ("app", "auth", "share", "plugins", "draft", "canlii")
     folders = ("auth-state", "app-state", "share-state", "plugins-state", "draft-state")
     data_root = "data"
     bad_updates = (bad("plugins", "plugins.db"), bad("share", "share.sqlite", "share-server", "/instance/share-state"), bad("draft", "key"))
@@ -41,6 +41,7 @@ class Guided(rehearse_release.Rehearsal):
         settings.write_text(text + f"SHARE_NETWORK={self.args.share_network}\n")
         (self.stack / "rehearsal.yaml").write_text(pilot.OVERLAY)
         (self.stack / "device.py").write_text(pilot.DEVICE)
+        (self.stack / "canlii.py").write_text(pilot.CANLII)
 
     def set_up(self, release, name):
         self.new_folder()
@@ -51,6 +52,7 @@ class Guided(rehearse_release.Rehearsal):
     def probe(self):
         pilot.compose(self.stack, "exec", "-T", "edge", "python3", "-c", pilot.PROBE)
         pilot.compose(self.stack, "exec", "-T", "share-edge", "python3", "-c", pilot.SHARE_PROBE)
+        pilot.probe_canlii(self.stack)
 
     def steps(self):
         (release, name), before = super().steps()

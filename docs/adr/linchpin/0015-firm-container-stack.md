@@ -394,3 +394,26 @@ This replaces Decision 8. Where this record gives a task to the setup app, the t
 - The guided setup says to use Docker Desktop on Windows. Correct that guide when the WSL steps are tested.
 - The old Windows setup code stays until the Compose guided setup replaces it. Then remove it in its own PR. This agrees with [ADR 0028](0028-browser-only-staff-app.md) decision 4.
 - Staff can continue to use a browser on Windows.
+
+## Amendment for lawyerlabs/linchpin-ops#196: CanLII backend in the stack
+
+**Status:** Accepted by the operator on 2026-12-26.
+
+### Decision
+
+- The CanLII backend is a fixed service of the firm stack. It does not wait for the plugin runner.
+- It is not in the network namespace of Auth, the app and Share. It has only an internal network, and only the proxy is also on that network. The two containers have limits for CPU, memory and processes.
+- A proxy in the stack is its only way in and out. In: HTTPS from the plugin service. Out: TLS to `api.canlii.org`, which the proxy does not decrypt.
+- Schema 4 of the signed release has a ninth image role, `canlii`. No schema 4 release was distributed, so the schema number does not change.
+
+### Reasons
+
+- Without a backend in the stack, a firm can approve the CanLII plugin but cannot use it.
+- Linchpin builds and signs this backend. The plugin runner is for backends that a firm adds later.
+- The backend holds the firm's plain-text CanLII key. A fault in it must not open Auth, client files or other internet hosts.
+
+### Consequences
+
+- Each firm stack runs two more small containers, also if the firm does not use CanLII.
+- An update of the backend is a stack update.
+- Docker puts the host on each bridge network. A service of the host that listens on all addresses is thus reachable from the backend. The firm must not open such services to Docker networks.

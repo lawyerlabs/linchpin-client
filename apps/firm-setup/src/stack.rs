@@ -62,7 +62,7 @@ const REMOVE: Duration = Duration::from_secs(60);
 const COPY: Duration = Duration::from_secs(1800);
 
 /// The Compose services that run each image role. The Tailscale image has no service yet.
-const SERVICES: [(&str, &[&str]); 7] = [
+const SERVICES: [(&str, &[&str]); 8] = [
     ("app", &["app"]),
     ("auth", &["auth", "admin-link"]),
     ("share", &["share"]),
@@ -70,11 +70,12 @@ const SERVICES: [(&str, &[&str]); 7] = [
     ("backup", &["backup", "restore"]),
     ("plugins", &["plugins"]),
     ("draft", &["draft"]),
+    ("canlii", &["canlii"]),
 ];
 /// The guided setup has its own image. In the test stack, this service uses the image of `auth`.
 const INIT: &str = "init";
 /// These must be in the stack, and Compose must report them as healthy.
-const REQUIRED: [&str; 4] = ["app", "auth", "plugins", "draft"];
+const REQUIRED: [&str; 5] = ["app", "auth", "plugins", "draft", "canlii"];
 /// A firm can have a stack without Share. If the service is in the stack, it must also be healthy.
 const SHARE: &str = "share";
 /// The mail setting, which only `auth` can change. Its copy is separate from the copy of the auth data.
@@ -114,8 +115,9 @@ const NOT_COPIED: [(&str, &str); 3] = [("plugins", "/instance/vault-key"), ("plu
 
 /// The other Compose fields that a service can have. They change neither its program nor the place
 /// of its files. Each other field is refused, because it could do that.
-const HARMLESS: [&str; 18] = [
+const HARMLESS: [&str; 20] = [
     "cap_drop",
+    "cpus",
     "depends_on",
     "environment",
     "extra_hosts",
@@ -126,6 +128,7 @@ const HARMLESS: [&str; 18] = [
     "mem_limit",
     "network_mode",
     "networks",
+    "pids_limit",
     "ports",
     "profiles",
     "pull_policy",

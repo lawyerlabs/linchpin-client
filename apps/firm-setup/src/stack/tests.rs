@@ -17,7 +17,8 @@ const PROJECT: &str = r#"{"name": "test-stack", "services": {
     {"type": "volume", "source": "canlii-key", "target": "/instance/canlii-key"}]},
   "draft": {"image": "@DRAFT@", "command": ["/instance/config/draft.json"], "mem_limit": "2147483648", "volumes": [
     {"type": "bind", "source": "@STACK@/draft-config", "target": "/instance/config", "read_only": true},
-    {"type": "bind", "source": "@STACK@/draft-state", "target": "/instance/state"}]}
+    {"type": "bind", "source": "@STACK@/draft-state", "target": "/instance/state"}]},
+  "canlii": {"image": "@CANLII@", "volumes": [{"type": "volume", "source": "canlii-key", "target": "/run/plugin-keys", "read_only": true}]}
 }, "x-auth": {"image": "@AUTH@"}, "volumes": {"canlii-key": {"name": "test-stack_canlii-key",
   "driver_opts": {"device": "tmpfs", "o": "size=1m,mode=0700", "type": "tmpfs"}}}}"#;
 
@@ -123,7 +124,7 @@ fn install_pins_only_the_release_images_and_records_the_release() {
     fixture.assert_in_service(1);
     let environment = fixture.read(".env");
     assert!(environment.starts_with("COMPOSE_PROJECT_NAME=test-stack\nSECRET=kept\nLINCHPIN_RELEASE_APP_IMAGE="));
-    assert_eq!(environment.matches("LINCHPIN_RELEASE_").count(), 8);
+    assert_eq!(environment.matches("LINCHPIN_RELEASE_").count(), 9);
     let mode = |name: &str| fs::metadata(fixture.path(name)).unwrap().permissions().mode() & 0o777;
     assert_eq!((mode(".env"), mode(".release"), mode(".release/installed-release.json")), (0o600, 0o700, 0o600));
     assert_eq!(fixture.install(2), Err(Error::AlreadyInstalled));
@@ -274,6 +275,7 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
         ("@DRAFT@", "draft:dev", image),
         ("\"draft\"", "\"other\"", "a Linchpin service is absent"),
         ("\"plugins\"", "\"other\"", "a Linchpin service is absent"),
+        ("\"canlii\": {\"image\"", "\"other\": {\"image\"", "a Linchpin service is absent"),
     ] {
         fixture.write("fake.project.json", &project.replace(from, to));
         refused(&fixture, Error::Stack(reason), true);
@@ -506,8 +508,8 @@ fn draft_data_must_be_in_the_copied_folder() {
     refused(unreadable);
     fixture.write("draft-config/draft.json", r#"{"state_dir": "/instance/state"}"#);
     let command = r#""command": ["/instance/config/draft.json"]"#;
-    let state = r#", "target": "/instance/state"}]}
-}, "x-auth""#;
+    let state = r#", "target": "/instance/state"}]},
+  "canlii""#;
     for (from, to, reason) in [
         (command, r#""command": ["/other.json", "/instance/config/draft.json"]"#.to_owned(), unreadable),
         (command, format!(r#""entrypoint": ["/bin/other"], {command}"#), unreadable),
@@ -588,6 +590,9 @@ fn share_is_installed_and_rolled_back_with_its_data() {
         refused(Error::Unhealthy);
     }
     fs::remove_file(fixture.path("fake.share-health")).unwrap();
+    fixture.write("fake.canlii-health", "unhealthy");
+    refused(Error::Unhealthy);
+    fs::remove_file(fixture.path("fake.canlii-health")).unwrap();
     let start = "the share service does not have the start command of the guided setup";
     let state = r#"{"type": "bind", "source": "@STACK@/share-state", "target": "/instance/share-state"}"#;
     for (from, to, reason) in [
@@ -598,6 +603,7 @@ fn share_is_installed_and_rolled_back_with_its_data() {
         (r#""target": "/instance/share-state""#, r#""target": "/instance/other""#, "a service has writable data that a rollback cannot restore"),
         (state, r#"{"type": "tmpfs", "target": "/instance/share-state"}"#, "the data of a service was not found"),
         ("@SHARE@", "share:dev", "a Linchpin service does not use the signed image"),
+        ("@CANLII@", "canlii:dev", "a Linchpin service does not use the signed image"),
     ] {
         assert!(project.contains(from), "{from}");
         fixture.write("fake.project.json", &project.replace(from, to));

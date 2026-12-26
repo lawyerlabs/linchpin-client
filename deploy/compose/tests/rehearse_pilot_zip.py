@@ -29,6 +29,29 @@ services:
     entrypoint: [python3, /device.py]
     volumes: [./device.py:/device.py:ro]
   share-edge: *device
+  # The proxy finds this server in place of CanLII, so no test can call CanLII.
+  synthetic-canlii:
+    image: ${LINCHPIN_IMAGE}
+    user: "0:0"
+    init: true
+    entrypoint: [python3, /canlii.py]
+    volumes: [./canlii.py:/canlii.py:ro]
+    networks:
+      canlii-egress: {aliases: [api.canlii.org]}
+"""
+CANLII = """
+import socket, ssl, subprocess
+subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=synthetic",
+                "-keyout", "/tmp/key.pem", "-out", "/tmp/cert.pem"], check=True, capture_output=True)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain("/tmp/cert.pem", "/tmp/key.pem")
+server = socket.create_server(("", 443))
+while True:
+    connection, _ = server.accept()
+    try:
+        connection.settimeout(5)
+        with context.wrap_socket(connection, server_side=True) as tls: tls.sendall(b"synthetic")
+    except OSError: pass
 """
 DEVICE = f"""
 import json, os, socketserver
@@ -84,6 +107,61 @@ for port in (7000, 8080, 8081, 8095, 8096, 8097, 8098, 8443, 8784, 8785):
     except OSError: continue
     sys.exit(f"the public device can open port {port}")
 """
+
+# On the network of the plugin service: the backend answers only over HTTPS and with its token. It has no CanLII key yet.
+CANLII_IN_PROBE = """
+import json, socket, ssl, sys, time, urllib.request
+context = ssl.create_default_context(cafile="/config/ca.pem")
+token = open("/config/canlii/token").read()
+def call(path, bearer, body=None):
+    headers = {"Authorization": "Bearer " + bearer, "Content-Type": "application/json"}
+    request = urllib.request.Request("https://canlii-proxy:8443" + path, data=body, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=5, context=context) as reply: return reply.status, reply.read()
+    except urllib.error.HTTPError as reply: return reply.code, reply.read()
+for attempt in range(30):
+    try:
+        found = call("/healthz", token)[0]
+        if found == 204: break
+    except OSError as error: found = error
+    time.sleep(1)
+else: sys.exit(f"the CanLII backend does not answer: {found}")
+if call("/healthz", "wrong")[0] != 401: sys.exit("the CanLII backend accepts another token")
+try: socket.create_connection((socket.gethostbyname("canlii-proxy").rsplit(".", 1)[0] + ".12", 18444), 2)
+except OSError: pass
+else: sys.exit("the other programs can open the backend without the proxy")
+if call("/other", token)[0] != 404: sys.exit("the proxy passes another path")
+body = json.dumps({"version": 2, "operation": "canlii.research_statute", "inputs": {"database_id": "ons", "statute_id": "fixture"}}).encode()
+if b"setup_required" not in (answer := call("/v2/action", token, body))[1]: sys.exit(f"unexpected answer: {answer}")
+"""
+# On the network of the backend: only the CanLII name leads out, and no program of the stack answers.
+CANLII_OUT_PROBE = """
+import socket, ssl, sys
+context = ssl.create_default_context()
+context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+def reply(name):
+    try:
+        with socket.create_connection(("api.canlii.org", 443), 10) as connection:
+            with context.wrap_socket(connection, server_hostname=name) as tls: return tls.recv(20)
+    except OSError: return None
+if reply("api.canlii.org") != b"synthetic": sys.exit("the backend cannot reach the CanLII name")
+if reply("example.com") is not None: sys.exit("the proxy passes another name")
+if any(line.split()[1] == "00000000" for line in open("/proc/net/route").readlines()[1:]): sys.exit("the backend has a route to other networks")
+own = socket.gethostbyname("canlii").rsplit(".", 1)[0]
+for port in (7000, 8080, 8081, 8082, 8095, 8096, 8097, 8098, 8099, 8443, 8784, 8785):
+    for host in (f"{own}.18", f"{own}.2"):
+        try: socket.create_connection((host, port), 1)
+        except OSError: continue
+        sys.exit(f"the backend can open {host}:{port}")
+"""
+
+
+def probe_canlii(stack):
+    image = re.search(r"(?m)^LINCHPIN_IMAGE=(.*)$", (stack / ".env").read_text())[1]
+    for service, program in (("net", CANLII_IN_PROBE), ("canlii", CANLII_OUT_PROBE)):
+        container = compose(stack, "ps", "-q", service).strip()
+        subprocess.run(["docker", "run", "--rm", "--network", f"container:{container}", "--user", "0:0", "--entrypoint", "python3",
+                        "-v", f"{stack / 'data/plugins-config'}:/config:ro", image, "-c", program], check=True)
 
 
 def forget_other_stacks():
@@ -262,6 +340,7 @@ def unpack(download, directory, project, overlay=OVERLAY):
     (stack / ".env").write_text(settings)
     (stack / "rehearsal.yaml").write_text(overlay)
     (stack / "device.py").write_text(DEVICE)
+    (stack / "canlii.py").write_text(CANLII)
     return stack
 
 
@@ -278,6 +357,7 @@ def main():
             compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
             compose(stack, "exec", "-T", "edge", "python3", "-c", APP_SHARE_PROBE)
             compose(stack, "exec", "-T", "share-edge", "python3", "-c", SHARE_PROBE)
+            probe_canlii(stack)
             # The staff device can restart alone, for example after a network fault. Compose would
             # also restart the programs, so use Docker directly.
             device = compose(stack, "ps", "-q", "edge").strip()
@@ -288,6 +368,7 @@ def main():
                 change(stack)
                 compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
                 compose(stack, "exec", "-T", "share-edge", "python3", "-c", SHARE_PROBE)
+                probe_canlii(stack)
             logs = compose(stack, "logs")
             if first == second or first in logs or second in logs:
                 sys.exit("a link was repeated or is in the container logs")

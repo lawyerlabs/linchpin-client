@@ -378,6 +378,19 @@ class ShareAndSignTests(unittest.TestCase):
                 self.plugins(LINCHPIN_LICENCE_KEYS=wrong)
         self.assertEqual(json.loads(path.read_text()), wanted)
 
+    def test_an_earlier_stack_gets_the_canlii_backend_beside_the_other_backends(self):
+        path = desktop_setup.PLUGINS / "plugins.json"
+        other = {"firm.other": {"destination": "https://x.invalid/v2/action", "credential_file": "/c"}}
+        earlier = {key: value for key, value in self.plugins().items() if key != "canlii_key_mount"}
+        path.write_text(json.dumps({**earlier, "backends": other}))
+        plugins = self.plugins()
+        backend = plugins["backends"].pop("firm.canlii")
+        self.assertEqual((plugins["backends"], plugins["canlii_key_mount"]), (other, "/instance/canlii-key"))
+        self.assertEqual(backend, {"destination": "https://canlii-proxy:8443/v2/action",
+                                   "credential_file": "/instance/config/canlii/token", "ca_file": "/instance/config/ca.pem"})
+        self.assertRegex((desktop_setup.PLUGINS / "canlii/token").read_text(), "^[0-9a-f]{64}$")
+        desktop_setup.renew_certificate.assert_called_with(desktop_setup.PLUGINS / "canlii-tls", "canlii", "canlii-proxy")
+
     def test_a_later_run_keeps_the_draft_settings_of_the_operator(self):
         self.plugins()
         path = desktop_setup.DRAFT / "draft.json"
