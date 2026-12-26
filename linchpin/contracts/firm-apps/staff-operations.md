@@ -201,7 +201,8 @@ Browser sessions have a separate ceiling of 32 live delegated tokens per
 registered audience. Shell, management and Share activity do not consume the
 Sign status-recovery budget.
 At the ceiling, Auth refuses a product audience with `RateLimited`. For the
-page check audience `linchpin:app:session`, Auth ends the oldest token and
-issues the new one, because the app needs one token for each page. The
-session check on each page does not change.
+page check audience `linchpin:app:session` and the Share staff audience
+`linchpin:share:staff`, Auth ends the oldest token of that session and issues
+the new one, because the app needs one token for each page and each Share
+request. The check of each token does not change.
 Callers that treat `Unavailable` as a transient error are unaffected.

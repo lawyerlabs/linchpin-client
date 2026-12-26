@@ -993,6 +993,30 @@ mod session_bridge {
         assert!(w.store.session_delegate(&session, LINCHPIN_APP_SESSION_AUDIENCE).is_err());
     }
 
+    #[test]
+    fn share_staff_requests_end_the_oldest_token_of_that_session_only() {
+        let mut w = world();
+        let session = browser_session(&mut w.store, "ada@example.invalid");
+        let other = browser_session(&mut w.store, "ada@example.invalid");
+        let others = w.store.session_delegate(&other, SHARE_STAFF_AUDIENCE).unwrap().delegated.token;
+        let first = w.store.session_delegate(&session, SHARE_STAFF_AUDIENCE).unwrap().delegated.token;
+        let svc = service(&mut w, SHARE_STAFF_AUDIENCE);
+        let check = |w: &mut W, token: &str| {
+            let mut request = req(token, "share.own.publish", Phase::Effect, "share", "synthetic-share", None);
+            request.audience = SHARE_STAFF_AUDIENCE.into();
+            decide(w, &svc, &request)
+        };
+        for _ in 0..31 {
+            w.store.session_delegate(&session, SHARE_STAFF_AUDIENCE).unwrap();
+        }
+        assert_eq!(check(&mut w, &first).decision, "allow");
+        w.store.session_delegate(&session, SHARE_STAFF_AUDIENCE).unwrap();
+        denied(&check(&mut w, &first), DenyReason::NotAuthenticated);
+        assert_eq!(check(&mut w, &others).decision, "allow");
+        let live: i64 = raw(&w.data).query_row("SELECT COUNT(*) FROM delegated_tokens", [], |r| r.get(0)).unwrap();
+        assert_eq!(live, 33, "32 for the busy session and 1 for the other");
+    }
+
     #[tokio::test]
     async fn http_endpoint_needs_bound_service_credential_and_session_token_never_echoed() {
         let (app, mut w, _access, svc) = http(true);

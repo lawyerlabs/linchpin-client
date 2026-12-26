@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 /// Delegated credential lifetime in seconds, capped by the browser session.
 pub const DELEGATED_TTL: i64 = 300;
 /// Live delegated credentials one session may hold for one audience; bounds table growth.
+/// At the limit, Auth refuses a new one, or ends the oldest for the audiences in `session_delegate`.
 const DELEGATED_PER_SESSION_AUDIENCE: i64 = 32;
 /// Expired delegated rows are purgeable a day after expiry.
 const RETENTION: i64 = 86_400;
@@ -434,11 +435,12 @@ impl Store {
             |r| r.get(0),
         )?;
         if live >= DELEGATED_PER_SESSION_AUDIENCE {
-            if audience != LINCHPIN_APP_SESSION_AUDIENCE {
+            if !matches!(audience, LINCHPIN_APP_SESSION_AUDIENCE | SHARE_STAFF_AUDIENCE) {
                 return Err(AuthError::RateLimited);
             }
-            // The app checks the session with one new token for each page. A refusal here would lock
-            // out a person who opens pages quickly, so the oldest tokens end early instead.
+            // The app takes one new token for each page check and each Share request, and one
+            // publication is several requests. A refusal here would stop a person who works
+            // quickly, so the oldest tokens end early instead.
             tx.execute(
                 "DELETE FROM delegated_tokens WHERE session_id = ?1 AND audience = ?2 AND rowid NOT IN \
                  (SELECT rowid FROM delegated_tokens WHERE session_id = ?1 AND audience = ?2 ORDER BY rowid DESC LIMIT ?3)",
