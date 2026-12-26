@@ -234,7 +234,8 @@ setting: `email_delivery` in Auth and `sign.mail` in the application.
 6. **A change needs a passkey.** An administrator session is not sufficient. The
    administrator uses a passkey for each change. A person who controls the mail
    server can read the sign-in codes of all staff, so this is an account-security
-   change.
+   change. The passkey must not be newer than the session, so a person with a stolen
+   session cannot approve a change with a passkey that they add.
 7. **Enter the password again.** The page never keeps the saved password for a
    changed setting. If it did, a new server address could receive the old password.
 8. **Test before save.** Auth sends a code to the administrator through the new
@@ -270,5 +271,6 @@ setting: `email_delivery` in Auth and `sign.mail` in the application.
 - The mail folder becomes part of the backup.
 - A stack that uses the shared setting cannot go back to an earlier version without
   the backup from before the change.
-- An administrator without a passkey must register one before they can change mail.
+- An administrator without a passkey must register one, and sign in again, before they
+  can change mail.
 - Changes that setup makes are not in Auth's audit record.

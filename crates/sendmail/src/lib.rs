@@ -53,6 +53,8 @@ mod private_file;
 mod setting;
 pub mod smtp;
 pub use private_file::read_private;
+#[cfg(unix)]
+pub use setting::MailChange;
 pub use setting::{FirmMail, MailSetting, MailSource, OffWord};
 pub use smtp::{SmtpConfig, SmtpTls};
 

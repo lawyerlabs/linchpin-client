@@ -21,20 +21,20 @@ use std::process::Command;
 use tower::ServiceExt;
 use webauthn_rs::prelude::{Url, Webauthn, WebauthnBuilder};
 
-const ORIGIN: &str = "https://auth.example.invalid";
-const RP_ID: &str = "example.invalid";
-const PEER: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(10, 9, 0, 1));
+pub(super) const ORIGIN: &str = "https://auth.example.invalid";
+pub(super) const RP_ID: &str = "example.invalid";
+pub(super) const PEER: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(10, 9, 0, 1));
 const LINK_LIFETIME: i64 = 900;
 
-struct Setup {
+pub(super) struct Setup {
     _dir: tempfile::TempDir,
-    data: PathBuf,
-    clock: Arc<ManualClock>,
-    store: Store,
-    admin: String,
+    pub(super) data: PathBuf,
+    pub(super) clock: Arc<ManualClock>,
+    pub(super) store: Store,
+    pub(super) admin: String,
 }
 
-fn setup() -> Setup {
+pub(super) fn setup() -> Setup {
     let dir = temp_root();
     let data = dir.path().join("data");
     let clock = Arc::new(ManualClock::new(T0));
@@ -43,19 +43,26 @@ fn setup() -> Setup {
     Setup { _dir: dir, data, clock, store, admin }
 }
 
-fn webauthn() -> Webauthn {
+pub(super) fn webauthn() -> Webauthn {
     WebauthnBuilder::new(RP_ID, &Url::parse(ORIGIN).unwrap()).unwrap().build().unwrap()
 }
 
-fn count(data: &Path, sql: &str) -> i64 {
+pub(super) fn count(data: &Path, sql: &str) -> i64 {
     rusqlite::Connection::open(data.join("auth.db")).unwrap().query_row(sql, [], |row| row.get(0)).unwrap()
 }
 
 /// What a browser returns from `navigator.credentials.create` for `options`.
 fn credential(options: &serde_json::Value, id: u8) -> String {
+    let unhex = |text: &str| (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect::<Vec<_>>();
+    let x = unhex("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296");
+    let y = unhex("4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5");
+    credential_for(options, id, &x, &y)
+}
+
+/// The same for the public key at `x` and `y`.
+pub(super) fn credential_for(options: &serde_json::Value, id: u8, x: &[u8], y: &[u8]) -> String {
     let challenge = options["publicKey"]["challenge"].as_str().unwrap();
     let client = serde_json::json!({ "type": "webauthn.create", "challenge": challenge, "origin": ORIGIN, "crossOrigin": false }).to_string();
-    let unhex = |text: &str| (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect::<Vec<_>>();
     let credential_id = [id; 16];
     let mut auth_data = Sha256::digest(RP_ID.as_bytes()).to_vec();
     auth_data.push(0x45); // user present, user verified, attested credential data
@@ -64,9 +71,9 @@ fn credential(options: &serde_json::Value, id: u8) -> String {
     auth_data.extend(credential_id);
     // COSE_Key: EC2, ES256, P-256, x, y.
     auth_data.extend([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20]);
-    auth_data.extend(unhex("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"));
+    auth_data.extend(x);
     auth_data.extend([0x22, 0x58, 0x20]);
-    auth_data.extend(unhex("4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"));
+    auth_data.extend(y);
     // {"fmt": "none", "attStmt": {}, "authData": bytes}
     let mut attestation = b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData\x58".to_vec();
     attestation.push(u8::try_from(auth_data.len()).unwrap());
@@ -272,14 +279,14 @@ fn app(email_off: bool) -> (Router, Router, Arc<FakeSink>, String, Setup) {
     (router::staff_routes(browser.clone()), router::routes(browser), sink, token, s)
 }
 
-struct Reply {
-    status: StatusCode,
-    cookies: Vec<String>,
-    csrf: Option<String>,
-    body: String,
+pub(super) struct Reply {
+    pub(super) status: StatusCode,
+    pub(super) cookies: Vec<String>,
+    pub(super) csrf: Option<String>,
+    pub(super) body: String,
 }
 
-async fn send(router: &Router, method: &str, path: &str, headers: &[(&str, &str)], body: String) -> Reply {
+pub(super) async fn send(router: &Router, method: &str, path: &str, headers: &[(&str, &str)], body: String) -> Reply {
     let mut request = Request::builder().method(method).uri(path).header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
     for (name, value) in headers {
         request = request.header(*name, *value);

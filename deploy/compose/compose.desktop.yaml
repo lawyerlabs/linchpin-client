@@ -156,7 +156,8 @@ services:
       test: [CMD, bash, -c, "</dev/tcp/127.0.0.2/8080 && </dev/tcp/127.0.0.2/8443"]
     volumes: !override
       - ./data/auth-config:/instance/config:ro
-      - ./data/mail-config:/instance/mail:ro
+      # Only Auth can change the mail setting.
+      - ./data/mail-config:/instance/mail
       - ./data/auth-state:/instance/state
 
   app:

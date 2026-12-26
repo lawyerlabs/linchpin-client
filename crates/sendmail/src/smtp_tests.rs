@@ -509,3 +509,42 @@ fn each_message_uses_the_setting_as_it_is_then() {
     assert_eq!(mail.deliver(TO, MESSAGE), Err(MailError::Failed));
     assert!(last.done.try_recv().is_err(), "no connection was made");
 }
+
+#[test]
+fn a_server_from_the_browser_is_never_this_host_or_its_link() {
+    for refused in [
+        "127.0.0.1",
+        "127.9.9.9",
+        "0.0.0.0",
+        "0.1.2.3",
+        "169.254.169.254",
+        "224.0.0.1",
+        "255.255.255.255",
+        "::",
+        "::1",
+        "::127.0.0.1",
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.169.254",
+        "fe80::1",
+        "ff02::1",
+    ] {
+        assert!(!reachable_from_the_browser(refused.parse().unwrap()), "{refused}");
+    }
+    for accepted in ["10.0.0.5", "172.16.0.5", "192.168.1.5", "203.0.113.5", "fd00::5", "2001:db8::5", "::ffff:10.0.0.5"] {
+        assert!(reachable_from_the_browser(accepted.parse().unwrap()), "{accepted}");
+    }
+}
+
+#[test]
+fn a_refused_address_gets_no_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // The name and the address of this host, as a person can enter them.
+    for host in ["localhost", "127.0.0.1"] {
+        let entered = SmtpConfig { host: host.into(), port, tls: SmtpTls::Implicit, username: None, password_file: None, from: FROM.into() };
+        let transport = SmtpTransport::entered(&entered, None, SHORT, crate::MAX_MESSAGE_BYTES).unwrap();
+        assert_eq!(transport.deliver(TO, "Subject: x\n\nx\n"), Err(MailError::Failed));
+    }
+    assert_eq!(listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+}

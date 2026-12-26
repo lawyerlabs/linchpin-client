@@ -11,7 +11,7 @@ Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/linchpin/auth
+ReadWritePaths=/var/lib/linchpin/auth /var/lib/linchpin/mail
 ProtectHome=true
 PrivateTmp=true
 

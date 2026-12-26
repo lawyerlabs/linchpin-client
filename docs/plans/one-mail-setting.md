@@ -106,6 +106,8 @@ the browser. Step 1 is useful without step 2.
 - **Passkey check:** Auth has passkey sign-in and registration, but no passkey check
   for one action. Add it. Bind it to the session, the action and a hash of the
   settings, and let it work one time.
+- **Age of the passkey:** accept only a passkey that is not newer than the session. A
+  stolen session can add a passkey, but cannot approve a change with it.
 - **Limits on the server address:** the page makes Auth connect to an address that a
   person enters. Allow only TLS (`implicit` or `starttls`). Check each address that
   the name gives, and connect to the checked address. Refuse loopback and link-local

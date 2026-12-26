@@ -4,7 +4,10 @@
 //! Messages are LF-terminated, the local-MTA pipe convention, and carry no
 //! `From` header: the sendmail configuration owns the sender identity.
 
-pub use linchpin_sendmail::{FakeSink, FirmMail, MailError, MailSource, MailTransport, SENDMAIL_TIMEOUT, SendmailTransport};
+pub use linchpin_sendmail::{
+    FakeSink, FirmMail, MailChange, MailConfigError, MailDelivery, MailError, MailSetting, MailSource, MailTransport, SENDMAIL_TIMEOUT,
+    SendmailTransport, SmtpConfig, SmtpTls,
+};
 
 /// RFC 2822 form of a Unix-epoch time (`chrono`), for the `Date` header and
 /// the body. The epoch itself backs an unrepresentable input so no caller can
@@ -39,5 +42,31 @@ pub fn login_code_message(recipient: &str, code: &str, at: i64) -> Result<String
     Ok(format!(
         "To: {recipient}\nSubject: Your sign-in code\nDate: {time}\nContent-Type: text/plain; charset=utf-8\n\n\
          Your sign-in code is {code}. It can be used once and expires in 10 minutes.\n"
+    ))
+}
+
+/// Composes the test of a new mail server. The administrator who gets the code
+/// proves that the server delivers.
+pub fn mail_code_message(recipient: &str, code: &str, at: i64) -> Result<String, MailError> {
+    let recipient = linchpin_sendmail::recipient(recipient)?;
+    let time = rfc2822(at);
+    Ok(format!(
+        "To: {recipient}\nSubject: Test of the new email server\nDate: {time}\nContent-Type: text/plain; charset=utf-8\n\n\
+         Your code is {code}. Enter it in Linchpin to use this email server for the firm.\n\
+         It can be used once and expires in 10 minutes.\n\
+         If you did not start this change, do not give the code to anyone.\n"
+    ))
+}
+
+/// Composes the notice of a changed mail server. `host` passed the check of the
+/// setting, so it is a DNS name or an IP address.
+pub fn mail_change_message(recipient: &str, host: &str, at: i64) -> Result<String, MailError> {
+    let recipient = linchpin_sendmail::recipient(recipient)?;
+    let time = rfc2822(at);
+    Ok(format!(
+        "To: {recipient}\nSubject: The email server of the firm changes\nDate: {time}\nContent-Type: text/plain; charset=utf-8\n\n\
+         At {time}, an administrator started a change of the Linchpin email server to {host}.\n\
+         After the change, that server sends the sign-in codes of all staff.\n\
+         If you did not expect this, contact the other administrators and the server operator immediately.\n"
     ))
 }
