@@ -132,7 +132,7 @@ record, mirroring the draft's open-decision note.
 | Single use | Yes — atomic conditional consumption scoped to the transaction: the code hash is bound to a random, browser-bound transaction row and a successful verify marks it consumed in one conditional update; not global uniqueness of an 8-digit code hash | Draft invariant, corrected; consumption cannot race or replay. |
 | Attempts | Max 5 failed verifications per transaction, aggregate across resends; exhausting them kills the transaction | Brute-force bound: 5/10⁸ ≈ 5×10⁻⁸ per transaction. |
 | Codes per transaction | Max 3 issued; a resend invalidates the earlier code without resetting the aggregate attempt count; resend cooldown 60 s; transaction expiry 30 min | Bounds a stuck or flooded flow; resending cannot extend the guessing budget. |
-| Issuance rate limits | Per email address: 3 codes/hour and 10/24 h. Per client IP: 10/hour, with a 16× subnet limit per IPv4 /24 and IPv6 /48 (the share-service §6.2 convention) | Caps mailbox bombing and guessing from one host or block. Addresses are private-network addresses, which ADR 0012 §4 allows as limiter keys. |
+| Issuance rate limits | Per email address: 6 codes/hour (3 until 2026-12-26; raised for the pilot, review after it) and 10/24 h. Per client IP: 10/hour, with a 16× subnet limit per IPv4 /24 and IPv6 /48 (the share-service §6.2 convention) | Caps mailbox bombing and guessing from one host or block. Addresses are private-network addresses, which ADR 0012 §4 allows as limiter keys. |
 | Unknown/disabled user | Identical response and identical limiter treatment | No membership disclosure (draft). |
 
 The documented limiter is single-replica (apps/auth README reuse table); the deployment
