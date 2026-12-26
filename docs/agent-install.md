@@ -35,8 +35,14 @@ Agent, tell the operator before you start:
   and sender. The default is port 587 with STARTTLS. If SMTP authentication
   is required, set `SMTP_USER` and `SMTP_PASS_FILE`. Have the operator
   provision a private file and provide its absolute path. The installer
-  copies it into a mode-0600 file readable by the Auth service account. Keep
-  password contents and sign-in codes out of chat, Git and logs.
+  copies it into `/var/lib/linchpin/mail`, in a mode-0600 file that only the
+  service account can read. Keep password contents and sign-in codes out of
+  chat, Git and logs.
+- Auth and the app read one mail setting, `/var/lib/linchpin/mail/mail.json`. A
+  repeated run of the installer moves an earlier setting there. If Auth and Sign
+  use different mail servers, the installer shows both and stops. Ask the
+  operator which one to keep, then set `MAIL_SETTING` to `auth` or `sign`.
+  An earlier version cannot read the moved setting.
 - If mail is not ready, a Compose install can run with email off, and the
   first admin can sign in with a one-time link. The admin or operator must run
   the link command in their own terminal. Never run it yourself: the output is
