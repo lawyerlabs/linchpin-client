@@ -49,7 +49,7 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use linchpin_auth_client::{
-    Error as AuthError, Result as AuthResult, Secret, TlsMode,
+    Error as AuthError, MailStatus, Result as AuthResult, Secret, TlsMode,
     admission::{AdmissionError, Phase, PlanProduct, SignAdmission, SignGrant, SignOperation},
     plan::PlanSnapshot,
     session_bridge::{SessionBridge, SignProfile},
@@ -79,8 +79,8 @@ pub trait Exchange: Send + Sync + 'static {
     fn tls_mode(&self) -> AuthResult<TlsMode> {
         Err(AuthError::Unavailable)
     }
-    /// Whether Auth can send sign-in email now. Fakes default to unavailable.
-    fn sign_in_email_works(&self) -> AuthResult<bool> {
+    /// Whether Auth can send sign-in email now, and its last results. Fakes default to unavailable.
+    fn mail_status(&self) -> AuthResult<MailStatus> {
         Err(AuthError::Unavailable)
     }
 }
@@ -98,8 +98,8 @@ impl Exchange for SessionBridge {
         SessionBridge::tls_mode(self)
     }
 
-    fn sign_in_email_works(&self) -> AuthResult<bool> {
-        self.mail_status().map(|status| status.worker_running)
+    fn mail_status(&self) -> AuthResult<MailStatus> {
+        SessionBridge::mail_status(self)
     }
 }
 
@@ -1266,17 +1266,61 @@ async fn admin_sharing(State(s): State<AppState>, headers: HeaderMap) -> Respons
 }
 
 async fn admin_email(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let mail_state = if s.mail_on() { "Firm mail is configured. Delivery is not confirmed on this page." } else { "Firm mail is not configured." };
     // Gate first so denied sessions do not trigger the Auth read.
     let (token, _) = match admin_gate(&s, &headers).await {
         Ok(t) => t,
         Err(r) => return *r,
     };
-    let warning = sign_in_email_warning(&s).await;
-    let main = format!(
-        "<h1>Email</h1><section class=\"card\" aria-labelledby=\"h-email\"><h2 id=\"h-email\">Email</h2>{warning}<p>{mail_state}</p><p>Email settings are not shown or changed on this page.</p></section>"
-    );
+    let status = read_mail_status(&s).await;
+    let warning = sign_in_email_warning(status.as_ref());
+    let setting = mail_setting_html(&s, status.as_ref());
+    let main =
+        format!("<h1>Email</h1><section class=\"card\" aria-labelledby=\"h-email\"><h2 id=\"h-email\">Mail server</h2>{warning}{setting}</section>");
     navigation(page(StatusCode::OK, "Email", "/app/admin/email", &Shell::read(&s).await.signed_in(&token), &main), &headers, &session_tag(&token))
+}
+
+/// The firm mail setting without its user name and password. Auth changes it at
+/// `/mail`; the application only reads the file.
+fn mail_setting_html(s: &AppState, status: Option<&MailStatus>) -> String {
+    use linchpin_sendmail::{MailDelivery, MailSetting, SmtpTls};
+    const OPERATOR: &str = "<p>The server operator controls email on this server.</p>";
+    let Some(mail) = &s.mail else { return format!("<p>Firm mail is not configured.</p>{OPERATOR}") };
+    let Ok(setting) = mail.setting() else {
+        return "<p role=\"alert\">Linchpin cannot read the mail setting. No email goes out until the server operator corrects it.</p>".to_owned();
+    };
+    let change = |label| if mail.editable().is_some() { format!("<p><a href=\"/mail\">{label}</a></p>") } else { OPERATOR.to_owned() };
+    let server = match setting {
+        MailSetting::Off(_) => {
+            return format!(
+                "<p>Firm mail is not configured. New people cannot sign in, and Sign cannot send invitations.</p>{}",
+                change("Set up email")
+            );
+        }
+        MailSetting::Delivery(MailDelivery::Executable(_)) => "<dt>Server</dt><dd>A program on this server</dd>".to_owned(),
+        MailSetting::Delivery(MailDelivery::Smtp(smtp)) => format!(
+            "<dt>Server</dt><dd>{}</dd><dt>Port</dt><dd>{}</dd><dt>Security</dt><dd>{}</dd><dt>Sender</dt><dd>{}</dd>",
+            html_escape(&smtp.host),
+            smtp.port,
+            match smtp.tls {
+                SmtpTls::Implicit => "TLS",
+                SmtpTls::Starttls => "STARTTLS",
+                SmtpTls::Plain => "None",
+            },
+            html_escape(&smtp.from)
+        ),
+    };
+    let result = |at: fn(&MailStatus) -> Option<i64>| match status {
+        None => "Unavailable".to_owned(),
+        Some(status) => at(status).map_or_else(|| "None".to_owned(), time_html),
+    };
+    format!(
+        "<p>Firm mail is configured. Sign-in codes, notices and Sign use this server.</p>\
+         <dl>{server}<dt>Last sign-in code sent</dt><dd>{}</dd><dt>Last sign-in code that failed</dt><dd>{}</dd></dl>\
+         <p class=\"muted\">The last results are from the time since Auth started.</p>{}",
+        result(|status| status.last_success_at),
+        result(|status| status.last_failure_at),
+        change("Change email server")
+    )
 }
 
 async fn admin_audit(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -2082,12 +2126,17 @@ fn settings_directory(s: &AppState, firm: &FirmName) -> String {
     )
 }
 
-/// A warning when Auth reports that it sends no sign-in email. Empty when it does, or when the state is unknown.
-async fn sign_in_email_warning(s: &AppState) -> &'static str {
+/// What Auth reports about sign-in email, or `None` when it does not answer.
+async fn read_mail_status(s: &AppState) -> Option<MailStatus> {
     let bridge = s.bridge.clone();
-    match tokio::task::spawn_blocking(move || bridge.sign_in_email_works()).await {
-        Ok(Ok(false)) => {
-            "<p role=\"alert\">Linchpin cannot send sign-in emails. A new person cannot sign in until an operator corrects the email setup.</p>"
+    tokio::task::spawn_blocking(move || bridge.mail_status().ok()).await.ok().flatten()
+}
+
+/// A warning when Auth reports that it sends no sign-in email. Empty when it does, or when the state is unknown.
+fn sign_in_email_warning(status: Option<&MailStatus>) -> &'static str {
+    match status {
+        Some(status) if !status.worker_running => {
+            "<p role=\"alert\">Linchpin cannot send sign-in emails. A new person cannot sign in until email works.</p>"
         }
         _ => "",
     }

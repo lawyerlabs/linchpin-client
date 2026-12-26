@@ -185,21 +185,39 @@ was interrupted, give the same administrator name and email.
 
 ## Add or change email
 
+An administrator can add or change the mail server in the browser. You need a
+passkey that you registered before you signed in. After you register a new
+passkey, sign out and sign in again.
+
+1. In **Settings**, open **Email**. Select **Set up email** or
+   **Change email server**.
+2. Enter the mail server and its password. Select **Test with a passkey**.
+3. Linchpin sends a code to your address through the new server. Enter the code.
+
+The earlier server stays in use until you enter the code. Linchpin then tells
+each administrator about the change through the earlier server. You do not
+restart Linchpin. The mail server must support STARTTLS or TLS. It cannot be a
+program on the same computer.
+
+If no administrator can sign in, use setup on the server:
+
 **Warning:** Setup does not send a test email. Keep a passkey that works until
 you have signed in with an emailed code. Without it, wrong mail settings can
 stop your sign-in.
 
+**Warning:** Do not change the mail server in the browser while setup runs.
+
 1. Run `docker compose run --rm init` again.
 2. Answer `y` to the email question. Setup shows the mail server in use, but not
    its password. Enter all the mail settings again.
-3. Run `docker compose restart auth app`.
-4. Sign in with an emailed code to test the settings.
+3. Sign in with an emailed code to test the settings.
 
 Sign-in emails and Sign use the same mail setting. If an earlier setup has two
 different mail servers, setup shows both, and you select one.
 
-If Linchpin refuses the new settings, the earlier settings stay in use. Setup
-cannot turn email off again. The mail server must support STARTTLS.
+If Linchpin refuses the new settings, the earlier settings stay in use. The page
+and setup cannot turn email off again. In setup, the mail server must support
+STARTTLS.
 
 ## Update an earlier setup
 

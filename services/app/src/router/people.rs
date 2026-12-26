@@ -378,7 +378,7 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
 
     let status_msg = q.done.as_deref().and_then(done_message).map(|msg| format!("<p role=\"status\">{}</p>", html_escape(msg))).unwrap_or_default();
 
-    let email_warning = super::sign_in_email_warning(&s).await;
+    let email_warning = super::sign_in_email_warning(super::read_mail_status(&s).await.as_ref());
 
     let mut rows = String::new();
     for m in &members {
