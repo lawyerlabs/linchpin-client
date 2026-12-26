@@ -547,6 +547,8 @@ pub enum ErrorCode {
     NotAvailable,
     Conflict,
     TooLarge,
+    /// The device holds too much in unfinished uploads. Cancel or commit one.
+    TooManyUploads,
     AllowanceExceeded,
     RateLimited,
     ServiceUnavailable,
@@ -562,7 +564,7 @@ impl ErrorCode {
             ErrorCode::NotFound | ErrorCode::NotAvailable => 404,
             ErrorCode::Conflict => 409,
             ErrorCode::TooLarge => 413,
-            ErrorCode::AllowanceExceeded | ErrorCode::RateLimited => 429,
+            ErrorCode::TooManyUploads | ErrorCode::AllowanceExceeded | ErrorCode::RateLimited => 429,
             ErrorCode::ServiceUnavailable => 503,
         }
     }

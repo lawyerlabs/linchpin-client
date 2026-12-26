@@ -189,7 +189,7 @@ Idempotency:
 - The service purges uncommitted shares after 1 hour.
 - A part holds at most 127 whole ciphertext chunks (127 × 65,552 bytes, just under 8 MiB). Only the last part of an object may be shorter.
 - Parts are write-once. A second PUT of the same part, or any PUT after commit, returns `conflict`.
-- Each device may hold at most 3 uncommitted shares and 300 MiB of uncommitted parts. Extra creates return `too_large`.
+- Each device may hold at most 3 uncommitted shares and 300 MiB of uncommitted parts. An extra create or part returns `too_many_uploads`. Commit or delete an uncommitted share to make room.
 - The service keeps a tombstone for each purged `share_id` for good; audit retention does not remove it. A purged ID can never be created again.
 
 ### 6.4 Public surface
@@ -266,6 +266,7 @@ Errors use `{"error": "<code>"}`, the same pattern as the hosted signing adapter
 | `not_available` | 404 | The share is missing, expired, consumed or locked |
 | `conflict` | 409 | The share ID is taken, or the idempotency key does not match |
 | `too_large` | 413 | A limit in §6.6 was exceeded |
+| `too_many_uploads` | 429 | The device holds too much in uncommitted shares (§6.3) |
 | `rate_limited` | 429 | Too many requests |
 | `service_unavailable` | 503 | Storage or another dependency failed. Nothing changed. |
 

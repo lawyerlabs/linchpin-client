@@ -289,9 +289,12 @@ impl Page {
         }
     }
 
-    /// Returns to the compose form. The reviewed workflow is dropped.
+    /// Returns to the compose form. The reviewed workflow is dropped, and a failed publish is
+    /// cancelled.
     fn change(&self) {
-        WORKFLOW.with(|c| *c.borrow_mut() = None);
+        if let (Some(w), Some(window)) = (WORKFLOW.with(|c| c.borrow_mut().take()), web_sys::window()) {
+            spawn_local(async move { flow::abandon(&w, &Browser { window }).await });
+        }
         self.show(Step::Draft);
         let _ = self.review.focus();
         self.say("");
@@ -404,6 +407,10 @@ impl Transport for Browser {
 
     fn put_part(&self, path: &str, bytes: &[u8]) -> impl Future<Output = Result<Reply, ()>> {
         exchange(self.window.clone(), "PUT", path.to_owned(), "application/octet-stream", bytes.to_vec())
+    }
+
+    fn delete(&self, path: &str) -> impl Future<Output = Result<Reply, ()>> {
+        exchange(self.window.clone(), "DELETE", path.to_owned(), "application/json", Vec::new())
     }
 }
 

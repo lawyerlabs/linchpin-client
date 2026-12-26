@@ -85,7 +85,11 @@ async fn a_device_holds_at_most_three_uncommitted_shares() {
         assert_eq!(create(&h, &d, s).await.status, StatusCode::CREATED);
     }
     let over = create(&h, &d, &samples[3]).await;
-    assert_eq!((over.status, over.error().as_str()), (StatusCode::PAYLOAD_TOO_LARGE, "too_large"));
+    assert_eq!((over.status, over.error().as_str()), (StatusCode::TOO_MANY_REQUESTS, "too_many_uploads"));
+    // Cancelling one makes room, so a failed publish does not hold its place.
+    assert_eq!(call(&h.app, "DELETE", &route::share(&samples[1].id), &bearer(&d.access), Vec::new()).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(create(&h, &d, &Sample::small()).await.status, StatusCode::CREATED);
+    assert_eq!(create(&h, &d, &samples[3]).await.error(), "too_many_uploads");
     // Committing one makes room.
     upload_all(&h, &d, &samples[0]).await;
     commit(&h, &d, &samples[0]).await;
@@ -105,7 +109,7 @@ async fn uncommitted_bytes_are_limited_per_device() {
     let d = new_device(&h).await;
     assert_eq!(create(&h, &d, &s).await.status, StatusCode::CREATED);
     let res = put_part(&h, &d, &s, 1, 0).await;
-    assert_eq!((res.status, res.error().as_str()), (StatusCode::PAYLOAD_TOO_LARGE, "too_large"));
+    assert_eq!((res.status, res.error().as_str()), (StatusCode::TOO_MANY_REQUESTS, "too_many_uploads"));
     assert!(blob_files(&h).is_empty(), "a refused part leaves nothing on disk: {:?}", blob_files(&h));
     assert_eq!(put_part(&h, &d, &s, 0, 0).await.status, StatusCode::NO_CONTENT, "a smaller part still fits");
 }

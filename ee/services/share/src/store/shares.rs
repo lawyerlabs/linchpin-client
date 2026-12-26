@@ -153,7 +153,7 @@ impl Store {
             let open_shares: u32 =
                 tx.query_row("SELECT COUNT(*) FROM shares WHERE device_id = ?1 AND state = 'uploading'", [&caller.device_id], |r| r.get(0))?;
             if open_shares >= self.limits().max_uncommitted_shares {
-                return Err(ErrorCode::TooLarge.into());
+                return Err(ErrorCode::TooManyUploads.into());
             }
             tx.execute(
                 "INSERT INTO shares (id, sender_id, device_id, idempotency_key, request_hash, header_json, link_hash, open_hash, read_once, has_password, \
@@ -226,7 +226,7 @@ impl Store {
             |r| r.get(0),
         )?;
         if (held as u64).saturating_add(len) > self.limits().max_uncommitted_bytes {
-            return Err(ErrorCode::TooLarge.into());
+            return Err(ErrorCode::TooManyUploads.into());
         }
         tx.execute("INSERT INTO share_parts (share_id, idx, part, size) VALUES (?1, ?2, ?3, ?4)", params![id_text, object, part, len as i64])?;
         tx.execute(

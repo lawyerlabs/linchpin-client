@@ -54,6 +54,8 @@ linchpin-plugins-service = { path = "../../ee/services/plugins" }
 # The Draft pages run against the real Draft service.
 linchpin-draft-service = { path = "../../ee/services/draft" }
 linchpin-canlii-plugin = { path = "../../crates/canlii-plugin" }
+# The Share proxy runs against the real Auth handler and store.
+linchpin-auth-server = { path = "../auth" }
 
 [[test]]
 name = "it"

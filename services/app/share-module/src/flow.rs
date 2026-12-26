@@ -23,6 +23,7 @@ pub struct Reply {
 pub trait Transport {
     fn post_json(&self, path: &str, body: &[u8]) -> impl Future<Output = Result<Reply, ()>>;
     fn put_part(&self, path: &str, bytes: &[u8]) -> impl Future<Output = Result<Reply, ()>>;
+    fn delete(&self, path: &str) -> impl Future<Output = Result<Reply, ()>>;
 }
 
 /// Why publishing stopped. Only `retryable()` says whether the user may press Retry.
@@ -32,12 +33,13 @@ pub enum Stop {
     SignedOut,
     Refused,
     TooLarge,
+    TooManyUploads,
     Retry,
 }
 
 impl Stop {
     pub fn retryable(self) -> bool {
-        matches!(self, Stop::Allowance | Stop::Retry)
+        matches!(self, Stop::Allowance | Stop::TooManyUploads | Stop::Retry)
     }
 
     /// The plain-English status for this stop.
@@ -47,6 +49,7 @@ impl Stop {
             Stop::SignedOut => "Your session ended. Sign in again, then start over.",
             Stop::Refused => "Share refused this request. Ask an administrator to check your Share access.",
             Stop::TooLarge => "These files are over the size Share accepts.",
+            Stop::TooManyUploads => "Too many uploads are unfinished. Open Sent and delete one that says Still uploading, then press Retry.",
             Stop::Retry => "The upload did not finish. Press Retry; nothing will be sent twice.",
         }
     }
@@ -81,6 +84,15 @@ pub async fn publish<T: Transport>(workflow: &mut Workflow, transport: &T, origi
             let _ = workflow.failed();
             Err(stop)
         }
+    }
+}
+
+/// Cancels a failed publish before the page drops its plan, so it does not hold a place among
+/// the unfinished uploads. Call it only when Retry is given up. If no reply arrives, the Sent page
+/// can still delete the share, and Share removes it after one hour.
+pub async fn abandon<T: Transport>(workflow: &Workflow, transport: &T) {
+    if let Stage::Failed(plan) = workflow.stage() {
+        let _ = transport.delete(&format!("{SHARES}/{}", plan.id.encode())).await;
     }
 }
 
@@ -146,6 +158,7 @@ fn stop_for(reply: Result<Reply, ()>) -> Stop {
         Some("signed_out") => Stop::SignedOut,
         Some("forbidden" | "forbidden_origin" | "not_available") if reply.status == 403 || reply.status == 404 => Stop::Refused,
         Some("too_large") if reply.status == 413 => Stop::TooLarge,
+        Some("too_many_uploads") => Stop::TooManyUploads,
         _ => Stop::Retry,
     }
 }
@@ -197,11 +210,16 @@ mod tests {
     struct Fake {
         posts: RefCell<Vec<String>>,
         puts: RefCell<Vec<String>>,
+        deletes: RefCell<Vec<String>>,
         post_replies: RefCell<Vec<Result<Reply, ()>>>,
         put_replies: RefCell<Vec<Result<Reply, ()>>>,
     }
 
     impl Transport for Fake {
+        async fn delete(&self, path: &str) -> Result<Reply, ()> {
+            self.deletes.borrow_mut().push(path.to_owned());
+            Ok(Reply { status: 204, body: Vec::new() })
+        }
         async fn post_json(&self, path: &str, _body: &[u8]) -> Result<Reply, ()> {
             self.posts.borrow_mut().push(path.to_owned());
             self.post_replies.borrow_mut().remove(0)
@@ -324,6 +342,33 @@ mod tests {
         let stop = block_on(publish(&mut w, &fake, "https://share.example.com", &mut rng)).err().ok_or("published")?;
         assert_eq!(stop, Stop::SignedOut);
         assert!(!stop.retryable());
+        Ok(())
+    }
+
+    #[test]
+    fn too_many_unfinished_uploads_is_not_reported_as_a_size_problem() -> Test {
+        let mut w = reviewed(10)?;
+        let mut rng = seeded(1);
+        let fake = Fake { post_replies: RefCell::new(vec![reply(429, r#"{"error":"too_many_uploads"}"#)]), ..Fake::default() };
+        let stop = block_on(publish(&mut w, &fake, "https://share.example.com", &mut rng)).err().ok_or("published")?;
+        assert_eq!(stop, Stop::TooManyUploads);
+        assert!(stop.retryable());
+        assert!(stop.message().contains("Sent"), "it names the place to cancel one");
+        Ok(())
+    }
+
+    #[test]
+    fn dropping_a_failed_publish_cancels_it_and_nothing_else() -> Test {
+        let id = id_for(10, 1)?;
+        let fake = Fake { post_replies: RefCell::new(vec![created(&id, "uploading"), Err(())]), ..Fake::default() };
+        // A review that was never published has nothing to cancel.
+        let mut w = reviewed(10)?;
+        block_on(abandon(&w, &fake));
+        assert!(fake.deletes.borrow().is_empty());
+        let mut rng = seeded(1);
+        assert!(block_on(publish(&mut w, &fake, "https://share.example.com", &mut rng)).is_err());
+        block_on(abandon(&w, &fake));
+        assert_eq!(fake.deletes.borrow().as_slice(), [format!("{SHARES}/{id}")]);
         Ok(())
     }
 

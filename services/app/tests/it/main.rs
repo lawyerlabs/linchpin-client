@@ -19,6 +19,7 @@ mod draft;
 mod firm_details;
 mod plugin_pages;
 mod plugins;
+mod share_auth;
 mod share_sent;
 mod sign_drafts;
 mod sign_lists;
