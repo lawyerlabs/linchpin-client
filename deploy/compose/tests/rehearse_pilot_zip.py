@@ -157,13 +157,61 @@ for port in (7000, 8080, 8081, 8082, 8095, 8096, 8097, 8098, 8099, 8443, 8784, 8
         sys.exit(f"the backend can open {host}:{port}")
 """
 
+# LegalX is optional. Its image is private, so this program takes its place. The proxy, the networks and the settings are real.
+LEGALX_OVERLAY = """
+services:
+  legalx:
+    entrypoint: [python3, /legalx.py]
+    volumes: [./legalx.py:/legalx.py:ro]
+  synthetic-legalx:
+    image: ${LINCHPIN_IMAGE}
+    user: "0:0"
+    init: true
+    entrypoint: [python3, /canlii.py]
+    volumes: [./canlii.py:/canlii.py:ro]
+    networks:
+      legalx-egress: {aliases: [mcp.legalx.ca]}
+"""
+LEGALX = """
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class Backend(BaseHTTPRequestHandler):
+    def log_message(self, *_): pass
+    def answer(self):
+        self.rfile.read(int(self.headers.get("content-length") or 0))
+        known = self.headers.get("authorization") == "Bearer " + open("/run/plugin-token/token").read()
+        body = b"setup_required" if self.command == "POST" else b""
+        self.send_response(401 if not known else 503 if body else 204)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    do_GET = do_POST = answer
+ThreadingHTTPServer(("0.0.0.0", 18445), Backend).serve_forever()
+"""
+
+
+def for_legalx(probe):
+    """The same probe for the other backend: only the names, the addresses and the port are different."""
+    for name, value in (("api.canlii.org", "mcp.legalx.ca"), ("CanLII", "LegalX"), ("canlii", "legalx"), ("18444", "18445"),
+                        ('".12"', '".28"'), ('{own}.18', '{own}.34')):
+        probe = probe.replace(name, value)
+    return probe
+
 
 def probe_canlii(stack):
+    probe_backend(stack, "canlii", CANLII_IN_PROBE, CANLII_OUT_PROBE)
+
+
+def probe_backend(stack, name, inward, outward):
     image = re.search(r"(?m)^LINCHPIN_IMAGE=(.*)$", (stack / ".env").read_text())[1]
-    for service, program in (("net", CANLII_IN_PROBE), ("canlii", CANLII_OUT_PROBE)):
-        container = compose(stack, "ps", "-q", service).strip()
-        subprocess.run(["docker", "run", "--rm", "--network", f"container:{container}", "--user", "0:0", "--entrypoint", "python3",
-                        "-v", f"{stack / 'data/plugins-config'}:/config:ro", image, "-c", program], check=True)
+    for service, program in (("net", inward), (name, outward)):
+        run_beside(stack, service, image, program)
+
+
+def run_beside(stack, service, image, program):
+    """Run a Python program on the network of a service, with the settings of the plugin service."""
+    container = compose(stack, "ps", "-q", service).strip()
+    subprocess.run(["docker", "run", "--rm", "--network", f"container:{container}", "--user", "0:0", "--entrypoint", "python3",
+                    "-v", f"{stack / 'data/plugins-config'}:/config:ro", image, "-c", program], check=True)
 
 
 def forget_other_stacks():
@@ -329,6 +377,27 @@ def set_up_again(stack):
     in_terminal(stack, ["init"], [("[y/N]:", "")])
 
 
+def add_and_remove_legalx(stack):
+    """An operator adds the optional LegalX backend, and later removes it. The plugin service must start each time."""
+    settings = stack / ".env"
+    before = settings.read_text()
+    (stack / "legalx-rehearsal.yaml").write_text(LEGALX_OVERLAY)
+    (stack / "legalx.py").write_text(LEGALX)
+    image = re.search(r"(?m)^LINCHPIN_IMAGE=(.*)$", before)[1]
+    added = re.sub(r"(?m)^(COMPOSE_FILE=.*)$", r"\1:compose.legalx.yaml:legalx-rehearsal.yaml", before)
+    for text in (f"{added}\nLINCHPIN_LEGALX_IMAGE={image}\n", before):
+        settings.write_text(text)
+        in_terminal(stack, ["init"], [("[y/N]:", "")])
+        compose(stack, "up", "-d", "--remove-orphans")
+        compose(stack, "restart", "plugins")
+        compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
+        probe_canlii(stack)
+        if text != before:
+            probe_backend(stack, "legalx", for_legalx(CANLII_IN_PROBE), for_legalx(CANLII_OUT_PROBE))
+            # The plugin service makes this file in each key folder, and the backend sees the same folder.
+            compose(stack, "exec", "-T", "legalx", "test", "-f", "/run/plugin-keys/service.lock")
+
+
 def token(text):
     match = re.search(rf"https://{re.escape(HOST)}/bootstrap#([0-9a-f]{{64}})", text)
     return match[1] if match else sys.exit("no sign-in link was printed")
@@ -371,7 +440,7 @@ def main():
             subprocess.run(["docker", "restart", "-t", "1", device], check=True, capture_output=True)
             compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
             second = token(compose(stack, "run", "--rm", "admin-link"))
-            for change in (set_up_again, back_up_and_restore, lambda stack: move_earlier_stack(stack, project)):
+            for change in (set_up_again, back_up_and_restore, add_and_remove_legalx, lambda stack: move_earlier_stack(stack, project)):
                 change(stack)
                 compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
                 compose(stack, "exec", "-T", "share-edge", "python3", "-c", SHARE_PROBE)

@@ -171,8 +171,7 @@ Draft also needs its signed package. Put `manifest.json` and `manifest.sig` in
 
 ### Use the CanLII plugin
 
-The CanLII backend is in the stack. It can reach only `api.canlii.org`. No other
-plugin backend is in this setup.
+The CanLII backend is in the stack. It can reach only `api.canlii.org`.
 
 1. Get an API key from CanLII for your firm.
 2. In **Settings**, open **External Plugins** and select the CanLII plugin.
@@ -186,6 +185,62 @@ information.
 An earlier setup gets the backend when you [update it](#update-an-earlier-setup). If
 Docker reports that a network range overlaps, see
 [Check the stack](#check-the-stack).
+
+### Use the LegalX plugin
+
+LegalX is optional. Its backend can reach only `mcp.legalx.ca`. The image is private,
+and a firm needs a paid LegalX plan. Linchpin gives you the image address, a registry
+account with read access, the plugin manifest and the LegalX key of the firm.
+
+Add the backend to the stack:
+
+1. In `.env`, add `:compose.legalx.yaml` to the end of `COMPOSE_FILE`.
+2. In `.env`, set `LINCHPIN_LEGALX_IMAGE` to the image address. It must end with a
+   `sha256` digest.
+3. Download the image. Docker asks for the registry token. Do not write the token in
+   a command or in `.env`:
+
+   ```sh
+   docker login ghcr.io --username <registry account>
+   docker compose pull legalx
+   docker logout ghcr.io
+   ```
+
+   **Warning:** Docker can keep the token as plain text in `~/.docker/config.json`
+   until you log out.
+4. Run setup, then start the stack:
+
+   ```sh
+   docker compose run --rm init
+   docker compose up -d
+   docker compose restart plugins
+   ```
+
+Then use the plugin:
+
+1. In **Settings**, open **External Plugins** and upload the plugin manifest.
+2. Compare the destination with `https://legalx-proxy:8443/v2/action`. Then approve
+   the plugin.
+3. Save the LegalX key, enable the plugin, and give staff access to it.
+
+**Warning:** A search sends the words that staff type to LegalX. Do not type client
+information.
+
+To use a new image, set `LINCHPIN_LEGALX_IMAGE`, download the image, and run
+`docker compose up -d`.
+
+To remove the backend, uninstall the plugin in the app. Then remove
+`:compose.legalx.yaml` from `COMPOSE_FILE`, and run setup before you start the stack:
+
+```sh
+docker compose run --rm init
+docker compose up -d --remove-orphans
+docker compose restart plugins
+```
+
+**Warning:** The plugin service does not start if you remove the file and do not run
+setup. This also applies to a restore: add LegalX to the new stack before you start it,
+or run setup.
 
 ## What setup does
 

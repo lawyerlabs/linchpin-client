@@ -35,8 +35,9 @@ SHARE_STATE = Path("/instance/share-state")
 PLUGINS = Path("/instance/plugins")
 PLUGINS_STATE = Path("/instance/plugins-state")
 DRAFT = Path("/instance/draft")
-# The CanLII backend reads the first, and its proxy the second. Both are parts of the plugin configuration, so a backup has them.
-CANLII, CANLII_TLS = "canlii", "canlii-tls"
+# A plugin backend reads the folder with its name, and its proxy the folder with "-tls". Both are parts of the
+# plugin configuration, so a backup has them. LegalX is optional: compose.legalx.yaml adds it to the stack.
+CANLII, LEGALX = "canlii", "legalx"
 # The services write to these. Setup only makes them private.
 SERVICE_FOLDERS = tuple(Path("/instance") / name for name in ("plugins-vault-key", "draft-state", "draft-package"))
 UID, GID = (int(os.environ.get(name, 10001)) for name in ("RUN_UID", "RUN_GID"))
@@ -124,7 +125,7 @@ def move_listener(current, key):
 
 def own_folders():
     """If the stack started before setup, Docker made these folders for root. Give each empty one to the user of the stack."""
-    inner = (CANLII, CANLII_TLS)
+    inner = {name for backend in (CANLII, LEGALX) for name in (backend, f"{backend}-tls")}
     for directory in (AUTH, MAIL, APP, APP_STATE, STATE, SETUP, SHARE, SHARE_STATE, PLUGINS, PLUGINS_STATE, DRAFT, *SERVICE_FOLDERS):
         known = inner if directory == PLUGINS else ()
         if directory.stat().st_uid == 0 and all(path.name in known for path in directory.iterdir()):
@@ -297,7 +298,8 @@ def guide():
     print("\nSetup is complete. Start Linchpin with this command:\n  docker compose up -d")
     if configured:
         print("If Linchpin was already running, load the new settings:\n"
-              "  docker compose restart auth app share share-manage plugins draft canlii canlii-proxy")
+              "  docker compose restart auth app share share-manage plugins draft canlii canlii-proxy"
+              + (" legalx legalx-proxy" if has_legalx() else ""))
     link = subprocess.run([AUTH_SERVER, "bootstrap-link", "--config", str(auth_config)],
                           capture_output=True, text=True)
     if link.returncode == 0:
@@ -636,6 +638,39 @@ def licence_keys():
     return public_keys("LINCHPIN_LICENCE_KEYS", decode_receipt_key)
 
 
+def has_legalx():
+    return os.environ.get("LINCHPIN_LEGALX") == "on"
+
+
+def prepare_backend(name):
+    """Make the token and the proxy certificate of a plugin backend. Return its entry in plugins.json."""
+    for folder in (name, f"{name}-tls"):
+        (PLUGINS / folder).mkdir(exist_ok=True)
+    token = PLUGINS / name / "token"
+    if not token.is_file():
+        write(token, os.urandom(32).hex().encode())
+    renew_certificate(PLUGINS / f"{name}-tls", name, f"{name}-proxy")
+    return {"destination": f"https://{name}-proxy:8443/v2/action",
+            "credential_file": f"/instance/config/{name}/{token.name}",
+            "ca_file": "/instance/config/ca.pem"}
+
+
+def configure_legalx(wanted):
+    """Add the LegalX backend, or remove it after compose.legalx.yaml is gone. Keep the entry of an operator."""
+    package, mount = "firm.legalx", "/instance/legalx-key"
+    backends, mounts = dict(wanted["backends"]), dict(wanted.get("key_mounts", {}))
+    if has_legalx():
+        entry = prepare_backend(LEGALX)
+        if package not in backends:
+            backends[package], mounts[package] = entry, mount
+    elif mounts.get(package) == mount:
+        # The plugin service does not start if this folder is not in the stack.
+        del mounts[package]
+        backends.pop(package, None)
+    if (backends, mounts) != (wanted["backends"], wanted.get("key_mounts", {})):
+        wanted["backends"], wanted["key_mounts"] = backends, mounts
+
+
 def configure_plugins():
     """Set up External Plugins and Draft. They do nothing until an administrator activates them."""
     keys = licence_keys()
@@ -653,12 +688,7 @@ def configure_plugins():
     write(DRAFT / access.name, access.read_bytes())
     connection = {"auth_origin": AUTH_ORIGIN, "auth_ca_file": "/instance/config/ca.pem", "auth_installation_id": auth}
     management, staff, draft_staff = "linchpin:plugins:management", "linchpin:plugins:staff", "linchpin:draft:staff"
-    for name in (CANLII, CANLII_TLS):
-        (PLUGINS / name).mkdir(exist_ok=True)
-    token = PLUGINS / CANLII / "token"
-    if not token.is_file():
-        write(token, os.urandom(32).hex().encode())
-    renew_certificate(PLUGINS / CANLII_TLS, "canlii", "canlii-proxy")
+    canlii = prepare_backend(CANLII)
     plugins_origin, draft_origin = f"http://{LOOPBACK}:8784", f"http://{LOOPBACK}:8785"
     path = PLUGINS / "plugins.json"
     # An operator can add a plugin backend here. Keep every setting that the file already has.
@@ -684,11 +714,9 @@ def configure_plugins():
     if keys:
         wanted["receipt_keys"] = keys
     if "firm.canlii" not in wanted["backends"]:
-        wanted["backends"] = {**wanted["backends"], "firm.canlii": {
-            "destination": "https://canlii-proxy:8443/v2/action",
-            "credential_file": f"/instance/config/{CANLII}/{token.name}",
-            "ca_file": "/instance/config/ca.pem"}}
+        wanted["backends"] = {**wanted["backends"], "firm.canlii": canlii}
         wanted["canlii_key_mount"] = "/instance/canlii-key"
+    configure_legalx(wanted)
     draft_path = DRAFT / "draft.json"
     current_draft = json.loads(draft_path.read_text()) if draft_path.is_file() else {}
     wanted_draft = {

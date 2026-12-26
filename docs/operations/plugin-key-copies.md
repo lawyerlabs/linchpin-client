@@ -10,7 +10,7 @@ These rules apply to each server that runs the External Plugins service. Follow 
 | Vault key | The key that opens `plugin-keys/` | `vault_key_file`, or `plugin-vault.key` beside the database |
 | `canlii_key_mount` | A plain-text copy of the CanLII key | A folder in memory |
 | `key_mounts` | A plain-text copy of the key of each named package | One folder in memory for each package |
-| Backend token | The plain-text token of the CanLII backend | `credential_file` |
+| Backend token | The plain-text token of each plugin backend | `credential_file` |
 
 > **Warning:** A copy that has both `plugin-keys/` and the vault key gives access to each saved key. The encryption does not protect that copy.
 
@@ -65,11 +65,13 @@ Do these checks on each server before a real key is saved. Record the result, th
    findmnt -n -o FSTYPE -T <canlii_key_mount>
    ```
 
-   In the Compose test stack:
+   In a Compose stack:
 
    ```sh
    docker compose exec plugins grep canlii-key /proc/mounts
    ```
+
+   If the LegalX backend is in the stack, do this again for `legalx-key`.
 
    The type must be `tmpfs`.
 

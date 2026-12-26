@@ -417,3 +417,25 @@ This replaces Decision 8. Where this record gives a task to the setup app, the t
 - Each firm stack runs two more small containers, also if the firm does not use CanLII.
 - An update of the backend is a stack update.
 - Docker puts the host on each bridge network. A service of the host that listens on all addresses is thus reachable from the backend. The firm must not open such services to Docker networks.
+
+## Amendment for lawyerlabs/linchpin-ops#31: optional LegalX backend
+
+**Status:** Proposed. The operator accepts it with the merge of the pull request.
+
+### Decision
+
+- The LegalX backend is not a fixed service. `compose.legalx.yaml` adds it, and the operator of a stack selects that file.
+- It has the same limits as the CanLII backend: an internal network, a proxy that permits only `mcp.legalx.ca`, a token of its own and its own key folder in memory. The two backends cannot reach each other.
+- The signed release has no image role for it. The operator sets the image address, with a digest.
+- Setup adds the backend to the settings of the plugin service, and removes it when the file is not in the stack.
+
+### Reasons
+
+- The image is private and LegalX is paid. A fixed service would stop the start of each stack that cannot download the image.
+- A public release must not need a registry account.
+
+### Consequences
+
+- The release signature does not cover this image. The digest in `.env` selects it.
+- The operator updates it separately from the stack.
+- A server needs a registry account with read access to download it.
