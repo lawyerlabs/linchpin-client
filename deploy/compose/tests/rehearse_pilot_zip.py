@@ -112,6 +112,8 @@ for port in (7000, 8080, 8081, 8095, 8096, 8097, 8098, 8443, 8784, 8785):
 CANLII_IN_PROBE = """
 import json, socket, ssl, sys, time, urllib.request
 context = ssl.create_default_context(cafile="/config/ca.pem")
+# Python 3.13 and later also refuse a CA without a key usage field. The programs of the stack do not.
+context.verify_flags &= ~ssl.VERIFY_X509_STRICT
 token = open("/config/canlii/token").read()
 def call(path, bearer, body=None):
     headers = {"Authorization": "Bearer " + bearer, "Content-Type": "application/json"}
