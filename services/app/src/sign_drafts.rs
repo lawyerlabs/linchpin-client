@@ -187,6 +187,11 @@ pub struct Submission {
     /// Filing attempts that failed in a row.
     #[serde(default)]
     pub filing_failures: u8,
+    /// Filed, and the background work has not yet tried every completed copy. Set in the
+    /// same write as `Filed`, so a stop loses no copy. A request filed by an older version
+    /// does not have it, so it never sends mail by itself.
+    #[serde(default)]
+    pub copies_pending: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -202,6 +207,22 @@ pub enum PollFault {
 const FILING_FAILURES_SHOWN: u8 = 3;
 
 impl Submission {
+    /// The people of a filed request whose completed copy is not confirmed, and will not be
+    /// sent again by the background work. A copy with no result may have gone out.
+    pub fn unsent_copies(&self) -> Vec<CopyTarget<'_>> {
+        let Some(snapshot) = self.snapshot.as_ref().filter(|_| self.status == SubmissionStatus::Filed) else { return Vec::new() };
+        let unsent = |t: &CopyTarget<'_>| match self.completed_copy(t.slot).map(|e| e.outcome) {
+            Some(Some(LedgerOutcome::Accepted)) => false,
+            Some(Some(LedgerOutcome::Failed | LedgerOutcome::Uncertain)) => true,
+            Some(None) | None => !self.copies_pending,
+        };
+        snapshot.copy_targets().into_iter().filter(unsent).collect()
+    }
+
+    pub fn completed_copy(&self, slot: LedgerSlot) -> Option<&LedgerEntry> {
+        self.ledger.iter().find(|e| e.kind == LedgerKind::CompletedCopy && e.slot == slot)
+    }
+
     /// The name for the owner notice of a closed request: the signer who declined, or whose link expired.
     pub fn closing_signer(&self) -> &str {
         let signers = self.snapshot.as_ref().map_or(&[][..], |s| &s.signers);
@@ -233,6 +254,27 @@ pub struct SendSnapshot {
     pub invitation_message: String,
     pub signing_order: String,
     pub signers: Vec<SnapshotSigner>,
+}
+
+/// One person who gets a completed copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CopyTarget<'a> {
+    pub slot: LedgerSlot,
+    pub name: &'a str,
+    pub mailbox: &'a str,
+}
+
+impl SendSnapshot {
+    /// Each signer, the owner, and the sender if their mailbox is not the owner's.
+    pub fn copy_targets(&self) -> Vec<CopyTarget<'_>> {
+        let target = |slot, name, mailbox| CopyTarget { slot, name, mailbox };
+        let mut targets: Vec<_> = self.signers.iter().enumerate().map(|(i, s)| target(LedgerSlot::Index(i as u8), &s.name, &s.mailbox)).collect();
+        targets.push(target(LedgerSlot::Owner, &self.owner_name, &self.owner_mailbox));
+        if self.sender_mailbox != self.owner_mailbox {
+            targets.push(target(LedgerSlot::Sender, &self.sender_name, &self.sender_mailbox));
+        }
+        targets
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -534,6 +576,7 @@ impl DraftStore {
             last_checked_at: None,
             fault: None,
             filing_failures: 0,
+            copies_pending: false,
         };
         draft.submission = Some(submission.clone());
         draft.saved_at = (self.clock)();
@@ -625,6 +668,11 @@ impl DraftStore {
                 sub.fault = Some(PollFault::FilingFailed);
             }
         })
+    }
+
+    /// The background work has tried every completed copy that it can.
+    pub fn finish_copies(&self, id: &str, owner: &str, request_id: &str) -> Result<(), DraftError> {
+        self.poll_result(id, owner, request_id, |sub| sub.copies_pending = false)
     }
 
     fn poll_result(&self, id: &str, owner: &str, request_id: &str, f: impl FnOnce(&mut Submission)) -> Result<(), DraftError> {
@@ -760,13 +808,15 @@ impl DraftStore {
         Ok(std::mem::take(&mut *self.cipher.open(blob, aad)?))
     }
 
-    /// IDs with an active submission: OutcomeUnknown, Accepted, InProgress or Completed.
+    /// IDs with background work: OutcomeUnknown, Accepted, InProgress, Completed, or Filed
+    /// with completed copies still to send.
     pub fn active_submissions(&self) -> Result<Vec<String>, DraftError> {
         let active = |d: &&DraftSummary| {
-            matches!(
-                d.submission.as_ref().map(|s| s.status),
-                Some(SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted | SubmissionStatus::InProgress | SubmissionStatus::Completed)
-            )
+            d.submission.as_ref().is_some_and(|s| match s.status {
+                SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted | SubmissionStatus::InProgress | SubmissionStatus::Completed => true,
+                SubmissionStatus::Filed => s.copies_pending,
+                _ => false,
+            })
         };
         Ok(self.index().values().filter(active).filter(|d| !self.is_past(d.saved_at)).map(|d| d.id.clone()).collect())
     }
@@ -792,6 +842,7 @@ impl DraftStore {
         if to == SubmissionStatus::Filed {
             submission.fault = None;
             submission.filing_failures = 0;
+            submission.copies_pending = true;
         }
         if closed {
             submission.closed_at = Some((self.clock)());
@@ -1160,6 +1211,7 @@ mod tests {
                 last_checked_at: None,
                 fault: None,
                 filing_failures: 0,
+                copies_pending: false,
             }),
             package: serde_json::json!({}),
             pdf: Zeroizing::new(Vec::new()),

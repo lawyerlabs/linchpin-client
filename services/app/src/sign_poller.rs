@@ -14,6 +14,7 @@ use crate::{
         SubmissionStatus,
     },
     sign_mail::{self, DeliveryOutcome, OwnerNoticeEvent},
+    sign_records::{RecordError, RecordStore},
 };
 use linchpin_sendmail::MailTransport;
 
@@ -69,11 +70,20 @@ fn poll_submission(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, mail: 
         }
         SubmissionStatus::Accepted | SubmissionStatus::InProgress => poll_in_progress(drafts, firm, mail, id, &draft.owner, &request_id, &snapshot),
         SubmissionStatus::Completed => {
-            let filed = poll_completed(drafts, firm, mail, id, &draft.owner, sub, &snapshot);
-            if filed.is_err() {
+            let records = crate::sign_records::RecordStore::new(drafts.records_dir(), Arc::clone(drafts));
+            // A stop after the record was written leaves it complete, so it is not filed twice.
+            let filed = if records.exists(id) { Ok(()) } else { file_record(&records, firm, id, &draft.owner, sub, &snapshot) };
+            if filed.and_then(|()| drafts.mark_filed(id, &draft.owner, &request_id).map_err(|_| ())).is_err() {
                 let _ = drafts.record_filing_failure(id, &draft.owner, &request_id);
+                return Err(());
             }
-            filed
+            send_completed_copies(drafts, mail, &records, id, &draft.owner, &snapshot)?;
+            Ok((0, 1))
+        }
+        SubmissionStatus::Filed if sub.copies_pending => {
+            let records = crate::sign_records::RecordStore::new(drafts.records_dir(), Arc::clone(drafts));
+            send_completed_copies(drafts, mail, &records, id, &draft.owner, &snapshot)?;
+            Ok((0, 0))
         }
         _ => Ok((0, 0)),
     }
@@ -112,10 +122,6 @@ fn poll_outcome_unknown(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, i
 
 fn ledger_entry(drafts: &DraftStore, id: &str, kind: LedgerKind, slot: LedgerSlot) -> Option<LedgerEntry> {
     drafts.read(id).ok()?.submission?.ledger.into_iter().find(|e| e.kind == kind && e.slot == slot)
-}
-
-fn ledger_has(drafts: &DraftStore, id: &str, kind: LedgerKind, slot: LedgerSlot) -> bool {
-    ledger_entry(drafts, id, kind, slot).is_some()
 }
 
 fn poll_in_progress(
@@ -263,19 +269,16 @@ fn send_owner_notice_once(
     let _ = drafts.finish_ledger_entry(id, owner, request_id, LedgerKind::OwnerNotice, slot, map_outcome(outcome));
 }
 
-fn poll_completed(
-    drafts: &Arc<DraftStore>,
+fn file_record(
+    records: &RecordStore,
     firm: &Arc<dyn FirmForward>,
-    mail: &Arc<dyn MailTransport>,
     id: &str,
     owner: &str,
     sub: &Submission,
     snapshot: &SendSnapshot,
-) -> Result<(usize, usize), ()> {
+) -> Result<(), ()> {
     let request_id = sub.request_id.as_str();
     let mut hashes = HashMap::new();
-    let mut signed_bytes: Option<Vec<u8>> = None;
-    let record_store = crate::sign_records::RecordStore::new(drafts.records_dir(), Arc::clone(drafts));
     for kind in [ArtifactKind::Signed, ArtifactKind::Certificate, ArtifactKind::AuditLog] {
         let reply = firm.artifact(request_id, owner, kind).map_err(|e| {
             log::warn!("sign poller {id}: artifact {kind:?} failed: {e:?}");
@@ -284,11 +287,8 @@ fn poll_completed(
             log::warn!("sign poller {id}: hash mismatch for {kind:?}, filing nothing");
             return Err(());
         }
-        if kind == ArtifactKind::Signed {
-            signed_bytes = Some(reply.bytes.clone());
-        }
         hashes.insert(kind.as_path().to_owned(), reply.sha256_hex.clone());
-        record_store.write_artifact(id, kind, &reply.bytes).map_err(|_| ())?;
+        records.write_artifact(id, kind, &reply.bytes).map_err(|_| ())?;
     }
     let signed_at = |slot: usize| sub.signer_progress.iter().find(|p| usize::from(p.slot) == slot).and_then(|p| p.signed_at);
     let meta = crate::sign_records::RecordMeta {
@@ -312,39 +312,63 @@ fn poll_completed(
             .collect(),
         artifact_sha256: hashes,
     };
-    let last_signed_at = meta.last_signed_at();
-    record_store.write_meta(id, &meta).map_err(|_| ())?;
-    drafts.mark_filed(id, owner, request_id).map_err(|_| ())?;
-    // Completed copies: signers, owner, sender if different.
-    let mut targets: Vec<(LedgerSlot, &str, String)> =
-        snapshot.signers.iter().enumerate().map(|(i, s)| (LedgerSlot::Index(i as u8), s.name.as_str(), s.mailbox.clone())).collect();
-    targets.push((LedgerSlot::Owner, snapshot.owner_name.as_str(), snapshot.owner_mailbox.clone()));
-    if snapshot.sender_mailbox != snapshot.owner_mailbox {
-        targets.push((LedgerSlot::Sender, snapshot.sender_name.as_str(), snapshot.sender_mailbox.clone()));
-    }
-    for (slot, to_name, to) in targets {
-        if ledger_has(drafts, id, LedgerKind::CompletedCopy, slot) {
+    records.write_meta(id, &meta).map_err(|_| ())
+}
+
+/// Sends each completed copy that has no ledger entry. A copy with an entry is never sent
+/// again from here, also when it has no result: it may have gone out.
+fn send_completed_copies(
+    drafts: &Arc<DraftStore>,
+    mail: &Arc<dyn MailTransport>,
+    records: &RecordStore,
+    id: &str,
+    owner: &str,
+    snapshot: &SendSnapshot,
+) -> Result<(), ()> {
+    let Some(sub) = drafts.read(id).ok().and_then(|d| d.submission) else { return Err(()) };
+    let request_id = sub.request_id.as_str();
+    let record = records.read_meta(id).and_then(|meta| {
+        let meta = meta.ok_or(RecordError::NotFound)?;
+        Ok((records.read_artifact(id, ArtifactKind::Signed)?, meta.last_signed_at()))
+    });
+    let (signed_bytes, last_signed_at) = match record {
+        Ok(v) => v,
+        Err(e) => {
+            // Without the record no copy can go. Stop here, so staff see who has none.
+            log::warn!("sign poller {id}: filed record not readable, sending no copy: {e:?}");
+            let _ = drafts.finish_copies(id, owner, request_id);
+            return Err(());
+        }
+    };
+    let mut all_tried = true;
+    for target in snapshot.copy_targets() {
+        if sub.completed_copy(target.slot).is_some() {
             continue;
         }
-        if drafts.reserve_ledger_entry(id, owner, request_id, LedgerKind::CompletedCopy, slot).is_err() {
+        if drafts.reserve_ledger_entry(id, owner, request_id, LedgerKind::CompletedCopy, target.slot).is_err() {
+            // Another writer has this entry, or it could not be stored. The next poll looks again.
+            all_tried = false;
             continue;
         }
         let outcome = sign_mail::send_completed_copy(
             mail.as_ref(),
             &sign_mail::CompletedCopy {
-                to_name,
-                to_mailbox: &to,
+                to_name: target.name,
+                to_mailbox: target.mailbox,
                 reply_to_mailbox: &snapshot.owner_mailbox,
                 title: &snapshot.title,
                 firm_name: &snapshot.firm_name,
                 owner_name: &snapshot.owner_name,
                 last_signed_at,
-                signed_pdf_bytes: signed_bytes.as_deref(),
+                signed_pdf_bytes: Some(&signed_bytes),
             },
         );
-        let _ = drafts.finish_ledger_entry(id, owner, request_id, LedgerKind::CompletedCopy, slot, map_outcome(outcome));
+        let _ = drafts.finish_ledger_entry(id, owner, request_id, LedgerKind::CompletedCopy, target.slot, map_outcome(outcome));
     }
-    Ok((0, 1))
+    if all_tried {
+        drafts.finish_copies(id, owner, request_id).map_err(|_| ())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -472,12 +496,21 @@ mod tests {
     struct FakeMail {
         sent: std::sync::Mutex<Vec<(String, String)>>,
         off: std::sync::atomic::AtomicBool,
+        /// The process stops during this delivery (1 is the first).
+        stop_at: AtomicUsize,
+        attempts: AtomicUsize,
+        refuse: Option<&'static str>,
     }
     impl MailTransport for FakeMail {
         fn is_on(&self) -> bool {
             !self.off.load(std::sync::atomic::Ordering::Relaxed)
         }
         fn deliver(&self, recipient: &str, message: &str) -> Result<(), MailError> {
+            let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            assert_ne!(attempt, self.stop_at.load(Ordering::SeqCst), "simulated stop");
+            if self.refuse == Some(recipient) {
+                return Err(MailError::Failed);
+            }
             self.sent.lock().unwrap().push((recipient.to_owned(), message.to_owned()));
             Ok(())
         }
@@ -603,6 +636,170 @@ mod tests {
         let (_, _, filed, _) = poll(&store, &firm, &mail);
         assert_eq!(filed, 0);
         assert_eq!(mail.sent.lock().unwrap().len(), 3);
+    }
+
+    /// A completed request: two signers, and a sender who is not the owner.
+    fn completed(store: &DraftStore) -> (String, String, Arc<FakeFirm>) {
+        let signers = [("Signer One", "one@example.test"), ("Signer Two", "two@example.test")];
+        let (id, rid) = accepted(store, &signers);
+        let mut snap = snapshot(&signers);
+        snap.sender_mailbox = "clerk@example.test".into();
+        snap.sender_name = "Clerk One".into();
+        store.set_submission_snapshot(&id, OWNER, &rid, snap).unwrap();
+        store.advance_to_completed(&id, OWNER, &rid).unwrap();
+        let firm = Arc::new(FakeFirm::new(ext(EnvelopeState::Completed, SigningOrder::Parallel, vec![])));
+        for kind in [ArtifactKind::Signed, ArtifactKind::Certificate, ArtifactKind::AuditLog] {
+            firm.with_artifact(kind, b"pdf", true);
+        }
+        (id, rid, firm)
+    }
+
+    const EVERYONE: [&str; 4] = ["one@example.test", "two@example.test", "owner@example.test", "clerk@example.test"];
+
+    fn recipients(mail: &FakeMail) -> Vec<String> {
+        mail.sent.lock().unwrap().iter().map(|(to, _)| to.clone()).collect()
+    }
+
+    /// The state that a stop right after filing leaves.
+    fn filed_without_copies(store: &Arc<DraftStore>, id: &str, rid: &str) {
+        let records = crate::sign_records::RecordStore::new(store.records_dir(), Arc::clone(store));
+        records.write_artifact(id, ArtifactKind::Signed, b"pdf").unwrap();
+        let meta = crate::sign_records::RecordMeta {
+            id: id.to_owned(),
+            owner_id: OWNER.to_owned(),
+            sender_id: OWNER.to_owned(),
+            title: "Synthetic Lease".into(),
+            signing_order: "sequential".into(),
+            completed_at: None,
+            filed_at: "2026-12-20T15:05:05Z".into(),
+            signers: vec![],
+            artifact_sha256: HashMap::new(),
+        };
+        records.write_meta(id, &meta).unwrap();
+        store.mark_filed(id, OWNER, rid).unwrap();
+    }
+
+    fn reopen(dir: &std::path::Path) -> Arc<DraftStore> {
+        Arc::new(DraftStore::open(dir).unwrap())
+    }
+
+    fn state_dir(store: &DraftStore) -> std::path::PathBuf {
+        store.records_dir().parent().unwrap().to_owned()
+    }
+
+    fn lifecycle(store: &DraftStore, id: &str) -> serde_json::Value {
+        crate::router::sign::lifecycle(id, &store.read(id).unwrap().submission.unwrap())
+    }
+
+    #[test]
+    fn a_normal_run_sends_exactly_one_copy_to_each_person() {
+        let store = test_store();
+        let dir = state_dir(&store);
+        let (id, _rid, firm) = completed(&store);
+        let mail = Arc::new(FakeMail::default());
+        assert_eq!(poll(&store, &firm, &mail).2, 1);
+        drop(store);
+        let store = reopen(&dir);
+        assert_eq!(poll(&store, &firm, &mail).2, 0);
+        assert_eq!(recipients(&mail), EVERYONE);
+        assert_eq!(lifecycle(&store, &id)["attention"], serde_json::Value::Null);
+        assert!(store.active_submissions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_stop_after_filing_and_before_the_first_copy_loses_none() {
+        let store = test_store();
+        let dir = state_dir(&store);
+        let (id, rid, firm) = completed(&store);
+        filed_without_copies(&store, &id, &rid);
+        drop(store);
+        let store = reopen(&dir);
+        let mail = Arc::new(FakeMail::default());
+        assert_eq!(poll(&store, &firm, &mail).2, 0, "not filed a second time");
+        poll(&store, &firm, &mail);
+        assert_eq!(recipients(&mail), EVERYONE);
+    }
+
+    #[test]
+    fn a_stop_between_two_copies_sends_only_the_rest() {
+        let store = test_store();
+        let dir = state_dir(&store);
+        let (id, rid, firm) = completed(&store);
+        filed_without_copies(&store, &id, &rid);
+        store.reserve_ledger_entry(&id, OWNER, &rid, LedgerKind::CompletedCopy, LedgerSlot::Index(0)).unwrap();
+        store.finish_ledger_entry(&id, OWNER, &rid, LedgerKind::CompletedCopy, LedgerSlot::Index(0), LedgerOutcome::Accepted).unwrap();
+        drop(store);
+        let store = reopen(&dir);
+        let mail = Arc::new(FakeMail::default());
+        poll(&store, &firm, &mail);
+        assert_eq!(recipients(&mail), EVERYONE[1..]);
+    }
+
+    #[test]
+    fn a_copy_cut_off_during_the_send_is_not_repeated_and_is_shown() {
+        let store = test_store();
+        let dir = state_dir(&store);
+        let (id, _rid, firm) = completed(&store);
+        let stopping = Arc::new(FakeMail { stop_at: 2.into(), ..Default::default() });
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| poll(&store, &firm, &stopping))).is_err());
+        drop(store);
+        let store = reopen(&dir);
+        let mail = Arc::new(FakeMail::default());
+        poll(&store, &firm, &mail);
+        assert_eq!(recipients(&mail), EVERYONE[2..]);
+        assert_eq!(lifecycle(&store, &id)["attention"], "copy_not_sent");
+        assert_eq!(lifecycle(&store, &id)["unsent_copies"], serde_json::json!(["Signer Two <two@example.test>"]));
+    }
+
+    #[test]
+    fn a_refused_copy_is_shown_to_staff() {
+        let store = test_store();
+        let (id, _rid, firm) = completed(&store);
+        let mail = Arc::new(FakeMail { refuse: Some("two@example.test"), ..Default::default() });
+        poll(&store, &firm, &mail);
+        poll(&store, &firm, &mail);
+        assert_eq!(recipients(&mail).len(), 3);
+        assert_eq!(lifecycle(&store, &id)["attention"], "copy_not_sent");
+    }
+
+    #[test]
+    fn a_copy_without_its_filed_record_is_shown_and_not_sent() {
+        let store = test_store();
+        let (id, rid, firm) = completed(&store);
+        filed_without_copies(&store, &id, &rid);
+        std::fs::remove_dir_all(store.records_dir().join(&id)).unwrap();
+        let mail = Arc::new(FakeMail::default());
+        poll(&store, &firm, &mail);
+        assert!(recipients(&mail).is_empty());
+        assert_eq!(lifecycle(&store, &id)["attention"], "copy_not_sent");
+        assert!(store.active_submissions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_request_filed_by_an_older_version_sends_nothing_and_is_shown() {
+        let store = test_store();
+        let (id, rid, firm) = completed(&store);
+        filed_without_copies(&store, &id, &rid);
+        // An older record has no marker for copies that are still to send.
+        store.finish_copies(&id, OWNER, &rid).unwrap();
+        let mail = Arc::new(FakeMail::default());
+        poll(&store, &firm, &mail);
+        assert!(recipients(&mail).is_empty());
+        assert_eq!(lifecycle(&store, &id)["attention"], "copy_not_sent");
+    }
+
+    #[test]
+    fn a_restored_filed_record_causes_no_mail() {
+        let store = test_store();
+        let (id, rid, firm) = completed(&store);
+        filed_without_copies(&store, &id, &rid);
+        // A backup has the records, but not the drafts or their ledger.
+        std::fs::remove_file(state_dir(&store).join("drafts").join(format!("{id}.bin"))).unwrap();
+        let dir = state_dir(&store);
+        drop(store);
+        let mail = Arc::new(FakeMail::default());
+        poll(&reopen(&dir), &firm, &mail);
+        assert!(recipients(&mail).is_empty());
     }
 
     #[test]
