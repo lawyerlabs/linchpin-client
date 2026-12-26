@@ -207,6 +207,10 @@ pub struct SendSnapshot {
     pub sender_mailbox: String,
     /// The document title: the filed record, completed copies and owner notices use it.
     pub title: String,
+    /// The firm name at Send, for completed copies. Empty when the firm has none, or when an
+    /// older version sent the request.
+    #[serde(default)]
+    pub firm_name: String,
     pub invitation_subject: String,
     pub invitation_message: String,
     pub signing_order: String,
@@ -1072,6 +1076,16 @@ mod tests {
             pdf: Zeroizing::new(Vec::new()),
         }
     }
+    #[test]
+    fn a_snapshot_from_before_the_firm_name_still_opens() {
+        let old = serde_json::json!({
+            "owner_name": "Owner", "owner_mailbox": "owner@example.test", "sender_user_id": "a", "sender_name": "Owner",
+            "sender_mailbox": "owner@example.test", "title": "Title", "invitation_subject": "Subject",
+            "invitation_message": "Message", "signing_order": "parallel", "signers": [],
+        });
+        assert_eq!(serde_json::from_value::<super::SendSnapshot>(old).unwrap().firm_name, "");
+    }
+
     #[test]
     fn sweep_keeps_live_and_removes_old_unsent() {
         set_now(1_800_000_000);

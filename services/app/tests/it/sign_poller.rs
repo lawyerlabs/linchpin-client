@@ -104,6 +104,7 @@ fn setup(dir: &std::path::Path, signers: usize) -> (Arc<DraftStore>, String, Str
                 sender_name: "Synthetic Owner".into(),
                 sender_mailbox: "owner@example.invalid".into(),
                 title: "Synthetic Lease".into(),
+                firm_name: "Synthetic Law LLP".into(),
                 invitation_subject: "Synthetic invitation".into(),
                 invitation_message: "Synthetic message".into(),
                 signing_order: "sequential".into(),
