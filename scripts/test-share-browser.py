@@ -19,6 +19,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 from playwright.sync_api import sync_playwright
 
@@ -36,19 +37,30 @@ def main():
         root = Path(temporary)
         env = dict(os.environ, LINCHPIN_SHARE_CREDENTIALS=str(root / "device.json"))
 
-        def command(binary, *words, input=None):
-            result = subprocess.run([str(args.bin_dir / binary), *map(str, words)],
-                                    input=input, text=True, env=env, capture_output=True, timeout=90)
+        def command(binary, *words, input=None, pass_fds=()):
+            result = subprocess.run([str(args.bin_dir / binary), *map(str, words)], input=input,
+                                    text=True, env=env, capture_output=True, timeout=90, pass_fds=pass_fds)
             if result.returncode:
                 # Do not dump stdout: a successful share can contain a secret link.
                 raise AssertionError(f"{binary} failed with exit {result.returncode}")
             return result.stdout
 
-        def admin(*words):
-            return command("share-server", "admin", "--db", root / "service.sqlite", *words)
+        def admin(*words, **options):
+            return command("share-server", "admin", "--db", root / "service.sqlite", *words, **options)
 
+        # Without a plan, the server refuses each upload.
+        deployment = str(uuid.uuid4())
+        admin("plan", "provision", deployment)
+        (root / "plan.json").write_text(json.dumps({"deployment_id": deployment, "keys": {}}))
         sender = admin("sender", "add", "--name", "Synthetic Sender", "--email", "sender@example.test").strip()
-        code = admin("enrol", "--sender", sender).splitlines()[0]
+        # The server gives the enrolment code only through an inherited pipe.
+        reader, writer = os.pipe()
+        with open(reader) as pipe:
+            try:
+                admin("enrol", "--sender", sender, "--secret-fd", writer, pass_fds=(writer,))
+            finally:
+                os.close(writer)
+            code = pipe.readline().strip()
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -58,6 +70,7 @@ def main():
             str(args.bin_dir / "share-server"), "serve", "--db", str(root / "service.sqlite"),
             "--blobs", str(root / "blobs"), "--listen", f"127.0.0.1:{port}",
             "--public-url", origin, "--viewer-dir", str(args.viewer_dir),
+            "--plan-config", str(root / "plan.json"),
         ], stdout=log, stderr=log, env=env)
         try:
             deadline = time.monotonic() + 20
