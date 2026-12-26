@@ -88,8 +88,15 @@ TLS state, or a legacy credential without its config) instead of
 proceeding, and the Compose setup rerun rules depend on whether
 initialization completed and the installation ID was saved — see
 `deploy/linux/install.sh` and `deploy/compose/README.md` before
-re-running either. The Docker Desktop guide is partly
-untested; see its Limitations section.
+re-running either. A repeat run can move the mail settings to one
+setting that Auth and the app share. If the two have different mail
+servers, the systemd installer stops; set `MAIL_SETTING` to `auth` or
+`sign`.
+
+**Warning:** An earlier version cannot read the moved mail setting. Make
+a backup before you update, and do not downgrade without it.
+
+The guided setup guide is partly untested; see its Limitations section.
 
 ## Install
 
@@ -97,10 +104,10 @@ untested; see its Limitations section.
 | Platform        | How to get it                                                                                                                                                    | Status                                                                                                                                     |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | Windows x64     | [v0.1.0-windows-synthetic-rc1](https://github.com/lawyerlabs/linchpin-client/releases/tag/v0.1.0-windows-synthetic-rc1) (`Linchpin-Windows-Synthetic-Pilot.zip`) | Test pilot: synthetic data only, unsigned                                                                                                  |
-| Windows x64     | Production installer                                                                                                                                             | In progress                                                                                                                                |
+| Windows x64     | [Guided setup](deploy/compose/DESKTOP.md) in WSL                                                                                                                 | Linchpin has no Windows program ([ADR 0015](docs/adr/linchpin/0015-firm-container-stack.md#amendment-for-lawyerlabslinchpin-ops122-no-windows-program)); not tested on Windows |
 | Linux (systemd) | [deploy/linux/install.sh](deploy/linux/install.sh) from a source checkout                                                                                        | Alpha; fixed layout `/opt/linchpin`, `/var/lib/linchpin`, `/etc/linchpin`                                                                  |
 | Linux (Docker)  | [deploy/compose/README.md](deploy/compose/README.md)                                                                                                             | Alpha sample; build on a matching Linux host                                                                                               |
-| Docker Desktop  | [deploy/compose/DESKTOP.md](deploy/compose/DESKTOP.md)                                                                                                           | Guided setup; Linux container backend; Windows Docker Desktop, node enrolment, real SMTP delivery and reboot recovery untested |
+| Guided setup    | [deploy/compose/DESKTOP.md](deploy/compose/DESKTOP.md)                                                                                                           | Docker Engine on Linux or in WSL, or Docker Desktop; node enrolment, real SMTP delivery and reboot recovery untested |
 | Linux           | [Build from source](#build-from-source)                                                                                                                          | For developers                                                                                                                             |
 
 
@@ -145,15 +152,26 @@ viewer are implemented. The CLI needs a firm-issued enrolment code; there
 is no built-in server.
 - **Sign** — PDF preparation in the browser, rendered page preview and field
 placement (placement is not yet verified as page-accurate). Sending is
-available only with a configured hosted service and mail. Multiple
-sequential signers and completion emails are unavailable.
+available only with a configured hosted service and mail. Signing in
+sequence needs a paid Sign plan. Signers and the owner get a completed
+copy by email. Live delivery is not qualified.
 - **Auth and Admin** — firm sign-in, and administration pages in the
 browser application.
 
+Built, optional and not released:
+
+- **[Capture](docs/features/capture.md)** — staff record and transcribe on
+the firm's server (**Record**). The guided setup does not configure it.
+- **[Draft](docs/features/draft.md)** — Ontario court documents. Needs its
+own licence and an administrator's approval.
+- **[External Plugins](docs/features/external-plugins.md)** — approved
+services such as CanLII lookup. Needs a licence and an administrator's
+approval.
+
 In progress or deferred:
 
-- The Windows installer and the firm Setup flow are in progress; no
-production installer exists yet.
+- The guided setup is the route for Linux and WSL. It is not qualified, and
+no release is published.
 - Share MCP is deferred from default builds.
 - AI workflows are a local test fixture, not a production service.
 
@@ -191,7 +209,8 @@ Requirements:
 - Linux GUI development libraries (Wayland, X11, xkbcommon, D-Bus), for
 Firm Setup.
 - A C toolchain for bundled SQLite.
-- Go 1.22 or newer, only for `ee/services/ai-workflows`.
+- Go, only for the Go modules. `ee/services/ai-workflows/adminui` needs Go
+1.26.12. The other modules need 1.25.0 or older.
 
 Build and test open-source parts (this does not build `ee/`):
 

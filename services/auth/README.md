@@ -59,7 +59,7 @@ controls an executable and `email_delivery`; the page shows them as read-only.
 The sign-in limits count each client address. Behind Tailscale Serve, set
 `"staff_proxy": "tailscale_serve"` so that they count each device. Do not set it
 for another proxy. See the
-[proposed amendment](../../docs/adr/linchpin/0012-staff-sign-in-and-private-network.md#amendment-sign-in-limit-for-each-device-2026-12-24).
+[amendment](../../docs/adr/linchpin/0012-staff-sign-in-and-private-network.md#amendment-sign-in-limit-for-each-device-2026-12-24).
 
 The staff PWA reuses Auth's browser session over the firm's private HTTPS
 origin. Linchpin browser application exchanges it for request-scoped delegated credentials on
@@ -67,9 +67,9 @@ the server. There is no desktop sign-in: ADR 0028 removed it. External recipient
 
 The [ADR index](../../docs/adr/linchpin/INDEX.md) points to the sign-in,
 private network, admission and deployment details. See [RP recovery](../../docs/auth-rp-recovery.md) for
-passkey recovery. The firm-stack target uses the mail relay in ADR 0015.
-Auth retains its configured sendmail interface and owns the staff limit
-independently of the licensing authority.
+passkey recovery. The guided stack uses the firm's own mail server: one setting, `mail_file`, for
+Auth and the app ([ADR 0023 amendment](../../docs/adr/linchpin/0023-single-admin-console.md#amendment-one-mail-setting-for-each-firm-2026-12-26)).
+Auth owns the staff limit independently of the licensing authority.
 
 ## Development
 
