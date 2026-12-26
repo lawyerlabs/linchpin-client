@@ -23,14 +23,15 @@ class SelectionTests(unittest.TestCase):
             "linchpin-share-cli": "apps/share-cli",
             "linchpin-share-server": "ee/services/share", "linchpin-share-viewer": "ee/services/share/viewer",
             "linchpin-plugins-service": "ee/services/plugins", "linchpin-draft-service": "ee/services/draft", "capture-mcp": "apps/capture-mcp",
-            "linchpin-firm-setup": "apps/firm-setup",
+            "linchpin-firm-setup": "apps/firm-setup", "linchpin-convert-cli": "apps/convert-cli",
             "linchpin-web": "services/linchpin-web", "linchpin-web-share-module": "services/linchpin-web/share-module",
             "linchpin-app-sign-module": "services/app/sign-module",
         }
-        names.update({"linchpin-assistant", "linchpin-graph", "linchpin-sendmail"})
+        names.update({"linchpin-assistant", "linchpin-graph", "linchpin-auth-server"})
         locations.update({
             "linchpin-assistant": "ee/crates/assistant",
             "linchpin-graph": "ee/crates/graph",
+            "linchpin-auth-server": "services/auth",
         })
         locations.update({name: "crates/" + name.removeprefix("linchpin-") for name in names if name not in locations})
         self.locations = locations
@@ -38,7 +39,7 @@ class SelectionTests(unittest.TestCase):
         graph["linchpin-assistant"] = ["linchpin-graph"]
         graph["linchpin-share-cli"] = ["linchpin-share-client"]
         graph["linchpin-share-client"] = ["linchpin-share-workflow"]
-        graph["linchpin-web"] = ["linchpin-auth-client", "linchpin-assistant"]
+        graph["linchpin-web"] = ["linchpin-auth-client", "linchpin-assistant", "linchpin-auth-server"]
         graph["linchpin-web-share-module"] = ["linchpin-share-workflow"]
         graph["linchpin-plugins-service"] = ["linchpin-auth-client"]
         graph["linchpin-draft-service"] = ["linchpin-auth-client", "linchpin-sealed-store"]
@@ -108,21 +109,31 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.selected(["ee/services/draft/src/store.rs"]), ["draft"])
 
     def test_firm_setup_and_its_dependencies_select_firm_setup(self):
-        for path in ["apps/firm-setup/src/stack.rs", "crates/sendmail/src/lib.rs"]:
+        for path in ["apps/firm-setup/src/stack.rs", "crates/sendmail/src/lib.rs", "deploy/firm/backup/rehearsal/retained.go"]:
             with self.subTest(path=path):
                 self.assertEqual(self.selected([path]), ["firm-setup"])
 
-    def test_workflow_starts_for_every_selectable_package(self):
+    def test_convert_cli_edit_selects_convert_cli(self):
+        self.assertEqual(self.selected(["apps/convert-cli/src/main.rs"]), ["convert-cli"])
+
+    def test_auth_service_edit_selects_the_app_that_tests_against_it(self):
+        self.assertEqual(self.selected(["services/auth/src/lib.rs"]), ["linchpin-web"])
+
+    def test_workflow_starts_for_and_checks_every_workspace_package(self):
         root = Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/apps.yml").read_text(encoding="utf-8")
         triggers = [json.loads(line.split(":", 1)[1]) for line in workflow.splitlines() if line.strip().startswith("paths:")]
         self.assertEqual(len(triggers), 2, "push and pull_request")
         selectable = set(package for group in selection.GROUPS.values() for package in group)
+        browser = [directory for directories in selection.BROWSER_PACKAGE_DIRECTORIES.values() for directory in directories]
+        # services-and-go.yml checks Auth. The Windows store is empty on Linux.
+        elsewhere = ("linchpin-auth-server", "linchpin-windows-store")
         members = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["members"]
         for member in members:
             name = tomllib.loads((root / member / "Cargo.toml").read_text(encoding="utf-8"))["package"]["name"]
-            if name not in selectable:
-                continue
+            if name not in elsewhere and not member.startswith("ee/crates/"):
+                # The browser packages have their old names in GROUPS.
+                self.assertIn(name.replace("linchpin-app", "linchpin-web", 1) if member in browser else name, selectable)
             for paths in triggers:
                 with self.subTest(member=member):
                     self.assertTrue(any(path.endswith("/**") and f"{member}/".startswith(path[:-2]) for path in paths))

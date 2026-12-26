@@ -12,13 +12,15 @@ GROUPS = {
     "mcp": ["linchpin-mcp-http-transport", "linchpin-mcp-admission", "linchpin-canlii-plugin", "capture-mcp"],
     "plugins": ["linchpin-plugins-service"],
     "draft": ["linchpin-draft-service"],
-    "firm-setup": ["linchpin-firm-setup"],
+    "firm-setup": ["linchpin-firm-setup", "linchpin-sendmail", "linchpin-theme"],
+    "convert-cli": ["linchpin-convert-cli"],
 }
 
 EE_CRATES_GROUP = "ee-crates"
 
 # Files outside a crate that only the tests of that crate check.
 DATA_DIRECTORIES = {
+    "deploy/firm/backup/rehearsal": "apps/firm-setup",
     "linchpin/contracts/draft": "ee/crates/draft-contract",
     "linchpin/contracts/shared/mcp/session-admission": "apps/capture-mcp",
 }

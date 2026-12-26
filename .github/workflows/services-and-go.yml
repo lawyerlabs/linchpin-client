@@ -14,6 +14,10 @@ on:
       - "Cargo.lock"
       - "deploy/firm/backup/**"
       - "deploy/firm/release-signer/**"
+      - "deploy/firm/edge/**"
+      - "deploy/firm/recipient-relay/**"
+      - "linchpin/contracts/firm-apps/fixtures/**"
+      - ".github/actions/**"
       - ".github/workflows/services-and-go.yml"
   pull_request:
     branches: [dev, main]
@@ -23,6 +27,10 @@ on:
       - "Cargo.lock"
       - "deploy/firm/backup/**"
       - "deploy/firm/release-signer/**"
+      - "deploy/firm/edge/**"
+      - "deploy/firm/recipient-relay/**"
+      - "linchpin/contracts/firm-apps/fixtures/**"
+      - ".github/actions/**"
       - ".github/workflows/services-and-go.yml"
 
 permissions:
@@ -61,17 +69,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [deploy/firm/backup, deploy/firm/release-signer]
+        module: [deploy/firm/backup, deploy/firm/release-signer, deploy/firm/recipient-relay]
+        include:
+          # The edge has no go.mod. Its Dockerfile also builds it without modules.
+          - {module: deploy/firm/edge, modules: "off"}
     env:
       GOTOOLCHAIN: local
       GOWORK: "off"
+      GO111MODULE: ${{ matrix.modules || 'on' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: ${{ matrix.module }}/go.mod
+          # The images build all of these programs with one Go version, which is newer than each go.mod minimum.
+          go-version: "1.26.12"
           cache: false
       - name: Check Go formatting
         working-directory: ${{ matrix.module }}
