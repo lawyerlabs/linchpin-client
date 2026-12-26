@@ -131,7 +131,8 @@ pub(crate) fn read_reply(response: ureq::http::Response<ureq::Body>) -> Result<R
     read_reply_within(response, MAX_UPSTREAM)
 }
 
-fn read_reply_within(mut response: ureq::http::Response<ureq::Body>, limit: u64) -> Result<Reply, ForwardError> {
+/// Reads a reply body up to `limit` bytes. Shared with `firm_sign`.
+pub(crate) fn read_reply_within(mut response: ureq::http::Response<ureq::Body>, limit: u64) -> Result<Reply, ForwardError> {
     let status = response.status().as_u16();
     if response.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).is_some_and(|len| len > limit) {
         return Err(ForwardError::TooLarge);
