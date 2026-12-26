@@ -16,8 +16,8 @@ const DOMAIN_V3: &[u8] = b"linchpin-release-v3\0";
 const DOMAIN_V4: &[u8] = b"linchpin-release-v4\0";
 pub(crate) const MAX_ENVELOPE_BYTES: usize = 16 * 1024;
 const MAX_REVISION: u64 = (1 << 53) - 1;
-// The normal firm-stack build accepts only the payload-manifest schema; retired
-// schemas are rejected before release validation.
+// The normal firm-stack build accepts schemas 3 and 4; retired schemas are rejected
+// before release validation.
 const MIN_SCHEMA: u64 = 3;
 const CHANNEL: &str = "stable";
 const REPOSITORY: &str = "ghcr.io/lawyerlabs/linchpin/";
@@ -117,7 +117,7 @@ pub struct Manifest {
     #[serde(default)]
     pub channel: Option<String>,
     pub images: Vec<Image>,
-    /// Signed update payloads; schemas 3 and 4, absent from schema 2.
+    /// Signed Windows update payloads; schema 3 only.
     #[serde(default)]
     pub payloads: Vec<Payload>,
 }
@@ -187,8 +187,7 @@ impl VerifiedRelease {
     }
 }
 
-/// Verify the normal firm-stack release: the payload-manifest schema on the
-/// configured channel. Older schemas and other channels fail closed.
+/// Verify the normal firm-stack release: schema 3 or 4 on the configured channel. Older schemas and other channels fail closed.
 pub fn verify_envelope(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {
     require_configured(verify_with_keys(raw, KEYS)?, CHANNEL)
 }
@@ -311,15 +310,16 @@ impl Manifest {
             && self.attachments_valid()
     }
 
-    /// Schemas 3 and 4 carry a signed channel and an exact, ordered payload allowlist;
-    /// schema 2 must not carry either field.
+    /// Schemas 3 and 4 carry a signed channel. Only schema 3 carries payloads, as an exact,
+    /// ordered allowlist: Linchpin has no Windows program (ADR 0015). Schema 2 has neither.
     fn attachments_valid(&self) -> bool {
         match self.schema {
-            3 | 4 => {
+            3 => {
                 self.channel.as_deref().is_some_and(valid_id)
                     && self.payloads.len() == PAYLOAD_ROLES_V3.len()
                     && self.payloads.iter().zip(PAYLOAD_ROLES_V3).all(|(payload, role)| payload.valid_for(role))
             }
+            4 => self.channel.as_deref().is_some_and(valid_id) && self.payloads.is_empty(),
             _ => self.channel.is_none() && self.payloads.is_empty(),
         }
     }
