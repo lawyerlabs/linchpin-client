@@ -29,8 +29,8 @@ and writes the envelope:
 list. The manifest must be one JSON object with no leading or trailing whitespace; it is signed
 as written.
 
-No CI job signs a release yet. Add one after T09 builds a real manifest (image and payload
-digests); signing a placeholder with the real key would publish a valid release of fake data.
+No CI job signs a release. [Make a firm release](firm-release.md) shows how to build the manifest and
+when to sign it.
 
 ## Rotate the release key (planned)
 
