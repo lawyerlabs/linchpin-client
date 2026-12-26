@@ -110,9 +110,10 @@ administrator can enter a licence code only if this deployment is enrolled.
 5. Sign in as an administrator and open **Plan and usage** (`/app/admin/plan`).
 6. Enter the code in **Licence code** and select **Activate licence**.
 
-This stack has no Sign plan service. Thus the page can say "The licence was applied
-to Share but not to Sign." Confirm the paid plan in the Share part of the page. This setup does not
-prove that a real purchase works.
+If you did not add Sign, the page can say "The licence was applied to Share but not
+to Sign." Confirm the paid plan in the Share part of the page. After you
+[add Sign](#add-sign), Sign reads the same licence from the licensing service. This
+setup does not prove that a real purchase works.
 
 Setup adds the keys in `.env` to Share's `data/share-config/plan.json`. A key with
 the same key ID replaces the saved key. Other saved keys stay, and an empty value
@@ -320,7 +321,7 @@ not start on half-restored data. If you ran `docker compose up -d`, run `docker 
 - Sign needs the licensing and signing services that Linchpin operates. See
   [Add Sign](#add-sign).
 - Sign can send to one signer, or to several signers at the same time. Signing in
-  sequence needs a Sign plan, and this setup cannot read one.
+  sequence needs a paid Sign plan. Sign reads it from the licensing service.
 - Share uses the Free plan until `LINCHPIN_LICENCE_KEYS` gives it an `lp2-` key and a paid receipt is presented. See [Use a paid Share plan](#use-a-paid-share-plan).
 - Draft has no editor in the image from this repository. Staff can change the
   details of a document and download the Word file.

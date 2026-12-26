@@ -2639,6 +2639,80 @@ mod sign_relay {
         assert!(firm.calls.lock().unwrap().is_empty());
     }
 
+    /// Answers every fetch the same way and counts the calls.
+    pub(super) struct Authority(Result<(&'static str, i64), LicenceError>, Mutex<u32>);
+    impl LicenceAuthority for Authority {
+        fn activate_code(&self, _: &str) -> Result<Receipt, LicenceError> {
+            self.fetch()
+        }
+        fn activate_module(&self, _: Module, _: &str) -> Result<Receipt, LicenceError> {
+            Err(LicenceError::Unavailable)
+        }
+        fn fetch_module(&self, _: Module) -> Result<Receipt, LicenceError> {
+            Err(LicenceError::Unavailable)
+        }
+        fn fetch(&self) -> Result<Receipt, LicenceError> {
+            *self.1.lock().unwrap() += 1;
+            self.0.map(|(receipt, expires_at)| Receipt { receipt: receipt.into(), revision: 1, expires_at })
+        }
+    }
+
+    const PAID: Result<(&str, i64), LicenceError> = Ok(("LP2.lp2-test.payload.sig", i64::MAX));
+
+    /// Sends a new two-recipient draft. Returns the reply, whether a submission
+    /// was reserved, the hosted POST count and the authority call count.
+    async fn send_two(order: &str, answer: Result<(&'static str, i64), LicenceError>) -> ((StatusCode, String), bool, usize, u32) {
+        let dir = sign_drafts::Dir::new();
+        let (mut app, _, firm) = mount(Err(FirmError::NotSent), &dir);
+        let authority = Arc::new(Authority(answer, Mutex::new(0)));
+        app.licence = Some(Arc::new(LicenceState { authority: authority.clone(), fingerprint: "test".into() }));
+        let package = serde_json::json!({"signing_order": order, "recipients": [{"email": "a@example.invalid"}, {"email": "b@example.invalid"}]});
+        let created = send(app.clone(), draft_call("POST", "", serde_json::json!({"pdf": "JVBERi0xLjQKJSVFT0YK", "package": package}))).await;
+        let d: serde_json::Value = serde_json::from_str(&created.1).unwrap();
+        let id = d["id"].as_str().unwrap().to_owned();
+        let confirm = serde_json::json!({"revision": d["revision"], "destination_id": "synthetic-dest"});
+        let reply = send(app.clone(), draft_call("POST", &format!("/{id}/send"), confirm)).await;
+        let reserved = app.sign.as_ref().unwrap().drafts.as_ref().unwrap().submission(&id, USER).unwrap().is_some();
+        let posts = firm.calls.lock().unwrap().len();
+        let calls = *authority.1.lock().unwrap();
+        (reply, reserved, posts, calls)
+    }
+
+    #[tokio::test]
+    async fn sequential_send_without_a_paid_plan_is_refused_before_reservation() {
+        for answer in [
+            Ok(("LP2.lp2-test.payload.sig", 1)),
+            Ok(("LP1.other.payload.sig", i64::MAX)),
+            Err(LicenceError::NotLinked),
+            Err(LicenceError::NotRenewable),
+        ] {
+            let (reply, reserved, posts, calls) = send_two("sequential", answer).await;
+            assert_eq!(reply, (StatusCode::UNPROCESSABLE_ENTITY, r#"{"error":"sequential_unavailable"}"#.into()), "{answer:?}");
+            assert_eq!((reserved, posts, calls), (false, 0, 1), "{answer:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn sequential_send_with_an_unfinished_plan_check_can_be_retried() {
+        for answer in [Err(LicenceError::RateLimited), Err(LicenceError::Unavailable)] {
+            let (reply, reserved, posts, _) = send_two("sequential", answer).await;
+            assert_eq!(reply, (StatusCode::SERVICE_UNAVAILABLE, r#"{"error":"plan_check_unavailable"}"#.into()), "{answer:?}");
+            assert_eq!((reserved, posts), (false, 0), "{answer:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn paid_sequential_send_reaches_the_hosted_service() {
+        let (_, reserved, posts, calls) = send_two("sequential", PAID).await;
+        assert_eq!((reserved, posts, calls), (true, 1, 1));
+    }
+
+    #[tokio::test]
+    async fn parallel_send_never_asks_for_the_plan() {
+        let (_, _, posts, calls) = send_two("parallel", Err(LicenceError::NotLinked)).await;
+        assert_eq!((posts, calls), (1, 0));
+    }
+
     fn draft_call(method: &str, path: &str, payload: serde_json::Value) -> Request<Body> {
         Request::builder()
             .method(method)
@@ -4335,5 +4409,49 @@ mod people {
         let (status, _) = send(state_with_share(true, &fake, share.clone()), post_owned(&post, format!("confirm={token}"))).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(*share.calls.lock().unwrap(), ["revoke dev_live"]);
+    }
+}
+
+/// The plan page of hosted Sign: its app state, and the Sign section of `body`.
+fn hosted_plan_state(lic: Arc<dyn LicenceAuthority>, plan: Arc<dyn PlanExchange>) -> AppState {
+    let (mut app, _, _) = sign_relay::state(Err(linchpin_app::firm_sign::FirmError::NotSent));
+    app.plan = Some(plan);
+    app.licence = Some(Arc::new(LicenceState { authority: lic, fingerprint: "aabbccdd11223344".into() }));
+    app
+}
+
+fn sign_section(body: &str) -> &str {
+    let rest = &body[body.find("<h2 id=\"h-sign\">").expect("Sign section")..];
+    &rest[..rest.find("</section>").unwrap()]
+}
+
+#[tokio::test]
+async fn hosted_sign_plan_page_points_to_the_licence_check() {
+    let cookie = format!("__Host-auth-session={SESSION}");
+    let get = Request::builder().uri("/app/admin/plan").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    let (_, body) = send(hosted_plan_state(StubLicence::ok(), StubPlanLicence::new(false)), get).await;
+    let sign = sign_section(&body);
+    assert!(sign.contains("Select Check for licence to see it"), "{sign}");
+    assert!(!sign.contains("Plan:") && !sign.contains("Used this month"), "{sign}");
+    assert!(!body.contains("action=\"/app/admin/sign/activate\""));
+}
+
+#[tokio::test]
+async fn hosted_sign_plan_page_shows_only_what_the_receipt_says() {
+    for (receipt, expires_at, plan_name, applied) in [
+        ("LP2.lp2-test.payload.sig", i64::from(u32::MAX), "Paid</p>", "Licence applied to Sign and Share"),
+        ("LP2.lp2-test.payload.sig", 1, "Free (paid plan expired)</p>", "It does not give Sign a paid plan"),
+        ("LP1.other.payload.sig", i64::from(u32::MAX), "Free</p>", "It does not give Sign a paid plan"),
+    ] {
+        let lic = Arc::new(StubLicence { result: Mutex::new(Some(Ok(Receipt { receipt: receipt.into(), revision: 1, expires_at }))) });
+        let plan = StubPlanLicence::new(false);
+        let (status, body) = send(hosted_plan_state(lic, plan.clone()), form_post("/app/admin/licence/check", "")).await;
+        assert_eq!(status, StatusCode::OK, "{receipt}");
+        assert!(body.contains(applied), "{receipt}");
+        let sign = sign_section(&body);
+        assert!(sign.contains(plan_name), "{sign}");
+        assert!(!sign.contains("Used this month") && !sign.contains("Resets"), "{sign}");
+        let names: Vec<_> = plan.applied.lock().unwrap().iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, ["share"], "{receipt}");
     }
 }

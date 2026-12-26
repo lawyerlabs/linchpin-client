@@ -70,6 +70,19 @@ pub trait LicenceAuthority: Send + Sync + 'static {
     fn fetch_module(&self, module: Module) -> Result<Receipt, LicenceError>;
 }
 
+/// Only an LP2 receipt with a future `expires_at` entitles sequential
+/// sending. The envelope version and key-ID prefix are checked without
+/// logging or verifying the receipt itself; the authority is reached over
+/// HTTPS with the deployment credential.
+pub fn receipt_entitled(receipt: &Receipt, now: i64) -> bool {
+    is_lp2(&receipt.receipt) && receipt.expires_at > now
+}
+
+pub(crate) fn is_lp2(receipt: &str) -> bool {
+    let mut segments = receipt.split('.');
+    segments.next() == Some("LP2") && segments.next().is_some_and(|key_id| key_id.starts_with("lp2-") && !key_id.starts_with("lm1-"))
+}
+
 /// The modules that an administrator can activate on the External Plugins pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Module {
@@ -331,5 +344,27 @@ pub fn licence_error_message(e: LicenceError) -> &'static str {
         }
         LicenceError::RateLimited => "Too many requests. Wait a moment and try again.",
         LicenceError::Unavailable => "The licensing service is unavailable. Check the connection and try again.",
+    }
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+
+    fn receipt(envelope: &str, expires_at: i64) -> Receipt {
+        Receipt { receipt: envelope.to_owned(), revision: 1, expires_at }
+    }
+
+    #[test]
+    fn lp2_unexpired_is_entitled() {
+        assert!(receipt_entitled(&receipt("LP2.lp2-key.payload.sig", 2_000), 1_000));
+    }
+
+    #[test]
+    fn non_lp2_or_expired_is_not_entitled() {
+        assert!(!receipt_entitled(&receipt("LP1.other.payload.sig", 2_000), 1_000));
+        assert!(!receipt_entitled(&receipt("LP2.lm1-key.payload.sig", 2_000), 1_000));
+        assert!(!receipt_entitled(&receipt("LP2.lp2-key.payload.sig", 1_000), 1_000));
+        assert!(!receipt_entitled(&receipt("garbage", 2_000), 1_000));
     }
 }

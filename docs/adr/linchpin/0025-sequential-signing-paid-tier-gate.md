@@ -90,3 +90,23 @@ paid tier.
 - **Refuse all multi-recipient sequential work.** Rejected. It was the
   pre-ADR-0024 behaviour (`sequential_unavailable` in `mailboxes()`), and
   ADR 0024 decision 2 replaced it with supported sequential signing.
+
+## Amendment 2026-12-25 (proposed, for operator review; corrected same day)
+
+The plan for this gate comes from one source: the licensing authority's
+bundle receipt (`POST /v1/bundle/receipt`, deployment + licence credential in
+the body). Only hosted Sign serves the send route, and hosted Sign requires
+`licence`, so the Sign `PlanExchange` read is removed from the gate. Without a
+licence authority the gate refuses. `POST /v1/firm/check` was considered first
+but needs a bearer app key for registered services, which a firm app must not
+have, so it is not used.
+
+Only an LP2 receipt with a future `expires_at` entitles sequential sending. A
+rate-limited or unavailable authority answers `503 plan_check_unavailable`, so
+the person can try again. Every other refusal stays
+`422 sequential_unavailable`. All other decisions in this ADR are unchanged.
+
+For hosted Sign the admin plan page shows the plan and expiry of the receipt
+from the current licence action. An ordinary load tells the administrator to
+select Check for licence. It shows no Sign usage figures and no Sign receipt
+form. Share results are unchanged.
