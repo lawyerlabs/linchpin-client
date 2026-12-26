@@ -105,6 +105,8 @@ impl Flow {
             }
             saved.status = match status {
                 "draft" | "not_sent" | "rejected" | "allowance_exhausted" | "send_accepted" => status,
+                // The service accepted the request in each of these. The page unlocks nothing.
+                "in_progress" | "completed" | "filed" | "declined" | "expired" | "cancelled" => "send_accepted",
                 "sequential_unavailable" | "plan_check_unavailable" => "draft",
                 _ => "outcome_unknown",
             }
@@ -345,6 +347,17 @@ mod tests {
         assert!(!state.review("firm".into(), true));
         state.observed("draft");
         assert!(!state.review("firm".into(), true));
+    }
+    #[test]
+    fn a_state_after_acceptance_locks_the_request() {
+        for status in ["in_progress", "completed", "filed", "declined", "expired", "cancelled"] {
+            let mut flow = Flow::default();
+            flow.saved("id".into(), "rev".into(), "outcome_unknown".into());
+            assert_eq!(status_code(200, &serde_json::json!({ "status": status })), Some(status));
+            flow.observed(status);
+            assert!(flow.saved.as_ref().is_some_and(|saved| saved.status == "send_accepted"), "{status}");
+            assert!(!flow.editable() && !flow.reviewable(), "{status}");
+        }
     }
     #[test]
     fn unfinished_plan_check_leaves_the_request_unsent() {

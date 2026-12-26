@@ -55,7 +55,10 @@ fn poll_submission(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, mail: 
         log::warn!("sign poller {id}: read failed: {e:?}");
     })?;
     let Some(sub) = &draft.submission else { return Ok((0, 0)) };
-    let Some(snapshot) = &sub.snapshot else { return Ok((0, 0)) };
+    let Some(snapshot) = &sub.snapshot else {
+        log::warn!("sign poller {id}: no Send snapshot, so it cannot be followed or filed");
+        return Err(());
+    };
     let snapshot = snapshot.clone();
     let request_id = sub.request_id.clone();
     match sub.status {
@@ -113,7 +116,7 @@ fn poll_in_progress(
     request_id: &str,
     snapshot: &SendSnapshot,
 ) -> Result<(usize, usize), ()> {
-    let ext = match firm.recipients_extended(request_id, owner) {
+    let mut ext = match firm.recipients_extended(request_id, owner) {
         Ok(v) => v,
         Err(FirmError::NotAccepted) => return Ok((0, 0)),
         Err(FirmError::Throttled) => {
@@ -125,8 +128,12 @@ fn poll_in_progress(
             return Err(());
         }
     };
-    // Snapshot match by order and mailbox before sending anything.
-    if ext.recipients.len() != snapshot.signers.len() || ext.recipients.iter().zip(&snapshot.signers).any(|(r, s)| r.email != s.mailbox) {
+    // Snapshot match by order and mailbox before sending anything. The reply order is not
+    // the signing order, and the service can return a mailbox in another letter case.
+    ext.recipients.sort_by_key(|r| r.signing_order);
+    if ext.recipients.len() != snapshot.signers.len()
+        || ext.recipients.iter().zip(&snapshot.signers).any(|(r, s)| linchpin_sendmail::recipient(&r.email).as_ref() != Ok(&s.mailbox))
+    {
         log::warn!("sign poller {id}: recipient mismatch, sending nothing");
         return Ok((0, 0));
     }
@@ -229,7 +236,7 @@ fn send_owner_notice_once(
         &snapshot.owner_name,
         &snapshot.owner_mailbox,
         &snapshot.owner_mailbox,
-        &snapshot.invitation_subject,
+        &snapshot.title,
         signer,
         event,
     );
@@ -267,7 +274,7 @@ fn poll_completed(
         id: id.to_owned(),
         owner_id: owner.to_owned(),
         sender_id: snapshot.sender_user_id.clone(),
-        title: snapshot.invitation_subject.clone(),
+        title: snapshot.title.clone(),
         signing_order: snapshot.signing_order.clone(),
         completed_at: Some(now.to_rfc3339()),
         filed_at: now.to_rfc3339(),
@@ -300,7 +307,7 @@ fn poll_completed(
                 to_name,
                 to_mailbox: &to,
                 reply_to_mailbox: &snapshot.owner_mailbox,
-                title: &snapshot.invitation_subject,
+                title: &snapshot.title,
                 firm_name: &snapshot.owner_name,
                 owner_name: &snapshot.owner_name,
                 completed_at: now,
@@ -339,6 +346,7 @@ mod tests {
             sender_user_id: OWNER.into(),
             sender_name: "Owner One".into(),
             sender_mailbox: "owner@example.test".into(),
+            title: "Synthetic Lease".into(),
             invitation_subject: "Please sign".into(),
             invitation_message: "Please sign the document.".into(),
             signing_order: "sequential".into(),

@@ -145,8 +145,8 @@ All new code goes in `services/app/`, outside `ee/` (ADR 0024 decision 8).
    `in_progress` or `completed` is never removed by the sweep.
 2. **Send snapshot.** At Send, the submission records, encrypted with the draft
    key: the owner's display name and Reply-To mailbox from Auth, the sender
-   (actor) user ID, display name and mailbox, the filled invitation subject and
-   message, the signing order, and each signer's name and mailbox. Background
+   (actor) user ID, display name and mailbox, the document title, the filled
+   invitation subject and message, the signing order, and each signer's name and mailbox. Background
    work uses only this snapshot. It never reads a browser session.
 3. **Mail ledger.** Replace the fixed `invitations` array with a ledger of
    entries keyed by `(kind, slot)`:

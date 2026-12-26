@@ -2559,11 +2559,18 @@ mod sign_relay {
         calls: Mutex<Vec<(FirmMethod, String, String, Vec<u8>)>>,
         name: String,
         fail_destination: Mutex<bool>,
+        /// Accept each POST, with evidence that matches its request.
+        accept: Mutex<bool>,
     }
 
     impl FirmForward for Firm {
         fn send(&self, request: FirmRequest<'_>) -> Result<Reply, FirmError> {
             self.calls.lock().unwrap().push((request.method, request.submission_id.into(), request.user_id.into(), request.body.to_vec()));
+            if *self.accept.lock().unwrap() {
+                let hash = linchpin_app::firm_sign::sha256_hex(request.body);
+                let body = serde_json::json!({"request_id": request.submission_id, "snapshot_sha256": hash, "status": "send_accepted", "reason": ""});
+                return Ok(Reply { status: 200, body: body.to_string().into_bytes() });
+            }
             self.answer.lock().unwrap().take().unwrap_or(Err(FirmError::NotSent))
         }
         fn destination(&self, _: &str) -> Result<linchpin_app::firm_sign::Destination, FirmError> {
@@ -2607,6 +2614,7 @@ mod sign_relay {
             calls: Mutex::new(vec![]),
             name: "Synthetic Destination".into(),
             fail_destination: Mutex::new(false),
+            accept: Mutex::new(false),
         });
         let sign = SignState {
             exchange: auth.clone(),
@@ -2656,6 +2664,57 @@ mod sign_relay {
         let d: serde_json::Value = serde_json::from_str(&created.1).unwrap();
         let id = d["id"].as_str().unwrap();
         (id.into(), serde_json::json!({"revision": d["revision"], "destination_id":"synthetic-dest"}))
+    }
+
+    /// The whole path: only Send saves what the poller needs to invite, file and copy.
+    #[tokio::test]
+    async fn a_sent_request_is_followed_filed_and_locked() {
+        use crate::sign_poller::Stub;
+        use linchpin_app::{
+            firm_sign::{EnvelopeState, SignerStatus},
+            sign_drafts::{DraftError, SubmissionStatus},
+            sign_poller::poll_once,
+            sign_records::RecordStore,
+        };
+        let dir = sign_drafts::Dir::new();
+        let (mut app, _, firm) = mount(Err(FirmError::Unknown), &dir);
+        *firm.accept.lock().unwrap() = true;
+        let sink = Arc::new(linchpin_sendmail::FakeSink::new());
+        Arc::get_mut(app.sign.as_mut().unwrap()).unwrap().mail = Some(sink.clone());
+        let package = serde_json::json!({"signing_order": "parallel", "title": "Synthetic Lease", "recipients": [{"name": "Signer One", "email": "Signer1@Example.invalid"}]});
+        let created = send(app.clone(), draft_call("POST", "", serde_json::json!({"pdf": "JVBERi0xLjQKJSVFT0YK", "package": package}))).await;
+        let d: serde_json::Value = serde_json::from_str(&created.1).unwrap();
+        let id = d["id"].as_str().unwrap();
+        let confirm = serde_json::json!({"revision": d["revision"], "destination_id": "synthetic-dest"});
+        let (status, body) = send(app.clone(), draft_call("POST", &format!("/{id}/send"), confirm)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let store = app.sign.as_ref().unwrap().drafts.clone().unwrap();
+        let stub = Arc::new(Stub::new(vec![SignerStatus::Pending], EnvelopeState::InProgress));
+        let hosted: Arc<dyn FirmForward> = stub.clone();
+        let mail: Arc<dyn linchpin_sendmail::MailTransport> = sink.clone();
+        assert_eq!(poll_once(&store, &hosted, &mail), (1, 1, 0, 0));
+        assert!(sink.deliveries()[0].1.contains("Reply-To: owner@example.invalid"));
+        stub.set(vec![SignerStatus::Signed], EnvelopeState::Completed);
+        assert_eq!(poll_once(&store, &hosted, &mail), (1, 0, 0, 0), "completed");
+        assert_eq!(poll_once(&store, &hosted, &mail), (1, 0, 1, 0), "filed");
+        assert_eq!(poll_once(&store, &hosted, &mail), (0, 0, 0, 0), "nothing left to do");
+
+        let sent = sink.deliveries();
+        assert_eq!(
+            sent.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(),
+            ["signer1@example.invalid", "signer1@example.invalid", "owner@example.invalid"]
+        );
+        assert!(sent[1..].iter().all(|m| m.1.contains("Subject: Signing complete: Synthetic Lease")));
+        let meta = RecordStore::new(store.records_dir(), store.clone()).read_meta(id).unwrap().unwrap();
+        assert_eq!((meta.title.as_str(), meta.signers[0].name.as_str(), meta.owner_id.as_str()), ("Synthetic Lease", "Signer One", USER));
+
+        // The record has the draft's ID, so the request must not open for a second Send.
+        let draft = store.read(id).unwrap();
+        assert_eq!(draft.submission.as_ref().unwrap().status, SubmissionStatus::Filed);
+        assert!(matches!(store.start_submission(id, USER, &draft.revision, |_, _| Ok(vec![])), Err(DraftError::SubmissionLocked)));
+        let reopened = send(app, draft_call("GET", &format!("/{id}"), serde_json::Value::Null)).await;
+        assert!(reopened.1.contains(r#""status":"send_accepted""#), "{}", reopened.1);
     }
 
     #[tokio::test]
