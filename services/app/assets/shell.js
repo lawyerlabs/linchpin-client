@@ -128,6 +128,7 @@
     Document: 'M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6',
     Files: 'M8 3h8l4 4v12H8zM16 3v4h4M4 7v15h12',
     Fields: 'm4 20 2-6L17 3l4 4L10 18zM14 6l4 4',
+    Plugins: 'M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3',
     Review: 'M9 5h9v16H6V5h3m0-2h6v4H9zM9 14l2 2 4-4',
     'Shared details': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
     Details: 'M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6',

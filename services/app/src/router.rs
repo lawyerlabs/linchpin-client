@@ -619,7 +619,13 @@ async fn sign_frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let shell = Shell::read(&s).await.signed_in(&token);
     let response = match &s.sign {
         None => page(StatusCode::OK, "Sign", "sign", &shell, SIGN_UNAVAILABLE),
-        Some(_) => page(StatusCode::OK, "Sign", "sign", &shell, SIGN_WORKSPACE),
+        Some(_) => page(
+            StatusCode::OK,
+            "Sign",
+            "sign",
+            &shell,
+            &SIGN_WORKSPACE.replace("<!-- plugins -->", &plugin_pages::tools_entry(&shell, "sign", "Sign")),
+        ),
     };
     navigation(response, &headers, &session_tag(&token))
 }
@@ -698,15 +704,25 @@ async fn share_frame(State(s): State<AppState>, headers: HeaderMap) -> Response 
     let shell = Shell::read(&s).await.signed_in(&token);
     let response = match &s.share {
         None => page(StatusCode::OK, "Share", "share", &shell, SHARE_UNAVAILABLE),
-        Some(share) => page(StatusCode::OK, "Share", "share", &shell, &share_compose(&share.public_origin)),
+        Some(share) => {
+            page(StatusCode::OK, "Share", "share", &shell, &share_compose(&share.public_origin, &plugin_pages::tools_entry(&shell, "share", "Share")))
+        }
     };
     navigation(response, &headers, &tag)
 }
 
 /// The page contract for `/app/share`. Element ids are the contract with the WASM module.
-fn share_compose(public_origin: &str) -> String {
+/// `tools` is the HTML of the Tools panel's sections. Without any, there is no Tools panel.
+fn share_compose(public_origin: &str, tools: &str) -> String {
     use linchpin_share_workflow::wire::{DEFAULT_EXPIRY, EXPIRY_CHOICES, EXPIRY_LABELS};
     let origin = html_escape(public_origin);
+    let tools = if tools.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<section class=\"product-panel product-tools\" aria-label=\"Tools\" data-product-tabs=\"share-tools\"><h2>Tools</h2>{tools}</section>"
+        )
+    };
     let expiry_options: String = EXPIRY_CHOICES
         .iter()
         .zip(EXPIRY_LABELS)
@@ -773,7 +789,7 @@ fn share_compose(public_origin: &str) -> String {
          <p><button type=\"button\" id=\"share-leave-yes\">Leave anyway</button> <button type=\"button\" id=\"share-leave-no\">Stay</button></p>\
          </div>\
          </section>\
-         </section></div></form></section>\
+         </section>{tools}</div></form></section>\
          <script type=\"module\" src=\"/app/share/boot.js\"></script>"
     )
 }
