@@ -2,7 +2,7 @@
 //! No translation system; English only.
 
 use super::confirm::{confirm_form, mint_confirm, spend_confirm};
-use super::{AppState, Shell, admin_gate, html_escape, origin_ok, page};
+use super::{AppState, Shell, admin_gate, exact_origin, html_escape, page};
 use axum::{
     Form, Router,
     extract::{DefaultBodyLimit, Path, Query, State},
@@ -47,7 +47,7 @@ async fn admin_shell(s: &AppState) -> Shell {
 /// The checks every People POST starts with: a signed-in administrator, then a same-origin request. Returns the session token.
 async fn admin_post(s: &AppState, headers: &HeaderMap) -> Result<String, Box<Response>> {
     let (token, _) = admin_gate(s, headers).await?;
-    if !origin_ok(headers, &s.expected_hostname) {
+    if !exact_origin(headers, &s.expected_hostname) {
         return Err(Box::new((StatusCode::FORBIDDEN, "cross-origin request refused").into_response()));
     }
     Ok(token)
@@ -1626,7 +1626,7 @@ pub fn routes() -> Router<AppState> {
         .route("/app/admin/people/{user_id}/role/confirm", get(role_confirm))
         .route("/app/admin/people/{user_id}/links/confirm", get(link_confirm))
         .route("/app/admin/people/{user_id}/passkeys/{passkey_id}/confirm", get(passkey_confirm))
-        .route("/app/admin/people/{user_id}/passkeys/{passkey_id}/remove", post(remove_passkey))
+        .route("/app/admin/people/{user_id}/passkeys/{passkey_id}/remove", post(remove_passkey).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/people/{user_id}/recovery", post(recovery))
         .route("/app/admin/people/{user_id}/share/sender", post(share_sender).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/people/{user_id}/share/sender/confirm", get(share_sender_confirm))

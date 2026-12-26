@@ -1,6 +1,6 @@
 //! Firm address and lawyer roster on the Firm details page. Server-rendered, no JavaScript.
 
-use super::{Action, AppState, Shell, admin_gate, html_escape, origin_ok, page, read_firm_name, session_tag};
+use super::{Action, AppState, Shell, admin_gate, exact_origin, html_escape, page, read_firm_name, session_tag};
 use crate::firm_settings::{FirmSettings, LawyerDraft, SettingsError, ValidationError, field_meta, validate_address, validate_lawyer};
 use axum::{
     Form,
@@ -185,7 +185,7 @@ async fn read_view(s: &AppState) -> Result<FirmSettings, StoreState> {
 
 async fn gate(s: &AppState, headers: &HeaderMap) -> Result<(String, String), Box<Response>> {
     let (t, u) = admin_gate(s, headers).await?;
-    if !origin_ok(headers, &s.expected_hostname) {
+    if !exact_origin(headers, &s.expected_hostname) {
         return Err(Box::new((StatusCode::FORBIDDEN, "cross-origin request refused").into_response()));
     }
     Ok((t, u))

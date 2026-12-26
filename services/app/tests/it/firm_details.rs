@@ -210,6 +210,8 @@ async fn staff_and_cross_origin_refused_on_all_eight_routes() {
         assert_eq!(s, StatusCode::FORBIDDEN, "staff {p}");
         let s = send_on(routes(state(Arc::new(Stub(true)), Some(store.clone()))), post(p, BODY, Some("https://evil.example"))).await.0;
         assert_eq!(s, StatusCode::FORBIDDEN, "cross-origin {p}");
+        let s = send_on(routes(state(Arc::new(Stub(true)), Some(store.clone()))), post(p, BODY, None)).await.0;
+        assert_eq!(s, StatusCode::FORBIDDEN, "no origin {p}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

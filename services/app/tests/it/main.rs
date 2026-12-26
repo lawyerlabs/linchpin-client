@@ -1009,6 +1009,7 @@ async fn admin_activate_sign_ok() {
                 .method("POST")
                 .uri("/app/admin/sign/activate")
                 .header(header::HOST, HOST)
+                .header(header::ORIGIN, ORIGIN)
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .header(header::COOKIE, &cookie)
                 .body(Body::from(body_str))
@@ -1017,6 +1018,27 @@ async fn admin_activate_sign_ok() {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn admin_forms_without_an_origin_are_refused() {
+    const BODY: &str = "receipt=x&code=x&name=Acme&expected=&review=r&subject=S&message=M&expected_subject=S&expected_message=M";
+    for path in [
+        "/app/admin/sign/activate",
+        "/app/admin/licence/code",
+        "/app/admin/licence/check",
+        "/app/admin/firm/name",
+        "/app/admin/firm/name/confirm",
+        "/app/admin/sign/invitation/review",
+        "/app/admin/sign/invitation/confirm",
+        "/app/admin/sign/invitation/reset",
+        "/app/admin/sign/invitation/reset/confirm",
+    ] {
+        let mut request = form_post(path, BODY);
+        request.headers_mut().remove(header::ORIGIN);
+        let (status, body) = send(make_state_with_plan(true, Arc::new(StubPlan)), request).await;
+        assert_eq!((status, body.as_str()), (StatusCode::FORBIDDEN, "cross-origin request refused"), "{path}");
+    }
 }
 
 #[tokio::test]
@@ -1069,6 +1091,7 @@ async fn admin_activate_unknown_product_is_404() {
                 .method("POST")
                 .uri("/app/admin/unknown/activate")
                 .header(header::HOST, HOST)
+                .header(header::ORIGIN, ORIGIN)
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .header(header::COOKIE, &cookie)
                 .body(Body::from("receipt=x"))
@@ -1705,6 +1728,7 @@ fn form_post(uri: &str, body: &'static str) -> Request<Body> {
         .method("POST")
         .uri(uri)
         .header(header::HOST, HOST)
+        .header(header::ORIGIN, ORIGIN)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
         .body(Body::from(body))
@@ -3330,7 +3354,9 @@ mod people {
         state
     }
 
+    /// Like a browser, a POST without another `origin` names this deployment.
     fn call(method: &str, uri: &str, body: &'static str, origin: Option<&str>) -> Request<Body> {
+        let origin = origin.or((method == "POST").then_some(ORIGIN));
         let mut b = Request::builder()
             .method(method)
             .uri(uri)
@@ -3410,8 +3436,14 @@ mod people {
         let fake = Arc::new(Fake::default());
         let (s, _) = send(state(true, &fake), call("POST", &format!("/app/admin/people/{UID}/recovery"), "", Some("https://evil.example"))).await;
         assert_eq!(s, StatusCode::FORBIDDEN);
+        let mut no_origin = call("POST", "/app/admin/people/add", "email=n%40example.invalid&display_name=New&is_admin=1", None);
+        no_origin.headers_mut().remove(header::ORIGIN);
+        assert_eq!(send(state(true, &fake), no_origin).await.0, StatusCode::FORBIDDEN);
         let (s, _) = send(state(true, &fake), call("POST", "/app/admin/people/not-an-id/role", "is_admin=1", None)).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
+        let remove = format!("/app/admin/people/{UID}/passkeys/{PID}/remove");
+        let (s, _) = send(state(true, &fake), post_owned(&remove, format!("confirm={}", "x".repeat(8192)))).await;
+        assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
         assert!(fake.calls().is_empty());
     }
 
@@ -3521,6 +3553,7 @@ mod people {
         Request::builder()
             .method("POST")
             .uri(uri)
+            .header(header::ORIGIN, ORIGIN)
             .header(header::HOST, HOST)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
@@ -3533,6 +3566,7 @@ mod people {
             .method("POST")
             .uri(uri)
             .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .header(header::COOKIE, format!("__Host-auth-session={session}"))
             .body(Body::from(body))
