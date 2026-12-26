@@ -56,7 +56,8 @@ each item.
   final send or publish action is in the centre header. Changing what will be
   sent or shared invalidates the prior review.
 - **Ask Assistant** is the last Tools tab in each app that supports it. Do not
-  show the tab before it works. Once enabled, switching apps, tabs or panels
+  show the tab before it works. Draft is the one exception (operator decision,
+  2026-12-26): its tab says that Ask Assistant is not available yet. Once enabled, switching apps, tabs or panels
   preserves the conversation and draft within the signed-in session. Indicate what the
   Assistant follows and what is attached as separate states. Persistent
   conversation history requires its own product and data decision.
