@@ -1,7 +1,8 @@
 //! Server-rendered lists of a person's saved drafts and filed records. They work without
 //! JavaScript. The filter text can hold a client name, so it travels in a form body, never a URL.
 use super::super::{AppState, Shell, exact_origin, gate, html_escape, navigation, page, session_tag, signed_out, time_html};
-use super::{Access, Fault, check_id, delete_filed, draft_state, failure, record_error, record_store, store_error};
+use super::{Access, Fault, check_id, delete_filed, failure, record_error, record_store, store_error};
+use crate::sign_drafts::SubmissionStatus;
 use axum::{
     Form,
     extract::{Path, State},
@@ -119,12 +120,17 @@ pub(in crate::router) fn draft_rows(a: &Access) -> Result<Vec<Row>, Fault> {
     Ok(drafts
         .into_iter()
         .map(|d| {
-            let state = match draft_state(d.submission.as_ref()) {
-                "send_accepted" => "Sent",
-                "outcome_unknown" => "Not confirmed",
-                "rejected" => "Rejected",
-                "not_sent" => "Not sent",
-                _ => "Draft",
+            let state = match d.submission.as_ref().map(|s| s.status) {
+                None => "Draft",
+                Some(SubmissionStatus::Accepted | SubmissionStatus::InProgress) => "Sent",
+                Some(SubmissionStatus::OutcomeUnknown) => "Not confirmed",
+                Some(SubmissionStatus::Rejected) => "Rejected",
+                Some(SubmissionStatus::NotSent) => "Not sent",
+                Some(SubmissionStatus::Completed) => "Signed; not yet filed",
+                Some(SubmissionStatus::Filed) => "Filed",
+                Some(SubmissionStatus::Declined) => "Declined",
+                Some(SubmissionStatus::Expired) => "Expired",
+                Some(SubmissionStatus::Cancelled) => "Cancelled",
             };
             Row {
                 href: Some(format!("/app/sign?draft={}", d.id)),

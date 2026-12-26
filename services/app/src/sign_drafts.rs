@@ -190,6 +190,8 @@ pub struct SendSnapshot {
     pub sender_user_id: String,
     pub sender_name: String,
     pub sender_mailbox: String,
+    /// The document title: the filed record, completed copies and owner notices use it.
+    pub title: String,
     pub invitation_subject: String,
     pub invitation_message: String,
     pub signing_order: String,
@@ -977,10 +979,10 @@ fn migrate_ledger(sub: &mut Submission) {
     }
 }
 
+/// Only a request that the service did not accept may change. A filed record has
+/// the draft's ID, so a second Send of a filed request would overwrite that record.
 fn ensure_editable(draft: &Draft) -> Result<(), DraftError> {
-    if draft.submission.as_ref().is_some_and(|s| {
-        matches!(s.status, SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted | SubmissionStatus::InProgress | SubmissionStatus::Completed)
-    }) {
+    if draft.submission.as_ref().is_some_and(|s| !matches!(s.status, SubmissionStatus::NotSent | SubmissionStatus::Rejected)) {
         Err(DraftError::SubmissionLocked)
     } else {
         Ok(())

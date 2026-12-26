@@ -735,12 +735,15 @@ impl Workspace {
         if code.is_some() || !accepted {
             self.flow.borrow_mut().observed(code.as_deref().unwrap_or("outcome_unknown"));
         }
-        if code.as_deref() == Some("send_accepted") {
+        if self.flow.borrow().saved.as_ref().is_some_and(|s| s.status == "send_accepted") && code.is_some() {
             self.clear_accepted_document();
         }
         self.set_mail(mail);
+        if mail.is_none() && code.as_deref().is_some_and(|c| c != "send_accepted") {
+            self.mail_label.set_text_content(None); // the lifecycle text shows each invitation
+        }
         self.busy(false);
-        if accepted && code.as_deref() != Some("send_accepted") {
+        if accepted && code.is_none() {
             self.page.say("Signing was previously accepted; the current status could not be confirmed. Check status again.");
         } else {
             self.page.say(status_message(code.as_deref().unwrap_or("outcome_unknown")));
@@ -839,6 +842,12 @@ fn status_message(code: &str) -> &'static str {
     match code {
         "draft" | "not_sent" => "Not sent. Review the saved request before a deliberate Send.",
         "send_accepted" => "Send accepted by the service. This does not confirm delivery or signing.",
+        "in_progress" => "Sent. Waiting for signatures.",
+        "completed" => "Signed by all signers. Not yet filed. Check status again in a few minutes.",
+        "filed" => "Signed by all signers and filed. Open Filed records to download the document.",
+        "declined" => "A signer declined. This request is closed.",
+        "expired" => "The signing link expired. This request is closed.",
+        "cancelled" => "The signing request was cancelled. This request is closed.",
         "rejected" | "allowance_exhausted" => "Sending was rejected. Edit and save a fresh revision before reviewing again.",
         "sequential_unavailable" => "Sequential sending for multiple recipients is unavailable. Edit the request and save before review.",
         "plan_check_unavailable" => "The plan check did not finish. Nothing was sent. Review the request and try again.",
