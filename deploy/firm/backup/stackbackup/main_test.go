@@ -23,6 +23,9 @@ import (
 
 const host = "linchpin-test"
 
+// record is the folder of one filed Sign record.
+const record = "app-state/records/0123456789abcdef0123456789abcdef/"
+
 // newStack makes an installation with empty volumes, as Docker does.
 func newStack(t *testing.T, backups string) (*stack, *bytes.Buffer) {
 	t.Helper()
@@ -62,6 +65,11 @@ func useStack(t *testing.T, s *stack) {
 	put(t, s, "app-state/firm.key", "firm key", 0o600)
 	put(t, s, "app-state/draft.key", "draft key", 0o600)
 	put(t, s, "app-state/drafts/one.bin", "draft", 0o600)
+	put(t, s, "app-state/lock", "", 0o600)
+	for _, name := range []string{"meta.bin", "signed.bin", "certificate.bin", "audit-log.bin"} {
+		put(t, s, record+name, "sealed "+name, 0o600)
+	}
+	put(t, s, "app-state/records/audit.log", "delete record=1\n", 0o644)
 	put(t, s, "share-state/blobs/ab/file", strings.Repeat("blob", 100_000), 0o640)
 	put(t, s, "plugins-state/plugin-keys/one", "sealed plugin key", 0o600)
 	put(t, s, "draft-state/key", "document key", 0o600)
@@ -159,7 +167,7 @@ func TestRestoreGivesTheSameStackWithoutSignDrafts(t *testing.T) {
 		t.Fatal(err)
 	}
 	want, got := tree(t, source.data), tree(t, target.data)
-	for _, name := range []string{"app-state/draft.key", "app-state/drafts", "app-state/drafts/one.bin", "setup-data/.install.lock"} {
+	for _, name := range []string{"app-state/drafts", "app-state/drafts/one.bin", "app-state/lock", "setup-data/.install.lock"} {
 		if _, ok := want[name]; !ok {
 			t.Fatalf("the source has no %s", name)
 		}
@@ -191,7 +199,7 @@ func TestReadsTheEarlierVersion(t *testing.T) {
 		volumes []string
 		want    string
 	}{{1, firstVolumes, ""}, {2, secondVolumes, ""}, {2, firstVolumes, "plugins-state is missing"},
-		{3, secondVolumes, "mail-config is missing"}, {4, volumes, "another version"}} {
+		{3, volumes, ""}, {3, secondVolumes, "mail-config is missing"}, {4, volumes, ""}, {5, volumes, "another version"}} {
 		sealed := &bytes.Buffer{}
 		encrypted, err := age.Encrypt(sealed, identity.Recipient())
 		if err != nil {
@@ -427,6 +435,53 @@ func TestFailedBackupLeavesNoFile(t *testing.T) {
 	}
 }
 
+func TestBackupFailsWithoutReadableRecords(t *testing.T) {
+	for name, c := range map[string]struct {
+		damage func(t *testing.T, s *stack)
+		want   string
+	}{
+		"no key": {func(t *testing.T, s *stack) {
+			if err := os.Remove(filepath.Join(s.data, "app-state/draft.key")); err != nil {
+				t.Fatal(err)
+			}
+		}, "app-state/draft.key is missing"},
+		"unreadable record": {func(t *testing.T, s *stack) {
+			if os.Geteuid() == 0 {
+				t.Skip("root can read each file")
+			}
+			if err := os.Chmod(filepath.Join(s.data, record+"signed.bin"), 0); err != nil {
+				t.Fatal(err)
+			}
+		}, "signed.bin"},
+		"unreadable folder": {func(t *testing.T, s *stack) {
+			if os.Geteuid() == 0 {
+				t.Skip("root can read each folder")
+			}
+			folder := filepath.Join(s.data, record)
+			if err := os.Chmod(folder, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+		}, "permission denied"},
+		"records are a link": {func(t *testing.T, s *stack) {
+			records := filepath.Join(s.data, "app-state/records")
+			if err := errors.Join(os.Rename(records, records+"-elsewhere"), os.Symlink("records-elsewhere", records)); err != nil {
+				t.Fatal(err)
+			}
+		}, "not a file or a folder"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			source, _ := backedUp(t)
+			source.backups = t.TempDir()
+			c.damage(t, source)
+			fails(t, source.run([]string{"create"}), c.want)
+			if left, err := os.ReadDir(source.backups); err != nil || len(left) != 0 {
+				t.Errorf("the failed backup left a file: %v %v", left, err)
+			}
+		})
+	}
+}
+
 // Anyone who has the public key can make an archive that decrypts.
 func TestRefusesHostileArchives(t *testing.T) {
 	identity, err := age.GenerateX25519Identity()
@@ -441,7 +496,7 @@ func TestRefusesHostileArchives(t *testing.T) {
 		"link":           {Typeflag: tar.TypeSymlink, Name: "auth-state/link", Linkname: "/etc", Mode: 0o600},
 		"setuid":         {Typeflag: tar.TypeReg, Name: "auth-state/tool", Mode: 0o4755},
 		"twice":          folder,
-		"sign draft":     {Typeflag: tar.TypeReg, Name: "app-state/draft.key", Mode: 0o600},
+		"sign draft":     {Typeflag: tar.TypeDir, Name: "app-state/drafts/", Mode: 0o700},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var sealed bytes.Buffer

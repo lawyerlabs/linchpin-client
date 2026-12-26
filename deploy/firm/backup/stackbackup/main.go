@@ -253,6 +253,10 @@ func (s *stack) create() error {
 	if err = s.checkVaultKey(); err != nil {
 		return err
 	}
+	// Without the key, nobody could read the records after a restore.
+	if s.exists("app-state/"+records) && !s.exists("app-state/draft.key") {
+		return errors.New("no backup was made: data/app-state/draft.key is missing, and it opens the filed Sign records")
+	}
 	line, err := os.ReadFile(filepath.Join(s.data, recipientFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		if err = s.saveNewKey(); err != nil {
@@ -273,7 +277,7 @@ func (s *stack) create() error {
 	}
 	fmt.Fprintf(s.out, "\nThe backup is complete, and Linchpin read it back to check it:\n  backups/%s\n\n"+
 		"Copy this file to another computer or drive. It cannot help you if this computer is lost.\n"+
-		"It does not include Sign drafts, or the key that opens the saved plugin keys.\n\nStart Linchpin again:\n  docker compose up -d\n", name)
+		"It does not include Sign drafts, Sign requests that are not filed yet, or the key that opens\nthe saved plugin keys.\n\nStart Linchpin again:\n  docker compose up -d\n", name)
 	return nil
 }
 
@@ -482,7 +486,8 @@ func (s *stack) restore(name string) error {
 	if err = s.extract(file, identity); err != nil {
 		return fmt.Errorf("the restore did not finish. Run the same command again: %w", err)
 	}
-	if m.Version != version {
+	// Versions 1 and 2 are from before the shared mail setting.
+	if m.Version < 3 {
 		fmt.Fprint(s.out, "\nThis backup is from an earlier version of Linchpin. Run setup before you start Linchpin:\n  docker compose run --rm init\n")
 	}
 	fmt.Fprint(s.out, "\nThe restore is complete. Start Linchpin:\n  docker compose up -d\n\n"+

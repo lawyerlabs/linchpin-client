@@ -4,6 +4,8 @@
 ([docs/intent/278-sign-pwa.md](../../intent/278-sign-pwa.md)). Auth and Sign
 owner review applies to this decision and each implementing change.
 
+**Amended (2026-12-26):** The guided setup's backup includes the filed records and `draft.key`, which encrypts them. Drafts stay out.
+
 **Amended (2026-12-26):** [ADR 0023](0023-single-admin-console.md#amendment-one-mail-setting-for-each-firm-2026-12-26) gives Auth and Sign one mail setting.
 
 **Issues:** Epic #273 (internal).
