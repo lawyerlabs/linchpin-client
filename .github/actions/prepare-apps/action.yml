@@ -7,11 +7,15 @@ inputs:
   rebuild:
     description: Explicitly discard this job's workspace-local build output
     default: 'false'
+  save:
+    description: Save the build output for later runs. Use false if this run builds only some of the job's packages.
+    default: 'true'
 runs:
   using: composite
   steps:
     # The key names the job. Each job builds different packages, and the first job to finish saves the
     # cache for its key. With one shared key, the short Auth job left the app checks a cache without their crates.
+    # A saved cache is never replaced, so a run that builds only some packages must not save one.
     - name: Restore a rebuilt Cargo cache for this lockfile
       id: rebuilt
       if: inputs.rebuild != 'true'
@@ -22,15 +26,23 @@ runs:
         restore-keys: |
           cargo-target-rebuild-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/ensure-rust/action.yml') }}-${{ hashFiles('Cargo.lock') }}-
     - name: Restore workspace-local Cargo cache
-      if: inputs.rebuild != 'true' && steps.rebuilt.outputs.cache-matched-key == ''
+      if: inputs.save == 'true' && inputs.rebuild != 'true' && steps.rebuilt.outputs.cache-matched-key == ''
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: .cargo-target
-        key: cargo-target-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/ensure-rust/action.yml') }}-${{ hashFiles('Cargo.lock') }}
+        key: cargo-target-full-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/ensure-rust/action.yml') }}-${{ hashFiles('Cargo.lock') }}
         restore-keys: |
-          cargo-target-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/ensure-rust/action.yml') }}-
+          cargo-target-full-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/ensure-rust/action.yml') }}-
+    - name: Restore workspace-local Cargo cache without a save
+      if: inputs.save != 'true' && inputs.rebuild != 'true' && steps.rebuilt.outputs.cache-matched-key == ''
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: .cargo-target
+        key: cargo-target-full-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/ensure-rust/action.yml') }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: |
+          cargo-target-full-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/ensure-rust/action.yml') }}-
     - name: Register rebuilt Cargo cache for post-job save
-      if: inputs.rebuild == 'true'
+      if: inputs.save == 'true' && inputs.rebuild == 'true'
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: .cargo-target
