@@ -42,8 +42,7 @@ path-filtered checks. Auth server and linchpin-app source do not yet have
 automatic Rust package groups on this branch. Linchpin browser application coverage is tracked in
 #334 (internal).
 
-The automatic workflows use the existing private Linux `local-ci` pool. Their
-product-specific Cargo targets live outside checkout cleanup to retain builds.
+The automatic workflows use GitHub-hosted runners.
 
 Windows/macOS checks are manual-only in `.github/workflows/printing.yml`, for
 the Share packages. Use them before release candidates

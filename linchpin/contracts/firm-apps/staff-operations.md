@@ -20,23 +20,23 @@ during the #285 policy rewrite; the policy check is the primary gate.
 
 | Operation | Kind | Target type | `auth_user_id` required? | Missing owner returns | Phases |
 |---|---|---|---|---|---|
-| `sign.submission.send` | mutation | `sign_submission` | yes, self-owner (every phase) | `invalid_target` | Admission, Effect, Disclosure |
-| `sign.submission.read` | read | `sign_submission` | yes, self-owner (every phase) | `invalid_target` | Admission, Disclosure |
+| `sign.submission.send` | mutation | `sign_submission` | yes (every phase) | `invalid_target` | Admission, Effect, Disclosure |
+| `sign.submission.read` | read | `sign_submission` | yes (every phase) | `invalid_target` | Admission, Disclosure |
 | `sign.draft.create` | mutation | `sign_draft` | no at Admission; yes at Effect/Disclosure | `invalid_target` | Admission, Effect, Disclosure |
 | `sign.draft.save` | mutation | `sign_draft` | yes (every phase) | `invalid_target` | Admission, Effect, Disclosure |
 | `sign.draft.read` | read | `sign_draft` | yes (every phase) | `invalid_target` | Admission, Disclosure |
 | `sign.draft.list` | read | `sign_installation` | yes (every phase) | `invalid_target` | Admission, Disclosure |
 | `sign.draft.delete` | mutation | `sign_draft` | yes (every phase) | `invalid_target` | Admission, Effect, Disclosure |
+| `sign.record.list` | read | `sign_installation` | yes (every phase) | `invalid_target` | Admission, Disclosure |
+| `sign.record.read` | read | `sign_record` | yes (every phase) | `invalid_target` | Admission, Disclosure |
+| `sign.record.delete` | mutation | `sign_record` | yes (every phase) | `invalid_target` | Admission, Effect, Disclosure |
 
 **Target ID**: the Sign request or draft ID (product-assigned, opaque to Auth).
 
-**Target owner**: every phase of both operations names the subject's
-own Auth user in `target.auth_user_id`. Auth admits the check only when
-that value equals the Auth user of the delegated token. A missing,
-different or malformed owner is denied `invalid_target`. The owner must
-also pass the policy gate below: an active, non-revoked, non-expired
-member. A disabled member is denied `account_disabled`. The member-link
-rule below does not apply to these two operations.
+**Target owner**: every phase of both operations names the owner in
+`target.auth_user_id`. A missing or malformed owner is denied
+`invalid_target`. The owner must be an active firm member. A caller who
+is not the owner needs a live member link (policy v4, ADR 0024).
 
 `sign.submission.send` covers both the initial POST and idempotent
 replay of an existing submission. `sign.submission.read` covers
@@ -148,6 +148,15 @@ user with no linked sender creates one, named by the Auth user ID, inside
 the gated write. Reads and other writes never create one. A disabled
 sender stays refused and is never replaced.
 
+### `linchpin:plugins:management` and `linchpin:plugins:staff`
+
+| Audience | Operation | Kind | Target type |
+|---|---|---|---|
+| `linchpin:plugins:management` | `plugins.inspect` | read | `plan_installation` |
+| `linchpin:plugins:management` | `plugins.manage` | mutation | `plan_installation` |
+| `linchpin:plugins:staff` | `plugins.list` | read | `plan_installation` |
+| `linchpin:plugins:staff` | `plugins.run` | mutation | `plan_installation` |
+
 ### `linchpin:ai:management`
 
 Administrator-only audience (ADR 0023 T3). Non-administrators are denied
@@ -181,12 +190,10 @@ before Auth, or together: an older consumer refuses policy version 5. An
 older Auth binary refuses a v11 database, so a rollback needs a restored
 backup.
 
-The Sign submission operations `sign.submission.send` and
-`sign.submission.read` are self-owned in every phase. Auth admits them
-only when `target.auth_user_id` equals the token subject. A member link
-never admits them: a linked caller naming another owner is denied
-`invalid_target`, not delegated. Auth does not store submission
-ownership: the product journal does.
+Policy version 4 (ADR 0024) applies the member-link rule to
+`sign.submission.send`, `sign.submission.read` and the `sign.record.*`
+operations. Auth does not store submission ownership: the product journal
+does.
 
 ## Wire errors exposed to callers
 

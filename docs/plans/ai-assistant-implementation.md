@@ -1,5 +1,9 @@
 # Build plan: Rust AI assistant (first slice)
 
+**Note (2026-12-26):** PRs #95, #123 and #125 and `linchpin-libs` PR #29 are merged.
+Text below that calls them open, draft or unmerged is history. The assistant API is off
+by default, uses synthetic sources and has no screen. It is not qualified.
+
 Status: active. Source of truth: the staff chat surface spec, PR #95
 (owner-approved 2026-12-20; unmerged — track its landing and reconcile
 this plan if its final text changes). Start each branch from current

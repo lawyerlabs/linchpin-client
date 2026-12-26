@@ -4,7 +4,9 @@ For the staff browser app, follow the [workspace spec](../../../docs/staff-web-w
 The [PWA prototype](staff-web-workspace.html) is historical for layout, and still
 shows the approved typography, spacing and colour.
 
-For the desktop apps, [open the authoritative native workspace concept](linchpin-workspace-geist.html).
+The [native workspace concept](linchpin-workspace-geist.html) is historical. The desktop
+apps are removed ([ADR 0028](../../../../docs/adr/linchpin/0028-browser-only-staff-app.md)).
+The following approval text is history.
 
 The owner approved the combined Linchpin/Unified composition and then requested icon-only destinations on both supporting panes. This is the authoritative reference for the next shared native workspace appearance and composition. It is not a blanket replacement for existing Word native chrome or product safety policy.
 

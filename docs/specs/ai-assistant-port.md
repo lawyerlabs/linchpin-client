@@ -1,5 +1,8 @@
 # Tech spec: porting the Go AI assistant to `linchpin-client`
 
+**Note (2026-12-26):** A first slice (`answer-from-sources`) is now merged
+(`ee/crates/assistant`, `services/app`). It does not port the whole Go assistant.
+
 Status: **Proposed — design only, no code ported.** Date: 2026-12-20.
 Source of truth (reviewed 2026-12-20): `lawyerlabs/linchpin`
 `internal/ai/` and `ee/assistant/` (ADR-012, Accepted), plus the paid

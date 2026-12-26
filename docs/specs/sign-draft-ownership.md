@@ -1,5 +1,7 @@
 # LinchpinSign local draft ownership
 
+> **Historical (2026-12-26).** This record refers to native apps, which are removed ([ADR 0028](../adr/linchpin/0028-browser-only-staff-app.md)). Staff use Linchpin in a browser.
+
 Specification for #133 (internal). It applies after the standalone local-preparation implementation in #118 / PR #134 is merged.
 
 ## Objective

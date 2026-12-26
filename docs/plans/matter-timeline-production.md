@@ -1,5 +1,8 @@
 # Matter timeline: first production target
 
+**Note (2026-12-26):** PRs #90 and #91 are merged. PR #88 was closed without merge.
+No quality, release or deployment qualification follows from the merge.
+
 Status: operator direction for planning; not a release, deployment approval, or
 evidence that the capabilities below exist. Reconcile the proposed structured
 extraction specification in PR #91 with this record before implementation.

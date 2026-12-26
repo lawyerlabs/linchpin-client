@@ -11,7 +11,7 @@ Sign and Share owner review applies to each implementing change.
 
 **Setup amendment (lawyerlabs/linchpin-ops#122):** Accepted by the operator on 2026-12-24. Linchpin has no Windows program. Windows is only a host for WSL. The Compose guided setup replaces the setup app in Decision 8. See the amendment at the end of this record.
 
-**Proposed amendment (2026-12-26):** [ADR 0023](0023-single-admin-console.md#amendment-one-mail-setting-for-each-firm-2026-12-26) makes the firm's mail server the sender of all mail from the guided stack. It replaces section 5 for that stack.
+**Amended (2026-12-26):** [ADR 0023](0023-single-admin-console.md#amendment-one-mail-setting-for-each-firm-2026-12-26) makes the firm's mail server the sender of all mail from the guided stack. It replaces section 5 for that stack.
 
 **Issues:** Epic #273 (internal).
 Sign PWA #278 (internal).
@@ -344,7 +344,9 @@ Changing the schema-2 or schema-3 role list in place is not backward-compatible:
 
 ## Amendment for lawyerlabs/linchpin-ops#122: Docker Engine and Compose inside WSL
 
-**Status:** Accepted by the operator on 2026-12-24. The Linux part is in development. The Windows part is not started.
+**Status:** Accepted by the operator on 2026-12-24. The Linux part (`linchpin-stack`) is merged
+([PR #270](https://github.com/lawyerlabs/linchpin-client/pull/270)). The Windows
+restart test stays open.
 
 ### Decision
 
@@ -365,6 +367,7 @@ This replaces Docker Desktop and `wslc.exe` as the engine on Windows. It also re
 ### Consequences
 
 - Schema 4 releases do not need plugin service code in the Windows setup. The setup continues to refuse schema 4 until it uses the new route.
+  **Note (2026-12-26):** `linchpin-stack` is that route. It accepts schema 4.
 - The Windows part must be tested with a restart and no sign-in before a firm uses it. WSL can stop a distribution that has no active process, so this test must include some hours without use.
 - The WSL virtual disk holds the firm data. The backup rules in Decision 6 and the [plugin key rules](../../operations/plugin-key-copies.md) apply to it.
 - An update makes a data copy for rollback. This copy is on the same disk and does not replace the encrypted backup that Decision 7 requires before each update.
@@ -372,7 +375,9 @@ This replaces Docker Desktop and `wslc.exe` as the engine on Windows. It also re
 
 ## Amendment for lawyerlabs/linchpin-ops#122: no Windows program
 
-**Status:** Accepted by the operator on 2026-12-24. Not implemented.
+**Status:** Accepted by the operator on 2026-12-24. Partly implemented: the Compose
+guided setup exists (`deploy/compose/`). The old Windows setup code is not yet
+removed.
 
 ### Decision
 

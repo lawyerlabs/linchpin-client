@@ -1,6 +1,6 @@
 # ADR 0022: Linchpin Capture, bot-free local meeting notes
 
-**Status:** Decisions 1–14 are proposed, for a desktop app that is not built. The
+**Status:** Decisions 1–14 are proposed, for a desktop app that [ADR 0028](0028-browser-only-staff-app.md) excludes. The
 [amendment for Linchpin Web](#amendment-record-in-linchpin-web-2026-12-24) is implemented.
 The operator accepted its key storage and backup rules on 2026-12-24.
 
@@ -29,6 +29,9 @@ This is the lowest-priority Phase 0 item. This ADR records the intended shape so
 3. **v1 non-goals.** No live transcription, speaker diarization, calendar integration or meeting-app detection. No cloud sync, sharing or bots. No LLM summaries; these are phase 2, limited to bring-your-own-key or local models. No GUI beyond a status view; v1 is CLI-first.
 4. **Layout and independence.** Capture is an independent app. It must not depend on Sign, Share or firm Setup crates.
    - `apps/capture`: the app shell (optional status panel, M4).
+
+   **Note (2026-12-26):** [ADR 0028](0028-browser-only-staff-app.md) excludes this app shell.
+
    - `apps/capture-cli`: the CLI and `capture-cli mcp`.
    - `crates/capture-core`: the session state machine, storage and audio orchestration. State changes go only through registered commands (rule 14), so the CLI and MCP can do everything a panel can.
    - `crates/capture-stt`: a `Transcriber` trait with a pure-Rust `candle` backend preferred over `whisper-rs` (which wraps whisper.cpp, a C++ backend); decided at the M0 licence gate.
@@ -66,6 +69,9 @@ This is the lowest-priority Phase 0 item. This ADR records the intended shape so
     - **M2 transcribe:** fixture WAV with the model stubbed in CI. A real-model test runs only behind a local flag. Failed status is retryable.
     - **M3 agent surface:** MCP tools, FTS search and Markdown export. Automation-root enforcement is tested.
     - **M4 (optional):** an egui status panel meeting rule 21.
+
+    **Note (2026-12-26):** [ADR 0028](0028-browser-only-staff-app.md) excludes M4.
+
 14. **Tiering.** The per-app MCP surface is free, and the desktop app stays open source. A future firm-side Capture server (cross-session search, retention, firm-wide MCP) would be an enterprise feature under `ee/`. That server is outside this ADR.
 
 ## Alternatives rejected

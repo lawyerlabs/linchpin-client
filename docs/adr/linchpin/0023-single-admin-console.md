@@ -17,7 +17,7 @@ for administration only. Supersedes the navigation and ownership sections of
 **Amended (2026-12-24):** [ADR 0028](0028-browser-only-staff-app.md) replaces decision 7. Native Admin is removed before
 full parity, and `crates/linchpin-workspace` is removed with it.
 
-**Proposed amendment (2026-12-26):** [one mail setting for each firm](#amendment-one-mail-setting-for-each-firm-2026-12-26).
+**Amended (2026-12-26):** [one mail setting for each firm](#amendment-one-mail-setting-for-each-firm-2026-12-26).
 
 ## Context
 
@@ -123,6 +123,9 @@ listener.
    Do the deletion in its own PR and list every removed test (rule 32).
    `crates/linchpin-workspace` stays, because Sign and Share use it.
 
+   **Note (2026-12-26):** [ADR 0028](0028-browser-only-staff-app.md) removed Native Admin
+   and `crates/linchpin-workspace`.
+
 8. **No Web product.** "Web" is a delivery mechanism, not a product or
    bounded context. The user-facing product is Linchpin:
    - Prose: "Linchpin" or "browser application" when the delivery
@@ -188,7 +191,7 @@ listener.
 
 ## Amendment: one mail setting for each firm (2026-12-26)
 
-**Status:** Proposed. The owner accepts it by approving the merge. Not implemented.
+**Status:** Accepted: the owner merged it ([PR #321](https://github.com/lawyerlabs/linchpin-client/pull/321)). Built in PRs #322 to #327.
 Each change to Auth still needs owner approval before its PR merges.
 
 Replaces the "Emailed sign-in codes, Sign mail" row in decision 3. Amends

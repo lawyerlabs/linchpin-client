@@ -1,5 +1,8 @@
 # #342: Firm stack release role decision
 
+**Note (2026-12-26):** Schema 2 is history. The verifier now accepts schemas 3 and 4
+(`apps/firm-setup/src/release.rs`). Schema 4 adds the `plugins` and `draft` roles.
+
 The operator-approved schema 2 resolves the role mismatch between the signed release contract and the ADR 0015 firm-local topology. The [Compose topology preview](../../deploy/firm-stack/README.md) remains inspection-only, non-runnable, and is not a release or installation artifact.
 
 | Component | Firm-local schema 2 role |
