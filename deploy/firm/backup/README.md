@@ -106,9 +106,10 @@ Remaining gaps, deliberately out of scope here:
 
 The production backup must name `firm-settings/firm-settings.bin` and `firm-settings/firm.key`. The
 caller stages them from `firm_settings.state_dir`, or from `sign.state_dir` if that block is absent.
-Sign drafts and `draft.key` stay out (ADR 0017 decision 1); `firm.key` does not open them. No
+Sign drafts stay out (ADR 0017 decision 1). The backup must include the filed Sign records,
+`records/` in `sign.state_dir`, and `draft.key`, which encrypts them. No
 production caller of this library exists yet. The guided setup's `stackbackup/` command does
-include both files.
+include these files.
 
 ## Draft entries
 

@@ -51,9 +51,10 @@ Status: In development. Last updated 2026-12-26.
   found faults ([notice name](../progress/sign-notice-name.md),
   [token limit](../progress/sign-token-limit.md)). No staging run has
   qualified the full path.
-- **Filed records are not backed up yet.** The firm backup is not qualified,
-  so a filed record lives only on the firm's server until then. The provider
-  copy must not be deleted.
+- **Backup of filed records is not qualified.** The backup of the
+  [guided setup](../../deploy/compose/DESKTOP.md#back-up-and-restore) includes
+  filed records. It is manual and has no off-site copy. Other deployments have
+  no backup of filed records. The provider copy must not be deleted.
 - **Provider credentials stay on the server.** The firm's server relays the
   request. The browser never holds the signing provider's credentials.
 

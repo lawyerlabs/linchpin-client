@@ -27,7 +27,6 @@ on:
   pull_request:
     branches: [dev]
     paths:
-      - "crates/canlii-plugin/Dockerfile*"
       - "deploy/firm/Dockerfile*"
       - "deploy/firm/backup/**"
       - ".github/scripts/check-image-programs.sh"
@@ -62,9 +61,7 @@ jobs:
           labels=(--label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
                   --label "org.opencontainers.image.revision=$GITHUB_SHA")
           for role in $ROLES; do
-            file=(-f deploy/firm/Dockerfile --target "$role")
-            if [ "$role" = canlii ]; then file=(-f crates/canlii-plugin/Dockerfile); fi
-            docker build "${file[@]}" "${labels[@]}" -t "$REGISTRY/$role:sha-$GITHUB_SHA" .
+            docker build -f deploy/firm/Dockerfile --target "$role" "${labels[@]}" -t "$REGISTRY/$role:sha-$GITHUB_SHA" .
           done
       - name: Check that each program can load
         shell: bash
