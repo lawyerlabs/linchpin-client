@@ -699,7 +699,7 @@ fn bad_files_are_refused_and_the_draft_stays() {
         answer.is(422, "refused");
         assert!(answer.json()["error"]["reason"].is_string(), "{name}");
     }
-    site.save(OWNER, &draft, 1, &vec![7; limit + 8192]).is(413, "too_large");
+    site.save(OWNER, &draft, 1, &vec![7; limit + linchpin_draft_service::MAX_SOURCES_BYTES + 8192]).is(413, "too_large");
     assert_eq!(site.saved(), before);
 }
 
@@ -957,4 +957,65 @@ fn the_program_serves_and_refuses_when_auth_is_down() {
     let logged = String::from_utf8(child.wait_with_output().unwrap().stderr).unwrap();
     answer.expect("the program did not listen").is(503, "unavailable");
     assert_eq!(logged, "draft: auth gave no valid answer\n");
+}
+
+/// ADR 0026: the source of a citation stays with the text that has its link, and leaves with it.
+#[test]
+fn a_source_goes_with_its_link() {
+    let site = Site::new();
+    let (_, id) = site.draft(OWNER);
+    let cited = |urls: &[&str]| {
+        let links: String = urls
+            .iter()
+            .enumerate()
+            .map(|(i, url)| {
+                let kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
+                format!("<Relationship Id=\"r{i}\" Type=\"{kind}\" Target=\"{}\" TargetMode=\"External\"/>", url.replace('&', "&amp;"))
+            })
+            .collect();
+        let rels = format!("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{links}</Relationships>");
+        let body = b"<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p/></w:body></w:document>";
+        STANDARD.encode(zip_bytes(&[
+            ("[Content_Types].xml", CT.to_vec()),
+            ("word/document.xml", body.to_vec()),
+            ("word/_rels/document.xml.rels", rels.into_bytes()),
+        ]))
+    };
+    let source = |url: &str| json!({"name": "Synthetic <source>", "url": url, "fetched_at": "2026-12-26T10:00:00Z"});
+    let save = |revision: u64, urls: &[&str], sources: Value| json!({"id": id, "revision": revision, "kind": "manual", "docx": cited(urls), "sources": sources});
+    let (one, two) = ("https://www.example.org/a?b=1&c=2", "https://www.example.org/two");
+    assert_eq!(site.good(OWNER, "documents/read", json!({"id": id}))["sources"], json!([]));
+
+    // Only a source with a link in the text is kept.
+    let saved = site.good(OWNER, "documents/save", save(1, &[one], json!([source(one), source(two)])));
+    assert_eq!(saved["sources"], json!([source(one)]));
+    // A later save does not need to repeat it.
+    let saved = site.good(OWNER, "documents/save", save(2, &[one, two], json!([source(two)])));
+    assert_eq!(saved["sources"], json!([source(two), source(one)]));
+    assert_eq!(site.good(OWNER, "documents/read", json!({"id": id}))["sources"], saved["sources"]);
+    // Undo removes the link, and so the source.
+    assert_eq!(site.good(OWNER, "documents/save", save(3, &[two], json!([source(one)])))["sources"], json!([source(two)]));
+    // The earlier version keeps its own, and Restore brings it back.
+    assert_eq!(site.good(OWNER, "documents/versions/read", json!({"id": id, "version": 2}))["sources"], json!([source(one)]));
+    site.good(OWNER, "documents/versions/restore", json!({"id": id, "revision": 4, "version": 2}));
+    assert_eq!(site.good(OWNER, "documents/read", json!({"id": id}))["sources"], json!([source(one)]));
+    // A copy has the sources of its own text.
+    let copy = site.good(OWNER, "documents/copy", json!({"id": id, "revision": 5, "docx": cited(&[one, two]), "sources": [source(two)]}));
+    assert_eq!(site.good(OWNER, "documents/read", json!({"id": copy["id"]}))["sources"], json!([source(two), source(one)]));
+
+    // A wrong source changes nothing.
+    let long = format!("https://www.example.org/{}", "x".repeat(2048));
+    for bad in ["http://www.example.org/a", "javascript:alert(1)", "", "https://www.example.org/\n", &long] {
+        site.post(OWNER, "documents/save", save(5, &[one], json!([source(bad)]))).is(422, "refused");
+    }
+    let mut unknown = source(one);
+    unknown["text"] = json!("x");
+    for bad in [unknown, json!({"name": "A", "url": one, "fetched_at": "yesterday"}), json!({"name": "A", "url": one})] {
+        site.post(OWNER, "documents/save", save(5, &[one], json!([bad]))).is(400, "invalid_input");
+    }
+    let many: Vec<String> = (0..101).map(|n| format!("https://www.example.org/{n}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let all: Vec<Value> = many.iter().map(|url| source(url)).collect();
+    site.post(OWNER, "documents/save", save(5, &many, json!(all))).is(422, "refused");
+    site.good(OWNER, "documents/save", save(5, &many[..100], json!(all[..100])));
 }

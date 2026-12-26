@@ -83,7 +83,7 @@ impl ApplyDraft for Store {
         details: Values,
         kept: BTreeSet<String>,
     ) -> Result<u64, Error> {
-        let mut job = self.apply_prepare(person, id, expected, ContentValues { proceeding, details, kept })?;
+        let mut job = self.apply_prepare(person, id, expected, ContentValues { proceeding, details, kept, sources: vec![] })?;
         let rebuilt = runner().run(&mut job);
         self.apply_finish(job, rebuilt)
     }

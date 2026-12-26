@@ -33,6 +33,7 @@ class Fault extends Error {
 
 // The editor puts its own text field next to the canvas, so that is inside the form of the panels.
 function inEditor(event) { return byId('draft-canvas').contains(event.target); }
+function inResearch(event) { return !!byId('draft-research') && byId('draft-research').contains(event.target); }
 
 // ── state on the page ────────────────────────────────────────────────────────
 
@@ -260,6 +261,13 @@ async function outline() {
   }
 }
 
+// Goes from a panel to the text. On a phone the open panel pushes the document off the screen.
+function showText(panel) {
+  if (matchMedia('(max-width: 700px)').matches) { root.querySelector(panel + ' .product-panel-heading button').click(); }
+  canvas.focus();
+  canvas.scrollIntoView({block: 'nearest'});
+}
+
 // The text can have changed after the list was made, so this finds the heading again.
 async function goTo(number) {
   const wanted = headings[number];
@@ -272,15 +280,90 @@ async function goTo(number) {
   for (let step = 0; step < 50; step += 1) {
     const {focus} = await window.wordcraft.execute('edit.goto', {paragraph});
     if (focus.path[0] === target) {
-      // On a phone the open panel pushes the document off the screen.
-      if (matchMedia('(max-width: 700px)').matches) { root.querySelector('.product-workspace .product-panel-heading button').click(); }
-      canvas.focus();
-      canvas.scrollIntoView({block: 'nearest'});
+      showText('.product-workspace');
       return;
     }
     paragraph += target - focus.path[0];
   }
   throw new Fault('editor', 'The editor could not go to that heading.');
+}
+
+// ── research ─────────────────────────────────────────────────────────────────
+
+// Where the citations of this tab came from. The server keeps those whose link is in the text, so
+// Undo before a save removes the source, and Redo brings it back.
+const sources = [];
+const MAX_SOURCES = 100;
+let plugins = '';        // '', 'reading' or 'shown'
+
+function researchState(words) { setText(byId('draft-research-state'), words); }
+
+// Reads which plugins there are. This sends nothing to a plugin.
+async function readPlugins() {
+  if (plugins) { return; }
+  plugins = 'reading';
+  researchState('Loading…');
+  try {
+    byId('draft-research').innerHTML = (await call('research', {})).html;
+    plugins = 'shown';
+    researchState('');
+  } catch (fault) {
+    plugins = '';
+    researchState(fault.message);
+  }
+}
+
+// Sends the words of this plugin's fields, and nothing else.
+async function research(button) {
+  const section = button.closest('[data-research-plugin]');
+  const id = section.dataset.researchPlugin;
+  const typed = (place) => Array.from(place.querySelectorAll('[data-research-field]'));
+  const values = Object.fromEntries(typed(section).map((field) => [field.dataset.researchField, field.value]));
+  const buttons = byId('draft-research').querySelectorAll('[data-research-run]:not(:disabled)');
+  buttons.forEach((other) => { other.disabled = true; });
+  section.querySelector('[data-research-result]').replaceChildren();
+  researchState('Searching…');
+  let shown = section;
+  try {
+    const reply = await call('research_run', {package: id, revision: section.dataset.revision, action: button.dataset.researchRun, values});
+    if (reply.changed) {
+      plugins = '';
+      await readPlugins();
+      shown = byId('draft-research').querySelector('[data-research-plugin="' + id + '"]');
+      if (shown) { typed(shown).forEach((field) => { field.value = values[field.dataset.researchField] || ''; }); }
+    }
+    let place = shown && shown.querySelector('[data-research-result]');
+    if (!place) { place = document.createElement('div'); place.tabIndex = -1; byId('draft-research').prepend(place); }
+    place.innerHTML = reply.html;
+    researchState('');
+    place.focus();
+  } catch (fault) {
+    researchState(fault.message);
+  } finally {
+    buttons.forEach((other) => { other.disabled = false; });
+  }
+}
+
+// Puts one citation at the cursor, as one step for Undo.
+async function insertCitation(button) {
+  const {researchInsert: text, url, name, fetched} = button.dataset;
+  const say = (words) => { researchState(words); };
+  if (working || conflict || !opened || !ready) { say('The document cannot change now. Try again.'); return; }
+  if (sources.length >= MAX_SOURCES && !sources.some((source) => source.url === url)) { say('You inserted 100 citations. Save the document and open it again. Then insert more.'); return; }
+  const {selection} = await window.wordcraft.docInspect();
+  const {anchor, focus} = selection;
+  if (JSON.stringify(anchor) !== JSON.stringify(focus)) { say('Text is selected. Put the cursor where the citation goes. Then try again.'); return; }
+  try {
+    await window.wordcraft.execute('insert.link', {url, text});
+  } catch (_) {
+    say('The citation cannot go here. Put the cursor in text that you can change. Then try again.');
+    return;
+  }
+  const old = sources.findIndex((source) => source.url === url);
+  if (old >= 0) { sources.splice(old, 1); }
+  sources.push({name, url, fetched_at: fetched});
+  say('The citation is in the document.');
+  showText('.product-tools');
 }
 
 // ── documents ────────────────────────────────────────────────────────────────
@@ -296,6 +379,7 @@ function setPanels(reply) {
 async function openDocument() {
   const reply = await call('open', {id, version, read_only: readOnly});
   setPanels(reply);
+  setSources(reply.sources);
   setVersions(reply.versions);
   root.querySelector('.product-taskbar h1').textContent = reply.title;
   byId('draft-incomplete').hidden = !reply.incomplete;
@@ -319,6 +403,8 @@ function setVersions(list) {
   byId('draft-versions').innerHTML = list;
 }
 
+function setSources(html) { if (byId('draft-sources').innerHTML !== html) { byId('draft-sources').innerHTML = html; } }
+
 function setRevision(next) {
   revision = next;
   root.dataset.revision = String(next);
@@ -335,7 +421,7 @@ async function save(kind) {
   try {
     let reply;
     try {
-      reply = await call('save', {id, revision, kind, docx});
+      reply = await call('save', {id, revision, kind, docx, sources});
     } catch (fault) {
       if (fault.code !== 'conflict' || !unsure) { throw fault; }
       // The earlier save can have worked although its answer did not arrive.
@@ -345,6 +431,7 @@ async function save(kind) {
     }
     setRevision(reply.revision);
     setVersions(reply.versions);
+    setSources(reply.sources);
     if (pending === sent) { pending = null; }
     unsure = false;
     problem = '';
@@ -517,7 +604,7 @@ on('draft-newer', () => {
 on('draft-copy', () => run('Saving…', async () => {
   if (dirty) { pending = await editorFile('file.save', '.docx'); }
   if (pending === null) { throw new Fault('empty', 'There is no changed text to save. Open the newer version.'); }
-  const reply = await call('copy', {id, revision, docx: await encode(pending)});
+  const reply = await call('copy', {id, revision, docx: await encode(pending), sources});
   dirty = unapplied = conflict = false;
   pending = null;
   working = '';
@@ -533,6 +620,16 @@ byId('draft-headings').addEventListener('click', (event) => {
   if (number >= 0) { goTo(number).catch(() => message('The editor could not go to that heading.')); }
 });
 
+if (byId('draft-research')) {
+  // The plugins are read when the view opens for the first time.
+  new IntersectionObserver((seen) => { if (seen.some((view) => view.isIntersecting)) { readPlugins(); } }).observe(byId('draft-research-state').parentElement);
+  byId('draft-research').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-research-run], [data-research-insert]');
+    if (!button) { return; }
+    if (button.dataset.researchRun) { research(button); } else { insertCitation(button).catch(() => researchState('The editor could not insert the citation.')); }
+  });
+}
+
 root.addEventListener('click', (event) => {
   const button = event.target.closest('[data-draft-export], [data-draft-restore]');
   if (!button) { return; }
@@ -547,7 +644,7 @@ root.addEventListener('click', (event) => {
 
 if (!readOnly) {
   const changed = () => { unapplied = true; show(); };
-  fields.addEventListener('input', (event) => { if (!inEditor(event)) { changed(); } });
+  fields.addEventListener('input', (event) => { if (!inEditor(event) && !inResearch(event)) { changed(); } });
   const update = (step, focus) => {
     changed();
     run('Updating…', async () => {

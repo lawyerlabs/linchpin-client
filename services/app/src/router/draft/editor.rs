@@ -4,8 +4,10 @@
 //! `/app/draft/api/`. Each call names the person who opened the page, so a second person who signs
 //! in to the same browser gets nothing from an open tab.
 
+use super::super::plugin_pages::Client;
 use super::super::{AppState, AuthError, api_error, exact_origin, host_ok, html_escape, media_type_is, misdirected, page, session_cookie};
 use super::form::{self, Entered, Step, View};
+use super::research::{self, Source, sources};
 use super::{Draft, ENTER, EXPIRED, Fail, Page, Staff, Stop, call, call_raw, delegate, hidden, titled, valid_id, when};
 use crate::draft::DraftState;
 use axum::{
@@ -33,6 +35,7 @@ pub(super) struct OpenDocument {
     proceeding: Values,
     details: Values,
     kept: BTreeSet<String>,
+    sources: Vec<Source>,
     docx: String,
 }
 
@@ -41,6 +44,7 @@ struct OpenVersion {
     proceeding: Values,
     details: Values,
     kept: BTreeSet<String>,
+    sources: Vec<Source>,
     docx: String,
 }
 
@@ -76,8 +80,8 @@ pub(super) async fn open(State(s): State<AppState>, headers: HeaderMap, Form(bod
 }
 
 pub(super) async fn show(staff: &Staff, id: &str) -> Page {
-    let open = read(staff, id).await?;
-    Ok(editor_page(staff, &open, None))
+    let (open, research) = tokio::join!(read(staff, id), research::offered(staff.plugins.as_ref()));
+    Ok(editor_page(staff, &open?, None, research))
 }
 
 #[derive(Deserialize)]
@@ -91,7 +95,8 @@ pub(super) struct WhichVersion {
 pub(super) async fn version(State(s): State<AppState>, headers: HeaderMap, Form(body): Form<WhichVersion>) -> Page {
     let staff = Staff::open(&s, &headers, true).await?;
     let open = with_version(&staff.draft, &staff.token, &body.id, Some(body.version)).await.map_err(|e| staff.fail(&e))?;
-    Ok(editor_page(&staff, &open, Some(body.version)))
+    let research = research::offered(staff.plugins.as_ref()).await;
+    Ok(editor_page(&staff, &open, Some(body.version), research))
 }
 
 /// The document, with the text and values of an earlier version if one is named.
@@ -99,7 +104,14 @@ async fn with_version(draft: &Arc<DraftState>, token: &str, id: &str, version: O
     let mut open: OpenDocument = call(draft, token, "documents/read", &json!({"id": id})).await?;
     if let Some(version) = version {
         let old: OpenVersion = call(draft, token, "documents/versions/read", &json!({"id": id, "version": version})).await?;
-        open = OpenDocument { document: open.document, proceeding: old.proceeding, details: old.details, kept: old.kept, docx: old.docx };
+        open = OpenDocument {
+            document: open.document,
+            proceeding: old.proceeding,
+            details: old.details,
+            kept: old.kept,
+            sources: old.sources,
+            docx: old.docx,
+        };
     }
     Ok(open)
 }
@@ -154,7 +166,7 @@ fn versions(versions: &[u64], saved: &[Option<String>], read_only: bool) -> Stri
     format!("<p>Linchpin keeps the last 20 versions. Automatic saves do not count.</p><ul class=\"draft-versions\">{rows}</ul>")
 }
 
-fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>) -> Response {
+fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>, research: bool) -> Response {
     let draft = &staff.draft;
     let document = &open.document;
     let read_only = !staff.active || version.is_some();
@@ -218,8 +230,8 @@ fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>) -> Resp
          <noscript><div class=\"draft-message\"><p>The editor needs JavaScript and WebAssembly. You can still download the Word file.</p></div></noscript>\
          <div id=\"draft-canvas\"><p id=\"draft-loading\">Loading the editor. The first time can take a minute.</p><canvas id=\"wordcraft_canvas\" data-host=\"page\"></canvas></div></section>\
          <section class=\"product-panel product-tools\" data-panel-name=\"Document details\" aria-label=\"Document details\" data-product-tabs=\"draft-tools\"><h2>Document details</h2>\
-         <details open data-product-tab><summary>Details</summary><div id=\"draft-details\">{details}</div></details>\
-         <details data-product-tab><summary>Versions</summary><div id=\"draft-versions\">{versions}</div></details>\
+         <details open data-product-tab><summary>Details</summary><div id=\"draft-details\">{details}</div><div id=\"draft-sources\">{sources}</div></details>\
+         <details data-product-tab><summary>Versions</summary><div id=\"draft-versions\">{versions}</div></details>{research}\
          <details data-product-tab><summary>Ask Assistant</summary><p>Ask Assistant is not available yet. Nothing from this document goes to an assistant.</p></details></section>\
          </div></form></div><script type=\"module\" src=\"/app/draft/page.js\"></script>",
         person = person_tag(&staff.person),
@@ -232,6 +244,8 @@ fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>) -> Resp
         template_version_field = hidden("template_version", &document.template_version.to_string()),
         shared = panels.shared,
         details = panels.details,
+        sources = sources(&open.sources),
+        research = if research { research::TAB } else { "" },
         versions = versions(&document.versions, &document.saved, read_only),
         title = html_escape(titled(&document.title)),
         kind = html_escape(&kind),
@@ -373,6 +387,7 @@ fn failed(draft: &DraftState, document: Option<&Document>, fail: &Fail) -> Respo
 struct Call {
     draft: Arc<DraftState>,
     token: String,
+    plugins: Option<Client>,
 }
 
 /// Checks in order: host, origin, session, Draft, person.
@@ -386,7 +401,7 @@ async fn admit(s: &AppState, headers: &HeaderMap) -> Result<Call, Box<Response>>
     }
     let Some(session) = session_cookie(headers) else { return refuse(StatusCode::UNAUTHORIZED, "signed_out") };
     let Some(draft) = s.draft.clone() else { return refuse(StatusCode::NOT_FOUND, "not_found") };
-    let (token, person) = match delegate(&draft, session).await {
+    let (token, person) = match delegate(&draft, session.clone()).await {
         Ok(admitted) => admitted,
         Err(AuthError::Rejected | AuthError::Expired | AuthError::AccountDisabled | AuthError::DeviceRevoked) => {
             return refuse(StatusCode::UNAUTHORIZED, "signed_out");
@@ -398,7 +413,7 @@ async fn admit(s: &AppState, headers: &HeaderMap) -> Result<Call, Box<Response>>
     if named != Some(person_tag(&person).as_str()) {
         return refuse(StatusCode::FORBIDDEN, "other_person");
     }
-    Ok(Call { draft, token })
+    Ok(Call { draft, token, plugins: Client::new(s, session) })
 }
 
 pub(super) async fn api(State(s): State<AppState>, Path(name): Path<String>, headers: HeaderMap, body: Bytes) -> Response {
@@ -417,6 +432,7 @@ pub(super) async fn api(State(s): State<AppState>, Path(name): Path<String>, hea
         "panels" => return update_panels(&caller, &body).await,
         "apply" => return apply(&caller, &body).await,
         "save" => return save(&caller, body).await,
+        "research" | "research_run" => return research_call(&caller, name == "research_run", &body).await,
         "copy" => "documents/copy",
         "export" => "documents/export",
         "restore" => "documents/versions/restore",
@@ -431,6 +447,18 @@ pub(super) async fn api(State(s): State<AppState>, Path(name): Path<String>, hea
     }
 }
 
+/// Reads the research plugins, or sends the typed words to one of them.
+async fn research_call(caller: &Call, run: bool, body: &Bytes) -> Response {
+    let Some(plugins) = &caller.plugins else { return api_error(StatusCode::NOT_FOUND, "not_found") };
+    if !run {
+        return answer(StatusCode::OK, &json!({"html": research::pane(plugins).await}));
+    }
+    match serde_json::from_slice(body) {
+        Ok(search) => answer(StatusCode::OK, &research::search(plugins, &search).await),
+        Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid_input"),
+    }
+}
+
 /// The answer has the new version list, so the panel shows a version as soon as it exists.
 async fn save(caller: &Call, body: Bytes) -> Response {
     #[derive(Deserialize)]
@@ -439,13 +467,14 @@ async fn save(caller: &Call, body: Bytes) -> Response {
         /// None if the service saved the text but could not read the list.
         versions: Option<Vec<u64>>,
         saved: Option<Vec<Option<String>>>,
+        sources: Vec<Source>,
     }
     let draft = &caller.draft;
     match call_raw(draft, &caller.token, "documents/save", body).await {
         Ok(reply) => match serde_json::from_slice::<Saved>(&reply) {
             Ok(done) => {
                 let list = done.versions.map(|kept| versions(&kept, &done.saved.unwrap_or_default(), false));
-                answer(StatusCode::OK, &json!({"revision": done.revision, "versions": list}))
+                answer(StatusCode::OK, &json!({"revision": done.revision, "versions": list, "sources": sources(&done.sources)}))
             }
             Err(_) => failed(draft, None, &Fail::Unexpected),
         },
@@ -474,7 +503,7 @@ async fn open_document(caller: &Call, body: &Bytes) -> Response {
         &json!({
             "revision": document.revision, "updated": document.updated, "title": titled(&document.title), "incomplete": document.incomplete,
             "name": file_name(&document.name(draft)), "docx": open.docx,
-            "shared": panels.shared, "details": panels.details, "versions": versions(&document.versions, &document.saved, wanted.read_only),
+            "shared": panels.shared, "details": panels.details, "sources": sources(&open.sources), "versions": versions(&document.versions, &document.saved, wanted.read_only),
         }),
     )
 }

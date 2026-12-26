@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 const PACKAGE: &str = "firm.demo";
 pub(super) const PAGE: &str = "/app/plugins/firm.demo";
-const ADMIN: &str = "/app/admin/plugins/packages/firm.demo";
-const DESTINATION: &str = "https://demo.internal.example/v1/action";
+pub(super) const ADMIN: &str = "/app/admin/plugins/packages/firm.demo";
+pub(super) const DESTINATION: &str = "https://demo.internal.example/v1/action";
 /// The staff token is not the management token, so a mix-up fails.
 const STAFF: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
 const PRIVATE: &str = "synthetic-private-input";
@@ -77,7 +77,7 @@ pub(super) struct Backend {
 }
 
 impl Backend {
-    fn answer(&self, status: u16, body: &Value) {
+    pub(super) fn answer(&self, status: u16, body: &Value) {
         *self.reply.lock().unwrap() = Some((status, body.to_string()));
     }
     pub(super) fn requests(&self) -> Vec<String> {
@@ -206,7 +206,7 @@ impl Desk {
         assert_eq!(self.admin(&format!("{version}/enable"), "").await.status, StatusCode::OK);
     }
 
-    async fn admin(&self, uri: &str, body: &str) -> Seen {
+    pub(super) async fn admin(&self, uri: &str, body: &str) -> Seen {
         send(self.state(make_state(true)), "POST", uri, body, Some(&format!("https://{HOST}"))).await
     }
 

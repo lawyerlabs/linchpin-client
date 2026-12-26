@@ -18,6 +18,12 @@ pub const MAX_VALUES_BYTES: usize = 1024 * 1024;
 /// Serialized meta record, checked before a write and with the same
 /// constant on read.
 pub const MAX_META_BYTES: usize = 64 * 1024;
+/// The limits for the sources of one draft. A request with this many always fits in
+/// [`MAX_SOURCES_BYTES`], also when JSON escapes characters.
+pub const MAX_SOURCES: usize = 100;
+const MAX_AUTHORITY_NAME: usize = 200;
+const MAX_SOURCE_URL: usize = 2048;
+pub const MAX_SOURCES_BYTES: usize = 512 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ContentRef {
@@ -134,6 +140,46 @@ pub struct ContentValues {
     pub proceeding: Values,
     pub details: Values,
     pub kept: BTreeSet<String>,
+    /// Content from before citations has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Source>,
+}
+
+/// Where a citation in the text came from, and when. The link in the document has the same address.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    pub name: String,
+    pub url: String,
+    pub fetched_at: DateTime<Utc>,
+}
+
+impl Source {
+    fn valid(&self) -> bool {
+        let line = |text: &str, max: usize| !text.trim().is_empty() && text.len() <= max && !text.chars().any(char::is_control);
+        line(&self.name, MAX_AUTHORITY_NAME) && line(&self.url, MAX_SOURCE_URL) && self.url.starts_with("https://")
+    }
+}
+
+impl fmt::Debug for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Source").finish_non_exhaustive()
+    }
+}
+
+/// The new sources and the saved ones, without those whose link is not in the document. So Undo
+/// also removes the source.
+pub(crate) fn linked_sources(new: Vec<Source>, saved: Vec<Source>, links: &BTreeSet<String>) -> Result<Vec<Source>, crate::Error> {
+    if !new.iter().all(Source::valid) {
+        return Err(crate::Error::refused("source"));
+    }
+    let mut out: Vec<Source> = Vec::new();
+    for source in new.into_iter().chain(saved) {
+        if links.contains(&source.url) && !out.iter().any(|known| known.url == source.url) {
+            out.push(source);
+        }
+    }
+    if out.len() > MAX_SOURCES { Err(crate::Error::refused("too_many_sources")) } else { Ok(out) }
 }
 
 impl fmt::Debug for ContentValues {
@@ -181,6 +227,7 @@ pub struct DraftContent {
     pub proceeding: Values,
     pub details: Values,
     pub kept: BTreeSet<String>,
+    pub sources: Vec<Source>,
     pub docx: Vec<u8>,
 }
 
@@ -196,6 +243,7 @@ pub struct VersionContent {
     pub proceeding: Values,
     pub details: Values,
     pub kept: BTreeSet<String>,
+    pub sources: Vec<Source>,
     pub docx: Vec<u8>,
 }
 

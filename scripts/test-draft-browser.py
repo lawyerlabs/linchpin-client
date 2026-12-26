@@ -18,6 +18,7 @@ runs the named parts.
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -126,6 +127,11 @@ class Desk:
 
 def editor_text(page):
     return page.evaluate("async () => JSON.stringify(await window.wordcraft.docInspect())")
+
+
+def inner_text(page):
+    """The words of the document, without the JSON around them."""
+    return page.evaluate("async () => (await window.wordcraft.docInspect()).blocks.map((block) => block.text || '').join('\\n')")
 
 
 def until(page, what, why, seconds=60):
@@ -296,6 +302,69 @@ def outline(desk):
     assert not crowded, f"tabs without space for their names: {crowded}"
 
 
+def research(desk):
+    """Research sends only the typed words, and a citation goes in and out with its source."""
+    _, page = create(desk)
+    sent = []
+    page.on("request", lambda request: sent.append((request.url.rsplit("/", 1)[-1], request.post_data)) if "/draft/api/" in request.url else None)
+    text, link = 'Synthetic One v. "Two", 2099 ONSC 1 (CanLII)', "https://www.example.org/case?a=1&b=2"
+    sources = page.locator("#draft-sources a")
+
+    tool(page, "Research")
+    field = page.get_by_label("Query <u>text</u>")
+    expect(field).to_be_visible(timeout=20_000)
+    field.fill("typed words")
+    field.press("Enter")
+    page.wait_for_timeout(1000)
+    assert [name for name, _ in sent if name == "research_run"] == [], "typing or Enter sent a search"
+    expect(page.locator("#draft-unapplied")).to_be_hidden()
+    expect(page.locator("#draft-state")).to_contain_text(re.compile("^Saved"))
+    find = page.get_by_role("button", name="Find", exact=True)
+    find.click()
+    expect(page.get_by_text("Retrieved, not verified.")).to_be_visible(timeout=20_000)
+    bodies = [json.loads(body) for name, body in sent if name == "research_run"]
+    assert len(bodies) == 1 and set(bodies[0]) == {"package", "revision", "action", "values"}, bodies
+    assert bodies[0]["values"] == {"f:query": "typed words"}, bodies
+    desk.shot(page, "result")
+
+    # The cursor of a new document is in the locked heading.
+    insert = page.get_by_role("button", name=f"Insert citation: {text}", exact=True)
+    insert.click()
+    expect(page.locator("#draft-research-state")).to_contain_text("The citation cannot go here.")
+    type_text(page, "MYWORDS")
+    insert.click()
+    until(page, lambda: "MYWORDS" + text in inner_text(page), "the citation is not at the cursor", 20)
+    desk.shot(page, "inserted")
+    save(page)
+    tool(page, "Details")
+    expect(sources).to_have_count(1)
+    expect(sources).to_have_attribute("href", link)
+
+    # One Undo removes the citation, and the next save removes its source.
+    page.locator("#wordcraft_canvas").focus()
+    page.keyboard.press("Control+z")
+    until(page, lambda: text not in inner_text(page), "Undo did not remove the citation", 20)
+    assert "MYWORDS" in inner_text(page), "Undo removed more than the citation"
+    save(page)
+    expect(sources).to_have_count(0)
+    page.locator("#wordcraft_canvas").focus()
+    page.keyboard.press("Control+y")
+    until(page, lambda: text in inner_text(page), "Redo did not bring the citation back", 20)
+    save(page)
+    expect(sources).to_have_count(1)
+
+    # It is all there after the document opens again, and in the Word file.
+    page.reload()
+    editor_ready(page)
+    until(page, lambda: "MYWORDS" + text in inner_text(page), "the citation is not there after a reload")
+    expect(sources).to_have_attribute("href", link)
+    with page.expect_download() as word:
+        page.locator(".draft-menu > summary").click()
+        page.get_by_role("button", name="Download Word", exact=True).click()
+    with zipfile.ZipFile(word.value.path()) as package:
+        assert link.replace("&", "&amp;") in package.read("word/_rels/document.xml.rels").decode(), "the Word file does not have the link"
+
+
 def restore(desk):
     """Restore the version from before the first edit, type again, and give the file to Share."""
     context, page = create(desk)
@@ -418,7 +487,7 @@ def without_editor(desk):
 
 
 PARTS = {
-    "edit": edit, "outline": outline, "restore": restore, "session": session, "conflict": conflict, "without-editor": without_editor,
+    "edit": edit, "outline": outline, "research": research, "restore": restore, "session": session, "conflict": conflict, "without-editor": without_editor,
     **{f"looks-{size[0]}": lambda desk, size=size: looks(desk, size) for size in SIZES},
 }
 

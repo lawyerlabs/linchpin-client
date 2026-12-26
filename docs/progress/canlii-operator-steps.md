@@ -148,6 +148,8 @@ An administrator does these steps in the app, in Settings, External Plugins.
 6. Save the key. Use a synthetic key, unless a real key is approved.
 7. Give access to one staff member.
 
+Version 0.4.0 adds the Research tab in Draft. If the firm has an earlier version, do steps 2 to 5 again for the new version.
+
 ## 9. First lookup
 
 > **Warning:** A lookup sends a request to CanLII. Do this step only after the approval of a live CanLII call and of a real key.

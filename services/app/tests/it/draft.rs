@@ -602,9 +602,7 @@ impl PluginForward for Recorder {
 /// ADR 0026, decision 2: a plugin with the `draft` location gets no document data.
 #[tokio::test]
 async fn a_plugin_that_lists_draft_gets_no_text_name_or_id_of_a_document() {
-    let mut manifest = super::plugin_pages::manifest();
-    manifest["apps"] = json!(["plugins", "draft"]);
-    let plugin = super::plugin_pages::Desk::ready_with(&manifest).await;
+    let plugin = super::plugin_pages::Desk::ready_with(&research_manifest()).await;
     let state = plugin.state(make_staff_state()).plugins.unwrap();
     let sent = Arc::new(Recorder(state.forward.clone(), Mutex::default()));
     let plugins = PluginState {
@@ -648,6 +646,131 @@ async fn a_plugin_that_lists_draft_gets_no_text_name_or_id_of_a_document() {
         for secret in [id.as_str(), &proceeding, "Synthetic", &docx[..40], "/app/draft"] {
             assert!(!sent.contains(secret), "{sent}");
         }
+    }
+}
+
+/// The demo plugin, which names Draft.
+fn research_manifest() -> Value {
+    let mut manifest = super::plugin_pages::manifest();
+    manifest["apps"] = json!(["plugins", "draft"]);
+    manifest
+}
+
+fn research_card() -> Value {
+    json!({"version": 2, "result": {
+        "type": "card/v1", "title": "Synthetic One v. \"Two\"", "fields": [{"label": "Citation", "value": "2099 ONSC 1 (CanLII)"}],
+        "sections": [
+            {"label": "Source", "truncated": false, "items": [{"text": "View", "url": "https://www.example.org/case?a=1&b=2"}]},
+            {"label": "Cited cases", "truncated": false, "items": [
+                {"text": "2098 ONSC 2", "url": "https://www.example.org/two"}, {"text": "No link"}, {"text": "Other host", "url": "https://evil.example/x"}]}
+        ],
+        "source": {"name": "Demo source", "operation": "demo.find", "fetched_at": "2026-12-23T10:00:00Z"}
+    }})
+}
+
+#[tokio::test]
+async fn research_sends_only_the_typed_words_and_offers_citations_with_approved_links() {
+    let plugin = super::plugin_pages::Desk::ready_with(&research_manifest()).await;
+    plugin.backend.answer(200, &research_card());
+    let desk = Desk { plugins: plugin.state(make_staff_state()).plugins, ..Desk::new(true) };
+    let page = desk.document(ADA).await;
+    page.says(200, "<summary>Research</summary>");
+    let tag = data(&page, "person").to_owned();
+    let pane = async || desk.api("research", &tag, JSON, "{}".to_owned()).await.json()["html"].as_str().unwrap().to_owned();
+    let shown = pane().await;
+    // The words and the destination are next to the button. The action that changes data is not here.
+    assert!(shown.contains(&format!("Sends only “Query &lt;u&gt;text&lt;/u&gt;” to <code>{}</code>.", super::plugin_pages::DESTINATION)), "{shown}");
+    assert!(shown.contains("data-research-run=\"find\"") && !shown.contains("data-research-run=\"file\""), "{shown}");
+    assert!(!shown.contains(" name=\"") && !shown.contains("<b>plugin"), "{shown}");
+    assert!(plugin.backend.requests().is_empty(), "opening Research sends nothing to the plugin");
+
+    let revision = after(&shown, "data-revision=\"").split('"').next().unwrap().to_owned();
+    let search =
+        |revision: &str, action: &str| json!({"package": "firm.demo", "revision": revision, "action": action, "values": {"f:query": "typed words"}});
+    let run = async |body: Value| desk.api("research_run", &tag, JSON, body.to_string()).await;
+    let found = run(search(&revision, "find")).await.json();
+    let request = json!({"version": 2, "operation": "demo.find", "inputs": {"query": "typed words"}}).to_string();
+    assert_eq!(plugin.backend.requests(), [request.as_str()]);
+    let html = found["html"].as_str().unwrap();
+    assert!(html.contains("Retrieved, not verified.") && html.contains("Demo source"), "{html}");
+    assert!(html.contains("<br>Citation: Synthetic One v. &quot;Two&quot;, 2099 ONSC 1 (CanLII) <button"), "{html}");
+    assert!(html.contains("data-research-insert=\"2098 ONSC 2\" data-url=\"https://www.example.org/two\" data-name=\"Demo source\" data-fetched=\"2026-12-23T10:00:00Z\""), "{html}");
+    assert_eq!(html.matches("data-research-insert").count(), 2, "only an approved link makes a citation: {html}");
+    assert!(!html.contains("evil.example"));
+
+    // A request has no place for a document, and a refused one goes nowhere.
+    let mut extra = search(&revision, "find");
+    extra["id"] = json!(data(&page, "id"));
+    assert_eq!(run(extra).await.status, StatusCode::BAD_REQUEST);
+    for (body, words, changed) in [
+        (search(&"0".repeat(64), "find"), "The plugin or its destination changed. Nothing was sent.", true),
+        (search(&revision, "file"), "This search is not available now. Nothing was sent.", true),
+        (
+            json!({"package": "linchpin.draft", "revision": revision, "action": "find", "values": {}}),
+            "That plugin was not found. Nothing was sent.",
+            true,
+        ),
+        (json!({"package": "firm.demo", "revision": revision, "action": "find", "values": {"f:query": "x".repeat(4097)}}), "is too long.", false),
+    ] {
+        let reply = run(body).await.json();
+        assert!(reply["html"].as_str().unwrap().contains(words), "{reply}");
+        assert_eq!(reply["changed"], changed, "{reply}");
+    }
+    assert_eq!(plugin.backend.requests().len(), 1);
+    // Each problem has its own words.
+    for (status, code, words) in [
+        (404, "not_found", "Nothing was found for these values."),
+        (403, "not_authorized", "The action was refused."),
+        (503, "setup_required", "Key missing."),
+        (503, "unavailable", "No result."),
+    ] {
+        plugin.backend.answer(status, &json!({"version": 2, "error": {"code": code}}));
+        let reply = run(search(&revision, "find")).await.json();
+        assert!(reply["html"].as_str().unwrap().contains(words), "{reply}");
+    }
+
+    // The plugin is turned off: it is not in Research, and the document still opens.
+    let off = plugin.admin(&format!("{}/disable", super::plugin_pages::ADMIN), "").await;
+    assert_eq!(off.status, StatusCode::OK, "{}", off.body);
+    let shown = pane().await;
+    assert!(shown.contains("There is no research plugin that you can use here.") && !shown.contains("firm.demo"), "{shown}");
+    assert!(run(search(&revision, "find")).await.json()["html"].as_str().unwrap().contains("Nothing was sent."));
+    desk.post("/app/draft/open", &[("id", data(&page, "id"))]).await.says(200, "id=\"draft-editor\"");
+}
+
+/// Answers each request like a plugin service of a firm that has only the Draft licence.
+struct DraftOnly;
+impl PluginForward for DraftOnly {
+    fn forward(&self, _: Upstream) -> Result<Reply, ForwardError> {
+        Ok(Reply { status: 503, body: json!({"version": 2, "error": {"code": "module_not_activated"}}).to_string().into_bytes() })
+    }
+}
+
+#[tokio::test]
+async fn research_is_only_for_plugins_that_name_draft_in_a_firm_with_external_plugins() {
+    // A plugin that does not name Draft.
+    let plugin = super::plugin_pages::Desk::ready_with(&super::plugin_pages::manifest()).await;
+    let state = plugin.state(make_staff_state()).plugins.unwrap();
+    let desk = Desk { plugins: Some(state.clone()), ..Desk::new(true) };
+    let page = desk.document(ADA).await;
+    let tag = data(&page, "person").to_owned();
+    desk.api("research", &tag, JSON, "{}".to_owned()).await.says(200, "There is no research plugin that you can use here.");
+    let search = json!({"package": "firm.demo", "revision": "0".repeat(64), "action": "find", "values": {}}).to_string();
+    desk.api("research_run", &tag, JSON, search.clone()).await.says(200, "You cannot use this plugin in Draft now. Nothing was sent.");
+    assert!(plugin.backend.requests().is_empty());
+
+    let only = PluginState {
+        exchange: state.exchange.clone(),
+        staff: state.staff.clone(),
+        forward: Arc::new(DraftOnly),
+        not_activated: Default::default(),
+        catalogue: None,
+    };
+    for (plugins, status) in [(Some(Arc::new(only)), StatusCode::OK), (None, StatusCode::NOT_FOUND)] {
+        let desk = Desk { plugins, ..Desk::new(true) };
+        let page = desk.document(ADA).await;
+        assert!(!page.text().contains("Research") && !page.text().contains("draft-research"), "{}", page.text());
+        assert_eq!(desk.api("research_run", data(&page, "person"), JSON, search.clone()).await.status, status);
     }
 }
 
@@ -698,7 +821,9 @@ async fn serve_the_browser_test() {
         public_origin: "https://share.firm.example".into(),
         files: Arc::new(ModuleFiles { js: show.into(), wasm: "\0asm".into() }),
     };
-    let state = AppState { draft: Some(desk.draft.clone()), share: Some(Arc::new(share)), ..make_staff_state() };
+    let plugin = super::plugin_pages::Desk::ready_with(&research_manifest()).await;
+    plugin.backend.answer(200, &research_card());
+    let state = AppState { draft: Some(desk.draft.clone()), share: Some(Arc::new(share)), ..plugin.state(make_staff_state()) };
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", set("DRAFT_BROWSER_PORT").parse::<u16>().unwrap())).await.unwrap();
     axum::serve(listener, routes(state)).await.unwrap();
 }
