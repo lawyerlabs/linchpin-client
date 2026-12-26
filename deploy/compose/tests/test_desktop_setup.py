@@ -85,7 +85,7 @@ class EmailSettingTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         root = Path(self._tmp.name)
-        for name in ("AUTH", "APP", "SETUP"):
+        for name in ("AUTH", "MAIL", "APP", "SETUP"):
             directory = root / name
             directory.mkdir()
             patch = mock.patch.object(desktop_setup, name, directory)
@@ -104,16 +104,21 @@ class EmailSettingTests(unittest.TestCase):
             self.configured_at_bootstrap = (desktop_setup.AUTH / "auth.json").exists()
 
     def configure(self, **settings):
-        desktop_setup.configure({"hostname": self.HOST, **settings})
+        earlier = desktop_setup.earlier_mail() if (desktop_setup.AUTH / "auth.json").exists() else None
+        desktop_setup.configure({"hostname": self.HOST, "earlier_mail": earlier, **settings})
         desktop_setup.publish_app_settings()
-        return json.loads((desktop_setup.AUTH / "auth.json").read_text())["email_delivery"]
+        # Auth and the app read one file.
+        mail_file = str(desktop_setup.MAIL / "mail.json")
+        for path in (desktop_setup.AUTH / "auth.json", desktop_setup.APP / "app.json"):
+            self.assertEqual(json.loads(path.read_text())["mail_file"], mail_file)
+        return desktop_setup.mail_setting()
 
     def test_missing_relay_is_refused_unless_email_is_off(self):
         with self.assertRaises(SystemExit):
             self.configure()
         self.assertEqual(self.configure(email="disabled"), "disabled")
 
-    def passwords(self, name="AUTH"):
+    def passwords(self, name="MAIL"):
         return {path.name: path.read_text() for path in getattr(desktop_setup, name).glob("smtp-password*")}
 
     def test_a_relay_can_be_added_and_changed_but_not_turned_off(self):
@@ -125,27 +130,95 @@ class EmailSettingTests(unittest.TestCase):
         self.assertEqual(self.configure(), {"smtp": other})
         self.assertEqual(self.configure(email="disabled"), {"smtp": other})
 
-    def test_a_changed_password_replaces_the_old_one_for_auth_and_sign(self):
-        first = self.configure(smtp={**self.SMTP, "username": "u", "password": "wrong"})
-        # An earlier stack uses this name. The app has its own copy.
-        for directory in (desktop_setup.AUTH, desktop_setup.APP):
-            (directory / "smtp-password").write_text("wrong")
-        first["smtp"]["password_file"] = "/instance/config/smtp-password"
-        for path, change in ((desktop_setup.AUTH / "auth.json", {"email_delivery": first}),
-                             (desktop_setup.APP / "app.json", {"sign": {"firm_origin": "x", "mail": first}})):
-            path.write_text(json.dumps({**json.loads(path.read_text()), **change}))
-        self.configure()
-        self.assertEqual(self.passwords(), {"smtp-password": "wrong"})
-
+    def test_a_changed_password_replaces_the_old_one(self):
+        self.configure(smtp={**self.SMTP, "username": "u", "password": "wrong"})
         changed = self.configure(smtp={**self.SMTP, "username": "u", "password": "right"})
-        name = Path(changed["smtp"]["password_file"]).name
-        self.assertEqual(self.passwords(), {name: "right"})
-        self.assertEqual(self.passwords("APP"), {name: "right"})
-        sign = json.loads((desktop_setup.APP / "app.json").read_text())["sign"]
-        self.assertEqual(sign, {"firm_origin": "x", "mail": changed})
-
+        self.assertEqual(changed["smtp"]["password_file"], str(desktop_setup.MAIL / Path(changed["smtp"]["password_file"]).name))
+        self.assertEqual(self.passwords(), {Path(changed["smtp"]["password_file"]).name: "right"})
         self.configure(smtp=self.SMTP)
-        self.assertEqual((self.passwords(), self.passwords("APP")), ({}, {}))
+        self.assertEqual(self.passwords(), {})
+
+    def earlier_stack(self, auth, sign=None):
+        """Each of the two services has its own setting and its own copy of the password."""
+        self.configure(email="disabled")
+        (desktop_setup.MAIL / "mail.json").unlink()
+        for path, change in ((desktop_setup.AUTH / "auth.json", {"email_delivery": auth}),
+                             (desktop_setup.APP / "app.json", {"sign": {"firm_origin": "x", **({"mail": sign} if sign else {})}})):
+            value = {**json.loads(path.read_text()), **change}
+            del value["mail_file"]
+            path.write_text(json.dumps(value))
+            (path.parent / "smtp-password").write_text("secret")
+
+    WITH_PASSWORD = {"smtp": {**SMTP, "username": "u", "password_file": "/instance/config/smtp-password"}}
+
+    def assert_moved(self, mail):
+        self.assertEqual({**mail["smtp"], "password_file": "/instance/config/smtp-password"}, self.WITH_PASSWORD["smtp"])
+        self.assertEqual(self.passwords(), {Path(mail["smtp"]["password_file"]).name: "secret"})
+        self.assertEqual((self.passwords("AUTH"), self.passwords("APP")), ({}, {}))
+        self.assertNotIn("email_delivery", json.loads((desktop_setup.AUTH / "auth.json").read_text()))
+        self.assertEqual(json.loads((desktop_setup.APP / "app.json").read_text())["sign"], {"firm_origin": "x"})
+
+    def test_an_earlier_stack_keeps_its_mail_setting(self):
+        self.earlier_stack(self.WITH_PASSWORD, self.WITH_PASSWORD)
+        mail = self.configure()
+        self.assert_moved(mail)
+        self.assertEqual(self.configure(), mail)
+        self.earlier_stack("disabled")
+        self.assertEqual(self.configure(), "disabled")
+
+    def test_a_person_selects_one_of_two_different_mail_settings(self):
+        other = {"smtp": {**self.SMTP, "host": "sign.invalid"}}
+        for answer, host in (("1", "smtp.example.invalid"), ("2", "sign.invalid")):
+            self.earlier_stack(self.WITH_PASSWORD, other)
+            with mock.patch("builtins.input", side_effect=["", answer]), mock.patch("builtins.print") as shown:
+                self.assertEqual(self.configure()["smtp"]["host"], host)
+            self.assertIn("sign.invalid", str(shown.mock_calls))
+            self.assertNotIn("secret", str(shown.mock_calls))
+
+    def test_an_absent_earlier_password_stops_before_a_change(self):
+        self.earlier_stack(self.WITH_PASSWORD, self.WITH_PASSWORD)
+        (desktop_setup.AUTH / "smtp-password").unlink()
+        before = (desktop_setup.AUTH / "auth.json").read_text()
+        with mock.patch("builtins.input", return_value="1"), mock.patch("builtins.print"), self.assertRaises(SystemExit):
+            self.configure()
+        self.assertEqual((desktop_setup.AUTH / "auth.json").read_text(), before)
+        self.assertFalse((desktop_setup.MAIL / "mail.json").exists())
+
+    def usable(self, path, earlier):
+        """The mail setting that a service reads if it starts now. Its password file must exist."""
+        value = json.loads(path.read_text())
+        if "mail_file" in value:
+            mail, folder = json.loads(Path(value["mail_file"]).read_text()), desktop_setup.MAIL
+            self.assertIsNone(earlier(value))
+        else:
+            mail, folder = earlier(value), path.parent
+        self.assertEqual((folder / Path(mail["smtp"]["password_file"]).name).read_text(), "secret")
+
+    def test_an_interrupted_move_leaves_each_service_with_a_setting_that_works(self):
+        complete, stops = False, 0
+        while not complete:
+            self.earlier_stack(self.WITH_PASSWORD, self.WITH_PASSWORD)
+            calls = 0
+
+            def stop(original):
+                def change(*arguments, **options):
+                    nonlocal calls
+                    calls += 1
+                    if calls > stops:
+                        raise KeyboardInterrupt
+                    return original(*arguments, **options)
+                return change
+
+            with mock.patch.object(Path, "replace", stop(Path.replace)), mock.patch.object(Path, "unlink", stop(Path.unlink)):
+                try:
+                    self.configure()
+                    complete = True
+                except KeyboardInterrupt:
+                    stops += 1
+            self.usable(desktop_setup.AUTH / "auth.json", lambda value: value.get("email_delivery"))
+            self.usable(desktop_setup.APP / "app.json", lambda value: value["sign"].get("mail"))
+            self.assert_moved(self.configure())
+        self.assertGreater(stops, 6)
 
     def test_refused_mail_settings_leave_the_working_ones(self):
         working = self.configure(smtp={**self.SMTP, "username": "u", "password": "right"})
@@ -223,7 +296,7 @@ class ShareAndSignTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        for name in ("AUTH", "APP", "SETUP", "SHARE", "SHARE_STATE", "PLUGINS", "PLUGINS_STATE", "DRAFT"):
+        for name in ("AUTH", "MAIL", "APP", "SETUP", "SHARE", "SHARE_STATE", "PLUGINS", "PLUGINS_STATE", "DRAFT"):
             directory = Path(self._tmp.name) / name
             directory.mkdir()
             self.patch(name, directory)
@@ -231,7 +304,7 @@ class ShareAndSignTests(unittest.TestCase):
         self.app_config.write_text(json.dumps({"listen": "x", "sign": {"module_dir": "/m", "state_dir": "/s"}}))
         (desktop_setup.APP / "auth-installation-id").write_text("lpa_test")
         (desktop_setup.APP / "ca.pem").write_text("ca")
-        self.auth(email_delivery="disabled")
+        self.mail("disabled")
         self.patch("renew_certificate", mock.Mock())
         self.minted = []
         run = mock.patch.object(desktop_setup.subprocess, "run", side_effect=self.run_command)
@@ -245,8 +318,8 @@ class ShareAndSignTests(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def auth(self, **settings):
-        (desktop_setup.AUTH / "auth.json").write_text(json.dumps(settings))
+    def mail(self, setting):
+        (desktop_setup.MAIL / "mail.json").write_text(json.dumps(setting))
 
     def run_command(self, command, **_):
         if "credential" in command:
@@ -452,10 +525,9 @@ class ShareAndSignTests(unittest.TestCase):
         shown = self.sign(**self.HOSTED)
         self.assertIn(self.app()["licence"]["deployment_id"], shown)
         self.assertNotIn(self.enrol.call_args.args[2], shown)
-        self.assertNotIn("mail", self.app()["sign"])
-        self.auth(email_delivery={"smtp": {"host": "smtp.example.invalid"}})
-        self.sign(**self.HOSTED)
-        self.assertEqual(self.app()["sign"]["mail"], {"smtp": {"host": "smtp.example.invalid"}})
+        self.assertIn("cannot send invitations", shown)
+        self.mail({"smtp": {"host": "smtp.example.invalid"}})
+        self.assertNotIn("cannot send invitations", self.sign(**self.HOSTED))
         first, second = self.enrol.call_args_list
         self.assertEqual(first, second)
 

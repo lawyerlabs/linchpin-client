@@ -22,18 +22,19 @@ import (
 const (
 	manifestName = "linchpin-backup.json"
 	format       = "linchpin-staff-backup"
-	version      = 2
+	version      = 3
 	maxManifest  = 64 << 10
 )
 
 // volumes are the stack's data folders, in archive order. A restore writes them in this order and
 // removes an earlier attempt in the opposite order. Auth, the app and Share do not start without
 // their configuration, so it comes after all the data: no program can start on half-restored data.
+// The mail setting is before the configuration of Auth and the app, which name it.
 // The Tailscale devices come last, so an incomplete stack never gets the firm's address.
 // The key of the saved plugin keys is in another folder. It is not here, because a copy that has
 // both opens each saved key.
 var volumes = []string{"setup-data", "auth-state", "app-state", "share-state", "plugins-state", "draft-state", "draft-package",
-	"auth-config", "app-config", "share-config", "plugins-config", "draft-config", "tailnet-state", "share-tailnet-state"}
+	"mail-config", "auth-config", "app-config", "share-config", "plugins-config", "draft-config", "tailnet-state", "share-tailnet-state"}
 
 // vaultKey is the folder of that key.
 const vaultKey = "plugins-vault-key"
@@ -42,6 +43,9 @@ const vaultKey = "plugins-vault-key"
 // are from before External Plugins and Draft.
 var firstVolumes = []string{"setup-data", "auth-state", "app-state", "share-state",
 	"auth-config", "app-config", "share-config", "tailnet-state", "share-tailnet-state"}
+
+// secondVolumes are the folders of an archive of version 2, from before the shared mail setting.
+var secondVolumes = slices.DeleteFunc(slices.Clone(volumes), func(volume string) bool { return volume == "mail-config" })
 
 // appStateFiles are the only files of app-state that a backup has. Sign drafts, their key and the
 // pending sends stay out (ADR 0017, decision 1).
@@ -222,9 +226,13 @@ func readArchive(in io.Reader, identity age.Identity, target *os.Root, to owner)
 		return m, nil, errors.New("this file is not a Linchpin backup")
 	}
 	volumes := volumes
-	if m.Version == 1 {
+	switch m.Version {
+	case version:
+	case 2:
+		volumes = secondVolumes
+	case 1:
 		volumes = firstVolumes
-	} else if m.Version != version {
+	default:
 		return m, nil, errors.New("another version of Linchpin made this backup. Use the version that made it")
 	}
 	found := contents{}

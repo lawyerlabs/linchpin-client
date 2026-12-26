@@ -174,7 +174,7 @@ A plugin backend, for example CanLII, is not in this setup.
    device to your tailnet. It also tells you if HTTPS or Funnel is off in the
    tailnet.
 2. It asks for the first administrator and, optionally, the mail server. It does
-   not show the mail password. It stores the password in `data/auth-config`, in
+   not show the mail password. It stores the password in `data/mail-config`, in
    a file that only your user can read.
 3. It creates the certificates, the Auth store, the service credentials, the
    settings of the plugin service and Draft, the Share store and the storage for firm details in the folder `data/`.
@@ -195,6 +195,9 @@ stop your sign-in.
 3. Run `docker compose restart auth app`.
 4. Sign in with an emailed code to test the settings.
 
+Sign-in emails and Sign use the same mail setting. If an earlier setup has two
+different mail servers, setup shows both, and you select one.
+
 If Linchpin refuses the new settings, the earlier settings stay in use. Setup
 cannot turn email off again. The mail server must support STARTTLS.
 
@@ -202,6 +205,10 @@ cannot turn email off again. The mail server must support STARTTLS.
 
 **Warning:** After `git pull`, do not start the stack before you run setup. The
 staff address does not work until setup has updated the stack's settings.
+
+**Warning:** Make [a backup](#back-up-and-restore) before the update. Setup moves
+the mail settings to `data/mail-config`, and an earlier version cannot read them
+there.
 
 If the folder `data/auth-config` is absent or empty, the data of your setup is
 still in Docker volumes. First [move the data](#move-the-data-of-an-earlier-setup).

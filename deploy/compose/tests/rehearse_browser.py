@@ -84,10 +84,8 @@ server.serve_forever()
 """
 EMAIL_ON = """python3 - <<'END'
 import json
-path = "/data/auth-config/auth.json"
-settings = json.load(open(path))
-settings["email_delivery"] = {"smtp": {"host": "127.0.0.1", "port": 1025, "tls": "plain", "from": "auth@example.invalid"}}
-open(path, "w").write(json.dumps(settings))
+setting = {"smtp": {"host": "127.0.0.1", "port": 1025, "tls": "plain", "from": "auth@example.invalid"}}
+open("/data/mail-config/mail.json", "w").write(json.dumps(setting))
 END"""
 
 
