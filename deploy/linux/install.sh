@@ -138,7 +138,8 @@ trap 'rm -rf -- "$stage"' EXIT
 tls_present=0; tls_complete=1
 for tls_file in ca.pem ca-key.pem auth-cert.pem auth-key.pem; do
   if sudo test -e "$TLS_DIR/$tls_file"; then tls_present=1; fi
-  sudo test -s "$TLS_DIR/$tls_file" && sudo test -r "$TLS_DIR/$tls_file" || tls_complete=0
+  # Read a byte: `test -r` of the Ubuntu 26.04 coreutils refuses root the key of Auth.
+  [ -n "$(sudo head -c 1 "$TLS_DIR/$tls_file" 2>/dev/null)" ] || tls_complete=0
 done
 if [ "$tls_present" = 1 ] && [ "$tls_complete" != 1 ]; then
   die "partial or unreadable TLS state in $TLS_DIR: expected non-empty readable ca.pem, ca-key.pem, auth-cert.pem and auth-key.pem. The existing CA was left untouched; restore or remove the partial files manually and re-run."

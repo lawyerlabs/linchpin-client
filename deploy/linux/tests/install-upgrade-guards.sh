@@ -48,6 +48,9 @@ case "${1:-}" in
   cat)
     shift; exec cat "$(map_path "$1")"
     ;;
+  head)
+    shift; exec head -c "$2" "$(map_path "$3")"
+    ;;
   python3)
     shift
     args=()
