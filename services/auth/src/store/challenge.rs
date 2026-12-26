@@ -7,6 +7,7 @@
 
 use crate::error::AuthError;
 use crate::store::Store;
+use crate::store::passkey::audit;
 use crate::{ids, validate};
 use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
@@ -119,6 +120,7 @@ impl Store {
             &tx,
             now,
             "code_rate_limited",
+            None,
             &[
                 (email_hour_key, HOUR, EMAIL_HOURLY_LIMIT),
                 (email_key, DAY, EMAIL_DAILY_LIMIT),
@@ -182,6 +184,7 @@ impl Store {
             &tx,
             now,
             "code_rate_limited",
+            None,
             &[
                 (email_hour_key, HOUR, EMAIL_HOURLY_LIMIT),
                 (email_key, DAY, EMAIL_DAILY_LIMIT),
@@ -623,19 +626,25 @@ fn record_failed_attempt(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<(),
 /// Spends one issuance against every window, refusing before any insert when
 /// any window is full. Returns false with a rejection audit ready to commit;
 /// the caller commits that audit without spending any issuance window. An
-/// event is recorded once an hour, so repeated refusals cannot fill the disk.
-fn consume_issuance(tx: &rusqlite::Transaction<'_>, now: i64, event: &str, windows: &[(Vec<u8>, i64, i64)]) -> Result<bool, AuthError> {
+/// event is recorded once an hour for each actor, so repeated refusals cannot fill the disk.
+pub(super) fn consume_issuance(
+    tx: &rusqlite::Transaction<'_>,
+    now: i64,
+    event: &str,
+    actor: Option<&str>,
+    windows: &[(Vec<u8>, i64, i64)],
+) -> Result<bool, AuthError> {
     for (key, window, limit) in windows {
         let used: i64 =
             tx.query_row("SELECT COUNT(*) FROM issuance_events WHERE key = ?1 AND at > ?2", params![key, now - window], |row| row.get(0))?;
         if used >= *limit {
             let recorded: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM audit_events WHERE at > ?1 AND event = ?2 AND outcome = 'rejected')",
-                params![now - HOUR, event],
+                "SELECT EXISTS (SELECT 1 FROM audit_events WHERE at > ?1 AND event = ?2 AND outcome = 'rejected' AND actor_id IS ?3)",
+                params![now - HOUR, event, actor],
                 |row| row.get(0),
             )?;
             if !recorded {
-                audit_code(tx, now, event, "rejected", None)?;
+                audit(tx, now, event, "rejected", actor, None, None)?;
             }
             return Ok(false);
         }
@@ -661,7 +670,7 @@ fn reject_verification(tx: rusqlite::Transaction<'_>, now: i64) -> Result<Sessio
 /// budgets; changing authentication method cannot bypass their resource bound.
 pub(super) fn consume_peer_issuance(tx: &rusqlite::Transaction<'_>, key: &[u8], peer: IpAddr, now: i64) -> Result<bool, AuthError> {
     let (peer, subnet) = peer_keys(key, peer)?;
-    consume_issuance(tx, now, "passkey_rate_limited", &[(peer, HOUR, PEER_HOURLY_LIMIT), (subnet, HOUR, SUBNET_HOURLY_LIMIT)])
+    consume_issuance(tx, now, "passkey_rate_limited", None, &[(peer, HOUR, PEER_HOURLY_LIMIT), (subnet, HOUR, SUBNET_HOURLY_LIMIT)])
 }
 
 /// The HMAC tag over a purpose, the transaction identifier and a value. The

@@ -48,6 +48,8 @@ rustls-pki-types = { version = "1", features = ["std"] }
 
 [dev-dependencies]
 base64 = { workspace = true }
+# A synthetic authenticator signs the passkey checks.
+ring = "0.17"
 # Tests exercise the schema constraints directly through an independent connection.
 rusqlite = { version = "0.41", features = ["bundled"] }
 tempfile = "3"

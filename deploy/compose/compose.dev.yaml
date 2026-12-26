@@ -41,7 +41,8 @@ services:
     image: ghcr.io/lawyerlabs/linchpin-dev/auth:${LINCHPIN_DEV_TAG:-dev}
     pull_policy: missing
     volumes:
-      - ./mail-config:/instance/mail:ro
+      # Only Auth can change the mail setting.
+      - ./mail-config:/instance/mail
     healthcheck:
       <<: *health
       test: [CMD, bash, -c, "</dev/tcp/127.0.0.1/8080 && </dev/tcp/127.0.0.1/8443"]

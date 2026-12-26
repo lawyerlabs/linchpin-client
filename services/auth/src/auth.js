@@ -86,6 +86,34 @@
     }
   }
 
+  // Runs the browser half of a passkey check; null means a message is on screen.
+  async function getCredential(options) {
+    let credential;
+    try {
+      credential = await navigator.credentials.get(requestOptions(options));
+    } catch {
+      show('The passkey request was cancelled or failed. Try again.');
+      return null;
+    }
+    if (!credential) show('No passkey was selected. Try again.');
+    return credential;
+  }
+
+  // A new mail server: the settings go up once, and the passkey approves them.
+  async function passkeyMail(form) {
+    const body = await envelope(await post(form.action, form.dataset.csrf, new FormData(form)));
+    const credential = body && (await getCredential(body.options));
+    if (!credential) return;
+    show('Testing the new server…');
+    const finish = await post('/mail/finish', form.dataset.csrf, { credential: credentialJson(credential, false) });
+    const message = await finish.text();
+    if (finish.ok) {
+      window.location.assign(form.dataset.redirect);
+    } else {
+      show(message || 'The test failed. Try again.');
+    }
+  }
+
   async function passkeyLogin(form) {
     const started = await post(form.action, form.dataset.csrf);
     const csrf = started.headers.get('x-csrf-token');
@@ -94,17 +122,8 @@
       if (body && !csrf) show('Passkey sign-in could not start. Try again.');
       return;
     }
-    let credential;
-    try {
-      credential = await navigator.credentials.get(requestOptions(body.options));
-    } catch {
-      show('The passkey request was cancelled or failed. Try again.');
-      return;
-    }
-    if (!credential) {
-      show('No passkey was selected. Try again.');
-      return;
-    }
+    const credential = await getCredential(body.options);
+    if (!credential) return;
     const finish = await post('/passkeys/login/finish', csrf, { credential: credentialJson(credential, false) });
     const message = await finish.text();
     if (finish.ok) {
@@ -195,6 +214,10 @@
           await passkeyBootstrap(form);
           return;
         }
+        if (form.dataset.passkey === 'mail') {
+          await passkeyMail(form);
+          return;
+        }
         if (form.dataset.passkey === 'register') {
           await passkeyRegister(form);
           return;
@@ -208,7 +231,9 @@
         const text = await response.text();
         show(text);
         const path = new URL(form.action).pathname;
-        const stays = path === '/login/resend' || path === '/admin/recovery';
+        const stays = path === '/login/resend' || path === '/admin/recovery' || path === '/mail/confirm';
+        // The code is spent; the result stays on screen.
+        if (response.ok && path === '/mail/confirm') form.hidden = true;
         const redirect = form.dataset.redirect || (stays ? null : path.startsWith('/admin/') ? '/admin' : '/');
         if (response.ok && redirect) window.location.assign(redirect);
       } catch {

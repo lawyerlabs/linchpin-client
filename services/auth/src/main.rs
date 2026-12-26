@@ -6,7 +6,7 @@ mod private_tls;
 
 use linchpin_auth_server::clock::SystemClock;
 use linchpin_auth_server::config::{Config, EmailSetting, Tls, ValidatedConfig};
-use linchpin_auth_server::mail::{FirmMail, MailSource};
+use linchpin_auth_server::mail::{FirmMail, MailChange, MailSource};
 use linchpin_auth_server::router;
 use linchpin_auth_server::store::Store;
 use linchpin_auth_server::store::notice::NoticeWorker;
@@ -387,8 +387,11 @@ fn serve(args: &[std::ffi::OsString]) -> ExitCode {
     if admission && !matches!(browser_has_installation(&validated.config.data_directory), Ok(true)) {
         return failure("admission needs an installation identity; run `installation init` first");
     }
-    let browser =
-        browser.with_admission(admission).with_private_tls(validated.config.tls == Tls::PrivateFirm).with_staff_proxy(validated.config.staff_proxy);
+    let browser = browser
+        .with_mail_change(transport.clone(), MailChange::transport)
+        .with_admission(admission)
+        .with_private_tls(validated.config.tls == Tls::PrivateFirm)
+        .with_staff_proxy(validated.config.staff_proxy);
     let listener = match std::net::TcpListener::bind(validated.bind) {
         Ok(listener) => listener,
         Err(_) => return failure("cannot bind the configured address"),

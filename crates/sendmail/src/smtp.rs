@@ -40,7 +40,7 @@ const MAX_REPLY_LINES: usize = 64;
 const CHUNK: usize = 64 * 1024;
 
 /// How the connection is protected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SmtpTls {
     /// TLS from the first byte (usually port 465).
@@ -53,17 +53,17 @@ pub enum SmtpTls {
 
 /// The `smtp` form of a mail delivery setting. Holds a path to the password,
 /// never the password itself.
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SmtpConfig {
     pub host: String,
     pub port: u16,
     pub tls: SmtpTls,
     /// Set together with `password_file`, or neither (an unauthenticated relay).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     /// Absolute path to a file holding only the password or API key.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password_file: Option<PathBuf>,
     /// Envelope sender, and the `From` header when the message has none.
     pub from: String,
@@ -101,7 +101,7 @@ impl SmtpConfig {
         }
     }
 
-    fn credentials(&self) -> Result<Option<(String, Zeroizing<String>)>, MailConfigError> {
+    fn credentials(&self) -> Result<Credentials, MailConfigError> {
         match (&self.username, &self.password_file) {
             (Some(user), Some(path)) => Ok(Some((user.clone(), read_password(path)?))),
             _ => Ok(None),
@@ -126,13 +126,28 @@ fn read_password(path: &Path) -> Result<Zeroizing<String>, MailConfigError> {
     Ok(Zeroizing::new(value.to_owned()))
 }
 
+type Credentials = Option<(String, Zeroizing<String>)>;
+
+/// Whether a server address that a person entered in the browser can be used.
+/// Private addresses can: a firm can have its own mail server. This host and its
+/// link cannot, because internal services listen there.
+fn reachable_from_the_browser(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => !(ip.octets()[0] == 0 || ip.is_loopback() || ip.is_link_local() || ip.is_multicast() || ip.is_broadcast()),
+        // The first test is `::`, `::1` and the obsolete IPv4-compatible form.
+        IpAddr::V6(ip) => !(ip.segments()[..6] == [0; 6] || ip.is_unicast_link_local() || ip.is_multicast()),
+    }
+}
+
 /// The SMTP transport. Deliberately not `Debug`: it holds the password.
 pub struct SmtpTransport {
     host: String,
     port: u16,
     tls: SmtpTls,
     from: String,
-    credentials: Option<(String, Zeroizing<String>)>,
+    credentials: Credentials,
+    /// Each address of the host must pass this before a connection to it.
+    allowed: fn(IpAddr) -> bool,
     tls_config: Arc<rustls::ClientConfig>,
     timeout: Duration,
     max_bytes: usize,
@@ -142,17 +157,35 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
+fn platform_tls() -> Result<Arc<rustls::ClientConfig>, MailConfigError> {
+    use rustls_platform_verifier::BuilderVerifierExt as _;
+    let tls = rustls::ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .and_then(|b| b.with_platform_verifier())
+        .map_err(|_| MailConfigError::Tls)?
+        .with_no_client_auth();
+    Ok(Arc::new(tls))
+}
+
 impl SmtpTransport {
     /// Validates `config`, reads the password file and builds the TLS client
     /// with the OS certificate verifier. Callers pass already-capped limits.
     pub(crate) fn new(config: &SmtpConfig, timeout: Duration, max_bytes: usize) -> Result<Self, MailConfigError> {
-        use rustls_platform_verifier::BuilderVerifierExt as _;
-        let tls = rustls::ClientConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
-            .and_then(|b| b.with_platform_verifier())
-            .map_err(|_| MailConfigError::Tls)?
-            .with_no_client_auth();
-        Self::build(config, Arc::new(tls), timeout, max_bytes)
+        Self::build(config, platform_tls()?, timeout, max_bytes)
+    }
+
+    /// The transport for a setting that a person entered in the browser. Its
+    /// password is not in a file yet, and it connects only to an address that
+    /// [`reachable_from_the_browser`] accepts.
+    #[cfg(unix)]
+    pub(crate) fn entered(
+        config: &SmtpConfig,
+        password: Option<&Zeroizing<String>>,
+        timeout: Duration,
+        max_bytes: usize,
+    ) -> Result<Self, MailConfigError> {
+        let credentials = config.username.clone().zip(password.cloned());
+        Self::with_credentials(config, credentials, reachable_from_the_browser, platform_tls()?, timeout, max_bytes)
     }
 
     /// Test-only: trust exactly `root` instead of the OS store. There is no
@@ -171,9 +204,22 @@ impl SmtpTransport {
 
     fn build(config: &SmtpConfig, tls_config: Arc<rustls::ClientConfig>, timeout: Duration, max_bytes: usize) -> Result<Self, MailConfigError> {
         config.validate()?;
-        let credentials = config.credentials()?;
+        // Plain SMTP never leaves the host, even if a name such as `localhost`
+        // resolves elsewhere.
+        let allowed: fn(IpAddr) -> bool = if config.tls == SmtpTls::Plain { |ip| ip.is_loopback() } else { |_| true };
+        Self::with_credentials(config, config.credentials()?, allowed, tls_config, timeout, max_bytes)
+    }
+
+    fn with_credentials(
+        config: &SmtpConfig,
+        credentials: Credentials,
+        allowed: fn(IpAddr) -> bool,
+        tls_config: Arc<rustls::ClientConfig>,
+        timeout: Duration,
+        max_bytes: usize,
+    ) -> Result<Self, MailConfigError> {
         let from = recipient(&config.from).map_err(|_| MailConfigError::From)?;
-        Ok(Self { host: config.host.clone(), port: config.port, tls: config.tls, from, credentials, tls_config, timeout, max_bytes })
+        Ok(Self { host: config.host.clone(), port: config.port, tls: config.tls, from, credentials, allowed, tls_config, timeout, max_bytes })
     }
 }
 
@@ -185,7 +231,7 @@ impl MailTransport for SmtpTransport {
         }
         let deadline = Instant::now() + self.timeout;
         let body = prepare(message, &self.from);
-        let mut session = Session::connect(&self.host, self.port, self.tls == SmtpTls::Plain, deadline)?;
+        let mut session = Session::connect(&self.host, self.port, self.allowed, deadline)?;
         let result = self.run(&mut session, &to, &body);
         if result.is_ok() {
             // Courtesy only: the message is already accepted.
@@ -322,11 +368,10 @@ fn arm(tcp: &TcpStream, deadline: Instant) -> io::Result<()> {
 }
 
 impl Session {
-    /// `loopback_only`: plain SMTP never leaves the host, even if a name such
-    /// as `localhost` resolves elsewhere.
-    fn connect(host: &str, port: u16, loopback_only: bool, deadline: Instant) -> Result<Self, MailError> {
+    /// Resolves the name one time and connects to an address that was checked.
+    fn connect(host: &str, port: u16, allowed: fn(IpAddr) -> bool, deadline: Instant) -> Result<Self, MailError> {
         let addrs = (host, port).to_socket_addrs().map_err(|_| MailError::Failed)?;
-        for addr in addrs.filter(|a| !loopback_only || a.ip().is_loopback()) {
+        for addr in addrs.filter(|a| allowed(a.ip())) {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;

@@ -34,6 +34,7 @@ const MIGRATIONS: &[&str] = &[
 
 /// The email-code challenge, verification and session core (#183).
 pub mod challenge;
+pub mod mail_change;
 
 /// The new-device notice queue and its delivery worker (#183, plan D6).
 pub mod notice;

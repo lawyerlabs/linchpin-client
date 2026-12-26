@@ -31,9 +31,11 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use webauthn_rs::prelude::{Webauthn, WebauthnBuilder};
 use zeroize::Zeroizing;
+
+mod mail_change;
 
 const PREAUTH: &str = "__Host-auth-preauth";
 const PASSKEY: &str = "__Host-auth-passkey";
@@ -94,9 +96,11 @@ pub struct Browser {
     private_tls: bool,
     /// The transport of the mail worker, for [`Browser::email_off`].
     transport: Arc<dyn mail::MailTransport>,
-    /// Serves the first-administrator link. Only `staff_routes` turns it on, so
-    /// the private full listener never does.
-    bootstrap: bool,
+    /// Serves the first-administrator link and the mail change. Only
+    /// `staff_routes` turns it on, so the private full listener never does.
+    staff: bool,
+    /// Changes the shared mail setting. Without it, the page is read-only.
+    mail_page: Option<Arc<mail_change::MailPage>>,
     /// The trusted proxy in front of the staff listener. Only `staff_handle` reads it.
     staff_proxy: Option<StaffProxy>,
 }
@@ -143,7 +147,8 @@ impl Browser {
             admission: false,
             private_tls: false,
             transport,
-            bootstrap: false,
+            staff: false,
+            mail_page: None,
             staff_proxy: None,
         })
     }
@@ -166,6 +171,17 @@ impl Browser {
         self
     }
 
+    /// Lets an administrator change the setting of `firm` in the browser. `open`
+    /// gives the new server for the test message: [`mail::MailChange::transport`].
+    pub fn with_mail_change(
+        mut self,
+        firm: Arc<mail::FirmMail>,
+        open: impl Fn(&mail::MailChange) -> Result<Box<dyn mail::MailTransport>, mail::MailConfigError> + Send + Sync + 'static,
+    ) -> Self {
+        self.mail_page = Some(Arc::new(mail_change::MailPage::new(firm, Box::new(open))));
+        self
+    }
+
     /// Mail is off now, or its setting cannot be read: no code can be sent.
     fn email_off(&self) -> bool {
         !self.transport.is_on()
@@ -173,6 +189,24 @@ impl Browser {
 
     async fn store<T: Send + 'static>(&self, operation: impl FnOnce(&mut Store) -> Result<T, AuthError> + Send + 'static) -> Result<T, AuthError> {
         let permit = self.slots.clone().try_acquire_owned().map_err(|_| AuthError::RateLimited)?;
+        self.store_with(permit, operation).await
+    }
+
+    /// As `store`, but waits for a place: for the result of an action that has
+    /// already left this server.
+    async fn store_after<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut Store) -> Result<T, AuthError> + Send + 'static,
+    ) -> Result<T, AuthError> {
+        let place = tokio::time::timeout(Duration::from_secs(30), self.slots.clone().acquire_owned()).await;
+        self.store_with(place.ok().and_then(Result::ok).ok_or(AuthError::RateLimited)?, operation).await
+    }
+
+    async fn store_with<T: Send + 'static>(
+        &self,
+        permit: OwnedSemaphorePermit,
+        operation: impl FnOnce(&mut Store) -> Result<T, AuthError> + Send + 'static,
+    ) -> Result<T, AuthError> {
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
@@ -211,7 +245,7 @@ pub fn routes(browser: Browser) -> Router {
 /// Browser clients only; service-to-service endpoints remain private.
 /// This constructor does not itself configure a listener or network boundary.
 pub fn staff_routes(mut browser: Browser) -> Router {
-    browser.bootstrap = true;
+    browser.staff = true;
     Router::new().fallback(any(staff_handle)).with_state(browser)
 }
 
@@ -240,7 +274,7 @@ fn serve_client(headers: &HeaderMap, peer: SocketAddr) -> SocketAddr {
 
 fn staff_allowed(method: &Method, path: &str) -> bool {
     if method == Method::GET || method == Method::HEAD {
-        matches!(path, "/auth.js" | "/auth.css" | "/" | "/login" | "/passkeys" | "/admin" | "/bootstrap")
+        matches!(path, "/auth.js" | "/auth.css" | "/" | "/login" | "/passkeys" | "/admin" | "/bootstrap" | "/mail")
     } else if method == Method::POST {
         browser_post(path)
     } else {
@@ -269,6 +303,9 @@ fn browser_post(path: &str) -> bool {
             | "/passkeys/remove"
             | "/bootstrap/start"
             | "/bootstrap/finish"
+            | "/mail/start"
+            | "/mail/finish"
+            | "/mail/confirm"
     )
 }
 
@@ -303,7 +340,8 @@ async fn page_for(browser: &Browser, path: &str, uri: &axum::http::Uri, headers:
         // Admin lives in linchpin-app now (#405). Anonymous and staff requests get the same redirect; the target enforces admin_gate.
         "/admin" | "/admin/links" => (StatusCode::SEE_OTHER, [(header::LOCATION, "/app/admin/people")]).into_response(),
         "/passkeys" => passkeys_page(browser, headers).await,
-        "/bootstrap" if browser.bootstrap => bootstrap_page(browser).await,
+        "/bootstrap" if browser.staff => bootstrap_page(browser).await,
+        "/mail" if browser.staff => mail_change::page(browser, headers).await,
         _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -547,10 +585,15 @@ async fn account_notices(browser: &Browser, session: &crate::store::challenge::A
     let user = session.user_id.clone();
     let mut notices = String::new();
     if browser.email_off() && session.is_admin {
-        notices.push_str(
+        let next = if browser.staff && browser.mail_page.as_ref().is_some_and(|page| page.editable()) {
+            "<a href=\"/mail\">Set up email</a>."
+        } else {
+            "Ask the server operator to set up email."
+        };
+        notices.push_str(&format!(
             "<p><strong>Email is off on this server.</strong> New staff cannot sign in, and sign-in notices are not sent. \
-             Your passkey is the only way into your account. Ask the server operator to set up email.</p>",
-        );
+             Your passkey is the only way into your account. {next}</p>"
+        ));
     }
     // An unreadable answer shows nothing rather than a false claim.
     if let Ok(false) = browser.store(move |s| s.email_confirmed(&user)).await {
@@ -594,7 +637,7 @@ fn bootstrap_refused(error: &AuthError) -> Response {
 }
 
 async fn bootstrap_mutate(browser: &Browser, peer: SocketAddr, path: &str, headers: &HeaderMap, bytes: &[u8]) -> Response {
-    if !browser.bootstrap {
+    if !browser.staff {
         return StatusCode::NOT_FOUND.into_response();
     }
     if path == "/bootstrap/start" { bootstrap_start(browser, peer, headers, bytes).await } else { bootstrap_finish(browser, headers, bytes).await }
@@ -926,6 +969,9 @@ async fn mutate(browser: &Browser, peer: SocketAddr, path: &str, headers: &Heade
     }
     if path.starts_with("/bootstrap/") {
         return bootstrap_mutate(browser, peer, path, headers, bytes).await;
+    }
+    if path.starts_with("/mail/") {
+        return mail_change::mutate(browser, path, headers, bytes).await;
     }
     if path.starts_with("/admin/") {
         return admin_mutate(browser, path, headers, bytes).await;
