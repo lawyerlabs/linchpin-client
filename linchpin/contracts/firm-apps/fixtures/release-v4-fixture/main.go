@@ -24,11 +24,6 @@ func main() {
       {"role": "plugins", "reference": "ghcr.io/lawyerlabs/linchpin/plugins@sha256:9999999999999999999999999999999999999999999999999999999999999999"},
       {"role": "draft", "reference": "ghcr.io/lawyerlabs/linchpin/draft@sha256:8888888888888888888888888888888888888888888888888888888888888888"},
       {"role": "canlii", "reference": "ghcr.io/lawyerlabs/linchpin/canlii@sha256:7777777777777777777777777777777777777777777777777777777777777777"}
-    ],
-    "payloads": [
-      {"role": "setup", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
-      {"role": "docs-msi", "sha256": "2222222222222222222222222222222222222222222222222222222222222222"},
-      {"role": "credential-store-provisioner", "sha256": "3333333333333333333333333333333333333333333333333333333333333333"}
     ]
   }`
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{42}, ed25519.SeedSize))

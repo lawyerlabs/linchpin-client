@@ -24,7 +24,7 @@ Tags:
 
 For your own Compose file: Auth's private address, the app, the plugin service and the Draft service all use loopback addresses, so they must share one network namespace. `deploy/compose/compose.dev.yaml` shows the images, commands and network.
 
-The guided setup also uses `share`, `init` and `backup`. It does not use `canlii`. `linchpin-stack` does not install these images, because they are not signed.
+The guided setup also uses `share`, `init`, `backup` and `canlii`. `linchpin-stack` does not install these images, because they are not signed.
 
 By default, all images use user 10001. The plugin service and the CanLII backend must use the same user, because the key file is owner-only.
 
