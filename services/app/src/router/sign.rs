@@ -1067,7 +1067,7 @@ fn deliver_owner_notice(a: &Access, id: &str, owner: &str, sub: &Submission) {
         SubmissionStatus::Expired => sign_mail::OwnerNoticeEvent::Expired,
         _ => sign_mail::OwnerNoticeEvent::Cancelled,
     };
-    let signer = snapshot.signers.first().map(|s| s.name.as_str()).unwrap_or("");
+    let signer = sub.closing_signer();
     let slot = crate::sign_drafts::LedgerSlot::Index(0);
     if !reserve_or_retry(a, id, owner, &sub.request_id, crate::sign_drafts::LedgerKind::OwnerNotice, slot) {
         return;

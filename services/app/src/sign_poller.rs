@@ -219,7 +219,8 @@ fn send_owner_notice_once(
     state: EnvelopeState,
 ) {
     let slot = LedgerSlot::Index(0);
-    if ledger_has(drafts, id, LedgerKind::OwnerNotice, slot) {
+    let Some(closed) = drafts.read(id).ok().and_then(|d| d.submission) else { return };
+    if closed.ledger.iter().any(|e| e.kind == LedgerKind::OwnerNotice && e.slot == slot) {
         return;
     }
     if drafts.reserve_ledger_entry(id, owner, request_id, LedgerKind::OwnerNotice, slot).is_err() {
@@ -230,14 +231,13 @@ fn send_owner_notice_once(
         EnvelopeState::Expired => OwnerNoticeEvent::Expired,
         _ => OwnerNoticeEvent::Cancelled,
     };
-    let signer = snapshot.signers.first().map(|s| s.name.as_str()).unwrap_or("");
     let outcome = sign_mail::send_owner_notice(
         mail.as_ref(),
         &snapshot.owner_name,
         &snapshot.owner_mailbox,
         &snapshot.owner_mailbox,
         &snapshot.title,
-        signer,
+        closed.closing_signer(),
         event,
     );
     let _ = drafts.finish_ledger_entry(id, owner, request_id, LedgerKind::OwnerNotice, slot, map_outcome(outcome));
@@ -607,5 +607,26 @@ mod tests {
         assert_eq!(mail.sent.lock().unwrap()[0].0, "owner@example.test");
         poll(&store, &firm, &mail);
         assert_eq!(mail.sent.lock().unwrap().len(), 1, "closed requests are not polled again");
+    }
+
+    #[test]
+    fn the_owner_notice_names_the_signer_who_closed_the_request() {
+        for (state, status, line) in [
+            (EnvelopeState::Declined, SignerStatus::Declined, "Declined: Signer Two"),
+            (EnvelopeState::Expired, SignerStatus::Expired, "Expired: Signer Two"),
+        ] {
+            let store = test_store();
+            let (id, _rid) = accepted(&store, &[("Signer One", "one@example.test"), ("Signer Two", "two@example.test")]);
+            // The reply is not in signing order.
+            let recipients = vec![(12, "two@example.test", 2, status), (11, "one@example.test", 1, SignerStatus::Pending)];
+            let firm = Arc::new(FakeFirm::new(ext(state, SigningOrder::Parallel, recipients)));
+            let mail = Arc::new(FakeMail::default());
+            poll(&store, &firm, &mail);
+            let sent = mail.sent.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert!(sent[0].1.contains(line) && !sent[0].1.contains("Signer One"), "{}", sent[0].1);
+            // A resend from the page uses the same name.
+            assert_eq!(store.read(&id).unwrap().submission.unwrap().closing_signer(), "Signer Two");
+        }
     }
 }
