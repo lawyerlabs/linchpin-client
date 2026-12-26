@@ -1,5 +1,7 @@
 # Native Sign preview dependencies
 
+> **Historical (2026-12-26).** This record refers to native apps, which are removed ([ADR 0028](../adr/linchpin/0028-browser-only-staff-app.md)). Staff use Linchpin in a browser.
+
 Inventory against integration base `897db340b`, from `Cargo.lock` and the downloaded
 package manifests. All stated licence identifiers are on Craft's allowlist.
 Legacy slash expressions below are reproduced from their manifests.

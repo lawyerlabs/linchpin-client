@@ -27,6 +27,9 @@ url = "2.5"
 ring = "0.17"
 rusqlite = { version = "0.41", features = ["bundled"] }
 linchpin-canlii-plugin = { path = "../../../crates/canlii-plugin" }
+# The TLS server of a synthetic backend. Both versions are already in the lockfile (sendmail).
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tempfile = "3"
 tower = { version = "0.5", default-features = false, features = ["util"] }
 

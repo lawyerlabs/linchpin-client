@@ -17,7 +17,8 @@ const PROJECT: &str = r#"{"name": "test-stack", "services": {
     {"type": "volume", "source": "canlii-key", "target": "/instance/canlii-key"}]},
   "draft": {"image": "@DRAFT@", "command": ["/instance/config/draft.json"], "mem_limit": "2147483648", "volumes": [
     {"type": "bind", "source": "@STACK@/draft-config", "target": "/instance/config", "read_only": true},
-    {"type": "bind", "source": "@STACK@/draft-state", "target": "/instance/state"}]}
+    {"type": "bind", "source": "@STACK@/draft-state", "target": "/instance/state"}]},
+  "canlii": {"image": "@CANLII@", "volumes": [{"type": "volume", "source": "canlii-key", "target": "/run/plugin-keys", "read_only": true}]}
 }, "x-auth": {"image": "@AUTH@"}, "volumes": {"canlii-key": {"name": "test-stack_canlii-key",
   "driver_opts": {"device": "tmpfs", "o": "size=1m,mode=0700", "type": "tmpfs"}}}}"#;
 
@@ -123,7 +124,7 @@ fn install_pins_only_the_release_images_and_records_the_release() {
     fixture.assert_in_service(1);
     let environment = fixture.read(".env");
     assert!(environment.starts_with("COMPOSE_PROJECT_NAME=test-stack\nSECRET=kept\nLINCHPIN_RELEASE_APP_IMAGE="));
-    assert_eq!(environment.matches("LINCHPIN_RELEASE_").count(), 8);
+    assert_eq!(environment.matches("LINCHPIN_RELEASE_").count(), 9);
     let mode = |name: &str| fs::metadata(fixture.path(name)).unwrap().permissions().mode() & 0o777;
     assert_eq!((mode(".env"), mode(".release"), mode(".release/installed-release.json")), (0o600, 0o700, 0o600));
     assert_eq!(fixture.install(2), Err(Error::AlreadyInstalled));
@@ -274,6 +275,7 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
         ("@DRAFT@", "draft:dev", image),
         ("\"draft\"", "\"other\"", "a Linchpin service is absent"),
         ("\"plugins\"", "\"other\"", "a Linchpin service is absent"),
+        ("\"canlii\": {\"image\"", "\"other\": {\"image\"", "a Linchpin service is absent"),
     ] {
         fixture.write("fake.project.json", &project.replace(from, to));
         refused(&fixture, Error::Stack(reason), true);
@@ -284,6 +286,7 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
         ("/instance/vault-key/plugin-vault.key", "/instance/state/master.key", inside),
         ("/instance/vault-key/plugin-vault.key", "/instance/vault-key/../state/master.key", inside),
         ("/instance/canlii-key", "/instance/state/plain", inside),
+        ("\"canlii_key_mount\"", "\"key_mounts\": {\"firm.legalx\": \"/instance/state/plain\"}, \"canlii_key_mount\"", inside),
         ("/instance/state/plugins.db", "/instance/vault-key/plugins.db", "the plugin database is not in the data that an update copies"),
         ("/instance/state/plugins.db", "/tmp/plugins.db", "the plugin database is not in the data that an update copies"),
         ("/instance/state/receipt", "/instance/vault-key", "a plugin receipt is not in the data that an update copies"),
@@ -379,6 +382,21 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
     // The volume can contain a symbolic link to the plugin data.
     fixture.write("plugins-config/plugins.json", &KEYS.replace("/instance/canlii-key", "/instance/canlii-key/link"));
     refused(&fixture, Error::Stack(inside), true);
+    // The LegalX key can also be in a Docker volume in memory.
+    let both =
+        |legalx: &str| KEYS.replace("\"canlii_key_mount\"", &format!("\"key_mounts\": {{\"firm.legalx\": \"{legalx}\"}}, \"canlii_key_mount\""));
+    let volume = r#"{"type": "volume", "source": "canlii-key", "target": "/instance/canlii-key"}"#;
+    let legalx = project
+        .replace(volume, &format!(r#"{volume}, {{"type": "volume", "source": "legalx-key", "target": "/instance/legalx-key"}}"#))
+        .replace(end, &format!(r#""volumes": {{"legalx-key": {{"name": "test-stack_legalx-key", "driver_opts": {{{options}}}}}, "canlii-key""#));
+    fixture.write("fake.project.json", &legalx);
+    fixture.write("plugins-config/plugins.json", &both("/instance/legalx-key"));
+    fixture.stack.project(&fixture.stack.installed().unwrap().unwrap()).unwrap();
+    for place in ["/instance/state/plain", "/instance/legalx-key/link", "/tmp/legalx"] {
+        fixture.write("plugins-config/plugins.json", &both(place));
+        refused(&fixture, Error::Stack(inside), true);
+    }
+    fixture.write("fake.project.json", &project);
     fixture.write("plugins-config/plugins.json", KEYS);
     // Compose would use this older volume and ignore the options in the stack files.
     for found in [r#"[{"Driver": "local", "Options": null}]"#, r#"[{"Driver": "local", "Options": {"device": "/x", "o": "bind", "type": "none"}}]"#] {
@@ -490,8 +508,8 @@ fn draft_data_must_be_in_the_copied_folder() {
     refused(unreadable);
     fixture.write("draft-config/draft.json", r#"{"state_dir": "/instance/state"}"#);
     let command = r#""command": ["/instance/config/draft.json"]"#;
-    let state = r#", "target": "/instance/state"}]}
-}, "x-auth""#;
+    let state = r#", "target": "/instance/state"}]},
+  "canlii""#;
     for (from, to, reason) in [
         (command, r#""command": ["/other.json", "/instance/config/draft.json"]"#.to_owned(), unreadable),
         (command, format!(r#""entrypoint": ["/bin/other"], {command}"#), unreadable),
@@ -513,6 +531,27 @@ fn draft_data_must_be_in_the_copied_folder() {
     }
     fixture.write("fake.project.json", &project);
     assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
+}
+
+#[test]
+fn a_rollback_restores_the_mail_setting() {
+    let fixture = Fixture::new();
+    let project = fixture.read("fake.project.json");
+    let state = r#"{"type": "bind", "source": "@STACK@/auth-state", "target": "/instance/state"}"#;
+    let mail = r#"{"type": "bind", "source": "@STACK@/mail-config", "target": "/instance/mail"}"#;
+    assert!(project.contains(state));
+    fs::create_dir(fixture.path("mail-config")).unwrap();
+    fixture.write("mail-config/mail.json", "mail");
+    fixture.write("fake.project.json", &project.replace(state, &format!("{state}, {mail}")));
+    assert_eq!(fixture.install(1), Ok(()));
+    fixture.make_bad(2);
+    assert_eq!(fixture.update(2), Ok(Updated::RolledBack));
+    assert_eq!(fixture.read("mail-config/mail.json"), "mail");
+    assert_eq!(fixture.read("auth-state/users.db"), "users");
+
+    // The mail setting does not take the place of the auth data.
+    fixture.write("fake.project.json", &project.replace(state, mail));
+    assert_eq!(fixture.update(2), Err(Error::Stack("the data of a service was not found")));
 }
 
 /// The project with the Share service of the guided setup.
@@ -551,6 +590,9 @@ fn share_is_installed_and_rolled_back_with_its_data() {
         refused(Error::Unhealthy);
     }
     fs::remove_file(fixture.path("fake.share-health")).unwrap();
+    fixture.write("fake.canlii-health", "unhealthy");
+    refused(Error::Unhealthy);
+    fs::remove_file(fixture.path("fake.canlii-health")).unwrap();
     let start = "the share service does not have the start command of the guided setup";
     let state = r#"{"type": "bind", "source": "@STACK@/share-state", "target": "/instance/share-state"}"#;
     for (from, to, reason) in [
@@ -561,6 +603,7 @@ fn share_is_installed_and_rolled_back_with_its_data() {
         (r#""target": "/instance/share-state""#, r#""target": "/instance/other""#, "a service has writable data that a rollback cannot restore"),
         (state, r#"{"type": "tmpfs", "target": "/instance/share-state"}"#, "the data of a service was not found"),
         ("@SHARE@", "share:dev", "a Linchpin service does not use the signed image"),
+        ("@CANLII@", "canlii:dev", "a Linchpin service does not use the signed image"),
     ] {
         assert!(project.contains(from), "{from}");
         fixture.write("fake.project.json", &project.replace(from, to));

@@ -1,5 +1,7 @@
 # Auth browser pilot — implementation plan
 
+> **Historical (2026-12-26).** This record refers to native apps, which are removed ([ADR 0028](../adr/linchpin/0028-browser-only-staff-app.md)). Staff use Linchpin in a browser.
+
 Planning record for issues #181–#185 (Gate A browser pilot). Turns accepted
 [ADR 0012](../adr/linchpin/0012-staff-sign-in-and-private-network.md) and
 [docs/auth-identity-pilot-draft.md](../auth-identity-pilot-draft.md) into decisions and an

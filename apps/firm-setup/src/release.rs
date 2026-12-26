@@ -35,7 +35,7 @@ const ACCEPTED_SCHEMA: u64 = MIN_SCHEMA;
 #[cfg(feature = "windows-pilot")]
 const PILOT_REPOSITORY: &str = "ghcr.io/lawyerlabs/linchpin-pilot/";
 pub(crate) const IMAGE_ROLES: [&str; 6] = ["app", "auth", "share", "init", "backup", "tailscale"];
-pub(crate) const IMAGE_ROLES_V4: [&str; 8] = ["app", "auth", "share", "init", "backup", "tailscale", "plugins", "draft"];
+pub(crate) const IMAGE_ROLES_V4: [&str; 9] = ["app", "auth", "share", "init", "backup", "tailscale", "plugins", "draft", "canlii"];
 
 fn image_roles_for_schema(schema: u64) -> Option<&'static [&'static str]> {
     match schema {

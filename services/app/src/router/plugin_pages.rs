@@ -11,7 +11,7 @@ use crate::plugins::{PluginExchange, Upstream};
 use crate::share::{ForwardError, Method, Reply};
 use axum::{
     Form, Router,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, RawQuery, State},
     http::{HeaderMap, StatusCode},
     routing::get,
 };
@@ -114,6 +114,9 @@ struct Usable {
 pub(super) struct Entry {
     pub package: String,
     pub label: String,
+    /// An older service does not send this. Then the plugin is in no app.
+    #[serde(default)]
+    apps: Vec<String>,
 }
 
 impl Client {
@@ -193,19 +196,46 @@ pub(super) struct View {
 
 // ── list ─────────────────────────────────────────────────────────────────────
 
-async fn list(State(s): State<AppState>, headers: HeaderMap) -> Page {
+/// The Tools section of Sign or Share that opens the plugins of that app. It is empty if there are no
+/// staff plugin pages. The app does not ask the plugin service here, so a plugin fault cannot delay or
+/// break Sign or Share. `noreferrer` keeps the open page's address from the plugin page, and the new
+/// tab keeps unfinished work.
+pub(super) fn tools_entry(shell: &Shell, app: &str, name: &str) -> String {
+    if !shell.plugins {
+        return String::new();
+    }
+    format!(
+        "<details data-product-tab><summary>Plugins</summary>\
+         <p><a href=\"{HOME}?app={app}\" target=\"_blank\" rel=\"noopener noreferrer\">Plugins for {name} (opens in a new tab)</a></p>\
+         <p>Linchpin sends nothing from this page to a plugin.</p></details>"
+    )
+}
+
+/// Lists the plugins that this person can use. `?app=sign` and `?app=share` keep only the plugins whose
+/// approved manifest declares that app.
+async fn list(State(s): State<AppState>, RawQuery(query): RawQuery, headers: HeaderMap) -> Page {
+    let app = match query.as_deref() {
+        Some("app=sign") => Some(("sign", "Sign")),
+        Some("app=share") => Some(("share", "Share")),
+        _ => None,
+    };
     let staff = Staff::open(&s, headers, false).await?;
     let usable = staff.client.usable().await.map_err(|why| staff.unread(why))?;
     let rows = usable
         .iter()
+        .filter(|entry| app.is_none_or(|(id, _)| entry.apps.iter().any(|declared| declared == id)))
         .map(|entry| format!("<li><a href=\"{HOME}/{}\">{}</a> ({})</li>", entry.package, html_escape(&entry.label), entry.package))
         .collect::<String>();
-    let body = if rows.is_empty() {
-        "<p>You cannot use any plugins yet. Ask your administrator for access.</p>".to_owned()
+    let place = app.map_or(String::new(), |(_, name)| format!(" for {name}"));
+    let mut body = if rows.is_empty() {
+        format!("<p>You cannot use any plugins{place} yet. Ask your administrator for access.</p>")
     } else {
         format!("<ul>{rows}</ul>")
     };
-    Ok(staff.respond(StatusCode::OK, "Plugins", &body))
+    if app.is_some() {
+        body.push_str(&format!("<p><a href=\"{HOME}\">All plugins</a></p>"));
+    }
+    Ok(staff.respond(StatusCode::OK, &format!("Plugins{place}"), &body))
 }
 
 // ── form values ──────────────────────────────────────────────────────────────

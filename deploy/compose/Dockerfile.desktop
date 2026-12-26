@@ -10,7 +10,7 @@ COPY --from=licence-tool /usr/local/cargo/bin/wasm-bindgen /usr/local/cargo/bin/
 COPY . .
 # The programs, then the browser modules for Share, Sign and the recipient page.
 RUN cargo build --release --locked -p linchpin-auth-server -p linchpin-app -p linchpin-share-server \
-      -p linchpin-plugins-service -p linchpin-draft-service \
+      -p linchpin-plugins-service -p linchpin-draft-service -p linchpin-canlii-plugin \
     && sh scripts/build-web-share-module.sh /modules/share \
     && sh scripts/build-web-sign-module.sh /modules/sign \
     && sh scripts/build-share-viewer.sh /modules/share-viewer
@@ -28,6 +28,7 @@ RUN cargo fetch --locked && mkdir /notices \
     && list share-server ee/services/share \
     && list plugins-service ee/services/plugins \
     && list draft-service ee/services/draft \
+    && list canlii-plugin crates/canlii-plugin \
     && list share-module services/app/share-module --target wasm32-unknown-unknown \
     && list sign-module services/app/sign-module --target wasm32-unknown-unknown \
     && list share-viewer ee/services/share/viewer --target wasm32-unknown-unknown \
@@ -47,7 +48,8 @@ COPY ee/LICENSE /opt/linchpin/notices/EE-LICENSE
 COPY assets/fonts/LICENSE-Geist.txt assets/fonts/OFL-Geist.txt /opt/linchpin/notices/
 COPY --from=build /notices/ /opt/linchpin/notices/
 COPY --from=build /src/target/release/auth-server /src/target/release/linchpin-app /src/target/release/share-server \
-  /src/target/release/linchpin-plugins-service /src/target/release/linchpin-draft-service /opt/linchpin/bin/
+  /src/target/release/linchpin-plugins-service /src/target/release/linchpin-draft-service \
+  /src/target/release/linchpin-canlii-plugin /opt/linchpin/bin/
 COPY --from=backup /linchpin-backup /opt/linchpin/bin/
 COPY --from=backup /notices/ /opt/linchpin/notices/
 COPY --from=build /modules/ /opt/linchpin/

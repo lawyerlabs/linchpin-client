@@ -1,5 +1,7 @@
 # Sign phases 1–3 handoff (2026-12-13)
 
+> **Historical (2026-12-26).** This record refers to native apps, which are removed ([ADR 0028](../adr/linchpin/0028-browser-only-staff-app.md)). Staff use Linchpin in a browser.
+
 Status of the native Sign work for #163, #133 (#135–#137), #164, #119, #108
 and #105. Nothing in this handoff is pushed. All branches are local in
 `<checkout>/.worktrees/`.

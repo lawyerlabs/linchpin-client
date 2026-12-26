@@ -132,6 +132,9 @@ firm's approval first.
 
 Sign is in the image, but it stays off until this deployment is enrolled.
 
+**Warning:** Sign needs the Share device. If you left Share for later, setup does not add Sign,
+and it shows no message. Add the Share device first.
+
 1. Set up email. Sign cannot send invitations without it.
 2. Get the two service addresses from Linchpin. Add them to `.env`:
 
@@ -166,7 +169,23 @@ administrator activates them.
 Draft also needs its signed package. Put `manifest.json` and `manifest.sig` in
 `data/draft-package/`, then run `docker compose restart plugins`.
 
-A plugin backend, for example CanLII, is not in this setup.
+### Use the CanLII plugin
+
+The CanLII backend is in the stack. It can reach only `api.canlii.org`. No other
+plugin backend is in this setup.
+
+1. Get an API key from CanLII for your firm.
+2. In **Settings**, open **External Plugins** and select the CanLII plugin.
+3. Compare the destination with `https://canlii-proxy:8443/v2/action`. Then approve
+   the plugin.
+4. Save the CanLII key, enable the plugin, and give staff access to it.
+
+**Warning:** A search sends the words that staff type to CanLII. Do not type client
+information.
+
+An earlier setup gets the backend when you [update it](#update-an-earlier-setup). If
+Docker reports that a network range overlaps, see
+[Check the stack](#check-the-stack).
 
 ## What setup does
 
@@ -311,7 +330,11 @@ delete it, and do not copy it while Linchpin runs. Use [a backup](#back-up-and-r
 
 ## Back up and restore
 
-`backup` makes one encrypted file of the whole stack in `backups/`. It includes the Tailscale
+**Warning:** The backup does not include Sign drafts, pending Sign requests or filed signed records
+(signed PDFs, certificates and audit logs). Download filed records from the Sign page and keep a
+copy.
+
+`backup` makes one encrypted file of the stack in `backups/`. It includes the Tailscale
 devices, so a restored stack keeps its address and its passkeys. The stack must be stopped:
 
 ```sh
@@ -325,7 +348,7 @@ docker compose up -d
 - Each backup is read back and compared before it gets its name.
 - `docker compose run --rm backup check` proves that the saved key opens the newest backup.
 - `docker compose run --rm backup new-key` replaces the key for later backups.
-- Sign drafts and pending Sign requests are not included (ADR 0017, decision 1).
+- Sign drafts, pending Sign requests and filed signed records are not included.
 - Draft documents and their key are included (ADR 0026).
 - Saved plugin keys are included, but they are encrypted. The key that opens them,
   `data/plugins-vault-key/plugin-vault.key`, is not included. After a restore on another computer,

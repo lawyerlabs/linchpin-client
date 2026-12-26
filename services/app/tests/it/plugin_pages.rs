@@ -697,6 +697,189 @@ async fn navigation_shows_plugins_only_when_staff_pages_are_configured() {
     assert!(desk.get("/app/plugins").await.body.contains("href=\"/app/plugins\" aria-current=\"page\""));
 }
 
+// ── entries in Sign and Share (criterion 23) ─────────────────────────────────
+
+const PLACES: [(&str, &str, &str); 2] = [("/app/sign", "/app/plugins?app=sign", "Sign"), ("/app/share", "/app/plugins?app=share", "Share")];
+
+fn declaring(apps: &[&str]) -> Value {
+    let mut manifest = manifest();
+    manifest["apps"] = json!(apps);
+    manifest
+}
+
+/// A staff member's server with Sign and Share.
+fn workspaces() -> AppState {
+    let mut state = sign_relay::state(Err(linchpin_app::firm_sign::FirmError::Unknown)).0;
+    state.share = share_state(None, Err(ForwardError::NotSent), true).0.share;
+    state.bridge = make_staff_state().bridge;
+    state
+}
+
+/// The Plugins section of a Sign or Share page.
+fn entry(body: &str) -> Option<&str> {
+    let (_, tools) = body.split_once("product-tools\"")?;
+    let (_, section) = tools.split_once("<details data-product-tab><summary>Plugins</summary>")?;
+    section.split_once("</details>").map(|(section, _)| section)
+}
+
+/// Records everything that the app sends to the plugin service.
+struct Record(Arc<Wire>, Mutex<Vec<String>>);
+impl PluginForward for Record {
+    fn forward(&self, request: Upstream) -> Result<Reply, ForwardError> {
+        let body = String::from_utf8_lossy(&request.body).into_owned();
+        self.1.lock().unwrap().push(format!("{:?} {} {:?} {body}", request.method, request.path, request.headers));
+        self.0.forward(request)
+    }
+}
+
+/// The plugin service cannot be reached.
+struct Down;
+impl PluginForward for Down {
+    fn forward(&self, _: Upstream) -> Result<Reply, ForwardError> {
+        Err(ForwardError::NotSent)
+    }
+}
+
+fn with_forward(forward: Arc<dyn PluginForward>) -> AppState {
+    let mut state = workspaces();
+    state.plugins = Some(Arc::new(PluginState {
+        catalogue: None,
+        not_activated: Default::default(),
+        exchange: Arc::new(Exchange),
+        staff: Some(Arc::new(StaffExchange)),
+        forward,
+    }));
+    state
+}
+
+#[tokio::test]
+async fn an_app_lists_only_the_plugins_that_declare_it() {
+    for (apps, sign, share) in [
+        (&["plugins"][..], false, false),
+        (&["sign"], true, false),
+        (&["share"], false, true),
+        (&["plugins", "sign", "share"], true, true),
+        (&["draft"], false, false),
+    ] {
+        let desk = Desk::ready_with(&declaring(apps)).await;
+        for ((page, list, name), declared) in PLACES.into_iter().zip([sign, share]) {
+            let opened = send(desk.state(workspaces()), "GET", page, "", None).await;
+            assert_eq!(opened.status, StatusCode::OK);
+            assert!(entry(&opened.body).unwrap().contains(&format!("href=\"{list}\"")), "{page}");
+            let seen = desk.get(list).await;
+            assert_eq!(seen.status, StatusCode::OK);
+            assert!(seen.body.contains(&format!("<h1>Plugins for {name}</h1>")));
+            // The entry opens the same plugin page as the Plugins place.
+            assert_eq!(seen.body.contains(&format!("<a href=\"{PAGE}\">")), declared, "{apps:?} {name}");
+            assert_eq!(seen.body.contains(&format!("You cannot use any plugins for {name} yet.")), !declared, "{apps:?} {name}");
+        }
+        assert!(desk.get("/app/plugins").await.body.contains(&format!("<a href=\"{PAGE}\">")), "{apps:?}");
+        assert!(desk.backend.requests().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn staff_without_access_do_not_see_the_plugin_in_an_app() {
+    let desk = Desk::empty();
+    desk.install(&declaring(&["sign", "share"])).await;
+    for (page, list, name) in PLACES {
+        for path in [page, list] {
+            let seen = send(desk.state(workspaces()), "GET", path, "", None).await;
+            assert_eq!(seen.status, StatusCode::OK);
+            assert!(!seen.body.contains(PACKAGE) && !seen.body.contains("Demo &lt;b&gt;"), "{path}");
+        }
+        assert!(desk.get(list).await.body.contains(&format!("You cannot use any plugins for {name} yet.")));
+    }
+}
+
+#[tokio::test]
+async fn an_inactive_module_does_not_change_sign_or_share() {
+    let desk = Desk::ready_with(&declaring(&["sign", "share"])).await;
+    desk.backend.active.store(false, SeqCst);
+    for (page, list, _) in PLACES {
+        let state = desk.state(workspaces());
+        let seen = send(state.clone(), "GET", list, "", None).await;
+        assert_eq!(seen.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(seen.body.contains("Plugins are paused.") && !seen.body.contains(PACKAGE));
+        assert_eq!(send(state, "GET", page, "", None).await.status, StatusCode::OK);
+    }
+}
+
+/// The module was never activated: after the first reply that says so, the entry goes away.
+#[tokio::test]
+async fn a_module_that_is_not_activated_removes_the_entry() {
+    struct NotActivated;
+    impl PluginForward for NotActivated {
+        fn forward(&self, _: Upstream) -> Result<Reply, ForwardError> {
+            Ok(Reply { status: 503, body: br#"{"version":2,"error":{"code":"module_not_activated"}}"#.to_vec() })
+        }
+    }
+    for (page, list, _) in PLACES {
+        let state = with_forward(Arc::new(NotActivated));
+        assert_eq!(send(state.clone(), "GET", list, "", None).await.status, StatusCode::NOT_FOUND);
+        let seen = send(state, "GET", page, "", None).await;
+        assert_eq!(seen.status, StatusCode::OK);
+        assert!(entry(&seen.body).is_none(), "{page}");
+        // Without plugin pages there is no entry either.
+        assert!(entry(&send(workspaces(), "GET", page, "", None).await.body).is_none(), "{page}");
+    }
+}
+
+#[tokio::test]
+async fn sign_and_share_do_not_wait_for_the_plugin_service() {
+    let desk = Desk::ready_with(&declaring(&["sign", "share"])).await;
+    let before = desk.wire.calls.lock().unwrap().len();
+    for (page, list, _) in PLACES {
+        let up = send(desk.state(workspaces()), "GET", page, "", None).await;
+        let down = send(with_forward(Arc::new(Down)), "GET", page, "", None).await;
+        assert_eq!((up.status, down.status), (StatusCode::OK, StatusCode::OK));
+        assert_eq!(up.body, down.body, "{page}");
+        let seen = send(with_forward(Arc::new(Down)), "GET", list, "", None).await;
+        assert_eq!(seen.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(seen.body.contains("The plugin service cannot be reached. Try again later."));
+    }
+    // To open Sign or Share makes no call to the plugin service, so a slow one cannot delay them.
+    assert_eq!(desk.wire.calls.lock().unwrap().len(), before);
+}
+
+/// The browser half (no Referer, no opener) is also in `scripts/test-workspace-browser.py`.
+#[tokio::test]
+async fn an_entry_sends_nothing_about_the_open_document() {
+    const DOCUMENT: &str = "synthetic-document-id";
+    let desk = Desk::ready_with(&declaring(&["sign", "share"])).await;
+    let record = Arc::new(Record(desk.wire.clone(), Mutex::default()));
+    let state = with_forward(record.clone());
+    for (page, list, name) in PLACES {
+        let body = send(state.clone(), "GET", page, "", None).await.body;
+        // One fixed link: no form, no script and no value from the page. The browser sends no Referer for it.
+        assert_eq!(
+            entry(&body).unwrap(),
+            format!(
+                "<p><a href=\"{list}\" target=\"_blank\" rel=\"noopener noreferrer\">Plugins for {name} (opens in a new tab)</a></p>\
+                 <p>Linchpin sends nothing from this page to a plugin.</p>"
+            )
+        );
+        // Even if a client sends the address of the open document, the app does not show it or pass it on.
+        for path in [list, PAGE] {
+            let request = Request::builder()
+                .uri(path)
+                .header(header::HOST, HOST)
+                .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+                .header(header::REFERER, format!("https://{HOST}{page}?draft={DOCUMENT}"));
+            let (status, body) = super::send(state.clone(), request.body(Body::empty()).unwrap()).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(!body.contains(DOCUMENT), "{path}");
+        }
+    }
+    let list = "Get /staff/v1/plugins [] ";
+    let view = "Get /staff/v1/plugins/firm.demo [] ";
+    assert_eq!(*record.1.lock().unwrap(), [list, view, list, view]);
+    // An action sends only what the staff member typed.
+    assert!(desk.backend.requests().is_empty());
+    assert_eq!(desk.submit(&FIND).await.status, StatusCode::OK);
+    assert_eq!(desk.backend.requests(), [json!({"version": 2, "operation": "demo.find", "inputs": {"query": PRIVATE}}).to_string()]);
+}
+
 #[path = "plugin_activation.rs"]
 mod activation;
 

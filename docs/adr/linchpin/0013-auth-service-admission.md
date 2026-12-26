@@ -43,6 +43,10 @@ answers fail closed: no write before commit, and no disclosure. A denied
 unknown to the caller; it does not undo the write. Auth installations get a stable random ID; the local firm
 key never identifies an issuer.
 
+**Note (2026-12-26):** [ADR 0028](0028-browser-only-staff-app.md) removed the native client and
+`POST /native/delegate`. The browser application now gets each delegated
+credential for the staff browser session.
+
 The contract defines the protocol, the Share operations and their limits.
 The AI service reuses the same protocol with its own audience and operation
 names and keeps its own resource policy.

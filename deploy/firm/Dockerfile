@@ -71,6 +71,17 @@ COPY --from=draft-build /target/release/linchpin-draft-service /opt/linchpin/bin
 USER 10001:10001
 ENTRYPOINT ["/opt/linchpin/bin/linchpin-draft-service"]
 
+# The backend of the CanLII plugin.
+FROM rust-build AS canlii-build
+RUN cargo build --locked --release -p linchpin-canlii-plugin
+
+FROM ${RUNTIME_IMAGE} AS canlii
+COPY LICENSE-MIT LICENSE-APACHE NOTICE /opt/linchpin/notices/
+COPY --from=rust-build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=canlii-build /target/release/linchpin-canlii-plugin /opt/linchpin/bin/linchpin-canlii-plugin
+USER 10001:10001
+ENTRYPOINT ["/opt/linchpin/bin/linchpin-canlii-plugin"]
+
 FROM build-tools AS share-build
 RUN cargo build --locked --release -p linchpin-share-server \
     && sh scripts/build-share-viewer.sh /out/share-viewer

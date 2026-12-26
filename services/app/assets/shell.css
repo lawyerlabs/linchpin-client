@@ -331,7 +331,7 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 /* One step at a time in the Share workspace. A published share has no setup left to change. */
 .product-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .product-preview > [role="status"]:not(:empty) { margin: 12px 24px 0; }
-#share-compose[data-step="result"] :is(.product-workspace, .product-strip, .product-panel-open, #share-task-meta) { display: none; }
+#share-compose[data-step="result"] :is(.product-workspace, .product-strip, .product-panel-open[aria-controls="share-workspace-body"], #share-task-meta) { display: none; }
 .product-panel h3 { margin: 16px 0 0; font-size: var(--type-label-size); }
 .list-table th > div { font-weight: 400; color: var(--text-muted); }
 .product-actions button[hidden], [data-sign-drop]:has(#sign-file[hidden]) { display: none; }

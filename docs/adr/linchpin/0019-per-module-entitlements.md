@@ -1,7 +1,8 @@
 # ADR 0019: Per-module entitlements
 
 **Status:** Accepted by the owner on 2026-12-20 for the design and contract
-decisions below. Not implemented. Implementation contracts, live issuance,
+decisions below. Partly built: `LM1` receipts and module checks exist. Redaction,
+batch conversion and the MCP gateway are not built. Implementation contracts, live issuance,
 payment, credential use and deployment remain separate approvals; this record
 authorizes no live issuance, payment, credential use or deployment.
 

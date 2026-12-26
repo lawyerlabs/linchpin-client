@@ -1,5 +1,7 @@
 # Standalone Sign foundation: reuse from PDF #105
 
+> **Historical (2026-12-26).** This record refers to native apps, which are removed ([ADR 0028](../../../docs/adr/linchpin/0028-browser-only-staff-app.md)). Staff use Linchpin in a browser.
+
 ## Branch and preservation boundary
 
 The owner requested `feat/esign-foundation` based on current `origin/dev`, not on the full PDF feature stack. Initial base: `b2178426bee40f001eddc78aa01c0042bf313338` (ADR 0008 merged). The #105 worktree/branch is not reset, rebased, edited, committed or claimed by this extraction. The separate main checkout's uncommitted PDF changes are also untouched.

@@ -2,7 +2,7 @@
 
 `linchpin-stack` installs a signed firm release in a Compose stack, and updates it. It runs on Linux and inside WSL. If an update fails, it restores the data and starts the previous release.
 
-> **Warning:** This is not yet a firm installation. No release with the plugin service and the Draft service is published. See [Limits](#limits).
+> **Warning:** This is not yet a firm installation. No release with the plugin service, the Draft service and the CanLII backend is published. See [Limits](#limits).
 
 ## What you need
 
@@ -43,7 +43,7 @@ After the installation, setup, `admin-link` and `backup` use the images of the i
 1. Copy `compose.release.yaml` to the stack folder.
 2. In `.env`, add `:compose.release.yaml` to the end of `COMPOSE_FILE`.
 
-3. Give each other service an image with a `sha256` digest. In the test stack, set `LINCHPIN_CANLII_IMAGE` in `.env`. To find the digest, run `docker image inspect --format '{{index .RepoDigests 0}}' <image>`.
+Each service that is not in the release must have an image with a `sha256` digest.
 
 > **Warning:** The release signature covers only the Linchpin services. You select the other images in the stack files.
 
@@ -109,8 +109,8 @@ If the power loss was during the first installation, `recover` restores the data
 ## Limits
 
 - The release comes from a file. The tool does not read the release feed.
-- The stack must have `auth`, `app`, `plugins` and `draft`.
-- The tool starts each service in the stack files, for example the CanLII backend. It updates only the Linchpin services.
+- The stack must have `auth`, `app`, `plugins`, `draft` and `canlii`.
+- The tool starts each service in the stack files, for example the proxy of the CanLII backend. It updates only the Linchpin services.
 - It does not use the Tailscale image of the release. It only downloads and checks it. The stack files pin the Tailscale image that runs.
 - Services can use only folders, `tmpfs` and Docker volumes in memory. A `tmpfs` cannot be in a mounted folder. The tool refuses other volumes, `secrets`, `configs` and each Compose service field that it does not know.
 - No data folder can be in another one, and no other mount can be inside a data folder. No service can use a file in `.release` or mount a folder that contains `.release`, for example the stack folder. Each file and folder that a service uses must exist.
@@ -133,7 +133,7 @@ python3 deploy/compose/tests/rehearse_release.py --signer /tmp/release-signer \
 To rehearse the guided setup, first build its images. The two Tailscale devices are synthetic.
 
 ```sh
-for role in app auth share init backup plugins draft; do
+for role in app auth share init backup plugins draft canlii; do
   docker build -f deploy/firm/Dockerfile --target $role -t local/linchpin-role/$role:guided .
 done
 python3 deploy/compose/tests/rehearse_guided_release.py --signer /tmp/release-signer \

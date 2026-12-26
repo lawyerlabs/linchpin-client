@@ -170,6 +170,9 @@ pending native codes in the same Auth transaction. This candidate is outside
 the combined branch. Its `/native/session` response identifies the user and
 device. It supplies neither an AI audience nor an operation-specific grant.
 
+**Note (2026-12-26):** [ADR 0028](../../../docs/adr/linchpin/0028-browser-only-staff-app.md)
+removed the native sign-in. The paragraph above is history.
+
 Before composing the services, Auth and AI owners need to agree on three
 points:
 

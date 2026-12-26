@@ -62,7 +62,7 @@ const REMOVE: Duration = Duration::from_secs(60);
 const COPY: Duration = Duration::from_secs(1800);
 
 /// The Compose services that run each image role. The Tailscale image has no service yet.
-const SERVICES: [(&str, &[&str]); 7] = [
+const SERVICES: [(&str, &[&str]); 8] = [
     ("app", &["app"]),
     ("auth", &["auth", "admin-link"]),
     ("share", &["share"]),
@@ -70,18 +70,22 @@ const SERVICES: [(&str, &[&str]); 7] = [
     ("backup", &["backup", "restore"]),
     ("plugins", &["plugins"]),
     ("draft", &["draft"]),
+    ("canlii", &["canlii"]),
 ];
 /// The guided setup has its own image. In the test stack, this service uses the image of `auth`.
 const INIT: &str = "init";
 /// These must be in the stack, and Compose must report them as healthy.
-const REQUIRED: [&str; 4] = ["app", "auth", "plugins", "draft"];
+const REQUIRED: [&str; 5] = ["app", "auth", "plugins", "draft", "canlii"];
 /// A firm can have a stack without Share. If the service is in the stack, it must also be healthy.
 const SHARE: &str = "share";
+/// The mail setting, which only `auth` can change. Its copy is separate from the copy of the auth data.
+const MAIL: (&str, &str) = ("auth", "/instance/mail");
 /// The data that a rollback restores. The Draft data includes the key of the documents, because
 /// they cannot be read without it.
-const DATA: [(&str, &str); 5] = [
+const DATA: [(&str, &str); 6] = [
     ("app", "/instance/app-state"),
     ("auth", "/instance/state"),
+    MAIL,
     (SHARE, "/instance/share-state"),
     ("plugins", "/instance/state"),
     ("draft", "/instance/state"),
@@ -106,13 +110,14 @@ exec /opt/linchpin/bin/share-server serve \
   --staff-config /instance/config/staff.json
 "#;
 /// Writable, but never copied: the vault key must not be beside the keys that it opens, and the
-/// other folder holds a plain-text key in memory.
-const NOT_COPIED: [(&str, &str); 2] = [("plugins", "/instance/vault-key"), ("plugins", "/instance/canlii-key")];
+/// other folders each hold the plain-text key of one plugin in memory.
+const NOT_COPIED: [(&str, &str); 3] = [("plugins", "/instance/vault-key"), ("plugins", "/instance/canlii-key"), ("plugins", "/instance/legalx-key")];
 
 /// The other Compose fields that a service can have. They change neither its program nor the place
 /// of its files. Each other field is refused, because it could do that.
-const HARMLESS: [&str; 18] = [
+const HARMLESS: [&str; 20] = [
     "cap_drop",
+    "cpus",
     "depends_on",
     "environment",
     "extra_hosts",
@@ -123,6 +128,7 @@ const HARMLESS: [&str; 18] = [
     "mem_limit",
     "network_mode",
     "networks",
+    "pids_limit",
     "ports",
     "profiles",
     "pull_policy",
@@ -943,6 +949,8 @@ struct KeyPlaces {
     draft: Option<DraftPlaces>,
     vault_key_file: Option<PathBuf>,
     canlii_key_mount: Option<PathBuf>,
+    #[serde(default)]
+    key_mounts: BTreeMap<String, PathBuf>,
 }
 
 /// The part of the Draft service configuration that says where the documents and their key are.
@@ -951,7 +959,8 @@ struct DraftState {
     state_dir: PathBuf,
 }
 
-/// The data that a rollback restores, as service names and folders on this computer.
+/// The data that a rollback restores, as names in the copy and folders on this computer. The name is
+/// the service, or `mail` for the mail setting.
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct Data {
     project: String,
@@ -1066,7 +1075,8 @@ impl Project {
     /// rollback would not restore it.
     fn data(&self) -> Result<Data, Error> {
         let mut folders = Vec::new();
-        for (name, _) in DATA {
+        // `auth` has two of these folders.
+        for (name, _) in DATA.into_iter().filter(|place| *place != MAIL) {
             for volume in self.services.get(name).map(|service| service.volumes.as_slice()).unwrap_or_default() {
                 let place = (name, volume.target.as_str());
                 // The service reads this mount in place of the file or folder that is copied.
@@ -1083,7 +1093,8 @@ impl Project {
                 // A Docker volume can be a part or a second name of other data.
                 let folder = if volume.kind == "bind" { Path::new(&volume.source).canonicalize().ok() } else { None };
                 let folder = folder.as_deref().and_then(Path::to_str).filter(|folder| !folder.contains(','));
-                folders.push((name.to_owned(), folder.ok_or(Error::Stack("the data of a service is not in a folder"))?.to_owned()));
+                let copy = if place == MAIL { "mail" } else { name };
+                folders.push((copy.to_owned(), folder.ok_or(Error::Stack("the data of a service is not in a folder"))?.to_owned()));
             }
         }
         let share = self.services.contains_key(SHARE).then_some(SHARE);
@@ -1121,7 +1132,7 @@ impl Project {
         Ok(())
     }
 
-    /// The vault key and the plain-text CanLII key must be outside the copied data, also when the
+    /// The vault key and each plain-text plugin key must be outside the copied data, also when the
     /// configuration gives them another place.
     fn check_key_places(&self, records: &Path) -> Result<(), Error> {
         let plugins = self.services.get("plugins").ok_or(Error::Stack("a Linchpin service is absent"))?;
@@ -1151,12 +1162,11 @@ impl Project {
         if !separate(&vault) {
             return Err(inside);
         }
-        match places.canlii_key_mount.as_deref() {
-            None => Ok(()),
-            Some(path) if separate(path) => Ok(()),
-            Some(path) => {
-                plugins.memory(path).and_then(|source| self.volumes.get(source)).filter(|volume| volume.is_memory()).map(|_| ()).ok_or(inside)
-            }
+        let in_memory = |path: &Path| plugins.memory(path).and_then(|source| self.volumes.get(source)).is_some_and(NamedVolume::is_memory);
+        if places.canlii_key_mount.iter().chain(places.key_mounts.values()).all(|path| separate(path) || in_memory(path)) {
+            Ok(())
+        } else {
+            Err(inside)
         }
     }
 }

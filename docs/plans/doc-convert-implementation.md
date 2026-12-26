@@ -1,5 +1,9 @@
 # Build plan: local document conversion (ADR 0020)
 
+**Note (2026-12-26):** The CLI is built (`apps/convert-cli`), with local OCR enabled in
+the build. Text below that says there is no implementation is history. This note does
+not claim that the OCR quality gates passed.
+
 Status: ready for the compatibility spike; no implementation yet. [ADR 0020](../adr/linchpin/0020-local-document-conversion.md) defines the proposed scope: free, offline, single-file PDF/DOCX/image to unredacted Markdown. Start each implementation branch from current `origin/dev` and target `dev`.
 
 **First usable slice:** convert a selectable-text PDF or DOCX from the CLI and get Markdown plus an unredacted warning. A scanned PDF without OCR must produce a clear non-success result. No GUI, embedded-image extraction, standalone image input (arrives with OCR in step 2), structured field extraction, redaction, identifier warnings, batch workflows, or entitlement changes in this build.

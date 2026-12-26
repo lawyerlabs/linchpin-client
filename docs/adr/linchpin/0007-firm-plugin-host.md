@@ -1,10 +1,11 @@
 # ADR 0007: Shared Linchpin workflows and firm-installed packages
 
-**Status:** Cross-product design accepted for an offline proof under #78. The firm package contract remains proposed pending separate disposition in #80.
+**Status:** Cross-product design accepted for an offline proof under #78. The firm package contract remains proposed pending separate disposition in #80. The
+plugin host of the External Plugins amendment is built and optional.
 
 **External Plugins amendment (lawyerlabs/linchpin-ops#64):** Operator approved on 2026-12-22. See the amendment at the end of this record.
 
-**Decision in #78.** Separate two questions: how Linchpin products invoke the same workflow, and how a firm installs and approves a package without rebuilding a host. The [confirmed product intent](../../intent/firm-managed-plugins.md) makes Sign the first cross-product case. A firm-installed intake form can prove package extensibility; it cannot prove that Sign works across hosts. The first cross-product proof uses a bundled test workflow and does not require post-build installation. #81 proves post-build installation separately with Intake.
+**Decision in #78.** Separate two questions: how Linchpin products invoke the same workflow, and how a firm installs and approves a package without rebuilding a host. The confirmed product intent (internal) makes Sign the first cross-product case. A firm-installed intake form can prove package extensibility; it cannot prove that Sign works across hosts. The first cross-product proof uses a bundled test workflow and does not require post-build installation. #81 proves post-build installation separately with Intake.
 
 ## Cross-product workflow boundary
 

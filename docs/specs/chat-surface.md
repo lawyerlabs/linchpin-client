@@ -1,5 +1,8 @@
 # Tech spec: firm-hosted staff chat surface
 
+**Note (2026-12-26):** An `answer-from-sources` API is merged. It is off by default,
+uses synthetic sources and has no screen. It is not the full surface described here.
+
 Status: **Proposed; design only.** Not authority to process client documents or deploy. The [chat intent](../intent/chat-surface.md) describes the desired product. [ADR 0004](../adr/linchpin/0004-shared-ai-workflow-api.md) and [ADR 0006](../adr/linchpin/0006-word-assistant-policy.md) currently govern narrower named workflows; a reviewed policy amendment is a release prerequisite. This spec does not amend either ADR. The [assistant port spec](ai-assistant-port.md) records a separate implementation proposal; resolve differences before adopting any of it.
 
 ## Outcome and scope

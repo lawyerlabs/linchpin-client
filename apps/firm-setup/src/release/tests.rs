@@ -207,7 +207,7 @@ fn v4_value() -> serde_json::Value {
     let mut value = v3_value();
     value["schema"] = 4.into();
     let mut images = value["images"].as_array().unwrap().clone();
-    for role in ["plugins", "draft"] {
+    for role in ["plugins", "draft", "canlii"] {
         images.push(serde_json::json!({"role": role, "reference": format!("ghcr.io/lawyerlabs/linchpin/{role}@sha256:{}", "a".repeat(64))}));
     }
     value["images"] = images.into();
@@ -485,7 +485,7 @@ fn v4_fixture_verifies_and_proposes_plugins_and_draft() {
     let raw = include_str!("../../../../linchpin/contracts/firm-apps/fixtures/release-v4-envelope.json");
     let release = verify(raw).unwrap();
     assert_eq!(release.manifest().release_id, "synthetic-stack-interop-v4");
-    assert_eq!(release.image_roles().len(), 8);
+    assert_eq!(release.image_roles().len(), 9);
     let artifact = deployment::propose_verified(&release, r"C:\FirmData", r"D:\FirmBackup").unwrap();
     for name in ["plugins", "draft"] {
         let service = artifact.services().iter().find(|s| s.name() == name).unwrap();
@@ -498,7 +498,7 @@ fn v4_fixture_verifies_and_proposes_plugins_and_draft() {
 }
 
 #[test]
-fn v4_requires_exact_eight_ordered_roles() {
+fn v4_requires_exact_nine_ordered_roles() {
     let base = v4_value();
     let ok = v4_envelope(&base.to_string());
     assert!(verify_configured_test(ok.as_bytes()).is_ok());
@@ -524,6 +524,9 @@ fn v4_requires_exact_eight_ordered_roles() {
     let mut v = base.clone();
     v["images"].as_array_mut().unwrap().swap(6, 7);
     invalid.push(v); // draft before plugins
+    let mut v = base.clone();
+    v["images"].as_array_mut().unwrap().swap(7, 8);
+    invalid.push(v); // canlii before draft
     for v in invalid {
         assert!(verify_configured_test(v4_envelope(&v.to_string()).as_bytes()).is_err(), "{v}");
     }

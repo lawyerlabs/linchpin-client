@@ -1,5 +1,7 @@
 # Native Sign development transport dependencies
 
+> **Historical (2026-12-26).** This record refers to native apps, which are removed ([ADR 0028](../adr/linchpin/0028-browser-only-staff-app.md)). Staff use Linchpin in a browser.
+
 The native submission client reuses locked dependencies already present in this
 workspace. The root lockfile change adds Sign's direct dependency references; no
 new package version is introduced by the offline workspace update. The existing

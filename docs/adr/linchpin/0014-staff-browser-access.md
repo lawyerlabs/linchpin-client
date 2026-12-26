@@ -37,6 +37,9 @@ online-first operation. Evidence below is from `linchpin-apps-dev` at
   audience-bound delegated token and check it through
   `/internal/v1/admission/check` (ADR 0013). Only native clients can get a
   delegated token (`POST /native/delegate`).
+
+  **Note (2026-12-26):** [ADR 0028](0028-browser-only-staff-app.md) removed this path.
+
 - Auth admission policy v1 admits only active firm administrators
   (`services/auth/src/store/admission.rs:434`).
 - Signing authenticates every caller with one shared
@@ -60,6 +63,9 @@ online-first operation. Evidence below is from `linchpin-apps-dev` at
    and accepts only tailnet peers. Path mounts (`--set-path`) form an
    explicit allowlist, each forwarding to a loopback service:
    - Auth browser and native paths.
+
+     **Note (2026-12-26):** The native paths are removed ([ADR 0028](0028-browser-only-staff-app.md)).
+
    - The staff web service (Decision 3) under `/app/`, including the web
      manifest and service worker.
 
@@ -174,7 +180,7 @@ online-first operation. Evidence below is from `linchpin-apps-dev` at
   shows the disconnected state; it never falls back to cached authority.
 - Revocation takes effect on the next protected request. An idle
   workspace locks when its recheck fails.
-- Desktop apps keep their native flows. The PWA does not replace them for
+- (Retired: [ADR 0028](0028-browser-only-staff-app.md).) Desktop apps keep their native flows. The PWA does not replace them for
   workflows outside the first browser release.
 - Signing and Share prerequisite changes belong to their owners and need
   their own issues.

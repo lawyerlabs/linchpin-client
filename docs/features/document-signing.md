@@ -1,6 +1,6 @@
 # Document signing
 
-Status: In development. Last updated 2026-12-21.
+Status: In development. Last updated 2026-12-26.
 
 ## What a customer can do
 
@@ -41,14 +41,15 @@ Status: In development. Last updated 2026-12-21.
 - **Sequential signing needs a paid Sign plan.** A sequential request with
   more than one signer is refused on other plans, and refused when the plan
   cannot be confirmed. Signers in any order are not limited this way.
-- **The browser preview is metadata only.** It shows "Preview metadata only —
-  PDF rendering is not available in this build".
+- **The browser shows the PDF pages.** Staff place fields on them.
 - **Placement is not yet verified as page-accurate.** Check field positions
   before sending.
 - **Browser sending is tested, not qualified.** Browser tests used synthetic
   documents, a test mail server and a stand-in for the signing service. They
   do not prove live delivery, signing or filing. The hosted signing service
-  still has to meet the lifecycle contract, and a staging run has not yet
+  still has to meet the lifecycle contract. Some checks ran on staging and
+  found faults ([notice name](../progress/sign-notice-name.md),
+  [token limit](../progress/sign-token-limit.md)). No staging run has
   qualified the full path.
 - **Filed records are not backed up yet.** The firm backup is not qualified,
   so a filed record lives only on the firm's server until then. The provider

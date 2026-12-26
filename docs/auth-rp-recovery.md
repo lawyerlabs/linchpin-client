@@ -80,9 +80,11 @@ administrator session can administer the new origin after an origin change.
    outcomes. Every new session queues its notice atomically; delivery failure
    retries independently, and sign-in success is not proof of mail delivery.
 
-The pilot rate limits still apply during migration: proxied clients share the
-proxy socket peer's 10/hour email/passkey-start budget and 160/hour subnet budget;
-email addresses also have their own issuance limits. Plan small rehearsals and
+The pilot rate limits still apply during migration: a 10/hour email/passkey-start
+budget for each client and a 160/hour subnet budget. With
+`"staff_proxy": "tailscale_serve"` (the guided setup sets it), the staff listener
+counts each tailnet device. Without it, all clients behind the proxy share one
+budget. Email addresses also have their own issuance limits. Plan small rehearsals and
 staged recovery, respect resend cooldowns, and do not clear counters to bypass
 these limits. Production delivery is not qualified by this procedure.
 

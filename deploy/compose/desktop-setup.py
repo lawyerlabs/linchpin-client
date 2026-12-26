@@ -35,6 +35,8 @@ SHARE_STATE = Path("/instance/share-state")
 PLUGINS = Path("/instance/plugins")
 PLUGINS_STATE = Path("/instance/plugins-state")
 DRAFT = Path("/instance/draft")
+# The CanLII backend reads the first, and its proxy the second. Both are parts of the plugin configuration, so a backup has them.
+CANLII, CANLII_TLS = "canlii", "canlii-tls"
 # The services write to these. Setup only makes them private.
 SERVICE_FOLDERS = tuple(Path("/instance") / name for name in ("plugins-vault-key", "draft-state", "draft-package"))
 UID, GID = (int(os.environ.get(name, 10001)) for name in ("RUN_UID", "RUN_GID"))
@@ -62,11 +64,11 @@ def openssl(directory, *arguments):
     subprocess.run(["openssl", *arguments], cwd=directory, check=True, stderr=subprocess.PIPE)
 
 
-def sign_certificate(directory, name, days):
-    """Make NAME-key.pem and NAME-cert.pem for a loopback listener, from the CA in this directory."""
+def sign_certificate(directory, name, days, host=None):
+    """Make NAME-key.pem and NAME-cert.pem for a loopback listener or a host, from the CA in this directory."""
     openssl(directory, "req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN=linchpin-{name}",
             "-keyout", f"{name}-key.pem", "-out", f"{name}.csr")
-    (directory / f"{name}.ext").write_text(f"subjectAltName=IP:{LOOPBACK}\n")
+    (directory / f"{name}.ext").write_text(f"subjectAltName={f'DNS:{host}' if host else f'IP:{LOOPBACK}'}\n")
     openssl(directory, "x509", "-req", "-in", f"{name}.csr", "-CA", "ca.pem", "-CAkey", "ca-key.pem",
             "-CAcreateserial", "-days", days, "-extfile", f"{name}.ext", "-out", f"{name}-cert.pem")
 
@@ -96,10 +98,10 @@ def prepare_tls():
         write(APP / "ca.pem", (paths / "ca.pem").read_bytes())
 
 
-def renew_certificate(directory, name):
+def renew_certificate(directory, name, host=None):
     """Replace a listener's certificate that is absent, for another address, or near its end."""
     in_90_days = str(int(time.time()) + 90 * 24 * 3600)
-    if subprocess.run(["openssl", "verify", "-CAfile", str(AUTH / "ca.pem"), "-verify_ip", LOOPBACK,
+    if subprocess.run(["openssl", "verify", "-CAfile", str(AUTH / "ca.pem"), *(["-verify_hostname", host] if host else ["-verify_ip", LOOPBACK]),
                        "-attime", in_90_days, str(directory / f"{name}-cert.pem")],
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
         return
@@ -107,7 +109,7 @@ def renew_certificate(directory, name):
         paths = Path(temporary)
         (paths / "ca.pem").write_bytes((AUTH / "ca.pem").read_bytes())
         (paths / "ca-key.pem").write_bytes((SETUP / "ca-key.pem").read_bytes())
-        sign_certificate(paths, name, "825")
+        sign_certificate(paths, name, "825", host)
         for file in ("ca.pem", f"{name}-key.pem", f"{name}-cert.pem"):
             write(directory / file, (paths / file).read_bytes())
 
@@ -127,9 +129,12 @@ def main():
         # Only its owner can manage the stack folder, and linchpin-stack reads the settings in it.
         sys.exit(f"In .env, set RUN_UID and RUN_GID to the user that owns this folder{f': {owner}' if owner else ', not to root'}.")
     for directory in (AUTH, MAIL, APP, APP_STATE, STATE, SETUP, SHARE, SHARE_STATE, PLUGINS, PLUGINS_STATE, DRAFT, *SERVICE_FOLDERS):
-        if directory.stat().st_uid == 0 and not any(directory.iterdir()):
-            directory.chmod(0o700)
-            os.chown(directory, UID, GID)
+        # If the stack started before setup, Docker made these folders in an empty one.
+        inner = [directory / name for name in (CANLII, CANLII_TLS) if directory == PLUGINS and (directory / name).is_dir()]
+        for folder in (*inner, directory):
+            if folder.stat().st_uid == 0 and all(path in inner for path in folder.iterdir()):
+                folder.chmod(0o700)
+                os.chown(folder, UID, GID)
     os.setgroups([])
     os.setgid(GID)
     os.setuid(UID)
@@ -277,7 +282,7 @@ def guide():
     print("\nSetup is complete. Start Linchpin with this command:\n  docker compose up -d")
     if configured:
         print("If Linchpin was already running, load the new settings:\n"
-              "  docker compose restart auth app share share-manage plugins draft")
+              "  docker compose restart auth app share share-manage plugins draft canlii canlii-proxy")
     link = subprocess.run([AUTH_SERVER, "bootstrap-link", "--config", str(auth_config)],
                           capture_output=True, text=True)
     if link.returncode == 0:
@@ -633,6 +638,12 @@ def configure_plugins():
     write(DRAFT / access.name, access.read_bytes())
     connection = {"auth_origin": AUTH_ORIGIN, "auth_ca_file": "/instance/config/ca.pem", "auth_installation_id": auth}
     management, staff, draft_staff = "linchpin:plugins:management", "linchpin:plugins:staff", "linchpin:draft:staff"
+    for name in (CANLII, CANLII_TLS):
+        (PLUGINS / name).mkdir(exist_ok=True)
+    token = PLUGINS / CANLII / "token"
+    if not token.is_file():
+        write(token, os.urandom(32).hex().encode())
+    renew_certificate(PLUGINS / CANLII_TLS, "canlii", "canlii-proxy")
     plugins_origin, draft_origin = f"http://{LOOPBACK}:8784", f"http://{LOOPBACK}:8785"
     path = PLUGINS / "plugins.json"
     # An operator can add a plugin backend here. Keep every setting that the file already has.
@@ -657,6 +668,12 @@ def configure_plugins():
     }
     if keys:
         wanted["receipt_keys"] = keys
+    if "firm.canlii" not in wanted["backends"]:
+        wanted["backends"] = {**wanted["backends"], "firm.canlii": {
+            "destination": "https://canlii-proxy:8443/v2/action",
+            "credential_file": f"/instance/config/{CANLII}/{token.name}",
+            "ca_file": "/instance/config/ca.pem"}}
+        wanted["canlii_key_mount"] = "/instance/canlii-key"
     draft_path = DRAFT / "draft.json"
     current_draft = json.loads(draft_path.read_text()) if draft_path.is_file() else {}
     wanted_draft = {

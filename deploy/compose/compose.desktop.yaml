@@ -15,7 +15,7 @@ x-tailscale-environment: &tailscale-environment
   TS_ACCEPT_DNS: "false"
   TS_SERVE_CONFIG: /etc/linchpin/serve.json
 
-x-share: &share
+x-program: &program
   user: "${RUN_UID:?set RUN_UID}:${RUN_GID:?set RUN_GID}"
   read_only: true
   init: true
@@ -23,6 +23,9 @@ x-share: &share
   security_opt: [no-new-privileges:true]
   tmpfs: [/tmp]
   restart: unless-stopped
+
+x-share: &share
+  <<: *program
   network_mode: service:net
 
 # Backup and restore. See DESKTOP.md. Both refuse to run while the stack runs. They are root,
@@ -69,6 +72,8 @@ services:
       share-recipients:
         ipv4_address: ${SHARE_NETWORK:-10.197.7}.2
         aliases: [share-recipients]
+      canlii-ingress:
+        ipv4_address: ${SHARE_NETWORK:-10.197.7}.18
 
   # The staff device. Only the firm's tailnet reaches it. Tailscale also passes each other port
   # of this device to 127.0.0.1, so the stack listens on 127.0.0.2 and serve.json is the only way in.
@@ -191,7 +196,65 @@ services:
       - ./data/plugins-state:/instance/state
       # The key of the saved plugin keys. It is never in a backup.
       - ./data/plugins-vault-key:/instance/vault-key
+      - canlii-key:/instance/canlii-key
       - ./data/draft-package:/instance/draft-package:ro
+
+  # The backend of the CanLII plugin. It does nothing until an administrator approves the plugin and
+  # saves the firm's CanLII key. It is not on the network of the other programs: it can reach only its proxy.
+  canlii:
+    <<: *program
+    image: ${LINCHPIN_RELEASE_CANLII_IMAGE:-${LINCHPIN_IMAGE}}
+    pull_policy: ${LINCHPIN_PULL_POLICY:-never}
+    networks:
+      canlii:
+        ipv4_address: ${SHARE_NETWORK:-10.197.7}.12
+    # The proxy sends this name to CanLII, and no other name.
+    extra_hosts: ["api.canlii.org:${SHARE_NETWORK:-10.197.7}.11"]
+    environment:
+      CANLII_LISTEN: 0.0.0.0:18444
+      CANLII_API_KEY_FILE: /run/plugin-keys/canlii
+      CANLII_BACKEND_TOKEN_FILE: /run/plugin-token/token
+    entrypoint: [/opt/linchpin/bin/linchpin-canlii-plugin]
+    cpus: 1
+    mem_limit: 256m
+    pids_limit: 64
+    healthcheck:
+      <<: *health
+      test: [CMD, bash, -c, "</dev/tcp/127.0.0.2/18444"]
+    volumes:
+      # Only the plugin service writes to this folder.
+      - canlii-key:/run/plugin-keys:ro
+      - ./data/plugins-config/canlii:/run/plugin-token:ro
+
+  canlii-proxy:
+    <<: *program
+    image: nginx@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+    networks:
+      canlii-egress: {}
+      canlii-ingress:
+        ipv4_address: ${SHARE_NETWORK:-10.197.7}.19
+      canlii:
+        ipv4_address: ${SHARE_NETWORK:-10.197.7}.11
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        until [ -s /instance/tls/canlii-cert.pem ]; do sleep 2; done
+        exec nginx -c /etc/canlii-proxy.conf -g "daemon off;"
+    cpus: 1
+    mem_limit: 256m
+    pids_limit: 64
+    # The backend refuses a request without its token. Thus 401 shows that the certificate, the proxy and the backend work.
+    healthcheck:
+      <<: *health
+      test:
+        - CMD-SHELL
+        - >-
+          curl -s -o /dev/null -w '%{http_code}' --max-time 2 --cacert /instance/tls/ca.pem
+          --resolve canlii-proxy:8443:127.0.0.2 https://canlii-proxy:8443/healthz | grep -qx 401
+    volumes:
+      - ./canlii-proxy.conf:/etc/canlii-proxy.conf:ro
+      - ./data/plugins-config/canlii-tls:/instance/tls:ro
 
   draft:
     <<: *share
@@ -308,6 +371,19 @@ services:
 networks:
   setup: {}
   share-egress: {}
+  canlii-egress: {}
+  # Only the CanLII backend and its proxy. These two networks use the same range setting as share-recipients.
+  canlii:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${SHARE_NETWORK:-10.197.7}.8/29
+  # Only the plugin service, which shares its network with the other programs, and the proxy.
+  canlii-ingress:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${SHARE_NETWORK:-10.197.7}.16/29
   # Only the public device and Share's recipient listener. If this range is already in use,
   # set SHARE_NETWORK in .env to the first three parts of a free one.
   share-recipients:
@@ -321,3 +397,6 @@ volumes:
   staff-socket: &socket
     driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,mode=0755"}
   share-socket: *socket
+  # The plain-text copy of the CanLII key. It is in memory only, and the plugin service writes it again at each start.
+  canlii-key:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,mode=0700,uid=${RUN_UID},gid=${RUN_GID}"}

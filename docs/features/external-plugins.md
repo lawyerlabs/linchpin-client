@@ -1,0 +1,36 @@
+# External Plugins
+
+Status: Built, not released. Last updated 2026-12-26.
+
+## What a customer can do
+
+- **Add an approved service to the staff workspace.** CanLII lookup is the
+  first plugin.
+- **Stay in control.** An administrator reviews and approves the exact version,
+  gives staff access, saves the service key, and can disable the plugin.
+- **See what is sent.** A plugin that changes something sends it only after the
+  staff member confirms the values.
+
+## Limits
+
+- **Needs activation.** It needs a licence and values from Linchpin. See
+  [the guided setup](../../deploy/compose/DESKTOP.md#use-external-plugins-and-draft).
+- **No plugin backend in the guided setup.** CanLII needs a separate service.
+- **Not proven live.** Tests used synthetic keys and a stand-in for CanLII.
+  There was no live CanLII call, and no test got a catalogue from a real server.
+
+## Records
+
+- ADR: [0007 Firm plugin host](../adr/linchpin/0007-firm-plugin-host.md),
+  [0019 Per-module licences](../adr/linchpin/0019-per-module-entitlements.md)
+- Progress: [full synthetic run](../progress/external-plugins-full-run.md),
+  [signed catalogue](../progress/2026-12-23-plugin-catalogue.md),
+  [guided setup](../progress/2026-12-24-guided-setup-plugins-draft.md)
+- Operations: [plugin key copies](../operations/plugin-key-copies.md)
+- Code: [plugin routes](../../services/app/src/router/plugins.rs),
+  [`ee/services/plugins`](../../ee/services/plugins/Cargo.toml)
+
+## Next
+
+1. Run CanLII with a real key, after approval.
+2. Ship External Plugins in a named release.
