@@ -509,6 +509,8 @@ impl Workspace {
         self.clear_accepted_document();
         *self.flow.borrow_mut() = Flow::default();
         self.set_mail(None);
+        // A fault of the earlier request must not stay beside the next one.
+        self.lifecycle.set_text_content(None);
         self.editor.set_hidden(false);
         self.unopened.set_hidden(true);
     }

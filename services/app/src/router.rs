@@ -66,7 +66,7 @@ mod plugin_pages;
 mod plugins;
 mod search;
 mod share_sent;
-mod sign;
+pub(crate) mod sign;
 
 /// Abstraction over session exchange so tests can inject a stub without
 /// calling the network.

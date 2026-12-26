@@ -164,7 +164,10 @@ All new code goes in `services/app/`, outside `ee/` (ADR 0024 decision 8).
    message body. An older record's `invitations` array reads as `invitation`
    entries; the store writes the new form on its next change.
 4. **Signer progress.** The submission holds the last hosted progress for each
-   slot (state, `signed_at`) and the time of the last successful check.
+   slot (state, `signed_at`) and the time of the last check that the hosted
+   service answered with a recipient list.
+5. **Fault.** The submission holds `recipients_mismatch` or `filing_failed`, and
+   the number of filing attempts that failed in a row. Older records have neither.
 
 ### Background poller
 
@@ -214,7 +217,7 @@ firm mail setting (`mail_file`, or the earlier `sign.mail`):
 |---|---|---|---|
 | Invitation (unchanged) | Signer | Snapshot subject and message, link, safety text | — |
 | Next-signer invitation | Signer N | Same as invitation | — |
-| Completed copy | Each signer, owner, sender if not owner | Title, firm (no line if the firm has no name), owner, completion time | Signed PDF, if the message fits the 16 MiB cap; otherwise a line telling the reader to ask the owner |
+| Completed copy | Each signer, owner, sender if not owner | Title, firm (no line if the firm has no name), owner, last signing time (no line if a signer's time is unknown) | Signed PDF, if the message fits the 16 MiB cap; otherwise a line telling the reader to ask the owner |
 | Owner notice | Owner | Title, which signer, what happened (declined, expired, cancelled) | — |
 
 Retry rules:
@@ -251,9 +254,11 @@ settings do not apply to them.
   a readable `meta.bin` does not exist. Filing again after a crash writes the
   same files and is safe.
 - `meta.bin` holds: request ID, owner, sender, title, signing order, each
-  signer's name and mailbox, completion time, filing time, and each artifact's
-  SHA-256. The completion time is the filing time. Each signer's `signed_at` is
-  empty.
+  signer's name, mailbox and `signed_at`, completion time, filing time, and
+  each artifact's SHA-256. `signed_at` is the time the hosted service reported.
+  `completed_at` is empty: the hosted service gives no completion time. A record
+  filed by an earlier version has the filing time in `completed_at` and no
+  `signed_at`. Linchpin does not rewrite it.
 - Limit: 16 MiB per artifact.
 - When `meta.bin` is written, the request moves to `filed`. The draft file stays.
 - No automatic expiry. A delete removes the directory and writes an audit line
@@ -318,8 +323,14 @@ same-origin, CSRF, `no-store` and body-limit rules:
 }
 ```
 
-`attention` is `null` or `hosted_unavailable`. The code is set when the last
-successful check is more than 30 minutes old.
+`attention` is `null` or one code. The Sign page shows plain text for each code,
+with the next step for staff.
+
+| Code | When it is set | When it clears |
+|---|---|---|
+| `recipients_mismatch` | The hosted recipient list differs from the Send snapshot | A later check matches |
+| `filing_failed` | 3 filing attempts in a row did not finish | The record is filed |
+| `hosted_unavailable` | No stored fault, and the last successful check is more than 30 minutes old | A check succeeds |
 
 ## Hosted API contract
 
@@ -377,8 +388,9 @@ send. The hosted service already validates and records them.
 | Hosted service down during a poll | Try again at the next cycle; keep the state; show `hosted_unavailable` after 30 minutes without a successful check |
 | Restart during a poll | Next poll repeats the read; ledger reservations stop repeat mail |
 | Restart between artifact writes | Filing runs again; same bytes; `meta.bin` last |
-| Artifact hash mismatch | Do not file; retry at the next poll |
-| Hosted recipient list differs from the snapshot | Send nothing; write a log line |
+| Artifact hash mismatch | Do not file; retry at the next poll; after 3 failed attempts show `filing_failed` |
+| Other filing failure (artifact read or record write) | The same as a hash mismatch |
+| Hosted recipient list differs from the snapshot | Send nothing; file nothing from this check; write a log line; show `recipients_mismatch`; refuse a manual invitation resend (`409 recipients_mismatch`) |
 | Mail server refuses | `failed`; poller retries an invitation up to 3 times |
 | Mail deadline passes | `uncertain`; staff decide |
 | Signer declines or link expires | Close; owner notice; no more invitations |
@@ -400,11 +412,10 @@ send. The hosted service already validates and records them.
 These items were approved and are not built (checked on 2026-12-26):
 
 - The sender who is not the owner does not get the owner notice.
-- The `recipients_mismatch` and `filing_failed` attention codes are not reported.
 - The poller does not back off after a hosted failure.
 - The draft record of a filed request is not removed.
-- The filed record has no destination and no artifact size. Each signer's
-  `signed_at` is empty, and the completion time is the filing time.
+- The filed record has no destination and no artifact size. It has no
+  completion time, because the hosted service does not report one.
 
 ## Testing
 

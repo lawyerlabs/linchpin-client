@@ -412,3 +412,4 @@ td.draft-actions form { display: inline-block; margin-inline-end: 8px; }
   #draft-fields .product-preview { height: auto; min-height: 100dvh; }
   #draft-canvas { min-height: 75dvh; }
 }
+#sign-lifecycle { white-space: pre-line; }

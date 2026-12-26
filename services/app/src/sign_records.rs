@@ -47,6 +47,15 @@ pub struct RecordMeta {
     pub artifact_sha256: HashMap<String, String>,
 }
 
+impl RecordMeta {
+    /// The latest signing time, only when the record has the time of every signer.
+    /// Records filed by an older version have none.
+    pub fn last_signed_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        let times = self.signers.iter().map(|s| chrono::DateTime::parse_from_rfc3339(s.signed_at.as_deref()?).ok());
+        times.collect::<Option<Vec<_>>>()?.into_iter().max().map(|t| t.with_timezone(&chrono::Utc))
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct SignerMeta {
     pub name: String,

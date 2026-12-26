@@ -162,12 +162,13 @@ pub struct CompletedCopy<'a> {
     /// Empty: the message has no firm line.
     pub firm_name: &'a str,
     pub owner_name: &'a str,
-    pub completed_at: chrono::DateTime<chrono::Utc>,
+    /// The last signer's signing time; `None` when unknown, and the message then has no time line.
+    pub last_signed_at: Option<chrono::DateTime<chrono::Utc>>,
     pub signed_pdf_bytes: Option<&'a [u8]>,
 }
 
 pub fn send_completed_copy(transport: &dyn MailTransport, copy: &CompletedCopy<'_>) -> DeliveryOutcome {
-    let CompletedCopy { to_name, to_mailbox, reply_to_mailbox, title, firm_name, owner_name, completed_at, signed_pdf_bytes } = copy;
+    let CompletedCopy { to_name, to_mailbox, reply_to_mailbox, title, firm_name, owner_name, last_signed_at, signed_pdf_bytes } = copy;
     if [*to_name, *title, *owner_name].iter().any(|v| v.trim().is_empty())
         || [*to_name, *title, *firm_name, *owner_name].iter().any(|v| v.chars().any(char::is_control))
     {
@@ -176,8 +177,8 @@ pub fn send_completed_copy(transport: &dyn MailTransport, copy: &CompletedCopy<'
     let firm_line = if firm_name.trim().is_empty() { String::new() } else { format!("Firm: {firm_name}\r\n") };
     let subject = format!("Signing complete: {title}");
     let fits = signed_pdf_bytes.is_some_and(|pdf| pdf.len().saturating_mul(4) / 3 + 4096 <= MAX_LARGE_MESSAGE_BYTES);
-    let mut body =
-        format!("{title} has been signed by all signers.\r\n\r\nCompleted: {}\r\n{firm_line}Owner: {owner_name}\r\n", completed_at.to_rfc3339());
+    let time_line = last_signed_at.map_or_else(String::new, |t| format!("Last signature: {}\r\n", t.to_rfc3339()));
+    let mut body = format!("{title} has been signed by all signers.\r\n\r\n{time_line}{firm_line}Owner: {owner_name}\r\n");
     if signed_pdf_bytes.is_some() && !fits {
         body.push_str("\r\nThe signed document is available from the owner.\r\n");
     }
@@ -407,7 +408,7 @@ mod tests {
             title: "Agreement",
             firm_name: "Firm",
             owner_name: OWNER,
-            completed_at: at,
+            last_signed_at: Some(at),
             signed_pdf_bytes: Some(b"%PDF-synthetic"),
         };
         assert_eq!(send_completed_copy(mail.as_ref(), &copy), DeliveryOutcome::Accepted);
@@ -433,7 +434,7 @@ mod tests {
             title: "Agreement",
             firm_name: "Firm",
             owner_name: OWNER,
-            completed_at: at,
+            last_signed_at: Some(at),
             signed_pdf_bytes: Some(&big),
         };
         assert_eq!(send_completed_copy(mail.as_ref(), &copy), DeliveryOutcome::Accepted);
