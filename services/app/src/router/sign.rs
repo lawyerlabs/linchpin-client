@@ -945,7 +945,7 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
         if a.sign.mail_on().is_none() {
             return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "firm_mail_unavailable"));
         }
-        match kind {
+        let again = match kind {
             InvitationBodyKind::Invitation => {
                 let slot = match slot {
                     crate::sign_drafts::LedgerSlot::Index(s) => s,
@@ -953,19 +953,21 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
                 };
                 let text = invitation_text(&a, &draft.package)?;
                 deliver_slot(&a, &id, &owner, &sub, &draft.package, (text.0.as_str(), text.1.as_str()), (slot, confirm_duplicate));
+                None
             }
-            InvitationBodyKind::CompletedCopy => {
-                deliver_completed_copy(&a, &id, &owner, &sub, slot);
-            }
-            InvitationBodyKind::OwnerNotice => {
-                deliver_owner_notice(&a, &id, &owner, &sub);
-            }
-        }
+            InvitationBodyKind::CompletedCopy => Some(deliver_completed_copy(&a, &id, &owner, &sub, slot)),
+            InvitationBodyKind::OwnerNotice => Some(deliver_owner_notice(&a, &id, &owner, &sub)),
+        };
         a.phase(&first, op, Phase::Disclosure, &sub.request_id, Some(&owner))?;
-        Ok(match kind {
-            InvitationBodyKind::Invitation => accepted(&a, &id),
-            _ => lifecycle_response(&a, &id, &sub),
-        })
+        let Some(again) = again else { return Ok(accepted(&a, &id)) };
+        // The page tells the person that the message went out only on a success status.
+        match again? {
+            DeliveryOutcome::Accepted => {}
+            DeliveryOutcome::Failed => return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "mail_failed")),
+            DeliveryOutcome::Uncertain => return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "mail_uncertain")),
+        }
+        let sub = a.store.submission(&id, &owner).map_err(store_error)?.unwrap_or(sub);
+        Ok(lifecycle_response(&a, &id, &sub))
     })
     .await
 }
@@ -991,12 +993,12 @@ fn reserve_or_retry(
     request_id: &str,
     kind: crate::sign_drafts::LedgerKind,
     slot: crate::sign_drafts::LedgerSlot,
-) -> bool {
-    let existing = a.store.read(id).ok().and_then(|d| d.submission).is_some_and(|s| s.ledger.iter().any(|e| e.kind == kind && e.slot == slot));
+) -> Result<(), Fault> {
+    let existing = a.store.submission(id, owner).map_err(store_error)?.is_some_and(|s| s.ledger.iter().any(|e| e.kind == kind && e.slot == slot));
     if existing {
-        a.store.increment_ledger_attempts(id, owner, request_id, kind, slot).is_ok()
+        a.store.retry_ledger_entry(id, owner, request_id, kind, slot).map_err(store_error)
     } else {
-        a.store.reserve_ledger_entry(id, owner, request_id, kind, slot).is_ok()
+        a.store.reserve_ledger_entry(id, owner, request_id, kind, slot).map_err(store_error)
     }
 }
 
@@ -1024,25 +1026,25 @@ fn finish_resend(
 }
 
 /// Resend one completed copy from the filed record, attaching the signed PDF.
-fn deliver_completed_copy(a: &Access, id: &str, owner: &str, sub: &Submission, slot: crate::sign_drafts::LedgerSlot) {
-    let Some(mail) = a.sign.mail_on() else { return };
-    let Some(snapshot) = &sub.snapshot else { return };
+fn deliver_completed_copy(
+    a: &Access,
+    id: &str,
+    owner: &str,
+    sub: &Submission,
+    slot: crate::sign_drafts::LedgerSlot,
+) -> Result<DeliveryOutcome, Fault> {
+    let mail = a.sign.mail_on().ok_or_else(|| failure(StatusCode::SERVICE_UNAVAILABLE, "firm_mail_unavailable"))?;
+    let snapshot = sub.snapshot.as_ref().ok_or_else(invalid)?;
     let (to_name, to_mailbox) = match slot {
         crate::sign_drafts::LedgerSlot::Index(i) => match snapshot.signers.get(usize::from(i)) {
             Some(s) => (s.name.as_str(), s.mailbox.as_str()),
-            None => return,
+            None => return Err(invalid()),
         },
         crate::sign_drafts::LedgerSlot::Owner => (snapshot.owner_name.as_str(), snapshot.owner_mailbox.as_str()),
         crate::sign_drafts::LedgerSlot::Sender => (snapshot.sender_name.as_str(), snapshot.sender_mailbox.as_str()),
     };
-    let store = match record_store(a) {
-        Ok(s) => s,
-        Err(_) => return,
-    };
-    let Ok(signed) = store.read_artifact(id, firm_sign::ArtifactKind::Signed) else { return };
-    if !reserve_or_retry(a, id, owner, &sub.request_id, crate::sign_drafts::LedgerKind::CompletedCopy, slot) {
-        return;
-    }
+    let signed = record_store(a)?.read_artifact(id, firm_sign::ArtifactKind::Signed).map_err(record_error)?;
+    reserve_or_retry(a, id, owner, &sub.request_id, crate::sign_drafts::LedgerKind::CompletedCopy, slot)?;
     let outcome = sign_mail::send_completed_copy(
         mail,
         &sign_mail::CompletedCopy {
@@ -1057,12 +1059,13 @@ fn deliver_completed_copy(a: &Access, id: &str, owner: &str, sub: &Submission, s
         },
     );
     finish_resend(a, id, owner, &sub.request_id, crate::sign_drafts::LedgerKind::CompletedCopy, slot, outcome);
+    Ok(outcome)
 }
 
 /// Resend the owner notice for a closed request.
-fn deliver_owner_notice(a: &Access, id: &str, owner: &str, sub: &Submission) {
-    let Some(mail) = a.sign.mail_on() else { return };
-    let Some(snapshot) = &sub.snapshot else { return };
+fn deliver_owner_notice(a: &Access, id: &str, owner: &str, sub: &Submission) -> Result<DeliveryOutcome, Fault> {
+    let mail = a.sign.mail_on().ok_or_else(|| failure(StatusCode::SERVICE_UNAVAILABLE, "firm_mail_unavailable"))?;
+    let snapshot = sub.snapshot.as_ref().ok_or_else(invalid)?;
     let event = match sub.status {
         SubmissionStatus::Declined => sign_mail::OwnerNoticeEvent::Declined,
         SubmissionStatus::Expired => sign_mail::OwnerNoticeEvent::Expired,
@@ -1070,12 +1073,11 @@ fn deliver_owner_notice(a: &Access, id: &str, owner: &str, sub: &Submission) {
     };
     let signer = sub.closing_signer();
     let slot = crate::sign_drafts::LedgerSlot::Index(0);
-    if !reserve_or_retry(a, id, owner, &sub.request_id, crate::sign_drafts::LedgerKind::OwnerNotice, slot) {
-        return;
-    }
+    reserve_or_retry(a, id, owner, &sub.request_id, crate::sign_drafts::LedgerKind::OwnerNotice, slot)?;
     let outcome =
         sign_mail::send_owner_notice(mail, &snapshot.owner_name, &snapshot.owner_mailbox, &snapshot.owner_mailbox, &snapshot.title, signer, event);
     finish_resend(a, id, owner, &sub.request_id, crate::sign_drafts::LedgerKind::OwnerNotice, slot, outcome);
+    Ok(outcome)
 }
 
 /// Deliver one slot through the ledger: reserve before the mail call, finish after.
@@ -1110,7 +1112,7 @@ fn deliver_slot(
         return;
     }
     let reserved = if existing.is_some() {
-        a.store.increment_ledger_attempts(id, owner, request, crate::sign_drafts::LedgerKind::Invitation, crate::sign_drafts::LedgerSlot::Index(slot))
+        a.store.retry_ledger_entry(id, owner, request, crate::sign_drafts::LedgerKind::Invitation, crate::sign_drafts::LedgerSlot::Index(slot))
     } else {
         a.store.reserve_ledger_entry(id, owner, request, crate::sign_drafts::LedgerKind::Invitation, crate::sign_drafts::LedgerSlot::Index(slot))
     };

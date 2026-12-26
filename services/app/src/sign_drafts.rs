@@ -605,13 +605,19 @@ impl DraftStore {
         })
     }
 
-    pub fn increment_ledger_attempts(&self, id: &str, owner: &str, request_id: &str, kind: LedgerKind, slot: LedgerSlot) -> Result<(), DraftError> {
-        self.ledger_mut(id, owner, request_id, slot, |sub, _now| {
+    /// Starts another attempt on an existing entry. A completed copy or an owner notice may start
+    /// again after any result; the result is empty until the new attempt finishes. A finished
+    /// invitation never starts again.
+    pub fn retry_ledger_entry(&self, id: &str, owner: &str, request_id: &str, kind: LedgerKind, slot: LedgerSlot) -> Result<(), DraftError> {
+        self.ledger_mut(id, owner, request_id, slot, |sub, now| {
             let entry = sub.ledger.iter_mut().find(|e| e.kind == kind && e.slot == slot).ok_or(DraftError::SubmissionConflict)?;
-            if entry.outcome.is_some() {
+            if kind == LedgerKind::Invitation && entry.outcome.is_some() {
                 return Err(DraftError::SubmissionConflict);
             }
             entry.attempts = entry.attempts.saturating_add(1);
+            entry.reserved_at = now;
+            entry.outcome = None;
+            entry.finished_at = None;
             Ok(())
         })
     }

@@ -226,6 +226,10 @@ Retry rules:
 - Staff may send a `failed` or `uncertain` message again from `/app/sign`.
   For `uncertain`, the page warns that the reader may get two copies, and the
   request must say `"confirm_duplicate": true`.
+- Staff may send a completed copy or an owner notice again after any result,
+  also `accepted`, with the same confirmation. The reply is a success only when
+  the mail server accepted the message. If not, it is 503 `mail_failed` or
+  `mail_uncertain`. An `accepted` invitation is never sent again.
 - No link, message body or PDF goes to a log, the ledger or a browser reply.
 
 The completed-copy template and owner-notice templates are English, with

@@ -58,6 +58,8 @@ class State:
         self.status = "draft"
         self.send_posts = 0
         self.status_gets = 0
+        self.filed = False
+        self.copy_posts = 0
 
     def meta(self):
         return {"id": DRAFT_ID, "revision": REVISION, "status": self.status}
@@ -124,6 +126,8 @@ def serve(module_dir, state, port=0):
                 state.status_gets += 1
                 if state.mode == "revoked":
                     return self.reply(401, {"error": "signed_out"})
+                if state.filed:
+                    return self.reply(200, {"status": "filed", "lifecycle": {"state": "filed", "signers": []}})
                 if state.status == "send_accepted":
                     return self.reply(200, {"status": state.status, "mail": "accepted"})
                 if state.status == "outcome_unknown":
@@ -158,6 +162,12 @@ def serve(module_dir, state, port=0):
                     self.connection.close()
                     return
                 return self.reply(200, {"status": "send_accepted", "mail": "accepted"})
+            if self.path == f"/app/sign/api/drafts/{DRAFT_ID}/invitations":
+                assert body == {"kind": "completed_copy", "slot": "owner", "confirm_duplicate": True}
+                state.copy_posts += 1
+                if state.copy_posts == 1:
+                    return self.reply(503, {"error": "mail_failed"})
+                return self.reply(200, {"status": "filed", "lifecycle": {"state": "filed", "signers": []}})
             self.reply(404, {"error": "not_found"})
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
@@ -319,6 +329,20 @@ def run_case(browser, module_dir, scenario, evidence, port=0):
             assert page.locator("#sign-viewer").is_hidden()
             assert page.locator("#sign-review").is_disabled()
             assert state.send_posts == 1
+            copy = page.locator("#sign-copy-resend")
+            assert copy.is_hidden(), "No filed record yet"
+            state.filed = True
+            page.locator("#sign-check").click()
+            copy.wait_for(state="visible")
+            page.once("dialog", lambda dialog: dialog.dismiss())
+            copy.click()
+            assert state.copy_posts == 0, "A copy was sent without confirmation"
+            page.on("dialog", lambda dialog: dialog.accept())
+            copy.click()
+            page.locator("#sign-status").get_by_text("The completed copy was not confirmed.", exact=False).wait_for()
+            copy.click()
+            page.locator("#sign-status").get_by_text("Completed copy sent again to the owner.").wait_for()
+            assert state.copy_posts == 2 and copy.is_visible()
             no_persistent_storage(page)
         if scenario == "unknown":
             open_draft(page, origin)
