@@ -28,6 +28,7 @@ class State:
     session = "first"
     signed_in = True
     broken_boot = False
+    plugin_requests = ()
     tools = False
 
 
@@ -37,7 +38,9 @@ TOOLS = ("<section class='tool-panel' id='tool-record' aria-label='Record' hidde
          "<button type='button' class='strip-toggle'></button><ul class='strip-app-tools'><li><button type='button' "
          "class='strip-button' aria-controls='tool-record'><span>Record</span></button></li></ul><div class='strip-item-tools'></div></aside>")
 ITEM = ("<div class='product-grid'><section class='product-preview'></section><section class='product-panel product-tools' "
-        "data-product-tabs='item'><h2>Tools</h2><details open data-product-tab><summary>Fields</summary>Kind</details></section></div>")
+        "data-product-tabs='item'><h2>Tools</h2><details open data-product-tab><summary>Fields</summary>Kind</details>"
+        "<details data-product-tab><summary>Plugins</summary><p><a href='/app/plugins?app=sign' target='_blank' "
+        "rel='noopener noreferrer'>Plugins for Sign (opens in a new tab)</a></p></details></section></div>")
 
 
 def render(path, state, query=""):
@@ -98,6 +101,9 @@ def serve(state):
                     if state.broken_boot:
                         return self.reply(503, "", "text/javascript")
                     return self.reply(200, f"document.getElementById('{app}-booted').textContent += 'booted';", "text/javascript")
+            if self.path.startswith("/app/plugins"):
+                state.plugin_requests += ((self.path, self.headers.get("Referer")),)
+                return self.reply(200, "<!doctype html><h1>Plugins for Sign</h1>")
             if self.path not in PLACES:
                 return self.reply(404, "")
             if not state.signed_in:
@@ -310,8 +316,49 @@ def right_strip(page, origin, state):
     assert not page.evaluate("window.sameDocument")
 
 
+def plugins_learn_nothing(page, origin, state):
+    state.tools = True
+    page.goto(origin + "/app/sign")
+    page.locator("#sign-note").fill("synthetic private note")
+    page.locator(".strip-item-tools").get_by_role("button", name="Plugins").press("Enter")
+    with page.expect_popup() as opened:
+        page.get_by_role("link", name="Plugins for Sign").press("Enter")
+    plugins = opened.value
+    plugins.get_by_role("heading", name="Plugins for Sign").wait_for()
+    # The plugin page gets no address and no window of the open item.
+    assert state.plugin_requests == (("/app/plugins?app=sign", None),), state.plugin_requests
+    assert plugins.evaluate("[document.referrer, window.opener, sessionStorage.length]") == ["", None, 0]
+    plugins.close()
+    assert page.locator("#sign-note").input_value() == "synthetic private note"
+
+
+def a_published_share_keeps_its_tools(page, origin, state):
+    state.tools = True
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.goto(origin + "/app/sign")
+    page.add_style_tag(url="/app/shell.css")
+    # The real script makes the openers. The page then gets the state of a published share.
+    page.evaluate("""() => {
+        const grid = document.querySelector('.product-grid'), tools = grid.querySelector('.product-panel-open');
+        const setup = tools.cloneNode(true);
+        setup.id = 'setup-opener';
+        setup.setAttribute('aria-controls', 'share-workspace-body');
+        tools.before(setup);
+        const share = document.createElement('div');
+        share.id = 'share-compose';
+        share.dataset.step = 'result';
+        grid.replaceWith(share);
+        share.append(grid);
+    }""")
+    assert page.locator("#setup-opener").is_hidden()
+    page.locator(".product-panel-open:not(#setup-opener)").click()
+    page.get_by_role("tab", name="Plugins").click()
+    assert page.get_by_role("link", name="Plugins for Sign").is_visible()
+
+
 CASES = [unfinished_work_is_visible, new_work_asks_first, each_start_page, search_keeps_work, ended_session_discards_work, lost_connection_shows_nothing,
-         other_forms_block_a_switch, failed_start_offers_a_new_tab, times_are_local, closed_rail_has_places, right_strip]
+         other_forms_block_a_switch, failed_start_offers_a_new_tab, times_are_local, closed_rail_has_places, right_strip,
+         plugins_learn_nothing, a_published_share_keeps_its_tools]
 
 
 def main():

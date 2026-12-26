@@ -51,7 +51,7 @@ The action and `/confirm` routes require it in the `Linchpin-Plugin-Revision` he
 ## Limits
 
 - A missing receipt gives `module_not_activated`. Staff pages answer "Page not found". The app hides navigation after an admin or staff reply reports this state. After an app restart the state is unknown, so the entry shows until a reply updates it. Other pages make no extra service calls. An expired or invalid receipt keeps the entry and shows "Plugins are paused".
-- Sign and Share do not have plugin entries yet. That is acceptance criterion 23.
+- The entries in Sign and Share (acceptance criterion 23) are in [2026-12-26-plugin-entries-sign-share.md](2026-12-26-plugin-entries-sign-share.md).
 
 ## Tests
 

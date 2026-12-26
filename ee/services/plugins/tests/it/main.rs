@@ -361,7 +361,10 @@ async fn switches_only_to_exact_approved_healthy_versions_and_persists_state() {
         .oneshot(Request::builder().uri(DISCOVER).header("authorization", format!("Bearer {STAFF_TOKEN}")).body(Body::empty()).unwrap())
         .await
         .unwrap();
-    assert_eq!(to_bytes(reply.into_body(), 1024).await.unwrap(), br#"{"packages":[{"label":"CanLII research","package":"firm.canlii"}]}"#[..]);
+    assert_eq!(
+        to_bytes(reply.into_body(), 1024).await.unwrap(),
+        br#"{"packages":[{"apps":["plugins"],"label":"CanLII research","package":"firm.canlii"}]}"#[..]
+    );
 }
 
 #[tokio::test]
@@ -1955,6 +1958,7 @@ async fn the_list_leaves_out_only_the_plugin_that_changed() {
     let fixtures: Value = serde_json::from_str(APPROVALS).unwrap();
     let mut other: Value = serde_json::from_str(fixtures["manifests"]["existing_read"].as_str().unwrap()).unwrap();
     other["id"] = json!("firm.other");
+    other["apps"] = json!(["share", "sign"]);
     let digest = f.call("POST", MANAGE, ADMIN, &other.to_string(), None).await.1["digest"].as_str().unwrap().to_owned();
     approval["package_id"] = json!("firm.other");
     approval["manifest_sha256"] = json!(digest);
@@ -1972,7 +1976,7 @@ async fn the_list_leaves_out_only_the_plugin_that_changed() {
         Ok(())
     }));
     let (status, body) = f.call("GET", DISCOVER, STAFF_TOKEN, "", None).await;
-    assert_eq!((status, body), (200, json!({"packages": [{"package": "firm.other", "label": "CanLII research"}]})));
+    assert_eq!((status, body), (200, json!({"packages": [{"package": "firm.other", "label": "CanLII research", "apps": ["share", "sign"]}]})));
 }
 
 #[tokio::test]

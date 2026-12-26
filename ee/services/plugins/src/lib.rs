@@ -20,6 +20,7 @@ use linchpin_plugin_contract::{
     Effect, Manifest, ManifestError,
     app::{AppManifest, AppPlugin, check_app_approval},
     approval::check_approval,
+    manifest::App,
     sha256_hex,
     wire::{Response, incomplete_outcome, parse_request, parse_response},
 };
@@ -553,11 +554,11 @@ impl Service {
         // One read checks all plugins again, so none can change while another is checked.
         let current = self.staff_list(&actor)?;
         shown.retain(|entry| current.contains(entry));
-        Ok(shown.into_iter().map(|(package, _, label)| json!({"package": package, "label": label})).collect())
+        Ok(shown.into_iter().map(|(package, _, label, apps)| json!({"package": package, "label": label, "apps": apps})).collect())
     }
 
-    /// The package, installed epoch and label of each plugin that this person can use now.
-    fn staff_list(&self, actor: &str) -> Outcome<Vec<(String, i64, String)>> {
+    /// The package, installed epoch, label and declared apps of each plugin that this person can use now.
+    fn staff_list(&self, actor: &str) -> Outcome<Vec<(String, i64, String, Vec<&'static str>)>> {
         self.boundary.require_active_module(ModuleId::ExternalPlugins)?;
         let installs = self.store.staff_installs(actor)?;
         Ok(installs
@@ -568,7 +569,8 @@ impl Service {
                 }
                 let manifest = self.approved(&package, &install.manifest, &install.approval).ok()?;
                 let label = manifest.label().to_owned();
-                Some((package, install.epoch, label))
+                let apps = manifest.apps().iter().copied().map(app_name).collect();
+                Some((package, install.epoch, label, apps))
             })
             .collect())
     }
@@ -768,4 +770,14 @@ struct Dispatch<'a> {
     actor: &'a str,
     install: &'a ActiveInstall,
     manifest: &'a Manifest,
+}
+
+/// The manifest's spelling of an app.
+fn app_name(app: App) -> &'static str {
+    match app {
+        App::Plugins => "plugins",
+        App::Sign => "sign",
+        App::Share => "share",
+        App::Draft => "draft",
+    }
 }
