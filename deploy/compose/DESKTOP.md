@@ -169,7 +169,23 @@ administrator activates them.
 Draft also needs its signed package. Put `manifest.json` and `manifest.sig` in
 `data/draft-package/`, then run `docker compose restart plugins`.
 
-A plugin backend, for example CanLII, is not in this setup.
+### Use the CanLII plugin
+
+The CanLII backend is in the stack. It can reach only `api.canlii.org`. No other
+plugin backend is in this setup.
+
+1. Get an API key from CanLII for your firm.
+2. In **Settings**, open **External Plugins** and select the CanLII plugin.
+3. Compare the destination with `https://canlii-proxy:8443/v2/action`. Then approve
+   the plugin.
+4. Save the CanLII key, enable the plugin, and give staff access to it.
+
+**Warning:** A search sends the words that staff type to CanLII. Do not type client
+information.
+
+An earlier setup gets the backend when you [update it](#update-an-earlier-setup). If
+Docker reports that a network range overlaps, see
+[Check the stack](#check-the-stack).
 
 ## What setup does
 

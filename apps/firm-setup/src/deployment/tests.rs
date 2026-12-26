@@ -69,7 +69,7 @@ fn host_roots_are_explicit_and_separate() {
 #[test]
 fn schema_4_roles_add_the_plugins_and_draft_services_and_mounts() {
     let mut images = images();
-    for role in ["plugins", "draft"] {
+    for role in ["plugins", "draft", "canlii"] {
         images.push(ImageInput { role, reference: format!("ghcr.io/lawyerlabs/linchpin/{role}@sha256:{}", "a".repeat(64)) });
     }
     let artifact = propose(&images, &IMAGE_ROLES_V4, r"C:\Linchpin\Data", r"D:\Backups").unwrap();

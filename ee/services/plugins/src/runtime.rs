@@ -15,6 +15,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+use ureq::tls::{PemItem, RootCerts, TlsConfig, parse_pem};
 use url::Url;
 
 #[derive(Deserialize)]
@@ -64,6 +65,9 @@ pub struct DraftConfig {
 struct BackendConfig {
     destination: String,
     credential_file: PathBuf,
+    /// The CA of a backend in the same stack. Without it, only public CAs are trusted.
+    #[serde(default)]
+    ca_file: Option<PathBuf>,
 }
 
 pub struct Runtime {
@@ -73,7 +77,12 @@ pub struct Runtime {
     draft_shipped: Option<(Vec<u8>, [u8; 64])>,
     draft_credential: Option<[u8; 32]>,
     draft_available: bool,
-    backends: BTreeMap<String, BackendConfig>,
+    backends: BTreeMap<String, Backend>,
+}
+
+struct Backend {
+    destination: String,
+    credential_file: PathBuf,
     http: ureq::Agent,
 }
 
@@ -145,14 +154,14 @@ impl Runtime {
                 Ok((id, key.try_into().map_err(|_| Failure::Invalid)?))
             })
             .collect::<Outcome<BTreeMap<String, [u8; 32]>>>()?;
-        let http = ureq::Agent::config_builder()
-            .proxy(None)
-            .max_redirects(0)
-            .https_only(true)
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(10)))
-            .build()
-            .into();
+        let backends = config
+            .backends
+            .into_iter()
+            .map(|(package, backend)| {
+                let http = agent(backend.ca_file.as_deref())?;
+                Ok((package, Backend { destination: backend.destination, credential_file: backend.credential_file, http }))
+            })
+            .collect::<Outcome<_>>()?;
         let draft_receipt = match draft_loaded {
             Some(l) => {
                 Some(crate::receipt::ReceiptFile::with_module(l.receipt_file, config.deployment_id.clone(), receipt_keys.clone(), ModuleId::Draft))
@@ -166,12 +175,11 @@ impl Runtime {
             draft_shipped,
             draft_credential,
             draft_available,
-            backends: config.backends,
-            http,
+            backends,
         })
     }
 
-    fn backend(&self, package: &str) -> Outcome<&BackendConfig> {
+    fn backend(&self, package: &str) -> Outcome<&Backend> {
         self.backends.get(package).ok_or(Failure::NotReady)
     }
 }
@@ -224,14 +232,14 @@ impl Boundary for Runtime {
         url.set_path("/healthz");
         let token = credential(&backend.credential_file)?;
         let result =
-            self.http.get(url.as_str()).header("authorization", format!("Bearer {}", token.expose())).call().map_err(|_| Failure::Unavailable)?;
+            backend.http.get(url.as_str()).header("authorization", format!("Bearer {}", token.expose())).call().map_err(|_| Failure::Unavailable)?;
         if result.status().as_u16() == 204 { Ok(()) } else { Err(Failure::NotReady) }
     }
 
     fn post(&self, package: &str, raw: &[u8]) -> Outcome<(u16, Vec<u8>)> {
         let backend = self.backend(package)?;
         let token = credential(&backend.credential_file)?;
-        let mut reply = self
+        let mut reply = backend
             .http
             .post(&backend.destination)
             .config()
@@ -256,6 +264,32 @@ impl Boundary for Runtime {
         }
         Ok((status, body))
     }
+}
+
+/// With a CA file, the agent trusts only the CAs in it.
+fn agent(ca_file: Option<&Path>) -> Outcome<ureq::Agent> {
+    let mut tls = TlsConfig::builder();
+    if let Some(path) = ca_file {
+        let certificates = parse_pem(read_text(path, WIRE_LIMIT)?.as_bytes())
+            .map(|item| match item {
+                Ok(PemItem::Certificate(certificate)) => Ok(certificate),
+                _ => Err(Failure::Invalid),
+            })
+            .collect::<Outcome<Vec<_>>>()?;
+        if certificates.is_empty() {
+            return Err(Failure::Invalid);
+        }
+        tls = tls.root_certs(RootCerts::new_with_certs(&certificates));
+    }
+    Ok(ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .https_only(true)
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(10)))
+        .tls_config(tls.build())
+        .build()
+        .into())
 }
 
 fn approved_url(raw: &str) -> Option<Url> {

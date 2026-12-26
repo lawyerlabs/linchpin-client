@@ -29,7 +29,7 @@ REPOSITORY = "127.0.0.1:5055/linchpin-synthetic"
 KEY_ID, SEED = "synthetic-b600306c", base64.b64encode(b"\x2a" * 32).decode()
 REGISTRY = "registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
 AUDIT = "auth-state/auth.db:audit_events"
-ROLES = ("app", "auth", "share", "init", "backup", "tailscale", "plugins", "draft")
+ROLES = ("app", "auth", "share", "init", "backup", "tailscale", "plugins", "draft", "canlii")
 
 
 def bad(role, file, program=None, state="/instance/state"):
@@ -51,7 +51,7 @@ def digest(value):
 
 class Rehearsal:
     """The test stack of dev-setup.py."""
-    services = ("app", "auth", "plugins", "draft")
+    services = ("app", "auth", "plugins", "draft", "canlii")
     folders = ("auth-state", "plugins-state", "draft-state")
     data_root = "."
     bad_updates = (bad("plugins", "plugins.db"), bad("draft", "key"))
@@ -191,11 +191,6 @@ class Rehearsal:
         environment = self.stack / ".env"
         environment.write_text(environment.read_text().replace(
             "COMPOSE_FILE=compose.yaml:compose.dev.yaml", "COMPOSE_FILE=compose.yaml:compose.dev.yaml:compose.release.yaml"))
-        # The signature does not cover the CanLII backend, so the tool accepts it only with a digest.
-        canlii = f"ghcr.io/lawyerlabs/linchpin-dev/canlii:{self.args.tag}"
-        run("docker", "pull", "--quiet", canlii)
-        with environment.open("a") as file:
-            print("LINCHPIN_CANLII_IMAGE=" + run("docker", "image", "inspect", "--format", "{{index .RepoDigests 0}}", canlii), file=file)
 
     def steps(self):
         print("Build and sign the releases")
