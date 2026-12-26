@@ -994,27 +994,33 @@ mod session_bridge {
     }
 
     #[test]
-    fn share_staff_requests_end_the_oldest_token_of_that_session_only() {
-        let mut w = world();
-        let session = browser_session(&mut w.store, "ada@example.invalid");
-        let other = browser_session(&mut w.store, "ada@example.invalid");
-        let others = w.store.session_delegate(&other, SHARE_STAFF_AUDIENCE).unwrap().delegated.token;
-        let first = w.store.session_delegate(&session, SHARE_STAFF_AUDIENCE).unwrap().delegated.token;
-        let svc = service(&mut w, SHARE_STAFF_AUDIENCE);
-        let check = |w: &mut W, token: &str| {
-            let mut request = req(token, "share.own.publish", Phase::Effect, "share", "synthetic-share", None);
-            request.audience = SHARE_STAFF_AUDIENCE.into();
-            decide(w, &svc, &request)
-        };
-        for _ in 0..31 {
-            w.store.session_delegate(&session, SHARE_STAFF_AUDIENCE).unwrap();
+    fn share_and_sign_staff_requests_end_the_oldest_token_of_that_session_only() {
+        for (audience, operation, kind) in
+            [(SHARE_STAFF_AUDIENCE, "share.own.publish", "share"), (SIGN_STAFF_AUDIENCE, "sign.submission.send", "sign_submission")]
+        {
+            let mut w = world();
+            let user = user_id(&w, "ada@example.invalid");
+            let owner = (audience == SIGN_STAFF_AUDIENCE).then_some(user.as_str());
+            let session = browser_session(&mut w.store, "ada@example.invalid");
+            let other = browser_session(&mut w.store, "ada@example.invalid");
+            let others = w.store.session_delegate(&other, audience).unwrap().delegated.token;
+            let first = w.store.session_delegate(&session, audience).unwrap().delegated.token;
+            let svc = service(&mut w, audience);
+            let check = |w: &mut W, token: &str| {
+                let mut request = req(token, operation, Phase::Effect, kind, "synthetic-target", owner);
+                request.audience = audience.into();
+                decide(w, &svc, &request)
+            };
+            for _ in 0..31 {
+                w.store.session_delegate(&session, audience).unwrap();
+            }
+            assert_eq!(check(&mut w, &first).decision, "allow", "{audience}");
+            w.store.session_delegate(&session, audience).unwrap();
+            denied(&check(&mut w, &first), DenyReason::NotAuthenticated);
+            assert_eq!(check(&mut w, &others).decision, "allow", "{audience}");
+            let live: i64 = raw(&w.data).query_row("SELECT COUNT(*) FROM delegated_tokens", [], |r| r.get(0)).unwrap();
+            assert_eq!(live, 33, "32 for the busy session and 1 for the other");
         }
-        assert_eq!(check(&mut w, &first).decision, "allow");
-        w.store.session_delegate(&session, SHARE_STAFF_AUDIENCE).unwrap();
-        denied(&check(&mut w, &first), DenyReason::NotAuthenticated);
-        assert_eq!(check(&mut w, &others).decision, "allow");
-        let live: i64 = raw(&w.data).query_row("SELECT COUNT(*) FROM delegated_tokens", [], |r| r.get(0)).unwrap();
-        assert_eq!(live, 33, "32 for the busy session and 1 for the other");
     }
 
     #[tokio::test]
