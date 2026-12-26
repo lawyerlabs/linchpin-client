@@ -371,3 +371,15 @@ fn email_can_be_turned_off_only_with_the_exact_word() {
         expect_malformed(run_with(serde_json::json!({ "email_delivery": value }), false));
     }
 }
+
+#[test]
+fn mail_file_replaces_email_delivery_and_never_joins_it() {
+    let mut value = base_value();
+    value.as_object_mut().unwrap().remove("email_delivery");
+    value["mail_file"] = "/var/lib/linchpin/mail/mail.json".into();
+    // Validation reads no file: the setting is read when the service starts.
+    assert!(run_raw(&value.to_string(), false).is_ok());
+    value["email_delivery"] = "disabled".into();
+    expect_invalid(run_raw(&value.to_string(), false), "set email_delivery or mail_file, not both");
+    expect_malformed(run_with(serde_json::json!({ "mail_file": null }), false));
+}

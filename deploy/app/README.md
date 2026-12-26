@@ -301,6 +301,11 @@ firm details. The guided Compose setup uses it for that purpose.
     offered; OAuth2 is not supported. A message with non-ASCII text is sent
     only to a server that offers 8BITMIME, and is refused otherwise.
 
+  To use the mail setting of Auth, set the top-level field `mail_file` instead of
+  `mail`. It is the absolute path of a private file that holds one of these two
+  forms, or `"disabled"`. The file has the same access rules as `password_file`.
+  The service does not start with both fields, or if it cannot read the file.
+
   With SMTP, a message counts as accepted only after the server replies to the
   end of the message. A refusal at any step is a failure. No reply after the
   message was sent is uncertain and is never resent automatically.

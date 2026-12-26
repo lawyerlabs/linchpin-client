@@ -20,6 +20,7 @@ fn state(bridge: Arc<dyn Exchange>, store: Option<Arc<FirmSettingsStore>>) -> Ap
         sign: None,
         licence: None,
         firm_settings: store,
+        mail: None,
         firm_reviews: Arc::default(),
         credential_checks: Default::default(),
         deployment_id: None,

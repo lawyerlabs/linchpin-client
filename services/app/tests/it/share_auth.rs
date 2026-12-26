@@ -145,6 +145,7 @@ fn world() -> World {
         sign: None,
         licence: None,
         firm_settings: None,
+        mail: None,
         firm_reviews: Arc::default(),
         credential_checks: Default::default(),
         deployment_id: None,

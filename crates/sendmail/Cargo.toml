@@ -16,6 +16,7 @@ path = "src/lib.rs"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
 serde = { workspace = true }
+serde_json = { workspace = true }
 zeroize = { workspace = true }
 
 # The sendmail-executable transport spawns the child in its own process group
@@ -29,7 +30,6 @@ craft-platform = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
-serde_json = { workspace = true }
 # Test-only certificates for the loopback SMTP stub (MIT OR Apache-2.0).
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 

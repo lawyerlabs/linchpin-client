@@ -302,7 +302,10 @@ fn check_config(args: &[std::ffi::OsString]) -> ExitCode {
 
 fn load_http_config(path: &Path, public_bind_override: bool) -> Result<(ValidatedConfig, Option<tokio_rustls::TlsAcceptor>), String> {
     let text = std::fs::read_to_string(path).map_err(|_| "cannot read the configuration file")?;
-    let validated = Config::from_json(&text).and_then(|config| config.validate(public_bind_override)).map_err(|error| error.to_string())?;
+    let mut validated = Config::from_json(&text).and_then(|config| config.validate(public_bind_override)).map_err(|error| error.to_string())?;
+    if let Some(path) = &validated.config.mail_file {
+        validated.config.email_delivery = Some(EmailSetting::load(Path::new(path)).map_err(|error| error.reason())?);
+    }
     let tls = validated.config.private_tls.as_ref().map(|paths| private_tls::load(paths, validated.bind.ip())).transpose()?;
     Ok((validated, tls))
 }
@@ -365,8 +368,9 @@ fn serve(args: &[std::ffi::OsString]) -> ExitCode {
     };
     // Reads the SMTP password file now, so a missing secret refuses the start.
     let transport: Option<Arc<dyn MailTransport>> = match &validated.config.email_delivery {
-        EmailSetting::Off(_) => None,
-        EmailSetting::Delivery(delivery) => match delivery.transport(SENDMAIL_TIMEOUT) {
+        None => return failure("the mail setting is missing"),
+        Some(EmailSetting::Off(_)) => None,
+        Some(EmailSetting::Delivery(delivery)) => match delivery.transport(SENDMAIL_TIMEOUT) {
             Ok(transport) => Some(Arc::from(transport)),
             Err(error) => return failure(error.reason()),
         },
