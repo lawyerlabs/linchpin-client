@@ -380,6 +380,21 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
     // The volume can contain a symbolic link to the plugin data.
     fixture.write("plugins-config/plugins.json", &KEYS.replace("/instance/canlii-key", "/instance/canlii-key/link"));
     refused(&fixture, Error::Stack(inside), true);
+    // The LegalX key can also be in a Docker volume in memory.
+    let both =
+        |legalx: &str| KEYS.replace("\"canlii_key_mount\"", &format!("\"key_mounts\": {{\"firm.legalx\": \"{legalx}\"}}, \"canlii_key_mount\""));
+    let volume = r#"{"type": "volume", "source": "canlii-key", "target": "/instance/canlii-key"}"#;
+    let legalx = project
+        .replace(volume, &format!(r#"{volume}, {{"type": "volume", "source": "legalx-key", "target": "/instance/legalx-key"}}"#))
+        .replace(end, &format!(r#""volumes": {{"legalx-key": {{"name": "test-stack_legalx-key", "driver_opts": {{{options}}}}}, "canlii-key""#));
+    fixture.write("fake.project.json", &legalx);
+    fixture.write("plugins-config/plugins.json", &both("/instance/legalx-key"));
+    fixture.stack.project(&fixture.stack.installed().unwrap().unwrap()).unwrap();
+    for place in ["/instance/state/plain", "/instance/legalx-key/link", "/tmp/legalx"] {
+        fixture.write("plugins-config/plugins.json", &both(place));
+        refused(&fixture, Error::Stack(inside), true);
+    }
+    fixture.write("fake.project.json", &project);
     fixture.write("plugins-config/plugins.json", KEYS);
     // Compose would use this older volume and ignore the options in the stack files.
     for found in [r#"[{"Driver": "local", "Options": null}]"#, r#"[{"Driver": "local", "Options": {"device": "/x", "o": "bind", "type": "none"}}]"#] {

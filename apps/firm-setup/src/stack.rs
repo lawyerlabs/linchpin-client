@@ -106,8 +106,8 @@ exec /opt/linchpin/bin/share-server serve \
   --staff-config /instance/config/staff.json
 "#;
 /// Writable, but never copied: the vault key must not be beside the keys that it opens, and the
-/// other folder holds a plain-text key in memory.
-const NOT_COPIED: [(&str, &str); 2] = [("plugins", "/instance/vault-key"), ("plugins", "/instance/canlii-key")];
+/// other folders each hold the plain-text key of one plugin in memory.
+const NOT_COPIED: [(&str, &str); 3] = [("plugins", "/instance/vault-key"), ("plugins", "/instance/canlii-key"), ("plugins", "/instance/legalx-key")];
 
 /// The other Compose fields that a service can have. They change neither its program nor the place
 /// of its files. Each other field is refused, because it could do that.
