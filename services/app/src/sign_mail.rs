@@ -274,6 +274,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pw = dir.path().join("pw");
         std::fs::write(&pw, "synthetic\n").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&pw, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         let smtp = |path: &str| {
             format!(
                 r#"{{"smtp":{{"host":"smtp.example.invalid","port":465,"tls":"implicit","username":"sign","password_file":"{path}","from":"sign@example.invalid"}}}}"#

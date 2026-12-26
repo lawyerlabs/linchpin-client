@@ -49,7 +49,9 @@ use std::sync::mpsc;
 #[cfg(unix)]
 use std::time::Instant;
 
+mod private_file;
 pub mod smtp;
+pub use private_file::read_private;
 pub use smtp::{SmtpConfig, SmtpTls};
 
 /// Delivery failure. `Display` is a fixed phrase that never quotes a
@@ -289,7 +291,7 @@ impl MailConfigError {
             Self::From => "mail smtp.from must be a plain address",
             Self::Credentials => "mail smtp.username and smtp.password_file must be set together",
             Self::RelativePasswordFile => "mail smtp.password_file must be an absolute path",
-            Self::PasswordFile => "mail smtp.password_file is missing, unreadable or empty",
+            Self::PasswordFile => "mail smtp.password_file is missing, unreadable, empty or not private to the service user",
             Self::Tls => "mail TLS client could not be built",
             Self::ExecutableUnsupported => "sendmail executable transport is unavailable on this platform",
         }

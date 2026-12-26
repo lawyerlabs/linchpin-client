@@ -78,7 +78,9 @@ provide network isolation, initialization or recovery.
   process limit above 1.
 - `auth`: pass `serve --config FILE` and any required admission options.
   Configure `email_delivery.smtp` for an SMTP relay. Mount its password as a
-  runtime file when authentication is required. Auth also supports a
+  runtime file when authentication is required. The image user (UID 10001) must
+  own the file, with mode 0600 or 0400. Do not use a link. Auth and the app
+  refuse a Docker secret with the default owner root and mode 0444. Auth also supports a
   sendmail-compatible executable supplied by the operator. Auth initialization
   and admission setup are separate from image startup.
 - `share`: the server and recipient viewer are built from the private
