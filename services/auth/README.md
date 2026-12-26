@@ -48,8 +48,8 @@ unsafe, no mail goes out, and queued notices and invitations wait. See the
 [ADR 0012 amendment](../../docs/adr/linchpin/0012-staff-sign-in-and-private-network.md#amendment-first-administrator-link-2026-12-23).
 
 An administrator can change the server in `mail_file` on the staff listener, at
-`/mail`. The change needs a passkey of that administrator and then a code that
-the new server delivers. Auth tells each active administrator through the earlier
+`/mail`. The change needs a passkey of that administrator, registered before
+the present sign-in, and then a code that the new server delivers. Auth tells each active administrator through the earlier
 server and records the change in the audit record. The password never goes into
 the database, a log or a page. Only STARTTLS and TLS are possible there, and Auth
 does not connect to its own computer or to link-local addresses. Auth needs write

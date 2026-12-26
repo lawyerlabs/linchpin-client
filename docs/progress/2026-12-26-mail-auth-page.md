@@ -11,6 +11,8 @@ Date: 2026-12-26. Ticket M5 of [one mail setting](../plans/one-mail-setting.md).
   is no database migration.
 - The passkey check is kept with the settings that it approves. Another session,
   other settings or a second use do not work.
+- The passkey must not be newer than the session. A stolen session can add a passkey,
+  but cannot use it here. A new sign-in is necessary, and Auth sends its notice.
 - If the passkey that approved the change is removed before the last step, the change
   stops.
 - The audit record gets `mail_test`, `mail_change_notice` and `mail_change`. If the

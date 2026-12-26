@@ -27,19 +27,20 @@ impl MailTransport for Sink {
     }
 }
 
-struct Authenticator(EcdsaKeyPair);
+/// A key and the byte that its credential ID repeats.
+struct Authenticator(EcdsaKeyPair, u8);
 
 impl Authenticator {
-    fn new() -> Self {
+    fn new(id: u8) -> Self {
         let rng = ring::rand::SystemRandom::new();
         let key = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
-        Self(EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, key.as_ref(), &rng).unwrap())
+        Self(EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, key.as_ref(), &rng).unwrap(), id)
     }
 
     fn register(&self, store: &mut Store, session: &Session) {
         let started = store.start_passkey_registration(&webauthn(), &session.token, &session.csrf).unwrap();
         let point = self.0.public_key().as_ref();
-        let answer = credential_for(&serde_json::from_str(&started.options).unwrap(), 1, &point[1..33], &point[33..]);
+        let answer = credential_for(&serde_json::from_str(&started.options).unwrap(), self.1, &point[1..33], &point[33..]);
         store.finish_passkey_registration(&webauthn(), RP_ID, &session.token, &session.csrf, &started.ceremony_id, &answer).unwrap();
     }
 
@@ -54,7 +55,7 @@ impl Authenticator {
         let mut signed = auth_data.clone();
         signed.extend(Sha256::digest(client.as_bytes()));
         let signature = self.0.sign(&ring::rand::SystemRandom::new(), &signed).unwrap();
-        let id = URL_SAFE_NO_PAD.encode([1u8; 16]);
+        let id = URL_SAFE_NO_PAD.encode([self.1; 16]);
         serde_json::json!({
             "id": id, "rawId": id, "type": "public-key", "clientExtensionResults": {},
             "response": {
@@ -148,7 +149,7 @@ fn world_with(setting: &str, sink: FakeSink) -> World {
     let mail_file = folder.join("mail.json");
     write(&mail_file, setting);
     let session = Session::new(&mut s.store, "ada@example.invalid");
-    let key = Authenticator::new();
+    let key = Authenticator::new(1);
     key.register(&mut s.store, &session);
     let firm = Arc::new(FirmMail::auth(MailSource::File(mail_file.clone())));
     let sink = Arc::new(sink);
@@ -363,7 +364,7 @@ async fn a_code_goes_out_only_after_a_verified_passkey_check_of_these_settings()
     let options = w.start("smtp.example.invalid").await;
     refused(&w.session, &w.key.assertion(&options, 1)).await;
     let options = w.start("smtp.example.invalid").await;
-    refused(&w.session, &Authenticator::new().assertion(&options, 5)).await;
+    refused(&w.session, &Authenticator::new(1).assertion(&options, 5)).await;
     assert_eq!(w.audit("mail_change", "rejected"), 2);
     // The check for one set of settings does not approve the next set.
     let first = w.key.assertion(&w.start("one.example.invalid").await, 5);
@@ -392,6 +393,32 @@ async fn a_code_goes_out_only_after_a_verified_passkey_check_of_these_settings()
     assert_eq!(w.finish(&w.session, &assertion).await.status, StatusCode::OK);
     assert_eq!(w.finish(&w.session, &assertion).await.status, StatusCode::BAD_REQUEST);
     assert_eq!(w.sink.deliveries().len(), 1);
+}
+
+/// A stolen session can add a passkey, but that passkey cannot approve a change.
+#[tokio::test]
+async fn a_passkey_that_is_newer_than_the_session_approves_nothing() {
+    let mut w = world("\"disabled\"");
+    w.s.clock.advance(1);
+    let added = Authenticator::new(2);
+    added.register(&mut w.s.store, &w.session);
+    let options = w.start("smtp.example.invalid").await;
+    let offered: Vec<_> = options["publicKey"]["allowCredentials"].as_array().unwrap().iter().map(|allowed| allowed["id"].clone()).collect();
+    assert_eq!(offered, [URL_SAFE_NO_PAD.encode([1u8; 16])]);
+    assert_eq!(w.finish(&w.session, &added.assertion(&options, 5)).await.status, StatusCode::BAD_REQUEST);
+
+    // Without the older passkey, the session has none that can approve.
+    let db = rusqlite::Connection::open(w.s.data.join("auth.db")).unwrap();
+    db.execute("UPDATE passkeys SET revoked = 1 WHERE created_at = ?1", [T0]).unwrap();
+    assert!(w.page("/mail", &w.session).await.body.contains("sign in again"));
+    assert_eq!(w.post(&w.session, "/mail/start", form("smtp.example.invalid")).await.status, StatusCode::CONFLICT);
+    assert!(w.sink.deliveries().is_empty());
+
+    // After a new sign-in, the passkey is older than the session.
+    w.session = Session::new(&mut w.s.store, "ada@example.invalid");
+    w.key = added;
+    let code = w.code("smtp.example.invalid").await;
+    assert_eq!(w.confirm(&code).await.status, StatusCode::OK);
 }
 
 #[tokio::test]

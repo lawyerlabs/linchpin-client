@@ -1,11 +1,13 @@
 //! Who can change the firm mail setting, and the record of it (ADR 0023
 //! amendment). A person who controls the mail server can read the sign-in codes
 //! of all staff, so each change needs a passkey as well as an administrator
-//! session. Each step authorizes the session again. The setting itself, with its
+//! session. The passkey must be older than the session: a person with a stolen
+//! session cannot approve a change with a passkey that they add to it. Each step
+//! authorizes the session again. The setting itself, with its
 //! password, never enters this database.
 
 use super::Store;
-use super::challenge::{consume_issuance, csrf_ct_eq, hmac_tag};
+use super::challenge::{consume_issuance, csrf_ct_eq, hmac_tag, sha256_hex};
 use super::membership::{ActorProof, authorize_admin_proof};
 use super::passkey::audit;
 use crate::error::AuthError;
@@ -39,8 +41,14 @@ impl Store {
         self.clock.now()
     }
 
+    /// Whether this session has a passkey that can approve a change.
+    pub fn has_mail_passkey(&mut self, token: &str, user_id: &str, rp_id: &str) -> Result<bool, AuthError> {
+        let tx = self.conn.transaction()?;
+        Ok(!approving_passkeys(&tx, &sha256_hex(token.as_bytes()), user_id, rp_id)?.is_empty())
+    }
+
     /// Starts the passkey check of one change. Only a live passkey of this
-    /// administrator can answer it, with user verification. The caller keeps the
+    /// administrator that is older than the session can answer it, with user verification. The caller keeps the
     /// returned state in memory, together with the settings that it approves. The
     /// last value is the id of the administrator.
     pub fn start_mail_check(
@@ -52,8 +60,9 @@ impl Store {
         let now = self.clock.now();
         let key = Zeroizing::new(self.hmac_key.clone());
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let session = session_id(&proof);
         let actor = authorize_admin_proof(&tx, &key, proof, now)?;
-        let passkeys: Vec<_> = live_passkeys(&tx, &actor, rp_id)?.into_iter().map(|(_, passkey)| passkey).collect();
+        let passkeys: Vec<_> = approving_passkeys(&tx, &session, &actor, rp_id)?.into_iter().map(|(_, passkey)| passkey).collect();
         if passkeys.is_empty() {
             return Err(AuthError::PasskeyRequired);
         }
@@ -85,6 +94,7 @@ impl Store {
         let now = self.clock.now();
         let key = Zeroizing::new(self.hmac_key.clone());
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let session = session_id(&proof);
         let id = authorize_admin_proof(&tx, &key, proof, now)?;
         let verified = serde_json::from_str::<PublicKeyCredential>(response)
             .ok()
@@ -93,7 +103,7 @@ impl Store {
         // The passkey can be removed while the browser asks for it.
         let mut used = None;
         if let Some(result) = &verified {
-            used = live_passkeys(&tx, &id, rp_id)?.into_iter().find(|(_, passkey)| passkey.cred_id() == result.cred_id());
+            used = approving_passkeys(&tx, &session, &id, rp_id)?.into_iter().find(|(_, passkey)| passkey.cred_id() == result.cred_id());
         }
         let (Some(result), Some((row, mut passkey))) = (verified, used) else {
             audit(&tx, now, "mail_change", "rejected", Some(&id), None, None)?;
@@ -182,10 +192,20 @@ pub(crate) fn outcome(succeeded: bool) -> &'static str {
     if succeeded { "succeeded" } else { "failed" }
 }
 
-/// The usable passkeys of one member under this RP ID, with their row ids.
-fn live_passkeys(tx: &Transaction<'_>, user_id: &str, rp_id: &str) -> Result<Vec<(String, Passkey)>, AuthError> {
-    let mut stmt = tx.prepare("SELECT id, passkey FROM passkeys WHERE user_id = ?1 AND rp_id = ?2 AND revoked = 0")?;
-    let rows = stmt.query_map(params![user_id, rp_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+fn session_id(proof: &ActorProof<'_>) -> String {
+    let (ActorProof::Browser { token, .. } | ActorProof::Service { session_token: token }) = proof;
+    sha256_hex(token.as_bytes())
+}
+
+/// The live passkeys of one member under this RP ID that are not newer than the
+/// session, with their row ids. The first-administrator link makes the passkey and
+/// the session at the same time.
+fn approving_passkeys(tx: &Transaction<'_>, session: &str, user_id: &str, rp_id: &str) -> Result<Vec<(String, Passkey)>, AuthError> {
+    let mut stmt = tx.prepare(
+        "SELECT id, passkey FROM passkeys WHERE user_id = ?1 AND rp_id = ?2 AND revoked = 0 \
+         AND created_at <= (SELECT created_at FROM sessions WHERE id = ?3)",
+    )?;
+    let rows = stmt.query_map(params![user_id, rp_id, session], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
     let rows = rows.collect::<Result<Vec<_>, _>>()?;
     Ok(rows.into_iter().filter_map(|(id, passkey)| Some((id, serde_json::from_str(&passkey).ok()?))).collect())
 }

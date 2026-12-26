@@ -97,7 +97,7 @@ pub(super) async fn page(browser: &Browser, headers: &HeaderMap) -> Response {
     let found = browser
         .store(move |s| {
             let Some(session) = s.authorize_session(&token)? else { return Ok(None) };
-            let has_passkey = s.list_passkeys_for(&session.user_id)?.iter().any(|passkey| passkey.rp_id == rp_id);
+            let has_passkey = s.has_mail_passkey(&token, &session.user_id, &rp_id)?;
             let new_server = mail_page.and_then(|page| match page.live(s.now()).get(&sha256_hex(token.as_bytes())) {
                 Some(Pending { step: Step::Code { .. }, change, .. }) => Some(change.host().to_owned()),
                 _ => None,
@@ -117,7 +117,9 @@ pub(super) async fn page(browser: &Browser, headers: &HeaderMap) -> Response {
     let content = match browser.mail_page.as_ref().and_then(|page| page.firm.editable()) {
         None => format!("<p>{OPERATOR}</p>"),
         Some(_) if !has_passkey => {
-            "<p>You need a passkey to change email. <a href=\"/passkeys\">Register a passkey</a>, then open this page again.</p>".to_owned()
+            "<p>To change email, you need a passkey that you registered before you signed in. <a href=\"/passkeys\">Register a passkey</a> \
+             if you have none. Then sign out, sign in again and open this page.</p>"
+                .to_owned()
         }
         Some(setting) => match new_server.filter(|_| headers.get("x-restart").is_none()) {
             Some(host) => code_form(&session.csrf_token, &host),
@@ -202,7 +204,7 @@ pub(super) async fn mutate(browser: &Browser, path: &str, headers: &HeaderMap, b
 fn refused(error: &AuthError) -> Response {
     match error {
         AuthError::NotAuthorized => StatusCode::FORBIDDEN.into_response(),
-        AuthError::PasskeyRequired => (StatusCode::CONFLICT, "Register a passkey first, then try again.").into_response(),
+        AuthError::PasskeyRequired => (StatusCode::CONFLICT, "Register a passkey, sign in again, then try again.").into_response(),
         AuthError::PasskeyRejected => (StatusCode::BAD_REQUEST, "The passkey check failed. Test the settings again.").into_response(),
         AuthError::ChallengeRejected => (StatusCode::BAD_REQUEST, REFUSED).into_response(),
         AuthError::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Try again later.").into_response(),
