@@ -2733,6 +2733,84 @@ mod sign_relay {
         assert!(reopened.1.contains(r#""status":"send_accepted""#), "{}", reopened.1);
     }
 
+    /// The page says that a message went out only on a success status, so the status must be true.
+    #[tokio::test]
+    async fn staff_send_a_finished_message_again_and_get_the_real_result() {
+        use crate::sign_poller::Stub;
+        use linchpin_app::{
+            firm_sign::{EnvelopeState, SignerStatus},
+            sign_drafts::{LedgerKind, LedgerOutcome},
+            sign_poller::poll_once,
+            sign_records::RecordStore,
+        };
+        use linchpin_sendmail::{FakeSink, MailError, MailTransport};
+        for (signer, state, name, kind, subject) in [
+            (
+                SignerStatus::Signed,
+                EnvelopeState::Completed,
+                "completed_copy",
+                LedgerKind::CompletedCopy,
+                "Subject: Signing complete: Synthetic Lease",
+            ),
+            (SignerStatus::Declined, EnvelopeState::Declined, "owner_notice", LedgerKind::OwnerNotice, "Subject: Signing update: Synthetic Lease"),
+        ] {
+            for (error, code) in [(MailError::Failed, "mail_failed"), (MailError::Timeout, "mail_uncertain")] {
+                let dir = sign_drafts::Dir::new();
+                let (mut app, _, firm) = mount(Err(FirmError::Unknown), &dir);
+                *firm.accept.lock().unwrap() = true;
+                let sink = Arc::new(FakeSink::failing(1, error));
+                let sign = Arc::get_mut(app.sign.as_mut().unwrap()).unwrap();
+                sign.mail = Some(sink.clone());
+                let store = sign.drafts.clone().unwrap();
+                sign.records = Some(Arc::new(RecordStore::new(store.records_dir(), store.clone())));
+                let package = serde_json::json!({"signing_order": "parallel", "title": "Synthetic Lease", "recipients": [{"name": "Signer One", "email": "signer1@example.invalid"}]});
+                let created = send(app.clone(), draft_call("POST", "", serde_json::json!({"pdf": "JVBERi0xLjQKJSVFT0YK", "package": package}))).await;
+                let d: serde_json::Value = serde_json::from_str(&created.1).unwrap();
+                let id = d["id"].as_str().unwrap();
+                let confirm = serde_json::json!({"revision": d["revision"], "destination_id": "synthetic-dest"});
+                assert_eq!(send(app.clone(), draft_call("POST", &format!("/{id}/send"), confirm)).await.0, StatusCode::OK);
+
+                // The background work finishes the request and sends each message once.
+                let hosted: Arc<dyn FirmForward> = Arc::new(Stub::new(vec![signer], state));
+                let first = Arc::new(FakeSink::new());
+                let mail: Arc<dyn MailTransport> = first.clone();
+                poll_once(&store, &hosted, &mail);
+                poll_once(&store, &hosted, &mail);
+                let sent_first = first.deliveries().len();
+                assert!(first.deliveries().iter().any(|m| m.0 == "owner@example.invalid" && m.1.contains(subject)), "{name}");
+
+                let slot = if name == "completed_copy" { serde_json::json!("owner") } else { serde_json::json!(0) };
+                let again = |confirmed: bool| {
+                    let body = serde_json::json!({"kind": name, "slot": slot, "confirm_duplicate": confirmed});
+                    send(app.clone(), draft_call("POST", &format!("/{id}/invitations"), body))
+                };
+                let entry = || {
+                    let ledger = store.read(id).unwrap().submission.unwrap().ledger;
+                    let e = ledger.into_iter().rfind(|e| e.kind == kind).unwrap();
+                    (e.attempts, e.outcome)
+                };
+                assert_eq!(entry(), (1, Some(LedgerOutcome::Accepted)));
+                assert_eq!(again(false).await, (StatusCode::CONFLICT, r#"{"error":"confirm_required"}"#.to_owned()));
+
+                assert_eq!(again(true).await, (StatusCode::SERVICE_UNAVAILABLE, format!(r#"{{"error":"{code}"}}"#)), "{name}");
+                assert!(sink.deliveries().is_empty());
+                let expected = if code == "mail_failed" { LedgerOutcome::Failed } else { LedgerOutcome::Uncertain };
+                assert_eq!(entry(), (2, Some(expected)));
+
+                let (status, body) = again(true).await;
+                assert_eq!(status, StatusCode::OK, "{name}: {body}");
+                let sent = sink.deliveries();
+                assert_eq!((sent.len(), sent[0].0.as_str()), (1, "owner@example.invalid"));
+                assert!(sent[0].1.contains(subject));
+                assert_eq!(entry(), (3, Some(LedgerOutcome::Accepted)));
+
+                // Only staff start another attempt.
+                poll_once(&store, &hosted, &mail);
+                assert_eq!(first.deliveries().len(), sent_first);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn malformed_post_reply_is_unknown_and_never_echoes_upstream_text() {
         for answer in [
