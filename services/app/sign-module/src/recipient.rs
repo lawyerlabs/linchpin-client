@@ -77,6 +77,13 @@ pub fn validate<'a>(name: &str, email: &str, mut existing: impl Iterator<Item = 
     Ok(())
 }
 
+/// Up to two letters that stand for a person beside their name: the first and the last word's.
+pub fn initials(name: &str) -> String {
+    let mut letters = name.split_whitespace().filter_map(|word| word.chars().find(|c| c.is_alphanumeric()));
+    let first = letters.next();
+    first.into_iter().chain(letters.next_back()).flat_map(char::to_uppercase).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,5 +141,13 @@ mod tests {
         assert_eq!(e, Err(RecipError::EmailDuplicate));
         assert!(!RecipError::EmailDuplicate.is_name());
         assert!(RecipError::NameTooLong.is_name());
+    }
+
+    #[test]
+    fn initials_are_the_first_and_last_words_letters() {
+        for (name, want) in [("Dana Whitfield", "DW"), ("jo", "J"), ("Ana de la (Cruz)", "AC"), ("\u{e9}lodie Roy", "\u{c9}R"), ("--", ""), ("", "")]
+        {
+            assert_eq!(initials(name), want, "{name}");
+        }
     }
 }

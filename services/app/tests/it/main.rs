@@ -550,11 +550,16 @@ async fn sign_configured_serves_workspace_and_module() {
     // #278: new element IDs the WASM module requires.
     for id in [
         "sign-overlay",
+        "sign-recip-open",
+        "sign-recip-form",
         "sign-recip-add",
+        "sign-recip-cancel",
         "sign-recip-list",
         "sign-field-kind",
         "sign-field-recip",
         "sign-field-add",
+        "sign-selected",
+        "sign-selected-recip",
         "sign-field-delete",
         "sign-pkg-title",
         "sign-pkg-message",

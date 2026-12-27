@@ -250,12 +250,13 @@ def run_case(browser, module_dir, scenario, evidence, port=0):
         # An empty title takes the PDF file name.
         assert page.locator("#sign-pkg-title").input_value() == "synthetic.pdf"
         page.locator("#sign-pkg-title").fill("Synthetic acceptance package")
+        page.locator("#sign-recip-open").click()
         page.locator("#sign-recip-name").fill("Synthetic signer")
         page.locator("#sign-recip-email").fill("signer@example.test")
         page.locator("#sign-recip-add").click()
         card = page.locator("#sign-recip-list li").first
         assert "0 fields assigned" in card.inner_text()
-        page.locator("#sign-field-add").click()
+        page.locator("#sign-field-add [data-kind=signature]").click()
         page.locator("#sign-overlay button[data-field-id]").wait_for()
         assert "1 field assigned" in card.inner_text()
         field = page.locator("#sign-overlay button[data-field-id]").first
@@ -603,14 +604,16 @@ def replace_case(browser, module_dir, port=0):
         assert state.draft is None and page.locator("#sign-reviewed").is_hidden()
         choose("two.pdf", synthetic_pdf(2))
         page.locator("#sign-page-label").get_by_text("Page 1 of 2").wait_for(timeout=30000)
+        page.locator("#sign-recip-open").click()
         page.locator("#sign-recip-name").fill("Synthetic signer")
         page.locator("#sign-recip-email").fill("signer@example.test")
         page.locator("#sign-recip-add").click()
         page.locator("#sign-next").click()
         page.locator("#sign-page-label").get_by_text("Page 2 of 2").wait_for()
-        page.locator("#sign-field-add").click()
-        page.locator("#sign-field-add").click()
+        page.locator("#sign-field-add [data-kind=signature]").click()
+        page.locator("#sign-field-add [data-kind=signature]").click()
         assert fields.count() == 2
+        recipients_and_selected_field(page, fields)
         choose("three.pdf", synthetic_pdf(3))
         status.get_by_text("The PDF was not replaced.").wait_for()
         assert asked == ["Replacing the PDF removes the 2 fields you placed. Replace it?"]
@@ -643,6 +646,50 @@ def replace_case(browser, module_dir, port=0):
         server.server_close()
         thread.join()
 
+
+def recipients_and_selected_field(page, fields):
+    """The recipient form opens on request, and the controls of a field show only while it is selected."""
+    focused = "e => e === document.activeElement"
+    opener, form = page.locator("#sign-recip-open"), page.locator("#sign-recip-form")
+    rows, selected = page.locator("#sign-recip-list li"), page.locator("#sign-selected")
+    assert form.is_hidden() and selected.is_visible()
+    # Cancel clears the form. Enter adds the person. Both put the focus back on the button.
+    opener.click()
+    assert page.locator("#sign-recip-name").evaluate(focused) and opener.is_hidden()
+    page.keyboard.type("Not this one")
+    page.locator("#sign-recip-cancel").click()
+    assert form.is_hidden() and opener.evaluate(focused) and rows.count() == 1
+    page.keyboard.press("Enter")
+    assert page.locator("#sign-recip-name").input_value() == ""
+    page.keyboard.type("Second Person")
+    page.keyboard.press("Enter")
+    assert form.is_visible() and page.locator("#sign-recip-error").is_visible() and page.locator("#sign-recip-email").evaluate(focused)
+    page.keyboard.type("second@example.test")
+    page.keyboard.press("Enter")
+    assert form.is_hidden() and opener.evaluate(focused) and rows.count() == 2
+    # The order buttons show only when people sign one at a time.
+    down = rows.first.get_by_role("button", name="Move down: Synthetic signer")
+    assert down.count() == 0
+    page.locator("#sign-pkg-order").select_option("sequential")
+    down.click()
+    assert "Second Person" in rows.first.inner_text() and "2 fields assigned" in rows.nth(1).inner_text()
+    assert rows.nth(1).get_by_role("button", name="Move up: Synthetic signer").evaluate(focused)
+    page.locator("#sign-pkg-order").select_option("parallel")
+    # A change in the selected area changes that field only. The recipient of new fields stays.
+    fields.last.click()
+    before = page.locator("#sign-field-recip").input_value()
+    page.locator("#sign-selected-recip").select_option(label="Second Person")
+    page.locator("#sign-field-kind").select_option("date")
+    assert sorted(fields.all_inner_texts()) == ["Date \u00b7 Second Person", "Signature \u00b7 Synthetic signer"]
+    assert page.locator("#sign-field-recip").input_value() == before
+    # Removing a person gives the fields to the one who is left, and nothing stays selected.
+    rows.first.get_by_role("button", name="Remove: Second Person").click()
+    assert rows.count() == 1 and selected.is_hidden() and fields.count() == 2
+    # Deleting the last field hides the area and puts the focus on a button that adds one.
+    page.locator("#sign-field-add [data-kind=initials]").click()
+    assert fields.count() == 3 and selected.is_visible()
+    page.locator("#sign-field-delete").click()
+    assert fields.count() == 2
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

@@ -45,14 +45,15 @@ textarea { width: 100%; min-height: 6rem; }
 .sign-error { color: var(--status-bad-fg); font-weight: 700; }
 
 /* Sign field buttons: absolute over canvas, labelled by kind text, bordered.
-   Colour is not the only signal: selected state also uses a dashed border and bold text. */
+   Colour is not the only signal: selected state also uses a dashed border and bold text.
+   The page is white in the dark scheme too, so these colours are fixed. */
 .sign-field {
     position: absolute;
     cursor: pointer;
-    background: var(--surface-page);
-    border: 2px solid var(--accent-border);
+    background: #e6effa;
+    border: 2px solid #2f6fb0;
     border-radius: var(--radius-control);
-    color: var(--accent-text);
+    color: #1d4e80;
     font: inherit;
     font-size: var(--type-caption-size);
     overflow: hidden;
@@ -65,13 +66,13 @@ textarea { width: 100%; min-height: 6rem; }
 }
 /* Sign overlay boxes are sized over the page raster; keep them out of the 44px control floor. */
 .sign-field { min-height: 0; touch-action: none; }
-.sign-field:focus-visible { outline-color: var(--line-focus); }
+.sign-field:focus-visible { outline-color: #2f6fb0; }
 .sign-field--selected {
-    background: var(--state-selected);
-    border: 3px dashed var(--accent-border);
-    color: var(--text-on-selected);
+    background: #d6e6f8;
+    border: 3px dashed #2f6fb0;
+    color: #143c66;
     font-weight: 700;
-    outline: 3px solid var(--line-focus);
+    outline: 3px solid #2f6fb0;
     outline-offset: 2px;
 }
 
@@ -143,11 +144,23 @@ textarea { width: 100%; min-height: 6rem; }
 .preview-navigator button[aria-pressed="true"] { background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
 #sign-page-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-block: 8px; }
 #sign-page-list button { max-width: 100%; width: 100%; }
-.sign-recip-card { padding: 4px 0; list-style: none; }
-.sign-recip-card strong, .sign-recip-meta { display: block; overflow-wrap: anywhere; }
-.sign-recip-meta { color: var(--text-muted); font-size: var(--type-caption-size); }
+/* A person: initials, name and email. The buttons go below when the panel has no room beside the name. */
+.avatar { display: grid; place-items: center; flex: none; width: 1.75rem; height: 1.75rem; border-radius: 50%; background: var(--soft); color: var(--text-normal); font-size: .6875rem; font-weight: 600; }
+.sign-recip-row { flex-wrap: wrap; gap: 0 10px; }
+.sign-recip-row > .grow { flex-basis: 7rem; }
+.sign-recip-row strong { display: block; font-weight: 500; }
+.row-actions { display: flex; margin-inline-start: auto; }
+.section-head { display: flex; align-items: center; justify-content: space-between; margin-top: 16px; }
+.product-panel .section-head > .section-name { margin: 0; }
+#sign-field-editor { padding-top: 12px; }
 #sign-page-numbers button[aria-pressed="true"] { background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
-#sign-recip-list { display: flex; flex-direction: column; gap: 8px; padding-inline-start: 0; }
+#sign-recip-form { margin-top: 8px; }
+#sign-recip-open { margin-inline-start: -8px; padding-inline: 8px; }
+#sign-recip-open + * + .sign-form-group { margin-top: 16px; }
+.sign-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px; margin: 0 0 8px; }
+#sign-page-numbers button { background: transparent; }
+/* The pressed number shows the page, and the task bar says it in words. A phone has only the words. */
+@media (min-width: 701px) { #sign-page-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 #sign-page-list canvas { display: block; max-width: 100%; max-height: 160px; width: auto; height: auto; margin: auto; }
 #sign-page-list small { display: block; font-weight: normal; }
@@ -253,7 +266,6 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
  .product-taskbar button { padding: 8px 4px; }
  .product-taskbar .product-actions { gap: 4px; }
  .product-preview-content, .page-grid .product-preview-content { padding: 12px 16px; }
- #sign-viewer > p { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 8px; }
  /* Previous, Next and the page list in Request setup reach every page. */
  #sign-page-numbers { display: none; }
  /* The rail becomes a bottom bar. Menu opens the full rail over the page. */

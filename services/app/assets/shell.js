@@ -439,19 +439,12 @@
     });
   }
   function signContext(root) {
-    var output = root.querySelector('#sign-tool-context');
-    if (!output) { return; }
+    var overlay = root.querySelector('#sign-overlay');
+    if (!overlay) { return; }
     var narrow = matchMedia(NARROW_QUERY);
     previewNavigator(root.querySelector('#sign-page-list'));
     var label = root.querySelector('#sign-page-label');
-    var overlay = root.querySelector('#sign-overlay');
     var title = root.querySelector('#sign-pkg-title');
-    function update() {
-      var selected = overlay.querySelector('.sign-field--selected');
-      var value = [title.value.trim() || 'Untitled request', label.textContent,
-                   selected ? selected.getAttribute('aria-label') || selected.textContent : 'No field selected'].filter(Boolean).join(' · ');
-      if (output.textContent !== value) { output.textContent = value; }
-    }
     var taskTitle = root.querySelector('#sign-task-title');
     var taskMeta = root.querySelector('#sign-task-meta');
     function updateTask() {
@@ -512,12 +505,6 @@
     }).observe(viewer, {attributes: true, attributeFilter: ['data-outcome']});
     updateEmpty();
     updateTask();
-    output.hidden = false;
-    title.addEventListener('input', update);
-    var changes = new MutationObserver(update);
-    changes.observe(label, {childList: true, characterData: true, subtree: true});
-    changes.observe(overlay, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'aria-label']});
-    update();
   }
   // Record belongs to the shell, not to a page, so a recording continues when the app changes.
   var endRecording;
