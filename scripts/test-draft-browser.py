@@ -18,6 +18,7 @@ runs the named parts.
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import html
 import io
 import json
@@ -32,7 +33,7 @@ import threading
 import time
 import traceback
 import urllib.request
-from xml.etree import ElementTree
+import xml.etree.ElementTree as ET
 import zipfile
 
 import pypdf
@@ -57,9 +58,10 @@ def free_port():
         return sock.getsockname()[1]
 
 
-def pump(source, target):
+def pump(source, target, count=lambda size: None):
     try:
         while data := source.recv(65536):
+            count(len(data))
             target.sendall(data)
     except OSError:
         pass
@@ -70,13 +72,15 @@ def pump(source, target):
             pass
 
 
-def serve_tls(port, app_port, folder):
-    """The session cookie needs HTTPS, and the app has only HTTP."""
+def serve_tls(port, app_port, folder, count):
+    """The session cookie needs HTTPS, and the app has only HTTP. Returns the hash of the public key of the certificate."""
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "1",
                     "-subj", f"/CN={HOST}", "-keyout", folder / "key", "-out", folder / "cert"], check=True, capture_output=True)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(folder / "cert", folder / "key")
     listener = socket.create_server(("127.0.0.1", port))
+    public = subprocess.run(["openssl", "x509", "-in", folder / "cert", "-pubkey", "-noout"], check=True, capture_output=True, text=True).stdout
+    key = base64.b64encode(hashlib.sha256(ssl.PEM_cert_to_DER_cert(public.replace("PUBLIC KEY", "CERTIFICATE"))).digest()).decode()
 
     def one(raw):
         try:
@@ -86,13 +90,14 @@ def serve_tls(port, app_port, folder):
             raw.close()
             return
         threading.Thread(target=pump, args=(client, app), daemon=True).start()
-        pump(app, client)
+        pump(app, client, count)
 
     def loop():
         while True:
             threading.Thread(target=one, args=(listener.accept()[0],), daemon=True).start()
 
     threading.Thread(target=loop, daemon=True).start()
+    return key
 
 
 def words(docx):
@@ -103,7 +108,7 @@ def words(docx):
 def tags(docx):
     """The tag and the text of each control that Draft made, in order."""
     with zipfile.ZipFile(io.BytesIO(docx)) as parts:
-        body = ElementTree.fromstring(parts.read("word/document.xml"))
+        body = ET.fromstring(parts.read("word/document.xml"))
     found = []
     for control in body.iter(W + "sdt"):
         tag = control.find(f"{W}sdtPr/{W}tag")
@@ -126,13 +131,38 @@ def without_marker(docx, tag):
     return out.getvalue()
 
 
+def locked(docx):
+    """The tag and the exact text of each locked part and field, in order."""
+    word = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    with zipfile.ZipFile(io.BytesIO(docx)) as package:
+        body = ET.fromstring(package.read("word/document.xml"))
+    found = []
+    for control in body.iter(word + "sdt"):
+        about, content = control.find(word + "sdtPr"), control.find(word + "sdtContent")
+        lock, tag = about.find(word + "lock"), about.find(word + "tag")
+        if lock is not None and lock.get(word + "val") in ("sdtContentLocked", "contentLocked"):
+            paragraphs = ["".join(text.text or "" for text in p.iter(word + "t")) for p in content.iter(word + "p")]
+            text = "\n".join(paragraphs) if paragraphs else "".join(text.text or "" for text in content.iter(word + "t"))
+            found.append((tag.get(word + "val") if tag is not None else "", text))
+    return found
+
+
 class Desk:
-    def __init__(self, browser, evidence, part, app_port):
-        self.browser, self.evidence, self.part, self.problems, self.addresses = browser, evidence, part, [], []
-        self.app_port = app_port
+    def __init__(self, playwright, options, evidence, part, app_port):
+        self.playwright, self.options, self.evidence, self.part, self.problems, self.addresses = playwright, options, evidence, part, [], []
+        self.app_port, self.notes = app_port, []
+        # The app sends this many bytes to the browser.
+        self.received = 0
+        self.browser = self.start()
         # A refused save answers 401 or 409, and the browser reports each one.
         self.refusals = {401, 409}
         self.document = None
+
+    def count(self, size):
+        self.received += size
+
+    def start(self):
+        return self.playwright.chromium.launch(**self.options)
 
     def world(self, change):
         """Changes the fakes behind the app (`serve_the_browser_test`)."""
@@ -201,9 +231,15 @@ def type_text(page, text):
     page.mouse.click(x, y)
     page.wait_for_timeout(500)
     page.keyboard.press("End")
+    page.evaluate("""() => {
+      window.testSawChange = false;
+      document.getElementById('wordcraft_canvas').addEventListener('wordcraft:dirty', (event) => { window.testSawChange ||= event.detail.dirty; });
+    }""")
     page.keyboard.type(f" {text}")
     until(page, lambda: text in editor_text(page), f"{text!r} is not in the editor", 20)
-    expect(page.locator("#draft-state")).to_contain_text("Not saved")
+    # The automatic save can save the text before this line runs.
+    until(page, lambda: page.evaluate("window.testSawChange || document.getElementById('draft-state').innerText.startsWith('Not saved')"),
+          "the page did not see the change")
 
 
 def save(page):
@@ -857,6 +893,221 @@ def keyboard(desk):
     expect(page.get_by_text("The item is recovered.")).to_be_visible()
 
 
+def closed(desk, first):
+    """The browser process stops during a save, two times. The last confirmed version opens each time."""
+    _, page = create(desk)
+    arrived = 0
+    for number in range(first, 20, 10):
+        type_text(page, f"CONFIRMED{number:02} ")
+        save(page)
+        type_text(page, f"LATER{number:02} ")
+        page.locator("#draft-save").click()
+        page.wait_for_timeout(number * 40)
+        try:
+            desk.browser.new_browser_cdp_session().send("Browser.crash")
+        except PlaywrightError:  # The browser stops before it can answer.
+            pass
+        desk.browser.close()
+        desk.browser = desk.start()
+        page = desk.context().new_page()
+        file = words(open_document(page))
+        editor_ready(page)
+        until(page, lambda: f"CONFIRMED{number:02}" in editor_text(page), f"run {number}: the confirmed text is not there")
+        for old in range(first, number + 1, 10):
+            assert f"CONFIRMED{old:02}" in file, f"run {number}: the text of run {old} is not in the file"
+        arrived += f"LATER{number:02}" in file
+    desk.notes.append(f"Stops {first * 40} and {(first + 10) * 40} ms after Save. The new save arrived {arrived} times.")
+
+
+def cached(desk):
+    """The second visit, after the browser stopped, gets the editor from the disk."""
+    with tempfile.TemporaryDirectory(prefix="draft-profile-") as profile:
+        sizes = []
+        # Chromium does not keep a file that comes with a certificate error. Here it trusts the certificate of the test.
+        options = dict(desk.options, args=[arg for arg in desk.options["args"] if arg != "--ignore-certificate-errors"]
+                       + [f"--ignore-certificate-errors-spki-list={desk.key}"])
+        for visit in range(2):
+            context = desk.playwright.chromium.launch_persistent_context(profile, viewport={"width": 1600, "height": 1000}, **options)
+            context.on("page", desk.watch)
+            desk.sign_in(context)
+            page = context.new_page()
+            if not visit:
+                page.goto(ORIGIN + "/app/draft")
+                fill_proceeding(page)
+                page.get_by_role("button", name="Save and start a document").click()
+                page.get_by_role("button", name="Continue", exact=True).click()
+                page.get_by_role("button", name="Review", exact=True).click()
+                page.get_by_role("button", name="Create document", exact=True).click()
+            else:
+                page.goto(ORIGIN + "/app/draft")
+                desk.received = 0
+                open_from_list(page)
+            editor_ready(page)
+            files = page.evaluate("performance.getEntriesByType('resource').filter((e) => e.name.includes('/app/draft/editor/')).map((e) => [e.name, e.transferSize])")
+            assert len(files) >= 2, files
+            sizes.append((desk.received, sum(size for _, size in files)))
+            page.wait_for_timeout(3000)  # Chromium writes a large file to the disk after the page has it.
+            context.close()
+        (first, _), (second, editor) = sizes
+        assert first > 20_000_000, f"the first visit got only {first} bytes"
+        assert editor == 0 and second < 2_000_000, f"the second visit got {editor} bytes of the editor and {second} bytes in all"
+        desk.notes.append(f"First visit: {first / 1e6:.1f} MB. Second visit: {second / 1e6:.2f} MB, and no editor file.")
+
+
+def key_time(page):
+    """The milliseconds from a key to the second frame after it."""
+    started = time.monotonic()
+    for _ in range(10):
+        page.keyboard.press("x")
+        page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    return (time.monotonic() - started) * 100
+
+
+def long(desk):
+    """A document of 100 pages opens, takes an edit, and is saved."""
+    context, page = create(desk)
+    docx = base64.b64decode(page.evaluate("""async (id) => {
+      const answer = await fetch('/app/draft/api/open', {method: 'POST', headers: {'Content-Type': 'application/json',
+        'X-Linchpin-Person': document.getElementById('draft-editor').dataset.person}, body: JSON.stringify({id, version: null, read_only: false})});
+      return (await answer.json()).docx;
+    }""", desk.document))
+    sentence = "The synthetic plaintiff states this synthetic fact, and it has no meaning in any real proceeding. "
+    more = "".join(f"<w:p><w:r><w:t>{number}. {sentence * 6}</w:t></w:r></w:p>" for number in range(1, 901))
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(docx)) as old, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as new:
+        for item in old.infolist():
+            data = old.read(item)
+            if item.filename == "word/document.xml":
+                head, mark, tail = data.decode().rpartition("<w:sectPr")
+                assert mark and tail.endswith("</w:sectPr></w:body></w:document>"), "the document does not end with its page settings"
+                data = (head + more + mark + tail).encode()
+            new.writestr(item, data)
+    status = page.evaluate("""async ([id, docx]) => (await fetch('/app/draft/api/save', {method: 'POST', headers: {'Content-Type': 'application/json',
+        'X-Linchpin-Person': document.getElementById('draft-editor').dataset.person}, body: JSON.stringify({id, revision: 1, kind: 'manual', docx, sources: []})})).status""",
+        [desk.document, base64.b64encode(out.getvalue()).decode()])
+    assert status == 200, status
+    editor_ready(page)
+    type_text(page, "MYWORDS")
+    short = key_time(page)
+    page.close()
+
+    page = context.new_page()
+    started = time.monotonic()
+    open_document(page)
+    editor_ready(page)
+    until(page, lambda: "Synthetic Plaintiff One Inc." in editor_text(page), "the long document does not open", 90)
+    opened = time.monotonic() - started
+    type_text(page, "LONGEDIT")
+    typed = key_time(page)
+    started = time.monotonic()
+    save(page)
+    saved = time.monotonic() - started
+    desk.shot(page, "opened")
+    with page.expect_download(timeout=120_000) as pdf:
+        page.locator(".draft-menu > summary").click()
+        page.get_by_role("button", name="Download PDF", exact=True).click()
+    pages = len(pypdf.PdfReader(pdf.value.path()).pages)
+    assert pages >= 100, f"the document has only {pages} pages"
+    file = open_document(page)
+    text = words(file)
+    assert "LONGEDIT" in text and "900. The synthetic plaintiff" in text, "the saved file does not have all its text"
+    assert len(file) <= 10 * 1024 * 1024
+    desk.notes.append(f"{pages} pages, {len(file) / 1e3:.0f} kB. Open: {opened:.1f} s. Each key: {typed:.0f} ms (short document: {short:.0f} ms). Save: {saved:.1f} s. Software graphics on a busy computer.")
+
+
+def locks_kept(desk, page, before):
+    """Each locked part and field is there with its exact text. The lawyer can add a copy of one, and Apply still works."""
+    canvas = page.locator("#wordcraft_canvas")
+    canvas.focus()
+    page.evaluate("window.wordcraft.execute('edit.goto', {paragraph: 1})")
+    page.keyboard.press("Enter")  # The editor permits a new paragraph above the locked heading.
+    page.keyboard.press("Enter")
+    until(page, lambda: "Not saved" in page.locator("#draft-state").inner_text(), "the keys changed nothing")
+    save(page)
+    after = iter(locked(open_document(page)))
+    for part in before:
+        assert part in after, f"this locked part changed: {part}"
+    editor_ready(page)
+    page.locator('[id="f-p.court_file_number"]').fill("SYN-0002")
+    page.locator("#draft-apply").click()
+    until(page, lambda: "SYN-0002" in editor_text(page) and "SYN-0001" not in editor_text(page), "Apply does not work after the edits", 60)
+
+
+def attack(page):
+    """Types, deletes, cuts and pastes at the caret, and on its line."""
+    for keys in ("X", "Backspace", "Delete", "Control+v", "Control+Delete", "Control+Backspace", "End Y Backspace Backspace",
+                 "Home Shift+End Z", "Home Shift+End Delete", "Home Shift+End Control+x", "Home Shift+End Control+v", "Enter"):
+        for key in keys.split():
+            page.keyboard.press(key)
+
+
+def locks(desk):
+    """Replace, and the keys on all the text. No locked part or field changes."""
+    context, page = create(desk)
+    context.grant_permissions(["clipboard-read", "clipboard-write"], origin=ORIGIN)
+    before = locked(open_document(page))
+    editor_ready(page)
+    assert len(before) > 10, before
+    box = page.locator("#wordcraft_canvas").bounding_box()
+    page.evaluate("navigator.clipboard.writeText('PASTED')")
+
+    # The same actions do change the text of the lawyer.
+    type_text(page, "MYWORDS")
+    page.keyboard.press("Control+v")
+    until(page, lambda: "MYWORDSPASTED" in editor_text(page), "the editor does not paste")
+    page.keyboard.press("Backspace")
+    until(page, lambda: "PASTED" not in editor_text(page), "the editor does not delete")
+
+    def replace(old, new):
+        page.evaluate("window.wordcraft.execute('edit.goto', {paragraph: 1})")
+        page.keyboard.press("Control+h")
+        page.wait_for_timeout(1000)
+        page.keyboard.press("Control+a")
+        page.keyboard.type(old)
+        page.keyboard.press("Tab")
+        page.keyboard.press("Control+a")
+        page.keyboard.type(new)
+        page.wait_for_timeout(500)
+        page.mouse.click(box["x"] + 722, box["y"] + 498)  # Replace All
+        page.wait_for_timeout(1500)
+        desk.shot(page, f"replace-{old.lower()}")
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(500)
+
+    replace("MYWORDS", "REPLACED")
+    until(page, lambda: "REPLACED" in editor_text(page), "the editor does not replace")
+    replace("Plaintiff", "CHANGED")
+    assert "CHANGED" not in editor_text(page)
+
+    for key in ("Delete", "Backspace", "Q", "Control+x", "Control+v"):
+        page.evaluate("window.wordcraft.execute('edit.goto', {paragraph: 1})")
+        page.keyboard.press("Control+a")
+        page.keyboard.press(key)
+    desk.shot(page, "after")
+    locks_kept(desk, page, before)
+
+
+def locks_by_paragraph(desk, first):
+    """The keys on each third paragraph and table cell. No locked part or field changes."""
+    context, page = create(desk)
+    context.grant_permissions(["clipboard-read", "clipboard-write"], origin=ORIGIN)
+    before = locked(open_document(page))
+    editor_ready(page)
+    page.evaluate("navigator.clipboard.writeText('PASTED')")
+    blocks = page.evaluate("async () => (await window.wordcraft.docInspect()).blocks.map((block) => block.type === 'table' ? block.rows * block.cols : 0)")
+    # From the last to the first, because an edit can add paragraphs. A cell has at most five paragraphs.
+    places = [(block, cell, down) for block, cells in enumerate(blocks, 1) for cell in range(cells or 1) for down in range(5 if cells else 1)]
+    page.locator("#wordcraft_canvas").focus()
+    for block, cell, down in places[::-1][first::3]:
+        page.evaluate("(paragraph) => window.wordcraft.execute('edit.goto', {paragraph})", block)
+        for key in ["Tab"] * cell + ["ArrowDown"] * down:
+            page.keyboard.press(key)
+        attack(page)
+    desk.shot(page, "after")
+    locks_kept(desk, page, before)
+    desk.notes.append(f"{len(places[::-1][first::3])} of {len(places)} places. {len(before)} locked parts and fields.")
+
+
 def stored(page):
     """All that the browser keeps for the app, as text."""
     return page.evaluate("""async () => {
@@ -883,7 +1134,7 @@ def stored(page):
 
 def nothing_stays(desk):
     """No client text, party, or ID is in browser storage, a cache or an address."""
-    private = re.compile(r"Synth[eé]ti|Defendant Ltd|SYN-0001|(?:FIRST|SECOND|THIRD)(?:EDIT|FAULT)|BOTEXT|ADATEXT|MYWORDS|" + (desk.document or "no-id"))
+    private = re.compile(r"Synth[eé]ti|Defendant Ltd|SYN-0001|(?:FIRST|SECOND|THIRD)(?:EDIT|FAULT)|BOTEXT|ADATEXT|MYWORDS|CONFIRMED|LATER|LONGEDIT|" + (desk.document or "no-id"))
     for context in desk.browser.contexts:
         for page in context.pages:
             if page.url.startswith(ORIGIN):
@@ -899,6 +1150,7 @@ def nothing_stays(desk):
 PARTS = {
     "people": people, "documents": documents, "disconnected": disconnected, "faults": faults, "keyboard": keyboard,
     "edit": edit, "outline": outline, "research": research, "restore": restore, "session": session, "conflict": conflict, "without-editor": without_editor,
+    "locks": locks, **{f"locks-{n + 1}": lambda desk, n=n: locks_by_paragraph(desk, n) for n in range(3)}, "long": long, "cached": cached, **{f"closed-{n + 1}": lambda desk, n=n: closed(desk, n) for n in range(10)},
     **{f"looks-{size[0]}": lambda desk, size=size: looks(desk, size) for size in SIZES},
 }
 
@@ -919,20 +1171,20 @@ def run(part, args):
                     break
                 except OSError:
                     time.sleep(0.1)
-            serve_tls(port, app_port, Path(folder))
             with sync_playwright() as playwright:
-                browser = playwright.chromium.launch(executable_path=args.chromium, args=[
+                options = {"executable_path": args.chromium, "args": [
                     "--no-sandbox", "--ignore-certificate-errors", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
-                    "--ignore-gpu-blocklist", f"--host-resolver-rules=MAP {HOST}:443 127.0.0.1:{port}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
-                desk = Desk(browser, args.evidence, part, app_port)
+                    "--ignore-gpu-blocklist", f"--host-resolver-rules=MAP {HOST}:443 127.0.0.1:{port}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]}
+                desk = Desk(playwright, options, args.evidence, part, app_port)
+                desk.key = serve_tls(port, app_port, Path(folder), desk.count)
                 try:
                     PARTS[part](desk)
                     nothing_stays(desk)
                 except Exception:
-                    for number, page in enumerate(page for context in browser.contexts for page in context.pages):
+                    for number, page in enumerate(page for context in desk.browser.contexts for page in context.pages):
                         desk.shot(page, f"failed-{number}")
                     raise
-                browser.close()
+                desk.browser.close()
             outside = [a for a in desk.addresses if not a.startswith((ORIGIN, "data:", "blob:"))]
             assert not outside, f"requests to other places: {outside}"
             refusals = "|".join(map(str, desk.refusals))
@@ -944,7 +1196,7 @@ def run(part, args):
         finally:
             app.kill()
             app.wait()
-    print(f"ok - {part} ({time.monotonic() - started:.0f} s)", flush=True)
+    print(f"ok - {part} ({time.monotonic() - started:.0f} s)", *desk.notes, sep="\n     ", flush=True)
     return None
 
 
