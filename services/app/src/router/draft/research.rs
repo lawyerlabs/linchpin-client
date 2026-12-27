@@ -7,6 +7,7 @@
 use super::super::html_escape;
 use super::super::plugin_pages::{Client, MAX_TEXT, Notice, Unread, Values, View, build_request, field_name, options_html, result_html};
 use super::super::plugins::alert;
+use super::super::ui::Button;
 use axum::http::StatusCode;
 use linchpin_plugin_contract::{
     Effect, Manifest,
@@ -82,7 +83,7 @@ fn plugin(view: &View, at: usize) -> String {
     let field = |id: &str, label: &str, control: &str| {
         let (key, name) = (format!("research-{at}-{}", html_escape(id)), html_escape(&field_name(id)));
         let control = control.replacen('>', &format!(" id=\"{key}\" data-research-field=\"{name}\">"), 1);
-        format!("<div class=\"draft-field\"><label for=\"{key}\">{}</label>{control}</div>", html_escape(label))
+        super::super::ui::field(&key, &html_escape(label), &control, "")
     };
     let mut labels: Vec<(&str, &str)> = Vec::new();
     let mut fields = String::new();
@@ -99,7 +100,6 @@ fn plugin(view: &View, at: usize) -> String {
             _ => {}
         }
     }
-    let disabled = if view.setup_required { " disabled" } else { "" };
     let buttons: String = searches(manifest)
         .map(|(label, action)| {
             let names: Vec<String> = labels
@@ -108,13 +108,9 @@ fn plugin(view: &View, at: usize) -> String {
                 .map(|(_, label)| format!("“{}”", html_escape(label)))
                 .collect();
             let names = if names.is_empty() { "no words".to_owned() } else { format!("only {}", names.join(" and ")) };
-            let action = html_escape(action.id());
-            format!(
-                "<p><button type=\"button\" data-research-run=\"{action}\" aria-describedby=\"research-{at}-to-{action}\"{disabled}>{}</button> \
-                 <span id=\"research-{at}-to-{action}\">Sends {names} to <code>{}</code>.</span></p>",
-                html_escape(label),
-                html_escape(&view.destination)
-            )
+            let note = format!("research-{at}-to-{}", action.id());
+            let run = Button::soft(label).attr("data-research-run", action.id()).attr("aria-describedby", &note).disabled(view.setup_required);
+            format!("<p>{run} <span id=\"{}\">Sends {names} to <code>{}</code>.</span></p>", html_escape(&note), html_escape(&view.destination))
         })
         .collect();
     let buttons =
@@ -208,14 +204,14 @@ fn citation<'a>(result: &'a WireResult, section: &Section, item: &'a Item) -> Op
 
 impl Citation<'_> {
     fn button(&self) -> String {
-        let text = html_escape(&self.text);
-        let seen = if self.unseen { format!("<br>Citation: {text}") } else { String::new() };
-        format!(
-            "{seen} <button type=\"button\" data-research-insert=\"{text}\" data-url=\"{}\" data-name=\"{}\" data-fetched=\"{}\" aria-label=\"Insert citation: {text}\">Insert citation</button>",
-            html_escape(self.url),
-            html_escape(self.name),
-            html_escape(self.fetched_at),
-        )
+        let seen = if self.unseen { format!("<br>Citation: {}", html_escape(&self.text)) } else { String::new() };
+        let button = Button::soft("Insert citation")
+            .attr("data-research-insert", &self.text)
+            .attr("data-url", self.url)
+            .attr("data-name", self.name)
+            .attr("data-fetched", self.fetched_at)
+            .named(&format!("Insert citation: {}", self.text));
+        format!("{seen} {button}")
     }
 }
 

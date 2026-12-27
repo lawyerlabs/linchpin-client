@@ -1,3 +1,4 @@
+use super::ui::{Button, Message, field};
 use super::{AppState, NOSNIFF, Shell, admin_gate, exact_origin, gate, html_escape, identity, navigation, page, session_tag};
 use axum::{
     Form, Router,
@@ -42,12 +43,19 @@ fn admin_recording_body(s: &AppState, notice: &str, message: &str) -> String {
     let form = if s.firm_settings.is_some() {
         format!(
             "<form method=\"post\" action=\"/app/admin/recording\" data-guard>\
-             <p><label for=\"recording-notice\">Recording notice</label><br>\
-             <textarea id=\"recording-notice\" name=\"notice\" rows=\"6\" maxlength=\"{}\" aria-describedby=\"recording-notice-help\">{}</textarea></p>\
-             <p id=\"recording-notice-help\">Staff see this text in Record, before they confirm that they have permission. The law on consent differs by place, so write what your firm requires. Leave it empty to show no firm text.</p>\
-             <p><button type=\"submit\">Save</button></p></form>",
-            crate::firm_settings::RECORDING_NOTICE_MAX_CHARS,
-            html_escape(notice)
+             {}\
+             <p>{save}</p></form>",
+            field(
+                "recording-notice",
+                "Recording notice",
+                &format!(
+                    "<textarea id=\"recording-notice\" name=\"notice\" rows=\"6\" maxlength=\"{}\" aria-describedby=\"recording-notice-help\">{}</textarea>",
+                    crate::firm_settings::RECORDING_NOTICE_MAX_CHARS,
+                    html_escape(notice)
+                ),
+                "<p id=\"recording-notice-help\" class=\"muted\">Staff see this text in Record, before they confirm that they have permission. The law on consent differs by place, so write what your firm requires. Leave it empty to show no firm text.</p>"
+            ),
+            save = Button::main("Save").submit()
         )
     } else {
         "<p>Firm settings are not configured, so the firm cannot add its own text.</p>".to_owned()
@@ -62,7 +70,7 @@ async fn admin_recording(State(s): State<AppState>, headers: HeaderMap) -> Respo
     };
     let body = match firm_notice(&s).await {
         Ok(notice) => admin_recording_body(&s, &notice.unwrap_or_default(), ""),
-        Err(()) => "<h1>Recording</h1><p role=\"alert\">Firm settings are unavailable. Try again later.</p>".to_owned(),
+        Err(()) => format!("<h1>Recording</h1>{message}", message = Message::warn("Firm settings are unavailable. Try again later.")),
     };
     navigation(
         page(StatusCode::OK, "Recording", "/app/admin/recording", &Shell::read(&s).await.signed_in(&token), &body),
@@ -88,13 +96,11 @@ async fn save_notice(State(s): State<AppState>, headers: HeaderMap, Form(form): 
     let typed = form.notice.clone();
     let saved = tokio::task::spawn_blocking(move || store.set_recording_notice(&form.notice, &user_id)).await;
     let (status, notice, message) = match saved {
-        Ok(Ok(settings)) => {
-            (StatusCode::OK, settings.recording_notice.unwrap_or_default(), "<p role=\"status\">Recording notice saved.</p>".to_owned())
-        }
+        Ok(Ok(settings)) => (StatusCode::OK, settings.recording_notice.unwrap_or_default(), Message::good("Recording notice saved.").to_string()),
         Ok(Err(crate::firm_settings::SettingsError::Invalid(why))) => {
-            (StatusCode::UNPROCESSABLE_ENTITY, typed, format!("<p role=\"alert\">{}</p>", html_escape(why)))
+            (StatusCode::UNPROCESSABLE_ENTITY, typed, Message::bad(&html_escape(why)).to_string())
         }
-        _ => (StatusCode::SERVICE_UNAVAILABLE, typed, "<p role=\"alert\">The notice was not saved. Try again.</p>".to_owned()),
+        _ => (StatusCode::SERVICE_UNAVAILABLE, typed, Message::bad("The notice was not saved. Try again.").to_string()),
     };
     page(status, "Recording", "/app/admin/recording", &Shell::read(&s).await.signed_in(&token), &admin_recording_body(&s, &notice, &message))
 }
@@ -119,7 +125,7 @@ pub(super) async fn settings_section(s: &AppState, user_id: String) -> String {
     let Some(capture) = s.capture.clone() else { return String::new() };
     let days = tokio::task::spawn_blocking(move || capture.session(&user_id)?.retention_days()).await;
     let Ok(Ok(days)) = days else {
-        return "<h2>My recordings</h2><p role=\"alert\">Your recording setting is unavailable. Try again later.</p>".to_owned();
+        return format!("<h2>My recordings</h2>{message}", message = Message::warn("Your recording setting is unavailable. Try again later."));
     };
     // A value set through the API may not be one of the choices; keep it visible.
     let other = if RETENTION.iter().any(|(choice, _)| *choice == days) {
@@ -133,9 +139,15 @@ pub(super) async fn settings_section(s: &AppState, user_id: String) -> String {
         .collect();
     format!(
         "<h2 id=\"recordings\">My recordings</h2><form method=\"post\" action=\"/app/settings/recordings\" data-guard>\
-         <p><label for=\"capture-retention\">Keep audio for</label><br><select id=\"capture-retention\" name=\"days\" aria-describedby=\"capture-retention-help\">{other}{choices}</select></p>\
-         <p id=\"capture-retention-help\">This applies only to your recordings. A shorter time deletes older audio when you save. Transcripts stay.</p>\
-         <p><button type=\"submit\">Save</button></p></form>"
+         {field}\
+         <p>{save}</p></form>",
+        field = field(
+            "capture-retention",
+            "Keep audio for",
+            &format!("<select id=\"capture-retention\" name=\"days\" aria-describedby=\"capture-retention-help\">{other}{choices}</select>"),
+            "<p id=\"capture-retention-help\" class=\"muted\">This applies only to your recordings. A shorter time deletes older audio when you save. Transcripts stay.</p>"
+        ),
+        save = Button::main("Save").submit()
     )
 }
 
@@ -163,7 +175,10 @@ async fn save_retention(State(s): State<AppState>, headers: HeaderMap, Form(form
             "Settings",
             "settings",
             &Shell::read(&s).await,
-            "<h1>Settings</h1><p role=\"alert\">The change was not confirmed. <a href=\"/app/settings\">Check the setting</a> before you try again.</p>",
+            &format!(
+                "<h1>Settings</h1>{message}",
+                message = Message::warn("The change was not confirmed. <a href=\"/app/settings\">Check the setting</a> before you try again.")
+            ),
         ),
     }
 }

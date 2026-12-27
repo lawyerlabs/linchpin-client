@@ -15,6 +15,10 @@ The staff app uses the browser presentation and accessibility decisions in
 
 The owner chose this look on 2026-12-27. It is quiet: tone and space do the work that lines and boxes did.
 
+The owner approved one version of each component for all four browser surfaces on the same day: the staff app, Auth, the
+Share recipient page and the AI console. These rules are the target. The staff app changes first, and the other three
+follow in their own change. Until then, a page can differ from a rule here.
+
 ### Colour
 
 Colours are tokens in `assets/browser-tokens.css`. The native theme in `crates/linchpin-theme/assets/` has the same
@@ -35,6 +39,21 @@ they stay light in dark mode, because the document is light.
 Text has a contrast of 4.5:1 or more on each surface that carries it. The edge of an input and the focus ring have
 3:1. A test in `crates/linchpin-theme` measures them in light and dark. Colour is never the only signal.
 
+### Catalog and checks
+
+`scripts/catalog.sh` shows the parts of the staff app from the real code, in light, dark, tablet width and phone width.
+Look there before you make a new part.
+
+- Get buttons, messages, form fields, lists and status labels from `services/app/src/router/ui.rs` and `icons.rs`. Do not
+  write their markup in a page.
+- Add a new part to `parts` in `services/app/src/router/catalog.rs`, with its classes and an example.
+- `services/app/approved-look.txt` holds a mark for the look of each part. When a look changes, its test fails and names
+  the part. Look at the part in the catalog. When the owner approves it, run
+  `APPROVE_LOOK=1 cargo test -p linchpin-app each_look_is_approved` and commit the file.
+
+The tests in `services/app/src/router/catalog/rules.rs` fail for a button or a colour that is written by hand, for a part
+that is not in the catalog, and for a look that is not approved.
+
 ### Regions and lines
 
 - **Background separates regions.** The rail, the panels and the workspace have no line between them.
@@ -47,30 +66,51 @@ Text has a contrast of 4.5:1 or more on each surface that carries it. The edge o
 | Button | Look | Use |
 | --- | --- | --- |
 | Main | Solid accent | The one action that moves the work forward. **One for each screen.** |
-| Soft | Tinted ground | Search, New, and a form that is not the main task |
-| Quiet | No ground until the pointer is over it | Other actions, such as Save draft |
+| Soft | Tinted ground | Search, New, Save draft, Sign out, and a form that is not the main task |
+| Quiet | No ground until the pointer is over it | Other actions, such as Add recipient or Reset to default |
 | Icon | An icon only | Previous, next, delete, try again and close |
 | Danger | Bad text colour | An action that removes something. A confirmation page follows it. |
 
 - An icon-only button is only for a common action. It has an accessible name, the same words as a tooltip, and a
   44 px target on a touch screen.
+- A button is 36 px high, or 44 px on a touch screen, with 14 px text and 12 px of space at each side. This is also true
+  in a phone header.
+- A settings page with several forms has one main button at most. The other forms use a soft button.
 - An extra form stays hidden until the person asks for it, for example with **Add recipient**.
+
+### Forms
+
+- A label is 6 px above its field, in 14 px text and weight 500. Help or an error is below the field.
+- An error has the bad colour and starts with a word, so colour is not the only signal.
+- A long text box is at most 640 px wide. On a phone, each field uses the full width.
+- On a touch screen, the text in a field is 16 px, because some phone browsers zoom in on smaller text.
+- Let the person choose from names. Do not ask for an internal ID.
 
 ### Rows, lists and status
 
 - People, files and fields are plain rows, not cards. The name is first, and the detail is below it in small text.
 - A list shows its count beside the title. The search box is above the list.
 - A status label has an icon and a word. The icon never replaces the word.
-- On a phone, a list shows the date under the name and hides the column titles from view, not from a screen reader.
+- The whole row opens the item. The actions in the row stay separate.
+- On a tablet, a list shows the extra details under the name. A list never hides a column or an action past its edge.
+- On a phone, a row shows the name, then the details, then the status, with an icon for its action. The column titles are
+  hidden from view, not from a screen reader.
+- An empty list says what is missing and what makes it appear.
 
 ### Type and icons
 
 - The typeface is Geist, served by the app. The title is 24 px on a list and 20 px above an open item. Text is 14 or
-  16 px, and small text is 12 px. A label has the size of the text and more weight.
+  16 px, and small text is 12 px. A label has the size of the text and more weight. Titles use weight 600.
+- Each surface serves Geist from its own server.
+- Text grows to 200% without loss. The names in the phone bar stop at about 14 px, so that they do not overlap.
 - Icons are our own paths: 24 by 24 units, a 1.6 stroke, round ends and no fill. Do not add an icon package or a font.
 
 ### Settings and messages
 
+- A message has an icon, a tinted ground and no edge. Its four colours are good, info, warn and bad. It is in the
+  workspace, below the header. It never covers the page, and a screen reader announces it.
+- The first heading does not repeat the page title. Do not show a page that has no content yet.
+- Use words that fit a mouse and a touch screen: "Choose a PDF", "Tap or click the page".
 - Say each fact once. Identifiers and configuration names are only on **System**, under "Technical details".
 - Do not write an internal label such as "(Shown)". Name the person who can act: the reader, "your administrator", or
   "the person who installed Linchpin".
@@ -98,8 +138,22 @@ is historical.
 | **List:** the user looks for an item | Open | None | Table with sort and filter | None |
 | **Item:** the user works on an item | Closed | Task setup | The document or form | Tools for the open item |
 
-The rail starts open for lists and closed for items. If the user changes it,
+On a desktop, the rail starts open for lists and closed for items. If the user changes it,
 keep that choice for the session.
+
+### Three sizes
+
+| Size | When | Rail | Panels |
+| --- | --- | --- | --- |
+| Phone | Up to 700 px wide, or up to 950 px wide and 500 px high (a phone on its side) | A bar at the bottom | One region at a time |
+| Tablet | 701 to 1100 px wide | Starts closed, also for lists | One side panel open at a time |
+| Desktop | More than 1100 px wide | Open for lists, closed for items | Both can be open |
+
+- The open rail is 240 px wide and the closed rail is 72 px. A panel is 296 px, an icon strip is 72 px and the
+  workspace header is 64 px high.
+- When the header is narrow, the title has its own row and the buttons go below it.
+- A phone header uses short names: Setup, Fields, Save draft and Review. The two panel buttons are quiet.
+- On a phone, a panel closes after a person adds a field, so that they see the new field.
 
 ### Where an item goes
 
@@ -146,12 +200,15 @@ Ask these questions in order. Stop at the first yes.
   The panels stay visible and read-only. The final send or publish action is in
   the workspace header. A change to what will go out still invalidates the
   review. Each send needs its own review; there is no bulk send.
-- **The workspace header has one main action.** Other actions look quiet.
+- **The workspace header has one main action.** Other actions are soft or quiet.
 - **The right strip has two groups.** App-wide tools, such as Record and later the
   Assistant, are above the separator and stay the same everywhere. Tools for the
   open task or document, such as Fields, are below it. Show a tool only when it
   works.
 - **No content means no panel.** Do not fill a side for symmetry.
+- **An open panel has one close control,** in its title row. The strip shows its own control only when the panel is
+  closed.
+- **A panel beside an open item has the panel ground.** Beside a list, it has the canvas ground.
 - **A collapsed side panel leaves an icon strip.** Each icon opens its tab. The
   [staff workspace prototype](linchpin/plans/prototypes/current/staff-web-workspace.html)
   shows both strips.

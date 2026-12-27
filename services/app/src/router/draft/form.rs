@@ -8,6 +8,7 @@
 //! for a list and `.<row>.<column>` for a table, and `k.<slug>` for a paragraph that staff choose.
 
 use super::super::html_escape;
+use super::super::ui::{Button, Message};
 use linchpin_draft_contract::{Block, BlockKind, Contract, Field, FieldType, Format, Include, Piece, Problem, Resolved, SIDES, Template, Values};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -297,7 +298,8 @@ pub(super) fn problem_summary(contract: &Contract, template: Option<&Template>, 
         })
         .collect();
     format!(
-        "<div class=\"card\" role=\"alert\" tabindex=\"-1\" id=\"draft-problems\"><p class=\"error\">Some values need a change.</p><ul>{items}</ul></div>"
+        "<div class=\"card\" role=\"alert\" tabindex=\"-1\" id=\"draft-problems\">{message}<ul>{items}</ul></div>",
+        message = Message::bad("Some values need a change.")
     )
 }
 
@@ -446,10 +448,9 @@ impl View<'_> {
             };
             let button = |step: &str, words: &str, on: bool| {
                 if on && !self.read_only {
-                    format!(
-                        "<button type=\"submit\" class=\"draft-step\" name=\"do\" value=\"{step}:{name}:{row}\" aria-label=\"{words}: {list}, {}\">{words}</button> ",
-                        row + 1
-                    )
+                    let button = if step == "remove" { Button::danger(words) } else { Button::soft(words) };
+                    let button = button.sends("do", &format!("{step}:{name}:{row}")).named(&format!("{words}: {}, {}", field.label, row + 1));
+                    format!("{button} ")
                 } else {
                     String::new()
                 }
@@ -459,7 +460,11 @@ impl View<'_> {
             let _ = write!(out, "<div class=\"draft-row\">{body}<p>{buttons}</p></div>");
         }
         if count < limit && !self.read_only {
-            let _ = write!(out, "<p><button type=\"submit\" class=\"draft-step\" name=\"do\" value=\"add:{name}\">Add to {list}</button></p>");
+            let _ = write!(
+                out,
+                "<p>{add_to_list}</p>",
+                add_to_list = Button::soft(&format!("Add to {}", field.label)).sends("do", &format!("add:{name}"))
+            );
         }
         out + "</div>"
     }
@@ -515,12 +520,12 @@ impl View<'_> {
             }),
         };
         let update = if field.kind == FieldType::Party && !self.read_only {
-            "<br><button type=\"submit\" class=\"draft-step\" name=\"do\" value=\"refresh\">Update the list of parties</button>"
+            Button::soft("Update the list of parties").sends("do", "refresh").to_string()
         } else {
-            ""
+            String::new()
         };
         format!(
-            "<div class=\"draft-field\"><label for=\"f-{name}\">{}{}</label>{}{control}{update}{error}</div>",
+            "<div class=\"field\"><label for=\"f-{name}\">{}{}</label>{}{control}{update}{error}</div>",
             html_escape(&field.label),
             required(field),
             help(name, field)
@@ -578,7 +583,7 @@ impl View<'_> {
                 (false, true) => format!("{}<br><strong>A value is missing or does not match the parties.</strong>", html_escape(&shown)),
                 (false, false) => html_escape(&shown),
             };
-            let _ = write!(rows, "<tr><th scope=\"row\">{}</th><td class=\"plugin-value\">{shown}</td></tr>", html_escape(&field.label));
+            let _ = write!(rows, "<dt>{}</dt><dd class=\"plugin-value\">{shown}</dd>", html_escape(&field.label));
         };
         let mut values = self.entered.proceeding.clone();
         for (key, id) in &template.shared.fixed {
@@ -596,9 +601,7 @@ impl View<'_> {
             .map(|b| format!("<li>{}</li>", html_escape(&block_label(template, self.contract, b))))
             .collect();
         let blocks = if blocks.is_empty() { "<p>None.</p>".to_owned() } else { format!("<ul>{blocks}</ul>") };
-        format!(
-            "<div class=\"table-scroll\"><table class=\"list-table\"><tbody>{rows}</tbody></table></div><h2>Suggested paragraphs that you chose</h2>{blocks}"
-        )
+        format!("<dl>{rows}</dl><h2>Suggested paragraphs that you chose</h2>{blocks}")
     }
 
     fn plain(&self, field: &Field, value: Option<&Value>) -> String {

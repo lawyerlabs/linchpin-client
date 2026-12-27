@@ -9,6 +9,7 @@
 //! When either product's plan is not configured, routes render an
 //! "unavailable" message (ADR 0014 §unavailable-action requirement).
 
+use crate::router::ui::Message;
 use linchpin_auth_client::{
     Result as AuthResult, Secret, Server, Trust,
     admission::{AdmissionError, Phase, PlanAdmission, PlanProduct},
@@ -180,14 +181,18 @@ pub fn render_plan_result(product: PlanProduct, result: Result<PlanSnapshot, Pla
             }
             h
         }
-        Err(PlanBridgeError::SessionExpired) => "<p class=\"error\">Session expired. <a href=\"/login\">Sign in again.</a></p>".to_owned(),
-        Err(PlanBridgeError::Denied) => format!("<p class=\"error\">{name} plan management requires a firm administrator.</p>"),
-        Err(PlanBridgeError::Unavailable) => format!("<p class=\"error\">{name} plan service is unavailable. Check the connection and refresh.</p>"),
-        Err(PlanBridgeError::ReceiptRefused) => format!("<p class=\"error\">The {name} receipt was refused. Refresh to check the current plan.</p>"),
-        Err(PlanBridgeError::Conflict) => {
-            "<p class=\"error\">The receipt conflicts with the installed plan revision. Refresh to check the current plan.</p>".to_owned()
+        Err(PlanBridgeError::SessionExpired) => Message::bad("Session expired. <a href=\"/login\">Sign in again.</a>").to_string(),
+        Err(PlanBridgeError::Denied) => Message::bad(&format!("{name} plan management requires a firm administrator.")).to_string(),
+        Err(PlanBridgeError::Unavailable) => {
+            Message::bad(&format!("{name} plan service is unavailable. Check the connection and refresh.")).to_string()
         }
-        Err(PlanBridgeError::Invalid) => format!("<p class=\"error\">{name} returned an invalid response. Contact support.</p>"),
+        Err(PlanBridgeError::ReceiptRefused) => {
+            Message::bad(&format!("The {name} receipt was refused. Refresh to check the current plan.")).to_string()
+        }
+        Err(PlanBridgeError::Conflict) => {
+            Message::bad("The receipt conflicts with the installed plan revision. Refresh to check the current plan.").to_string()
+        }
+        Err(PlanBridgeError::Invalid) => Message::bad(&format!("{name} returned an invalid response. Contact support.")).to_string(),
     }
 }
 

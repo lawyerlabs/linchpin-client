@@ -98,8 +98,6 @@ struct Page {
     thumbnails: HtmlElement,
     page_list: HtmlElement,
     thumb_label: HtmlElement,
-    thumb_prev: HtmlButtonElement,
-    thumb_next: HtmlButtonElement,
     status: HtmlElement,
     // Package metadata (title and message are read on package export, not during placement).
     pkg_order: HtmlSelectElement,
@@ -275,10 +273,6 @@ pub fn start() -> Result<(), JsValue> {
     let p = page.clone();
     listen(&page.next, "click", move |_| p.step(1))?;
     let p = page.clone();
-    listen(&page.thumb_prev, "click", move |_| p.step(-1))?;
-    let p = page.clone();
-    listen(&page.thumb_next, "click", move |_| p.step(1))?;
-    let p = page.clone();
     listen(&page.page_list, "click", move |event| {
         if let Some(index) = clicked_page(&event) {
             p.select_page(index);
@@ -437,8 +431,6 @@ impl Page {
             thumbnails: by(&doc, "sign-thumbnails")?,
             page_list: by(&doc, "sign-page-list")?,
             thumb_label: by(&doc, "sign-thumb-label")?,
-            thumb_prev: by(&doc, "sign-thumb-prev")?,
-            thumb_next: by(&doc, "sign-thumb-next")?,
             status: by(&doc, "sign-status")?,
             pkg_order: by(&doc, "sign-pkg-order")?,
             recip_name: by(&doc, "sign-recip-name")?,
@@ -677,12 +669,6 @@ impl Page {
                     Some("sign-next") if index + 1 == page_count && page_count > 1 => {
                         let _ = self.prev.focus();
                     }
-                    Some("sign-thumb-prev") if index == 0 && page_count > 1 && !self.thumbnails.hidden() => {
-                        let _ = self.thumb_next.focus();
-                    }
-                    Some("sign-thumb-next") if index + 1 == page_count && page_count > 1 && !self.thumbnails.hidden() => {
-                        let _ = self.thumb_prev.focus();
-                    }
                     _ => {}
                 }
                 self.say(&text);
@@ -699,11 +685,8 @@ impl Page {
         self.page_label.set_text_content(None);
         let _ = self.canvas.remove_attribute("aria-label");
         self.update_thumbnail(index, page_count, false);
-        // Hidden or disabled controls cannot retain focus. Never steal unrelated focus.
-        let focused_id = focus.as_ref().map(|e| e.id());
-        if (in_viewer
-            || (focused_id.as_deref() == Some("sign-thumb-prev") && index == 0)
-            || (focused_id.as_deref() == Some("sign-thumb-next") && index + 1 == page_count))
+        // Hidden controls cannot retain focus. Never steal unrelated focus.
+        if in_viewer
             && let Ok(Some(button)) = self.page_list.query_selector(&format!("button[data-page=\"{index}\"]"))
             && let Ok(button) = button.dyn_into::<HtmlElement>()
         {
@@ -734,7 +717,7 @@ impl Page {
         for page in start..end {
             let pressed = if page == index { "true" } else { "false" };
             html.push_str(&format!(
-                "<button type=\"button\" data-page=\"{page}\" aria-pressed=\"{pressed}\"><span class=\"visually-hidden\">Page </span>{}</button>",
+                "<button type=\"button\" class=\"page-number\" data-page=\"{page}\" aria-pressed=\"{pressed}\"><span class=\"visually-hidden\">Page </span>{}</button>",
                 page + 1
             ));
         }
@@ -754,7 +737,7 @@ impl Page {
             let focused = self.doc.active_element().filter(|e| self.page_list.contains(Some(e))).and_then(|e| e.get_attribute("data-page"));
             let mut html = String::new();
             for page in start..end {
-                html.push_str(&format!("<button type=\"button\" data-page=\"{page}\" aria-pressed=\"false\"><canvas aria-hidden=\"true\" width=\"0\" height=\"0\"></canvas>Page {}<small>Select page to show thumbnail</small></button>", page + 1));
+                html.push_str(&format!("<button type=\"button\" class=\"page-tile\" data-page=\"{page}\" aria-pressed=\"false\"><canvas aria-hidden=\"true\" width=\"0\" height=\"0\"></canvas>Page {}<small></small></button>", page + 1));
             }
             self.page_list.set_inner_html(&html);
             let _ = self.page_list.set_attribute("data-window", &key);
@@ -778,10 +761,6 @@ impl Page {
             }
         }
         self.thumb_label.set_text_content(Some(&format!("Page {} of {}", index + 1, page_count)));
-        self.thumb_prev.set_text_content(Some(&format!("Page {}", index)));
-        self.thumb_prev.set_disabled(index == 0);
-        self.thumb_next.set_text_content(Some(&format!("Page {}", index + 2)));
-        self.thumb_next.set_disabled(index + 1 >= page_count);
         self.thumbnails.set_hidden(false);
         // Copy the already-painted current page at thumbnail resolution.
         if painted && let Some(canvas) = by::<HtmlCanvasElement>(&self.doc, "sign-thumbnail") {
@@ -806,7 +785,7 @@ impl Page {
         if let Ok(Some(button)) = self.page_list.query_selector(&format!("button[data-page=\"{index}\"]")) {
             let _ = button.set_attribute("data-rendered", if ok { "yes" } else { "failed" });
             if let Ok(Some(label)) = button.query_selector("small") {
-                label.set_text_content(Some(if ok { "Thumbnail" } else { "Thumbnail unavailable" }));
+                label.set_text_content(Some(if ok { "" } else { "Picture unavailable" }));
             }
             if !ok
                 && let Ok(Some(canvas)) = button.query_selector("canvas")

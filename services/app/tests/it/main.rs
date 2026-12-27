@@ -808,8 +808,10 @@ async fn admin_settings_directory_groups_all_destinations() {
             assert_eq!(s, StatusCode::FORBIDDEN, "staff target {href}");
         }
     }
-    // Audit shows nothing yet, so Settings and the rail do not lead to it. Its address still opens.
+    // There is no Audit page until it has records to show.
     assert!(!text.contains("/app/admin/audit") && !text.contains("All settings"));
+    let (status, _, _) = get(routes(make_state(true)), "/app/admin/audit", false, cookie()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(text.contains(
         "<li><a href=\"/app/admin/plugins\" data-settings-destination>External Plugins</a> <span class=\"status\">Not configured</span></li>"
     ));
@@ -839,7 +841,7 @@ async fn admin_settings_directory_groups_all_destinations() {
 #[tokio::test]
 async fn admin_sections_require_admin() {
     let cookie = format!("__Host-auth-session={SESSION}");
-    let paths = ["/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/audit", "/app/admin/system"];
+    let paths = ["/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/system"];
     for path in paths {
         let r = routes(make_state(true))
             .oneshot(Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
@@ -850,10 +852,8 @@ async fn admin_sections_require_admin() {
         let main = body.split_once("<main").unwrap().1;
         assert!(body.contains("<nav aria-label=\"Admin sections\">") && !main.contains("Admin sections"), "sections in the rail on {path}");
         assert!(body.contains("href=\"/app/settings\" class=\"rail-active\""), "Settings stays marked on {path}");
-        // Audit keeps its address but has no place in the rail until it shows records.
-        let placed = |path: &str| path != "/app/admin/audit";
-        assert_eq!(body.contains(&format!("href=\"{path}\" aria-current=\"page\"")), placed(path), "{path}");
-        for other in paths.into_iter().filter(|other| placed(other)) {
+        assert!(body.contains(&format!("href=\"{path}\" aria-current=\"page\"")), "{path}");
+        for other in paths {
             assert!(body.contains(&format!("href=\"{other}\"")), "nav link {other} on {path}");
         }
         let r = routes(make_staff_state())
@@ -885,7 +885,6 @@ async fn admin_sections_show_truthful_states() {
     assert!(email.contains("Firm mail is not configured."));
     assert!(!email.contains("Firm mail is configured"));
     assert!(email.contains("The server operator controls email") && !email.contains("href=\"/mail\""));
-    assert!(get("/app/admin/audit").await.contains("Audit records are not shown or available on this page yet."));
     assert!(get("/app/admin/signing").await.contains("Sign is not set up on this server."));
     let sharing = get("/app/admin/sharing").await;
     assert!(sharing.contains("Share sender management is not configured"));
@@ -1001,7 +1000,7 @@ async fn settings_and_admin_each_exchange_once_and_cancel_links_own_sections() {
 #[tokio::test]
 async fn admin_sections_denied_requests_do_not_read_tls() {
     let cookie = format!("__Host-auth-session={SESSION}");
-    for path in ["/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/audit", "/app/admin/system"] {
+    for path in ["/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/system"] {
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let r = routes(counting_state(false, calls.clone()))
             .oneshot(Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
@@ -1896,6 +1895,15 @@ async fn licence_routes_need_session_and_same_origin() {
     assert!(plan.applied.lock().unwrap().is_empty());
 }
 
+/// The page has a message of this tone that starts with these words. A `bad` or `warn` message interrupts.
+fn message(body: &str, tone: &str, words: &str) -> bool {
+    let role = if matches!(tone, "bad" | "warn") { "alert" } else { "status" };
+    body.split("class=\"message\"").skip(1).any(|part| {
+        part.starts_with(&format!(" data-tone=\"{tone}\" role=\"{role}\""))
+            && part.split_once("</svg><div>").is_some_and(|(_, text)| text.starts_with(words))
+    })
+}
+
 #[tokio::test]
 async fn licence_admin_page_has_labelled_controls_and_fingerprint() {
     let cookie = format!("__Host-auth-session={SESSION}");
@@ -1903,8 +1911,8 @@ async fn licence_admin_page_has_labelled_controls_and_fingerprint() {
     let (_, body) = send(lic_state(StubLicence::ok(), StubPlanLicence::new(false)), r).await;
     assert!(body.contains("aabbccdd11223344"));
     assert!(body.contains("<label for=\"licence-code\">Licence code</label>") && body.contains("id=\"licence-code\""));
-    assert!(body.contains("<button type=\"submit\">Activate licence</button>"));
-    assert!(body.contains("<button type=\"submit\">Check for licence</button>"));
+    assert!(body.contains(">Activate licence</button>"));
+    assert!(body.contains(">Check for licence</button>"));
     // The status region appears after an operation.
     let (_, after) = send(lic_state(StubLicence::ok(), StubPlanLicence::new(false)), form_post("/app/admin/licence/check", "")).await;
     assert!(after.contains("role=\"status\""));
@@ -2443,7 +2451,7 @@ mod firm_name {
         app_state.plan = None;
         let (status, body) = send(app_state.clone(), admin_get()).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(body.contains("id=\"h-firm\""), "firm section must render without Plan");
+        assert!(body.contains("action=\"/app/admin/firm/name\""), "firm section must render without Plan");
         let (_, body) = send(app_state, section_get("/app/admin/system")).await;
         assert!(body.contains("id=\"h-security\""), "security section must render without Plan");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2454,7 +2462,7 @@ mod firm_name {
         let (store, dir) = store();
         std::fs::write(dir.join("firm-settings.bin"), b"not a record").unwrap();
         let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
-        assert!(body.contains("<p class=\"error\">Firm name unavailable</p>"));
+        assert!(message(&body, "bad", "Firm name unavailable"));
         assert!(!body.contains("Firm name not set"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -3367,9 +3375,9 @@ mod destination_shell {
         app.plan = None;
         let (status, body) = send(app.clone(), sign_get("/app/admin/firm")).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(body.contains("id=\"h-firm\""));
+        assert!(body.contains("action=\"/app/admin/firm/name\""));
         let (_, body) = send(app, admin_get()).await;
-        assert!(body.contains("id=\"h-sign\""));
+        assert!(body.contains("<h1>Signing</h1>") && body.contains("id=\"h-invite\""));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -3640,7 +3648,7 @@ mod people {
     async fn admin_list_escapes_names() {
         let fake = Arc::new(Fake::default());
         let (s, body) = send(state(true, &fake), call("GET", "/app/admin/people", "", None)).await;
-        assert!(body.contains("tabindex=\"0\"><table class=\"list-table\">"), "the table must scroll inside the page on a phone");
+        assert!(body.contains("tabindex=\"0\"><table class=\"list-table\" "), "the table must scroll inside the page on a phone");
         assert_eq!(s, StatusCode::OK);
         assert!(body.contains("<details class=\"card reveal\"><summary"), "the form to add a member stays closed until a person opens it");
         assert!(body.contains("a@example.invalid") && body.contains("Ada &lt;b&gt;") && !body.contains("Ada <b>"));
@@ -4039,6 +4047,11 @@ mod people {
         assert!(body.contains("SYNTH-SHARE-CODE"));
     }
 
+    /// The list row with this name.
+    fn row<'a>(body: &'a str, name: &str) -> &'a str {
+        body.split("<tr ").find(|row| row.contains(&format!(">{name}</th>"))).unwrap_or_else(|| panic!("no row for {name}"))
+    }
+
     #[tokio::test]
     async fn share_devices_show_revoked_and_revoke_only_member_device() {
         let fake = Arc::new(Fake::default());
@@ -4047,9 +4060,10 @@ mod people {
         assert_eq!(status, StatusCode::OK);
         assert!(
             body.contains("aria-label=\"Revoke active Share device Laptop\"")
-                && body.contains("Laptop</td><td>Active")
-                && body.contains("Old phone</td><td>Revoked")
+                && row(&body, "Laptop").contains(">Active</span>")
+                && row(&body, "Old phone").contains(">Revoked</span>")
         );
+        assert!(!row(&body, "Old phone").contains("<a "), "a revoked device has no action");
         assert!(!body.contains("devices/dev_revoked/confirm"));
 
         let (status, _) = send(
@@ -4775,7 +4789,7 @@ async fn plan_page_shows_a_sign_error_only_where_sign_is_set_up() {
     let (_, body) = send(without.clone(), get()).await;
     let sign = sign_section(&body);
     assert!(sign.contains("Sign is not set up on this server."), "{sign}");
-    assert!(!sign.contains("class=\"error\"") && !sign.contains("<form"), "{sign}");
+    assert!(!sign.contains("data-tone=\"bad\"") && !sign.contains("<form"), "{sign}");
     assert!(body.contains("<details><summary>Advanced</summary><form method=\"post\" action=\"/app/admin/share/activate\""), "Share keeps its form");
     assert!(body.contains("2 of 5 used this month"), "{body}");
 
@@ -4788,7 +4802,7 @@ async fn plan_page_shows_a_sign_error_only_where_sign_is_set_up() {
     with.licence = None;
     let (_, body) = send(with, get()).await;
     let sign = sign_section(&body);
-    assert!(sign.contains("<p class=\"error\">Sign plan service is unavailable."), "{sign}");
+    assert!(message(sign, "bad", "Sign plan service is unavailable."), "{sign}");
     assert!(sign.contains("action=\"/app/admin/sign/activate\""), "{sign}");
 
     // A licence that Share accepts is a success, although there is no Sign to accept it.

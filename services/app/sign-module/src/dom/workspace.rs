@@ -278,7 +278,10 @@ impl Workspace {
         self.save.set_disabled(!f.editable() || reviewing || self.save_uncertain.get());
         let ready = f.saved.is_some() && !f.dirty;
         self.review.set_disabled(!(if ready { f.reviewable() } else { f.editable() }) || reviewing || self.save_uncertain.get());
-        self.review.set_text_content(Some(if ready { "Review request" } else { "Save and review" }));
+        // The button also has a short name, which a phone shows.
+        if let Ok(Some(name)) = self.review.query_selector(".long-name") {
+            name.set_text_content(Some(if ready { "Review request" } else { "Save and review" }));
+        }
         self.delete.set_disabled(!f.editable() || f.saved.is_none() || reviewing || self.save_uncertain.get());
         // The header shows the actions for the current step, with one main action.
         self.save.set_hidden(reviewing || ready || f.unopened);

@@ -1,8 +1,16 @@
 'use strict';
 (function () {
-  /* Mirrors @media (max-width: 1100px) and (max-width: 700px) in shell.css. */
+  /* The same conditions as in shell.css. A phone on its side is low, not narrow. */
   var COMPACT_QUERY = '(max-width: 1100px)';
-  var NARROW_QUERY = '(max-width: 700px)';
+  var NARROW_QUERY = '(max-width: 700px), (max-width: 950px) and (max-height: 500px)';
+  // Every button of this file. The class is one of the shared looks in shell.css; DESIGN.md says when to use each.
+  function makeButton(look, words) {
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = look;
+    if (words) { button.textContent = words; }
+    return button;
+  }
   var dirty = new Set();
   var net = document.getElementById('net');
   var say = function (t) { net.textContent = t; };
@@ -79,9 +87,8 @@
         // sections without one keep their positional view-N id.
         var id = group.dataset.productTabs + '-' + (section.dataset.panelId || 'view-' + i);
         var summary = section.querySelector('summary');
-        var button = document.createElement('button');
+        var button = makeButton('product-tab');
         var panel = document.createElement('div');
-        button.type = 'button';
         button.id = id + '-tab';
         var label = summary.textContent;
         var text = document.createElement('span');
@@ -159,11 +166,9 @@
     button.title = label;
   }
   function stripButton(label, glyph, controls) {
-    var button = document.createElement('button');
+    var button = makeButton('strip-button');
     var text = document.createElement('span');
-    button.type = 'button';
     railIcon(button, glyph);
-    button.classList.add('strip-button');
     text.textContent = label;
     button.append(text);
     button.setAttribute('aria-controls', controls);
@@ -194,8 +199,7 @@
       var open = shown();
       var first = strip.querySelector('.strip-button');
       last = open || (last && last.isConnected ? last : first);
-      toggle.setAttribute('aria-expanded', String(!!open));
-      railLabel(toggle, open ? 'Close tools' : 'Open tools');
+      toggle.classList.toggle('strip-toggle-off', !!open);
       strip.hidden = !first;
       syncInert();
     }
@@ -215,8 +219,7 @@
     function closeTools() { panels.forEach(function (panel) { if (!panel.hidden) { setTool(panel, false, false); } }); }
     panels.forEach(function (panel) {
       var button = strip.querySelector('[aria-controls="' + panel.id + '"]');
-      var close = document.createElement('button');
-      close.type = 'button';
+      var close = makeButton('close-button');
       railIcon(close, railGlyphs.panelRight);
       railLabel(close, 'Close ' + panel.getAttribute('aria-label'));
       panel.querySelector('.product-panel-heading').append(close);
@@ -224,12 +227,8 @@
       button.addEventListener('click', function () { setTool(panel, panel.hidden, true); });
       panel.addEventListener('keydown', function (event) { if (event.key === 'Escape') { setTool(panel, false, true); } });
     });
-    toggle.addEventListener('click', function () {
-      var open = shown();
-      last.click();
-      // Closing moves focus to the tool's own button; the person pressed this one.
-      if (open) { toggle.focus(); }
-    });
+    // An open panel has its own close control in its title row, so this one only opens.
+    toggle.addEventListener('click', function () { last.click(); });
     // On a phone a tool covers the page, so choosing a destination must show it.
     function showPage() { if (narrow.matches) { closeTools(); } }
     document.querySelector('.app-rail').addEventListener('click', showPage);
@@ -263,7 +262,7 @@
     root.querySelectorAll('.product-grid').forEach(function (grid) {
       var setters = new Map();
       var preview = grid.querySelector(':scope > .product-preview');
-      var bar = preview.querySelector(':scope > .product-taskbar');
+      var bar = preview.querySelector(':scope > .product-taskbar, :scope > .task-head > .product-taskbar');
       grid.querySelectorAll(':scope > .product-panel').forEach(function (panel) {
         var heading = panel.querySelector('h2');
         var name = panel.dataset.panelName || heading.textContent;
@@ -271,8 +270,8 @@
         if (setup && grid.dataset.workspaceName) { heading.textContent = grid.dataset.workspaceName; }
         var title = document.createElement('div');
         var body = document.createElement('div');
-        var toggle = document.createElement('button');
-        var opener = document.createElement('button');
+        var toggle = makeButton('close-button');
+        var opener = makeButton('product-panel-open');
         var group = panel.querySelector('[data-product-tabs]') || panel;
         var tabs = Array.from(group.querySelectorAll('[role="tab"]'));
         if (!tabs.length) { return; }
@@ -286,7 +285,6 @@
         body.id = group.dataset.productTabs + '-body';
         body.append(...Array.from(panel.children).filter(function (child) { return child !== heading; }));
         title.className = 'product-panel-heading';
-        toggle.type = 'button';
         railIcon(toggle, setup ? railGlyphs.panel : railGlyphs.panelRight);
         railLabel(toggle, 'Close ' + name);
         toggle.setAttribute('aria-controls', body.id);
@@ -313,8 +311,7 @@
           strip.className = 'product-strip';
           strip.setAttribute('role', 'group');
           strip.setAttribute('aria-label', name);
-          var expand = document.createElement('button');
-          expand.type = 'button';
+          var expand = makeButton('strip-toggle');
           railIcon(expand, railGlyphs.panel);
           railLabel(expand, 'Open ' + name);
           expand.setAttribute('aria-controls', body.id);
@@ -331,9 +328,8 @@
           });
           if (toolStrip) { toolStrip.sync(); }
         }
-        opener.type = 'button';
-        opener.className = 'product-panel-open';
-        opener.textContent = name;
+        // The opener shows only on a phone, where the header has room for one short word.
+        opener.textContent = panel.dataset.shortName || name;
         opener.setAttribute('aria-controls', body.id);
         opener.setAttribute('aria-expanded', 'false');
         if (!bar) {
@@ -400,6 +396,7 @@
     var toggle = rail && rail.querySelector('.rail-toggle');
     if (!toggle) { return; }
     var narrow = matchMedia(NARROW_QUERY);
+    var compact = matchMedia(COMPACT_QUERY);
     var key = 'linchpin-rail-' + rail.dataset.railKind;
     function choice() { try { return sessionStorage.getItem(key); } catch (_) { return null; } }
     function set(open) {
@@ -410,7 +407,8 @@
     function settle() {
       // The phone bar shows some destinations already, so its button opens the rest.
       toggle.querySelector('.rail-label').textContent = narrow.matches ? 'More' : 'Menu';
-      set(narrow.matches ? false : (choice() || rail.dataset.railDefault) === 'open');
+      // A tablet has no room for the names beside a list, so there the rail starts closed.
+      set(narrow.matches ? false : (choice() || (compact.matches ? 'closed' : rail.dataset.railDefault)) === 'open');
     }
     rail.dataset.railDefault = rail.dataset.railDefault || rail.dataset.rail;
     rail.dataset.railReady = '';
@@ -427,7 +425,9 @@
     }};
   }
   var railState = setupRail();
-  matchMedia(NARROW_QUERY).addEventListener('change', function () { if (railState) { railState.settle(); } });
+  [NARROW_QUERY, COMPACT_QUERY].forEach(function (query) {
+    matchMedia(query).addEventListener('change', function () { if (railState) { railState.settle(); } });
+  });
   document.addEventListener('keydown', function (event) { if (event.key === 'Escape' && railState) { railState.close(); } });
   // Ordinary buttons remain individually tabbable. Arrow keys move focus only;
   // Enter/Space activate, so inspection never changes merely by moving focus.
@@ -453,14 +453,22 @@
     var title = root.querySelector('#sign-pkg-title');
     var taskTitle = root.querySelector('#sign-task-title');
     var taskMeta = root.querySelector('#sign-task-meta');
+    var status = root.querySelector('#sign-status');
     function updateTask() {
       var unopened = !root.querySelector('#sign-unopened').hidden;
       taskTitle.textContent = unopened ? 'Draft not open' : title.value.trim() || 'Untitled request';
       taskMeta.textContent = unopened ? '' : label.textContent && !root.querySelector('#sign-viewer').hidden ? label.textContent : 'Draft request';
+      // The header already shows the page, so that message is only for assistive technology.
+      status.classList.toggle('visually-hidden', status.textContent === taskMeta.textContent);
     }
     title.addEventListener('input', updateTask);
-    new MutationObserver(updateTask).observe(root.querySelector('#sign-status'), {childList: true, characterData: true, subtree: true});
+    new MutationObserver(updateTask).observe(status, {childList: true, characterData: true, subtree: true});
     new MutationObserver(updateTask).observe(label, {childList: true, characterData: true, subtree: true});
+    // The message stands below the header while the workspace shows. Before that, it says why there is none.
+    var workspace = root.querySelector('#sign-workspace');
+    function placeStatus() { if (!workspace.hidden) { workspace.querySelector('.task-head').append(status); } }
+    placeStatus();
+    new MutationObserver(placeStatus).observe(workspace, {attributes: true, attributeFilter: ['hidden']});
     var viewer = root.querySelector('#sign-viewer');
     var instruction = root.querySelector('#sign-empty-instruction');
     var replace = root.querySelector('#sign-drop-replace');
@@ -489,6 +497,16 @@
       if (!event.dataTransfer.files.length || fileInput.disabled) { return; }
       fileInput.files = event.dataTransfer.files;
       fileInput.dispatchEvent(new Event('change', {bubbles: true}));
+    });
+    // On a phone the panel stands before the page. It closes after a person adds a field, so that they see it.
+    // The module has put the field on the page and the focus on the field before this listener runs.
+    workspace.addEventListener('click', function (event) {
+      if (!event.target.closest('#sign-field-add')) { return; }
+      var field = document.activeElement;
+      if (!narrow.matches || !field || !field.closest('#sign-overlay')) { return; }
+      panelSetters.get(root.querySelector('.product-tools'))(false, false, true);
+      field.focus();
+      field.scrollIntoView({block: 'center'});
     });
     // Field tools open once, the first time a page is ready to place fields on.
     var toolsOpened = false;
@@ -561,7 +579,7 @@
     var description = document.getElementById('share-file-description');
     var previewHeading = document.getElementById('share-preview-heading');
     var fileView = document.getElementById('share-file-view');
-    var dropText = document.getElementById('share-files-replace').firstChild;
+    var dropText = document.querySelector('#share-files-replace .sign-drop-link');
     var previousFile = document.getElementById('share-file-prev');
     var nextFile = document.getElementById('share-file-next');
     var taskMeta = document.getElementById('share-task-meta');
@@ -601,7 +619,7 @@
       fileIndex = index;
       var file = files.files[index];
       fileView.hidden = !file;
-      dropText.textContent = file ? 'To replace all files, drop files here, or ' : 'Drop files here, or ';
+      dropText.textContent = file ? 'Choose files to replace all of these' : 'Choose files';
       var focused = document.activeElement;
       previousFile.hidden = nextFile.hidden = files.files.length < 2;
       previousFile.disabled = index === 0;
@@ -622,7 +640,7 @@
     function listFiles(index) {
       fileList.replaceChildren();
       Array.from(files.files).forEach(function (file, position) {
-        var button = document.createElement('button');
+        var button = makeButton('row');
         var item = document.createElement('li');
         var label = document.createElement('span');
         var name = document.createElement('span');
@@ -631,8 +649,6 @@
         var kind = mime.startsWith('image/') ? 'Image' : mime.startsWith('audio/') ? 'Sound' : /csv|spreadsheet|excel/.test(mime) ? 'Table' : 'Document';
         var icon = drawIcon(railGlyphs[kind]);
         icon.setAttribute('class', 'icon');
-        button.type = 'button';
-        button.className = 'row';
         label.className = 'grow';
         name.textContent = file.name;
         type.textContent = file.type || 'Unknown type';
@@ -719,6 +735,14 @@
     }
   }
   shareFiles(document);
+
+  // The whole row opens its item. The name stays the real link or button, for the keyboard and a screen reader.
+  document.addEventListener('click', function (event) {
+    var row = event.target.closest('.list-table tbody tr');
+    if (!row || event.target.closest('a, button, input, select, label, .cell-actions') || String(getSelection())) { return; }
+    var open = row.querySelector('th :is(a, .link-button)');
+    if (open) { open.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey})); }
+  });
 
   // Switch between places in memory, so that unfinished Share and Sign work stays in this tab
   // (ADR 0027). A page without a session tag does not start this, and normal links work without it.
@@ -813,17 +837,15 @@
       });
       var actions = document.createElement('div');
       actions.className = 'product-actions';
-      function choice(label, run) {
-        var button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = label;
+      function choice(look, label, run) {
+        var button = makeButton(look, label);
         button.addEventListener('click', function () { dialog.close(); run(); });
         actions.append(button);
       }
       var keep = mine || others[0];
-      choice('Continue \u201c' + keep.name + '\u201d', function () { switchApp(keep.path, true); });
-      choice('Start new', function () { agreedToLeave = true; location.assign(path); });
-      choice('Cancel', function () {});
+      choice('main-button', 'Continue \u201c' + keep.name + '\u201d', function () { switchApp(keep.path, true); });
+      choice('danger-button', 'Start new', function () { agreedToLeave = true; location.assign(path); });
+      choice('quiet-button', 'Cancel', function () {});
       dialog.append(actions);
       dialog.addEventListener('close', function () { dialog.remove(); });
       document.body.append(dialog);
