@@ -355,8 +355,18 @@ async fn staff_shell_routes_and_profile_plan_entry() {
         // A page shows a side panel only when it has content for one.
         assert!(!body.contains("product-panel"), "no empty panel at {path}");
         assert!(!body.contains("Ask Assistant"), "no placeholder tab at {path}");
-        let expected = if matches!(path, "/app/sign" | "/app/share") { "data-rail=\"closed\"" } else { "data-rail=\"open\"" };
-        assert!(rail.contains(expected), "{path}");
+        // The bar starts the same on every page. The script keeps it as the person left it.
+        assert!(rail.contains("data-rail=\"open\""), "{path}");
+        assert!(rail.find("rail-toggle").unwrap() < rail.find("<ul>").unwrap(), "the menu control is beside the logo at {path}");
+        // The phone bar has Home, Sign and Share. More opens the rest.
+        let behind_more: Vec<_> = rail.split("<li class=\"rail-extra\">").skip(1).map(|item| item.split("</li>").next().unwrap()).collect();
+        assert_eq!(behind_more.len(), 3, "{path}");
+        assert!(["Search", "Settings", "Profile"].iter().zip(&behind_more).all(|(name, item)| item.contains(&format!(">{name}</span>"))), "{path}");
+        // Search has no place in the phone bar, so Home starts with it.
+        let main = body.split_once("<main").unwrap().1;
+        if path == "/app/" {
+            assert!(main.find("action=\"/app/search\"").unwrap() < main.find("What do you want to do?").unwrap());
+        }
         if path == "/app/profile" {
             // Staff profile page must NOT show the Plan & usage link.
             assert!(!body.contains("href=\"/app/admin\">Settings"), "staff profile must not link to admin");
@@ -719,7 +729,7 @@ async fn onboarding_requires_an_admin_session_and_lists_setup_destinations() {
         optional.ends_with(
             &[
                 row("/app/admin/signing", "Signing", "Sign not configured"),
-                row("/app/admin/plugins", "External Plugins", "Not configured"),
+                row("/app/admin/plugins", "Manage plugins", "Not configured"),
                 row("/app/admin/recording", "Recording", "Record not configured"),
             ]
             .concat()
@@ -813,7 +823,7 @@ async fn admin_settings_directory_groups_all_destinations() {
     let (status, _, _) = get(routes(make_state(true)), "/app/admin/audit", false, cookie()).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(text.contains(
-        "<li><a href=\"/app/admin/plugins\" data-settings-destination>External Plugins</a> <span class=\"status\">Not configured</span></li>"
+        "<li><a href=\"/app/admin/plugins\" data-settings-destination>Manage plugins</a> <span class=\"status\">Not configured</span></li>"
     ));
     assert!(text.contains("Plan not configured"), "local-config status (s.plan) expected");
     // Firm/plan owning sections keep their forms; nav marks the real Plan route.
@@ -852,6 +862,12 @@ async fn admin_sections_require_admin() {
         let main = body.split_once("<main").unwrap().1;
         assert!(body.contains("<nav aria-label=\"Admin sections\">") && !main.contains("Admin sections"), "sections in the rail on {path}");
         assert!(body.contains("href=\"/app/settings\" class=\"rail-active\""), "Settings stays marked on {path}");
+        let groups: Vec<_> =
+            ["id=\"rail-firm\"", "/app/admin/people", "id=\"rail-tools\"", "/app/admin/plugins", "id=\"rail-plan\"", "/app/admin/plan"]
+                .iter()
+                .map(|part| body.find(part).unwrap())
+                .collect();
+        assert!(groups.windows(2).all(|pair| pair[0] < pair[1]), "the places are in the groups of the Settings page on {path}");
         assert!(body.contains(&format!("href=\"{path}\" aria-current=\"page\"")), "{path}");
         for other in paths {
             assert!(body.contains(&format!("href=\"{other}\"")), "nav link {other} on {path}");

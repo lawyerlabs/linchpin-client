@@ -268,7 +268,7 @@ def the_first_link_makes_one_administrator(walk):
 
 def an_administrator_opens_each_page(walk):
     for name in ("", "search", "profile", "settings", "sign", "share", "share/sent", "admin", "admin/people", "admin/firm", "admin/plan",
-                 "admin/onboarding", "admin/signing", "admin/sharing", "admin/email", "admin/recording", "admin/audit", "admin/system"):
+                 "admin/onboarding", "admin/signing", "admin/sharing", "admin/email", "admin/recording", "admin/system"):
         answer = walk.admin.go("/app/" + name)
         assert answer.status == 200 and walk.admin.page.url == f"{ORIGIN}/app/{name}", f"/app/{name}: {answer.status} {walk.admin.page.url}"
 
@@ -331,7 +331,7 @@ def an_unknown_address_looks_the_same_and_gets_no_email(walk):
 
 
 def a_staff_member_cannot_open_admin(walk):
-    for path in ("/app/admin", "/app/admin/people", "/app/admin/firm", "/app/admin/audit", walk.staff_page):
+    for path in ("/app/admin", "/app/admin/people", "/app/admin/firm", walk.staff_page):
         assert walk.staff.go(path).status == 403, f"a staff member opened {path}"
 
 

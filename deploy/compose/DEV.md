@@ -65,7 +65,7 @@ The certificate is valid for 90 days. Do both steps again before it expires.
 
 ## 4. Test the CanLII plugin
 
-1. In Settings, External Plugins, upload `crates/canlii-plugin/src/manifest.json`.
+1. In Settings, Manage plugins, upload `crates/canlii-plugin/src/manifest.json`.
 2. Review, approve and enable the version. Save a synthetic key. Give access to one staff member.
 
 **Live CanLII calls are blocked.** In `compose.dev.yaml`, `api.canlii.org` points to `127.0.0.1`. A lookup thus shows "No result". Do not remove this line without approval for live calls and for a real key.
@@ -79,7 +79,7 @@ At first, Draft is off. The menu does not show it, and the plugin service writes
 1. Put `manifest.json` and `manifest.sig` of the signed package in `draft-package/`.
 2. Put the Draft licence receipt in `plugins-state/draft-receipt/module.lm1`. It must name the deployment ID in `plugins-config/plugins.json`.
 3. Restart the stack: `docker compose restart`.
-4. In Settings, External Plugins, approve and enable Draft. Give access to one staff member.
+4. In Settings, Manage plugins, approve and enable Draft. Give access to one staff member.
 
 The dev app image has no editor files yet. Without them, the page says that the editor could not start. Staff can still change the details and download the Word file. [Dev images](../../docs/operations/dev-images.md#draft-editor) tells you how to build an app image with the editor.
 

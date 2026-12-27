@@ -54,6 +54,7 @@ struct Staff {
     headers: HeaderMap,
     shell: Shell,
     client: Client,
+    admin: bool,
 }
 
 /// Why a list or a manifest cannot be shown.
@@ -66,14 +67,14 @@ pub(super) enum Unread {
 impl Staff {
     /// Checks in order: session, origin (for a submitted form), configuration.
     async fn open(s: &AppState, headers: HeaderMap, change: bool) -> Result<Self, Stop> {
-        let (session, _) = gate(s, &headers).await.map_err(Stop)?;
+        let (session, admin) = gate(s, &headers).await.map_err(Stop)?;
         let shell = Shell::read(s).await.signed_in(&session);
         if change && !exact_origin(&headers, &s.expected_hostname) {
             let body = format!("<h1>Plugins</h1>{}", alert("Request refused. Cross-origin requests are not accepted."));
             return Err(Stop(Box::new(page(StatusCode::FORBIDDEN, "Plugins", "plugins", &shell, &body))));
         }
         let Some(client) = Client::new(s, session) else { return Err(Stop(Box::new(missing(&shell)))) };
-        Ok(Self { headers, shell, client })
+        Ok(Self { headers, shell, client, admin })
     }
 
     fn respond(&self, status: StatusCode, heading: &str, body: &str) -> axum::response::Response {
@@ -229,12 +230,16 @@ async fn list(State(s): State<AppState>, RawQuery(query): RawQuery, headers: Hea
         .collect::<String>();
     let place = app.map_or(String::new(), |(_, name)| format!(" for {name}"));
     let mut body = if rows.is_empty() {
-        format!("<p>You cannot use any plugins{place} yet. Ask your administrator for access.</p>")
+        let next = if staff.admin { "Give yourself access in Manage plugins." } else { "Ask your administrator for access." };
+        format!("<p>You cannot use any plugins{place} yet. {next}</p>")
     } else {
         format!("<ul>{rows}</ul>")
     };
     if app.is_some() {
         body.push_str(&format!("<p><a href=\"{HOME}\">All plugins</a></p>"));
+    }
+    if staff.admin {
+        body.push_str("<p><a href=\"/app/admin/plugins\">Manage plugins</a></p>");
     }
     Ok(staff.respond(StatusCode::OK, &format!("Plugins{place}"), &body))
 }
