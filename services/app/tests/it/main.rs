@@ -4682,6 +4682,43 @@ mod people {
     }
 
     #[tokio::test]
+    async fn home_names_the_next_setup_step_for_administrators_only() {
+        let fake = Arc::new(Fake::default());
+        let share = Arc::new(FakeShare::default());
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let store = Arc::new(linchpin_app::firm_settings::FirmSettingsStore::open(dir.path()).unwrap());
+        let mut app = state_with_share(true, &fake, share.clone());
+        app.firm_settings = Some(store.clone());
+        let home = |app: AppState| async move { send(app, call("GET", "/app/", "", None)).await.1 };
+        let next = |done: u8, href: &str, label: &str| format!("Setup: {done} of 4 done. Next: <a href=\"{href}\">{label}</a>");
+
+        let body = home(app.clone()).await;
+        assert!(body.contains(&next(1, "/app/admin/firm", "Firm details")), "{body}");
+        store.set_firm_name("Synthetic Law", UID).unwrap();
+        let body = home(app.clone()).await;
+        assert!(body.contains(&next(2, "/app/admin/email", "Email")), "{body}");
+
+        let mail = dir.path().join("mail.json");
+        std::fs::write(&mail, r#"{"executable":"/usr/sbin/sendmail"}"#).unwrap();
+        std::fs::set_permissions(&mail, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        app.mail = Some(Arc::new(linchpin_sendmail::FirmMail::sign(linchpin_sendmail::MailSource::File(mail))));
+        let body = home(app.clone()).await;
+        assert!(body.contains(&next(3, "/app/admin/people", "People")), "{body}");
+        // People that cannot be read are not counted, and Home does not send anyone there.
+        *fake.list_fails.lock().unwrap() = true;
+        assert!(!home(app.clone()).await.contains("Setup:"));
+        *fake.list_fails.lock().unwrap() = false;
+        *fake.extra_member.lock().unwrap() = true;
+        assert!(!home(app).await.contains("Setup:"), "a complete setup shows no step");
+
+        let calls = fake.calls().len();
+        let staff = state_with_share(false, &fake, share);
+        assert!(!home(staff).await.contains("Setup:"));
+        assert_eq!(fake.calls().len(), calls, "a staff member's Home reads no list of people");
+    }
+
+    #[tokio::test]
     async fn share_device_revoke_succeeds_once_and_refuses_replay() {
         let fake = Arc::new(Fake::default());
         let share = Arc::new(FakeShare::default());

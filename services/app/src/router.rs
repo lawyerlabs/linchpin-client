@@ -521,8 +521,33 @@ async fn public(State(s): State<AppState>, headers: HeaderMap, uri: axum::http::
 
 // ── session pages ────────────────────────────────────────────────────────────
 
+/// The next step of the setup checklist, for administrators. Empty when no step is left. A step
+/// that cannot be read is not counted and is never named as the next one.
+async fn setup_next(s: &AppState, firm: &FirmName, token: &str) -> String {
+    let session = Secret::from_string(token.to_owned());
+    let people = match s.members.clone() {
+        Some(members) => tokio::task::spawn_blocking(move || members.list(&session).ok()).await.ok().flatten(),
+        None => None,
+    };
+    let firm_named = match firm {
+        FirmName::Set(_) => Some(true),
+        FirmName::Unset => Some(false),
+        FirmName::NotConfigured | FirmName::Unavailable => None,
+    };
+    let items = settings_items(s, firm);
+    let steps = [
+        (items.firm, firm_named),
+        (items.email, Some(s.mail_on())),
+        (items.people, people.map(|people| people.iter().filter(|person| person.active).count() > 1)),
+        (items.sharing, Some(s.share_management.is_some())),
+    ];
+    let done = steps.iter().filter(|(_, done)| *done == Some(true)).count();
+    let Some(((href, label, _), _)) = steps.iter().find(|(_, done)| *done == Some(false)) else { return String::new() };
+    format!("<p class=\"setup-next\">Setup: {done} of {} done. Next: <a href=\"{href}\">{label}</a></p>", steps.len())
+}
+
 async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, _) = match gate(&s, &headers).await {
+    let (token, is_admin) = match gate(&s, &headers).await {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
@@ -546,7 +571,8 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
         tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/capture\" data-open-tool=\"record\"><strong>Record a meeting</strong><span>Record, transcribe and find what was said</span></a></li>");
     }
     let tasks = if tasks.is_empty() { tasks } else { format!("<ul class=\"workspace-items\">{tasks}</ul>") };
-    let main = format!("<h1>Linchpin</h1><h2>What do you want to do?</h2>{tasks}{missing}");
+    let setup = if is_admin { setup_next(&s, &shell.firm, &token).await } else { String::new() };
+    let main = format!("<h1>Linchpin</h1>{setup}<h2>What do you want to do?</h2>{tasks}{missing}");
     let response = page(StatusCode::OK, "Home", "home", &shell, &main);
     navigation(response, &headers, &session_tag(&token))
 }
