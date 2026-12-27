@@ -576,8 +576,9 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
         tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/capture\" data-open-tool=\"record\"><strong>Record a meeting</strong><span>Record, transcribe and find what was said</span></a></li>");
     }
     let tasks = if tasks.is_empty() { tasks } else { format!("<ul class=\"workspace-items\">{tasks}</ul>") };
+    let search = search::search_box("", "");
     let setup = if is_admin { setup_next(&s, &shell.firm, &token).await } else { String::new() };
-    let main = format!("<h1>Linchpin</h1>{setup}<h2>What do you want to do?</h2>{tasks}{missing}");
+    let main = format!("<h1>Linchpin</h1>{search}{setup}<h2>What do you want to do?</h2>{tasks}{missing}");
     let response = page(StatusCode::OK, "Home", "home", &shell, &main);
     navigation(response, &headers, &session_tag(&token))
 }
@@ -1278,17 +1279,19 @@ async fn admin_onboarding(State(s): State<AppState>, headers: HeaderMap) -> Resp
 }
 
 /// Settings sections, shown below Settings in the open rail. Only pages behind `admin_gate` render them.
-const ADMIN_PLACES: [(&str, &str); 10] = [
-    ("/app/admin/onboarding", "Get started"),
-    ("/app/admin/firm", "Firm details"),
-    ("/app/admin/people", "People"),
-    ("/app/admin/signing", "Signing"),
-    ("/app/admin/sharing", "Sharing"),
-    ("/app/admin/recording", "Recording"),
-    ("/app/admin/email", "Email"),
-    ("/app/admin/plugins", "External Plugins"),
-    ("/app/admin/plan", "Plan and usage"),
-    ("/app/admin/system", "System"),
+const ADMIN_PLACES: [(&str, &[(&str, &str)]); 3] = [
+    ("Firm", &[("/app/admin/onboarding", "Get started"), ("/app/admin/firm", "Firm details"), ("/app/admin/people", "People")]),
+    (
+        "Tools",
+        &[
+            ("/app/admin/signing", "Signing"),
+            ("/app/admin/sharing", "Sharing"),
+            ("/app/admin/recording", "Recording"),
+            ("/app/admin/email", "Email"),
+            ("/app/admin/plugins", "Manage plugins"),
+        ],
+    ),
+    ("Plan", &[("/app/admin/plan", "Plan and usage"), ("/app/admin/system", "System")]),
 ];
 
 async fn admin_section(s: AppState, headers: HeaderMap, current: &str, title: &str, body: String) -> Response {
@@ -2188,7 +2191,7 @@ struct SettingsItems {
 
 /// Every settings destination with its status. Status comes only from local
 /// configuration already read for the page; configured is not verified.
-/// External Plugins shows its activation and key states on its own pages, so no
+/// Manage plugins shows the activation and key states on its own pages, so no
 /// page that lists these waits for the plugin service.
 fn settings_items(s: &AppState, firm: &FirmName) -> SettingsItems {
     let pick = |configured: bool, yes, no| if configured { yes } else { no };
@@ -2209,7 +2212,7 @@ fn settings_items(s: &AppState, firm: &FirmName) -> SettingsItems {
         ),
         recording: ("/app/admin/recording", "Recording", pick(s.capture.is_some(), "Record configured", "Record not configured")),
         email: ("/app/admin/email", "Email", pick(s.mail_on(), "Firm mail configured", "Firm mail not configured")),
-        plugins: ("/app/admin/plugins", "External Plugins", pick(s.plugins.is_some(), "Open to see status", "Not configured")),
+        plugins: ("/app/admin/plugins", "Manage plugins", pick(s.plugins.is_some(), "Open to see status", "Not configured")),
         // Plan reads without a licence show a placeholder, so both are necessary.
         plan: ("/app/admin/plan", "Plan and usage", pick(s.plan.is_some() && s.licence.is_some(), "Plan configured", "Plan not configured")),
         system: ("/app/admin/system", "System", "Connection and identifiers"),
@@ -2377,16 +2380,31 @@ fn html(status: StatusCode, body: String) -> Response {
 
 const SHARE_PLACES: [(&str, &str); 2] = [("/app/share", "New share"), ("/app/share/sent", "Sent")];
 
-/// An app's places, shown below its name in the open rail. The app link itself marks the open item.
+/// An app's places, shown below its name in the rail. The app link itself marks the open item.
 fn places_nav(app: &str, current: &str, places: &[(&str, &str)]) -> String {
-    let links: String = places
+    format!("<nav aria-label=\"{app}\"><ul>{}</ul></nav>", place_links(current, places))
+}
+
+fn place_links(current: &str, places: &[(&str, &str)]) -> String {
+    places
         .iter()
         .map(|(href, label)| {
             let here = if *href == current { " aria-current=\"page\"" } else { "" };
             format!("<li><a href=\"{href}\"{here}>{label}</a></li>")
         })
+        .collect()
+}
+
+/// The Settings places, in the groups of the Settings page.
+fn admin_nav(current: &str) -> String {
+    let groups: String = ADMIN_PLACES
+        .iter()
+        .map(|(group, places)| {
+            let id = group.to_lowercase();
+            format!("<p class=\"rail-group\" id=\"rail-{id}\">{group}</p><ul aria-labelledby=\"rail-{id}\">{}</ul>", place_links(current, places))
+        })
         .collect();
-    format!("<nav aria-label=\"{app}\"><ul>{links}</ul></nav>")
+    format!("<nav aria-label=\"Admin sections\">{groups}</nav>")
 }
 
 /// The signed-in shell: skip link, rail, live region and update prompt around
@@ -2394,18 +2412,12 @@ fn places_nav(app: &str, current: &str, places: &[(&str, &str)]) -> String {
 /// that also opens the Settings sections. A page behind `admin_gate` passes its
 /// path; an access error passes `admin`, which shows no sections.
 fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &str) -> Response {
-    let sections = if current.starts_with("/app/admin") || current == "/app/settings" {
-        places_nav("Admin sections", current, &ADMIN_PLACES)
-    } else {
-        String::new()
-    };
+    let sections = if current.starts_with("/app/admin") || current == "/app/settings" { admin_nav(current) } else { String::new() };
     let in_settings = !sections.is_empty() || current == "admin";
     let in_sign = current == "sign" || current.starts_with("/app/sign/");
     let sign_places = if in_sign && shell.drafts { places_nav("Sign", current, &shell.sign_places()) } else { String::new() };
     let in_share = current == "share" || current.starts_with("/app/share/");
     let share_places = if in_share && shell.share { places_nav("Share", current, &SHARE_PLACES) } else { String::new() };
-    // The rail starts open where people look for work, and closed around an open item.
-    let (rail, kind) = if matches!(current, "sign" | "share" | "capture" | "draft-item") { ("closed", "item") } else { ("open", "list") };
     let link = |id: &str, href: &str, label: &str, places: &str| {
         // `/app/admin` is the Settings page under its other address.
         let here = if id == current || href == current || (id == "draft" && current == "draft-item") || (id == "settings" && current == "/app/admin")
@@ -2416,8 +2428,8 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
         } else {
             ""
         };
-        // The phone bar keeps five destinations; the rest are behind More.
-        let extra = if matches!(id, "capture" | "plugins" | "settings" | "profile") { " class=\"rail-extra\"" } else { "" };
+        // The phone bar has Home, Sign, Share, Record and More. The rest are behind More.
+        let extra = if !matches!(id, "home" | "sign" | "share") { " class=\"rail-extra\"" } else { "" };
         // First-party rail glyphs from the approved staff-workspace reference (#338).
         let glyph = match id {
             "home" => r#"<path d="m3 11 9-8 9 8M5 10v11h14V10M10 21v-6h4v6"/>"#,
@@ -2425,7 +2437,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
             "sign" => r#"<path d="m4 20 2-6L17 3l4 4L10 18zM14 6l4 4"/>"#,
             "share" => r#"<path d="m8 12 8-5m-8 5 8 5"/><circle cx="5" cy="12" r="3"/><circle cx="19" cy="5" r="3"/><circle cx="19" cy="19" r="3"/>"#,
             "draft" => r#"<path d="M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6"/>"#,
-            "capture" => r#"<path d="M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6"/>"#,
+            "capture" => r#"<path d="M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1"/>"#,
             "plugins" => r#"<path d="M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3"/>"#,
             "settings" => r#"<circle cx="12" cy="12" r="3"/><path d="M10 3h4l1 3 3 1 3 3v4l-3 3-3 1-1 3h-4l-1-3-3-1-3-3v-4l3-3 3-1z"/>"#,
             _ => r#"<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>"#,
@@ -2465,8 +2477,8 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <p id=\"update\" class=\"message\" data-tone=\"warn\" role=\"status\" hidden>A new version is ready. {update_now}</p>\
              <p id=\"net\" class=\"message\" data-tone=\"warn\" role=\"status\"></p>\
              <div class=\"staff-shell\"{tag}>\
-             <nav class=\"app-rail\" aria-label=\"Linchpin apps\" data-rail=\"{rail}\" data-rail-kind=\"{kind}\"><div class=\"rail-head\"><img class=\"brand\" src=\"/app/linchpin-favicon.svg\" alt=\"\" aria-hidden=\"true\">\
-             {firm_label}</div>{menu}\
+             <nav class=\"app-rail\" aria-label=\"Linchpin apps\" data-rail=\"open\"><div class=\"rail-head\"><img class=\"brand\" src=\"/app/linchpin-favicon.svg\" alt=\"\" aria-hidden=\"true\">\
+             {firm_label}{menu}</div>\
              <ul>{}{}{}{}{}{}{}</ul><ul class=\"rail-account\">{}{}</ul></nav>\
              <main id=\"main\" class=\"product-main\" tabindex=\"-1\">{body}</main>{tools}\
              </div></body></html>",
@@ -2475,14 +2487,14 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
             link("sign", "/app/sign", "Sign", &sign_places),
             link("share", "/app/share", "Share", &share_places),
             if shell.draft { link("draft", "/app/draft", "Draft", "") } else { String::new() },
-            if shell.capture { link("capture", "/app/capture", "Capture", "") } else { String::new() },
+            if shell.capture { link("capture", "/app/capture", "Recordings", "") } else { String::new() },
             if shell.plugins { link("plugins", "/app/plugins", "Plugins", "") } else { String::new() },
             link("settings", "/app/settings", "Settings", &sections),
             link("profile", "/app/profile", "Profile", ""),
             update_now = Button::soft("Update now").id("update-now"),
             menu = Button::frame(
                 "rail-toggle",
-                "<svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M4 6h16M4 12h16M4 18h16\"/></svg><span class=\"rail-label\">Menu</span>"
+                "<svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M3 4h18v16H3zM9 4v16\"/></svg><span class=\"rail-label\">Menu</span>"
             )
             .hidden()
         ),

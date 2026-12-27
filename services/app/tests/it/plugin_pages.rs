@@ -700,6 +700,16 @@ async fn navigation_shows_plugins_only_when_staff_pages_are_configured() {
     assert!(desk.get("/app/plugins").await.body.contains("href=\"/app/plugins\" aria-current=\"page\""));
 }
 
+#[tokio::test]
+async fn only_an_administrator_gets_the_link_to_manage_plugins() {
+    let desk = Desk::ready().await;
+    for (state, shown) in [(make_state(true), true), (make_staff_state(), false)] {
+        let seen = send(desk.state(state), "GET", "/app/plugins", "", None).await;
+        assert_eq!(seen.status, StatusCode::OK);
+        assert_eq!(seen.body.contains("<a href=\"/app/admin/plugins\">Manage plugins</a>"), shown);
+    }
+}
+
 // ── entries in Sign and Share (criterion 23) ─────────────────────────────────
 
 const PLACES: [(&str, &str, &str); 2] = [("/app/sign", "/app/plugins?app=sign", "Sign"), ("/app/share", "/app/plugins?app=share", "Share")];

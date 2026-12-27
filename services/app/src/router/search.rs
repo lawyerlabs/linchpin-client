@@ -110,13 +110,20 @@ fn form_html(shell: &Shell, q: &str) -> String {
     let share = if shell.share { " It cannot search Share: file names and messages are encrypted." } else { "" };
     format!(
         "<h1>Search</h1>\
-         <form method=\"post\" action=\"/app/search\" class=\"list-filter\" role=\"search\" aria-label=\"Search Linchpin\">\
+         {}\
+         <p id=\"search-scope\" class=\"muted\">Search looks in {scope}.{share}</p>",
+        search_box(q, " aria-describedby=\"search-scope\""),
+    )
+}
+
+/// The search form of the Search page and of Home.
+pub(super) fn search_box(q: &str, described: &str) -> String {
+    format!(
+        "<form method=\"post\" action=\"/app/search\" class=\"list-filter\" role=\"search\" aria-label=\"Search Linchpin\">\
          <label for=\"search-q\" class=\"visually-hidden\">Search your work</label>\
-         <span class=\"search-box\">{find}<input type=\"search\" id=\"search-q\" name=\"q\" maxlength=\"255\" autocomplete=\"off\" aria-describedby=\"search-scope\" placeholder=\"Search your work\" value=\"{}\"></span>\
-         {search}</form>\
-         <p id=\"search-scope\" class=\"muted\">Search looks in {}.{share}</p>",
+         <span class=\"search-box\">{find}<input type=\"search\" id=\"search-q\" name=\"q\" maxlength=\"255\" autocomplete=\"off\"{described} placeholder=\"Search your work\" value=\"{}\"></span>\
+         {search}</form>",
         html_escape(q),
-        scope,
         find = icon(Icon::Find),
         search = Button::soft("Search").submit()
     )
@@ -132,14 +139,14 @@ fn pages(shell: &Shell, is_admin: bool, q: &str) -> Group {
         places.extend(SHARE_PLACES.map(|(href, label)| ("Share", href, label)));
     }
     if shell.capture {
-        places.push(("Capture", "/app/capture", "Capture"));
+        places.push(("Recordings", "/app/capture", "Recordings"));
         places.push(("Settings", "/app/settings#recordings", "My recordings"));
     }
     if shell.plugins {
         places.push(("Plugins", "/app/plugins", "Plugins"));
     }
     if is_admin {
-        places.extend(ADMIN_PLACES.map(|(href, label)| ("Settings", href, label)));
+        places.extend(ADMIN_PLACES.iter().flat_map(|(_, places)| places.iter()).map(|(href, label)| ("Settings", *href, *label)));
     } else {
         places.push(("Settings", "/app/settings", "Settings"));
     }
@@ -188,7 +195,7 @@ async fn transcripts(s: &AppState, user_id: String, set_up: bool, q: &str) -> Op
     let store = s.capture.clone().filter(|_| set_up)?;
     let phrase = q.to_owned();
     let found = tokio::task::spawn_blocking(move || store.session(&user_id)?.find(&phrase)).await;
-    let Ok(Ok(hits)) = found else { return Some(Group::failed("Capture: Transcripts could not be searched. Try again later.")) };
+    let Ok(Ok(hits)) = found else { return Some(Group::failed("Recordings: Transcripts could not be searched. Try again later.")) };
     let items: String = hits
         .iter()
         .take(SHOWN)
@@ -201,5 +208,5 @@ async fn transcripts(s: &AppState, user_id: String, set_up: bool, q: &str) -> Op
             )
         })
         .collect();
-    Some(Group::found("transcripts", "Capture: Transcripts", hits.len(), &format!("<ul>{items}</ul>")))
+    Some(Group::found("transcripts", "Recordings: Transcripts", hits.len(), &format!("<ul>{items}</ul>")))
 }

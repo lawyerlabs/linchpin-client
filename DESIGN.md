@@ -135,19 +135,19 @@ is historical.
 
 | State | Rail | Left panel | Workspace | Right panel |
 | --- | --- | --- | --- | --- |
-| **List:** the user looks for an item | Open | None | Table with sort and filter | None |
-| **Item:** the user works on an item | Closed | Task setup | The document or form | Tools for the open item |
+| **List:** the user looks for an item | As the person left it | None | Table with sort and filter | None |
+| **Item:** the user works on an item | As the person left it | Task setup | The document or form | Tools for the open item |
 
-On a desktop, the rail starts open for lists and closed for items. If the user changes it,
-keep that choice for the session.
+The rail does not open or close by itself when the user goes from a list to an item. It stays
+as the person left it, on every page, for the session.
 
 ### Three sizes
 
 | Size | When | Rail | Panels |
 | --- | --- | --- | --- |
 | Phone | Up to 700 px wide, or up to 950 px wide and 500 px high (a phone on its side) | A bar at the bottom | One region at a time |
-| Tablet | 701 to 1100 px wide | Starts closed, also for lists | One side panel open at a time |
-| Desktop | More than 1100 px wide | Open for lists, closed for items | Both can be open |
+| Tablet | 701 to 1100 px wide | Starts closed | One side panel open at a time |
+| Desktop | More than 1100 px wide | Starts open | Both can be open |
 
 - The open rail is 240 px wide and the closed rail is 72 px. A panel is 296 px, an icon strip is 72 px and the
   workspace header is 64 px high.
@@ -176,10 +176,32 @@ Ask these questions in order. Stop at the first yes.
 - The closed rail shows each app with an icon and a short visible name. The open
   app's areas and views are below it as text, one click away. Do not give them
   icons. Settings places show only in the open rail, because the Settings page
-  lists them. The phone bar shows apps only.
+  lists them.
+- One icon beside the logo opens and closes the rail. It has the name Menu for a screen reader.
+- The phone bar has five places: Home, Sign, Share, Record and More. More opens the full rail.
 - Home is first, and app-wide Search is directly below it. Settings and Profile
-  are at the bottom.
+  are at the bottom. Home also starts with the search box, because the phone bar has no place for Search.
+- The Settings places are in the groups of the Settings page: Firm, Tools and Plan.
+- Only Record has the microphone. Recordings is a list, so it has the list icon.
 - The rail holds destinations, not actions.
+
+### Plugins
+
+The designer of a plugin chooses one placement:
+
+| Placement | Use it when |
+| --- | --- |
+| A place in the rail | The plugin has its own work and lists |
+| An app-wide tool in the right strip | People start it from any page, as they start Record |
+| Inside another app | It helps with the open item of Sign, Share or Draft |
+| No button | It works by itself, for example on new files |
+
+- A form plugin stays on the Plugins page. It does not get a place in the rail.
+- A placement gives no access. An administrator still gives access to each person.
+- A plugin with no button works only after an administrator approves its files, its times and its destination.
+- Today the manifest has Plugins, Sign, Share and Draft. The other placements come with the first plugin that needs them.
+- **Plugins** is the list that a person can use. **Manage plugins** is the Settings page of the administrator.
+  **External Plugins** is only the name of the licence module.
 
 ### Apps
 
@@ -188,7 +210,7 @@ Ask these questions in order. Stop at the first yes.
 | Sign | New request, Drafts, Filed records | Tabs: Request (title, message, recipients, order) and Document (pages) | PDF | Field type, assigned recipient, selected field |
 | Share | New share, Sent | One panel without tabs: files, message, link settings | File preview | None |
 | Draft (proposed) | Documents | Documents in the task, and the details they share: court file, parties, lawyer | Editor | Details for this document, such as the deponent |
-| Capture | Recordings | None | The list of recordings; a transcript with playback replaces it | Record is an app-wide tool, with its consent |
+| Recordings | None | None | The list of recordings; a transcript with playback replaces it | Record is an app-wide tool, with its consent |
 | Settings | Sections | None | Form | None |
 | Bookkeeping (example of a larger app) | Areas, with saved views below each | None | Bill or invoice | Fields and files |
 

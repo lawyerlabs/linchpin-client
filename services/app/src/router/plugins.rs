@@ -413,11 +413,11 @@ impl Admin {
 
 fn framed(status: StatusCode, title: &str, heading: &str, shell: &Shell, body: &str, headers: &HeaderMap, session: &str) -> Response {
     let places: String =
-        [(HOME, "Installed", "External Plugins"), (AVAILABLE, "Available", "Available plugins"), (UPLOAD, "Upload", "Upload a plugin")]
+        [(HOME, "Installed", "Manage plugins"), (AVAILABLE, "Available", "Available plugins"), (UPLOAD, "Upload", "Upload a plugin")]
             .iter()
             .map(|(href, name, page)| format!("<li><a href=\"{href}\"{}>{name}</a></li>", if *page == title { " aria-current=\"page\"" } else { "" }))
             .collect();
-    let main = format!("<h1>{}</h1><nav aria-label=\"External Plugins\"><ul>{places}</ul></nav>{body}", html_escape(heading));
+    let main = format!("<h1>{}</h1><nav aria-label=\"Manage plugins\"><ul>{places}</ul></nav>{body}", html_escape(heading));
     navigation(page(status, title, HOME, shell, &main), headers, &session_tag(session))
 }
 
@@ -875,7 +875,7 @@ fn draft_notice(licence: Activation, installed: bool, opens: bool) -> String {
 }
 
 async fn installed(State(s): State<AppState>, headers: HeaderMap) -> Page {
-    let admin = Admin::open(&s, headers, "External Plugins", false).await?;
+    let admin = Admin::open(&s, headers, "Manage plugins", false).await?;
     let inventory = match admin.inventory().await {
         Ok(inventory) => inventory,
         Err(fail) => {
@@ -984,7 +984,7 @@ async fn fetch_draft(State(s): State<AppState>, headers: HeaderMap, form: Submit
 }
 
 async fn module_action(s: AppState, headers: HeaderMap, submitted: Submitted<Vec<(String, String)>>, module: Module, fetch: bool) -> Page {
-    let admin = Admin::open(&s, headers, "External Plugins", true).await?;
+    let admin = Admin::open(&s, headers, "Manage plugins", true).await?;
     let Some(licence) = s.licence.as_ref() else {
         return Ok(admin.respond(StatusCode::SERVICE_UNAVAILABLE, admin.title, &activation_controls(false, module)));
     };

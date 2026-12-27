@@ -131,6 +131,8 @@
   var railGlyphs = {
     panel: 'M3 4h18v16H3zM9 4v16',
     panelRight: 'M3 4h18v16H3zM15 4v16',
+    more: 'M4 6h16M4 12h16M4 18h16',
+    close: 'M5 5l14 14M19 5 5 19',
     Request: 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
     Document: 'M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6',
     Files: 'M8 3h8l4 4v12H8zM16 3v4h4M4 7v15h12',
@@ -389,28 +391,29 @@
       });
     });
   }
-  // The rail opens to show names. The server picks the first state; a choice the
-  // person makes stays for this tab's session. It is a layout preference only.
+  // The rail opens to show names. It stays as the person left it, on every page, for this
+  // tab's session. It is a layout preference only.
   function setupRail() {
     var rail = document.querySelector('.app-rail');
     var toggle = rail && rail.querySelector('.rail-toggle');
     if (!toggle) { return; }
     var narrow = matchMedia(NARROW_QUERY);
     var compact = matchMedia(COMPACT_QUERY);
-    var key = 'linchpin-rail-' + rail.dataset.railKind;
+    var key = 'linchpin-rail';
     function choice() { try { return sessionStorage.getItem(key); } catch (_) { return null; } }
     function set(open) {
       rail.dataset.rail = open ? 'open' : 'closed';
       toggle.setAttribute('aria-expanded', String(open));
+      // The phone bar shows some places already, so its button opens the rest and has a visible name.
+      toggle.querySelector('.rail-label').textContent = narrow.matches ? 'More' : 'Menu';
+      toggle.querySelector('path').setAttribute('d', !narrow.matches ? railGlyphs.panel : open ? railGlyphs.close : railGlyphs.more);
+      toggle.title = narrow.matches ? '' : open ? 'Close menu' : 'Open menu';
       syncInert();
     }
     function settle() {
-      // The phone bar shows some destinations already, so its button opens the rest.
-      toggle.querySelector('.rail-label').textContent = narrow.matches ? 'More' : 'Menu';
       // A tablet has no room for the names beside a list, so there the rail starts closed.
-      set(narrow.matches ? false : (choice() || (compact.matches ? 'closed' : rail.dataset.railDefault)) === 'open');
+      set(!narrow.matches && (choice() || (compact.matches ? 'closed' : 'open')) === 'open');
     }
-    rail.dataset.railDefault = rail.dataset.railDefault || rail.dataset.rail;
     rail.dataset.railReady = '';
     toggle.hidden = false;
     settle();
@@ -923,8 +926,6 @@
         current = path;
         document.title = view.title;
         rail.replaceChildren(...Array.from(nextRail.children).map(function (child) { return document.importNode(child, true); }));
-        rail.dataset.rail = rail.dataset.railDefault = nextRail.dataset.rail;
-        rail.dataset.railKind = nextRail.dataset.railKind;
         railState = setupRail();
         if (push && path !== location.pathname) { history.pushState(null, '', path); }
         if (boot) {

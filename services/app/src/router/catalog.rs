@@ -185,7 +185,7 @@ fn parts() -> Vec<Part> {
             "Page frame",
             "The rail is on the left, or at the bottom of a phone. It is around this page.",
             &[
-                "staff-shell", "app-rail", "brand", "rail-account", "rail-active", "rail-extra", "rail-head", "rail-label", "rail-toggle", "firm-name",
+                "staff-shell", "app-rail", "brand", "rail-account", "rail-active", "rail-extra", "rail-group", "rail-head", "rail-label", "rail-toggle", "firm-name",
                 "skip", "product-main", "product-rail-icon", "visually-hidden", "long-name", "short-name", "offline",
             ],
             String::new(),

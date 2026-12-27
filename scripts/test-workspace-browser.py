@@ -72,7 +72,7 @@ by('sign-field-add').addEventListener('click', () => {
 
 def render(path, state, query=""):
     # The app marks the places that the phone bar leaves out.
-    extra = lambda name: " class='rail-extra'" if name in ("Drafts", "Sent", "Settings", "Profile") else ""
+    extra = lambda name: " class='rail-extra'" if name not in ("Home", "Sign", "Share") else ""
     links = "".join(f"<li{extra(name)}><a href='{href}'>{name}</a></li>" for href, name in PLACES.items())
     main = f"<h1>{PLACES[path]}</h1>"
     if path == "/app/":
@@ -95,8 +95,8 @@ def render(path, state, query=""):
         main += "<form data-guard><input id='setting'></form>"
     return (f"<!doctype html><html lang='en'><head><title>{PLACES[path]}</title><script src='/app/shell.js' defer></script></head><body>"
             f"<p id='update' hidden><button id='update-now'></button></p><p id='net' role='status'></p>"
-            f"<div class='staff-shell' data-session-tag='{state.session}'><nav class='app-rail' data-rail='open' data-rail-kind='list'>"
-            f"<button type='button' class='rail-toggle' hidden><span class='rail-label'>Menu</span></button><ul>{links}"
+            f"<div class='staff-shell' data-session-tag='{state.session}'><nav class='app-rail' data-rail='open'><div class='rail-head'>"
+            f"<button type='button' class='rail-toggle' hidden><svg viewBox='0 0 24 24'><path d='M0 0'/></svg><span class='rail-label'>Menu</span></button></div><ul>{links}"
             f"<li><nav aria-label='Places'><ul><li><a href='/app/sign'>New request</a></li></ul></nav></li></ul></nav>"
             f"<main id='main' tabindex='-1'>{main}</main>{TOOLS if state.tools else ''}</div></body></html>")
 
@@ -319,7 +319,36 @@ def closed_rail_has_places(page, origin, _state):
     page.set_viewport_size({"width": 390, "height": 844})
     place.wait_for(state="hidden")
     # The rail choice is not work. Remove it, so that the storage check after each case stays strict.
-    page.evaluate("sessionStorage.removeItem('linchpin-rail-list')")
+    page.evaluate("sessionStorage.removeItem('linchpin-rail')")
+
+
+def the_bar_stays_as_the_person_left_it(page, origin, _state):
+    page.set_viewport_size({"width": 1366, "height": 768})
+    page.goto(origin + "/app/")
+    rail, menu = page.locator(".app-rail"), page.get_by_role("button", name="Menu", exact=True)
+    for state in ("open", "closed", "open"):
+        if rail.get_attribute("data-rail") != state:
+            menu.click()
+        # From a list to an open item and back, in memory and with a new page.
+        for name in ("Sign", "Sent", "Home"):
+            go(page, name)
+            assert (rail.get_attribute("data-rail"), menu.get_attribute("aria-expanded")) == (state, str(state == "open").lower()), name
+        page.reload()
+        page.locator(f".app-rail[data-rail={state}]").wait_for()
+    page.evaluate("sessionStorage.removeItem('linchpin-rail')")
+
+
+def the_phone_bar_has_five_places(page, origin, state):
+    sign_at(page, origin, state, 390, 844)
+    bar = page.locator(".app-rail > ul > li > a:visible, .rail-toggle:visible, .strip-app-tools button:visible")
+    places = sorted(bar.evaluate_all("all => all.map(e => [e.getBoundingClientRect().left, e.getBoundingClientRect().right, e.innerText.trim()])"))
+    # The stand-in for the recorder is on, so the name of that button is "Recording" and the time.
+    assert [name.split()[0] for _, _, name in places] == ["Home", "Sign", "Share", "Recording", "More"], places
+    assert all(a[1] <= b[0] + 1 for a, b in zip(places, places[1:])) and places[-1][1] <= 390, places
+    page.get_by_role("button", name="More", exact=True).click()
+    assert page.locator(".app-rail").get_by_role("link", name="Search").is_visible()
+    page.keyboard.press("Escape")
+    page.locator(".app-rail[data-rail=closed]").wait_for()
 
 
 def right_strip(page, origin, state):
@@ -401,7 +430,7 @@ def rail_starts_closed_on_a_tablet(page, origin, state):
     page.locator(".rail-toggle").click()
     page.set_viewport_size({"width": 1024, "height": 768})
     page.locator(".app-rail[data-rail=open]").wait_for()
-    page.evaluate("sessionStorage.removeItem('linchpin-rail-list')")
+    page.evaluate("sessionStorage.removeItem('linchpin-rail')")
 
 
 def box(locator):
@@ -497,6 +526,7 @@ def the_whole_row_opens_the_item(page, origin, state):
 
 CASES = [unfinished_work_is_visible, new_work_asks_first, each_start_page, search_keeps_work, ended_session_discards_work, lost_connection_shows_nothing,
          other_forms_block_a_switch, failed_start_offers_a_new_tab, times_are_local, closed_rail_has_places, right_strip,
+         the_bar_stays_as_the_person_left_it, the_phone_bar_has_five_places,
          plugins_learn_nothing, a_published_share_keeps_its_tools, rail_starts_closed_on_a_tablet, the_header_shows_its_title,
          a_phone_on_its_side_is_a_phone, a_new_field_shows_on_a_phone, names_in_the_bar_fit_with_large_text,
          an_open_panel_has_one_close_control, the_whole_row_opens_the_item]
