@@ -15,6 +15,7 @@ path = "src/lib.rs"
 base64 = { workspace = true }
 
 [dependencies]
+cap-std = "4.0.3"
 doc-convert = { workspace = true }
 linchpin-graph = { path = "../graph" }
 mail-parser = "=0.11.9"
