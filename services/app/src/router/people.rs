@@ -2,6 +2,7 @@
 //! No translation system; English only.
 
 use super::confirm::{confirm_form, mint_confirm, spend_confirm};
+use super::icons::{Icon, Tone, icon, state_html};
 use super::{AppState, Shell, admin_gate, exact_origin, html_escape, page};
 use axum::{
     Form, Router,
@@ -385,15 +386,13 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
         let name_e = html_escape(&m.display_name);
         let email_e = html_escape(&m.email);
         let role = if m.is_admin { "Administrator" } else { "Staff" };
-        let state = if m.active { "Active" } else { "Disabled" };
+        let state = if m.active { state_html("Active", Icon::Check, Tone::Good) } else { state_html("Disabled", Icon::Cross, Tone::Plain) };
         let id_e = html_escape(&m.id);
         rows.push_str(&format!(
             "<tr>\
-             <td><a href=\"/app/admin/people/{id_e}\">{name_e}</a></td>\
-             <td>{email_e}</td>\
+             <th scope=\"row\"><a href=\"/app/admin/people/{id_e}\">{name_e}</a><div>{email_e}</div></th>\
              <td>{role}</td>\
              <td>{state}</td>\
-             <td><a href=\"/app/admin/people/{id_e}\">Open {name_e}</a></td>\
              </tr>"
         ));
     }
@@ -403,24 +402,16 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
          {status_msg}{email_warning}\
          <section class=\"card\" aria-labelledby=\"h-members\">\
          <h2 id=\"h-members\">Members</h2>\
-         <div class=\"table-scroll\" role=\"region\" aria-labelledby=\"h-members\" tabindex=\"0\"><table>\
+         <div class=\"table-scroll\" role=\"region\" aria-labelledby=\"h-members\" tabindex=\"0\"><table class=\"list-table\">\
          <thead><tr>\
          <th scope=\"col\">Name</th>\
-         <th scope=\"col\">Email</th>\
          <th scope=\"col\">Role</th>\
          <th scope=\"col\">State</th>\
-         <th scope=\"col\">Actions</th>\
          </tr></thead>\
          <tbody>{rows}</tbody>\
          </table></div>\
          </section>\
-         <section class=\"card\" aria-labelledby=\"h-policy\">\
-         <h2 id=\"h-policy\">New-device policy</h2>\
-         <p>Strict new-device policy: <strong>{policy_state}</strong>.</p>\
-         <p><a href=\"/app/admin/people/policy/confirm?enabled={policy_next}\">{policy_action} strict new-device policy</a></p>\
-         </section>\
-         <section class=\"card\" aria-labelledby=\"h-add\">\
-         <h2 id=\"h-add\">Add member</h2>\
+         <details class=\"card reveal\"><summary class=\"add-button\">{plus}Add member</summary>\
          <form method=\"post\" action=\"/app/admin/people/add\">\
          <p><label for=\"add-name\">Name</label><br>\
          <input id=\"add-name\" name=\"display_name\" type=\"text\" required maxlength=\"128\" autocomplete=\"off\"></p>\
@@ -432,7 +423,13 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
          </fieldset>\
          <p><button type=\"submit\">Add member</button></p>\
          </form>\
-         </section>"
+         </details>\
+         <section class=\"card\" aria-labelledby=\"h-policy\">\
+         <h2 id=\"h-policy\">New-device policy</h2>\
+         <p>Strict new-device policy: <strong>{policy_state}</strong>.</p>\
+         <p><a href=\"/app/admin/people/policy/confirm?enabled={policy_next}\">{policy_action} strict new-device policy</a></p>\
+         </section>",
+        plus = icon(Icon::Plus),
     );
     page(StatusCode::OK, "People", "/app/admin/people", &shell, &body)
 }

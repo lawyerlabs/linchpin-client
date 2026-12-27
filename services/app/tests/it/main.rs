@@ -3635,8 +3635,9 @@ mod people {
     async fn admin_list_escapes_names() {
         let fake = Arc::new(Fake::default());
         let (s, body) = send(state(true, &fake), call("GET", "/app/admin/people", "", None)).await;
-        assert!(body.contains("tabindex=\"0\"><table>"), "the table must scroll inside the page on a phone");
+        assert!(body.contains("tabindex=\"0\"><table class=\"list-table\">"), "the table must scroll inside the page on a phone");
         assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("<details class=\"card reveal\"><summary"), "the form to add a member stays closed until a person opens it");
         assert!(body.contains("a@example.invalid") && body.contains("Ada &lt;b&gt;") && !body.contains("Ada <b>"));
     }
 

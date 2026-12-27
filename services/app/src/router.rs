@@ -61,6 +61,7 @@ mod capture;
 mod confirm;
 mod draft;
 pub(crate) mod firm_details;
+mod icons;
 mod people;
 mod plugin_pages;
 mod plugins;
@@ -1240,10 +1241,10 @@ fn onboarding_checklist_html(s: &AppState, firm: &FirmName) -> String {
         items.iter().map(|(href, label, status)| format!("<li><a href=\"{href}\">{label}</a> <span class=\"status\">{status}</span></li>")).collect()
     };
     format!(
-        "<h1>Get started with Linchpin</h1><p>Do these steps in order. Set up email before you add people, because each new person signs in with an emailed code.</p>\
+        "<h1>Get started with Linchpin</h1><div class=\"checklist\"><p>Do these steps in order. Set up email before you add people, because each new person signs in with an emailed code.</p>\
          <p class=\"muted\">Each status shows the settings on this server. It does not confirm that a service works.</p>\
          <ol aria-label=\"Firm setup checklist\">{}</ol>\
-         <h2 id=\"h-optional\">Optional</h2><ul aria-labelledby=\"h-optional\">{}</ul>",
+         <h2 id=\"h-optional\">Optional</h2><ul aria-labelledby=\"h-optional\">{}</ul></div>",
         list(&[items.firm, items.email, items.people, items.sharing]),
         list(&[items.signing, items.plugins, items.recording]),
     )
@@ -2177,9 +2178,9 @@ fn settings_directory(s: &AppState, firm: &FirmName) -> String {
     };
     format!(
         "<p><a href=\"/app/admin/onboarding\" data-settings-destination>Open the firm setup checklist</a></p>\
-         <section class=\"card\" aria-labelledby=\"h-settings-firm\"><h2 id=\"h-settings-firm\">Firm and access</h2><ul>{}</ul></section>\
-         <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2><ul>{}</ul></section>\
-         <section class=\"card\" aria-labelledby=\"h-settings-plan\"><h2 id=\"h-settings-plan\">Plan and operations</h2><ul>{}</ul></section>",
+         <section class=\"card\" aria-labelledby=\"h-settings-firm\"><h2 id=\"h-settings-firm\">Firm and access</h2><ul class=\"settings-list\">{}</ul></section>\
+         <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2><ul class=\"settings-list\">{}</ul></section>\
+         <section class=\"card\" aria-labelledby=\"h-settings-plan\"><h2 id=\"h-settings-plan\">Plan and operations</h2><ul class=\"settings-list\">{}</ul></section>",
         list(&[items.firm, items.people]),
         list(&[items.signing, items.sharing, items.recording, items.email, items.plugins]),
         list(&[items.plan, items.system]),
