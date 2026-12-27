@@ -1462,12 +1462,12 @@ async fn share_page_composes_ids_only_when_configured() {
             && body.contains("id=\"share-files\" multiple aria-describedby=\"share-files-replace\"")
             && body.contains("for=\"share-files\"")
     );
-    // Setup and files are on the left; the workspace holds the draft, review and result steps.
-    let summary_at = |label: &str| body.find(&format!("<summary>{label}</summary>")).unwrap();
-    assert!(summary_at("Share setup") < summary_at("Files"));
+    // One view on the left has the files, the message and the link settings. The workspace holds the draft,
+    // review and result steps.
+    assert_eq!(body.matches("<details").count(), 1);
     let at = |id: &str| body.find(&format!("id=\"{id}\"")).unwrap();
-    assert!(at("share-note") < at("share-expiry") && at("share-expiry") < at("share-file-list") && at("share-file-list") < at("share-add-files"));
-    assert!(at("share-add-files") < at("share-review") && at("share-review") < at("share-draft"));
+    assert!(at("share-file-list") < at("share-add-files") && at("share-add-files") < at("share-note") && at("share-note") < at("share-expiry"));
+    assert!(at("share-expiry") < at("share-review") && at("share-review") < at("share-draft"));
     assert!(at("share-draft") < at("share-reviewed") && at("share-reviewed") < at("share-result"));
     assert!(!body.contains("product-tools") && !body.contains("share-sent-list"), "no right panel, and Sent is its own page");
     assert!(body.contains("<a href=\"/app/share/sent\">Sent</a>"));

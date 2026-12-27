@@ -765,18 +765,17 @@ fn share_compose(public_origin: &str, tools: &str) -> String {
          <form id=\"share-form\" data-guard data-review-form>\
          <div class=\"product-grid\" data-workspace-name=\"Share\">\
          <section class=\"product-panel product-workspace\" data-panel-name=\"Share setup\" aria-label=\"Share workspace\" data-product-tabs=\"share-workspace\"><h2>Workspace</h2>\
-         <details open data-product-tab><summary>Share setup</summary><fieldset id=\"share-setup-fields\" aria-label=\"Share setup\">\
+         <details open data-product-tab><summary>Share setup</summary>\
+         <fieldset id=\"share-file-fields\" aria-labelledby=\"share-files-h\"><h3 id=\"share-files-h\" class=\"section-name\">Files</h3>\
+         <ul id=\"share-file-list\" class=\"rows\" aria-labelledby=\"share-files-h\"></ul>\
+         <label class=\"add-button file-button\"><svg class=\"icon\" aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M12 5v14M5 12h14\"></path></svg>Add files<input type=\"file\" id=\"share-add-files\" class=\"visually-hidden\" multiple></label></fieldset>\
+         <fieldset id=\"share-setup-fields\" aria-label=\"Share setup\">\
          <p><label for=\"share-note\">Message to recipients (optional)</label><br><textarea id=\"share-note\" rows=\"4\"></textarea></p>\
-         <h3>Link settings</h3>\
-         <p><label for=\"share-expiry\">Link expires after</label><br><select id=\"share-expiry\">{expiry_options}</select></p>\
-         <p><input type=\"checkbox\" id=\"share-read-once\" checked> <label for=\"share-read-once\">The recipient can open it only once</label></p>\
-         <p><input type=\"checkbox\" id=\"share-password-on\" checked> <label for=\"share-password-on\">Protect it with a generated password</label></p>\
+         <h3 class=\"section-name\">Link settings</h3><ul class=\"rows link-settings\">\
+         <li class=\"row\"><svg class=\"icon\" aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 7v5l3 2\"></path></svg><label class=\"grow\" for=\"share-expiry\">Expires after</label><select id=\"share-expiry\">{expiry_options}</select></li>\
+         <li class=\"row\"><svg class=\"icon\" aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M2.5 12C6 5.5 18 5.5 21.5 12 18 18.5 6 18.5 2.5 12zM9.2 12a2.8 2.8 0 1 0 5.6 0 2.8 2.8 0 1 0-5.6 0\"></path></svg><label class=\"grow\" for=\"share-read-once\">Opens only once</label><input type=\"checkbox\" id=\"share-read-once\" checked></li>\
+         <li class=\"row\"><svg class=\"icon\" aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3\"></path></svg><label class=\"grow\" for=\"share-password-on\">Generated password</label><input type=\"checkbox\" id=\"share-password-on\" checked></li></ul>\
          <p id=\"share-password-warning\" hidden>Without a password, email security scanners may open this message before your recipient, and your email provider can read it.</p>\
-         </fieldset></details>\
-         <details data-product-tab><summary>Files</summary><fieldset id=\"share-file-fields\" aria-label=\"Files\">\
-         <div id=\"share-list-wrap\" hidden>\
-         <ul id=\"share-file-list\" class=\"preview-navigator\" aria-label=\"Files in this share\"></ul></div>\
-         <div id=\"share-add-wrap\" hidden><p><label for=\"share-add-files\">Add files</label><br><input type=\"file\" id=\"share-add-files\" multiple></p></div>\
          </fieldset></details></section>\
          <section class=\"product-preview\" aria-label=\"Share\"><header class=\"product-taskbar\"><div><h1>New share</h1><p id=\"share-task-meta\"></p></div>\
          <div class=\"product-actions\"><button type=\"button\" id=\"share-back\" hidden>Change</button> \
@@ -784,13 +783,13 @@ fn share_compose(public_origin: &str, tools: &str) -> String {
          <button type=\"button\" id=\"share-publish\" hidden>Publish</button></div></header>\
          <p id=\"share-status\" role=\"status\" aria-live=\"polite\"></p>\
          <div id=\"share-draft\" class=\"share-preview-content\" data-share-drop>\
-         <p><label for=\"share-files\">Choose files</label> <input type=\"file\" id=\"share-files\" multiple aria-describedby=\"share-files-replace\"></p>\
-         <p id=\"share-files-replace\">Drop files here, or choose files. Either replaces the current selection.</p>\
-         <h2 id=\"share-preview-heading\">Add files to preview</h2>\
-         <p id=\"share-file-description\" role=\"status\" tabindex=\"-1\">Select the files you want to share. Choose a file to preview it here.</p>\
+         <div id=\"share-file-view\" hidden><div class=\"pager\"><button type=\"button\" id=\"share-file-prev\" class=\"icon-button\" aria-label=\"Previous file\" title=\"Previous file\"><svg class=\"icon\" aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M14 6l-6 6 6 6\"></path></svg></button>\
+         <div role=\"status\"><h2 id=\"share-preview-heading\" tabindex=\"-1\"></h2></div>\
+         <button type=\"button\" id=\"share-file-next\" class=\"icon-button\" aria-label=\"Next file\" title=\"Next file\"><svg class=\"icon\" aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M10 6l6 6-6 6\"></path></svg></button></div>\
          <canvas id=\"share-file-preview\" role=\"img\" hidden></canvas>\
-         <p id=\"share-file-navigation\" hidden><button type=\"button\" id=\"share-file-prev\">Previous file</button> \
-         <button type=\"button\" id=\"share-file-next\">Next file</button></p>\
+         <p id=\"share-file-description\" role=\"status\"></p></div>\
+         <label class=\"sign-drop-zone\" for=\"share-files\"><span id=\"share-files-replace\">Drop files here, or <span class=\"sign-drop-link\">browse</span></span>\
+         <input type=\"file\" id=\"share-files\" multiple aria-describedby=\"share-files-replace\" aria-label=\"Choose files\" class=\"visually-hidden\"></label>\
          </div>\
          <section id=\"share-reviewed\" class=\"product-preview-content\" hidden aria-labelledby=\"share-reviewed-h\">\
          <h2 id=\"share-reviewed-h\">Review before publishing</h2>\

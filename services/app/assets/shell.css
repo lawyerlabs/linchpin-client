@@ -40,7 +40,7 @@ textarea { width: 100%; min-height: 6rem; }
 .ask-dialog { max-width: min(32rem, calc(100vw - 32px)); padding: 16px 24px; border: 1px solid var(--line-border); border-radius: var(--radius-surface); background: var(--surface-panel); color: var(--text-normal); overflow-wrap: anywhere; }
 .sign-drop-link { text-decoration: underline; }
 /* With a PDF showing, the zone shrinks to a strip so the file can still be replaced. */
-.product-preview-content:has(#sign-viewer:not([hidden])) .sign-drop-zone { min-height: 0; padding: 8px; margin-bottom: 12px; }
+:is(.product-preview-content:has(#sign-viewer:not([hidden])), #share-draft:has(#share-file-view:not([hidden]))) .sign-drop-zone { min-height: 0; padding: 8px; margin-bottom: 12px; }
 /* Sign error line under the recipient form. */
 .sign-error { color: var(--status-bad-fg); font-weight: 700; }
 
@@ -133,14 +133,11 @@ textarea { width: 100%; min-height: 6rem; }
 .product-panel :is(input:not([type=checkbox]), select) { max-width: 100%; }
 .product-tablist { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--line-border); margin: 0 0 12px; padding-bottom: 4px; }
 .product-tablist button { min-height: var(--size-button); padding: 4px 8px; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--accent-strong); }
-#share-file-preview { display: block; width: auto; max-width: 100%; max-height: 55vh; margin: 0 auto; object-fit: contain; }
+#share-file-preview { display: block; width: auto; max-width: 100%; max-height: 65vh; margin: 0 auto 16px; object-fit: contain; background: #fff; box-shadow: var(--paper-shadow); }
 #share-file-preview[hidden] { display: none; }
-#share-file-list { padding-inline-start: 0; list-style: none; }
-#share-file-list button { display: flex; align-items: center; gap: 8px; max-width: 100%; overflow-wrap: anywhere; text-align: start; }
-#share-file-list button > span:last-child { min-width: 0; }
-#share-file-list button small { display: block; font-weight: normal; }
-#share-file-description { overflow-wrap: anywhere; }
-#share-file-list .share-file-icon { display: grid; place-items: end center; flex: none; width: 2.2rem; height: 2.7rem; padding-bottom: 4px; border: 1px solid currentColor; border-radius: var(--radius-surface); font-size: .6rem; font-weight: 700; }
+#share-file-description { margin: 24px 0; text-align: center; }
+#share-file-description:empty { margin: 0; }
+#share-preview-heading { margin: 0; overflow-wrap: anywhere; font-size: var(--type-label-size); font-weight: 500; }
 .preview-navigator button[aria-pressed="true"] { background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
 #sign-page-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-block: 8px; }
 #sign-page-list button { max-width: 100%; width: 100%; }
@@ -157,7 +154,7 @@ textarea { width: 100%; min-height: 6rem; }
 #sign-recip-form { margin-top: 8px; }
 #sign-recip-open { margin-inline-start: -8px; padding-inline: 8px; }
 #sign-recip-open + * + .sign-form-group { margin-top: 16px; }
-.sign-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px; margin: 0 0 8px; }
+:is(.sign-pager, .pager) { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px; margin: 0 0 8px; }
 #sign-page-numbers button { background: transparent; }
 /* The pressed number shows the page, and the task bar says it in words. A phone has only the words. */
 @media (min-width: 701px) { #sign-page-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
@@ -244,7 +241,6 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
 }
 .product-taskbar-panels { justify-content: flex-end; }
 .product-taskbar p { margin: 0; color: var(--text-muted); font-size: var(--type-caption-size); }
-.share-preview-content h2 { font-size: var(--type-title-size); }
 .share-preview-content p { color: var(--text-muted); }
 /* Panels pin to the viewport and scroll inside, so their headings and collapse buttons stay reachable in short or zoomed windows (#405). Stacked layouts keep natural height. */
 .product-panel { position: sticky; top: 0; height: 100dvh; overflow-y: auto; overscroll-behavior: contain; }
@@ -277,12 +273,11 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
  .app-rail[data-rail="closed"] .rail-toggle { flex: 1 1 0; order: 1; }
  .app-rail[data-rail="closed"] .rail-head, .app-rail[data-rail="closed"][data-rail-ready] .rail-extra { display: none; }
  .staff-shell main.product-main { padding-bottom: 4.5rem; }
- .share-preview-content { margin: 12px; padding: 16px; }
+ .share-preview-content { padding: 12px 16px; }
 }
 
 /* Share drop zone: drag state uses border weight and style, not colour alone. No motion. */
-[data-share-drop] { padding: 8px 12px; border: 2px dashed var(--line-control-edge); border-radius: var(--radius-surface); }
-[data-share-drop].is-dragging { border: 3px solid var(--accent-strong); outline: 3px solid var(--line-focus); outline-offset: 2px; background: var(--state-selected); }
+[data-share-drop].is-dragging .sign-drop-zone { border: 3px solid var(--accent-strong); outline: 3px solid var(--line-focus); outline-offset: 2px; background: var(--state-selected); }
 
 /* Control layer. Zero-specificity (:where) so every existing class or id rule still wins.
    A button has a fill and no line; its transparent border shows in forced colours. A field has a line. One solid button
@@ -308,7 +303,14 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
 .row > .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .row > .icon:first-child { color: var(--accent-text); }
 .row > .icon:last-child { color: var(--text-muted); }
-button.row:hover:not(:disabled) { background: var(--state-hover); }
+button.row:hover:not(:disabled, [aria-pressed="true"]) { background: var(--state-hover); }
+button.row[aria-pressed="true"] { background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
+/* A label that opens a file picker looks and acts like a button. The input in it keeps the focus. */
+.file-button { position: relative; width: fit-content; min-height: var(--size-button); margin-inline-start: -8px; padding: 6px 8px; border-radius: var(--radius-button); font-weight: 500; cursor: pointer; }
+.file-button:hover { background: var(--soft); }
+.file-button:focus-within { outline: 3px solid var(--line-focus); outline-offset: 2px; }
+:disabled .file-button { cursor: not-allowed; opacity: .6; }
+.link-settings input[type="checkbox"] { width: 1.25rem; height: 1.25rem; }
 .product-panel .section-name { margin: 24px 0 6px; color: var(--text-muted); font-size: .8125rem; font-weight: 600; }
 /* A status has an icon and words. The tint only repeats them. */
 .state { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px 2px 6px; border-radius: 4px; background: var(--soft); font-size: var(--type-caption-size); font-weight: 600; line-height: 1.5; white-space: normal; }
@@ -430,7 +432,7 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 }
 /* T5b: share layout; prose stays readable up to 70ch. */
 .product-preview:has(> .share-preview-content) { display: flex; flex-direction: column; }
-.share-preview-content { flex: 1; max-width: none; margin: 12px; padding: 24px; background: none; }
+.share-preview-content { flex: 1; max-width: none; padding: 8px 20px 24px; background: none; }
 .share-preview-content > :is(p, h2, ul) { max-width: 70ch; }
 .product-tools p:has(> input[type="checkbox"]) { display: flex; align-items: flex-start; gap: .5rem; }
 .product-tools p:has(> input[type="checkbox"]) > label { flex: 1; min-width: 0; }
