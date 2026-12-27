@@ -187,18 +187,26 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
 .product-preview { border: 0; border-radius: var(--radius-panel); background: var(--surface-canvas); padding: 0; min-height: 100dvh; }
 .product-preview-content { padding: 16px 20px; }
 /* A list, a form or a settings page is paper itself. The canvas shows only around an open item. */
-.page-grid > .product-preview, .page-grid > .product-preview > .product-taskbar { background: var(--surface-page); }
+.page-grid > .product-preview, .page-grid .product-taskbar { background: var(--surface-page); }
 .page-grid .product-preview-content { padding: 24px 32px; }
 .page-grid h1 { margin: 0 0 20px; font-size: 1.5rem; font-weight: 600; line-height: 1.3; }
 .page-grid h2 { margin-top: 24px; font-size: var(--type-body-size); font-weight: 600; }
 /* Beside a page of paper, a tool lies on the ground. */
 .staff-shell:has(.page-grid) .tool-panel, .staff-shell:has(.page-grid) .tool-panel .product-panel-heading { background: var(--surface-canvas); }
 .capture-playback { max-width: 100%; }
-[data-transcripts] input[type="search"] { max-width: 100%; }
-[data-transcripts] li { overflow-wrap: anywhere; }
-[data-transcripts] h2:not(:first-child) { margin-top: 24px; }
+[data-transcripts] :is(li, [data-transcript] p) { overflow-wrap: anywhere; }
+[data-transcripts] [hidden] { display: none; }
+[data-transcripts] .row-actions, [data-recordings] .product-actions { justify-content: flex-end; }
+[data-recordings] td > p { margin: 4px 0; text-align: end; }
+[data-transcript] .product-preview-content { max-width: 80ch; }
+.search-hits { margin: 0; padding: 0; list-style: none; }
+.search-hits li { padding: 8px 12px; border-bottom: 1px solid var(--line-border); }
+.search-hits p { margin: 0; color: var(--text-muted); }
 /* A long recording has one time for each minute. */
-[data-transcript] ol { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; padding: 0; list-style: none; }
+[data-transcript] ol { display: flex; flex-wrap: wrap; gap: 4px; margin: 12px 0; padding: 0; list-style: none; }
+[data-transcript] ol button { background: transparent; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+[data-transcript] ol button:hover { background: var(--soft); }
+[data-transcript] ol button[aria-current="true"] { background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
 .product-tablist { flex-wrap: nowrap; gap: 0; margin: 4px 0 16px; padding: 0; }
 .product-tablist button { flex: 1; border: 0; border-bottom: 2px solid transparent; border-radius: var(--radius-control) var(--radius-control) 0 0; color: var(--text-muted); }
 .product-tablist button[aria-selected="true"] { border: 0; border-bottom: 2px solid var(--accent-strong); background: transparent; color: var(--accent-text); font-weight: 600; }
@@ -287,6 +295,11 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
 :where(button:hover:not(:disabled)) { background: var(--soft-hover); }
 :where(button:disabled) { cursor: not-allowed; opacity: .6; }
 /* The least prominent button: no fill until the pointer is on it. */
+.with-icon { display: inline-flex; align-items: center; gap: 8px; }
+.with-icon[hidden] { display: none; }
+/* A button that opens something and reads as a link, as the names in the other lists do. */
+.link-button { min-height: var(--size-button); padding: 0; background: transparent; color: var(--accent-text); text-align: start; }
+.link-button:hover { background: transparent; text-decoration: underline; }
 :is(.quiet, .add-button) { display: inline-flex; align-items: center; gap: 8px; background: transparent; }
 .add-button { color: var(--accent-text); }
 /* A button with only an icon has a name and a tooltip. */
@@ -362,6 +375,8 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 /* The count stands beside the title. */
 .list-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; margin-bottom: 12px; }
 .list-head > * { margin: 0; }
+.page-grid .list-head h1 { margin: 0; }
+.list-head > button { align-self: center; margin-inline-start: auto; }
 .list-head p { color: var(--text-muted); font-size: 1.25rem; font-variant-numeric: tabular-nums; }
 .list-table { width: 100%; margin-top: 12px; background: var(--surface-page); }
 .list-table thead th { color: var(--text-muted); font-size: var(--type-caption-size); font-weight: 600; }
