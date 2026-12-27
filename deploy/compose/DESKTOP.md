@@ -58,7 +58,7 @@ a Windows drive does not keep the owners of the files.
    Funnel, setup shows the page where you permit it. Wait until setup says
    `Setup is complete`.
 
-   To install without Share, press Ctrl+C when setup waits for device 2. You can
+   To install without Share, press Ctrl+C when setup waits at step 2. You can
    run setup again later to add Share.
 
 3. Start Linchpin:

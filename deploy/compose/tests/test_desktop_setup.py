@@ -639,6 +639,86 @@ class PromptTests(unittest.TestCase):
             self.assertEqual(desktop_setup.wait_for_tailnet(), "node.example.ts.net")
         self.assertIn("https://login.example.invalid/a", str(shown.mock_calls))
 
+    def wait(self, seconds, waiting, **options):
+        """Wait on a simulated clock. The device answers WAITING, and is ready after SECONDS. Return each message with its time."""
+        clock, messages = [0], []
+        ready = {"BackendState": "Running", "CertDomains": ["node.example.ts.net"], "Self": {"CapMap": {"funnel": None}}}
+
+        def sleep(duration):
+            clock[0] += duration
+        with mock.patch.object(desktop_setup, "tailnet_status", side_effect=lambda _: ready if clock[0] >= seconds else waiting), \
+             mock.patch.object(desktop_setup.time, "sleep", sleep), \
+             mock.patch.object(desktop_setup.time, "monotonic", lambda: clock[0]), \
+             mock.patch("builtins.print", side_effect=lambda text, **_: messages.append((clock[0], text))):
+            desktop_setup.wait_for_tailnet(**options)
+        return messages
+
+    def test_a_long_wait_repeats_the_link(self):
+        login = {"BackendState": "NeedsLogin", "AuthURL": "https://login.example.invalid/a"}
+        first, *later = self.wait(100, login)
+        self.assertNotIn("Still waiting", first[1])
+        self.assertEqual([time for time, _ in later], [30, 60, 90])
+        for _, text in later:
+            self.assertIn("Still waiting", text)
+            self.assertIn(login["AuthURL"], text)
+        self.assertEqual(len(self.wait(20, login)), 1)
+
+    def test_a_device_that_does_not_answer_is_not_silent(self):
+        for _, text in (messages := self.wait(40, None)):
+            self.assertIn("Still waiting", text)
+        self.assertEqual(len(messages), 1)
+
+    def test_only_the_public_device_has_a_second_link(self):
+        login = {"BackendState": "NeedsLogin", "AuthURL": "https://login.example.invalid/a"}
+        self.assertIn("second, different link", self.wait(10, login, public=True)[0][1])
+        self.assertNotIn("second, different link", self.wait(10, login)[0][1])
+
+
+class StepTests(unittest.TestCase):
+    """The steps that a person sees. The work of each step has its own tests."""
+
+    HOST = "node-share.example.ts.net"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        for name in ("AUTH", "MAIL", "APP"):
+            folder = Path(directory.name) / name
+            folder.mkdir()
+            patch = mock.patch.object(desktop_setup, name, folder)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def run_guide(self, *devices):
+        shown = []
+        with mock.patch.multiple(desktop_setup, confirm_new=mock.DEFAULT, configure=mock.DEFAULT, configure_plugins=mock.DEFAULT,
+                                 configure_share=mock.DEFAULT, configure_hosted=mock.DEFAULT) as work, \
+             mock.patch.object(desktop_setup, "wait_for_tailnet", side_effect=devices), \
+             mock.patch("builtins.input", side_effect=lambda question: "" if "[y/N]" in question else "synthetic"), \
+             mock.patch("builtins.print", side_effect=lambda text="", **_: shown.extend(str(text).splitlines())), \
+             mock.patch.object(desktop_setup.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="https://link.invalid")):
+            desktop_setup.guide()
+        return shown, work
+
+    def test_a_new_installation_shows_four_steps_and_the_end_of_each(self):
+        shown, _ = self.run_guide("node.example.ts.net", self.HOST)
+        self.assertEqual([line[:11] for line in shown if line.startswith("Step ") or line == "Done."],
+                         [part for step in range(1, 5) for part in (f"Step {step} of 4", "Done.")])
+
+    def test_share_left_for_later_is_not_shown_as_done(self):
+        shown, work = self.run_guide("node.example.ts.net", KeyboardInterrupt)
+        steps = [line[:11] for line in shown if line.startswith("Step ") or line == "Done."]
+        self.assertEqual(steps[2:4], ["Step 2 of 4", "Step 3 of 4"])
+        work["configure_share"].assert_not_called()
+        work["configure"].assert_called_once()
+
+    def test_a_repeated_run_does_not_show_the_steps_of_a_new_installation(self):
+        (desktop_setup.AUTH / "auth.json").write_text("{}")
+        (desktop_setup.APP / "auth-installation-id").write_text("lpa_test")
+        shown, _ = self.run_guide("node.example.ts.net", self.HOST)
+        self.assertNotIn("Step ", "\n".join(shown))
+        self.assertNotIn("dministrator", "\n".join(shown))
+
 
 class StartHereTests(unittest.TestCase):
     def test_a_person_can_type_each_command(self):
