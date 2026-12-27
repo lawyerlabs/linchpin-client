@@ -235,7 +235,7 @@ fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>, researc
          <div id=\"draft-failed\" class=\"draft-message\" hidden><p><strong>The editor could not start.</strong> Your document is safe. You can still download the Word file and change the details.</p></div>\
          <noscript><div class=\"draft-message\"><p>The editor needs JavaScript and WebAssembly. You can still download the Word file.</p></div></noscript>\
          <div id=\"draft-canvas\"><p id=\"draft-loading\">Loading the editor. The first time can take a minute.</p><canvas id=\"wordcraft_canvas\" data-host=\"page\"></canvas></div></section>\
-         <section class=\"product-panel product-tools\" data-panel-name=\"Document details\" aria-label=\"Document details\" data-product-tabs=\"draft-tools\"><h2>Document details</h2>\
+         <section class=\"product-panel product-tools\" data-panel-name=\"Document details\" data-short-name=\"Details\" aria-label=\"Document details\" data-product-tabs=\"draft-tools\"><h2>Document details</h2>\
          <details open data-product-tab><summary>Details</summary><div id=\"draft-details\">{details}</div><div id=\"draft-sources\">{sources}</div></details>\
          <details data-product-tab><summary>Versions</summary><div id=\"draft-versions\">{versions}</div></details>{research}\
          <details data-product-tab><summary>Ask Assistant</summary><p>Ask Assistant is not available yet. Nothing from this document goes to an assistant.</p></details></section>\

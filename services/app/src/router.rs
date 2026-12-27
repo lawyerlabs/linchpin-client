@@ -68,6 +68,7 @@ mod plugins;
 mod search;
 mod share_sent;
 pub(crate) mod sign;
+mod ui;
 
 /// Abstraction over session exchange so tests can inject a stub without
 /// calling the network.
@@ -764,7 +765,7 @@ fn share_compose(public_origin: &str, tools: &str) -> String {
          <section id=\"share-compose\" hidden data-public-origin=\"{origin}\">\
          <form id=\"share-form\" data-guard data-review-form>\
          <div class=\"product-grid\" data-workspace-name=\"Share\">\
-         <section class=\"product-panel product-workspace\" data-panel-name=\"Share setup\" aria-label=\"Share workspace\" data-product-tabs=\"share-workspace\"><h2>Workspace</h2>\
+         <section class=\"product-panel product-workspace\" data-panel-name=\"Share setup\" data-short-name=\"Setup\" aria-label=\"Share workspace\" data-product-tabs=\"share-workspace\"><h2>Workspace</h2>\
          <details open data-product-tab><summary>Share setup</summary>\
          <fieldset id=\"share-file-fields\" aria-labelledby=\"share-files-h\"><h3 id=\"share-files-h\" class=\"section-name\">Files</h3>\
          <ul id=\"share-file-list\" class=\"rows\" aria-labelledby=\"share-files-h\"></ul>\
@@ -779,7 +780,7 @@ fn share_compose(public_origin: &str, tools: &str) -> String {
          </fieldset></details></section>\
          <section class=\"product-preview\" aria-label=\"Share\"><header class=\"product-taskbar\"><div><h1>New share</h1><p id=\"share-task-meta\"></p></div>\
          <div class=\"product-actions\"><button type=\"button\" id=\"share-back\" hidden>Change</button> \
-         <button type=\"submit\" id=\"share-review\">Review share</button> \
+         <button type=\"submit\" id=\"share-review\"><span class=\"long-name\">Review share</span><span class=\"short-name\">Review</span></button> \
          <button type=\"button\" id=\"share-publish\" hidden>Publish</button></div></header>\
          <p id=\"share-status\" role=\"status\" aria-live=\"polite\"></p>\
          <div id=\"share-draft\" class=\"share-preview-content\" data-share-drop>\

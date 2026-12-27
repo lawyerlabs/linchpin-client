@@ -3,6 +3,7 @@
 
 use super::confirm::{confirm_form, mint_confirm, spend_confirm};
 use super::icons::{Icon, Tone, icon, state_html};
+use super::ui::{Column, table};
 use super::{AppState, Shell, admin_gate, exact_origin, html_escape, page};
 use axum::{
     Form, Router,
@@ -381,35 +382,22 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
 
     let email_warning = super::sign_in_email_warning(super::read_mail_status(&s).await.as_ref());
 
-    let mut rows = String::new();
-    for m in &members {
-        let name_e = html_escape(&m.display_name);
-        let email_e = html_escape(&m.email);
-        let role = if m.is_admin { "Administrator" } else { "Staff" };
+    let rows = members.iter().map(|m| {
         let state = if m.active { state_html("Active", Icon::Check, Tone::Good) } else { state_html("Disabled", Icon::Cross, Tone::Plain) };
-        let id_e = html_escape(&m.id);
-        rows.push_str(&format!(
-            "<tr>\
-             <th scope=\"row\"><a href=\"/app/admin/people/{id_e}\">{name_e}</a><div>{email_e}</div></th>\
-             <td>{role}</td>\
-             <td>{state}</td>\
-             </tr>"
-        ));
-    }
+        vec![
+            format!("<a href=\"/app/admin/people/{}\">{}</a><div>{}</div>", html_escape(&m.id), html_escape(&m.display_name), html_escape(&m.email)),
+            if m.is_admin { "Administrator" } else { "Staff" }.to_owned(),
+            state,
+        ]
+    });
+    let members = table("h-members", &[Column::Name("Name"), Column::Fact("Role"), Column::State("State")], rows);
 
     let body = format!(
         "<h1>People</h1>\
          {status_msg}{email_warning}\
          <section class=\"card\" aria-labelledby=\"h-members\">\
          <h2 id=\"h-members\">Members</h2>\
-         <div class=\"table-scroll\" role=\"region\" aria-labelledby=\"h-members\" tabindex=\"0\"><table class=\"list-table\">\
-         <thead><tr>\
-         <th scope=\"col\">Name</th>\
-         <th scope=\"col\">Role</th>\
-         <th scope=\"col\">State</th>\
-         </tr></thead>\
-         <tbody>{rows}</tbody>\
-         </table></div>\
+         {members}\
          </section>\
          <details class=\"card reveal\"><summary class=\"add-button\">{plus}Add member</summary>\
          <form method=\"post\" action=\"/app/admin/people/add\">\
@@ -656,33 +644,20 @@ fn role_section(is_admin: bool, id_e: &str, name_e: &str) -> String {
 
 /// Removal goes through a confirm page.
 fn passkeys_section(passkeys: &[MemberPasskey], id_e: &str) -> String {
-    let mut passkey_rows = String::new();
-    for p in passkeys {
-        let pid_e = html_escape(&p.id);
-        let rp_e = html_escape(&p.rp_id);
-        passkey_rows.push_str(&format!(
-            "<tr>\
-             <td>{rp_e}</td>\
-             <td><a href=\"/app/admin/people/{id_e}/passkeys/{pid_e}/confirm\">Remove</a></td>\
-             </tr>"
-        ));
-    }
-    format!(
-        "<section class=\"card\" aria-labelledby=\"h-passkeys\">\
-         <h2 id=\"h-passkeys\">Passkeys</h2>\
-         {}\
-         </section>",
-        if passkeys.is_empty() {
-            "<p>No passkeys.</p>".to_owned()
-        } else {
-            format!(
-                "<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"h-passkeys\" tabindex=\"0\"><table>\
-                 <thead><tr><th scope=\"col\">Relying party</th><th scope=\"col\">Actions</th></tr></thead>\
-                 <tbody>{passkey_rows}</tbody>\
-                 </table></div>"
-            )
-        }
-    )
+    let list = if passkeys.is_empty() {
+        "<p>No passkeys.</p>".to_owned()
+    } else {
+        let rows = passkeys.iter().map(|p| {
+            let rp_e = html_escape(&p.rp_id);
+            let pid_e = html_escape(&p.id);
+            let remove = format!(
+                "<a href=\"/app/admin/people/{id_e}/passkeys/{pid_e}/confirm\" class=\"row-action\" aria-label=\"Remove the passkey for {rp_e}\">Remove</a>"
+            );
+            vec![rp_e, remove]
+        });
+        table("h-passkeys", &[Column::Name("Relying party"), Column::Actions("Actions")], rows)
+    };
+    format!("<section class=\"card\" aria-labelledby=\"h-passkeys\"><h2 id=\"h-passkeys\">Passkeys</h2>{list}</section>")
 }
 
 /// A failed Share read must not hide the rest of the member page.
@@ -721,23 +696,20 @@ fn share_device_table(devices: &[ShareDevice], id_e: &str) -> String {
     if devices.is_empty() {
         return "<p>No Share devices.</p>".to_owned();
     }
-    let mut rows = String::new();
-    for device in devices {
+    let rows = devices.iter().map(|device| {
         let name = html_escape(&device.name);
-        rows.push_str(&if device.revoked_at.is_some() {
-            format!("<tr><td>{name}</td><td>Revoked</td><td></td></tr>")
+        let (state, action) = if device.revoked_at.is_some() {
+            (state_html("Revoked", Icon::Cross, Tone::Plain), String::new())
         } else {
-            format!(
-                "<tr><td>{name}</td><td>Active</td><td><a aria-label=\"Revoke active Share device {name}\" href=\"/app/admin/people/{id_e}/share/devices/{}/confirm\">Revoke</a></td></tr>",
+            let revoke = format!(
+                "<a aria-label=\"Revoke active Share device {name}\" class=\"row-action\" href=\"/app/admin/people/{id_e}/share/devices/{}/confirm\">Revoke</a>",
                 html_escape(&device.device_id)
-            )
-        });
-    }
-    format!(
-        "<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"h-share\" tabindex=\"0\"><table>\
-         <thead><tr><th scope=\"col\">Device</th><th scope=\"col\">State</th><th scope=\"col\">Actions</th></tr></thead>\
-         <tbody>{rows}</tbody></table></div>"
-    )
+            );
+            (state_html("Active", Icon::Check, Tone::Good), revoke)
+        };
+        vec![name, state, action]
+    });
+    table("h-share", &[Column::Name("Device"), Column::State("State"), Column::Actions("Actions")], rows)
 }
 
 /// Empty when Draft is not enabled and there is no link to revoke. A failed read must not hide the rest of the member page.
@@ -768,31 +740,15 @@ fn draft_section(links: Result<Vec<MemberLink>, AuthError>, draft_enabled: Optio
 
 fn link_table(kind: LinkKind, id_e: &str, links: &[MemberLink]) -> String {
     let path = kind.path();
-    let mut rows = String::new();
-    for l in links {
-        let caller_e = html_escape(&l.caller_id);
-        let lname_e = html_escape(&l.display_name);
-        let lemail_e = html_escape(&l.email);
-        rows.push_str(&format!(
-            "<tr>\
-             <td>{lname_e}</td>\
-             <td>{lemail_e}</td>\
-             <td>\
-             <a href=\"/app/admin/people/{id_e}/{path}/confirm?caller_id={caller_e}\">Revoke</a>\
-             </td>\
-             </tr>"
-        ));
-    }
-    format!(
-        "<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"h-{path}\" tabindex=\"0\"><table>\
-         <thead><tr>\
-         <th scope=\"col\">Member</th>\
-         <th scope=\"col\">Email</th>\
-         <th scope=\"col\">Actions</th>\
-         </tr></thead>\
-         <tbody>{rows}</tbody>\
-         </table></div>"
-    )
+    let rows = links.iter().map(|l| {
+        let name = html_escape(&l.display_name);
+        let revoke = format!(
+            "<a href=\"/app/admin/people/{id_e}/{path}/confirm?caller_id={}\" class=\"row-action\" aria-label=\"Revoke the access of {name}\">Revoke</a>",
+            html_escape(&l.caller_id)
+        );
+        vec![name, html_escape(&l.email), revoke]
+    });
+    table(&format!("h-{path}"), &[Column::Name("Member"), Column::Detail("Email"), Column::Actions("Actions")], rows)
 }
 
 // ── Confirm pages (destructive actions) ──────────────────────────────────────

@@ -12,9 +12,9 @@
       <p role="status" data-search-status></p>
       <ul class="search-hits" data-results></ul>
       <p role="status" tabindex="-1" data-list-status>Loading…</p>
-      <div class="table-scroll"><table class="list-table" data-recordings aria-label="Your recordings" hidden>
-        <thead><tr><th scope="col">Recorded</th><th scope="col">Length</th><th scope="col">Status</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
-        <tbody></tbody>
+      <div class="table-scroll" role="region" aria-label="Your recordings" tabindex="0" hidden><table class="list-table" role="table" data-recordings aria-label="Your recordings">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader" class="cell-name">Recorded</th><th scope="col" role="columnheader" class="cell-detail">Length</th><th scope="col" role="columnheader" class="cell-state">State</th><th scope="col" role="columnheader" class="cell-actions">Actions</th></tr></thead>
+        <tbody role="rowgroup"></tbody>
       </table></div>
     </div>
     <section data-transcript aria-label="Transcript" hidden></section>

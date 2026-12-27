@@ -30,6 +30,7 @@ class State:
     broken_boot = False
     plugin_requests = ()
     tools = False
+    sign_page = False
 
 
 # The real markup of the right strip is in router.rs; the shell needs these parts of it.
@@ -43,8 +44,28 @@ ITEM = ("<div class='product-grid'><section class='product-preview'></section><s
         "rel='noopener noreferrer'>Plugins for Sign (opens in a new tab)</a></p></details></section></div>")
 
 
+# The real page of Sign, with a stand-in for its module: a new field goes on the page and takes the focus.
+SIGN_PAGE = (ROOT / "services/app/assets/sign-workspace.html").read_text()
+SIGN_BOOT = """
+const by = (id) => document.getElementById(id);
+by('sign-workspace').hidden = false;
+by('sign-status').textContent = 'Synthetic message';
+by('sign-viewer').hidden = false;
+by('sign-field-add').addEventListener('click', () => {
+  const field = document.createElement('button');
+  field.type = 'button';
+  field.className = 'sign-field';
+  field.textContent = 'New field';
+  by('sign-overlay').append(field);
+  field.focus();
+});
+"""
+
+
 def render(path, state, query=""):
-    links = "".join(f"<li><a href='{href}'>{name}</a></li>" for href, name in PLACES.items())
+    # The app marks the places that the phone bar leaves out.
+    extra = lambda name: " class='rail-extra'" if name in ("Drafts", "Sent", "Settings", "Profile") else ""
+    links = "".join(f"<li{extra(name)}><a href='{href}'>{name}</a></li>" for href, name in PLACES.items())
     main = f"<h1>{PLACES[path]}</h1>"
     if path == "/app/":
         main += "<ul><li><a href='/app/sign'>Request signatures</a></li></ul>"
@@ -52,7 +73,9 @@ def render(path, state, query=""):
         app = APPS[path]
         main += (f"<form data-guard><input id='{app}-note'></form><p id='{app}-booted'></p>"
                  f"<script type='module' src='{path}/boot.js'></script>")
-    if state.tools and path == "/app/sign":
+    if state.sign_page and path == "/app/sign":
+        main = SIGN_PAGE
+    elif state.tools and path == "/app/sign":
         main += ITEM
     if path == "/app/search":
         main += f"<form method='post' action='/app/search' class='list-filter'><input name='q'><button>Search</button></form><p id='found'>{query}</p>"
@@ -89,13 +112,16 @@ def serve(state):
             if self.path == "/app/shell.js":
                 return self.reply(200, (ROOT / "services/app/assets/shell.js").read_text(), "text/javascript")
             if self.path == "/app/shell.css":
-                return self.reply(200, (ROOT / "services/app/assets/shell.css").read_text(), "text/css")
+                # As the app does: the shared values first, then the rules that use them.
+                return self.reply(200, "".join((ROOT / name).read_text() for name in ("assets/browser-tokens.css", "services/app/assets/shell.css")), "text/css")
             if self.path == "/app/capture/tool.js":
                 return self.reply(200, "export const mountRecorder = (tool, shell) => { tool.querySelector('p').textContent = 'mounted'; "
                                   "shell.button.firstChild.textContent = 'Recording 0:01'; document.body.dataset.captureBusy = 'true'; "
                                   "return () => { delete document.body.dataset.captureBusy; }; };", "text/javascript")
             if self.path == "/app/sw.js":
                 return self.reply(200, "// The worker's own behaviour is not under test.", "text/javascript")
+            if state.sign_page and self.path == "/app/sign/boot.js":
+                return self.reply(200, SIGN_BOOT, "text/javascript")
             for path, app in APPS.items():
                 if self.path == path + "/boot.js":
                     if state.broken_boot:
@@ -356,9 +382,89 @@ def a_published_share_keeps_its_tools(page, origin, state):
     assert page.get_by_role("link", name="Plugins for Sign").is_visible()
 
 
+def rail_starts_closed_on_a_tablet(page, origin, state):
+    for width, start in ((1366, "open"), (768, "closed")):
+        page.set_viewport_size({"width": width, "height": 1024})
+        page.goto(origin + "/app/")
+        page.locator(f".app-rail[data-rail={start}]").wait_for()
+    # The person's choice wins, also after a turn of the tablet.
+    page.locator(".rail-toggle").click()
+    page.set_viewport_size({"width": 1024, "height": 768})
+    page.locator(".app-rail[data-rail=open]").wait_for()
+    page.evaluate("sessionStorage.removeItem('linchpin-rail-list')")
+
+
+def box(locator):
+    box = locator.bounding_box()
+    return box["x"], box["y"], box["x"] + box["width"], box["y"] + box["height"]
+
+
+def apart(first, second):
+    a, b = box(first), box(second)
+    return a[2] <= b[0] + 1 or b[2] <= a[0] + 1 or a[3] <= b[1] + 1 or b[3] <= a[1] + 1
+
+
+def sign_at(page, origin, state, width, height):
+    state.tools = state.sign_page = True
+    page.set_viewport_size({"width": width, "height": height})
+    page.goto(origin + "/app/sign")
+    page.add_style_tag(url="/app/shell.css")
+    page.locator("#sign-overlay").wait_for()
+
+
+def the_header_shows_its_title(page, origin, state):
+    for size in ((768, 1024), (1366, 768), (390, 844), (844, 390)):
+        sign_at(page, origin, state, *size)
+        page.locator("#sign-task-title").evaluate("e => { e.textContent = 'Retainer agreement for Northfield Holdings.pdf'; }")
+        title, actions = page.locator(".product-taskbar > div").first, page.locator(".product-taskbar .product-actions")
+        assert apart(title, actions), size
+        assert title.bounding_box()["width"] >= 200, size
+        # The message about the last action comes directly after the header.
+        assert abs(box(page.locator(".product-taskbar"))[3] - box(page.locator("#sign-status"))[1]) < 2, size
+
+
+def a_phone_on_its_side_is_a_phone(page, origin, state):
+    for size, phone in (((390, 844), True), ((844, 390), True), ((768, 1024), False), ((1366, 480), False)):
+        sign_at(page, origin, state, *size)
+        rail = page.locator(".app-rail")
+        assert (rail.evaluate("e => getComputedStyle(e).position") == "fixed") == phone, size
+        assert page.get_by_role("button", name="Setup", exact=True).is_visible() == phone, size
+        assert page.locator("#sign-review").inner_text() == ("Review" if phone else "Save and review"), size
+
+
+def a_new_field_shows_on_a_phone(page, origin, state):
+    sign_at(page, origin, state, 390, 844)
+    page.get_by_role("button", name="Fields", exact=True).click()
+    page.locator("#sign-field-add [data-kind=signature]").click()
+    assert page.locator(".product-tools").is_hidden()
+    field = page.get_by_role("button", name="New field")
+    assert field.evaluate("e => e === document.activeElement")
+    x, y, right, bottom = box(field)
+    assert 0 <= y and bottom <= box(page.locator(".app-rail"))[1], "the bottom bar must not cover the new field"
+    # A tablet has room for both, so there the panel stays.
+    sign_at(page, origin, state, 1024, 768)
+    page.locator("#sign-field-add [data-kind=signature]").click()
+    assert page.locator(".product-tools").is_visible()
+
+
+def names_in_the_bar_fit_with_large_text(page, origin, state):
+    for width in (320, 390):
+        sign_at(page, origin, state, width, 800)
+        page.evaluate("document.documentElement.style.fontSize = '200%'")
+        names = page.locator(".app-rail > ul > li > a:visible, .rail-toggle:visible, .strip-app-tools button:visible")
+        places = sorted(names.evaluate_all("""all => all.map(e => {
+            const range = document.createRange();
+            range.selectNodeContents(e);
+            const box = range.getBoundingClientRect();
+            return [box.left, box.right];
+        })"""))
+        assert len(places) > 2 and all(a[1] <= b[0] + 1 for a, b in zip(places, places[1:])) and places[-1][1] <= width, places
+
+
 CASES = [unfinished_work_is_visible, new_work_asks_first, each_start_page, search_keeps_work, ended_session_discards_work, lost_connection_shows_nothing,
          other_forms_block_a_switch, failed_start_offers_a_new_tab, times_are_local, closed_rail_has_places, right_strip,
-         plugins_learn_nothing, a_published_share_keeps_its_tools]
+         plugins_learn_nothing, a_published_share_keeps_its_tools, rail_starts_closed_on_a_tablet, the_header_shows_its_title,
+         a_phone_on_its_side_is_a_phone, a_new_field_shows_on_a_phone, names_in_the_bar_fit_with_large_text]
 
 
 def main():

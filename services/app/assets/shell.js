@@ -1,8 +1,8 @@
 'use strict';
 (function () {
-  /* Mirrors @media (max-width: 1100px) and (max-width: 700px) in shell.css. */
+  /* The same conditions as in shell.css. A phone on its side is low, not narrow. */
   var COMPACT_QUERY = '(max-width: 1100px)';
-  var NARROW_QUERY = '(max-width: 700px)';
+  var NARROW_QUERY = '(max-width: 700px), (max-width: 950px) and (max-height: 500px)';
   var dirty = new Set();
   var net = document.getElementById('net');
   var say = function (t) { net.textContent = t; };
@@ -263,7 +263,7 @@
     root.querySelectorAll('.product-grid').forEach(function (grid) {
       var setters = new Map();
       var preview = grid.querySelector(':scope > .product-preview');
-      var bar = preview.querySelector(':scope > .product-taskbar');
+      var bar = preview.querySelector(':scope > .product-taskbar, :scope > .task-head > .product-taskbar');
       grid.querySelectorAll(':scope > .product-panel').forEach(function (panel) {
         var heading = panel.querySelector('h2');
         var name = panel.dataset.panelName || heading.textContent;
@@ -333,7 +333,8 @@
         }
         opener.type = 'button';
         opener.className = 'product-panel-open';
-        opener.textContent = name;
+        // The opener shows only on a phone, where the header has room for one short word.
+        opener.textContent = panel.dataset.shortName || name;
         opener.setAttribute('aria-controls', body.id);
         opener.setAttribute('aria-expanded', 'false');
         if (!bar) {
@@ -400,6 +401,7 @@
     var toggle = rail && rail.querySelector('.rail-toggle');
     if (!toggle) { return; }
     var narrow = matchMedia(NARROW_QUERY);
+    var compact = matchMedia(COMPACT_QUERY);
     var key = 'linchpin-rail-' + rail.dataset.railKind;
     function choice() { try { return sessionStorage.getItem(key); } catch (_) { return null; } }
     function set(open) {
@@ -410,7 +412,8 @@
     function settle() {
       // The phone bar shows some destinations already, so its button opens the rest.
       toggle.querySelector('.rail-label').textContent = narrow.matches ? 'More' : 'Menu';
-      set(narrow.matches ? false : (choice() || rail.dataset.railDefault) === 'open');
+      // A tablet has no room for the names beside a list, so there the rail starts closed.
+      set(narrow.matches ? false : (choice() || (compact.matches ? 'closed' : rail.dataset.railDefault)) === 'open');
     }
     rail.dataset.railDefault = rail.dataset.railDefault || rail.dataset.rail;
     rail.dataset.railReady = '';
@@ -427,7 +430,9 @@
     }};
   }
   var railState = setupRail();
-  matchMedia(NARROW_QUERY).addEventListener('change', function () { if (railState) { railState.settle(); } });
+  [NARROW_QUERY, COMPACT_QUERY].forEach(function (query) {
+    matchMedia(query).addEventListener('change', function () { if (railState) { railState.settle(); } });
+  });
   document.addEventListener('keydown', function (event) { if (event.key === 'Escape' && railState) { railState.close(); } });
   // Ordinary buttons remain individually tabbable. Arrow keys move focus only;
   // Enter/Space activate, so inspection never changes merely by moving focus.
@@ -453,14 +458,22 @@
     var title = root.querySelector('#sign-pkg-title');
     var taskTitle = root.querySelector('#sign-task-title');
     var taskMeta = root.querySelector('#sign-task-meta');
+    var status = root.querySelector('#sign-status');
     function updateTask() {
       var unopened = !root.querySelector('#sign-unopened').hidden;
       taskTitle.textContent = unopened ? 'Draft not open' : title.value.trim() || 'Untitled request';
       taskMeta.textContent = unopened ? '' : label.textContent && !root.querySelector('#sign-viewer').hidden ? label.textContent : 'Draft request';
+      // The header already shows the page, so that message is only for assistive technology.
+      status.classList.toggle('visually-hidden', status.textContent === taskMeta.textContent);
     }
     title.addEventListener('input', updateTask);
-    new MutationObserver(updateTask).observe(root.querySelector('#sign-status'), {childList: true, characterData: true, subtree: true});
+    new MutationObserver(updateTask).observe(status, {childList: true, characterData: true, subtree: true});
     new MutationObserver(updateTask).observe(label, {childList: true, characterData: true, subtree: true});
+    // The message stands below the header while the workspace shows. Before that, it says why there is none.
+    var workspace = root.querySelector('#sign-workspace');
+    function placeStatus() { if (!workspace.hidden) { workspace.querySelector('.task-head').append(status); } }
+    placeStatus();
+    new MutationObserver(placeStatus).observe(workspace, {attributes: true, attributeFilter: ['hidden']});
     var viewer = root.querySelector('#sign-viewer');
     var instruction = root.querySelector('#sign-empty-instruction');
     var replace = root.querySelector('#sign-drop-replace');
@@ -489,6 +502,16 @@
       if (!event.dataTransfer.files.length || fileInput.disabled) { return; }
       fileInput.files = event.dataTransfer.files;
       fileInput.dispatchEvent(new Event('change', {bubbles: true}));
+    });
+    // On a phone the panel stands before the page. It closes after a person adds a field, so that they see it.
+    // The module has put the field on the page and the focus on the field before this listener runs.
+    workspace.addEventListener('click', function (event) {
+      if (!event.target.closest('#sign-field-add')) { return; }
+      var field = document.activeElement;
+      if (!narrow.matches || !field || !field.closest('#sign-overlay')) { return; }
+      panelSetters.get(root.querySelector('.product-tools'))(false, false, true);
+      field.focus();
+      field.scrollIntoView({block: 'center'});
     });
     // Field tools open once, the first time a page is ready to place fields on.
     var toolsOpened = false;

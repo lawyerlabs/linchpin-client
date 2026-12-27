@@ -3640,7 +3640,7 @@ mod people {
     async fn admin_list_escapes_names() {
         let fake = Arc::new(Fake::default());
         let (s, body) = send(state(true, &fake), call("GET", "/app/admin/people", "", None)).await;
-        assert!(body.contains("tabindex=\"0\"><table class=\"list-table\">"), "the table must scroll inside the page on a phone");
+        assert!(body.contains("tabindex=\"0\"><table class=\"list-table\" "), "the table must scroll inside the page on a phone");
         assert_eq!(s, StatusCode::OK);
         assert!(body.contains("<details class=\"card reveal\"><summary"), "the form to add a member stays closed until a person opens it");
         assert!(body.contains("a@example.invalid") && body.contains("Ada &lt;b&gt;") && !body.contains("Ada <b>"));
@@ -4039,6 +4039,11 @@ mod people {
         assert!(body.contains("SYNTH-SHARE-CODE"));
     }
 
+    /// The list row with this name.
+    fn row<'a>(body: &'a str, name: &str) -> &'a str {
+        body.split("<tr ").find(|row| row.contains(&format!(">{name}</th>"))).unwrap_or_else(|| panic!("no row for {name}"))
+    }
+
     #[tokio::test]
     async fn share_devices_show_revoked_and_revoke_only_member_device() {
         let fake = Arc::new(Fake::default());
@@ -4047,9 +4052,10 @@ mod people {
         assert_eq!(status, StatusCode::OK);
         assert!(
             body.contains("aria-label=\"Revoke active Share device Laptop\"")
-                && body.contains("Laptop</td><td>Active")
-                && body.contains("Old phone</td><td>Revoked")
+                && row(&body, "Laptop").contains(">Active</span>")
+                && row(&body, "Old phone").contains(">Revoked</span>")
         );
+        assert!(!row(&body, "Old phone").contains("<a "), "a revoked device has no action");
         assert!(!body.contains("devices/dev_revoked/confirm"));
 
         let (status, _) = send(

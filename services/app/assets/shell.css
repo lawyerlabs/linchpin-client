@@ -103,7 +103,7 @@ textarea { width: 100%; min-height: 6rem; }
 .app-rail[data-rail="closed"] li nav[aria-label="Admin sections"] { display: none; }
 .app-rail[data-rail="closed"] li nav ul { margin: 2px 0; }
 .app-rail[data-rail="closed"] li nav ul a { min-height: 1.75rem; }
-@media (max-width: 700px) { .app-rail[data-rail="closed"] li nav { display: none; } }
+@media (max-width: 700px), (max-width: 950px) and (max-height: 500px) { .app-rail[data-rail="closed"] li nav { display: none; } }
 .app-rail[data-rail="closed"] .rail-head { justify-content: center; }
 .app-rail[data-rail="closed"] :is(a, .rail-toggle) { flex-direction: column; justify-content: center; gap: 2px; padding: 4px 0; font-size: var(--type-caption-size); text-align: center; }
 .app-rail[data-rail="closed"] .rail-active { background: var(--state-selected); color: var(--text-on-selected); }
@@ -157,11 +157,11 @@ textarea { width: 100%; min-height: 6rem; }
 :is(.sign-pager, .pager) { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px; margin: 0 0 8px; }
 #sign-page-numbers button { background: transparent; }
 /* The pressed number shows the page, and the task bar says it in words. A phone has only the words. */
-@media (min-width: 701px) { #sign-page-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
+#sign-page-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 #sign-page-list canvas { display: block; max-width: 100%; max-height: 160px; width: auto; height: auto; margin: auto; }
 #sign-page-list small { display: block; font-weight: normal; }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-width: 950px) and (max-height: 500px) {
  .product-grid { display: flex; flex-direction: column; }
  .product-grid > * { width: 100%; }
 }
@@ -212,9 +212,12 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
 .product-tablist button[aria-selected="true"] { border: 0; border-bottom: 2px solid var(--accent-strong); background: transparent; color: var(--accent-text); font-weight: 600; }
 .product-tablist[hidden] { display: none; }
 .product-signed-in { margin-top: auto; font-size: var(--type-caption-size); color: var(--text-muted); }
-.product-taskbar { min-height: var(--size-panel-header); padding: 10px 20px; background: var(--surface-canvas); display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.product-taskbar { min-height: var(--size-panel-header); padding: 10px 20px; background: var(--surface-canvas); display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px 12px; position: sticky; top: 0; z-index: 2; }
+/* The header can have two rows, and a focused control must not stay behind it. */
+html:has(.product-taskbar) { scroll-padding-top: 7.5rem; }
 .product-taskbar h1, .product-taskbar h2 { margin: 0; font-size: var(--type-title-size); line-height: var(--type-title-line); }
-.product-taskbar > div:first-of-type { flex: 1; min-width: 0; }
+/* The title keeps a readable width. When the buttons do not fit beside it, they go below. */
+.product-taskbar > div:first-of-type { flex: 1 1 16rem; min-width: 0; }
 .product-taskbar .product-panel-open[hidden], .product-taskbar-panels[hidden] { display: none; }
 /* The icon strips. A closed left panel leaves one in its place; the right strip is always there. */
 .product-strip, .tool-strip { display: flex; flex-direction: column; gap: 4px; padding: 8px 4px; background: var(--surface-canvas); position: sticky; top: 0; height: 100dvh; overflow-y: auto; }
@@ -234,15 +237,14 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
 .tool-panel [data-firm-notice] { white-space: pre-line; overflow-wrap: anywhere; }
 .tool-panel [data-elapsed] { align-self: center; font-variant-numeric: tabular-nums; }
 .tool-panel button[hidden] { display: none; }
-@media (min-width: 701px) {
- .product-taskbar .product-panel-open, .product-taskbar-panels { display: none; }
-}
-@media (max-width: 700px) {
+/* Only a phone has these buttons: elsewhere a closed panel leaves its icon strip. */
+.product-taskbar .product-panel-open, .product-taskbar-panels, .short-name { display: none; }
+@media (max-width: 700px), (max-width: 950px) and (max-height: 500px) {
  .product-strip, .tool-strip :is(.strip-toggle, .strip-item-tools) { display: none; }
  /* The app-wide tools are the last place in the bottom bar. */
- .tool-strip { position: fixed; z-index: 5; inset: auto 0 0 auto; width: 4.5rem; height: auto; padding: 4px; border: 0; background: none; }
+ .tool-strip { position: fixed; z-index: 5; inset: auto 0 0 auto; width: min(4.5rem, 20vw); height: auto; padding: 4px; border: 0; background: none; }
  .tool-strip:not(:has(li)) { display: none; }
- .staff-shell:has(.tool-strip:not([hidden]) li) .app-rail[data-rail="closed"] { padding-right: 4.5rem; }
+ .staff-shell:has(.tool-strip:not([hidden]) li) .app-rail[data-rail="closed"] { padding-right: min(4.5rem, 20vw); }
  .staff-shell:has(.app-rail[data-rail="open"][data-rail-ready]) .tool-strip { display: none; }
  .tool-strip [data-recording] svg { display: none; }
  .tool-panel { position: fixed; z-index: 3; inset: 0 0 4rem; height: auto; align-self: stretch; border: 0; }
@@ -256,22 +258,28 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
 @media (max-width: 1100px) {
  .product-grid { --workspace-width: minmax(11rem, 15rem); --tools-width: minmax(11rem, 15rem); }
 }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-width: 950px) and (max-height: 500px) {
  .product-panel { position: static; height: auto; overflow: visible; }
  .product-panel-heading { position: static; top: auto; margin-top: 0; padding-top: 0; }
  .product-grid { display: flex; min-height: 100dvh; }
  .product-grid > * { width: 100%; }
  .product-preview { min-height: 60vh; flex: 1; }
- .product-taskbar { flex-wrap: wrap; padding: 8px 16px; }
- .product-taskbar { justify-content: flex-start; }
+ html:has(.product-taskbar) { scroll-padding-top: 0; }
+ .product-taskbar { position: static; justify-content: flex-start; gap: 8px; padding: 8px 16px; }
+ .task-head { display: contents; }
+ #sign-status:not(:empty, .visually-hidden) { position: sticky; top: 0; z-index: 3; padding-inline: 16px; }
+ .long-name { display: none; }
+ .short-name { display: inline; }
  /* The title has its own row; the buttons share the next one. */
  .product-taskbar > div:first-of-type { order: -1; flex-basis: 100%; }
- .product-taskbar { gap: 4px; }
- .product-taskbar button { padding: 8px 4px; }
- .product-taskbar .product-actions { gap: 4px; }
+ .product-taskbar .product-panel-open:not([hidden]) { display: inline-flex; align-items: center; padding-inline: 8px; background: transparent; color: var(--accent-text); }
+ .product-taskbar .product-panel-open:first-child { margin-inline-start: -8px; }
+ .product-taskbar :is(.product-actions, .draft-actions) { order: 1; margin-inline-start: auto; }
+ .product-taskbar-panels:not([hidden]) { display: flex; justify-content: flex-start; }
  .product-preview-content, .page-grid .product-preview-content { padding: 12px 16px; }
  /* Previous, Next and the page list in Request setup reach every page. */
  #sign-page-numbers { display: none; }
+ #sign-page-label { position: static; width: auto; height: auto; overflow: visible; clip-path: none; white-space: normal; }
  /* The rail becomes a bottom bar. Menu opens the full rail over the page. */
  .app-rail, .app-rail[data-rail="open"] { position: fixed; z-index: 4; inset: auto 0 0; height: auto; max-height: 100dvh; border-top: 1px solid var(--line-border); }
  .app-rail[data-rail="open"][data-rail-ready] { inset: 0; height: 100dvh; }
@@ -279,6 +287,9 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
  .app-rail[data-rail="closed"] ul { display: contents; }
  .app-rail[data-rail="closed"] li { flex: 1 1 0; min-width: 0; }
  .app-rail[data-rail="closed"] .rail-toggle { flex: 1 1 0; order: 1; }
+ /* Large text grows in the page. In the bar it stops where the names still fit side by side. */
+ .app-rail[data-rail="closed"] :is(a, .rail-toggle), .tool-strip .strip-button { min-width: 0; min-height: min(var(--size-button), 60px); font-size: min(var(--type-caption-size), 14px, 3.5vw); }
+ .app-rail[data-rail="closed"] svg, .tool-strip svg { width: min(1.25rem, 24px); height: min(1.25rem, 24px); }
  .app-rail[data-rail="closed"] .rail-head, .app-rail[data-rail="closed"][data-rail-ready] .rail-extra { display: none; }
  .staff-shell main.product-main { padding-bottom: 4.5rem; }
  .share-preview-content { padding: 12px 16px; }
@@ -384,8 +395,43 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 .list-table tbody th > a { text-decoration: none; }
 .list-table tbody th > a:hover { text-decoration: underline; }
 .list-table td { white-space: nowrap; }
-.list-table td.wide { color: var(--text-muted); }
+.list-table td.cell-detail { color: var(--text-muted); }
 .list-table .narrow { display: none; }
+/* A list changes with its own width, not the window's: an open rail or panel also takes room.
+   Below 50rem the details go under the name. Below 30rem each item is a block: the name, its facts, then its state,
+   with the actions at the end as icons. */
+.table-scroll { container-type: inline-size; }
+.list-table .cell-actions { width: 1%; text-align: end; }
+.list-table td.cell-actions { white-space: nowrap; }
+.cell-actions form { display: inline-block; margin: 4px 0 4px 8px; }
+/* Short facts about one item share a line. */
+.narrow > div { display: inline; }
+.narrow > div::before { content: " · "; }
+@container (max-width: 50rem) {
+  .list-table .cell-detail { display: none; }
+  .list-table .narrow { display: block; }
+  .list-table td { white-space: normal; }
+}
+@container (max-width: 30rem) {
+  .list-table, .list-table tbody { display: block; }
+  .list-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .list-table tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line-border); }
+  .list-table tbody :is(th, td) { grid-column: 1; min-width: 0; padding: 0; border: 0; }
+  .list-table tbody td:empty { display: none; }
+  .list-table :is(.narrow, .cell-fact, .cell-name > div) { font-size: var(--type-caption-size); }
+  .list-table .cell-fact { color: var(--text-muted); }
+  .list-table tbody .cell-state { grid-area: 1 / 2; }
+  .list-table tbody .cell-actions { grid-area: 1 / 2 / span 4; width: auto; }
+  .list-table tr:has(> .cell-actions:not(:empty)) .cell-state { grid-area: auto / 1; }
+  /* A question about the item needs the full width. */
+  .list-table tbody .cell-actions:has(> p) { grid-area: auto / 1 / auto / -1; }
+  .list-table .action-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .list-table .row-action:has(.action-label) { min-width: var(--size-button); justify-content: center; }
+}
+.fact-list { margin: 0; }
+.fact-list > div { display: grid; grid-template-columns: minmax(8rem, 1fr) 2fr; gap: 2px 16px; padding: 8px 0; border-bottom: 1px solid var(--line-border); }
+.fact-list dt { color: var(--text-muted); overflow-wrap: anywhere; }
+.fact-list dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* An action in a row stays quiet until the pointer or the focus is on it. */
 .row-action { display: inline-flex; align-items: center; gap: 6px; min-height: var(--size-button); padding: 0 8px; border-radius: var(--radius-button); color: var(--text-muted); text-decoration: none; }
 .row-action:hover { background: var(--soft); color: var(--text-normal); }
@@ -404,15 +450,19 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 .reveal > summary::-webkit-details-marker { display: none; }
 .reveal > summary:hover { background: var(--soft); }
 .reveal[open] > summary { margin-bottom: 8px; }
-@media (max-width: 700px) {
-  .list-table :is(th, td) { padding-inline: 6px; }
-  .list-table tbody th { min-width: 6rem; }
-  .list-table td { white-space: normal; }
-  .list-table .wide { display: none; }
-  .list-table .narrow { display: block; }
+@media (max-width: 700px), (max-width: 950px) and (max-height: 500px) {
+  .fact-list > div { grid-template-columns: 1fr; }
   .list-filter .list-sort { margin-inline-start: 0; }
 }
 :where(th, td) { padding: 8px 12px; text-align: start; border-bottom: 1px solid var(--line-border); }
+
+/* A phone enlarges the page when a field with smaller text takes the focus. A field there also uses the full width. */
+@media (pointer: coarse) {
+  :is(input:not([type="checkbox"], [type="radio"], [type="file"]), select, textarea) { font-size: max(1em, 16px); }
+}
+@media (max-width: 700px), (max-width: 950px) and (max-height: 500px) {
+  :is(main, .tool-panel) :is(input:not([type="checkbox"], [type="radio"], [type="file"]), textarea) { width: 100%; }
+}
 
 /* Reduced motion: remove nonessential transitions, animations and smooth scroll. */
 @media (prefers-reduced-motion: reduce) {
@@ -436,15 +486,9 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 .product-actions button[hidden], [data-sign-drop]:has(#sign-file[hidden]) { display: none; }
 #sign-reviewed { max-width: 70ch; margin-bottom: 16px; }
 #sign-reviewed p { overflow-wrap: anywhere; }
-/* Results of an action stay in view while a long document scrolls. */
-#sign-status:not(:empty) { position: sticky; bottom: 0; z-index: 3; margin: 0; padding: 8px 24px; background: var(--surface-page); box-shadow: var(--paper-shadow); }
-@media (min-width: 701px) {
-  .product-taskbar { position: sticky; top: 0; z-index: 2; }
-  html:has(.product-taskbar) { scroll-padding-top: 4.5rem; }
-}
-@media (max-width: 700px) {
-  #sign-status:not(:empty) { bottom: 4.5rem; }
-}
+/* The message about the last action stands below the header and stays in view while a long document scrolls. */
+.task-head { position: sticky; top: 0; z-index: 2; }
+#sign-status:not(:empty, .visually-hidden) { margin: 0; padding: 10px 20px; background: var(--surface-page); overflow-wrap: anywhere; }
 /* T5b: share layout; prose stays readable up to 70ch. */
 .product-preview:has(> .share-preview-content) { display: flex; flex-direction: column; }
 .share-preview-content { flex: 1; max-width: none; padding: 8px 20px 24px; background: none; }
@@ -470,8 +514,6 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 :is(button.draft-step, .list-filter button, [data-search] button)[type="submit"] { background: var(--soft); border-color: transparent; color: var(--text-normal); font-weight: 500; }
 :is(button.draft-step, .list-filter button, [data-search] button)[type="submit"]:hover:not(:disabled) { background: var(--soft-hover); filter: none; }
 .draft-actions, .draft-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-td.draft-actions { display: table-cell; }
-td.draft-actions form { display: inline-block; margin-block: 4px; margin-inline-end: 8px; }
 .draft-section { margin-top: 32px; }
 .draft-form { max-width: 44rem; }
 .draft-group { margin: 0 0 24px; }
@@ -496,7 +538,7 @@ td.draft-actions form { display: inline-block; margin-block: 4px; margin-inline-
 .draft-research { overflow-wrap: anywhere; }
 [data-read-only="true"] [data-research-insert] { display: none; }
 .draft-research + .draft-research { border-top: 1px solid var(--line-border); }
-@media (hover: none), (max-width: 700px) { .draft-keys { display: none; } }
+@media (hover: none), (max-width: 700px), (max-width: 950px) and (max-height: 500px) { .draft-keys { display: none; } }
 .draft-message { margin: 12px 16px; padding: 12px 16px; border: 1px solid var(--line-border); border-radius: var(--radius-surface); background: var(--status-warn-bg); }
 .draft-message[hidden] { display: none; }
 .draft-message p { margin: 0 0 8px; }
@@ -511,7 +553,7 @@ td.draft-actions form { display: inline-block; margin-block: 4px; margin-inline-
 #draft-canvas[hidden] { display: none; }
 #draft-loading { position: absolute; inset: 40% 16px auto; margin: 0; text-align: center; pointer-events: none; }
 #wordcraft_canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; max-width: none; }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-width: 950px) and (max-height: 500px) {
   .draft-menu > div { inset-inline: 0 auto; }
   #draft-fields .product-preview { height: auto; min-height: 100dvh; }
   #draft-canvas { min-height: 75dvh; }

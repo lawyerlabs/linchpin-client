@@ -1,6 +1,7 @@
 //! Server-rendered lists of a person's saved drafts and filed records. They work without
 //! JavaScript. The filter text can hold a client name, so it travels in a form body, never a URL.
 use super::super::icons::{Icon, Tone, counted_heading, icon, state_html};
+use super::super::ui::{Column, action_label, table};
 use super::super::{AppState, Shell, exact_origin, gate, html_escape, navigation, page, session_tag, signed_out, time_html};
 use super::{Access, Fault, check_id, delete_filed, failure, record_error, record_store, store_error};
 use crate::sign_drafts::SubmissionStatus;
@@ -24,12 +25,12 @@ pub(in crate::router) struct Filter {
     sort: String,
 }
 
-/// One list row. `cells` is finished HTML for every column after the title, without the date.
+/// One list row. `cells` is finished HTML, one for each of `List::columns`.
 pub(in crate::router) struct Row {
     title: String,
     href: Option<String>,
     at: Option<DateTime<Utc>>,
-    cells: String,
+    cells: Vec<String>,
 }
 
 pub(in crate::router) struct List {
@@ -39,18 +40,18 @@ pub(in crate::router) struct List {
     items: &'static str,
     empty: &'static str,
     /// The columns that `Row::cells` fills. The title comes before them and the date after them.
-    columns: &'static [&'static str],
+    columns: &'static [Column],
     date: &'static str,
 }
 
 pub(in crate::router) const DRAFT_LIST: List =
-    List { path: DRAFTS, heading: "Drafts", items: "drafts", empty: "No saved drafts yet.", columns: &["State"], date: "Saved" };
+    List { path: DRAFTS, heading: "Drafts", items: "drafts", empty: "No saved drafts yet.", columns: &[Column::State("State")], date: "Saved" };
 pub(in crate::router) const RECORD_LIST: List = List {
     path: RECORDS,
     heading: "Filed records",
     items: "filed records",
     empty: "No filed records yet.",
-    columns: &["Document", "Delete"],
+    columns: &[Column::Actions("Actions")],
     date: "Filed",
 };
 
@@ -140,7 +141,7 @@ pub(in crate::router) fn draft_rows(a: &Access) -> Result<Vec<Row>, Fault> {
                 href: Some(format!("/app/sign?draft={}", d.id)),
                 title: d.title.unwrap_or_else(|| "Untitled request".to_owned()),
                 at: Some(d.saved_at),
-                cells: format!("<td>{}</td>", state_html(words, which, tone)),
+                cells: vec![state_html(words, which, tone)],
             }
         })
         .collect())
@@ -159,13 +160,13 @@ pub(in crate::router) fn record_rows(a: &Access) -> Result<Vec<Row>, Fault> {
             let at = DateTime::parse_from_rfc3339(&m.filed_at).ok().map(|at| at.with_timezone(&Utc));
             let title = html_escape(&m.title);
             Row {
-                cells: format!(
-                    "<td><a href=\"/app/sign/api/records/{0}/signed\" download class=\"row-action\" aria-label=\"Download {title}\">{1}Download</a></td>\
-                     <td><a href=\"{RECORDS}/{0}/delete\" class=\"row-action\" data-delete aria-label=\"Delete {title}\">{2}Delete</a></td>",
+                cells: vec![format!(
+                    "<a href=\"/app/sign/api/records/{0}/signed\" download class=\"row-action\" aria-label=\"Download {title}\">{1}</a>\
+                     <a href=\"{RECORDS}/{0}/delete\" class=\"row-action\" data-delete aria-label=\"Delete {title}\">{2}</a>",
                     m.id,
-                    icon(Icon::Save),
-                    icon(Icon::Bin),
-                ),
+                    action_label(Icon::Save, "Download"),
+                    action_label(Icon::Bin, "Delete"),
+                )],
                 title: m.title,
                 href: None,
                 at,
@@ -184,23 +185,17 @@ pub(in crate::router) fn matching(rows: &mut Vec<Row>, query: &str) {
     rows.sort_by_key(|row| std::cmp::Reverse(row.at));
 }
 
-/// The table, in a scroll region that the element with ID `label` names. A narrow window has no room for the
-/// date column, so the date stands below the title there. The style sheet shows one of the two.
+/// The list that the element with ID `label` names. A narrow list has the date below the title.
 pub(in crate::router) fn table_html(list: &List, rows: &[Row], label: &str) -> String {
-    let head: String = std::iter::once(&"Title").chain(list.columns).map(|column| format!("<th scope=\"col\">{column}</th>")).collect();
-    let body: String = rows
-        .iter()
-        .map(|row| {
-            let title = html_escape(&row.title);
-            let name = row.href.as_ref().map_or_else(|| title.clone(), |href| format!("<a href=\"{href}\">{title}</a>"));
-            let at = row.at.map_or_else(|| "unavailable".to_owned(), |at| time_html(at.timestamp()));
-            format!("<tr><th scope=\"row\">{name}<div class=\"narrow\">{at}</div></th>{}<td class=\"wide\">{at}</td></tr>", row.cells)
-        })
-        .collect();
-    format!(
-        "<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"{label}\" tabindex=\"0\"><table class=\"list-table\"><thead><tr>{head}<th scope=\"col\" class=\"wide\">{}</th></tr></thead><tbody>{body}</tbody></table></div>",
-        list.date
-    )
+    let columns: Vec<Column> =
+        std::iter::once(Column::Name("Title")).chain(list.columns.iter().copied()).chain([Column::Detail(list.date)]).collect();
+    let cells = rows.iter().map(|row| {
+        let title = html_escape(&row.title);
+        let name = row.href.as_ref().map_or_else(|| title.clone(), |href| format!("<a href=\"{href}\">{title}</a>"));
+        let at = row.at.map_or_else(|| "unavailable".to_owned(), |at| time_html(at.timestamp()));
+        std::iter::once(name).chain(row.cells.iter().cloned()).chain([at]).collect()
+    });
+    table(label, &columns, cells)
 }
 
 fn list_html(list: &List, mut rows: Vec<Row>, filter: &Filter) -> String {

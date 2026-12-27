@@ -8,7 +8,9 @@ mod editor;
 mod form;
 mod research;
 
+use super::icons::{Icon, Tone, state_html};
 use super::plugin_pages::Client;
+use super::ui::{Column, table};
 use super::{
     AppState, AuthError, Shell, confirm, disconnected, exact_origin, gate, host_ok, html_escape, misdirected, missing, page, session_cookie,
     session_tag, signed_out,
@@ -540,42 +542,46 @@ async fn start_page(staff: &Staff, owner: &str, said: &str) -> Page {
     if proceedings_now.is_empty() {
         main += "<p>There are no saved proceedings. A proceeding holds the court, the parties and the lawyers. You can use it for more than one document.</p>";
     } else {
-        let rows: String = proceedings_now
-            .iter()
-            .map(|p| {
+        let rows = proceedings_now.iter().map(|p| {
+            vec![
+                format!("{}{}", html_escape(titled(&p.title)), facts(&[&p.court_file_number])),
+                when(&p.updated),
                 format!(
-                    "<tr><th scope=\"row\">{}{}</th><td>{}</td><td class=\"draft-actions\">{}{}</td></tr>",
-                    html_escape(titled(&p.title)),
-                    facts(&[&p.court_file_number]),
-                    when(&p.updated),
+                    "{}{}",
                     button("/app/draft/proceeding", &[("id", &p.id)], "Open", titled(&p.title)),
                     button("/app/draft/delete", &[("kind", "proceeding"), ("id", &p.id)], "Delete", titled(&p.title)),
-                )
-            })
-            .collect();
-        main += &table(&["Title", "Last change", "Actions"], &rows);
+                ),
+            ]
+        });
+        main += &table("h-draft-proceedings", &[Column::Name("Title"), Column::Detail("Last change"), Column::Actions("Actions")], rows);
     }
     main += "</section><section class=\"draft-section\" aria-labelledby=\"h-draft-documents\"><h2 id=\"h-draft-documents\">Documents</h2>";
     if documents_now.is_empty() {
         main += "<p>There are no documents.</p>";
     } else {
-        let rows: String = documents_now
-            .iter()
-            .map(|d| {
-                let name = d.name(&staff.draft);
+        let rows = documents_now.iter().map(|d| {
+            let name = d.name(&staff.draft);
+            vec![
                 format!(
-                    "<tr><th scope=\"row\">{}{}<div>Owner: {}</div></th><td>{}</td><td>{}</td><td class=\"draft-actions\">{}{}</td></tr>",
+                    "{}{}<div>Owner: {}</div>",
                     html_escape(titled(&d.title)),
                     facts(&[&d.kind(&staff.draft), &d.court_file_number]),
-                    staff.owner_name(&d.owner),
-                    when(&d.updated),
-                    if d.incomplete { "Incomplete" } else { "Complete" },
+                    staff.owner_name(&d.owner)
+                ),
+                when(&d.updated),
+                if d.incomplete { state_html("Incomplete", Icon::Draft, Tone::Plain) } else { state_html("Complete", Icon::Check, Tone::Good) },
+                format!(
+                    "{}{}",
                     button("/app/draft/open", &[("id", &d.id)], "Open", &name),
                     button("/app/draft/delete", &[("kind", "document"), ("id", &d.id)], "Delete", &name),
-                )
-            })
-            .collect();
-        main += &table(&["Title", "Last change", "State", "Actions"], &rows);
+                ),
+            ]
+        });
+        main += &table(
+            "h-draft-documents",
+            &[Column::Name("Title"), Column::Detail("Last change"), Column::State("State"), Column::Actions("Actions")],
+            rows,
+        );
     }
     main += "</section>";
     if !old_documents.is_empty() || !old_proceedings.is_empty() {
@@ -583,21 +589,24 @@ async fn start_page(staff: &Staff, owner: &str, said: &str) -> Page {
             let deleted = deleted.map(String::as_str).unwrap_or_default();
             let last = chrono::DateTime::parse_from_rfc3339(deleted)
                 .map_or_else(|_| "Unknown".to_owned(), |t| super::time_html((t + chrono::Duration::days(RETENTION_DAYS)).timestamp()));
-            format!(
-                "<tr><th scope=\"row\">{}</th><td>{}</td><td>{last}</td><td class=\"draft-actions\">{}</td></tr>",
+            vec![
                 html_escape(titled(title)),
                 html_escape(words),
+                last,
                 button("/app/draft/recover", &[("kind", kind), ("id", id), ("owner", owner)], "Recover", titled(title)),
-            )
+            ]
         };
-        let rows: String = old_documents
+        let rows = old_documents
             .iter()
             .map(|d| row(&d.title, "document", &d.kind(&staff.draft), &d.id, d.deleted_at.as_ref()))
-            .chain(old_proceedings.iter().map(|p| row(&p.title, "proceeding", "Proceeding", &p.id, p.deleted_at.as_ref())))
-            .collect();
+            .chain(old_proceedings.iter().map(|p| row(&p.title, "proceeding", "Proceeding", &p.id, p.deleted_at.as_ref())));
         main += &format!(
-            "<details><summary>Deleted items</summary><p>You can recover an item for {RETENTION_DAYS} days. Then it is deleted permanently.</p>{}</details>",
-            table(&["Title", "Item", "Deleted permanently after", "Actions"], &rows)
+            "<details><summary id=\"h-draft-deleted\">Deleted items</summary><p>You can recover an item for {RETENTION_DAYS} days. Then it is deleted permanently.</p>{}</details>",
+            table(
+                "h-draft-deleted",
+                &[Column::Name("Title"), Column::Fact("Item"), Column::Detail("Deleted permanently after"), Column::Actions("Actions")],
+                rows
+            )
         );
     }
     Ok(staff.respond(StatusCode::OK, &main))
@@ -606,11 +615,6 @@ async fn start_page(staff: &Staff, owner: &str, said: &str) -> Page {
 /// Facts below a title. A column for each would push the buttons out of a small window.
 fn facts(facts: &[&str]) -> String {
     facts.iter().filter(|fact| !fact.is_empty()).map(|fact| format!("<div>{}</div>", html_escape(fact))).collect()
-}
-
-fn table(names: &[&str], rows: &str) -> String {
-    let names: String = names.iter().map(|name| format!("<th scope=\"col\">{name}</th>")).collect();
-    format!("<div class=\"table-scroll\"><table class=\"list-table\"><thead><tr>{names}</tr></thead><tbody>{rows}</tbody></table></div>")
 }
 
 /// The official form and its version date, or the rule and its date.

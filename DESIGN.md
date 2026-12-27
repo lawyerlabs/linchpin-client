@@ -130,7 +130,7 @@ keep that choice for the session.
 
 | Size | When | Rail | Panels |
 | --- | --- | --- | --- |
-| Phone | Up to 700 px wide, or less than 500 px high | A bar at the bottom | One region at a time |
+| Phone | Up to 700 px wide, or up to 950 px wide and 500 px high (a phone on its side) | A bar at the bottom | One region at a time |
 | Tablet | 701 to 1100 px wide | Starts closed, also for lists | One side panel open at a time |
 | Desktop | More than 1100 px wide | Open for lists, closed for items | Both can be open |
 

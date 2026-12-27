@@ -2,8 +2,9 @@
 //! receives file names or messages, so a row has only dates, size and state. No share id, link or
 //! key is ever part of a label.
 
-use super::icons::{Icon, Tone, counted_heading, icon, state_html};
+use super::icons::{Icon, Tone, counted_heading, state_html};
 use super::sign::lists::problem;
+use super::ui::{Column, action_label, table};
 use super::{AppState, Shell, gate, html_escape, navigation, page, session_tag, share_delete, share_list, signed_out, time_html};
 use axum::{
     extract::{Path, State},
@@ -133,29 +134,19 @@ fn list_html(list: &List) -> String {
         out.push_str(&format!("<p>{}</p>", omitted_note(list.omitted)));
     }
     let lines = |lines: &mut dyn Iterator<Item = String>| lines.map(|line| format!("<div>{line}</div>")).collect::<String>();
-    let rows: String = list
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(n, row)| {
+    let rows = list.rows.iter().enumerate().map(|(n, row)| {
+        vec![
+            format!("<span id=\"share-{n}\">{}</span><div>{}</div>", row.shared, html_escape(&row.size)),
+            format!("{}{}", row.state, lines(&mut row.opens.iter().map(|open| format!("Opened {open}")))),
+            format!("{}{}", row.expires, lines(&mut row.flags.iter().map(|flag| (*flag).to_owned()))),
             format!(
-                "<tr><th scope=\"row\"><span id=\"share-{n}\">{shared}</span><div>{size}</div><div class=\"narrow\">{expires}{flags}</div></th><td>{state}{opens}</td><td class=\"wide\">{expires}{flags}</td>\
-                 <td><a href=\"{SENT}/{id}/delete\" id=\"delete-{n}\" class=\"row-action\" data-delete aria-labelledby=\"delete-{n} share-{n}\">{bin}Delete</a></td></tr>",
-                shared = row.shared,
-                size = html_escape(&row.size),
-                state = row.state,
-                opens = lines(&mut row.opens.iter().map(|open| format!("Opened {open}"))),
-                expires = row.expires,
-                flags = lines(&mut row.flags.iter().map(|flag| (*flag).to_owned())),
-                id = html_escape(&row.id),
-                bin = icon(Icon::Bin),
-            )
-        })
-        .collect();
-    out.push_str(&format!(
-        "<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"list-h\" tabindex=\"0\"><table class=\"list-table\"><thead><tr>\
-         <th scope=\"col\">Shared</th><th scope=\"col\">State</th><th scope=\"col\" class=\"wide\">Link</th><th scope=\"col\">Delete</th></tr></thead><tbody>{rows}</tbody></table></div>"
-    ));
+                "<a href=\"{SENT}/{}/delete\" id=\"delete-{n}\" class=\"row-action\" data-delete aria-labelledby=\"delete-{n} share-{n}\">{}</a>",
+                html_escape(&row.id),
+                action_label(Icon::Bin, "Delete"),
+            ),
+        ]
+    });
+    out.push_str(&table("list-h", &[Column::Name("Shared"), Column::State("State"), Column::Detail("Link"), Column::Actions("Actions")], rows));
     out
 }
 

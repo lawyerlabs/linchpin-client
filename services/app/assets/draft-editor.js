@@ -263,7 +263,7 @@ async function outline() {
 
 // Goes from a panel to the text. On a phone the open panel pushes the document off the screen.
 function showText(panel) {
-  if (matchMedia('(max-width: 700px)').matches) { root.querySelector(panel + ' .product-panel-heading button').click(); }
+  if (matchMedia('(max-width: 700px), (max-width: 950px) and (max-height: 500px)').matches) { root.querySelector(panel + ' .product-panel-heading button').click(); }
   canvas.focus();
   canvas.scrollIntoView({block: 'nearest'});
 }

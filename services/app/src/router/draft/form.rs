@@ -578,7 +578,7 @@ impl View<'_> {
                 (false, true) => format!("{}<br><strong>A value is missing or does not match the parties.</strong>", html_escape(&shown)),
                 (false, false) => html_escape(&shown),
             };
-            let _ = write!(rows, "<tr><th scope=\"row\">{}</th><td class=\"plugin-value\">{shown}</td></tr>", html_escape(&field.label));
+            let _ = write!(rows, "<div><dt>{}</dt><dd>{shown}</dd></div>", html_escape(&field.label));
         };
         let mut values = self.entered.proceeding.clone();
         for (key, id) in &template.shared.fixed {
@@ -596,9 +596,7 @@ impl View<'_> {
             .map(|b| format!("<li>{}</li>", html_escape(&block_label(template, self.contract, b))))
             .collect();
         let blocks = if blocks.is_empty() { "<p>None.</p>".to_owned() } else { format!("<ul>{blocks}</ul>") };
-        format!(
-            "<div class=\"table-scroll\"><table class=\"list-table\"><tbody>{rows}</tbody></table></div><h2>Suggested paragraphs that you chose</h2>{blocks}"
-        )
+        format!("<dl class=\"fact-list\">{rows}</dl><h2>Suggested paragraphs that you chose</h2>{blocks}")
     }
 
     fn plain(&self, field: &Field, value: Option<&Value>) -> String {

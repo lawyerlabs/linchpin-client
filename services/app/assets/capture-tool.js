@@ -353,8 +353,17 @@ export function mountTranscripts(page, wanted) {
   }
   function row(item) {
     const when = date(item);
+    const length = item.duration_ms ? timestamp(item.duration_ms) : '–';
+    const cell = (kind, text) => {
+      const node = element(kind === 'name' ? 'th' : 'td', text);
+      node.className = 'cell-' + kind;
+      // The style sheet lays the table out as rows on a phone, and then a browser needs the roles.
+      node.setAttribute('role', kind === 'name' ? 'rowheader' : 'cell');
+      return node;
+    };
     const line = element('tr');
-    const name = element('th', item.transcript ? '' : when);
+    line.setAttribute('role', 'row');
+    const name = cell('name', item.transcript ? '' : when);
     name.scope = 'row';
     if (item.transcript) {
       const open = element('button', when);
@@ -365,16 +374,19 @@ export function mountTranscripts(page, wanted) {
       open.addEventListener('click', () => showTranscript(item.id, open));
       name.append(open);
     }
-    const status = element('td');
+    const below = element('div', length);
+    below.className = 'narrow';
+    name.append(below);
+    const status = cell('state');
     status.append(stateLabel(item));
-    const actions = element('td');
+    const actions = cell('actions');
     const buttons = element('div');
     buttons.className = 'row-actions';
     if (item.status === 'failed' && item.parts) buttons.append(iconButton('retry', 'Try again', when, () => change(item.id, '/retry', 'POST')));
     if (state(item).startsWith('Interrupted')) buttons.append(iconButton('save', 'Save what was recorded', when, () => change(item.id, '/finish', 'POST')));
     if (state(item) !== 'Recording') buttons.append(bin(item, when, actions, listStatus));
     actions.append(buttons);
-    line.append(name, element('td', item.duration_ms ? timestamp(item.duration_ms) : '–'), status, actions);
+    line.append(name, cell('detail', length), status, actions);
     return line;
   }
   let shown = '';
@@ -396,7 +408,7 @@ export function mountTranscripts(page, wanted) {
       shown = next;
     }
     known = items;
-    list.hidden = !items.length;
+    list.parentElement.hidden = !items.length;
     const spoken = element('span', items.length + (items.length === 1 ? ' recording' : ' recordings'));
     const count = element('span', String(items.length));
     spoken.className = 'visually-hidden';
