@@ -285,7 +285,10 @@ async fn opening_and_typing_send_nothing_to_the_backend() {
     }
     let (_, rest) = page.body.split_once("<main").unwrap();
     let (main, tools) = rest.split_once("</main>").unwrap();
-    assert_eq!(main.matches("<button").count(), main.matches("<button type=\"submit\" name=\"").count());
+    for button in main.split("<button ").skip(1) {
+        let start = button.split('>').next().unwrap();
+        assert!(start.starts_with("type=\"submit\"") && start.contains(" name=\""), "{start}");
+    }
     // The shell's tools after the page cannot send a form.
     assert_eq!(tools.matches("<button").count(), tools.matches("<button type=\"button\"").count());
     assert!(!tools.contains("<form") && !tools.contains(" form=\""));
@@ -498,7 +501,7 @@ async fn each_backend_error_has_its_own_message() {
         desk.backend.answer(status, &json!({"version": 2, "error": {"code": code}}));
         let seen = desk.submit(&FIND).await;
         assert_eq!(seen.status.as_u16(), status, "{code}");
-        assert!(seen.body.contains(&format!("<p role=\"alert\">{message}")), "{code}: {}", seen.body);
+        assert!(crate::message(&seen.body, "bad", message), "{code}: {}", seen.body);
         assert!(!seen.headers.contains(PRIVATE));
     }
     log::info!("log capture works");
@@ -642,7 +645,7 @@ async fn staff_see_the_specific_state() {
     assert_eq!(page.matches(" disabled>").count(), 2);
     let seen = desk.submit(&FIND).await;
     assert_eq!(seen.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(seen.body.contains("<p role=\"alert\">Key missing."));
+    assert!(crate::message(&seen.body, "bad", "Key missing."));
 
     desk.backend.active.store(false, SeqCst);
     for path in ["/app/plugins", PAGE] {
@@ -695,6 +698,16 @@ async fn navigation_shows_plugins_only_when_staff_pages_are_configured() {
         assert_eq!(send(state, "GET", "/app/plugins", "", None).await.status, StatusCode::NOT_FOUND);
     }
     assert!(desk.get("/app/plugins").await.body.contains("href=\"/app/plugins\" aria-current=\"page\""));
+}
+
+#[tokio::test]
+async fn only_an_administrator_gets_the_link_to_manage_plugins() {
+    let desk = Desk::ready().await;
+    for (state, shown) in [(make_state(true), true), (make_staff_state(), false)] {
+        let seen = send(desk.state(state), "GET", "/app/plugins", "", None).await;
+        assert_eq!(seen.status, StatusCode::OK);
+        assert_eq!(seen.body.contains("<a href=\"/app/admin/plugins\">Manage plugins</a>"), shown);
+    }
 }
 
 // ── entries in Sign and Share (criterion 23) ─────────────────────────────────

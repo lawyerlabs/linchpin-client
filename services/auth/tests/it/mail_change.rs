@@ -384,7 +384,8 @@ async fn a_code_goes_out_only_after_a_verified_passkey_check_of_these_settings()
     let db = rusqlite::Connection::open(w.s.data.join("auth.db")).unwrap();
     db.execute("UPDATE passkeys SET revoked = 1", []).unwrap();
     refused(&w.session, &w.key.assertion(&options, 5)).await;
-    assert!(w.page("/mail", &w.session).await.body.contains("Register a passkey"));
+    let page = w.page("/mail", &w.session).await.body;
+    assert!(page.contains("Register a passkey") && !page.contains("Sign in again to continue"), "{page}");
     assert_eq!(w.post(&w.session, "/mail/start", form("smtp.example.invalid")).await.status, StatusCode::CONFLICT);
     db.execute("UPDATE passkeys SET revoked = 0", []).unwrap();
 
@@ -410,7 +411,9 @@ async fn a_passkey_that_is_newer_than_the_session_approves_nothing() {
     // Without the older passkey, the session has none that can approve.
     let db = rusqlite::Connection::open(w.s.data.join("auth.db")).unwrap();
     db.execute("UPDATE passkeys SET revoked = 1 WHERE created_at = ?1", [T0]).unwrap();
-    assert!(w.page("/mail", &w.session).await.body.contains("sign in again"));
+    let page = w.page("/mail", &w.session).await.body;
+    assert!(page.contains("Sign in again to continue") && page.contains("data-redirect=\"/login?next=/app/admin/email\""), "{page}");
+    assert!(!page.contains("Register a passkey") && !page.contains("smtp"), "{page}");
     assert_eq!(w.post(&w.session, "/mail/start", form("smtp.example.invalid")).await.status, StatusCode::CONFLICT);
     assert!(w.sink.deliveries().is_empty());
 

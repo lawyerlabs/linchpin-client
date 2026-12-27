@@ -615,8 +615,14 @@ async fn bootstrap_page(browser: &Browser) -> Response {
     } else {
         ""
     };
-    // Settings is the first administrator's landing page.
-    let form = form_with("/bootstrap/start", &proof, "", "Create passkey and sign in", " data-passkey=\"bootstrap\" data-redirect=\"/app/admin\"");
+    // The setup checklist is the first administrator's landing page.
+    let form = form_with(
+        "/bootstrap/start",
+        &proof,
+        "",
+        "Create passkey and sign in",
+        " data-passkey=\"bootstrap\" data-redirect=\"/app/admin/onboarding\"",
+    );
     let mut response = document(
         "Set up the first administrator",
         &format!(

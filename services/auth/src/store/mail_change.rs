@@ -35,16 +35,33 @@ pub struct Approval {
     passkey: String,
 }
 
+/// Which passkeys of an administrator can approve a mail change in one session.
+#[derive(Debug, PartialEq, Eq)]
+pub enum MailPasskey {
+    Ready,
+    /// Each passkey is newer than the session, so the person must sign in again.
+    NewerThanSession,
+    None,
+}
+
 impl Store {
     /// The injected time, for state that a caller keeps in memory.
     pub fn now(&self) -> i64 {
         self.clock.now()
     }
 
-    /// Whether this session has a passkey that can approve a change.
-    pub fn has_mail_passkey(&mut self, token: &str, user_id: &str, rp_id: &str) -> Result<bool, AuthError> {
+    /// Whether this session has a passkey that can approve a change, or why it has none.
+    pub fn mail_passkey(&mut self, token: &str, user_id: &str, rp_id: &str) -> Result<MailPasskey, AuthError> {
         let tx = self.conn.transaction()?;
-        Ok(!approving_passkeys(&tx, &sha256_hex(token.as_bytes()), user_id, rp_id)?.is_empty())
+        if !approving_passkeys(&tx, &sha256_hex(token.as_bytes()), user_id, rp_id)?.is_empty() {
+            return Ok(MailPasskey::Ready);
+        }
+        let live = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM passkeys WHERE user_id = ?1 AND rp_id = ?2 AND revoked = 0)",
+            params![user_id, rp_id],
+            |row| row.get(0),
+        )?;
+        Ok(if live { MailPasskey::NewerThanSession } else { MailPasskey::None })
     }
 
     /// Starts the passkey check of one change. Only a live passkey of this

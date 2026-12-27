@@ -6,6 +6,7 @@
 //! for exactly those request bytes. Plugin text is always shown as plain text.
 
 use super::plugins::{Page, Stop, Submitted, Undelivered, alert, deliver, is_draft, valid_digest, valid_id};
+use super::ui::{Button, Message, field};
 use super::{AppState, Shell, exact_origin, gate, html_escape, missing, navigation, page, session_tag};
 use crate::plugins::{PluginExchange, Upstream};
 use crate::share::{ForwardError, Method, Reply};
@@ -53,6 +54,7 @@ struct Staff {
     headers: HeaderMap,
     shell: Shell,
     client: Client,
+    admin: bool,
 }
 
 /// Why a list or a manifest cannot be shown.
@@ -65,14 +67,14 @@ pub(super) enum Unread {
 impl Staff {
     /// Checks in order: session, origin (for a submitted form), configuration.
     async fn open(s: &AppState, headers: HeaderMap, change: bool) -> Result<Self, Stop> {
-        let (session, _) = gate(s, &headers).await.map_err(Stop)?;
+        let (session, admin) = gate(s, &headers).await.map_err(Stop)?;
         let shell = Shell::read(s).await.signed_in(&session);
         if change && !exact_origin(&headers, &s.expected_hostname) {
             let body = format!("<h1>Plugins</h1>{}", alert("Request refused. Cross-origin requests are not accepted."));
             return Err(Stop(Box::new(page(StatusCode::FORBIDDEN, "Plugins", "plugins", &shell, &body))));
         }
         let Some(client) = Client::new(s, session) else { return Err(Stop(Box::new(missing(&shell)))) };
-        Ok(Self { headers, shell, client })
+        Ok(Self { headers, shell, client, admin })
     }
 
     fn respond(&self, status: StatusCode, heading: &str, body: &str) -> axum::response::Response {
@@ -228,12 +230,16 @@ async fn list(State(s): State<AppState>, RawQuery(query): RawQuery, headers: Hea
         .collect::<String>();
     let place = app.map_or(String::new(), |(_, name)| format!(" for {name}"));
     let mut body = if rows.is_empty() {
-        format!("<p>You cannot use any plugins{place} yet. Ask your administrator for access.</p>")
+        let next = if staff.admin { "Give yourself access in Manage plugins." } else { "Ask your administrator for access." };
+        format!("<p>You cannot use any plugins{place} yet. {next}</p>")
     } else {
         format!("<ul>{rows}</ul>")
     };
     if app.is_some() {
         body.push_str(&format!("<p><a href=\"{HOME}\">All plugins</a></p>"));
+    }
+    if staff.admin {
+        body.push_str("<p><a href=\"/app/admin/plugins\">Manage plugins</a></p>");
     }
     Ok(staff.respond(StatusCode::OK, &format!("Plugins{place}"), &body))
 }
@@ -377,7 +383,7 @@ fn input_html(name: &str, label: &str, options: Option<&[ChoiceOption]>, values:
             html_escape(value(values, name))
         ),
     };
-    format!("<p><label for=\"{name_html}\">{label}</label> {control}</p>")
+    field(&name_html, &label, &control, "")
 }
 
 fn rows_html(id: &str, label: &str, max_rows: u8, fields: &[RowField], values: &Values, added: bool) -> String {
@@ -400,11 +406,7 @@ fn rows_html(id: &str, label: &str, max_rows: u8, fields: &[RowField], values: &
         })
         .collect::<String>();
     let more = if count < usize::from(max_rows) {
-        format!(
-            "<p><button type=\"submit\" name=\"add\" value=\"{}\">Add a row to {}</button> Empty rows are not sent. Maximum {max_rows} rows.</p>",
-            html_escape(id),
-            html_escape(label)
-        )
+        format!("<p>{} Empty rows are not sent. Maximum {max_rows} rows.</p>", Button::quiet(&format!("Add a row to {label}")).sends("add", id))
     } else {
         format!("<p>Empty rows are not sent. This is the maximum of {max_rows} rows.</p>")
     };
@@ -427,12 +429,10 @@ fn plugin_page(staff: &Staff, view: &View, state: PageState<'_>) -> axum::respon
                     Some(Effect::Read) => "This action reads data. It sends the values to",
                     _ => "This action changes data. You confirm the values before they are sent to",
                 };
-                let disabled = if view.setup_required { " disabled" } else { "" };
                 format!(
-                    "<p><button type=\"submit\" name=\"run\" value=\"{}\" aria-describedby=\"to-{at}\"{disabled}>{}</button> \
+                    "<p>{} \
                      <span id=\"to-{at}\">{effect} <code>{destination}</code>.</span></p>",
-                    html_escape(action),
-                    html_escape(label)
+                    Button::main(label).sends("run", action).attr("aria-describedby", &format!("to-{at}")).disabled(view.setup_required)
                 )
             }
             Control::Status { label, action } => {
@@ -449,9 +449,10 @@ fn plugin_page(staff: &Staff, view: &View, state: PageState<'_>) -> axum::respon
         format!("<section class=\"card\" aria-labelledby=\"result\"><h2 id=\"result\">Result</h2>{}</section>", return_focus(&notice.html))
     });
     let setup = if view.setup_required {
-        "<p role=\"status\"><strong>Key missing.</strong> A required key is missing, or a key change is not finished. Contact your administrator.</p>"
+        Message::info("<strong>Key missing.</strong> A required key is missing, or a key change is not finished. Contact your administrator.")
+            .to_string()
     } else {
-        ""
+        String::new()
     };
     let body = format!(
         "<p>{} version {}. Nothing is sent to the plugin until you press an action button.</p>{setup}{result}\
@@ -784,15 +785,18 @@ fn confirm_page(staff: &Staff, view: &View, action: &Action, values: &Values, to
         "<section class=\"card\" aria-labelledby=\"h-confirm\"><h2 id=\"h-confirm\" tabindex=\"-1\" autofocus>Confirm: {label}</h2>\
          <p>This action changes data. Nothing was sent yet. Check the exact values and the destination.</p>{}\
          <form method=\"post\" action=\"{HOME}/{}\">{hidden}<p id=\"to\">Destination: <code>{}</code></p>\
-         <p><button type=\"submit\" name=\"confirm\" value=\"{}\" aria-describedby=\"to\">Confirm and send: {label}</button> \
-         <button type=\"submit\" name=\"change\" value=\"1\">Change the values</button></p></form>\
+         <p>{} \
+         {change_the_values}</p></form>\
          <p>The confirmation works one time and expires after five minutes.</p></section>\
          <p><a href=\"{HOME}/{}\">Cancel</a></p>",
         exact_values(manifest, action, values),
         manifest.id(),
         html_escape(&view.destination),
-        html_escape(action.id()),
+        Button::main(&format!("Confirm and send: {}", button_label(manifest, action.id())))
+            .sends("confirm", action.id())
+            .attr("aria-describedby", "to"),
         manifest.id(),
+        change_the_values = Button::soft("Change the values").sends("change", "1")
     );
     staff.respond(StatusCode::OK, manifest.label(), &body)
 }

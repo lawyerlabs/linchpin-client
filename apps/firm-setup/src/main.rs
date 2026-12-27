@@ -1,6 +1,9 @@
 //! Native, read-only firm setup status window. No live credentials are read.
 
-use craft_ui_shell::{runtime::frame::FrameInput, shell::embed};
+use craft_ui_shell::{
+    runtime::frame::FrameInput,
+    shell::embed::{self, CloseDecision},
+};
 use linchpin_firm_setup::{
     host::{self, Assessment},
     release::{self, ReleaseState, VerifiedRelease},
@@ -9,6 +12,7 @@ use linchpin_firm_setup::{
 };
 use linchpin_theme::LinchpinTheme;
 use std::{
+    error::Error,
     io,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -44,8 +48,6 @@ fn run_window(candidate: Option<PathBuf>) -> eframe::Result {
         "Linchpin Firm Setup",
         eframe::NativeOptions::default(),
         Box::new(move |cc| {
-            let theme = LinchpinTheme::load()?;
-            LinchpinTheme::install_fonts(&cc.egui_ctx);
             let (sender, receiver) = mpsc::channel();
             let ctx = cc.egui_ctx.clone();
             std::thread::Builder::new().name("firm-setup-status".into()).spawn(move || {
@@ -54,7 +56,7 @@ fn run_window(candidate: Option<PathBuf>) -> eframe::Result {
                     ctx.request_repaint();
                 }
             })?;
-            Ok(Box::new(App { theme, receiver, snapshot: None, probe_failed: false }))
+            Ok(Box::new(App::new(&cc.egui_ctx, receiver)?))
         }),
     )
 }
@@ -135,14 +137,31 @@ struct App {
     probe_failed: bool,
 }
 
+impl App {
+    fn new(ctx: &egui::Context, receiver: Receiver<Snapshot>) -> Result<Self, Box<dyn Error + Send + Sync>> {
+        let theme = LinchpinTheme::load()?;
+        LinchpinTheme::install(ctx)?;
+        Ok(Self { theme, receiver, snapshot: None, probe_failed: false })
+    }
+}
+
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, _: &mut egui::RawInput) {
         embed::before_input(ctx, |_| FrameInput::new(self.theme.root_env(ctx)));
     }
 
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        embed::logic(ctx, || CloseDecision::Close);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         embed::before_ui(ui.ctx(), frame);
-        LinchpinTheme::apply_egui(ui);
+        LinchpinTheme::page(ui, |ui| self.show(ui));
+    }
+}
+
+impl App {
+    fn show(&mut self, ui: &mut egui::Ui) {
         if self.snapshot.is_none() && !self.probe_failed {
             match self.receiver.try_recv() {
                 Ok(snapshot) => self.snapshot = Some(snapshot),
@@ -189,4 +208,23 @@ fn metadata<'a>(release: &'a VerifiedRelease, images: &'a [Image<'a>]) -> Metada
 // English-key fallback; this tool does not select or load a translation pack yet.
 fn english(key: &'static str) -> String {
     key.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{App, mpsc};
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    /// Runs the window's own eframe hooks in order. The runtime's debug checks fail here if the
+    /// window does not install it.
+    #[test]
+    fn the_window_opens_and_reports_a_stopped_check() {
+        let (sender, receiver) = mpsc::channel();
+        let mut window = Harness::builder().build_eframe(|cc| App::new(&cc.egui_ctx, receiver).unwrap());
+        window.run_steps(3);
+        assert!(window.query_by_label("Checking host prerequisites").is_some());
+        drop(sender);
+        window.run_steps(2);
+        assert!(window.query_by_label("Checking host prerequisites").is_none());
+    }
 }

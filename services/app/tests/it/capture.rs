@@ -79,7 +79,7 @@ async fn record_is_a_tool_on_the_right_of_every_page() {
     let dir = tempfile::tempdir().unwrap();
     let app = routes(capture_state(dir.path()));
     let home = app_page(&app, "/app/").await;
-    assert!(home.contains("What do you want to do?") && home.contains("<span class=\"rail-label\">Capture</span>"));
+    assert!(home.contains("What do you want to do?") && home.contains("<span class=\"rail-label\">Recordings</span>"));
     assert!(!home.contains("product-tools"), "Home has no open item, so no tools for one");
     assert!(home.contains("Record a meeting"));
 
@@ -93,6 +93,7 @@ async fn record_is_a_tool_on_the_right_of_every_page() {
         let (_, tools) = page.split_once("</main>").unwrap();
         assert!(tools.contains("data-consent") && tools.contains("data-record"));
         assert!(tools.contains("class=\"tool-strip\""));
+        assert!(tools.contains("aria-label=\"Open tools\""), "the control has only an icon, so it needs a name");
     }
     assert!(!disabled.contains("data-record"), "Record shows only where it works");
     let (main, _) = capture.split_once("</main>").unwrap();
@@ -105,7 +106,7 @@ async fn an_administrators_own_setting_is_above_the_firms() {
     let mut state = capture_state(dir.path());
     state.bridge = Arc::new(Stub(true));
     let settings = app_page(&routes(state), "/app/settings").await;
-    assert!(settings.find("My recordings").unwrap() < settings.find("id=\"h-get-started\"").unwrap());
+    assert!(settings.find("My recordings").unwrap() < settings.find("id=\"h-settings-firm\"").unwrap());
 }
 
 #[tokio::test]
@@ -212,7 +213,7 @@ async fn capture_mount_enforces_session_origin_and_staff_ownership() {
     assert_eq!(request(&disabled, Method::GET, SESSIONS, Some(SESSION), None).await.status(), StatusCode::NOT_FOUND);
     let page = request(&disabled, Method::GET, "/app/capture", Some(SESSION), None).await;
     let page = to_bytes(page.into_body(), 128 * 1024).await.unwrap();
-    assert!(std::str::from_utf8(&page).unwrap().contains("Capture is not available yet."));
+    assert!(std::str::from_utf8(&page).unwrap().contains("Recordings are not available yet."));
 
     let dir = tempfile::tempdir().unwrap();
     for file in ["config.json", "tokenizer.json", "model.safetensors"] {

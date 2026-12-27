@@ -1,8 +1,16 @@
 'use strict';
 (function () {
-  /* Mirrors @media (max-width: 1100px) and (max-width: 700px) in shell.css. */
+  /* The same conditions as in shell.css. A phone on its side is low, not narrow. */
   var COMPACT_QUERY = '(max-width: 1100px)';
-  var NARROW_QUERY = '(max-width: 700px)';
+  var NARROW_QUERY = '(max-width: 700px), (max-width: 950px) and (max-height: 500px)';
+  // Every button of this file. The class is one of the shared looks in shell.css; DESIGN.md says when to use each.
+  function makeButton(look, words) {
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = look;
+    if (words) { button.textContent = words; }
+    return button;
+  }
   var dirty = new Set();
   var net = document.getElementById('net');
   var say = function (t) { net.textContent = t; };
@@ -79,9 +87,8 @@
         // sections without one keep their positional view-N id.
         var id = group.dataset.productTabs + '-' + (section.dataset.panelId || 'view-' + i);
         var summary = section.querySelector('summary');
-        var button = document.createElement('button');
+        var button = makeButton('product-tab');
         var panel = document.createElement('div');
-        button.type = 'button';
         button.id = id + '-tab';
         var label = summary.textContent;
         var text = document.createElement('span');
@@ -124,9 +131,14 @@
   var railGlyphs = {
     panel: 'M3 4h18v16H3zM9 4v16',
     panelRight: 'M3 4h18v16H3zM15 4v16',
+    more: 'M4 6h16M4 12h16M4 18h16',
+    close: 'M5 5l14 14M19 5 5 19',
     Request: 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
     Document: 'M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6',
     Files: 'M8 3h8l4 4v12H8zM16 3v4h4M4 7v15h12',
+    Image: 'M3 5h18v14H3zM3 16l5-5 5 5 3-3 5 5M13.7 9a1.3 1.3 0 1 0 2.6 0 1.3 1.3 0 1 0-2.6 0',
+    Sound: 'M4 10v4h4l5 4V6L8 10zM16.5 9a4.5 4.5 0 0 1 0 6',
+    Table: 'M4 4h16v16H4zM4 9.5h16M4 15h16M10 4v16',
     Fields: 'm4 20 2-6L17 3l4 4L10 18zM14 6l4 4',
     Plugins: 'M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3',
     Review: 'M9 5h9v16H6V5h3m0-2h6v4H9zM9 14l2 2 4-4',
@@ -138,14 +150,17 @@
     'Ask Assistant': 'M4 4h16v12H10l-6 5z',
     'Share setup': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1'
   };
-  function railIcon(button, glyph) {
+  function drawIcon(glyph) {
     var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     var path = document.createElementNS(svg.namespaceURI, 'path');
     svg.setAttribute('viewBox', '0 0 24 24');
     svg.setAttribute('aria-hidden', 'true');
     path.setAttribute('d', glyph);
     svg.append(path);
-    button.append(svg);
+    return svg;
+  }
+  function railIcon(button, glyph) {
+    button.append(drawIcon(glyph));
     button.classList.add('product-rail-icon');
   }
   function railLabel(button, label) {
@@ -153,11 +168,9 @@
     button.title = label;
   }
   function stripButton(label, glyph, controls) {
-    var button = document.createElement('button');
+    var button = makeButton('strip-button');
     var text = document.createElement('span');
-    button.type = 'button';
     railIcon(button, glyph);
-    button.classList.add('strip-button');
     text.textContent = label;
     button.append(text);
     button.setAttribute('aria-controls', controls);
@@ -188,8 +201,7 @@
       var open = shown();
       var first = strip.querySelector('.strip-button');
       last = open || (last && last.isConnected ? last : first);
-      toggle.setAttribute('aria-expanded', String(!!open));
-      railLabel(toggle, open ? 'Close tools' : 'Open tools');
+      toggle.classList.toggle('strip-toggle-off', !!open);
       strip.hidden = !first;
       syncInert();
     }
@@ -209,8 +221,7 @@
     function closeTools() { panels.forEach(function (panel) { if (!panel.hidden) { setTool(panel, false, false); } }); }
     panels.forEach(function (panel) {
       var button = strip.querySelector('[aria-controls="' + panel.id + '"]');
-      var close = document.createElement('button');
-      close.type = 'button';
+      var close = makeButton('close-button');
       railIcon(close, railGlyphs.panelRight);
       railLabel(close, 'Close ' + panel.getAttribute('aria-label'));
       panel.querySelector('.product-panel-heading').append(close);
@@ -218,12 +229,8 @@
       button.addEventListener('click', function () { setTool(panel, panel.hidden, true); });
       panel.addEventListener('keydown', function (event) { if (event.key === 'Escape') { setTool(panel, false, true); } });
     });
-    toggle.addEventListener('click', function () {
-      var open = shown();
-      last.click();
-      // Closing moves focus to the tool's own button; the person pressed this one.
-      if (open) { toggle.focus(); }
-    });
+    // An open panel has its own close control in its title row, so this one only opens.
+    toggle.addEventListener('click', function () { last.click(); });
     // On a phone a tool covers the page, so choosing a destination must show it.
     function showPage() { if (narrow.matches) { closeTools(); } }
     document.querySelector('.app-rail').addEventListener('click', showPage);
@@ -257,7 +264,7 @@
     root.querySelectorAll('.product-grid').forEach(function (grid) {
       var setters = new Map();
       var preview = grid.querySelector(':scope > .product-preview');
-      var bar = preview.querySelector(':scope > .product-taskbar');
+      var bar = preview.querySelector(':scope > .product-taskbar, :scope > .task-head > .product-taskbar');
       grid.querySelectorAll(':scope > .product-panel').forEach(function (panel) {
         var heading = panel.querySelector('h2');
         var name = panel.dataset.panelName || heading.textContent;
@@ -265,15 +272,21 @@
         if (setup && grid.dataset.workspaceName) { heading.textContent = grid.dataset.workspaceName; }
         var title = document.createElement('div');
         var body = document.createElement('div');
-        var toggle = document.createElement('button');
-        var opener = document.createElement('button');
+        var toggle = makeButton('close-button');
+        var opener = makeButton('product-panel-open');
         var group = panel.querySelector('[data-product-tabs]') || panel;
         var tabs = Array.from(group.querySelectorAll('[role="tab"]'));
         if (!tabs.length) { return; }
+        // One view is not a choice: the heading names it, and there is no tab row.
+        var single = tabs.length === 1;
+        if (single) {
+          tabs[0].parentElement.hidden = true;
+          heading.tabIndex = -1;
+          if (!setup) { heading.textContent = tabs[0].textContent; }
+        }
         body.id = group.dataset.productTabs + '-body';
         body.append(...Array.from(panel.children).filter(function (child) { return child !== heading; }));
         title.className = 'product-panel-heading';
-        toggle.type = 'button';
         railIcon(toggle, setup ? railGlyphs.panel : railGlyphs.panelRight);
         railLabel(toggle, 'Close ' + name);
         toggle.setAttribute('aria-controls', body.id);
@@ -300,8 +313,7 @@
           strip.className = 'product-strip';
           strip.setAttribute('role', 'group');
           strip.setAttribute('aria-label', name);
-          var expand = document.createElement('button');
-          expand.type = 'button';
+          var expand = makeButton('strip-toggle');
           railIcon(expand, railGlyphs.panel);
           railLabel(expand, 'Open ' + name);
           expand.setAttribute('aria-controls', body.id);
@@ -318,9 +330,8 @@
           });
           if (toolStrip) { toolStrip.sync(); }
         }
-        opener.type = 'button';
-        opener.className = 'product-panel-open';
-        opener.textContent = name;
+        // The opener shows only on a phone, where the header has room for one short word.
+        opener.textContent = panel.dataset.shortName || name;
         opener.setAttribute('aria-controls', body.id);
         opener.setAttribute('aria-expanded', 'false');
         if (!bar) {
@@ -345,7 +356,7 @@
           }
           if (focus) {
             var selected = Math.max(0, tabs.findIndex(function (tab) { return tab.getAttribute('aria-selected') === 'true'; }));
-            (open ? tabs[selected] : narrow.matches ? opener : icons[selected]).focus();
+            (open ? (single ? heading : tabs[selected]) : narrow.matches ? opener : icons[selected]).focus();
           }
         }
         setters.set(panel, setOpen);
@@ -380,26 +391,29 @@
       });
     });
   }
-  // The rail opens to show names. The server picks the first state; a choice the
-  // person makes stays for this tab's session. It is a layout preference only.
+  // The rail opens to show names. It stays as the person left it, on every page, for this
+  // tab's session. It is a layout preference only.
   function setupRail() {
     var rail = document.querySelector('.app-rail');
     var toggle = rail && rail.querySelector('.rail-toggle');
     if (!toggle) { return; }
     var narrow = matchMedia(NARROW_QUERY);
-    var key = 'linchpin-rail-' + rail.dataset.railKind;
+    var compact = matchMedia(COMPACT_QUERY);
+    var key = 'linchpin-rail';
     function choice() { try { return sessionStorage.getItem(key); } catch (_) { return null; } }
     function set(open) {
       rail.dataset.rail = open ? 'open' : 'closed';
       toggle.setAttribute('aria-expanded', String(open));
+      // The phone bar shows some places already, so its button opens the rest and has a visible name.
+      toggle.querySelector('.rail-label').textContent = narrow.matches ? 'More' : 'Menu';
+      toggle.querySelector('path').setAttribute('d', !narrow.matches ? railGlyphs.panel : open ? railGlyphs.close : railGlyphs.more);
+      toggle.title = narrow.matches ? '' : open ? 'Close menu' : 'Open menu';
       syncInert();
     }
     function settle() {
-      // The phone bar shows some destinations already, so its button opens the rest.
-      toggle.querySelector('.rail-label').textContent = narrow.matches ? 'More' : 'Menu';
-      set(narrow.matches ? false : (choice() || rail.dataset.railDefault) === 'open');
+      // A tablet has no room for the names beside a list, so there the rail starts closed.
+      set(!narrow.matches && (choice() || (compact.matches ? 'closed' : 'open')) === 'open');
     }
-    rail.dataset.railDefault = rail.dataset.railDefault || rail.dataset.rail;
     rail.dataset.railReady = '';
     toggle.hidden = false;
     settle();
@@ -414,7 +428,9 @@
     }};
   }
   var railState = setupRail();
-  matchMedia(NARROW_QUERY).addEventListener('change', function () { if (railState) { railState.settle(); } });
+  [NARROW_QUERY, COMPACT_QUERY].forEach(function (query) {
+    matchMedia(query).addEventListener('change', function () { if (railState) { railState.settle(); } });
+  });
   document.addEventListener('keydown', function (event) { if (event.key === 'Escape' && railState) { railState.close(); } });
   // Ordinary buttons remain individually tabbable. Arrow keys move focus only;
   // Enter/Space activate, so inspection never changes merely by moving focus.
@@ -432,29 +448,30 @@
     });
   }
   function signContext(root) {
-    var output = root.querySelector('#sign-tool-context');
-    if (!output) { return; }
+    var overlay = root.querySelector('#sign-overlay');
+    if (!overlay) { return; }
     var narrow = matchMedia(NARROW_QUERY);
     previewNavigator(root.querySelector('#sign-page-list'));
     var label = root.querySelector('#sign-page-label');
-    var overlay = root.querySelector('#sign-overlay');
     var title = root.querySelector('#sign-pkg-title');
-    function update() {
-      var selected = overlay.querySelector('.sign-field--selected');
-      var value = [title.value.trim() || 'Untitled request', label.textContent,
-                   selected ? selected.getAttribute('aria-label') || selected.textContent : 'No field selected'].filter(Boolean).join(' · ');
-      if (output.textContent !== value) { output.textContent = value; }
-    }
     var taskTitle = root.querySelector('#sign-task-title');
     var taskMeta = root.querySelector('#sign-task-meta');
+    var status = root.querySelector('#sign-status');
     function updateTask() {
       var unopened = !root.querySelector('#sign-unopened').hidden;
       taskTitle.textContent = unopened ? 'Draft not open' : title.value.trim() || 'Untitled request';
       taskMeta.textContent = unopened ? '' : label.textContent && !root.querySelector('#sign-viewer').hidden ? label.textContent : 'Draft request';
+      // The header already shows the page, so that message is only for assistive technology.
+      status.classList.toggle('visually-hidden', status.textContent === taskMeta.textContent);
     }
     title.addEventListener('input', updateTask);
-    new MutationObserver(updateTask).observe(root.querySelector('#sign-status'), {childList: true, characterData: true, subtree: true});
+    new MutationObserver(updateTask).observe(status, {childList: true, characterData: true, subtree: true});
     new MutationObserver(updateTask).observe(label, {childList: true, characterData: true, subtree: true});
+    // The message stands below the header while the workspace shows. Before that, it says why there is none.
+    var workspace = root.querySelector('#sign-workspace');
+    function placeStatus() { if (!workspace.hidden) { workspace.querySelector('.task-head').append(status); } }
+    placeStatus();
+    new MutationObserver(placeStatus).observe(workspace, {attributes: true, attributeFilter: ['hidden']});
     var viewer = root.querySelector('#sign-viewer');
     var instruction = root.querySelector('#sign-empty-instruction');
     var replace = root.querySelector('#sign-drop-replace');
@@ -484,6 +501,16 @@
       fileInput.files = event.dataTransfer.files;
       fileInput.dispatchEvent(new Event('change', {bubbles: true}));
     });
+    // On a phone the panel stands before the page. It closes after a person adds a field, so that they see it.
+    // The module has put the field on the page and the focus on the field before this listener runs.
+    workspace.addEventListener('click', function (event) {
+      if (!event.target.closest('#sign-field-add')) { return; }
+      var field = document.activeElement;
+      if (!narrow.matches || !field || !field.closest('#sign-overlay')) { return; }
+      panelSetters.get(root.querySelector('.product-tools'))(false, false, true);
+      field.focus();
+      field.scrollIntoView({block: 'center'});
+    });
     // Field tools open once, the first time a page is ready to place fields on.
     var toolsOpened = false;
     new MutationObserver(function () {
@@ -505,12 +532,6 @@
     }).observe(viewer, {attributes: true, attributeFilter: ['data-outcome']});
     updateEmpty();
     updateTask();
-    output.hidden = false;
-    title.addEventListener('input', update);
-    var changes = new MutationObserver(update);
-    changes.observe(label, {childList: true, characterData: true, subtree: true});
-    changes.observe(overlay, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'aria-label']});
-    update();
   }
   // Record belongs to the shell, not to a page, so a recording continues when the app changes.
   var endRecording;
@@ -560,17 +581,11 @@
     var preview = document.getElementById('share-file-preview');
     var description = document.getElementById('share-file-description');
     var previewHeading = document.getElementById('share-preview-heading');
-    var fileNavigation = document.getElementById('share-file-navigation');
+    var fileView = document.getElementById('share-file-view');
+    var dropText = document.querySelector('#share-files-replace .sign-drop-link');
     var previousFile = document.getElementById('share-file-prev');
     var nextFile = document.getElementById('share-file-next');
-    var expiry = document.getElementById('share-expiry');
-    var once = document.getElementById('share-read-once');
-    var password = document.getElementById('share-password-on');
-    var emptyAdd = document.getElementById('share-empty-add');
     var taskMeta = document.getElementById('share-task-meta');
-    var addWrap = document.getElementById('share-add-wrap');
-    var listWrap = document.getElementById('share-list-wrap');
-    emptyAdd.addEventListener('click', function () { files.click(); });
     var fileIndex = 0;
     var previewed = 0;
     // The preview is drawn on a canvas, so no page needs a policy that allows object URLs.
@@ -593,15 +608,23 @@
         }
         image.close();
       } catch (_) {
-        if (request === previewed) { description.textContent += ' Image preview could not be opened.'; }
+        if (request === previewed) { description.textContent = 'The image preview could not be opened. Your recipient still gets the file.'; }
       }
+    }
+    // The same units as the review and the Sent page.
+    function sizeWords(bytes) {
+      if (bytes < 1000) { return bytes + ' B'; }
+      var unit = bytes < 1e6 ? ['KB', 1e3] : bytes < 1e9 ? ['MB', 1e6] : ['GB', 1e9];
+      return (bytes / unit[1]).toLocaleString(undefined, {maximumFractionDigits: unit[0] === 'KB' ? 0 : 1}) + ' ' + unit[0];
     }
     function selectFile(index) {
       releasePreview();
       fileIndex = index;
       var file = files.files[index];
-      fileNavigation.hidden = files.files.length < 2;
+      fileView.hidden = !file;
+      dropText.textContent = file ? 'Choose files to replace all of these' : 'Choose files';
       var focused = document.activeElement;
+      previousFile.hidden = nextFile.hidden = files.files.length < 2;
       previousFile.disabled = index === 0;
       nextFile.disabled = index + 1 >= files.files.length;
       if (files.files.length > 1) {
@@ -611,30 +634,25 @@
       Array.from(fileList.querySelectorAll('button')).forEach(function (button, position) {
         button.setAttribute('aria-pressed', String(position === index));
       });
-      previewHeading.textContent = file ? 'File preview' : 'Add files to preview';
-      if (!file) { description.textContent = 'Select the files you want to share. Choose a file to preview it here.'; return; }
+      previewHeading.textContent = file ? file.name + ', ' + sizeWords(file.size) : '';
+      if (!file) { description.textContent = ''; return; }
       var raster = /^(image\/png|image\/jpeg|image\/webp|image\/gif)$/.test(file.type);
-      description.textContent = file.name + ' — ' + (file.type || 'Unknown type') + ', ' + file.size.toLocaleString() + ' bytes.' +
-        (raster ? '' : ' A preview isn’t available for this file type.');
+      description.textContent = raster ? '' : 'There is no preview for this type of file. Your recipient still gets the file.';
       if (raster) { drawPreview(file); }
     }
     function listFiles(index) {
       fileList.replaceChildren();
       Array.from(files.files).forEach(function (file, position) {
-        var button = document.createElement('button');
+        var button = makeButton('row');
         var item = document.createElement('li');
-        var icon = document.createElement('span');
         var label = document.createElement('span');
         var name = document.createElement('span');
         var type = document.createElement('small');
         var mime = file.type.toLowerCase();
-        var kind = mime === 'application/pdf' ? 'PDF' :
-          mime.startsWith('image/') ? 'IMG' : mime.startsWith('text/') ? 'TXT' :
-          mime.startsWith('audio/') ? 'AUD' : mime.startsWith('video/') ? 'VID' : 'FILE';
-        button.type = 'button';
-        icon.className = 'share-file-icon';
-        icon.setAttribute('aria-hidden', 'true');
-        icon.textContent = kind;
+        var kind = mime.startsWith('image/') ? 'Image' : mime.startsWith('audio/') ? 'Sound' : /csv|spreadsheet|excel/.test(mime) ? 'Table' : 'Document';
+        var icon = drawIcon(railGlyphs[kind]);
+        icon.setAttribute('class', 'icon');
+        label.className = 'grow';
         name.textContent = file.name;
         type.textContent = file.type || 'Unknown type';
         label.append(name, type);
@@ -644,21 +662,16 @@
           if (matchMedia(NARROW_QUERY).matches) {
             var panel = share.querySelector('.product-workspace');
             if (panel.dataset.collapsed !== 'yes') { panel.querySelector('.product-panel-heading button').click(); }
-            description.focus();
-            description.scrollIntoView({block: 'nearest'});
+            previewHeading.focus();
+            previewHeading.scrollIntoView({block: 'nearest'});
           }
         });
         item.append(button);
         fileList.append(item);
       });
       selectFile(index);
-      emptyAdd.hidden = files.files.length > 0;
-      addWrap.hidden = listWrap.hidden = files.files.length === 0;
-      linkContext();
-    }
-    function linkContext() {
-      taskMeta.textContent = files.files.length + (files.files.length === 1 ? ' file' : ' files') + ' · Expires after ' + expiry.selectedOptions[0].textContent + ' · ' +
-        (once.checked ? 'One open' : 'Multiple opens') + ' · ' + (password.checked ? 'Password required' : 'No password');
+      var total = files.files.length;
+      taskMeta.textContent = (total === 0 ? '' : total === 1 ? '1 file. ' : total + ' files. ') + 'Nothing is shared until you publish.';
     }
     // Replace the selection, then reuse the #share-files change path (listFiles, WASM review).
     function replaceFiles(list) {
@@ -704,9 +717,8 @@
     });
     previousFile.addEventListener('click', function () { selectFile(fileIndex - 1); });
     nextFile.addEventListener('click', function () { selectFile(fileIndex + 1); });
-    [expiry, once, password].forEach(function (field) { field.addEventListener('change', linkContext); });
-    files.form.addEventListener('reset', function () { queueMicrotask(function () { listFiles(0); linkContext(); }); });
-    linkContext();
+    files.form.addEventListener('reset', function () { queueMicrotask(function () { listFiles(0); }); });
+    listFiles(0);
     // Draft can open Share with one file. It arrives as a normal selection, so review stays the same.
     if (window.opener) {
       var ready = function () {
@@ -726,6 +738,14 @@
     }
   }
   shareFiles(document);
+
+  // The whole row opens its item. The name stays the real link or button, for the keyboard and a screen reader.
+  document.addEventListener('click', function (event) {
+    var row = event.target.closest('.list-table tbody tr');
+    if (!row || event.target.closest('a, button, input, select, label, .cell-actions') || String(getSelection())) { return; }
+    var open = row.querySelector('th :is(a, .link-button)');
+    if (open) { open.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey})); }
+  });
 
   // Switch between places in memory, so that unfinished Share and Sign work stays in this tab
   // (ADR 0027). A page without a session tag does not start this, and normal links work without it.
@@ -820,17 +840,15 @@
       });
       var actions = document.createElement('div');
       actions.className = 'product-actions';
-      function choice(label, run) {
-        var button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = label;
+      function choice(look, label, run) {
+        var button = makeButton(look, label);
         button.addEventListener('click', function () { dialog.close(); run(); });
         actions.append(button);
       }
       var keep = mine || others[0];
-      choice('Continue \u201c' + keep.name + '\u201d', function () { switchApp(keep.path, true); });
-      choice('Start new', function () { agreedToLeave = true; location.assign(path); });
-      choice('Cancel', function () {});
+      choice('main-button', 'Continue \u201c' + keep.name + '\u201d', function () { switchApp(keep.path, true); });
+      choice('danger-button', 'Start new', function () { agreedToLeave = true; location.assign(path); });
+      choice('quiet-button', 'Cancel', function () {});
       dialog.append(actions);
       dialog.addEventListener('close', function () { dialog.remove(); });
       document.body.append(dialog);
@@ -908,8 +926,6 @@
         current = path;
         document.title = view.title;
         rail.replaceChildren(...Array.from(nextRail.children).map(function (child) { return document.importNode(child, true); }));
-        rail.dataset.rail = rail.dataset.railDefault = nextRail.dataset.rail;
-        rail.dataset.railKind = nextRail.dataset.railKind;
         railState = setupRail();
         if (push && path !== location.pathname) { history.pushState(null, '', path); }
         if (boot) {

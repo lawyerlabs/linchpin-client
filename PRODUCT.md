@@ -8,7 +8,7 @@ This is the owner-confirmed product baseline for the Linchpin family and the pla
 
 The browser application also has three optional features that are built and not released: [Capture](docs/features/capture.md) (recording and transcription on the firm's server), [Draft](docs/features/draft.md) (Ontario court documents) and [External Plugins](docs/features/external-plugins.md). Draft here is not the Docs product in the table below.
 
-Use [DESIGN.md](DESIGN.md) for the existing visual direction and acceptance gates. Use the linked product decisions and contracts for detailed behavior. Their individual statuses still apply: this baseline does not ratify proposed ADRs or resolve implementation gaps. Older upstream documentation and historical plans are evidence of their own scope, not proof of a shipped Linchpin capability.
+Use [DESIGN.md](DESIGN.md) for the visual direction of the staff app. Use the linked product decisions and contracts for detailed behavior. Their individual statuses still apply: this baseline does not ratify proposed ADRs or resolve implementation gaps. Older upstream documentation and historical plans are evidence of their own scope, not proof of a shipped Linchpin capability.
 
 ## Platform
 
@@ -99,7 +99,7 @@ The [workflow scaffold](linchpin/contracts/firm-apps/workflows/README.md) record
 
 The owner has selected a coherent Linchpin product family using Craft rather than a forked design system. Existing WordCraft/PDFCraft implementation names and upstream credits are not permission to use restricted upstream marks as Linchpin branding. Canonical Linchpin brand assets retain the owner's brand rights; their provenance and authorized uses are recorded in [ATTRIBUTION.md](ATTRIBUTION.md). Public names and release assets require their own review.
 
-The [Geist workspace](linchpin/plans/prototypes/current/linchpin-workspace-geist.html) is a historical native design reference. The staff PWA follows the [workspace spec](linchpin/docs/staff-web-workspace.md). The [Linchpin browser application prototype](linchpin/plans/prototypes/current/staff-web-workspace.html) is historical for layout; it still shows the approved typography, spacing and colour. Earlier prototype approvals below are historical lineage; they do not override the current visual references. This does not alter product capability or safety boundaries.
+The [Geist workspace](linchpin/plans/prototypes/current/linchpin-workspace-geist.html) is a historical native design reference. The staff PWA follows the [workspace spec](linchpin/docs/staff-web-workspace.md). The [Linchpin browser application prototype](linchpin/plans/prototypes/current/staff-web-workspace.html) is historical; [DESIGN.md](DESIGN.md) holds the approved layout, type, spacing and colour. Earlier prototype approvals below are historical lineage; they do not override the current visual references. This does not alter product capability or safety boundaries.
 
 Use clear, factual language about documents, local drafts, review, save failures and consequential actions. Distinguish unavailable, failed, pending and unknown from success. The owner confirmed the [Unified drafting workspace](linchpin/plans/prototypes/archive/draftxspace-unified-workspace.html) as the layout reference, including matching icon-only strips on both supporting panels. App journeys retain their own destinations and capabilities. The [prototype index](linchpin/plans/prototypes/README.md) establishes design-reference provenance; detailed visual decisions remain in DESIGN.md and the workspace standard.
 
@@ -108,7 +108,7 @@ Use clear, factual language about documents, local drafts, review, save failures
 - Existing editor, CLI/MCP, web and PDF source trees establish implementation surfaces, not blanket product qualification. Check the relevant workspace and scoped verification before making a capability claim.
 - The PDF import notes, which recorded build and synthetic smoke evidence, are not in this repository.
 - Sign preparation and UI tests exercise local behavior; native theme samples and investigation captures provide bounded presentation evidence. Passing tests does not establish owner visual acceptance or full platform accessibility.
-- [UI foundation records](linchpin/docs/ui-foundation/) contain the prototype/API inventory and native theme evidence. [DESIGN.md](DESIGN.md) retains the open composition and visual-acceptance gates.
+- [UI foundation records](linchpin/docs/ui-foundation/) contain the prototype/API inventory and native theme evidence. [Native design history](linchpin/docs/ui-foundation/native-design-history.md) retains the open composition and visual-acceptance gates of the native apps.
 - Approved prototypes are first-party offline artifacts with synthetic, simulated state. They do not prove rendering, persistence, authentication, provider calls, delivery, filing or live AI behavior. Do not ship their HTML/JavaScript.
 - No family-wide release clearance, customer testimonial, production integration guarantee, document-fidelity guarantee or general performance claim is established by this record.
 

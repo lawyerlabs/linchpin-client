@@ -225,15 +225,9 @@ async fn shell_stylesheet_compiles_shared_browser_tokens() {
         css,
         concat!(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/browser-tokens.css")), "\n", include_str!("../../assets/shell.css"))
     );
-    for role in [
-        "--text-normal:",
-        "--surface-background:",
-        "--line-focus:",
-        "--size-control-md:",
-        "--radius-control:",
-        "--type-family:",
-        "--elevation-shadow:",
-    ] {
+    for role in
+        ["--text-normal:", "--surface-background:", "--line-focus:", "--size-button:", "--radius-control:", "--type-family:", "--elevation-shadow:"]
+    {
         assert!(css.contains(role), "missing shared role {role}");
     }
     assert!(css.contains("prefers-color-scheme: dark") && css.contains("var(--type-family)"));
@@ -361,8 +355,18 @@ async fn staff_shell_routes_and_profile_plan_entry() {
         // A page shows a side panel only when it has content for one.
         assert!(!body.contains("product-panel"), "no empty panel at {path}");
         assert!(!body.contains("Ask Assistant"), "no placeholder tab at {path}");
-        let expected = if matches!(path, "/app/sign" | "/app/share") { "data-rail=\"closed\"" } else { "data-rail=\"open\"" };
-        assert!(rail.contains(expected), "{path}");
+        // The bar starts the same on every page. The script keeps it as the person left it.
+        assert!(rail.contains("data-rail=\"open\""), "{path}");
+        assert!(rail.find("rail-toggle").unwrap() < rail.find("<ul>").unwrap(), "the menu control is beside the logo at {path}");
+        // The phone bar has Home, Sign and Share. More opens the rest.
+        let behind_more: Vec<_> = rail.split("<li class=\"rail-extra\">").skip(1).map(|item| item.split("</li>").next().unwrap()).collect();
+        assert_eq!(behind_more.len(), 3, "{path}");
+        assert!(["Search", "Settings", "Profile"].iter().zip(&behind_more).all(|(name, item)| item.contains(&format!(">{name}</span>"))), "{path}");
+        // Search has no place in the phone bar, so Home starts with it.
+        let main = body.split_once("<main").unwrap().1;
+        if path == "/app/" {
+            assert!(main.find("action=\"/app/search\"").unwrap() < main.find("What do you want to do?").unwrap());
+        }
         if path == "/app/profile" {
             // Staff profile page must NOT show the Plan & usage link.
             assert!(!body.contains("href=\"/app/admin\">Settings"), "staff profile must not link to admin");
@@ -556,11 +560,16 @@ async fn sign_configured_serves_workspace_and_module() {
     // #278: new element IDs the WASM module requires.
     for id in [
         "sign-overlay",
+        "sign-recip-open",
+        "sign-recip-form",
         "sign-recip-add",
+        "sign-recip-cancel",
         "sign-recip-list",
         "sign-field-kind",
         "sign-field-recip",
         "sign-field-add",
+        "sign-selected",
+        "sign-selected-recip",
         "sign-field-delete",
         "sign-pkg-title",
         "sign-pkg-message",
@@ -701,25 +710,32 @@ async fn onboarding_requires_an_admin_session_and_lists_setup_destinations() {
     let body = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
     let body = std::str::from_utf8(&body).unwrap();
     let (_, checklist) = body.split_once("<ol aria-label=\"Firm setup checklist\">").expect("named firm setup checklist");
-    let (checklist, _) = checklist.split_once("</ol>").expect("closed checklist");
-    for (href, status) in [
-        ("/app/admin/firm", "Not configured"),
-        ("/app/admin/people", "Manage people and access"),
-        ("/app/admin/signing", "Sign not configured"),
-        ("/app/admin/sharing", "Share management not configured"),
-        ("/app/admin/email", "Firm mail not configured"),
-        ("/app/admin/plugins", "Not configured"),
-        ("/app/admin/plan", "Plan not configured"),
-        ("/app/admin/audit", "Not available yet"),
-        ("/app/admin/system", "Connection and identifiers"),
-    ] {
-        assert!(
-            checklist
-                .split("</li>")
-                .any(|item| item.contains(&format!("href=\"{href}\"")) && item.contains(&format!("<span class=\"status\">{status}</span>"))),
-            "missing checklist item for {href}"
-        );
-    }
+    let (steps, rest) = checklist.split_once("</ol>").expect("closed checklist");
+    let (_, optional) = rest.split_once("Optional</h2>").expect("optional tools");
+    let (optional, _) = optional.split_once("</ul>").expect("closed optional tools");
+    // Email comes before People: a new person signs in with an emailed code.
+    let row = |href: &str, label: &str, status: &str| format!("<li><a href=\"{href}\">{label}</a> <span class=\"status\">{status}</span></li>");
+    assert_eq!(
+        steps,
+        [
+            row("/app/admin/firm", "Firm details", "Not configured"),
+            row("/app/admin/email", "Email", "Firm mail not configured"),
+            row("/app/admin/people", "People", "Manage people and access"),
+            row("/app/admin/sharing", "Sharing", "Share management not configured"),
+        ]
+        .concat()
+    );
+    assert!(
+        optional.ends_with(
+            &[
+                row("/app/admin/signing", "Signing", "Sign not configured"),
+                row("/app/admin/plugins", "Manage plugins", "Not configured"),
+                row("/app/admin/recording", "Recording", "Record not configured"),
+            ]
+            .concat()
+        ),
+        "{optional}"
+    );
     assert!(body.contains("It does not confirm that a service works."), "configuration must not look like verification");
     assert!(body.contains("href=\"/app/admin/onboarding\" aria-current=\"page\""), "the checklist must keep the settings navigation");
     let admin = routes(make_state(true))
@@ -773,14 +789,14 @@ async fn admin_settings_directory_groups_all_destinations() {
     assert!(text.contains("<h1>Settings</h1>"));
     assert!(!text.contains("<form"), "directory landing must have no inline editable forms");
     // Links grouped under their headings, in order.
-    let groups: [(&str, &[&str]); 4] = [
-        ("<h2 id=\"h-get-started\">Get started</h2>", &["/app/admin/onboarding"]),
+    assert_eq!(text.matches("href=\"/app/admin/onboarding\" data-settings-destination").count(), 1);
+    let groups: [(&str, &[&str]); 3] = [
         ("<h2 id=\"h-settings-firm\">Firm and access</h2>", &["/app/admin/firm", "/app/admin/people"]),
         (
             "<h2 id=\"h-settings-tools\">Tools and integrations</h2>",
             &["/app/admin/signing", "/app/admin/sharing", "/app/admin/recording", "/app/admin/email", "/app/admin/plugins"],
         ),
-        ("<h2 id=\"h-settings-plan\">Plan and operations</h2>", &["/app/admin/plan", "/app/admin/audit", "/app/admin/system"]),
+        ("<h2 id=\"h-settings-plan\">Plan and operations</h2>", &["/app/admin/plan", "/app/admin/system"]),
     ];
     let mut last = 0;
     for (i, (heading, hrefs)) in groups.iter().enumerate() {
@@ -802,12 +818,12 @@ async fn admin_settings_directory_groups_all_destinations() {
             assert_eq!(s, StatusCode::FORBIDDEN, "staff target {href}");
         }
     }
-    // Audit stays unavailable; External Plugins is a real link (plugins: None here).
-    assert!(
-        text.contains("<li><a href=\"/app/admin/audit\" data-settings-destination>Audit</a> <span class=\"status\">Not available yet</span></li>")
-    );
+    // There is no Audit page until it has records to show.
+    assert!(!text.contains("/app/admin/audit") && !text.contains("All settings"));
+    let (status, _, _) = get(routes(make_state(true)), "/app/admin/audit", false, cookie()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(text.contains(
-        "<li><a href=\"/app/admin/plugins\" data-settings-destination>External Plugins</a> <span class=\"status\">Not configured</span></li>"
+        "<li><a href=\"/app/admin/plugins\" data-settings-destination>Manage plugins</a> <span class=\"status\">Not configured</span></li>"
     ));
     assert!(text.contains("Plan not configured"), "local-config status (s.plan) expected");
     // Firm/plan owning sections keep their forms; nav marks the real Plan route.
@@ -826,8 +842,7 @@ async fn admin_settings_directory_groups_all_destinations() {
     assert!(settings.contains("href=\"/app/settings\" aria-current=\"page\""), "rail Settings is current on the alias");
     let (_, _, admin_page) = get(routes(make_state(true)), "/app/admin", false, cookie()).await;
     assert_eq!(admin_page.matches("aria-current").count(), 1, "/app/admin must mark exactly one current link");
-    assert!(admin_page.contains("href=\"/app/admin\" aria-current=\"page\""));
-    assert!(!admin_page.contains("href=\"/app/settings\" aria-current"));
+    assert!(admin_page.contains("href=\"/app/settings\" aria-current=\"page\""));
     let (status, _, staff) = get(routes(make_staff_state()), "/app/settings", true, cookie()).await;
     assert_eq!(status, StatusCode::OK);
     assert!(staff.contains("Workspace settings are not available yet."));
@@ -836,7 +851,7 @@ async fn admin_settings_directory_groups_all_destinations() {
 #[tokio::test]
 async fn admin_sections_require_admin() {
     let cookie = format!("__Host-auth-session={SESSION}");
-    let paths = ["/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/audit", "/app/admin/system"];
+    let paths = ["/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/system"];
     for path in paths {
         let r = routes(make_state(true))
             .oneshot(Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
@@ -847,6 +862,12 @@ async fn admin_sections_require_admin() {
         let main = body.split_once("<main").unwrap().1;
         assert!(body.contains("<nav aria-label=\"Admin sections\">") && !main.contains("Admin sections"), "sections in the rail on {path}");
         assert!(body.contains("href=\"/app/settings\" class=\"rail-active\""), "Settings stays marked on {path}");
+        let groups: Vec<_> =
+            ["id=\"rail-firm\"", "/app/admin/people", "id=\"rail-tools\"", "/app/admin/plugins", "id=\"rail-plan\"", "/app/admin/plan"]
+                .iter()
+                .map(|part| body.find(part).unwrap())
+                .collect();
+        assert!(groups.windows(2).all(|pair| pair[0] < pair[1]), "the places are in the groups of the Settings page on {path}");
         assert!(body.contains(&format!("href=\"{path}\" aria-current=\"page\"")), "{path}");
         for other in paths {
             assert!(body.contains(&format!("href=\"{other}\"")), "nav link {other} on {path}");
@@ -880,8 +901,7 @@ async fn admin_sections_show_truthful_states() {
     assert!(email.contains("Firm mail is not configured."));
     assert!(!email.contains("Firm mail is configured"));
     assert!(email.contains("The server operator controls email") && !email.contains("href=\"/mail\""));
-    assert!(get("/app/admin/audit").await.contains("Audit records are not shown or available on this page yet."));
-    assert!(get("/app/admin/signing").await.contains("Sign is not configured."));
+    assert!(get("/app/admin/signing").await.contains("Sign is not set up on this server."));
     let sharing = get("/app/admin/sharing").await;
     assert!(sharing.contains("Share sender management is not configured"));
     assert!(sharing.contains("href=\"/app/admin/people\""));
@@ -996,7 +1016,7 @@ async fn settings_and_admin_each_exchange_once_and_cancel_links_own_sections() {
 #[tokio::test]
 async fn admin_sections_denied_requests_do_not_read_tls() {
     let cookie = format!("__Host-auth-session={SESSION}");
-    for path in ["/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/audit", "/app/admin/system"] {
+    for path in ["/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/system"] {
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let r = routes(counting_state(false, calls.clone()))
             .oneshot(Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
@@ -1457,22 +1477,25 @@ async fn share_page_composes_ids_only_when_configured() {
             && body.contains("id=\"share-files\" multiple aria-describedby=\"share-files-replace\"")
             && body.contains("for=\"share-files\"")
     );
-    // Setup and files are on the left; the workspace holds the draft, review and result steps.
-    let summary_at = |label: &str| body.find(&format!("<summary>{label}</summary>")).unwrap();
-    assert!(summary_at("Share setup") < summary_at("Files"));
+    // One view on the left has the files, the message and the link settings. The workspace holds the draft,
+    // review and result steps.
+    assert_eq!(body.matches("<details").count(), 1);
     let at = |id: &str| body.find(&format!("id=\"{id}\"")).unwrap();
-    assert!(at("share-note") < at("share-expiry") && at("share-expiry") < at("share-file-list") && at("share-file-list") < at("share-add-files"));
-    assert!(at("share-add-files") < at("share-review") && at("share-review") < at("share-draft"));
+    assert!(at("share-file-list") < at("share-add-files") && at("share-add-files") < at("share-note") && at("share-note") < at("share-expiry"));
+    assert!(at("share-expiry") < at("share-review") && at("share-review") < at("share-draft"));
     assert!(at("share-draft") < at("share-reviewed") && at("share-reviewed") < at("share-result"));
     assert!(!body.contains("product-tools") && !body.contains("share-sent-list"), "no right panel, and Sent is its own page");
     assert!(body.contains("<a href=\"/app/share/sent\">Sent</a>"));
     assert!(body.contains("aria-label=\"Share workspace\"") && body.contains("data-workspace-name=\"Share\""));
     assert!(!body.contains("share-open-review") && body.matches("id=\"share-review\"").count() == 1);
     assert!(body.contains("aria-label=\"QR code for the recipient link\"") && body.contains("Send the password separately."));
+    // Two controls add files: one that starts a share, and one for a share that has files.
+    assert_eq!(body.matches("type=\"file\"").count(), 2);
+    assert!(!body.contains(">Add files</button>"));
     assert!(at("share-copy-link") < at("share-qr") && at("share-qr") < at("share-password-row"));
     assert!(body.contains("<option value=\"3600\">1 hour</option><option value=\"86400\">1 day</option><option value=\"604800\" selected>7 days</option><option value=\"2592000\">30 days</option>"));
-    assert!(body.contains("<meta name=\"theme-color\" content=\"#f8f9fa\">"));
-    assert!(body.contains("<meta name=\"theme-color\" content=\"#172332\" media=\"(prefers-color-scheme: dark)\">"));
+    assert!(body.contains("<meta name=\"theme-color\" content=\"#f3f5f8\">"));
+    assert!(body.contains("<meta name=\"theme-color\" content=\"#14181d\" media=\"(prefers-color-scheme: dark)\">"));
     assert!(body.contains("You haven't copied the link. It can't be shown again. Leave anyway?"));
     assert!(at("share-leave") < at("share-leave-yes") && at("share-leave-yes") < at("share-leave-no"));
     let (off, _) = share_state(None, Ok(Reply { status: 201, body: vec![] }), false);
@@ -1888,6 +1911,15 @@ async fn licence_routes_need_session_and_same_origin() {
     assert!(plan.applied.lock().unwrap().is_empty());
 }
 
+/// The page has a message of this tone that starts with these words. A `bad` or `warn` message interrupts.
+fn message(body: &str, tone: &str, words: &str) -> bool {
+    let role = if matches!(tone, "bad" | "warn") { "alert" } else { "status" };
+    body.split("class=\"message\"").skip(1).any(|part| {
+        part.starts_with(&format!(" data-tone=\"{tone}\" role=\"{role}\""))
+            && part.split_once("</svg><div>").is_some_and(|(_, text)| text.starts_with(words))
+    })
+}
+
 #[tokio::test]
 async fn licence_admin_page_has_labelled_controls_and_fingerprint() {
     let cookie = format!("__Host-auth-session={SESSION}");
@@ -1895,8 +1927,8 @@ async fn licence_admin_page_has_labelled_controls_and_fingerprint() {
     let (_, body) = send(lic_state(StubLicence::ok(), StubPlanLicence::new(false)), r).await;
     assert!(body.contains("aabbccdd11223344"));
     assert!(body.contains("<label for=\"licence-code\">Licence code</label>") && body.contains("id=\"licence-code\""));
-    assert!(body.contains("<button type=\"submit\">Activate licence</button>"));
-    assert!(body.contains("<button type=\"submit\">Check for licence</button>"));
+    assert!(body.contains(">Activate licence</button>"));
+    assert!(body.contains(">Check for licence</button>"));
     // The status region appears after an operation.
     let (_, after) = send(lic_state(StubLicence::ok(), StubPlanLicence::new(false)), form_post("/app/admin/licence/check", "")).await;
     assert!(after.contains("role=\"status\""));
@@ -2435,7 +2467,7 @@ mod firm_name {
         app_state.plan = None;
         let (status, body) = send(app_state.clone(), admin_get()).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(body.contains("id=\"h-firm\""), "firm section must render without Plan");
+        assert!(body.contains("action=\"/app/admin/firm/name\""), "firm section must render without Plan");
         let (_, body) = send(app_state, section_get("/app/admin/system")).await;
         assert!(body.contains("id=\"h-security\""), "security section must render without Plan");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2446,8 +2478,7 @@ mod firm_name {
         let (store, dir) = store();
         std::fs::write(dir.join("firm-settings.bin"), b"not a record").unwrap();
         let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
-        assert!(body.contains("Unavailable"));
-        assert!(body.contains("Firm name (Editable): <strong>Unavailable</strong>"));
+        assert!(message(&body, "bad", "Firm name unavailable"));
         assert!(!body.contains("Firm name not set"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2479,7 +2510,7 @@ mod firm_name {
     async fn tls_mode_is_unavailable_when_auth_cannot_report_it() {
         let (store, dir) = store();
         let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), section_get("/app/admin/system")).await;
-        assert!(body.contains("Auth TLS mode (Shown)</dt><dd>Unavailable"));
+        assert!(body.contains("Auth TLS mode</dt><dd>Unavailable"));
         assert!(!body.contains("private_firm"));
         assert!(!body.contains("reverse_proxy"));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2489,8 +2520,8 @@ mod firm_name {
     async fn credential_rows_say_not_checked_without_a_successful_read() {
         let (store, dir) = store();
         let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), section_get("/app/admin/system")).await;
-        assert!(body.contains("Licensing credential (Status)</dt><dd>Not checked"));
-        assert!(!body.contains("Licensing credential (Status)</dt><dd>Set"));
+        assert!(body.contains("Licensing credential</dt><dd>Not checked"));
+        assert!(!body.contains("Licensing credential</dt><dd>Set"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -3266,13 +3297,12 @@ mod destination_shell {
     }
 
     #[tokio::test]
-    async fn admin_sign_section_shows_destination_id_and_name() {
+    async fn admin_sign_section_shows_the_destination_and_email_state() {
         let dir = sign_drafts::Dir::new();
         let (app, _, _) = sign_app(None, &dir);
         let (_, body) = send(app, admin_get()).await;
-        assert!(body.contains("<dt>Destination ID (Shown)</dt><dd><code>synthetic-dest</code></dd>"), "{body}");
-        assert!(body.contains("<dt>Destination name (Shown)</dt><dd>Synthetic Destination</dd>"), "{body}");
-        assert!(body.contains("Firm mail configured (Status)</dt><dd>Ready Checked <time datetime=\"20"), "{body}");
+        assert!(body.contains("<dt>Filing destination</dt><dd>Synthetic Destination</dd>"), "{body}");
+        assert!(body.contains("<dt>Email</dt><dd>Ready. Checked <time datetime=\"20"), "{body}");
     }
 
     #[tokio::test]
@@ -3302,22 +3332,25 @@ mod destination_shell {
     #[tokio::test]
     async fn admin_sign_section_has_no_check_time_when_sign_is_not_configured() {
         let (_, body) = send(state(Arc::new(Stub(true)), None), admin_get()).await;
-        assert!(body.contains("Sign is not configured."), "{body}");
+        assert!(body.contains("Sign is not set up on this server."), "{body}");
         assert!(!body.contains(" Checked 20"), "{body}");
     }
 
     #[tokio::test]
-    async fn admin_sign_section_names_hosted_sign_as_destination_owner() {
+    async fn only_the_system_page_shows_identifiers() {
         let dir = sign_drafts::Dir::new();
         let (app, _, _) = sign_app(None, &dir);
         let (_, body) = send(app.clone(), admin_get()).await;
-        assert!(body.contains("changes the filing destination in the hosted Sign service"), "{body}");
-        assert!(!body.contains("outside this page"), "{body}");
+        assert!(body.contains("Linchpin sets the filing destination."), "{body}");
         let (_, firm) = send(app.clone(), sign_get("/app/admin/firm")).await;
-        assert!(firm.contains("<code>expected_hostname</code>"), "{firm}");
-        assert!(firm.contains("<code>licence.deployment_id</code>"), "{firm}");
+        for page in [&body, &firm] {
+            assert!(!page.contains("lpa_test") && !page.contains("Technical details"), "{page}");
+        }
         let (_, system) = send(app, sign_get("/app/admin/system")).await;
         assert!(system.contains("<code>tls</code>"), "{system}");
+        assert!(system.contains("Technical details</h2>") && system.contains("<dt>Auth installation ID</dt><dd><code>lpa_"), "{system}");
+        assert_eq!(system.matches("<dt>Firm hostname</dt>").count(), 1, "hostname row must appear once");
+        assert!(!system.contains("(Shown)") && !system.contains("(Status)"), "{system}");
     }
 
     #[tokio::test]
@@ -3352,24 +3385,15 @@ mod destination_shell {
     }
 
     #[tokio::test]
-    async fn no_plan_admin_page_still_shows_firm_sign_and_identifiers() {
+    async fn no_plan_admin_pages_still_show_firm_and_sign() {
         let (store, dir) = store();
         let mut app = state(Arc::new(Stub(true)), Some(store));
         app.plan = None;
         let (status, body) = send(app.clone(), sign_get("/app/admin/firm")).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(body.contains("id=\"h-firm\""));
-        assert!(body.contains("id=\"h-firm-info\""));
+        assert!(body.contains("action=\"/app/admin/firm/name\""));
         let (_, body) = send(app, admin_get()).await;
-        assert!(body.contains("id=\"h-sign\""));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn identifiers_show_hostname_once() {
-        let (store, dir) = store();
-        let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), sign_get("/app/admin/firm")).await;
-        assert_eq!(body.matches("<dt>Firm hostname (Shown)</dt>").count(), 1, "hostname row must appear once");
+        assert!(body.contains("<h1>Signing</h1>") && body.contains("id=\"h-invite\""));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -3640,8 +3664,9 @@ mod people {
     async fn admin_list_escapes_names() {
         let fake = Arc::new(Fake::default());
         let (s, body) = send(state(true, &fake), call("GET", "/app/admin/people", "", None)).await;
-        assert!(body.contains("tabindex=\"0\"><table>"), "the table must scroll inside the page on a phone");
+        assert!(body.contains("tabindex=\"0\"><table class=\"list-table\" "), "the table must scroll inside the page on a phone");
         assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("<details class=\"card reveal\"><summary"), "the form to add a member stays closed until a person opens it");
         assert!(body.contains("a@example.invalid") && body.contains("Ada &lt;b&gt;") && !body.contains("Ada <b>"));
     }
 
@@ -4038,6 +4063,11 @@ mod people {
         assert!(body.contains("SYNTH-SHARE-CODE"));
     }
 
+    /// The list row with this name.
+    fn row<'a>(body: &'a str, name: &str) -> &'a str {
+        body.split("<tr ").find(|row| row.contains(&format!(">{name}</th>"))).unwrap_or_else(|| panic!("no row for {name}"))
+    }
+
     #[tokio::test]
     async fn share_devices_show_revoked_and_revoke_only_member_device() {
         let fake = Arc::new(Fake::default());
@@ -4046,9 +4076,10 @@ mod people {
         assert_eq!(status, StatusCode::OK);
         assert!(
             body.contains("aria-label=\"Revoke active Share device Laptop\"")
-                && body.contains("Laptop</td><td>Active")
-                && body.contains("Old phone</td><td>Revoked")
+                && row(&body, "Laptop").contains(">Active</span>")
+                && row(&body, "Old phone").contains(">Revoked</span>")
         );
+        assert!(!row(&body, "Old phone").contains("<a "), "a revoked device has no action");
         assert!(!body.contains("devices/dev_revoked/confirm"));
 
         let (status, _) = send(
@@ -4681,6 +4712,43 @@ mod people {
     }
 
     #[tokio::test]
+    async fn home_names_the_next_setup_step_for_administrators_only() {
+        let fake = Arc::new(Fake::default());
+        let share = Arc::new(FakeShare::default());
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let store = Arc::new(linchpin_app::firm_settings::FirmSettingsStore::open(dir.path()).unwrap());
+        let mut app = state_with_share(true, &fake, share.clone());
+        app.firm_settings = Some(store.clone());
+        let home = |app: AppState| async move { send(app, call("GET", "/app/", "", None)).await.1 };
+        let next = |done: u8, href: &str, label: &str| format!("Setup: {done} of 4 done. Next: <a href=\"{href}\">{label}</a>");
+
+        let body = home(app.clone()).await;
+        assert!(body.contains(&next(1, "/app/admin/firm", "Firm details")), "{body}");
+        store.set_firm_name("Synthetic Law", UID).unwrap();
+        let body = home(app.clone()).await;
+        assert!(body.contains(&next(2, "/app/admin/email", "Email")), "{body}");
+
+        let mail = dir.path().join("mail.json");
+        std::fs::write(&mail, r#"{"executable":"/usr/sbin/sendmail"}"#).unwrap();
+        std::fs::set_permissions(&mail, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        app.mail = Some(Arc::new(linchpin_sendmail::FirmMail::sign(linchpin_sendmail::MailSource::File(mail))));
+        let body = home(app.clone()).await;
+        assert!(body.contains(&next(3, "/app/admin/people", "People")), "{body}");
+        // People that cannot be read are not counted, and Home does not send anyone there.
+        *fake.list_fails.lock().unwrap() = true;
+        assert!(!home(app.clone()).await.contains("Setup:"));
+        *fake.list_fails.lock().unwrap() = false;
+        *fake.extra_member.lock().unwrap() = true;
+        assert!(!home(app).await.contains("Setup:"), "a complete setup shows no step");
+
+        let calls = fake.calls().len();
+        let staff = state_with_share(false, &fake, share);
+        assert!(!home(staff).await.contains("Setup:"));
+        assert_eq!(fake.calls().len(), calls, "a staff member's Home reads no list of people");
+    }
+
+    #[tokio::test]
     async fn share_device_revoke_succeeds_once_and_refuses_replay() {
         let fake = Arc::new(Fake::default());
         let share = Arc::new(FakeShare::default());
@@ -4710,6 +4778,55 @@ fn sign_section(body: &str) -> &str {
     &rest[..rest.find("</section>").unwrap()]
 }
 
+/// The Sign plan service does not answer. Share works.
+struct SignPlanDown;
+impl PlanExchange for SignPlanDown {
+    fn read(&self, product: PlanProduct, session: Secret) -> Result<PlanSnapshot, PlanBridgeError> {
+        match product {
+            PlanProduct::Sign => Err(PlanBridgeError::Unavailable),
+            PlanProduct::Share => StubPlan.read(product, session),
+        }
+    }
+    fn activate(&self, product: PlanProduct, session: Secret, _receipt: &str) -> Result<PlanSnapshot, PlanBridgeError> {
+        self.read(product, session)
+    }
+    fn admit_activation(&self, _product: PlanProduct, _session: Secret) -> Result<(), PlanBridgeError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn plan_page_shows_a_sign_error_only_where_sign_is_set_up() {
+    let get = || {
+        let cookie = format!("__Host-auth-session={SESSION}");
+        Request::builder().uri("/app/admin/plan").header(header::HOST, HOST).header(header::COOKIE, cookie).body(Body::empty()).unwrap()
+    };
+    let without = lic_state(StubLicence::ok(), Arc::new(SignPlanDown));
+    let (_, body) = send(without.clone(), get()).await;
+    let sign = sign_section(&body);
+    assert!(sign.contains("Sign is not set up on this server."), "{sign}");
+    assert!(!sign.contains("data-tone=\"bad\"") && !sign.contains("<form"), "{sign}");
+    assert!(body.contains("<details><summary>Advanced</summary><form method=\"post\" action=\"/app/admin/share/activate\""), "Share keeps its form");
+    assert!(body.contains("2 of 5 used this month"), "{body}");
+
+    let mut unlicensed = without.clone();
+    unlicensed.licence = None;
+    let (_, body) = send(unlicensed, get()).await;
+    assert!(body.contains("Linchpin has not connected your licence yet. Contact support."), "{body}");
+
+    let mut with = hosted_plan_state(StubLicence::ok(), Arc::new(SignPlanDown));
+    with.licence = None;
+    let (_, body) = send(with, get()).await;
+    let sign = sign_section(&body);
+    assert!(message(sign, "bad", "Sign plan service is unavailable."), "{sign}");
+    assert!(sign.contains("action=\"/app/admin/sign/activate\""), "{sign}");
+
+    // A licence that Share accepts is a success, although there is no Sign to accept it.
+    let (status, body) = send(without, form_post("/app/admin/licence/check", "")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Licence applied to Share. Sign is not set up on this server."), "{body}");
+}
+
 #[tokio::test]
 async fn hosted_sign_plan_page_points_to_the_licence_check() {
     let cookie = format!("__Host-auth-session={SESSION}");
@@ -4717,7 +4834,7 @@ async fn hosted_sign_plan_page_points_to_the_licence_check() {
     let (_, body) = send(hosted_plan_state(StubLicence::ok(), StubPlanLicence::new(false)), get).await;
     let sign = sign_section(&body);
     assert!(sign.contains("Select Check for licence to see it"), "{sign}");
-    assert!(!sign.contains("Plan:") && !sign.contains("Used this month"), "{sign}");
+    assert!(!sign.contains("Plan:") && !sign.contains("used this month"), "{sign}");
     assert!(!body.contains("action=\"/app/admin/sign/activate\""));
 }
 
@@ -4735,7 +4852,7 @@ async fn hosted_sign_plan_page_shows_only_what_the_receipt_says() {
         assert!(body.contains(applied), "{receipt}");
         let sign = sign_section(&body);
         assert!(sign.contains(plan_name), "{sign}");
-        assert!(!sign.contains("Used this month") && !sign.contains("Resets"), "{sign}");
+        assert!(!sign.contains("used this month") && !sign.contains("Resets"), "{sign}");
         let names: Vec<_> = plan.applied.lock().unwrap().iter().map(|(name, _)| *name).collect();
         assert_eq!(names, ["share"], "{receipt}");
     }

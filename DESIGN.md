@@ -1,21 +1,121 @@
-# Linchpin native UI design
+# Linchpin design
 
 Staff use only the browser application
-([ADR 0028](docs/adr/linchpin/0028-browser-only-staff-app.md)). The native Sign,
-Share and Admin apps are removed. The native guidance below is a historical
-record; it applies now only to the Firm Setup window.
-The staff PWA uses the browser presentation and accessibility decisions in
-[ADR 0014](docs/adr/linchpin/0014-staff-browser-access.md). See the
-[ADR index](docs/adr/linchpin/INDEX.md) for cross-product scope.
+([ADR 0028](docs/adr/linchpin/0028-browser-only-staff-app.md)), so this document describes the staff app.
+[Native design history](linchpin/docs/ui-foundation/native-design-history.md) keeps the record of the removed native
+apps and applies now only to the Firm Setup window.
 
-## Staff PWA workspace
+The staff app uses the browser presentation and accessibility decisions in
+[ADR 0014](docs/adr/linchpin/0014-staff-browser-access.md), and the script limits in
+[ADR 0018](docs/adr/linchpin/0018-staff-workspace-browser-enhancement.md). See the
+[ADR index](docs/adr/linchpin/INDEX.md) for cross-product scope. The
+[staff workspace specification](linchpin/docs/staff-web-workspace.md) governs behaviour.
 
-The [Linchpin browser application workspace specification](linchpin/docs/staff-web-workspace.md)
-governs browser workspace behavior. Use the
-[Linchpin browser application prototype](linchpin/plans/prototypes/current/staff-web-workspace.html)
-to compare typography, spacing and colour. It is historical for layout. The native Geist reference below retains its desktop scope.
+## Look
 
-### Panel placement
+The owner chose this look on 2026-12-27. It is quiet: tone and space do the work that lines and boxes did.
+
+The owner approved one version of each component for all four browser surfaces on the same day: the staff app, Auth, the
+Share recipient page and the AI console. These rules are the target. The staff app changes first, and the other three
+follow in their own change. Until then, a page can differ from a rule here.
+
+### Colour
+
+Colours are tokens in `assets/browser-tokens.css`. The native theme in `crates/linchpin-theme/assets/` has the same
+values, and a test keeps them equal. Auth, the Share recipient page and the AI console use the same file. Do not write
+a colour value in a page, a style rule or a script. The paper of a document and the fields on it are the exception:
+they stay light in dark mode, because the document is light.
+
+| Role | Tokens | Use |
+| --- | --- | --- |
+| Ground | `--surface-canvas` | The rail, the tool strip, and the area behind a document |
+| Page | `--surface-page`, `--surface-panel` | Lists, forms and panels |
+| Text | `--text-normal`, `--text-muted` | Main text; labels, dates and help |
+| Accent | `--accent-text`, `--accent-strong` | Links; the main action and the selected tab |
+| Selection | `--state-selected`, `--text-on-selected` | The open place in the rail, and the selected row |
+| Status | `--status-*-fg` | Status labels and errors: good, info, warn and bad |
+| Line | `--line-border`, `--line-control-edge` | Table rows; the edge of an input |
+
+Text has a contrast of 4.5:1 or more on each surface that carries it. The edge of an input and the focus ring have
+3:1. A test in `crates/linchpin-theme` measures them in light and dark. Colour is never the only signal.
+
+### Catalog and checks
+
+`scripts/catalog.sh` shows the parts of the staff app from the real code, in light, dark, tablet width and phone width.
+Look there before you make a new part.
+
+- Get buttons, messages, form fields, lists and status labels from `services/app/src/router/ui.rs` and `icons.rs`. Do not
+  write their markup in a page.
+- Add a new part to `parts` in `services/app/src/router/catalog.rs`, with its classes and an example.
+- `services/app/approved-look.txt` holds a mark for the look of each part. When a look changes, its test fails and names
+  the part. Look at the part in the catalog. When the owner approves it, run
+  `APPROVE_LOOK=1 cargo test -p linchpin-app each_look_is_approved` and commit the file.
+
+The tests in `services/app/src/router/catalog/rules.rs` fail for a button or a colour that is written by hand, for a part
+that is not in the catalog, and for a look that is not approved.
+
+### Regions and lines
+
+- **Background separates regions.** The rail, the panels and the workspace have no line between them.
+- **A line separates only table rows and tabs.** Do not put a border around a group of text. Use a heading and space.
+- **A control has an edge, a group does not.** Inputs keep their edge, because people must see where to type.
+- Spacing is 4, 8, 12, 16, 24 or 32 px. Use 24 px or more between groups and 8 px or less inside a group.
+
+### Buttons
+
+| Button | Look | Use |
+| --- | --- | --- |
+| Main | Solid accent | The one action that moves the work forward. **One for each screen.** |
+| Soft | Tinted ground | Search, New, Save draft, Sign out, and a form that is not the main task |
+| Quiet | No ground until the pointer is over it | Other actions, such as Add recipient or Reset to default |
+| Icon | An icon only | Previous, next, delete, try again and close |
+| Danger | Bad text colour | An action that removes something. A confirmation page follows it. |
+
+- An icon-only button is only for a common action. It has an accessible name, the same words as a tooltip, and a
+  44 px target on a touch screen.
+- A button is 36 px high, or 44 px on a touch screen, with 14 px text and 12 px of space at each side. This is also true
+  in a phone header.
+- A settings page with several forms has one main button at most. The other forms use a soft button.
+- An extra form stays hidden until the person asks for it, for example with **Add recipient**.
+
+### Forms
+
+- A label is 6 px above its field, in 14 px text and weight 500. Help or an error is below the field.
+- An error has the bad colour and starts with a word, so colour is not the only signal.
+- A long text box is at most 640 px wide. On a phone, each field uses the full width.
+- On a touch screen, the text in a field is 16 px, because some phone browsers zoom in on smaller text.
+- Let the person choose from names. Do not ask for an internal ID.
+
+### Rows, lists and status
+
+- People, files and fields are plain rows, not cards. The name is first, and the detail is below it in small text.
+- A list shows its count beside the title. The search box is above the list.
+- A status label has an icon and a word. The icon never replaces the word.
+- The whole row opens the item. The actions in the row stay separate.
+- On a tablet, a list shows the extra details under the name. A list never hides a column or an action past its edge.
+- On a phone, a row shows the name, then the details, then the status, with an icon for its action. The column titles are
+  hidden from view, not from a screen reader.
+- An empty list says what is missing and what makes it appear.
+
+### Type and icons
+
+- The typeface is Geist, served by the app. The title is 24 px on a list and 20 px above an open item. Text is 14 or
+  16 px, and small text is 12 px. A label has the size of the text and more weight. Titles use weight 600.
+- Each surface serves Geist from its own server.
+- Text grows to 200% without loss. The names in the phone bar stop at about 14 px, so that they do not overlap.
+- Icons are our own paths: 24 by 24 units, a 1.6 stroke, round ends and no fill. Do not add an icon package or a font.
+
+### Settings and messages
+
+- A message has an icon, a tinted ground and no edge. Its four colours are good, info, warn and bad. It is in the
+  workspace, below the header. It never covers the page, and a screen reader announces it.
+- The first heading does not repeat the page title. Do not show a page that has no content yet.
+- Use words that fit a mouse and a touch screen: "Choose a PDF", "Tap or click the page".
+- Say each fact once. Identifiers and configuration names are only on **System**, under "Technical details".
+- Do not write an internal label such as "(Shown)". Name the person who can act: the reader, "your administrator", or
+  "the person who installed Linchpin".
+
+## Panel placement
 
 The staff PWA has four regions. Each region answers one question.
 
@@ -26,22 +126,36 @@ The staff PWA has four regions. Each region answers one question.
 | Workspace | Which item, or the open item | No |
 | Right panel | What can I do with the open item? | Yes |
 
-Left and right mean logical Start and End. This rule applies to every staff PWA
-app and to Settings. Where the prototype places an item differently, this rule
-takes precedence. It is a design target and does not claim that the current apps
-conform.
+Left and right mean logical Start and End. This rule applies to every staff
+app and to Settings. It is a design target and does not claim that each app
+conforms. The [prototype](linchpin/plans/prototypes/current/staff-web-workspace.html)
+is historical.
 
-#### Two states
+### Two states
 
 | State | Rail | Left panel | Workspace | Right panel |
 | --- | --- | --- | --- | --- |
-| **List:** the user looks for an item | Open | None | Table with sort and filter | None |
-| **Item:** the user works on an item | Closed | Task setup | The document or form | Tools for the open item |
+| **List:** the user looks for an item | As the person left it | None | Table with sort and filter | None |
+| **Item:** the user works on an item | As the person left it | Task setup | The document or form | Tools for the open item |
 
-The rail starts open for lists and closed for items. If the user changes it,
-keep that choice for the session.
+The rail does not open or close by itself when the user goes from a list to an item. It stays
+as the person left it, on every page, for the session.
 
-#### Where an item goes
+### Three sizes
+
+| Size | When | Rail | Panels |
+| --- | --- | --- | --- |
+| Phone | Up to 700 px wide, or up to 950 px wide and 500 px high (a phone on its side) | A bar at the bottom | One region at a time |
+| Tablet | 701 to 1100 px wide | Starts closed | One side panel open at a time |
+| Desktop | More than 1100 px wide | Starts open | Both can be open |
+
+- The open rail is 240 px wide and the closed rail is 72 px. A panel is 296 px, an icon strip is 72 px and the
+  workspace header is 64 px high.
+- When the header is narrow, the title has its own row and the buttons go below it.
+- A phone header uses short names: Setup, Fields, Save draft and Review. The two panel buttons are quiet.
+- On a phone, a panel closes after a person adds a field, so that they see the new field.
+
+### Where an item goes
 
 Ask these questions in order. Stop at the first yes.
 
@@ -55,30 +169,52 @@ Ask these questions in order. Stop at the first yes.
    right.
 5. Is it a personal or firm-wide default? Put it in Settings.
 
-#### Rail
+### Rail
 
 - The open rail shows names. The active app's areas and views sit below its
   name. Other apps stay closed.
 - The closed rail shows each app with an icon and a short visible name. The open
   app's areas and views are below it as text, one click away. Do not give them
   icons. Settings places show only in the open rail, because the Settings page
-  lists them. The phone bar shows apps only.
+  lists them.
+- One icon beside the logo opens and closes the rail. It has the name Menu for a screen reader.
+- The phone bar has five places: Home, Sign, Share, Record and More. More opens the full rail.
 - Home is first, and app-wide Search is directly below it. Settings and Profile
-  are at the bottom.
+  are at the bottom. Home also starts with the search box, because the phone bar has no place for Search.
+- The Settings places are in the groups of the Settings page: Firm, Tools and Plan.
+- Only Record has the microphone. Recordings is a list, so it has the list icon.
 - The rail holds destinations, not actions.
 
-#### Apps
+### Plugins
+
+The designer of a plugin chooses one placement:
+
+| Placement | Use it when |
+| --- | --- |
+| A place in the rail | The plugin has its own work and lists |
+| An app-wide tool in the right strip | People start it from any page, as they start Record |
+| Inside another app | It helps with the open item of Sign, Share or Draft |
+| No button | It works by itself, for example on new files |
+
+- A form plugin stays on the Plugins page. It does not get a place in the rail.
+- A placement gives no access. An administrator still gives access to each person.
+- A plugin with no button works only after an administrator approves its files, its times and its destination.
+- Today the manifest has Plugins, Sign, Share and Draft. The other placements come with the first plugin that needs them.
+- **Plugins** is the list that a person can use. **Manage plugins** is the Settings page of the administrator.
+  **External Plugins** is only the name of the licence module.
+
+### Apps
 
 | App | Rail, below the app name | Left: the task | Workspace: the item | Right: the open item |
 | --- | --- | --- | --- | --- |
 | Sign | New request, Drafts, Filed records | Tabs: Request (title, message, recipients, order) and Document (pages) | PDF | Field type, assigned recipient, selected field |
-| Share | New share, Sent | Tabs: Share setup (message, recipients or link audience, link settings) and Files | File preview | None |
+| Share | New share, Sent | One panel without tabs: files, message, link settings | File preview | None |
 | Draft (proposed) | Documents | Documents in the task, and the details they share: court file, parties, lawyer | Editor | Details for this document, such as the deponent |
-| Capture | Transcripts | None | Transcript with playback | Record is an app-wide tool, with its consent |
+| Recordings | None | None | The list of recordings; a transcript with playback replaces it | Record is an app-wide tool, with its consent |
 | Settings | Sections | None | Form | None |
 | Bookkeeping (example of a larger app) | Areas, with saved views below each | None | Bill or invoice | Fields and files |
 
-#### Supporting rules
+### Supporting rules
 
 - **Lists are for finding work.** Each row shows a readable name, state and date.
   Never use an internal ID as the name. Design and test lists with 200 items.
@@ -86,12 +222,15 @@ Ask these questions in order. Stop at the first yes.
   The panels stay visible and read-only. The final send or publish action is in
   the workspace header. A change to what will go out still invalidates the
   review. Each send needs its own review; there is no bulk send.
-- **The workspace header has one main action.** Other actions look secondary.
+- **The workspace header has one main action.** Other actions are soft or quiet.
 - **The right strip has two groups.** App-wide tools, such as Record and later the
   Assistant, are above the separator and stay the same everywhere. Tools for the
   open task or document, such as Fields, are below it. Show a tool only when it
   works.
 - **No content means no panel.** Do not fill a side for symmetry.
+- **An open panel has one close control,** in its title row. The strip shows its own control only when the panel is
+  closed.
+- **A panel beside an open item has the panel ground.** Beside a list, it has the canvas ground.
 - **A collapsed side panel leaves an icon strip.** Each icon opens its tab. The
   [staff workspace prototype](linchpin/plans/prototypes/current/staff-web-workspace.html)
   shows both strips.
@@ -106,127 +245,3 @@ Ask these questions in order. Stop at the first yes.
 
 [ADR 0026](docs/adr/linchpin/0026-draft-app-plugin.md) puts all of a document's
 fields in Draft's right panel. It governs Draft until an amendment is approved.
-
-## Historical implementation plan and evidence
-
-### Earlier native workspace direction
-
-The owner approved the [Geist workspace concept](linchpin/plans/prototypes/current/linchpin-workspace-geist.html), with icon-only destinations on both supporting panes. It was the visual authority for the native Sign/Admin apps, which are now removed. It combines Linchpin sidebar organization, Unified document composition and distilled framing.
-
-Use three primary regions with local headers: Start context/navigation, centre work and End contextual tools. The centre header owns active-item identity, state and relevant quick/task actions; **there is no full-width application toolbar**. Start has identity, workspace/search access and a bottom-anchored settings/account area, exposed only where real capabilities exist. Both side panes may remain open, resize and collapse independently; remember layout by app/task type, constrained to the current window. Geist is the selected interface face; native font packaging remains a separate implementation requirement.
-
-The [design brief](linchpin/docs/ui-foundation/workspace-design-brief.md) records implementation boundaries and remaining constrained-space choices. The [technical/token audit](linchpin/docs/ui-foundation/workspace-shell-audit.md) records the pre-refinement source baseline. Approval of this visual reference is distinct from native implementation, product capability and platform acceptance.
-
-The [prototype archive](linchpin/plans/prototypes/archive/README.md), including both Sign studies, is historical evidence only. Where older sections below call a prototype current or approved, those descriptions belong to that historical checkpoint and do not override this section. Written product/safety rules and existing app document ownership remain in force. Existing Word native chrome is not replaced by this Sign/Admin composition.
-
-### Earlier plan
-
-The remaining sections retain the earlier implementation plan and its evidence. Their visual-source and composition directions are superseded by the earlier native workspace direction above; product safety and native acceptance obligations still apply.
-
-This document records the owner-agreed correction plan for the shared Linchpin UI foundation. The current Sign and separate PDF frontend demonstrate Craft integration and bounded functional behavior. **Visual conformance to the selected layout and approved product journeys remains open.** Passing compilation, tests or accessibility-tree checks alone does not establish design acceptance.
-
-The first implementation stages must port the approved visual language into Craft before rearranging Sign. Each completed stage receives a separate reviewable commit. Owner review follows the implementation and evidence package; this plan does not authorize merging, publishing or deployment.
-
-This document supplements repository/Craft rules and the approved workspace standard. It does not replace product-specific requirements, native host conventions or safety boundaries.
-
-## Design sources and historical lineage
-
-- [Shared workspace standard](linchpin/plans/workspace/shared-workspace-standard.md): shared region roles, native adaptation, panels, focus, accessibility and truthful states.
-- [Unified drafting workspace](linchpin/plans/prototypes/archive/draftxspace-unified-workspace.html): owner-confirmed layout reference on 2026-12-13; matching icon-only strips on the Start and End panels, central document, contextual headers and collapsible supporting panes.
-- [Approved Sign workspace v2](linchpin/plans/prototypes/archive/linchpin-sign-workspace-v2.html): Sign request journey, region membership, review/action flow and existing navy/neutral design inputs. Its labelled navigation is superseded by the selected matching icon-strip treatment for this alignment.
-- [Sign user journey](linchpin/plans/workspace/linchpin-sign-user-journey-design.md): product behavior and implementation boundaries.
-- [Prototype index and provenance](linchpin/plans/prototypes/README.md): approved foundation and selected supporting references.
-- [ADR 0009](docs/adr/linchpin/0009-shared-native-ui-foundation.md): Craft reuse, app ownership and evidence-based packaging.
-
-### Historical reference precedence clarified on 2026-12-13
-
-The owner identified the Unified drafting workspace after reviewing the served prototypes. Use its matching icon-only tab strips and pane arrangement for layout comparisons. Each side has its own meaningful destinations; retain accessible names, tooltips, selected state and actual keyboard focus. The source uses Package / Documents / Outline at Start and Assistant / Fields at End. Those names describe its drafting workflow, not additional Sign features.
-
-Product journeys still decide each app's content, permissions and actions. Sign keeps Request setup at Start and supported field tools/properties at End, with its exact metadata-only centre until rendering is real. Docs keeps native editor chrome and its existing pane/command model. PDF retains its document ownership. This selection adds no AI, multi-document package or provider capability.
-
-The existing theme was derived from Sign v2. Retain its architecture and working configuration, but compare it explicitly with the selected Unified reference before declaring visual acceptance. The references use different type, spacing and panel measurements; a palette/control gallery cannot establish workspace fidelity. The [reference alignment inventory](linchpin/docs/ui-foundation/prototype-port-inventory.md) separates inherited values from the new layout target. The owner subsequently authorized completing phase 2 against this reference. Its [native specimen evidence](linchpin/docs/ui-foundation/theme-port.md) and [Impeccable critique](linchpin/docs/ui-foundation/unified-phase2-review.md) qualify the theme/sample gate; actual Sign adoption in stages 3–4 remains separate.
-
-These prototypes are first-party HTML/CSS design artifacts. Their CSS supplies reference values and relationships; production remains native Rust. Do not ship its HTML/JavaScript, simulate its later workflows as implemented functionality, or add a browser shell around an existing native application.
-
-The owner subsequently accepted the [full Sign task study](linchpin/plans/prototypes/archive/linchpin-sign-full-task.html) as a starting foundation and authorized its native port. Sign now uses a collapsed application rail, shared Field tools/Request status context, and a single supporting task in constrained space. [Native implementation and evidence](linchpin/docs/ui-foundation/native-full-task-implementation.md) record the scope and qualifications. This does not select a common host for Docs/PDF, approve assistant operations or establish native visual acceptance.
-
-## Port the Linchpin theme through Craft
-
-Configure the pinned Craft theme and existing components to express the approved visual language. Installing Craft's default theme is not sufficient visual adoption.
-
-The table records the **original Sign-derived light-mode inputs** for traceability; the current Unified-based phase 2 configuration and native adaptations are in [theme-port.md](linchpin/docs/ui-foundation/theme-port.md). They are historical inputs rather than the current Unified token values. Use the current phase 2 configuration and its documented native adaptations for comparison:
-
-| Design role | Reference | Native implementation requirement |
-| --- | --- | --- |
-| Main surface and ink | `--bg: #fff`, `--fg: #0d1117` | Distinguish main content from supporting surfaces using theme tokens. |
-| Primary accent | `--primary: #1a3a5c` | Use the navy accent for appropriate emphasis and primary actions. |
-| Supporting surfaces | `--sidebar: #f8f9fa`, `--muted: #f1f3f5`; document surround `#e9edf1` | Preserve the surface hierarchy without implying a rendered page. |
-| Borders and controls | `--border: #c5cbd2`, `--control: #8793a0` | Use quiet dividers and clearly bounded inputs. |
-| Secondary text | `--subtle: #5d6673` | Keep supporting information readable at the required contrast. |
-| Focus | `--ring: #0e5a96`; visible 3px CSS outline | Map to a clearly visible native focus treatment and actual keyboard focus. |
-| Status | danger `#a51d2d`, success `#1f6b45`, warning `#765700` | Pair status colour with meaningful text and accessible announcements. |
-| Shape | 6px general radius; 4px inputs | Prefer the prototype's restrained rounded rectangles over a universal pill treatment. |
-| Typography | 14px/1.5 system font; differentiated title, section and label weights | Use native/system typography and Craft type roles with the same hierarchy. |
-
-These are reference inputs at ordinary scale, not universal physical-pixel constants. Map them to Craft tokens, styles and fitting upstream component APIs. Do not scatter raw colours, fonts or dimensions through application panels. Record any native adaptation and why it preserves the design intent.
-
-Preserve system light/dark appearance, contrast preferences, reduced motion and scaling through Craft's supported mechanisms. Define and verify corresponding theme behavior rather than forcing the prototype's light palette onto every mode. Text needs 4.5:1 contrast; controls and focus indicators need 3:1. Colour alone must not identify recipients, selection, errors or completion.
-
-Use existing Craft button variants to distinguish primary, secondary, quiet and destructive actions. Reuse fitting controls, icons and notices. Do not implement a parallel widget toolkit or wrap every upstream button. New assets/dependencies remain subject to repository provenance and licence rules.
-
-## Workspace composition
-
-| Region | Required direction |
-| --- | --- |
-| Native chrome and application context | Preserve host-native window conventions. Provide clear Linchpin/application identity and global-action hierarchy without duplicating established chrome. |
-| Request column | Group existing recipients, invitation message, destination and review controls here. Request / Pages / available Outline follow the approved journey as actual capabilities become available. |
-| Centre | Establish document title, device-local draft state, autosave/error hierarchy and the primary document/task surface. Keep diagnostic hashes and storage paths in expandable details. |
-| Tools column | Group field-addition tools and supported selected-field properties here. Keep request setup out of the field inspector. |
-| Panels and rails | Use matching icon-only destination strips at Start and End, contextual headers, compact named collapse controls, quiet dividers and recoverable rails from the Unified layout. Map supported app destinations before coding; retain input and selection when changing visibility. |
-| Status and recovery | Keep meaningful status and recovery actions discoverable and reachable independently of collapsed supporting content. |
-
-The selected Unified reference uses 18rem / flexible / 20rem columns (288 / flexible / 320 CSS pixels at its default 16px root), a 56px pane header, 12px body padding, 44px tab targets and 48px collapsed rails. The earlier Sign reference uses 270/300px columns and a different density; those values are historical theme inputs, not proof of alignment with the selected layout. Use native tokens and host sizing, record intentional adaptations, and compare the resulting proportions at matched logical viewports and scale.
-
-Collapse/expand must retain edits and selection, remove hidden bodies from focus navigation, restore real focus to a sensible visible control and announce changes away from focus. Keyboard and non-drag alternatives are required. Narrow layouts and 200% scale must retain access to the primary work and supporting tools.
-
-Prototype controls for unavailable capabilities must not become functional-looking placeholders. A missing rendering, page, outline, filing or provider capability requires an explicit, truthful state. Existing native Docs chrome and document ownership remain intact; the Sign composition is not a blanket replacement for Docs.
-
-## Ordered implementation and acceptance gates
-
-| Stage | Work | Exit check |
-| --- | --- | --- |
-| 1. Design inventory | Extract the approved surfaces, accents, typography, spacing, radii, button hierarchy and focus styling. Map each to actual pinned Craft APIs/tokens. | Concrete mapping records configuration, gaps and intentional native adaptations. |
-| 2. Implement Linchpin theme | Port the reference design values through Craft; configure surfaces, accents, button variants, typography and focus styling. Preserve system appearance, contrast, motion and scaling. | Native control samples demonstrate the intended light/dark appearance, contrast and keyboard focus. Required dependency changes are isolated from adoption. |
-| 3. Apply theme to Sign | Replace the default appearance. Establish document-title, local-draft, autosave/error and action hierarchy. Put diagnostic details behind a disclosure. | Matched prototype/native captures show consistent visual hierarchy; preparation and recovery checks still pass. |
-| 4. Correct composition | Apply the selected Unified pane arrangement and matching icon-only strips to supported Sign destinations. Put request setup at Start and field tools/properties at End; refine contextual headers, spacing, dividers, rails and narrow layouts. | Matched captures show the selected layout treatment; existing actions remain reachable. Both strips expose names, tooltips, selected state and real focus. Collapse/expand retains state; unsupported behavior stays truthful. |
-| 5. Prove reuse in PDF | Apply the same theme to the separate PDF frontend while preserving its backend/document ownership. Compare actual common configuration. | Both consumers demonstrate the same visual language; record direct consumption or a justified minimal shared crate. |
-| 6. Visual acceptance | Compare prototype/native captures at matched desktop and narrow sizes, plus native 200% scale. Pair native captures with accessibility trees and rerun relevant checks. | Every material difference is corrected or explicitly documented for owner review. Visual acceptance remains pending until reviewed. |
-
-Maintain one writer for shared UI files and inspect shared-tree ownership/status before edits. Keep dependency upgrades, UI adoption, persistence/locking and imported-source changes separate. Preserve the existing investigation and unrelated work.
-
-## Packaging and app ownership
-
-Direct Craft consumption is the current implementation choice. Revisit it after the actual Linchpin theme and compositions have been exercised in Sign and PDF. Create `linchpin-ui` only if substantive common Linchpin presentation behavior used by both consumers warrants one implementation. A brand name or a few repeated upstream configuration calls alone does not settle the decision.
-
-Any shared crate owns only proven presentation configuration/composition. Sign retains recipients, fields, review and local-draft policy. PDF retains its frontend/backend boundary and document/edit/save ownership. No application crate becomes another application's dependency; no document or recovery framework is introduced through styling.
-
-## Safety boundaries
-
-This section records the native Sign app. Current note (2026-12-26): browser Sign shows the PDF pages and sends only after an explicit Send. Placement accuracy is still not verified.
-
-- Preserve local-only preparation and zero upload/provider calls before a future explicit Send. Send remains disabled in the present local-preparation build.
-- Preserve model-owned autosave, failed-save close protection, retry, explicit Resume/Discard, recovery guidance and review invalidation.
-- Keep draft ownership/locking work separate. UI adoption must preserve those states when integrated; visual evidence does not prove concurrent safety.
-- Until rendering is implemented and verified, preserve exactly: `Preview metadata only — PDF rendering is not available in this build`.
-- Do not draw a page canvas suggesting page-accurate placement. Evaluate `craft-ui-canvas` separately when rendering/placement requirements exist.
-- Keep real rendering, provider workflows, recent-request service behavior and other later prototype functionality outside this theme/composition correction unless separately scoped.
-
-## Evidence required for review
-
-The review package must include stage commits, the token/API mapping, prototype/native comparison captures, verification results and a list of remaining differences. Visual acceptance is a distinct gate alongside functional and accessibility checks.
-
-Compare the selected Unified layout against native hierarchy, matching icon strips, contextual headers, spacing, panel proportions, rails and information placement in equivalent supported states. Compare theme colours, type and control variants separately and record adaptations from the earlier Sign-derived configuration. Match logical viewport sizes and record native pixel scale; do not infer 200% rendering from a requested zoom value alone. Review light/dark behavior, narrow layouts, focus, errors and unsupported states.
-
-Every native screenshot requires its matching accessibility tree. Verify names, roles, state, editability, actual focus, hidden-body exclusion and live announcements. Widget-tree evidence does not establish screen-reader/platform-adapter qualification.
-
-Run focused build/test/clippy, formatting, `cargo xtask layers` and relevant WASM checks; run asset checks when assets change and affected-workspace checks for pin changes. Do not regenerate visual baselines to hide mismatches. Report unrun checks and platform limits explicitly. Completion claims must distinguish Craft integration, functional proof, prototype fidelity and owner acceptance.

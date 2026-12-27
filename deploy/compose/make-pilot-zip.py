@@ -9,7 +9,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 FILES = [HERE / name for name in ("compose.yaml", "compose.desktop.yaml", "compose.move.yaml", "compose.legalx.yaml", "serve.json", "share-serve.json",
-                                  "share-manage.conf", "canlii-proxy.conf", "legalx-proxy.conf", "bootstrap.sh", "desktop-setup.py")]
+                                  "share-manage.conf", "canlii-proxy.conf", "legalx-proxy.conf", "bootstrap.sh", "desktop-setup.py", "setup.sh")]
 FILES += [ROOT / name for name in ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE")]
 
 

@@ -15,6 +15,14 @@ path = "src/lib.rs"
 name = "linchpin-app"
 path = "src/main.rs"
 
+# The live catalog of the shared parts. Only `scripts/catalog.sh` turns it on, so no release has it.
+[features]
+catalog = []
+
+[[example]]
+name = "catalog"
+required-features = ["catalog"]
+
 [dependencies]
 linchpin-stt = { workspace = true, features = ["candle", "webm"] }
 rusqlite = { version = "0.41", features = ["bundled"] }

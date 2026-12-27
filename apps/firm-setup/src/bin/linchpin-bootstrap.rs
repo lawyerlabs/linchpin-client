@@ -35,7 +35,10 @@ mod windows {
         Engine,
         engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     };
-    use craft_ui_shell::{runtime::frame::FrameInput, shell::embed};
+    use craft_ui_shell::{
+        runtime::frame::FrameInput,
+        shell::embed::{self, CloseDecision},
+    };
     use linchpin_firm_setup::{
         enrolment::configured_origin,
         prepare::{
@@ -89,7 +92,7 @@ mod windows {
             options,
             Box::new(|cc| {
                 let theme = LinchpinTheme::load()?;
-                LinchpinTheme::install_fonts(&cc.egui_ctx);
+                LinchpinTheme::install(&cc.egui_ctx)?;
                 let logo = cc.egui_ctx.load_texture(
                     "linchpin-logo",
                     egui::ColorImage::from_rgba_unmultiplied([517, 126], include_bytes!("../../assets/linchpin-logo.rgba")),
@@ -158,15 +161,22 @@ mod windows {
             embed::before_input(ctx, |_| FrameInput::new(self.theme.root_env(ctx)));
         }
 
+        fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+            // A running step keeps the window open.
+            embed::logic(ctx, || if self.pending.is_some() { CloseDecision::Hold } else { CloseDecision::Close });
+        }
+
         fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
             embed::before_ui(ui.ctx(), frame);
-            LinchpinTheme::apply_egui(ui);
+            LinchpinTheme::page(ui, |ui| self.show(ui));
+        }
+    }
+
+    impl Launcher {
+        fn show(&mut self, ui: &mut egui::Ui) {
             let ctx = ui.ctx().clone();
             self.drain();
             self.auto_run();
-            if self.pending.is_some() && ctx.input(|i| i.viewport().close_requested()) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 match self.wizard.step() {
                     Step::Prerequisites => self.show_prerequisites(ui),

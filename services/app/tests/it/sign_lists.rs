@@ -94,6 +94,9 @@ async fn drafts_show_only_the_persons_own_titles() {
     assert!(body.contains(&format!("<a href=\"/app/sign?draft={blank}\">Untitled request</a>")));
     assert!(!body.contains(&theirs), "another person's draft must not be listed");
     assert!(body.contains("Number of drafts: 2."));
+    // A status is an icon and words, and a narrow window has the date under the title.
+    assert_eq!(body.matches("</svg>Draft</span></td>").count(), 2);
+    assert_eq!(body.matches("</a><div class=\"narrow\"><time ").count(), 2);
     assert!(body.contains("<a href=\"/app/sign/drafts\" aria-current=\"page\">Drafts</a>") && body.contains(">Filed records</a>"));
 }
 
@@ -170,7 +173,7 @@ async fn lists_need_a_session_and_a_configured_store() {
     for path in ["/app/sign/drafts", "/app/sign/records"] {
         let request = Request::builder().uri(path).header(header::HOST, HOST).body(Body::empty()).unwrap();
         assert_eq!(routes(site.app.clone()).oneshot(request).await.unwrap().status(), StatusCode::UNAUTHORIZED);
-        assert!(site.get(path).await.1.contains(" yet.</p>"), "{path} names its empty state");
+        assert!(site.get(path).await.1.contains("<p class=\"empty\">No "), "{path} names its empty state");
     }
     Arc::get_mut(site.app.sign.as_mut().unwrap()).unwrap().records = None;
     let (status, body) = site.get("/app/sign/records").await;
@@ -222,6 +225,6 @@ async fn search_needs_this_origin_and_names_a_source_that_fails() {
     site.record(RECORD, USER, "Lease record", "2026-12-17T10:00:00Z");
     let (status, body) = site.call("POST", "/app/search", Some(ORIGIN), "q=lease").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("<p role=\"alert\">Sign: Drafts could not be searched. Try again later.</p>"));
+    assert!(crate::message(&body, "warn", "Sign: Drafts could not be searched. Try again later."));
     assert!(!body.contains("Drafts lease") && body.contains("Lease record"), "the other results stay");
 }

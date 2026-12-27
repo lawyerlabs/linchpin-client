@@ -240,6 +240,7 @@ class Walk:
 
     def add_member(self, name, email, administrator=False):
         self.admin.go("/app/admin/people")
+        self.admin.page.locator("summary", has_text="Add member").click()  # The form is closed at first.
         if administrator:
             self.admin.page.check("input[name=is_admin][value='1']")
         self.admin.submit("/app/admin/people/add", display_name=name, email=email)
@@ -267,7 +268,7 @@ def the_first_link_makes_one_administrator(walk):
 
 def an_administrator_opens_each_page(walk):
     for name in ("", "search", "profile", "settings", "sign", "share", "share/sent", "admin", "admin/people", "admin/firm", "admin/plan",
-                 "admin/onboarding", "admin/signing", "admin/sharing", "admin/email", "admin/recording", "admin/audit", "admin/system"):
+                 "admin/onboarding", "admin/signing", "admin/sharing", "admin/email", "admin/recording", "admin/system"):
         answer = walk.admin.go("/app/" + name)
         assert answer.status == 200 and walk.admin.page.url == f"{ORIGIN}/app/{name}", f"/app/{name}: {answer.status} {walk.admin.page.url}"
 
@@ -330,7 +331,7 @@ def an_unknown_address_looks_the_same_and_gets_no_email(walk):
 
 
 def a_staff_member_cannot_open_admin(walk):
-    for path in ("/app/admin", "/app/admin/people", "/app/admin/firm", "/app/admin/audit", walk.staff_page):
+    for path in ("/app/admin", "/app/admin/people", "/app/admin/firm", walk.staff_page):
         assert walk.staff.go(path).status == 403, f"a staff member opened {path}"
 
 
@@ -382,8 +383,11 @@ def a_disabled_member_is_out_until_enabled(walk):
 def an_administrator_changes_the_firm_and_a_role(walk):
     admin, firm = walk.admin, "/app/admin/firm"
     lawyer = {"name": "Test Lawyer", "lso_number": "12345A", "phone": "416-555-0100", "email": "lawyer@example.invalid"}
+    admin.go(firm)
+    admin.submit_and_confirm(firm + "/name", name="Synthetic Firm LLP")
+    admin.go(firm)
+    expect(admin.page.get_by_label("Firm name", exact=True)).to_have_value("Synthetic Firm LLP")
     for action, fields, text, shown in (
-            ("/name", {"name": "Synthetic Firm LLP"}, "Synthetic Firm LLP", True),
             ("/address", {"address": "1 Test Street\nToronto ON M5V 0A1"}, "1 Test Street", True),
             ("/lawyer/add", lawyer, "Test Lawyer", True),
             ("/lawyer/edit", {"name": "Changed Lawyer"}, "Changed Lawyer", True),

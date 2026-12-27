@@ -40,38 +40,34 @@ a Windows drive does not keep the owners of the files.
    git clone https://github.com/lawyerlabs/linchpin-client.git
    cd linchpin-client/deploy/compose
    cp desktop.env .env
-   mkdir data backups
    ```
 
-   Run `id -u` and `id -g`. If a result is not `1000`, set `RUN_UID` and
-   `RUN_GID` in `.env` to the results.
-
-2. Run setup and answer the questions. The first run builds Linchpin from
-   source, which can take a long time:
+2. Run setup as your own user, without `sudo`, and answer the questions. The
+   first run builds Linchpin from source, which can take a long time:
 
    ```sh
-   docker compose run --rm init
+   sh setup.sh
    ```
 
-   Setup shows one Tailscale page for each of the two devices. Approve each
-   page once, then return to the terminal. If the tailnet does not permit
-   Funnel, setup shows the page where you permit it. Wait until setup says
-   `Setup is complete`.
+   Setup has 4 steps. Steps 1 and 2 each show a link to a Tailscale page. The two
+   links are different, because each one adds another device. Approve each page once,
+   then return to the terminal. If the tailnet does not permit Funnel, setup shows the
+   page where you permit it.
 
-   To install without Share, press Ctrl+C when setup waits for device 2. You can
+   To install without Share, press Ctrl+C when setup waits at step 2. You can
    run setup again later to add Share.
 
-3. Start Linchpin:
-
-   ```sh
-   docker compose up -d
-   ```
-
+3. Wait until the terminal shows `Linchpin is started`. If setup stops before that,
+   run the same command again. It continues.
 4. On a device in the firm's tailnet, open the link that setup printed. Select
    **Create passkey and sign in**.
 5. Open `/passkeys` and register a second passkey on another device.
 6. Open `/app/admin/onboarding`. Use the checklist to add the firm details and
    the people.
+
+**Docker asks for permission.** On Linux, and with Docker Engine in WSL, your user must be in the
+Docker group. **Warning:** this gives your user full control of the computer through Docker. Run
+`sudo usermod -aG docker "$USER"`, sign out and sign in again. Then run setup again.
 
 The link works once and expires after 15 minutes. To get a new link:
 
@@ -164,7 +160,7 @@ administrator activates them.
 
 2. Run `docker compose run --rm init` again. Setup enrols this deployment.
 3. Run `docker compose restart app plugins`.
-4. In **Settings**, open **External Plugins** and enter the activation code.
+4. In **Settings**, open **Manage plugins** and enter the activation code.
 
 Draft also needs its signed package. Put `manifest.json` and `manifest.sig` in
 `data/draft-package/`, then run `docker compose restart plugins`.
@@ -174,7 +170,7 @@ Draft also needs its signed package. Put `manifest.json` and `manifest.sig` in
 The CanLII backend is in the stack. It can reach only `api.canlii.org`.
 
 1. Get an API key from CanLII for your firm.
-2. In **Settings**, open **External Plugins** and select the CanLII plugin.
+2. In **Settings**, open **Manage plugins** and select the CanLII plugin.
 3. Compare the destination with `https://canlii-proxy:8443/v2/action`. Then approve
    the plugin.
 4. Save the CanLII key, enable the plugin, and give staff access to it.
@@ -218,7 +214,7 @@ Add the backend to the stack:
 
 Then use the plugin:
 
-1. In **Settings**, open **External Plugins** and upload the plugin manifest.
+1. In **Settings**, open **Manage plugins** and upload the plugin manifest.
 2. Compare the destination with `https://legalx-proxy:8443/v2/action`. Then approve
    the plugin.
 3. Save the LegalX key, enable the plugin, and give staff access to it.
@@ -243,6 +239,19 @@ setup. This also applies to a restore: add LegalX to the new stack before you st
 or run setup.
 
 ## What setup does
+
+`setup.sh` runs on the computer:
+
+- It checks Docker and Docker Compose.
+- It sets `RUN_UID` and `RUN_GID` in `.env` to your user.
+- On a new installation, it sets `SHARE_NETWORK` to a range that no Docker network and no
+  route of the computer uses. It never changes the range of an installation that has data or
+  networks. On a Mac it compares only the Docker networks.
+- It runs `docker compose run --rm init`, and then `docker compose up -d`. If the first
+  command fails, it does not start Linchpin.
+
+You can also run `docker compose run --rm init` yourself, for example to change a setting. That
+command does not change `.env`, and it does not start Linchpin. It does these steps:
 
 1. It connects the two Tailscale devices. It shows the page where you add each
    device to your tailnet. It also tells you if HTTPS or Funnel is off in the
@@ -377,8 +386,13 @@ The services `net`, `edge`, `auth`, `app`, `plugins`, `draft`, `share-edge`,
 with no Funnel. The third command must show `Funnel on`, and only `/s/`,
 `/v1/shares/` and `/assets/`. The stack opens no ports on this computer.
 
-If Docker reports that a network range overlaps, set `SHARE_NETWORK` in `.env`
-to the first three parts of a free range, for example `SHARE_NETWORK=10.198.7`.
+`setup.sh` selects a free network range on a new installation only. If Docker reports that a
+network range overlaps:
+
+1. Run `docker compose down`. It does not delete the folder `data/`.
+2. Set `SHARE_NETWORK` in `.env` to the first three parts of a free range, for example
+   `SHARE_NETWORK=10.213.7`.
+3. Run `sh setup.sh`.
 
 **Warning:** The folder `data/` has all Linchpin data and credentials. Do not
 delete it, and do not copy it while Linchpin runs. Use [a backup](#back-up-and-restore).

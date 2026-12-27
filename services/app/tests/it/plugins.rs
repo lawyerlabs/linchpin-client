@@ -331,7 +331,7 @@ async fn the_settings_directory_links_external_plugins_for_administrators_only()
         assert_eq!(seen.status, StatusCode::OK, "{path}");
         assert!(
             seen.body.contains(
-                "<li><a href=\"/app/admin/plugins\" data-settings-destination>External Plugins</a> <span class=\"status\">Configured</span></li>"
+                "<li><a href=\"/app/admin/plugins\" data-settings-destination>Manage plugins</a> <span class=\"status\">Open to see status</span></li>"
             ),
             "{path}"
         );
@@ -382,12 +382,11 @@ async fn bad_path_values_never_reach_the_service() {
 }
 
 #[tokio::test]
-async fn unconfigured_deployment_says_so_and_still_lists_integrations() {
+async fn unconfigured_deployment_says_so_on_every_plugin_page() {
     for (method, path, body) in every_route(PACKAGE, &low(), "api_key") {
         let seen = send(make_state(true), method, &path, &body, Some(&format!("https://{HOST}"))).await;
         assert_eq!(seen.status, if method == "GET" { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE }, "{method} {path}");
         assert!(seen.body.contains("External Plugins is not configured for this deployment."), "{path}");
-        assert!(seen.body.contains("Owner: Staff member. Scope: Staff member and server. Type: Sign-in, as each connector defines."), "{path}");
     }
 }
 
@@ -495,7 +494,7 @@ async fn review_does_not_offer_what_cannot_work() {
     let container: Value = serde_json::from_str(&raw("container_read")).unwrap();
     let base = || Fake { versions: vec![(low(), "uploaded")], approval_current: false, ..Fake::default() };
     for (fake, reason) in [
-        (Fake { destination: None, ..base() }, "The deployment operator must configure it"),
+        (Fake { destination: None, ..base() }, "The person who installed Linchpin must configure it"),
         (Fake { destination: None, manifest: container, ..base() }, "This server cannot run plugin containers yet"),
         (Fake { activation: "inactive", ..base() }, NOT_OFFERED),
         (Fake { activation: "unavailable", ..base() }, NOT_OFFERED),
