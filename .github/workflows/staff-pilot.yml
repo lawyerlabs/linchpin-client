@@ -74,7 +74,7 @@ jobs:
       id-token: write # the signature
       attestations: write
     env:
-      IMAGE: ghcr.io/lawyerlabs/linchpin-pilot/staff
+      IMAGE: ghcr.io/lawyerlabs/linchpin-client
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -112,7 +112,7 @@ jobs:
       - name: Make the download
         run: |
           python3 deploy/compose/make-pilot-zip.py "$VERSION" "$IMAGE@${{ steps.image.outputs.digest }}" \
-            "linchpin-staff-$VERSION.zip"
+            "linchpin-client-$VERSION.zip"
       - name: Sign the image
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -122,11 +122,11 @@ jobs:
       - name: Sign the download
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: linchpin-staff-${{ env.VERSION }}.zip
+          subject-path: linchpin-client-${{ env.VERSION }}.zip
       - name: Make the draft release
         run: |
-          gh release create "$GITHUB_REF_NAME" "linchpin-staff-$VERSION.zip" --draft --prerelease --verify-tag \
-            --title "Linchpin staff app pilot $VERSION" \
+          gh release create "$GITHUB_REF_NAME" "linchpin-client-$VERSION.zip" --draft --prerelease --verify-tag \
+            --title "Linchpin client pilot $VERSION" \
             --notes "Pilot for Windows, Mac and Linux with Docker. Test data only. Unzip the download and open START-HERE.txt."
       - name: Sign out of the registry
         if: always()
