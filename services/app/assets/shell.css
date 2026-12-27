@@ -221,7 +221,7 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
 }
 .product-taskbar-panels { justify-content: flex-end; }
 .product-taskbar p { margin: 0; color: var(--text-muted); font-size: var(--type-caption-size); }
-.product-taskbar button, #share-empty-add { border: 1px solid var(--line-control-edge); border-radius: var(--radius-control); background: var(--surface-page); color: var(--accent-strong); font: inherit; cursor: pointer; }
+.product-taskbar button { border: 1px solid var(--line-control-edge); border-radius: var(--radius-control); background: var(--surface-page); color: var(--accent-strong); font: inherit; cursor: pointer; }
 .product-taskbar :is(#share-review, #share-publish, #sign-review, #sign-send) { background: var(--accent-strong); color: var(--text-on-strong); border-color: var(--accent-strong); font-weight: 600; }
 .share-preview-content h2 { font-size: var(--type-title-size); }
 .share-preview-content p { color: var(--text-muted); }

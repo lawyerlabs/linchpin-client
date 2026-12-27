@@ -887,7 +887,7 @@ async fn admin_sections_show_truthful_states() {
     assert!(!email.contains("Firm mail is configured"));
     assert!(email.contains("The server operator controls email") && !email.contains("href=\"/mail\""));
     assert!(get("/app/admin/audit").await.contains("Audit records are not shown or available on this page yet."));
-    assert!(get("/app/admin/signing").await.contains("Sign is not configured."));
+    assert!(get("/app/admin/signing").await.contains("Sign is not set up on this server."));
     let sharing = get("/app/admin/sharing").await;
     assert!(sharing.contains("Share sender management is not configured"));
     assert!(sharing.contains("href=\"/app/admin/people\""));
@@ -1475,6 +1475,9 @@ async fn share_page_composes_ids_only_when_configured() {
     assert!(body.contains("aria-label=\"Share workspace\"") && body.contains("data-workspace-name=\"Share\""));
     assert!(!body.contains("share-open-review") && body.matches("id=\"share-review\"").count() == 1);
     assert!(body.contains("aria-label=\"QR code for the recipient link\"") && body.contains("Send the password separately."));
+    // Two controls add files: one that starts a share, and one for a share that has files.
+    assert_eq!(body.matches("type=\"file\"").count(), 2);
+    assert!(!body.contains(">Add files</button>"));
     assert!(at("share-copy-link") < at("share-qr") && at("share-qr") < at("share-password-row"));
     assert!(body.contains("<option value=\"3600\">1 hour</option><option value=\"86400\">1 day</option><option value=\"604800\" selected>7 days</option><option value=\"2592000\">30 days</option>"));
     assert!(body.contains("<meta name=\"theme-color\" content=\"#f8f9fa\">"));
@@ -2452,8 +2455,7 @@ mod firm_name {
         let (store, dir) = store();
         std::fs::write(dir.join("firm-settings.bin"), b"not a record").unwrap();
         let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
-        assert!(body.contains("Unavailable"));
-        assert!(body.contains("Firm name (Editable): <strong>Unavailable</strong>"));
+        assert!(body.contains("<p class=\"error\">Firm name unavailable</p>"));
         assert!(!body.contains("Firm name not set"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2485,7 +2487,7 @@ mod firm_name {
     async fn tls_mode_is_unavailable_when_auth_cannot_report_it() {
         let (store, dir) = store();
         let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), section_get("/app/admin/system")).await;
-        assert!(body.contains("Auth TLS mode (Shown)</dt><dd>Unavailable"));
+        assert!(body.contains("Auth TLS mode</dt><dd>Unavailable"));
         assert!(!body.contains("private_firm"));
         assert!(!body.contains("reverse_proxy"));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2495,8 +2497,8 @@ mod firm_name {
     async fn credential_rows_say_not_checked_without_a_successful_read() {
         let (store, dir) = store();
         let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), section_get("/app/admin/system")).await;
-        assert!(body.contains("Licensing credential (Status)</dt><dd>Not checked"));
-        assert!(!body.contains("Licensing credential (Status)</dt><dd>Set"));
+        assert!(body.contains("Licensing credential</dt><dd>Not checked"));
+        assert!(!body.contains("Licensing credential</dt><dd>Set"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -3272,13 +3274,12 @@ mod destination_shell {
     }
 
     #[tokio::test]
-    async fn admin_sign_section_shows_destination_id_and_name() {
+    async fn admin_sign_section_shows_the_destination_and_email_state() {
         let dir = sign_drafts::Dir::new();
         let (app, _, _) = sign_app(None, &dir);
         let (_, body) = send(app, admin_get()).await;
-        assert!(body.contains("<dt>Destination ID (Shown)</dt><dd><code>synthetic-dest</code></dd>"), "{body}");
-        assert!(body.contains("<dt>Destination name (Shown)</dt><dd>Synthetic Destination</dd>"), "{body}");
-        assert!(body.contains("Firm mail configured (Status)</dt><dd>Ready Checked <time datetime=\"20"), "{body}");
+        assert!(body.contains("<dt>Filing destination</dt><dd>Synthetic Destination</dd>"), "{body}");
+        assert!(body.contains("<dt>Email</dt><dd>Ready. Checked <time datetime=\"20"), "{body}");
     }
 
     #[tokio::test]
@@ -3308,22 +3309,25 @@ mod destination_shell {
     #[tokio::test]
     async fn admin_sign_section_has_no_check_time_when_sign_is_not_configured() {
         let (_, body) = send(state(Arc::new(Stub(true)), None), admin_get()).await;
-        assert!(body.contains("Sign is not configured."), "{body}");
+        assert!(body.contains("Sign is not set up on this server."), "{body}");
         assert!(!body.contains(" Checked 20"), "{body}");
     }
 
     #[tokio::test]
-    async fn admin_sign_section_names_hosted_sign_as_destination_owner() {
+    async fn only_the_system_page_shows_identifiers() {
         let dir = sign_drafts::Dir::new();
         let (app, _, _) = sign_app(None, &dir);
         let (_, body) = send(app.clone(), admin_get()).await;
-        assert!(body.contains("changes the filing destination in the hosted Sign service"), "{body}");
-        assert!(!body.contains("outside this page"), "{body}");
+        assert!(body.contains("Linchpin sets the filing destination."), "{body}");
         let (_, firm) = send(app.clone(), sign_get("/app/admin/firm")).await;
-        assert!(firm.contains("<code>expected_hostname</code>"), "{firm}");
-        assert!(firm.contains("<code>licence.deployment_id</code>"), "{firm}");
+        for page in [&body, &firm] {
+            assert!(!page.contains("lpa_test") && !page.contains("Technical details"), "{page}");
+        }
         let (_, system) = send(app, sign_get("/app/admin/system")).await;
         assert!(system.contains("<code>tls</code>"), "{system}");
+        assert!(system.contains("Technical details</h2>") && system.contains("<dt>Auth installation ID</dt><dd><code>lpa_"), "{system}");
+        assert_eq!(system.matches("<dt>Firm hostname</dt>").count(), 1, "hostname row must appear once");
+        assert!(!system.contains("(Shown)") && !system.contains("(Status)"), "{system}");
     }
 
     #[tokio::test]
@@ -3358,24 +3362,15 @@ mod destination_shell {
     }
 
     #[tokio::test]
-    async fn no_plan_admin_page_still_shows_firm_sign_and_identifiers() {
+    async fn no_plan_admin_pages_still_show_firm_and_sign() {
         let (store, dir) = store();
         let mut app = state(Arc::new(Stub(true)), Some(store));
         app.plan = None;
         let (status, body) = send(app.clone(), sign_get("/app/admin/firm")).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("id=\"h-firm\""));
-        assert!(body.contains("id=\"h-firm-info\""));
         let (_, body) = send(app, admin_get()).await;
         assert!(body.contains("id=\"h-sign\""));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn identifiers_show_hostname_once() {
-        let (store, dir) = store();
-        let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), sign_get("/app/admin/firm")).await;
-        assert_eq!(body.matches("<dt>Firm hostname (Shown)</dt>").count(), 1, "hostname row must appear once");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -4744,7 +4739,13 @@ async fn plan_page_shows_a_sign_error_only_where_sign_is_set_up() {
     let sign = sign_section(&body);
     assert!(sign.contains("Sign is not set up on this server."), "{sign}");
     assert!(!sign.contains("class=\"error\"") && !sign.contains("<form"), "{sign}");
-    assert!(body.contains("action=\"/app/admin/share/activate\""), "Share keeps its form");
+    assert!(body.contains("<details><summary>Advanced</summary><form method=\"post\" action=\"/app/admin/share/activate\""), "Share keeps its form");
+    assert!(body.contains("2 of 5 used this month"), "{body}");
+
+    let mut unlicensed = without.clone();
+    unlicensed.licence = None;
+    let (_, body) = send(unlicensed, get()).await;
+    assert!(body.contains("Linchpin has not connected your licence yet. Contact support."), "{body}");
 
     let mut with = hosted_plan_state(StubLicence::ok(), Arc::new(SignPlanDown));
     with.licence = None;
@@ -4766,7 +4767,7 @@ async fn hosted_sign_plan_page_points_to_the_licence_check() {
     let (_, body) = send(hosted_plan_state(StubLicence::ok(), StubPlanLicence::new(false)), get).await;
     let sign = sign_section(&body);
     assert!(sign.contains("Select Check for licence to see it"), "{sign}");
-    assert!(!sign.contains("Plan:") && !sign.contains("Used this month"), "{sign}");
+    assert!(!sign.contains("Plan:") && !sign.contains("used this month"), "{sign}");
     assert!(!body.contains("action=\"/app/admin/sign/activate\""));
 }
 
@@ -4784,7 +4785,7 @@ async fn hosted_sign_plan_page_shows_only_what_the_receipt_says() {
         assert!(body.contains(applied), "{receipt}");
         let sign = sign_section(&body);
         assert!(sign.contains(plan_name), "{sign}");
-        assert!(!sign.contains("Used this month") && !sign.contains("Resets"), "{sign}");
+        assert!(!sign.contains("used this month") && !sign.contains("Resets"), "{sign}");
         let names: Vec<_> = plan.applied.lock().unwrap().iter().map(|(name, _)| *name).collect();
         assert_eq!(names, ["share"], "{receipt}");
     }

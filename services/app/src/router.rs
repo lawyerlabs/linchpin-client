@@ -761,7 +761,6 @@ fn share_compose(public_origin: &str, tools: &str) -> String {
          <p id=\"share-files-replace\">Drop files here, or choose files. Either replaces the current selection.</p>\
          <h2 id=\"share-preview-heading\">Add files to preview</h2>\
          <p id=\"share-file-description\" role=\"status\" tabindex=\"-1\">Select the files you want to share. Choose a file to preview it here.</p>\
-         <button type=\"button\" id=\"share-empty-add\">Add files</button>\
          <canvas id=\"share-file-preview\" role=\"img\" hidden></canvas>\
          <p id=\"share-file-navigation\" hidden><button type=\"button\" id=\"share-file-prev\">Previous file</button> \
          <button type=\"button\" id=\"share-file-next\">Next file</button></p>\
@@ -1046,7 +1045,7 @@ async fn admin_firm(State(s): State<AppState>, headers: HeaderMap) -> Response {
     };
     let firm = read_firm_name(&s).await;
     let details = firm_details::section(&s).await;
-    let body = format!("{}{}{}", firm_settings_section_html(&firm, None, ""), details, firm_info_section_html(&s));
+    let body = format!("{}{details}", firm_settings_section_html(&firm, None, ""));
     let main = format!("<h1>Firm details</h1>{body}");
     navigation(
         page(StatusCode::OK, "Firm details", "/app/admin/firm", &Shell::new(&s, firm).signed_in(&token), &main),
@@ -1907,11 +1906,15 @@ enum FirmName {
 }
 
 fn firm_settings_section_html(name: &FirmName, error: Option<&str>, submitted: &str) -> String {
-    let display = match name {
-        FirmName::NotConfigured => "Firm settings are not configured.".to_owned(),
-        FirmName::Unset => "Not set".to_owned(),
-        FirmName::Set(n) => html_escape(n),
-        FirmName::Unavailable => "Unavailable".to_owned(),
+    let problem = match name {
+        FirmName::NotConfigured => "<p>Firm settings are not configured.</p>",
+        FirmName::Unavailable => "<p class=\"error\">Firm name unavailable</p>",
+        FirmName::Unset | FirmName::Set(_) => "",
+    };
+    // The field shows the saved name, unless the person must correct what they typed.
+    let value = match name {
+        FirmName::Set(saved) if error.is_none() => saved,
+        _ => submitted,
     };
     let error_html = match error {
         None => String::new(),
@@ -1920,17 +1923,16 @@ fn firm_settings_section_html(name: &FirmName, error: Option<&str>, submitted: &
     let aria = if error.is_some() { " aria-describedby=\"firm-name-error\"" } else { "" };
     format!(
         "<section class=\"card\" aria-labelledby=\"h-firm\"><h2 id=\"h-firm\">Firm</h2>\
-         <p>Firm name (Editable): <strong>{display}</strong></p>\
-         {error_html}\
+         {problem}{error_html}\
          <form method=\"post\" action=\"/app/admin/firm/name\" data-guard>\
          <p><label for=\"firm-name\">Firm name</label></p>\
          <p><input id=\"firm-name\" name=\"name\" type=\"text\" required maxlength=\"120\" autocomplete=\"off\" value=\"{}\"{aria}></p>\
          <p><button type=\"submit\">Save firm name</button></p></form></section>",
-        html_escape(submitted),
+        html_escape(value),
     )
 }
 
-/// Firm "Shown" rows: deployment ID, installation IDs, hostname. Changed by the operator, not on this page.
+/// Hostname and IDs that support asks for. Nobody changes them on this page.
 fn firm_info_section_html(s: &AppState) -> String {
     let auth_id = html_escape(&s.auth_installation_id);
     let host = html_escape(&s.expected_hostname);
@@ -1938,37 +1940,33 @@ fn firm_info_section_html(s: &AppState) -> String {
     let sign_id = s.sign_installation_id.as_deref().map(html_escape).unwrap_or_else(|| "Not configured".to_owned());
     // No share_installation_id in AppState; share does not expose an installation ID in the admin page.
     format!(
-        "<section class=\"card\" aria-labelledby=\"h-firm-info\"><h2 id=\"h-firm-info\">Firm — identifiers</h2>\
-         <p class=\"muted\">Configure <code>expected_hostname</code> in web config. Keep <code>licence.deployment_id</code>, <code>auth_installation_id</code> and <code>sign.installation_id</code> matched to existing provisioned services; do not reassign IDs.</p>\
-         <dl><dt>Firm hostname (Shown)</dt><dd><code>{host}</code></dd>\
-         <dt>Deployment ID (Shown)</dt><dd><code>{dep_id}</code></dd>\
-         <dt>Auth installation ID (Shown)</dt><dd><code>{auth_id}</code></dd>\
-         <dt>Sign installation ID (Shown)</dt><dd><code>{sign_id}</code></dd></dl></section>"
+        "<section class=\"card\" aria-labelledby=\"h-technical\"><h2 id=\"h-technical\">Technical details</h2>\
+         <dl><dt>Firm hostname</dt><dd><code>{host}</code></dd>\
+         <dt>Deployment ID</dt><dd><code>{dep_id}</code></dd>\
+         <dt>Auth installation ID</dt><dd><code>{auth_id}</code></dd>\
+         <dt>Sign installation ID</dt><dd><code>{sign_id}</code></dd></dl></section>"
     )
 }
 
-/// Sign section: filing destination ID and name, and mail readiness. Each value is shown only when Auth-checked.
-/// Destination rows are Shown (operator step: change the filing destination in Sign). Firm mail is Status.
+/// Sign section: filing destination name and mail readiness. Each value is shown only when Auth-checked.
 fn sign_section_html(
     s: &AppState,
     destination: &DestinationStatus,
     checked_at: Option<u64>,
     invite: &Result<crate::firm_settings::FirmSettings, InviteReadError>,
 ) -> String {
-    let (dest_rows, mail_status) = match (&s.sign, destination) {
+    let (name, mail) = match (&s.sign, destination) {
         (None, _) | (_, DestinationStatus::NotConfigured) => {
-            ("<dt>Destination (Shown)</dt><dd>Sign is not configured.</dd>".to_owned(), "Not configured")
+            let invite = invite_html(invite, None, None);
+            return format!(
+                "<section class=\"card\" aria-labelledby=\"h-sign\"><h2 id=\"h-sign\">Sign</h2><p>Sign is not set up on this server.</p>{invite}</section>"
+            );
         }
-        (_, DestinationStatus::NotPermitted) => ("<dt>Destination (Shown)</dt><dd>Not permitted for this account.</dd>".to_owned(), "Unavailable"),
-        (_, DestinationStatus::Unavailable) => ("<dt>Destination (Shown)</dt><dd>Unavailable</dd>".to_owned(), "Unavailable"),
-        (Some(ss), DestinationStatus::Shown(d)) => (
-            format!(
-                "<dt>Destination ID (Shown)</dt><dd><code>{}</code></dd><dt>Destination name (Shown)</dt><dd>{}</dd>",
-                html_escape(&d.destination_id),
-                html_escape(&d.destination_name)
-            ),
-            if d.firm_mail_ready && ss.mail_on().is_some() { "Ready" } else { "Not ready" },
-        ),
+        (_, DestinationStatus::NotPermitted) => ("Not permitted for this account.".to_owned(), "Unavailable"),
+        (_, DestinationStatus::Unavailable) => ("Unavailable".to_owned(), "Unavailable"),
+        (Some(ss), DestinationStatus::Shown(d)) => {
+            (html_escape(&d.destination_name), if d.firm_mail_ready && ss.mail_on().is_some() { "Ready" } else { "Not ready" })
+        }
     };
     let checked = match checked_at {
         Some(t) => format!(" Checked {}.", time_html(t)),
@@ -1977,8 +1975,8 @@ fn sign_section_html(
     let invite = invite_html(invite, None, None);
     format!(
         "<section class=\"card\" aria-labelledby=\"h-sign\"><h2 id=\"h-sign\">Sign</h2>\
-         <p class=\"muted\">Shown: the operator changes the filing destination in the hosted Sign service, not on this page. Status: checked for this page using current firm-mail readiness and startup mail configuration; this does not confirm delivery.</p>\
-         <dl>{dest_rows}<dt>Firm mail configured (Status)</dt><dd>{mail_status}{checked}</dd></dl>{invite}</section>"
+         <p>Linchpin sets the filing destination.</p>\
+         <dl><dt>Filing destination</dt><dd>{name}</dd><dt>Email</dt><dd>{mail}.{checked}</dd></dl>{invite}</section>"
     )
 }
 
@@ -2052,19 +2050,19 @@ fn invite_html(read: &Result<crate::firm_settings::FirmSettings, InviteReadError
 fn security_section_html(s: &AppState) -> String {
     let row = |check: &Option<CredentialCheck>| -> String {
         match check {
-            Some(c) => format!("Set (Status). Read at startup, {}", time_html(c.checked_at)),
-            None => "Not checked (Status)".to_owned(),
+            Some(c) => format!("Set. Read at startup, {}", time_html(c.checked_at)),
+            None => "Not checked".to_owned(),
         }
     };
     let c = &s.credential_checks;
     format!(
         "<section class=\"card\" aria-labelledby=\"h-security\"><h2 id=\"h-security\">Security</h2>\
-         <dl><dt>Auth service credential (Status)</dt><dd>{}</dd>\
-         <dt>Sign service credential (Status)</dt><dd>{}</dd>\
-         <dt>Share service credential (Status)</dt><dd>{}</dd>\
-         <dt>Plan Sign credential (Status)</dt><dd>{}</dd>\
-         <dt>Plan Share credential (Status)</dt><dd>{}</dd>\
-         <dt>Licensing credential (Status)</dt><dd>{}</dd></dl></section>",
+         <dl><dt>Auth service credential</dt><dd>{}</dd>\
+         <dt>Sign service credential</dt><dd>{}</dd>\
+         <dt>Share service credential</dt><dd>{}</dd>\
+         <dt>Plan Sign credential</dt><dd>{}</dd>\
+         <dt>Plan Share credential</dt><dd>{}</dd>\
+         <dt>Licensing credential</dt><dd>{}</dd></dl></section>",
         row(&c.auth),
         row(&c.sign),
         row(&c.share),
@@ -2084,7 +2082,7 @@ fn tls_section_html(tls: &TlsStatus) -> String {
     format!(
         "<section class=\"card\" aria-labelledby=\"h-tls\"><h2 id=\"h-tls\">TLS</h2>\
          <p class=\"muted\">Configure Auth TLS with <code>tls</code> and, for private firm TLS, <code>private_tls</code>.</p>\
-         <dl><dt>Auth TLS mode (Shown)</dt><dd>{value}</dd></dl></section>"
+         <dl><dt>Auth TLS mode</dt><dd>{value}</dd></dl></section>"
     )
 }
 
@@ -2227,12 +2225,14 @@ fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Opt
              <p><button type=\"submit\">Check for licence</button></p></form>",
         );
     } else {
-        body.push_str("<p>Licence delivery is not configured for this deployment.</p>");
+        body.push_str("<p>Linchpin has not connected your licence yet. Contact support.</p>");
     }
     body.push_str("</section>");
 
     let Some(results) = results else {
-        body.push_str("<p>Plan and usage are not configured for this deployment.</p>");
+        if licence.is_some() {
+            body.push_str("<p>Plan and usage are not set up on this server.</p>");
+        }
         return page(status, "Plan and usage", "/app/admin/plan", &shell, &body);
     };
     let receipt = licence.as_ref().and_then(|lic| lic.result.as_ref()).and_then(|result| result.as_ref().ok());
@@ -2250,10 +2250,10 @@ fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Opt
             render_plan_result(product, result)
         ));
         body.push_str(&format!(
-            "<form method=\"post\" action=\"/app/admin/{id}/activate\" data-guard>\
+            "<details><summary>Advanced</summary><form method=\"post\" action=\"/app/admin/{id}/activate\" data-guard>\
              <p><label for=\"r-{id}\">{name} receipt</label></p>\
              <p><textarea id=\"r-{id}\" name=\"receipt\" required maxlength=\"4096\" autocomplete=\"off\" spellcheck=\"false\"></textarea></p>\
-             <p><button type=\"submit\">Activate {name} receipt</button></p></form></section>"
+             <p><button type=\"submit\">Activate {name} receipt</button></p></form></details></section>"
         ));
     }
     page(status, "Plan and usage", "/app/admin/plan", &shell, &body)

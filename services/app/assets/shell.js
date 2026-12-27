@@ -566,11 +566,9 @@
     var expiry = document.getElementById('share-expiry');
     var once = document.getElementById('share-read-once');
     var password = document.getElementById('share-password-on');
-    var emptyAdd = document.getElementById('share-empty-add');
     var taskMeta = document.getElementById('share-task-meta');
     var addWrap = document.getElementById('share-add-wrap');
     var listWrap = document.getElementById('share-list-wrap');
-    emptyAdd.addEventListener('click', function () { files.click(); });
     var fileIndex = 0;
     var previewed = 0;
     // The preview is drawn on a canvas, so no page needs a policy that allows object URLs.
@@ -652,7 +650,6 @@
         fileList.append(item);
       });
       selectFile(index);
-      emptyAdd.hidden = files.files.length > 0;
       addWrap.hidden = listWrap.hidden = files.files.length === 0;
       linkContext();
     }
