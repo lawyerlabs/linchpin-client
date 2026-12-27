@@ -18,6 +18,7 @@ ADR 0026).
 
 The outline and the "Ask Assistant" tab came later: `2026-12-26-draft-panels.md`.
 Research also came later: `2026-12-26-draft-research.md`.
+The end-to-end proof is in `2026-12-26-draft-end-to-end.md`.
 
 The app sends the editor program files without a session check. They are public code
 with no client data. The app sends them only to a browser that accepts Brotli.

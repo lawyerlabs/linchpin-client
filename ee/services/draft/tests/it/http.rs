@@ -235,6 +235,9 @@ fn record_routes(site: &Site, proceeding: &str, draft: &str) -> Vec<(&'static st
     vec![
         ("documents/read", json!({"id": draft}), false),
         ("documents/export", json!({"id": draft, "revision": 2, "format": "word"}), false),
+        ("documents/export", json!({"id": draft, "revision": 2, "format": "pdf"}), false),
+        ("documents/export", json!({"id": draft, "revision": 2, "format": "share_word"}), true),
+        ("documents/export", json!({"id": draft, "revision": 2, "format": "share_pdf"}), true),
         ("documents/versions/read", json!({"id": draft, "version": 1}), false),
         ("documents/save", json!({"id": draft, "revision": 2, "kind": "autosave", "docx": STANDARD.encode(good_docx())}), true),
         ("documents/versions/restore", json!({"id": draft, "revision": 2, "version": 1}), true),
@@ -514,7 +517,7 @@ fn an_inactive_licence_stops_changes_but_not_the_way_out() {
         site.good(OWNER, path, body);
         free += 1;
     }
-    assert_eq!(free, 11);
+    assert_eq!(free, 12);
 }
 
 #[test]
@@ -699,7 +702,12 @@ fn bad_files_are_refused_and_the_draft_stays() {
         answer.is(422, "refused");
         assert!(answer.json()["error"]["reason"].is_string(), "{name}");
     }
-    site.save(OWNER, &draft, 1, &vec![7; limit + linchpin_draft_service::MAX_SOURCES_BYTES + 8192]).is(413, "too_large");
+    // One byte too many. With more, the service can answer and close while the client still sends.
+    let request = |docx: &str| json!({"id": draft, "revision": 1, "kind": "manual", "docx": docx});
+    let route_limit = limit.div_ceil(3) * 4 + linchpin_draft_service::MAX_SOURCES_BYTES + 1024;
+    let fill = route_limit - request("").to_string().len();
+    site.post(OWNER, "documents/save", request(&"A".repeat(fill + 1))).is(413, "too_large");
+    assert_ne!(site.post(OWNER, "documents/save", request(&"A".repeat(fill))).status, 413);
     assert_eq!(site.saved(), before);
 }
 
