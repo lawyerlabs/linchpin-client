@@ -3,7 +3,7 @@
 
 use super::confirm::{confirm_form, mint_confirm, spend_confirm};
 use super::icons::{Icon, Tone, icon, state_html};
-use super::ui::{Column, table};
+use super::ui::{Button, Column, Message, empty, field, table};
 use super::{AppState, Shell, admin_gate, exact_origin, html_escape, page};
 use axum::{
     Form, Router,
@@ -98,11 +98,12 @@ fn one_time_code_page(title: &str, code: &str, back: &str) -> Response {
          <title>{title} — Linchpin</title><link rel=\"stylesheet\" href=\"/app/shell.css\"></head>\
          <body><main>\
          <h1>{title}</h1>\
-         <p role=\"status\">Show this code to the member once. It cannot be retrieved later.</p>\
+         {message}\
          <p><code>{}</code></p>\
          <p><a href=\"{back}\">Back to People</a></p>\
          </main></body></html>",
-        html_escape(code)
+        html_escape(code),
+        message = Message::info("Show this code to the member once. It cannot be retrieved later.")
     );
     (
         StatusCode::OK,
@@ -242,7 +243,7 @@ fn share_error(error: ShareManagementError, shell: &Shell) -> Response {
         "People",
         "admin",
         shell,
-        &format!("<h1>People</h1><p role=\"alert\">{message}</p><p><a href=\"/app/admin/people\">Back to People</a></p>"),
+        &format!("<h1>People</h1>{message_2}<p><a href=\"/app/admin/people\">Back to People</a></p>", message_2 = Message::warn(message)),
     )
 }
 
@@ -252,7 +253,7 @@ fn unavailable_page(shell: &Shell) -> Response {
         "People",
         "admin",
         shell,
-        "<h1>People</h1><p role=\"status\">Member management is not available. Auth is not configured.</p>",
+        &format!("<h1>People</h1>{message}", message = Message::info("Member management is not available. Auth is not configured.")),
     )
 }
 
@@ -296,10 +297,12 @@ fn members_error(e: AuthError, shell: &Shell) -> Response {
             "People",
             "admin",
             shell,
-            "<h1>Cannot change last administrator</h1>\
-             <p role=\"alert\">You cannot remove or disable the last active administrator. \
-             Make another member an administrator first.</p>\
+            &format!(
+                "<h1>Cannot change last administrator</h1>\
+             {message}\
              <p><a href=\"/app/admin/people\">Back to People</a></p>",
+                message = Message::warn("You cannot remove or disable the last active administrator. Make another member an administrator first.")
+            ),
         ),
         AuthError::NotFound => page(
             StatusCode::NOT_FOUND,
@@ -315,9 +318,9 @@ fn members_error(e: AuthError, shell: &Shell) -> Response {
             "admin",
             shell,
             &format!(
-                "<h1>Conflict</h1><p role=\"alert\">{}</p>\
+                "<h1>Conflict</h1>{}\
                       <p><a href=\"/app/admin/people\">Back to People</a></p>",
-                conflict_message(r)
+                Message::bad(conflict_message(r))
             ),
         ),
         AuthError::Denied => page(
@@ -334,14 +337,14 @@ fn members_error(e: AuthError, shell: &Shell) -> Response {
             "People",
             "admin",
             shell,
-            "<h1>People</h1><p role=\"status\">Auth is not reachable. Try again later.</p>",
+            &format!("<h1>People</h1>{message}", message = Message::info("Auth is not reachable. Try again later.")),
         ),
         _ => page(
             StatusCode::SERVICE_UNAVAILABLE,
             "People",
             "admin",
             shell,
-            "<h1>People</h1><p role=\"status\">An unexpected error occurred. Try again later.</p>",
+            &format!("<h1>People</h1>{message}", message = Message::info("An unexpected error occurred. Try again later.")),
         ),
     }
 }
@@ -378,7 +381,7 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
     };
     let (policy_state, policy_action, policy_next) = if strict { ("On", "Turn off", "0") } else { ("Off", "Turn on", "1") };
 
-    let status_msg = q.done.as_deref().and_then(done_message).map(|msg| format!("<p role=\"status\">{}</p>", html_escape(msg))).unwrap_or_default();
+    let status_msg = q.done.as_deref().and_then(done_message).map(|msg| Message::good(&html_escape(msg)).to_string()).unwrap_or_default();
 
     let email_warning = super::sign_in_email_warning(super::read_mail_status(&s).await.as_ref());
 
@@ -399,17 +402,14 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
          <h2 id=\"h-members\">Members</h2>\
          {members}\
          </section>\
-         <details class=\"card reveal\"><summary class=\"add-button\">{plus}Add member</summary>\
+         <details class=\"card reveal\"><summary class=\"quiet-button\">{plus}Add member</summary>\
          <form method=\"post\" action=\"/app/admin/people/add\">\
-         <p><label for=\"add-name\">Name</label><br>\
-         <input id=\"add-name\" name=\"display_name\" type=\"text\" required maxlength=\"128\" autocomplete=\"off\"></p>\
-         <p><label for=\"add-email\">Email</label><br>\
-         <input id=\"add-email\" name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"off\"></p>\
+         {name}{email}\
          <fieldset><legend>Role</legend>\
          <p><label><input type=\"radio\" name=\"is_admin\" value=\"0\" checked> Staff</label></p>\
          <p><label><input type=\"radio\" name=\"is_admin\" value=\"1\"> Administrator</label></p>\
          </fieldset>\
-         <p><button type=\"submit\">Add member</button></p>\
+         <p>{add_member}</p>\
          </form>\
          </details>\
          <section class=\"card\" aria-labelledby=\"h-policy\">\
@@ -418,6 +418,15 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
          <p><a href=\"/app/admin/people/policy/confirm?enabled={policy_next}\">{policy_action} strict new-device policy</a></p>\
          </section>",
         plus = icon(Icon::Plus),
+        name = field(
+            "add-name",
+            "Name",
+            "<input id=\"add-name\" name=\"display_name\" type=\"text\" required maxlength=\"128\" autocomplete=\"off\">",
+            ""
+        ),
+        email =
+            field("add-email", "Email", "<input id=\"add-email\" name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"off\">", ""),
+        add_member = Button::main("Add member").submit()
     );
     page(StatusCode::OK, "People", "/app/admin/people", &shell, &body)
 }
@@ -452,9 +461,10 @@ pub async fn policy_confirm(State(s): State<AppState>, headers: HeaderMap, Query
          <p>{effect}</p>\
          <form method=\"post\" action=\"/app/admin/people/policy\">\
          <input type=\"hidden\" name=\"enabled\" value=\"{enabled}\">\
-         <p><button type=\"submit\">{heading}</button> \
+         <p>{heading_2} \
          <a href=\"/app/admin/people\">Cancel</a></p>\
-         </form>"
+         </form>",
+        heading_2 = Button::main(heading).submit()
     );
     let shell = admin_shell(&s).await;
     page(StatusCode::OK, "Confirm", "/app/admin/people", &shell, &body)
@@ -555,7 +565,7 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
         Err(e) => return members_error(e, &shell),
     };
 
-    let status_msg = q.done.as_deref().and_then(done_message).map(|msg| format!("<p role=\"status\">{}</p>", html_escape(msg))).unwrap_or_default();
+    let status_msg = q.done.as_deref().and_then(done_message).map(|msg| Message::good(&html_escape(msg)).to_string()).unwrap_or_default();
 
     let id_e = html_escape(&user_id);
     let name_e = html_escape(&member.display_name);
@@ -584,9 +594,10 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
          <h2 id=\"h-recovery\">Recovery</h2>\
          <p>Issue a one-time recovery code for this member. Show the code to them once; it cannot be retrieved later.</p>\
          <form method=\"post\" action=\"/app/admin/people/{id_e}/recovery\">\
-         <p><button type=\"submit\">Issue recovery code</button></p>\
+         <p>{issue_recovery_code}</p>\
          </form>\
-         </section>"
+         </section>",
+        issue_recovery_code = Button::soft("Issue recovery code").submit()
     );
 
     // Sign links section. Build a list of all members for the grant form.
@@ -598,12 +609,13 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
          <p>Members who may act for {name_e}.</p>\
          {link_list}\
          <form method=\"post\" action=\"/app/admin/people/{id_e}/links/grant\">\
-         <p><label for=\"grant-caller\">Caller member ID (32 hex chars)</label><br>\
-         <input id=\"grant-caller\" name=\"caller_id\" type=\"text\" required maxlength=\"32\" pattern=\"[0-9a-f]{{32}}\" autocomplete=\"off\"></p>\
-         <p><button type=\"submit\">Grant sign link</button></p>\
+         {caller}\
+         <p>{grant_sign_link}</p>\
          </form>\
          </section>",
-        link_list = if links.is_empty() { "<p>No sign links.</p>".to_owned() } else { link_table(LinkKind::Sign, &id_e, &links) }
+        link_list = if links.is_empty() { empty("No sign links.") } else { link_table(LinkKind::Sign, &id_e, &links) },
+        caller = caller_field("grant-caller"),
+        grant_sign_link = Button::soft("Grant sign link").submit()
     );
 
     let draft_section = draft_section(draft_links, draft_enabled, &id_e, &name_e);
@@ -635,9 +647,10 @@ fn role_section(is_admin: bool, id_e: &str, name_e: &str) -> String {
              <form method=\"post\" action=\"/app/admin/people/{id_e}/role\">\
              <p>{name_e} is <strong>Staff</strong>.</p>\
              <input type=\"hidden\" name=\"is_admin\" value=\"1\">\
-             <p><button type=\"submit\">Make administrator</button></p>\
+             <p>{make_administrator}</p>\
              </form>\
-             </section>"
+             </section>",
+            make_administrator = Button::soft("Make administrator").submit()
         )
     }
 }
@@ -645,7 +658,7 @@ fn role_section(is_admin: bool, id_e: &str, name_e: &str) -> String {
 /// Removal goes through a confirm page.
 fn passkeys_section(passkeys: &[MemberPasskey], id_e: &str) -> String {
     let list = if passkeys.is_empty() {
-        "<p>No passkeys.</p>".to_owned()
+        empty("No passkeys.")
     } else {
         let rows = passkeys.iter().map(|p| {
             let rp_e = html_escape(&p.rp_id);
@@ -663,9 +676,9 @@ fn passkeys_section(passkeys: &[MemberPasskey], id_e: &str) -> String {
 /// A failed Share read must not hide the rest of the member page.
 async fn share_section(share: Option<Arc<dyn ShareManagement>>, token: &str, user_id: &str, id_e: &str) -> String {
     let content = match share {
-        None => "<p role=\"status\">Share sender management is not configured.</p>".to_owned(),
+        None => Message::info("Share sender management is not configured.").to_string(),
         Some(share) => match owned_sender(share.clone(), token, user_id, None).await {
-            Err(_) => "<p role=\"status\">Share sender management is unavailable. Auth member data remains available.</p>".to_owned(),
+            Err(_) => Message::info("Share sender management is unavailable. Auth member data remains available.").to_string(),
             Ok(None) => format!(
                 "<p>This member is not a Share sender.</p><p><a href=\"/app/admin/people/{id_e}/share/sender/confirm?action=add\">Add Share sender</a></p>"
             ),
@@ -678,7 +691,7 @@ async fn share_section(share: Option<Arc<dyn ShareManagement>>, token: &str, use
                 let session = Secret::from_string(token.to_owned());
                 let devices = match share_call(move || share.devices(session, &sender.sender_id)).await {
                     Ok(devices) => share_device_table(&devices, id_e),
-                    Err(_) => "<p role=\"status\">Share devices are unavailable.</p>".to_owned(),
+                    Err(_) => Message::info("Share devices are unavailable.").to_string(),
                 };
                 format!(
                     "<p>Share sender is <strong>Enabled</strong>.</p>\
@@ -694,7 +707,7 @@ async fn share_section(share: Option<Arc<dyn ShareManagement>>, token: &str, use
 
 fn share_device_table(devices: &[ShareDevice], id_e: &str) -> String {
     if devices.is_empty() {
-        return "<p>No Share devices.</p>".to_owned();
+        return empty("No Share devices.");
     }
     let rows = devices.iter().map(|device| {
         let name = html_escape(&device.name);
@@ -715,19 +728,20 @@ fn share_device_table(devices: &[ShareDevice], id_e: &str) -> String {
 /// Empty when Draft is not enabled and there is no link to revoke. A failed read must not hide the rest of the member page.
 fn draft_section(links: Result<Vec<MemberLink>, AuthError>, draft_enabled: Option<bool>, id_e: &str, name_e: &str) -> String {
     let content = match links {
-        Err(_) => "<p role=\"status\">Draft access cannot be read. Try again later.</p>".to_owned(),
+        Err(_) => Message::info("Draft access cannot be read. Try again later.").to_string(),
         Ok(links) if links.is_empty() && draft_enabled == Some(false) => return String::new(),
         Ok(links) => {
-            let list = if links.is_empty() { "<p>No Draft access.</p>".to_owned() } else { link_table(LinkKind::Draft, id_e, &links) };
+            let list = if links.is_empty() { empty("No Draft access.") } else { link_table(LinkKind::Draft, id_e, &links) };
             // The grant form opens the warning page; it changes nothing.
             let grant = if draft_enabled == Some(true) {
                 format!(
                     "<p>They must also have access to the Draft plugin.</p>\
                      <form method=\"get\" action=\"/app/admin/people/{id_e}/draft-links/grant/confirm\">\
-                     <p><label for=\"draft-caller\">Caller member ID (32 hex chars)</label><br>\
-                     <input id=\"draft-caller\" name=\"caller_id\" type=\"text\" required maxlength=\"32\" pattern=\"[0-9a-f]{{32}}\" autocomplete=\"off\"></p>\
-                     <p><button type=\"submit\">Review Draft access</button></p>\
-                     </form>"
+                     {caller}\
+                     <p>{review_draft_access}</p>\
+                     </form>",
+                    caller = caller_field("draft-caller"),
+                    review_draft_access = Button::soft("Review Draft access").submit()
                 )
             } else {
                 "<p>Draft is not enabled, or its status cannot be read. You can revoke access. You cannot grant new access here.</p>".to_owned()
@@ -736,6 +750,16 @@ fn draft_section(links: Result<Vec<MemberLink>, AuthError>, draft_enabled: Optio
         }
     };
     format!("<section class=\"card\" aria-labelledby=\"h-draft-links\"><h2 id=\"h-draft-links\">Draft access</h2>{content}</section>")
+}
+
+/// The ID of the member who gets the access.
+fn caller_field(id: &str) -> String {
+    field(
+        id,
+        "Caller member ID (32 hex chars)",
+        &format!("<input id=\"{id}\" name=\"caller_id\" type=\"text\" required maxlength=\"32\" pattern=\"[0-9a-f]{{32}}\" autocomplete=\"off\">"),
+        "",
+    )
 }
 
 fn link_table(kind: LinkKind, id_e: &str, links: &[MemberLink]) -> String {
@@ -942,8 +966,9 @@ pub async fn draft_grant_confirm(
     };
     if let Some(refusal) = refusal {
         let body = format!(
-            "<h1>Cannot grant Draft access</h1><p role=\"alert\">{refusal}</p><p><a href=\"/app/admin/people/{id_e}\">Back to {}</a></p>",
-            html_escape(&owner.display_name)
+            "<h1>Cannot grant Draft access</h1>{message}<p><a href=\"/app/admin/people/{id_e}\">Back to {}</a></p>",
+            html_escape(&owner.display_name),
+            message = Message::warn(refusal)
         );
         return page(StatusCode::BAD_REQUEST, "People", "admin", &shell, &body);
     }
@@ -1332,8 +1357,9 @@ pub async fn share_code_confirm(
         "admin",
         &shell,
         &format!(
-            "<h1>Confirm Share enrolment code</h1><p>This issues a new code. Show it to the member once; it cannot be retrieved later.</p><form method=\"post\" action=\"/app/admin/people/{user_e}/share/code\"><input type=\"hidden\" name=\"sender_id\" value=\"{sender_e}\"><input type=\"hidden\" name=\"confirm\" value=\"{}\"><p><button type=\"submit\">Issue enrolment code</button> <a href=\"/app/admin/people/{user_e}\">Cancel</a></p></form>",
-            html_escape(&confirm)
+            "<h1>Confirm Share enrolment code</h1><p>This issues a new code. Show it to the member once; it cannot be retrieved later.</p><form method=\"post\" action=\"/app/admin/people/{user_e}/share/code\"><input type=\"hidden\" name=\"sender_id\" value=\"{sender_e}\"><input type=\"hidden\" name=\"confirm\" value=\"{}\"><p>{issue_enrolment_code} <a href=\"/app/admin/people/{user_e}\">Cancel</a></p></form>",
+            html_escape(&confirm),
+            issue_enrolment_code = Button::main("Issue enrolment code").submit()
         ),
     )
 }

@@ -4,7 +4,7 @@
 
 use super::icons::{Icon, Tone, counted_heading, state_html};
 use super::sign::lists::problem;
-use super::ui::{Column, action_label, table};
+use super::ui::{Button, Column, action_label, empty, table};
 use super::{AppState, Shell, gate, html_escape, navigation, page, session_tag, share_delete, share_list, signed_out, time_html};
 use axum::{
     extract::{Path, State},
@@ -125,7 +125,7 @@ pub(super) async fn list(State(s): State<AppState>, headers: HeaderMap) -> Respo
 fn list_html(list: &List) -> String {
     const PRIVATE: &str = "<p>Linchpin cannot read the file names or messages in a share, so this list shows dates and sizes.</p>";
     if list.rows.is_empty() && list.omitted == 0 {
-        return format!("<h1>Sent</h1>{PRIVATE}<p>No sent shares yet.</p>");
+        return format!("<h1>Sent</h1>{PRIVATE}{}", empty("No sent shares yet. A share is here after you publish it."));
     }
     let total = list.rows.len();
     let mut out = counted_heading("Sent", &total.to_string(), &format!("Number of shares: {total}."));
@@ -165,10 +165,11 @@ pub(super) async fn delete_confirm(State(s): State<AppState>, Path(id): Path<Str
             StatusCode::OK,
             format!(
                 "<h1>Delete share</h1><p>Delete the share from <strong>{}</strong> ({})? The link will stop working.</p>\
-                 <form method=\"post\" action=\"{SENT}/{}/delete\"><p><button type=\"submit\">Delete share</button> <a href=\"{SENT}\">Keep share</a></p></form>",
+                 <form method=\"post\" action=\"{SENT}/{}/delete\"><p>{delete_share} <a href=\"{SENT}\">Keep share</a></p></form>",
                 row.shared,
                 html_escape(&row.size),
                 html_escape(&row.id),
+                delete_share = Button::main("Delete share").submit()
             ),
         ),
         Err(r) => match problem(&r, "Delete share") {

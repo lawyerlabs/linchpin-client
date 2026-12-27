@@ -3,6 +3,14 @@
   /* The same conditions as in shell.css. A phone on its side is low, not narrow. */
   var COMPACT_QUERY = '(max-width: 1100px)';
   var NARROW_QUERY = '(max-width: 700px), (max-width: 950px) and (max-height: 500px)';
+  // Every button of this file. The class is one of the shared looks in shell.css; DESIGN.md says when to use each.
+  function makeButton(look, words) {
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = look;
+    if (words) { button.textContent = words; }
+    return button;
+  }
   var dirty = new Set();
   var net = document.getElementById('net');
   var say = function (t) { net.textContent = t; };
@@ -79,9 +87,8 @@
         // sections without one keep their positional view-N id.
         var id = group.dataset.productTabs + '-' + (section.dataset.panelId || 'view-' + i);
         var summary = section.querySelector('summary');
-        var button = document.createElement('button');
+        var button = makeButton('product-tab');
         var panel = document.createElement('div');
-        button.type = 'button';
         button.id = id + '-tab';
         var label = summary.textContent;
         var text = document.createElement('span');
@@ -159,11 +166,9 @@
     button.title = label;
   }
   function stripButton(label, glyph, controls) {
-    var button = document.createElement('button');
+    var button = makeButton('strip-button');
     var text = document.createElement('span');
-    button.type = 'button';
     railIcon(button, glyph);
-    button.classList.add('strip-button');
     text.textContent = label;
     button.append(text);
     button.setAttribute('aria-controls', controls);
@@ -215,8 +220,7 @@
     function closeTools() { panels.forEach(function (panel) { if (!panel.hidden) { setTool(panel, false, false); } }); }
     panels.forEach(function (panel) {
       var button = strip.querySelector('[aria-controls="' + panel.id + '"]');
-      var close = document.createElement('button');
-      close.type = 'button';
+      var close = makeButton('close-button');
       railIcon(close, railGlyphs.panelRight);
       railLabel(close, 'Close ' + panel.getAttribute('aria-label'));
       panel.querySelector('.product-panel-heading').append(close);
@@ -271,8 +275,8 @@
         if (setup && grid.dataset.workspaceName) { heading.textContent = grid.dataset.workspaceName; }
         var title = document.createElement('div');
         var body = document.createElement('div');
-        var toggle = document.createElement('button');
-        var opener = document.createElement('button');
+        var toggle = makeButton('close-button');
+        var opener = makeButton('product-panel-open');
         var group = panel.querySelector('[data-product-tabs]') || panel;
         var tabs = Array.from(group.querySelectorAll('[role="tab"]'));
         if (!tabs.length) { return; }
@@ -286,7 +290,6 @@
         body.id = group.dataset.productTabs + '-body';
         body.append(...Array.from(panel.children).filter(function (child) { return child !== heading; }));
         title.className = 'product-panel-heading';
-        toggle.type = 'button';
         railIcon(toggle, setup ? railGlyphs.panel : railGlyphs.panelRight);
         railLabel(toggle, 'Close ' + name);
         toggle.setAttribute('aria-controls', body.id);
@@ -313,8 +316,7 @@
           strip.className = 'product-strip';
           strip.setAttribute('role', 'group');
           strip.setAttribute('aria-label', name);
-          var expand = document.createElement('button');
-          expand.type = 'button';
+          var expand = makeButton('strip-toggle');
           railIcon(expand, railGlyphs.panel);
           railLabel(expand, 'Open ' + name);
           expand.setAttribute('aria-controls', body.id);
@@ -331,8 +333,6 @@
           });
           if (toolStrip) { toolStrip.sync(); }
         }
-        opener.type = 'button';
-        opener.className = 'product-panel-open';
         // The opener shows only on a phone, where the header has room for one short word.
         opener.textContent = panel.dataset.shortName || name;
         opener.setAttribute('aria-controls', body.id);
@@ -645,7 +645,7 @@
     function listFiles(index) {
       fileList.replaceChildren();
       Array.from(files.files).forEach(function (file, position) {
-        var button = document.createElement('button');
+        var button = makeButton('row');
         var item = document.createElement('li');
         var label = document.createElement('span');
         var name = document.createElement('span');
@@ -654,8 +654,6 @@
         var kind = mime.startsWith('image/') ? 'Image' : mime.startsWith('audio/') ? 'Sound' : /csv|spreadsheet|excel/.test(mime) ? 'Table' : 'Document';
         var icon = drawIcon(railGlyphs[kind]);
         icon.setAttribute('class', 'icon');
-        button.type = 'button';
-        button.className = 'row';
         label.className = 'grow';
         name.textContent = file.name;
         type.textContent = file.type || 'Unknown type';
@@ -836,17 +834,15 @@
       });
       var actions = document.createElement('div');
       actions.className = 'product-actions';
-      function choice(label, run) {
-        var button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = label;
+      function choice(look, label, run) {
+        var button = makeButton(look, label);
         button.addEventListener('click', function () { dialog.close(); run(); });
         actions.append(button);
       }
       var keep = mine || others[0];
-      choice('Continue \u201c' + keep.name + '\u201d', function () { switchApp(keep.path, true); });
-      choice('Start new', function () { agreedToLeave = true; location.assign(path); });
-      choice('Cancel', function () {});
+      choice('main-button', 'Continue \u201c' + keep.name + '\u201d', function () { switchApp(keep.path, true); });
+      choice('danger-button', 'Start new', function () { agreedToLeave = true; location.assign(path); });
+      choice('quiet-button', 'Cancel', function () {});
       dialog.append(actions);
       dialog.addEventListener('close', function () { dialog.remove(); });
       document.body.append(dialog);

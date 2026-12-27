@@ -285,16 +285,21 @@ export function mountTranscripts(page, wanted) {
   let known = [];
   let poll;
 
-  function button(label, name, action) {
-    const node = element('button', label);
+  // Every button of this file. The class is one of the shared looks in shell.css; DESIGN.md says when to use each.
+  function makeButton(look, words) {
+    const node = element('button', words);
     node.type = 'button';
+    node.className = look;
+    return node;
+  }
+  function button(look, label, name, action) {
+    const node = makeButton(look, label);
     node.setAttribute('aria-label', label + ', ' + name);
     node.addEventListener('click', () => action(node));
     return node;
   }
   function iconButton(glyph, label, name, action) {
-    const node = button('', name, action);
-    node.className = 'icon-button';
+    const node = button('icon-button', '', name, action);
     node.title = label;
     node.setAttribute('aria-label', label + ', ' + name);
     node.append(icon(glyph));
@@ -317,13 +322,13 @@ export function mountTranscripts(page, wanted) {
     return iconButton('bin', 'Delete', when, (asked) => {
       const before = [...place.childNodes];
       const question = element('p', 'Delete the audio and the transcript for good?');
-      const yes = button('Delete now', when, async () => {
+      const yes = button('danger-button', 'Delete now', when, async () => {
         if (!await change(item.id, '', 'DELETE', status)) return;
         if (done) done();
         listStatus.textContent = 'Recording deleted.';
         listStatus.focus();
       });
-      const no = button('Keep', when, () => { place.replaceChildren(...before); asked.focus(); });
+      const no = button('soft-button', 'Keep', when, () => { place.replaceChildren(...before); asked.focus(); });
       const answer = element('div');
       answer.className = 'product-actions';
       answer.append(yes, no);
@@ -366,9 +371,7 @@ export function mountTranscripts(page, wanted) {
     const name = cell('name', item.transcript ? '' : when);
     name.scope = 'row';
     if (item.transcript) {
-      const open = element('button', when);
-      open.type = 'button';
-      open.className = 'link-button';
+      const open = makeButton('link-button', when);
       open.dataset.open = item.id;
       open.setAttribute('aria-label', 'Open, ' + when);
       open.addEventListener('click', () => showTranscript(item.id, open));
@@ -438,9 +441,7 @@ export function mountTranscripts(page, wanted) {
       title.tabIndex = -1;
       heading.append(title);
       if (item?.duration_ms) heading.append(element('p', timestamp(item.duration_ms)));
-      const close = element('button');
-      close.type = 'button';
-      close.className = 'quiet';
+      const close = makeButton('quiet-button');
       close.append(icon('back'), 'Recordings');
       const body = element('div');
       body.className = 'product-preview-content';
@@ -473,8 +474,7 @@ export function mountTranscripts(page, wanted) {
       };
       segments.forEach(([, offset], index) => {
         const item = element('li');
-        const cue = element('button', timestamp(offset));
-        cue.type = 'button';
+        const cue = makeButton('cue-button', timestamp(offset));
         cue.setAttribute('aria-label', 'Play from ' + timestamp(offset));
         cue.addEventListener('click', () => select(index, true));
         item.append(cue);
@@ -547,9 +547,7 @@ export function mountTranscripts(page, wanted) {
       for (const [id, text] of hits) {
         const item = element('li');
         const found = known.find((one) => one.id === id);
-        const open = element('button', found ? date(found) : 'Open transcript');
-        open.type = 'button';
-        open.className = 'link-button';
+        const open = makeButton('link-button', found ? date(found) : 'Open transcript');
         open.addEventListener('click', () => showTranscript(id, open));
         item.append(open, element('p', text));
         results.append(item);

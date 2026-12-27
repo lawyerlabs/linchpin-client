@@ -8,11 +8,11 @@
   <fieldset id="sign-editor" data-product-tabs="sign-workspace" aria-label="Sign workspace views">
     <details open data-product-tab><summary>Request</summary>
     <section>
-      <div class="sign-form-group">
+      <div class="field">
         <label for="sign-pkg-title">Title</label>
         <input type="text" id="sign-pkg-title" maxlength="255">
       </div>
-      <div class="sign-form-group">
+      <div class="field">
         <label for="sign-pkg-message">Message to recipients (optional)</label>
         <textarea id="sign-pkg-message" maxlength="5000" rows="3"></textarea>
       </div>
@@ -20,20 +20,20 @@
     <section aria-labelledby="sign-recip-h">
       <h3 id="sign-recip-h" class="section-name">Recipients</h3>
       <ol id="sign-recip-list" class="rows" aria-label="Recipients in signing order"></ol>
-      <button type="button" id="sign-recip-open" class="add-button"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg>Add recipient</button>
+      <button type="button" id="sign-recip-open" class="quiet-button"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg>Add recipient</button>
       <div id="sign-recip-form" role="group" aria-label="New recipient" hidden>
-        <div class="sign-form-group">
+        <div class="field">
           <label for="sign-recip-name">Name</label>
           <input type="text" id="sign-recip-name" autocomplete="off">
         </div>
-        <div class="sign-form-group">
+        <div class="field">
           <label for="sign-recip-email">Email</label>
           <input type="email" id="sign-recip-email" autocomplete="off">
         </div>
         <p id="sign-recip-error" class="sign-error" hidden></p>
-        <p class="product-actions"><button type="button" id="sign-recip-add">Add</button> <button type="button" id="sign-recip-cancel" class="quiet">Cancel</button></p>
+        <p class="product-actions"><button type="button" class="soft-button" id="sign-recip-add">Add</button> <button type="button" id="sign-recip-cancel" class="quiet-button">Cancel</button></p>
       </div>
-      <div class="sign-form-group">
+      <div class="field">
         <label for="sign-pkg-order">Signing order</label>
         <select id="sign-pkg-order"><option value="parallel">All at once (parallel)</option><option value="sequential">One at a time (sequential)</option></select>
       </div>
@@ -42,10 +42,10 @@
     <details data-product-tab><summary>Document</summary>
     <nav id="sign-thumbnails" class="preview-navigator" aria-label="Page navigator" hidden>
       <p>Select a page to show its thumbnail. Use Previous and Next to reach other pages.</p>
-      <button type="button" id="sign-thumb-prev">Previous page</button>
+      <button type="button" class="soft-button" id="sign-thumb-prev">Previous page</button>
       <strong id="sign-thumb-label"></strong>
       <div id="sign-page-list"></div>
-      <button type="button" id="sign-thumb-next">Next page</button>
+      <button type="button" class="soft-button" id="sign-thumb-next">Next page</button>
     </nav>
     <p>Save draft keeps this request on your firm's server. It is not stored on this device. Find it again in Drafts.</p>
     </details>
@@ -57,11 +57,11 @@
     <div class="task-head">
     <header class="product-taskbar"><div><h1 id="sign-task-title">Untitled request</h1><p id="sign-task-meta">Draft request</p></div>
       <div class="product-actions">
-        <button type="button" id="sign-delete" hidden>Delete saved draft</button>
-        <button type="button" id="sign-save">Save draft</button>
-        <button type="button" id="sign-review"><span class="long-name">Save and review</span><span class="short-name">Review</span></button>
-        <button type="button" id="sign-edit" hidden>Edit request</button>
-        <button type="button" id="sign-send" hidden>Send</button>
+        <button type="button" class="danger-button" id="sign-delete" hidden>Delete saved draft</button>
+        <button type="button" class="soft-button" id="sign-save">Save draft</button>
+        <button type="button" class="main-button" id="sign-review"><span class="long-name">Save and review</span><span class="short-name">Review</span></button>
+        <button type="button" class="soft-button" id="sign-edit" hidden>Edit request</button>
+        <button type="button" class="main-button" id="sign-send" hidden>Send</button>
       </div>
     </header>
     </div>
@@ -75,18 +75,18 @@
     <section id="sign-unopened" hidden aria-labelledby="sign-unopened-h">
       <h2 id="sign-unopened-h">This draft is not open</h2>
       <p id="sign-unopened-reason"></p>
-      <p class="product-actions"><button type="button" id="sign-reopen">Try again</button> <a href="/app/sign/drafts">Go to Drafts</a></p>
+      <p class="product-actions"><button type="button" class="soft-button" id="sign-reopen">Try again</button> <a href="/app/sign/drafts">Go to Drafts</a></p>
     </section>
     <label class="sign-drop-zone" for="sign-file" data-sign-drop aria-label="PDF drop zone">
       <span><span id="sign-drop-replace" hidden>Replace this PDF: </span>Drop a PDF here, or <span class="sign-drop-link">browse</span></span>
       <input type="file" id="sign-file" accept="application/pdf,.pdf" class="visually-hidden">
     </label>
     <p id="sign-mail-state" role="status" aria-live="polite"></p>
-    <button type="button" id="sign-check" hidden>Check status</button>
-    <button type="button" id="sign-invitations" hidden>Send pending invitations</button>
+    <button type="button" class="soft-button" id="sign-check" hidden>Check status</button>
+    <button type="button" class="soft-button" id="sign-invitations" hidden>Send pending invitations</button>
     <p id="sign-lifecycle" role="status" aria-live="polite"></p>
-    <button type="button" id="sign-invite-again" hidden>Send refused invitations again</button>
-    <button type="button" id="sign-copy-resend" hidden>Send completed copy again</button>
+    <button type="button" class="soft-button" id="sign-invite-again" hidden>Send refused invitations again</button>
+    <button type="button" class="soft-button" id="sign-copy-resend" hidden>Send completed copy again</button>
     <p id="sign-empty-instruction">Select a PDF to view its pages and place fields.</p>
     <section id="sign-viewer" hidden aria-labelledby="sign-page-label" tabindex="-1">
       <p class="sign-pager"><button type="button" id="sign-prev" class="icon-button" aria-label="Previous page" title="Previous page"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M14 6l-6 6 6 6"></path></svg></button> <span id="sign-page-numbers" role="group" aria-label="Pages"></span> <span id="sign-page-label"></span> <button type="button" id="sign-next" class="icon-button" aria-label="Next page" title="Next page"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M10 6l6 6-6 6"></path></svg></button></p>
@@ -96,7 +96,7 @@
   <section class="product-panel product-tools" data-short-name="Fields" aria-label="Tools" data-product-tabs="sign-tools"><h2>Tools</h2>
   <details open data-product-tab><summary>Fields</summary>
   <fieldset id="sign-field-editor"><legend class="visually-hidden">Field placement</legend>
-    <div class="sign-form-group">
+    <div class="field">
       <label for="sign-field-recip">Recipient of new fields</label>
       <select id="sign-field-recip"></select>
     </div>
@@ -109,11 +109,11 @@
     <p class="muted">You can also click the page. That adds one more field of the last type.</p>
     <section id="sign-selected" aria-labelledby="sign-selected-h" hidden>
       <div class="section-head"><h3 id="sign-selected-h" class="section-name">Selected field</h3><button type="button" id="sign-field-delete" class="icon-button" aria-label="Delete selected field" title="Delete selected field"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"></path></svg></button></div>
-      <div class="sign-form-group">
+      <div class="field">
         <label for="sign-field-kind">Type</label>
         <select id="sign-field-kind"><option value="signature">Signature</option><option value="initials">Initials</option><option value="date">Date</option></select>
       </div>
-      <div class="sign-form-group">
+      <div class="field">
         <label for="sign-selected-recip">Recipient</label>
         <select id="sign-selected-recip"></select>
       </div>
@@ -123,5 +123,5 @@
   <!-- plugins -->
   </section></div>
 </section>
-<p id="sign-status" role="status" aria-live="polite"></p>
+<p id="sign-status" class="message" role="status" aria-live="polite"></p>
 <script type="module" src="/app/sign/boot.js"></script>

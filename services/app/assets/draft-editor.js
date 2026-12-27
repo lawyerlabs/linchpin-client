@@ -251,6 +251,7 @@ async function outline() {
     const button = document.createElement('button');
     item.dataset.level = String(heading.level);
     button.type = 'button';
+    button.className = 'row';
     button.textContent = heading.words;
     item.append(button);
     return item;

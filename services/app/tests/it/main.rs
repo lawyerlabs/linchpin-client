@@ -1896,6 +1896,15 @@ async fn licence_routes_need_session_and_same_origin() {
     assert!(plan.applied.lock().unwrap().is_empty());
 }
 
+/// The page has a message of this tone that starts with these words. A `bad` or `warn` message interrupts.
+fn message(body: &str, tone: &str, words: &str) -> bool {
+    let role = if matches!(tone, "bad" | "warn") { "alert" } else { "status" };
+    body.split("class=\"message\"").skip(1).any(|part| {
+        part.starts_with(&format!(" data-tone=\"{tone}\" role=\"{role}\""))
+            && part.split_once("</svg><div>").is_some_and(|(_, text)| text.starts_with(words))
+    })
+}
+
 #[tokio::test]
 async fn licence_admin_page_has_labelled_controls_and_fingerprint() {
     let cookie = format!("__Host-auth-session={SESSION}");
@@ -1903,8 +1912,8 @@ async fn licence_admin_page_has_labelled_controls_and_fingerprint() {
     let (_, body) = send(lic_state(StubLicence::ok(), StubPlanLicence::new(false)), r).await;
     assert!(body.contains("aabbccdd11223344"));
     assert!(body.contains("<label for=\"licence-code\">Licence code</label>") && body.contains("id=\"licence-code\""));
-    assert!(body.contains("<button type=\"submit\">Activate licence</button>"));
-    assert!(body.contains("<button type=\"submit\">Check for licence</button>"));
+    assert!(body.contains(">Activate licence</button>"));
+    assert!(body.contains(">Check for licence</button>"));
     // The status region appears after an operation.
     let (_, after) = send(lic_state(StubLicence::ok(), StubPlanLicence::new(false)), form_post("/app/admin/licence/check", "")).await;
     assert!(after.contains("role=\"status\""));
@@ -2454,7 +2463,7 @@ mod firm_name {
         let (store, dir) = store();
         std::fs::write(dir.join("firm-settings.bin"), b"not a record").unwrap();
         let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
-        assert!(body.contains("<p class=\"error\">Firm name unavailable</p>"));
+        assert!(message(&body, "bad", "Firm name unavailable"));
         assert!(!body.contains("Firm name not set"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -4781,7 +4790,7 @@ async fn plan_page_shows_a_sign_error_only_where_sign_is_set_up() {
     let (_, body) = send(without.clone(), get()).await;
     let sign = sign_section(&body);
     assert!(sign.contains("Sign is not set up on this server."), "{sign}");
-    assert!(!sign.contains("class=\"error\"") && !sign.contains("<form"), "{sign}");
+    assert!(!sign.contains("data-tone=\"bad\"") && !sign.contains("<form"), "{sign}");
     assert!(body.contains("<details><summary>Advanced</summary><form method=\"post\" action=\"/app/admin/share/activate\""), "Share keeps its form");
     assert!(body.contains("2 of 5 used this month"), "{body}");
 
@@ -4794,7 +4803,7 @@ async fn plan_page_shows_a_sign_error_only_where_sign_is_set_up() {
     with.licence = None;
     let (_, body) = send(with, get()).await;
     let sign = sign_section(&body);
-    assert!(sign.contains("<p class=\"error\">Sign plan service is unavailable."), "{sign}");
+    assert!(message(sign, "bad", "Sign plan service is unavailable."), "{sign}");
     assert!(sign.contains("action=\"/app/admin/sign/activate\""), "{sign}");
 
     // A licence that Share accepts is a success, although there is no Sign to accept it.

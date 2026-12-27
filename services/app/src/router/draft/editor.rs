@@ -5,10 +5,11 @@
 //! in to the same browser gets nothing from an open tab.
 
 use super::super::plugin_pages::Client;
+use super::super::ui::{Button, ENTER};
 use super::super::{AppState, AuthError, api_error, exact_origin, host_ok, html_escape, media_type_is, misdirected, page, session_cookie};
 use super::form::{self, Entered, Step, View};
 use super::research::{self, Source, sources};
-use super::{Draft, ENTER, EXPIRED, Fail, Page, Staff, Stop, access, call, call_raw, delegate, hidden, titled, valid_id, when};
+use super::{Draft, EXPIRED, Fail, Page, Staff, Stop, access, call, call_raw, delegate, hidden, titled, valid_id, when};
 use crate::draft::DraftState;
 use axum::{
     Form,
@@ -154,12 +155,23 @@ fn versions(versions: &[u64], saved: &[Option<String>], read_only: bool) -> Stri
             let restore = if read_only {
                 String::new()
             } else {
-                format!(" <button type=\"button\" data-draft-restore=\"{version}\" aria-label=\"Restore version {version}\">Restore</button>")
+                format!(
+                    " {restore_2}",
+                    restore_2 = Button::soft("Restore").attr("data-draft-restore", &version.to_string()).named(&format!("Restore version {version}"))
+                )
             };
             format!(
                 "<li><strong>Version {version}</strong><br>{saved}<p class=\"draft-actions\">\
-                 <button type=\"submit\" class=\"draft-step\" form=\"draft-version\" name=\"version\" value=\"{version}\" aria-label=\"View version {version}\">View</button> \
-                 <button type=\"submit\" class=\"draft-step\" form=\"draft-word\" name=\"version\" value=\"{version}\" aria-label=\"Download version {version}\">Download</button>{restore}</p></li>"
+                 {view} \
+                 {download}{restore}</p></li>",
+                view = Button::soft("View")
+                    .sends("version", &version.to_string())
+                    .attr("form", "draft-version")
+                    .named(&format!("View version {version}")),
+                download = Button::soft("Download")
+                    .sends("version", &version.to_string())
+                    .attr("form", "draft-word")
+                    .named(&format!("Download version {version}"))
             )
         })
         .collect();
@@ -183,22 +195,31 @@ fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>, researc
     let edit = if read_only {
         String::new()
     } else {
-        "<button type=\"button\" id=\"draft-apply\" disabled>Apply details</button> <button type=\"button\" id=\"draft-save\" disabled>Save</button>"
-            .to_owned()
+        format!(
+            "{apply_details} {save}",
+            apply_details = Button::main("Apply details").id("draft-apply").disabled(true),
+            save = Button::soft("Save").id("draft-save").disabled(true)
+        )
     };
     // An earlier version has its own download, and only a current revision goes to Share.
     let files = if version.is_some() {
-        format!("<button type=\"submit\" class=\"draft-step\" form=\"draft-word\" name=\"version\" value=\"{number}\">Download Word</button>")
+        Button::soft("Download Word").sends("version", &number.to_string()).attr("form", "draft-word").to_string()
     } else {
         let share = if staff.active {
-            "<button type=\"button\" data-draft-export=\"share_word\">Open Word in Share</button><button type=\"button\" data-draft-export=\"share_pdf\">Open PDF in Share</button>"
+            format!(
+                "{open_word_in_share}{open_pdf_in_share}",
+                open_word_in_share = Button::soft("Open Word in Share").attr("data-draft-export", "share_word"),
+                open_pdf_in_share = Button::soft("Open PDF in Share").attr("data-draft-export", "share_pdf")
+            )
         } else {
-            ""
+            String::new()
         };
         format!(
             "<details class=\"draft-menu\"><summary>Download or share</summary><div>\
-             <button type=\"submit\" class=\"draft-step\" form=\"draft-word\" data-draft-export=\"word\">Download Word</button>\
-             <button type=\"button\" data-draft-export=\"pdf\">Download PDF</button>{share}</div></details>"
+             {download_word}\
+             {download_pdf}{share}</div></details>",
+            download_word = Button::soft("Download Word").submit().attr("form", "draft-word").attr("data-draft-export", "word"),
+            download_pdf = Button::soft("Download PDF").attr("data-draft-export", "pdf")
         )
     };
     let main = format!(
@@ -210,7 +231,7 @@ fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>, researc
          <p>Your session ended. Your work is not saved. It is still in this tab. Do not close the tab.</p>\
          <p><a href=\"/login?next=/app/draft\" target=\"_blank\" rel=\"noopener\">Sign in on a new tab</a></p>\
          <p>Then come back here. Sign in as the same person.</p>\
-         <p><button type=\"button\" id=\"draft-unlock\">I signed in</button></p><p id=\"draft-locked-state\" role=\"status\"></p></section>\
+         <p>{i_signed_in}</p><p id=\"draft-locked-state\" role=\"status\"></p></section>\
          <form id=\"draft-fields\" autocomplete=\"off\" novalidate>{ENTER}{id_field}{template_field}{template_version_field}\
          <div class=\"product-grid\" data-workspace-name=\"Workspace\">\
          <section class=\"product-panel product-workspace\" data-panel-name=\"Workspace\" aria-label=\"Workspace\" data-product-tabs=\"draft-workspace\"><h2>Workspace</h2>\
@@ -220,20 +241,20 @@ fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>, researc
          <section class=\"product-preview\" aria-label=\"Document\">\
          <header class=\"product-taskbar\"><div><h1>{title}</h1><p>{kind}{incomplete}</p><p id=\"draft-state\" role=\"status\">{state}</p>\
          <p class=\"draft-keys\">Keyboard: F6 goes from the document to the panels. Shift+F6 goes to these buttons.</p></div><div class=\"draft-actions\">{edit}{files}</div></header>\
-         <div id=\"draft-message\" class=\"draft-message\" role=\"alert\" tabindex=\"-1\" hidden></div>\
-         <div id=\"draft-unapplied\" class=\"draft-message\" hidden><p><strong>You changed details that are not in the document yet.</strong> Apply puts them in. It also clears the Undo history.</p>\
+         <div id=\"draft-message\" class=\"message\" data-tone=\"warn\" role=\"alert\" tabindex=\"-1\" hidden></div>\
+         <div id=\"draft-unapplied\" class=\"message\" data-tone=\"warn\" hidden><p><strong>You changed details that are not in the document yet.</strong> Apply puts them in. It also clears the Undo history.</p>\
          <p>Apply does not correct text that you wrote or changed. Check the names and dates in that text.</p>\
-         <p><button type=\"button\" id=\"draft-discard\">Undo the changes to the details</button></p></div>\
-         <div id=\"draft-check\" class=\"draft-message\" role=\"group\" aria-labelledby=\"draft-check-h\" tabindex=\"-1\" hidden>\
+         <p>{undo_the_changes_to_the_deta}</p></div>\
+         <div id=\"draft-check\" class=\"message\" data-tone=\"warn\" role=\"group\" aria-labelledby=\"draft-check-h\" tabindex=\"-1\" hidden>\
          <p id=\"draft-check-h\"><strong>Check these paragraphs. They can have an old value.</strong> You changed these details, but Apply could not change them in the text. The paragraph is not connected to the detail any more.</p>\
          <ul id=\"draft-check-list\"></ul><p>Read each paragraph and correct the text yourself.</p>\
-         <p><button type=\"button\" id=\"draft-checked\">I checked the paragraphs</button></p></div>\
-         <div id=\"draft-conflict\" class=\"draft-message\" role=\"group\" aria-labelledby=\"draft-conflict-h\" hidden>\
+         <p>{i_checked_the_paragraphs}</p></div>\
+         <div id=\"draft-conflict\" class=\"message\" data-tone=\"warn\" role=\"group\" aria-labelledby=\"draft-conflict-h\" hidden>\
          <p id=\"draft-conflict-h\"><strong>There is a newer version of this document.</strong> Someone saved it in another tab or on another device. Your changes are not saved.</p>\
          <p>A new document keeps your text. It does not keep details that you did not apply.</p>\
-         <p><button type=\"button\" id=\"draft-copy\">Save my text as a new document</button> <button type=\"button\" id=\"draft-newer\">Open the newer version and lose my changes</button></p></div>\
-         <div id=\"draft-failed\" class=\"draft-message\" hidden><p><strong>The editor could not start.</strong> Your document is safe. You can still download the Word file and change the details.</p></div>\
-         <noscript><div class=\"draft-message\"><p>The editor needs JavaScript and WebAssembly. You can still download the Word file.</p></div></noscript>\
+         <p>{save_my_text_as_a_new_docume} {open_the_newer_version_and_l}</p></div>\
+         <div id=\"draft-failed\" class=\"message\" data-tone=\"warn\" hidden><p><strong>The editor could not start.</strong> Your document is safe. You can still download the Word file and change the details.</p></div>\
+         <noscript><div class=\"message\" data-tone=\"warn\"><p>The editor needs JavaScript and WebAssembly. You can still download the Word file.</p></div></noscript>\
          <div id=\"draft-canvas\"><p id=\"draft-loading\">Loading the editor. The first time can take a minute.</p><canvas id=\"wordcraft_canvas\" data-host=\"page\"></canvas></div></section>\
          <section class=\"product-panel product-tools\" data-panel-name=\"Document details\" data-short-name=\"Details\" aria-label=\"Document details\" data-product-tabs=\"draft-tools\"><h2>Document details</h2>\
          <details open data-product-tab><summary>Details</summary><div id=\"draft-details\">{details}</div><div id=\"draft-sources\">{sources}</div></details>\
@@ -261,6 +282,11 @@ fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>, researc
             " <strong id=\"draft-incomplete\" hidden>Incomplete</strong>"
         },
         state = html_escape(&state),
+        i_signed_in = Button::main("I signed in").id("draft-unlock"),
+        undo_the_changes_to_the_deta = Button::soft("Undo the changes to the details").id("draft-discard"),
+        i_checked_the_paragraphs = Button::soft("I checked the paragraphs").id("draft-checked"),
+        save_my_text_as_a_new_docume = Button::soft("Save my text as a new document").id("draft-copy"),
+        open_the_newer_version_and_l = Button::danger("Open the newer version and lose my changes").id("draft-newer")
     );
     page(StatusCode::OK, "Draft", "draft-item", &staff.shell, &main)
 }

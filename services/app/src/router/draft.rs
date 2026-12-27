@@ -10,7 +10,7 @@ mod research;
 
 use super::icons::{Icon, Tone, state_html};
 use super::plugin_pages::Client;
-use super::ui::{Column, table};
+use super::ui::{Button, Column, ENTER, Message, empty, field, table};
 use super::{
     AppState, AuthError, Shell, confirm, disconnected, exact_origin, gate, host_ok, html_escape, misdirected, missing, page, session_cookie,
     session_tag, signed_out,
@@ -385,11 +385,11 @@ impl Staff {
 }
 
 fn alert(words: &str) -> String {
-    format!("<p class=\"error\" role=\"alert\">{}</p>", html_escape(words))
+    Message::bad(&html_escape(words)).to_string()
 }
 
 fn note(words: &str) -> String {
-    format!("<p role=\"status\"><strong>{}</strong></p>", html_escape(words))
+    Message::good(&html_escape(words)).to_string()
 }
 
 fn hidden(name: &str, value: &str) -> String {
@@ -399,10 +399,8 @@ fn hidden(name: &str, value: &str) -> String {
 /// A form with one button.
 fn button(action: &str, fields: &[(&str, &str)], words: &str, about: &str) -> String {
     let fields: String = fields.iter().map(|(name, value)| hidden(name, value)).collect();
-    format!(
-        "<form method=\"post\" action=\"{action}\">{fields}<button type=\"submit\" class=\"draft-step\" aria-label=\"{words}: {}\">{words}</button></form>",
-        html_escape(about)
-    )
+    let button = if words == "Delete" { Button::danger(words) } else { Button::soft(words) };
+    format!("<form method=\"post\" action=\"{action}\">{fields}{}</form>", button.submit().named(&format!("{words}: {about}")))
 }
 
 fn when(time: &str) -> String {
@@ -519,7 +517,8 @@ async fn start_page(staff: &Staff, owner: &str, said: &str) -> Page {
             .collect();
         main += &format!(
             "<form method=\"post\" action=\"{HOME}\" class=\"list-filter\"><p><label for=\"draft-owner\">Whose documents</label>\
-             <select id=\"draft-owner\" name=\"owner\">{options}</select></p><p><button type=\"submit\">Show</button></p></form>"
+             <select id=\"draft-owner\" name=\"owner\">{options}</select></p><p>{show}</p></form>",
+            show = Button::soft("Show").submit()
         );
     }
     if documents.unavailable + proceedings.unavailable > 0 {
@@ -535,12 +534,15 @@ async fn start_page(staff: &Staff, owner: &str, said: &str) -> Page {
     main += "<section class=\"draft-section\" aria-labelledby=\"h-draft-proceedings\"><h2 id=\"h-draft-proceedings\">Saved proceedings</h2>";
     if staff.active {
         main += &format!(
-            "<form method=\"post\" action=\"/app/draft/proceeding\">{}<p><button type=\"submit\">New proceeding</button></p></form>",
-            hidden("owner", owner)
+            "<form method=\"post\" action=\"/app/draft/proceeding\">{}<p>{new_proceeding}</p></form>",
+            hidden("owner", owner),
+            new_proceeding = Button::soft("New proceeding").submit()
         );
     }
     if proceedings_now.is_empty() {
-        main += "<p>There are no saved proceedings. A proceeding holds the court, the parties and the lawyers. You can use it for more than one document.</p>";
+        main += &empty(
+            "There are no saved proceedings. A proceeding holds the court, the parties and the lawyers. You can use it for more than one document.",
+        );
     } else {
         let rows = proceedings_now.iter().map(|p| {
             vec![
@@ -557,7 +559,7 @@ async fn start_page(staff: &Staff, owner: &str, said: &str) -> Page {
     }
     main += "</section><section class=\"draft-section\" aria-labelledby=\"h-draft-documents\"><h2 id=\"h-draft-documents\">Documents</h2>";
     if documents_now.is_empty() {
-        main += "<p>There are no documents.</p>";
+        main += &empty("There are no documents.");
     } else {
         let rows = documents_now.iter().map(|d| {
             let name = d.name(&staff.draft);
@@ -655,15 +657,13 @@ fn new_document_section(staff: &Staff, owner: &str, proceedings: &[Proceeding], 
         "{heading}<form method=\"post\" action=\"/app/draft/new\" class=\"list-filter\">{}\
          <p><label for=\"draft-proceeding\">Proceeding</label><select id=\"draft-proceeding\" name=\"proceeding\">{options}</select></p>\
          <p><label for=\"draft-template\">Document</label><select id=\"draft-template\" name=\"template\">{kinds}</select></p>\
-         <p><button type=\"submit\" name=\"do\" value=\"continue\">Continue</button></p></form></section>",
-        hidden("owner", owner)
+         <p>{continue}</p></form></section>",
+        hidden("owner", owner),
+        continue = Button::main("Continue").sends("do", "continue")
     )
 }
 
 // ── proceedings ──────────────────────────────────────────────────────────────
-
-/// The first button of a form is the one that Enter presses, so it must not remove a row.
-const ENTER: &str = "<button type=\"submit\" name=\"do\" value=\"refresh\" class=\"visually-hidden\" tabindex=\"-1\" aria-hidden=\"true\">Update</button><input type=\"hidden\" name=\"focus\" value=\"\">";
 
 const FORM_SCRIPT: &str = "<script type=\"module\" src=\"/app/draft/form.js\"></script>";
 
@@ -692,9 +692,13 @@ fn proceeding_page(
     let change =
         if form.saved.is_some() { "<p>A change here affects new documents only. Documents that you have keep their values.</p>" } else { "" };
     let actions = if staff.active {
-        "<p class=\"draft-buttons\"><button type=\"submit\" name=\"do\" value=\"save\">Save proceeding</button> \
-         <button type=\"submit\" class=\"draft-step\" name=\"do\" value=\"start\">Save and start a document</button> <a href=\"/app/draft\">Cancel</a></p>\
-         <p class=\"muted\">You can save a proceeding that is not complete.</p>"
+        &format!(
+            "<p class=\"draft-buttons\">{save_proceeding} \
+         {save_and_start_a_document} <a href=\"/app/draft\">Cancel</a></p>\
+         <p class=\"muted\">You can save a proceeding that is not complete.</p>",
+            save_proceeding = Button::main("Save proceeding").sends("do", "save"),
+            save_and_start_a_document = Button::soft("Save and start a document").sends("do", "start")
+        )
     } else {
         "<p><a href=\"/app/draft\">Back to Draft</a></p>"
     };
@@ -721,9 +725,11 @@ fn lawyers(staff: &Staff) -> String {
             .to_owned();
     }
     let options: String = saved.iter().map(|l| format!("<option value=\"{}\">{}</option>", html_escape(&l.id), html_escape(&l.name))).collect();
-    format!(
-        "<div class=\"draft-field\"><label for=\"draft-lawyer\">Use a lawyer from Settings</label><select id=\"draft-lawyer\" name=\"lawyer\">{options}</select><br>\
-         <button type=\"submit\" class=\"draft-step\" name=\"do\" value=\"lawyer\">Fill in the lawyer</button></div>"
+    field(
+        "draft-lawyer",
+        "Use a lawyer from Settings",
+        &format!("<select id=\"draft-lawyer\" name=\"lawyer\">{options}</select>"),
+        &Button::soft("Fill in the lawyer").sends("do", "lawyer").to_string(),
     )
 }
 
@@ -934,18 +940,21 @@ async fn new_document(State(s): State<AppState>, headers: HeaderMap, Form(pairs)
     let fields = format!("{}{}", view.details(), view.paragraphs());
     let edit = |status: StatusCode| {
         let body = format!(
-            "{fields}<p class=\"draft-buttons\"><button type=\"submit\" name=\"do\" value=\"review\">Review</button> <a href=\"{HOME}\">Cancel</a></p>\
-             <p class=\"muted\">You can create a document that is not complete, and add the values later.</p>"
+            "{fields}<p class=\"draft-buttons\">{review} <a href=\"{HOME}\">Cancel</a></p>\
+             <p class=\"muted\">You can create a document that is not complete, and add the values later.</p>",
+            review = Button::main("Review").sends("do", "review")
         );
         respond(status, &form::problem_summary(contract, Some(template), &checked.problems), &body)
     };
     let review = |status: StatusCode, said: &str| {
         let body = format!(
             "<h2>Review</h2>{}{}<div hidden>{fields}</div>\
-             <p class=\"draft-buttons\"><button type=\"submit\" name=\"do\" value=\"create\">Create document</button> \
-             <button type=\"submit\" class=\"draft-step\" name=\"do\" value=\"change\">Change</button></p>",
+             <p class=\"draft-buttons\">{create_document} \
+             {change}</p>",
             view.missing(),
-            view.review()
+            view.review(),
+            create_document = Button::main("Create document").sends("do", "create"),
+            change = Button::soft("Change").sends("do", "change")
         );
         respond(status, said, &body)
     };

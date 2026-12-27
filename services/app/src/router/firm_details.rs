@@ -1,5 +1,6 @@
 //! Firm address and lawyer roster on the Firm details page. Server-rendered, no JavaScript.
 
+use super::ui::{Button, Message, empty, field};
 use super::{Action, AppState, Shell, admin_gate, exact_origin, html_escape, page, read_firm_name, session_tag};
 use crate::firm_settings::{FirmSettings, LawyerDraft, SettingsError, ValidationError, field_meta, validate_address, validate_lawyer};
 use axum::{
@@ -221,7 +222,7 @@ fn msg_view(status: StatusCode, target: Target, field: &'static str, message: &s
 }
 fn err_html(prefix: &str, field: &str, error: &Option<(Target, ValidationError)>) -> String {
     match error.as_ref().filter(|(t, e)| t.prefix() == prefix && e.field == field) {
-        Some((_, e)) => format!("<p id=\"err-{prefix}-{field}\" role=\"alert\" class=\"error\">{}</p>", html_escape(&e.message)),
+        Some((_, e)) => Message::bad(&html_escape(&e.message)).id(&format!("err-{prefix}-{field}")).to_string(),
         None => String::new(),
     }
 }
@@ -242,16 +243,18 @@ fn lawyer_inputs(prefix: &str, d: &LawyerDraft, error: &Option<(Target, Validati
     ] {
         let (label, help, max, _) = field_meta(key);
         let id = format!("{prefix}-{input}");
-        let help_p = if help.is_empty() { String::new() } else { format!(" <span class=\"muted\">{}</span>", html_escape(&help)) };
-        out.push_str(&err_html(prefix, input, error));
-        out.push_str(&format!(
-            "<p><label for=\"{id}\">{label}</label>{help_p}<br><input id=\"{id}\" name=\"{input}\" type=\"text\" required maxlength=\"{}\" autocomplete=\"off\" value=\"{}\"{}></p>",
+        let control = format!(
+            "<input id=\"{id}\" name=\"{input}\" type=\"text\" required maxlength=\"{}\" autocomplete=\"off\" value=\"{}\"{}>",
             max.unwrap_or(200),
             html_escape(value),
             aria(prefix, input, error),
-        ));
+        );
+        out.push_str(&field(&id, &label, &control, &format!("{}{}", help_html(&help), err_html(prefix, input, error))));
     }
     out
+}
+fn help_html(help: &str) -> String {
+    if help.is_empty() { String::new() } else { format!("<p class=\"muted\">{}</p>", html_escape(help)) }
 }
 fn hidden_expected(d: &LawyerDraft) -> String {
     format!(
@@ -274,62 +277,63 @@ fn hidden_values(d: &LawyerDraft) -> String {
 
 fn address_form(settings: Option<&FirmSettings>, view: &View) -> String {
     let (label, help, max, _) = field_meta("lawyer_address");
-    let help_p = if help.is_empty() { String::new() } else { format!(" <span class=\"muted\">{}</span>", html_escape(&help)) };
     let value = view.typed.address.clone().unwrap_or_else(|| settings.and_then(|s| s.firm_address.clone()).unwrap_or_default());
     let (exp_set, exp_addr) = match settings.and_then(|s| s.firm_address.as_ref()) {
         Some(a) => ("1", html_escape(a)),
         None => ("0", String::new()),
     };
-    format!(
-        "{}<form method=\"post\" action=\"/app/admin/firm/address\" data-guard>\
-         <input type=\"hidden\" name=\"expected_address\" value=\"{exp_addr}\"><input type=\"hidden\" name=\"expected_set\" value=\"{exp_set}\">\
-         <p><label for=\"firm-address\">{label}</label>{help_p}</p>\
-         <p><textarea id=\"firm-address\" name=\"address\" required maxlength=\"{}\" rows=\"5\"{}>{}</textarea></p>\
-         <p><button type=\"submit\">Save firm address</button></p></form>",
-        err_html("address", "address", &view.error),
+    let control = format!(
+        "<textarea id=\"firm-address\" name=\"address\" required maxlength=\"{}\" rows=\"5\"{}>{}</textarea>",
         max.unwrap_or(400),
         aria("address", "address", &view.error),
         html_escape(&value),
+    );
+    format!(
+        "<form method=\"post\" action=\"/app/admin/firm/address\" data-guard>\
+         <input type=\"hidden\" name=\"expected_address\" value=\"{exp_addr}\"><input type=\"hidden\" name=\"expected_set\" value=\"{exp_set}\">\
+         {}\
+         <p>{save_firm_address}</p></form>",
+        field("firm-address", &label, &control, &format!("{}{}", help_html(&help), err_html("address", "address", &view.error))),
+        save_firm_address = Button::soft("Save firm address").submit()
     )
 }
 fn add_form(view: &View) -> String {
     let d = view.typed.add.clone().unwrap_or_default();
     format!(
-        "<h3>Add a lawyer</h3><form method=\"post\" action=\"/app/admin/firm/lawyer/add\" data-guard>{}<p><button type=\"submit\">Add lawyer</button></p></form>",
+        "<h3>Add a lawyer</h3><form method=\"post\" action=\"/app/admin/firm/lawyer/add\" data-guard>{}<p>{add_lawyer}</p></form>",
         lawyer_inputs("lawyer-add", &d, &view.error),
+        add_lawyer = Button::soft("Add lawyer").submit()
     )
 }
 fn edit_form(id: &str, current: &LawyerDraft, typed: Option<&LawyerDraft>, view: &View) -> String {
     let prefix = Target::Edit(id.to_owned()).prefix();
     let shown = typed.cloned().unwrap_or_else(|| current.clone());
     format!(
-        "<form method=\"post\" action=\"/app/admin/firm/lawyer/edit\" data-guard><input type=\"hidden\" name=\"id\" value=\"{}\">{}{}<p><button type=\"submit\">Save changes to {name} ({lso})</button></p></form>",
+        "<form method=\"post\" action=\"/app/admin/firm/lawyer/edit\" data-guard><input type=\"hidden\" name=\"id\" value=\"{}\">{}{}<p>{save_changes_to_name_lso}</p></form>",
         html_escape(id),
         hidden_expected(current),
         lawyer_inputs(&prefix, &shown, &view.error),
-        name = html_escape(&current.name),
-        lso = html_escape(&current.lso_number),
+        save_changes_to_name_lso = Button::soft(&format!("Save changes to {} ({})", current.name, current.lso_number)).submit()
     )
 }
 fn remove_form(id: &str, current: &LawyerDraft) -> String {
     format!(
         "<form method=\"post\" action=\"/app/admin/firm/lawyer/remove\" data-guard><input type=\"hidden\" name=\"id\" value=\"{}\">{}\
-         <p><button type=\"submit\">Remove {name} ({lso})</button></p></form>",
+         <p>{remove_name_lso}</p></form>",
         html_escape(id),
         hidden_expected(current),
-        name = html_escape(&current.name),
-        lso = html_escape(&current.lso_number),
+        remove_name_lso = Button::danger(&format!("Remove {} ({})", current.name, current.lso_number)).submit()
     )
 }
 
 fn render(view: &View) -> String {
     let banner = match &view.state {
-        Err(StoreState::NotConfigured) => "<p role=\"alert\">Firm settings are not configured for this deployment.</p>".to_owned(),
-        Err(StoreState::Unavailable) => "<p role=\"alert\">Firm address and lawyers are unavailable.</p>".to_owned(),
+        Err(StoreState::NotConfigured) => Message::warn("Firm settings are not configured for this deployment.").to_string(),
+        Err(StoreState::Unavailable) => Message::warn("Firm address and lawyers are unavailable.").to_string(),
         Ok(_) => String::new(),
     };
-    let saved_html = if view.saved { "<p id=\"details-saved\" role=\"status\">Saved.</p>" } else { "" };
-    let note_html = view.note.as_ref().map_or(String::new(), |n| format!("<p role=\"status\">{}</p>", html_escape(n)));
+    let saved_html = if view.saved { Message::good("Saved.").id("details-saved").to_string() } else { String::new() };
+    let note_html = view.note.as_ref().map_or(String::new(), |n| Message::info(&html_escape(n)).to_string());
     let back = if view.error.is_some() || view.note.is_some() { "<p><a href=\"/app/admin/firm\">Back to Firm details</a></p>" } else { "" };
     let mut out = format!(
         "<section class=\"card\" aria-labelledby=\"h-details\"><h2 id=\"h-details\">Firm address and lawyers</h2>{banner}{saved_html}{note_html}{back}"
@@ -351,7 +355,7 @@ fn render(view: &View) -> String {
             out.push_str(&address_form(Some(settings), view));
             out.push_str("<h3>Lawyers</h3>");
             if settings.lawyers.is_empty() {
-                out.push_str("<p>No lawyers yet.</p>");
+                out.push_str(&empty("No lawyers yet."));
             }
             for l in &settings.lawyers {
                 let current = LawyerDraft::from_lawyer(l);
@@ -400,12 +404,12 @@ async fn confirm_response(s: &AppState, heading: &str, rows: &str, action: &str,
     let firm = read_firm_name(s).await;
     let body = format!(
         "<h1>Firm details</h1><section class=\"card\" aria-labelledby=\"h-confirm\"><h2 id=\"h-confirm\">{}</h2><dl>{}</dl>\
-         <form method=\"post\" action=\"{}\" data-guard>{}<p><button type=\"submit\">{}</button> <a href=\"/app/admin/firm\">Cancel</a></p></form></section>",
+         <form method=\"post\" action=\"{}\" data-guard>{}<p>{} <a href=\"/app/admin/firm\">Cancel</a></p></form></section>",
         html_escape(heading),
         rows,
         html_escape(action),
         hidden,
-        html_escape(button),
+        Button::main(button).submit(),
     );
     page(StatusCode::OK, "Firm details", "/app/admin/firm", &Shell::new(s, firm), &body)
 }

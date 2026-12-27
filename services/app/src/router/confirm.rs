@@ -2,6 +2,7 @@
 //! Tokens are random, held only in memory, bound to one action, target and
 //! admin session, and removed on every spend attempt.
 
+use super::ui::Button;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 use std::{
@@ -66,8 +67,9 @@ pub(super) fn spend_confirm(token: &str, action: &str, user_id: &str, target: &s
 
 pub(super) fn confirm_form(action: &str, fields: &str, token: &str, button: &str, cancel: &str) -> String {
     format!(
-        "<form method=\"post\" action=\"{action}\" data-guard>{fields}<input type=\"hidden\" name=\"confirm\" value=\"{}\"><p><button type=\"submit\">{button}</button> <a href=\"{cancel}\">Cancel</a></p></form>",
-        crate::router::html_escape(token)
+        "<form method=\"post\" action=\"{action}\" data-guard>{fields}<input type=\"hidden\" name=\"confirm\" value=\"{}\"><p>{button_2} <a href=\"{cancel}\">Cancel</a></p></form>",
+        crate::router::html_escape(token),
+        button_2 = Button::main(button).submit()
     )
 }
 

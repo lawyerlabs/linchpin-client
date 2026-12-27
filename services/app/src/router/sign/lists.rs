@@ -1,7 +1,7 @@
 //! Server-rendered lists of a person's saved drafts and filed records. They work without
 //! JavaScript. The filter text can hold a client name, so it travels in a form body, never a URL.
 use super::super::icons::{Icon, Tone, counted_heading, icon, state_html};
-use super::super::ui::{Column, action_label, table};
+use super::super::ui::{Button, Column, Message, action_label, empty, table};
 use super::super::{AppState, Shell, exact_origin, gate, html_escape, navigation, page, session_tag, signed_out, time_html};
 use super::{Access, Fault, check_id, delete_filed, failure, record_error, record_store, store_error};
 use crate::sign_drafts::SubmissionStatus;
@@ -44,13 +44,19 @@ pub(in crate::router) struct List {
     date: &'static str,
 }
 
-pub(in crate::router) const DRAFT_LIST: List =
-    List { path: DRAFTS, heading: "Drafts", items: "drafts", empty: "No saved drafts yet.", columns: &[Column::State("State")], date: "Saved" };
+pub(in crate::router) const DRAFT_LIST: List = List {
+    path: DRAFTS,
+    heading: "Drafts",
+    items: "drafts",
+    empty: "No saved drafts yet. A request is here after you select Save draft in Sign.",
+    columns: &[Column::State("State")],
+    date: "Saved",
+};
 pub(in crate::router) const RECORD_LIST: List = List {
     path: RECORDS,
     heading: "Filed records",
     items: "filed records",
-    empty: "No filed records yet.",
+    empty: "No filed records yet. A request is here after all its recipients sign.",
     columns: &[Column::Actions("Actions")],
     date: "Filed",
 };
@@ -113,7 +119,7 @@ pub(in crate::router) fn problem(response: &Response, heading: &str) -> Option<(
         StatusCode::NOT_FOUND => "This was not found, or it is not set up on this server.",
         _ => "This page is unavailable. Reconnect and try again.",
     };
-    Some((status, format!("<h1>{heading}</h1><p role=\"alert\">{message}</p>")))
+    Some((status, format!("<h1>{heading}</h1>{message_2}", message_2 = Message::warn(message))))
 }
 
 /// The person's own drafts, after the same admission and disclosure checks as the JSON list.
@@ -201,7 +207,7 @@ pub(in crate::router) fn table_html(list: &List, rows: &[Row], label: &str) -> S
 fn list_html(list: &List, mut rows: Vec<Row>, filter: &Filter) -> String {
     let total = rows.len();
     if total == 0 {
-        return format!("<h1>{}</h1><p>{}</p>", list.heading, list.empty);
+        return format!("<h1>{}</h1>{}", list.heading, empty(list.empty));
     }
     let query = filter.q.trim();
     matching(&mut rows, query);
@@ -221,7 +227,7 @@ fn list_html(list: &List, mut rows: Vec<Row>, filter: &Filter) -> String {
          <form method=\"post\" action=\"{path}\" class=\"list-filter\" role=\"search\" aria-label=\"Find {items}\">\
          <label for=\"list-q\" class=\"visually-hidden\">Find by title</label>\
          <span class=\"search-box\">{find}<input type=\"search\" id=\"list-q\" name=\"q\" maxlength=\"255\" autocomplete=\"off\" placeholder=\"Find by title\" value=\"{value}\"></span>\
-         <button type=\"submit\">Find</button>\
+         {find_2}\
          <p class=\"list-sort\"><label for=\"list-sort\">Sort by</label> <select id=\"list-sort\" name=\"sort\"><option value=\"newest\">Newest first</option><option value=\"title\"{selected}>Title</option></select></p></form>\
          {table}",
         head = counted_heading(list.heading, &shown, &spoken),
@@ -229,6 +235,7 @@ fn list_html(list: &List, mut rows: Vec<Row>, filter: &Filter) -> String {
         path = list.path,
         value = html_escape(query),
         table = table_html(list, &rows, "list-h"),
+        find_2 = Button::soft("Find").submit()
     )
 }
 
@@ -254,8 +261,9 @@ pub(in crate::router) async fn delete_confirm(State(s): State<AppState>, Path(id
             StatusCode::OK,
             format!(
                 "<h1>Delete filed record</h1><p>Delete <strong>{}</strong>? This cannot be undone.</p>\
-                 <form method=\"post\" action=\"{RECORDS}/{id}/delete\"><p><button type=\"submit\">Delete record</button> <a href=\"{RECORDS}\">Keep record</a></p></form>",
-                html_escape(&title)
+                 <form method=\"post\" action=\"{RECORDS}/{id}/delete\"><p>{delete_record} <a href=\"{RECORDS}\">Keep record</a></p></form>",
+                html_escape(&title),
+                delete_record = Button::main("Delete record").submit()
             ),
         ),
         Err(r) => match problem(&r, "Delete filed record") {

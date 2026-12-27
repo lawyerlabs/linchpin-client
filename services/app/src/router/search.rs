@@ -1,5 +1,6 @@
 //! App-wide search. Each app searches its own data after its own access checks; there is no shared
 //! index. The search text can hold a client name, so it travels in a form body and is not kept.
+use super::ui::{Button, Message};
 use super::{
     ADMIN_PLACES, AppState, SHARE_PLACES, Shell, exact_origin, html_escape,
     icons::{Icon, icon},
@@ -48,7 +49,7 @@ pub(super) async fn results(State(s): State<AppState>, headers: HeaderMap, Form(
     let q = query.q.trim();
     let mut main = form_html(&shell, q);
     if q.is_empty() {
-        main.push_str("<p role=\"status\">Type the words that you want to find.</p>");
+        main.push_str(&Message::info("Type the words that you want to find.").to_string());
     } else {
         let (drafts, records, transcripts) = tokio::join!(
             sign_group(&s, &headers, shell.drafts, &DRAFT_LIST, lists::draft_rows, q),
@@ -61,9 +62,9 @@ pub(super) async fn results(State(s): State<AppState>, headers: HeaderMap, Form(
         let found: usize = groups.iter().map(|group| group.found).sum();
         let failed = groups.iter().any(|group| group.failed);
         main.push_str(&match (found, failed) {
-            (0, false) => "<p role=\"status\">Nothing matches.</p>".to_owned(),
-            (0, true) => "<p role=\"status\">Nothing matches in the parts that were searched.</p>".to_owned(),
-            (found, _) => format!("<p role=\"status\">Results: {found}.</p>"),
+            (0, false) => Message::info("Nothing matches.").to_string(),
+            (0, true) => Message::info("Nothing matches in the parts that were searched.").to_string(),
+            (found, _) => Message::info(&format!("Results: {found}.")).to_string(),
         });
         main.extend(groups.into_iter().map(|group| group.html));
     }
@@ -85,7 +86,7 @@ impl Group {
     }
 
     fn failed(message: &str) -> Self {
-        Self { found: 0, failed: true, html: format!("<p role=\"alert\">{message}</p>") }
+        Self { found: 0, failed: true, html: Message::warn(message).to_string() }
     }
 }
 
@@ -112,11 +113,12 @@ fn form_html(shell: &Shell, q: &str) -> String {
          <form method=\"post\" action=\"/app/search\" class=\"list-filter\" role=\"search\" aria-label=\"Search Linchpin\">\
          <label for=\"search-q\" class=\"visually-hidden\">Search your work</label>\
          <span class=\"search-box\">{find}<input type=\"search\" id=\"search-q\" name=\"q\" maxlength=\"255\" autocomplete=\"off\" aria-describedby=\"search-scope\" placeholder=\"Search your work\" value=\"{}\"></span>\
-         <button type=\"submit\">Search</button></form>\
+         {search}</form>\
          <p id=\"search-scope\" class=\"muted\">Search looks in {}.{share}</p>",
         html_escape(q),
         scope,
         find = icon(Icon::Find),
+        search = Button::soft("Search").submit()
     )
 }
 
