@@ -6,12 +6,14 @@
 //! firm-facing behaviour. Other file kinds are skipped until their
 //! adapters land (plan steps 7-8). A skipped or failed input is
 //! reported on stderr and makes the exit code non-zero, but the
-//! outputs for the files that did ingest are still written.
+//! outputs for the files that did ingest are still written. Symbolic
+//! links are skipped, and input is read only through the opened folder.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use cap_std::{ambient_authority, fs::Dir};
 use linchpin_graph::email::ingest_eml;
 use linchpin_graph::resolve::ambiguous_names;
 use linchpin_graph::timeline::{timeline, to_markdown};
@@ -38,21 +40,20 @@ fn main() -> ExitCode {
 }
 
 fn run(input: &Path, output: &Path) -> Result<(), String> {
-    if !input.is_dir() {
-        return Err(format!("input folder not found: {}", input.display()));
-    }
+    let root =
+        Dir::open_ambient_dir(input, ambient_authority()).map_err(|e| format!("input folder not found or inaccessible: {}: {e}", input.display()))?;
     let mut files: Vec<PathBuf> = Vec::new();
     let mut skipped = 0usize;
-    collect(input, input, &mut files, &mut skipped).map_err(|e| format!("walking {}: {e}", input.display()))?;
-    files.sort_by_key(|p| relative(input, p));
+    collect(&root, &root, Path::new(""), 0, &mut files, &mut skipped).map_err(|e| format!("walking {}: {e}", input.display()))?;
+    files.sort_by_key(|p| relative(p));
 
     let mut graph = Graph::new();
     let mut failures = 0usize;
     let mut incomplete = 0usize;
     for file in &files {
-        let rel = relative(input, file);
+        let rel = relative(file);
         let display_rel = diagnostic(&rel);
-        match fs::read(file).map_err(|e| e.to_string()).and_then(|bytes| {
+        match root.read(file).map_err(|e| e.to_string()).and_then(|bytes| {
             ingest_eml(&mut graph, &rel, &bytes)
                 .map_err(|e| e.to_string())
                 .and_then(|source_id| convert_email_attachments(&mut graph, &source_id, &bytes).map_err(|e| e.to_string()))
@@ -106,25 +107,36 @@ fn write_file(path: &Path, contents: &str) -> Result<(), String> {
     fs::write(path, contents).map_err(|e| format!("writing {}: {e}", path.display()))
 }
 
-/// Collect files under `dir` (recursively), skipping non-`.eml` files.
-fn collect(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, skipped: &mut usize) -> std::io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            collect(root, &path, out, skipped)?;
-        } else if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("eml")) {
+/// Folder levels allowed below the input folder.
+const MAX_DEPTH: usize = 128;
+
+/// Collect `.eml` files by path relative to `root`, skipping links and
+/// other kinds. `root` confines every later open, so an entry replaced by
+/// a link after this listing cannot lead outside the input folder.
+fn collect(root: &Dir, dir: &Dir, parent: &Path, depth: usize, out: &mut Vec<PathBuf>, skipped: &mut usize) -> std::io::Result<()> {
+    for entry in dir.entries()? {
+        let entry = entry?;
+        let path = parent.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            if depth == MAX_DEPTH {
+                return Err(std::io::Error::other(format!("folder depth limit of {MAX_DEPTH} levels exceeded")));
+            }
+            collect(root, &root.open_dir(&path)?, &path, depth + 1, out, skipped)?;
+        } else if kind.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("eml")) {
             out.push(path);
         } else {
             *skipped += 1;
-            eprintln!("graph-build: skipping unsupported input {}", relative(root, &path));
+            let what = if kind.is_symlink() { "link" } else { "unsupported input" };
+            eprintln!("graph-build: skipping {what} {}", diagnostic(&relative(&path)));
         }
     }
     Ok(())
 }
 
 /// Path relative to the input folder, with `/` separators.
-fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root).unwrap_or(path).components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")
+fn relative(path: &Path) -> String {
+    path.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")
 }
 
 /// Escape text for HTML content and attribute values.
@@ -331,6 +343,33 @@ fn to_html(graph: &Graph) -> String {
 #[cfg(test)]
 mod tests {
     use super::{diagnostic, escape_html, evidence_anchor, locator_label};
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_after_collection_cannot_read_outside_input() {
+        use std::os::unix::fs::symlink;
+        use std::path::Path;
+
+        let tmp = std::env::temp_dir().join(format!("linchpin-graph-race-{}", std::process::id()));
+        std::fs::create_dir_all(tmp.join("input/sub")).unwrap();
+        std::fs::create_dir_all(tmp.join("outside")).unwrap();
+        std::fs::write(tmp.join("input/sub/message.eml"), b"synthetic inside").unwrap();
+        std::fs::write(tmp.join("outside/message.eml"), b"synthetic outside").unwrap();
+        let root = cap_std::fs::Dir::open_ambient_dir(tmp.join("input"), cap_std::ambient_authority()).unwrap();
+        let (mut paths, mut skipped) = (Vec::new(), 0);
+        super::collect(&root, &root, Path::new(""), 0, &mut paths, &mut skipped).unwrap();
+        let listed = tmp.join("input/sub/message.eml");
+        std::fs::remove_file(&listed).unwrap();
+        for target in [tmp.join("outside/message.eml"), "../../outside/message.eml".into()] {
+            symlink(target, &listed).unwrap();
+            assert!(root.read(&paths[0]).is_err(), "file replaced by a link");
+            std::fs::remove_file(&listed).unwrap();
+        }
+        std::fs::remove_dir(tmp.join("input/sub")).unwrap();
+        symlink(tmp.join("outside"), tmp.join("input/sub")).unwrap();
+        assert!(root.read(&paths[0]).is_err(), "folder replaced by a link");
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
 
     #[test]
     fn diagnostics_escape_terminal_controls() {
