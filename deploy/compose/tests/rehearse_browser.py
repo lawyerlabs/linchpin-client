@@ -240,6 +240,7 @@ class Walk:
 
     def add_member(self, name, email, administrator=False):
         self.admin.go("/app/admin/people")
+        self.admin.page.locator("summary", has_text="Add member").click()  # The form is closed at first.
         if administrator:
             self.admin.page.check("input[name=is_admin][value='1']")
         self.admin.submit("/app/admin/people/add", display_name=name, email=email)
@@ -382,8 +383,11 @@ def a_disabled_member_is_out_until_enabled(walk):
 def an_administrator_changes_the_firm_and_a_role(walk):
     admin, firm = walk.admin, "/app/admin/firm"
     lawyer = {"name": "Test Lawyer", "lso_number": "12345A", "phone": "416-555-0100", "email": "lawyer@example.invalid"}
+    admin.go(firm)
+    admin.submit_and_confirm(firm + "/name", name="Synthetic Firm LLP")
+    admin.go(firm)
+    expect(admin.page.get_by_label("Firm name", exact=True)).to_have_value("Synthetic Firm LLP")
     for action, fields, text, shown in (
-            ("/name", {"name": "Synthetic Firm LLP"}, "Synthetic Firm LLP", True),
             ("/address", {"address": "1 Test Street\nToronto ON M5V 0A1"}, "1 Test Street", True),
             ("/lawyer/add", lawyer, "Test Lawyer", True),
             ("/lawyer/edit", {"name": "Changed Lawyer"}, "Changed Lawyer", True),

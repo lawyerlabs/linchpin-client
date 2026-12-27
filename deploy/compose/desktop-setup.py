@@ -48,6 +48,8 @@ SHARE_SERVER = "/opt/linchpin/bin/share-server"
 # Tailscale passes connections for any port of the staff device to 127.0.0.1. Nothing may
 # listen there, so that Tailscale Serve, which names the device, is the only way in.
 LOOPBACK = "127.0.0.2"
+# Seconds between two "Still waiting" messages.
+WAIT_NOTICE = 30
 AUTH_ORIGIN = f"https://{LOOPBACK}:8443"
 
 
@@ -172,6 +174,15 @@ def main():
             sys.exit("Setup did not finish. Read the message above, then run the same command again.")
 
 
+def begin(step, title, new):
+    """Show the start of a step. A repeated run does not do each step, so it shows no numbers."""
+    print(f"\nStep {step} of 4: {title}" if new else f"\n{title[0].upper()}{title[1:]}", flush=True)
+
+
+def done():
+    print("Done.", flush=True)
+
+
 def tailnet_status(device):
     """Ask the Tailscale device for its status, or None if it does not answer yet."""
     connection = http.client.HTTPConnection("local-tailscaled.sock")
@@ -187,38 +198,43 @@ def tailnet_status(device):
 
 def wait_for_tailnet(device=TAILNET_SOCKET, name="Linchpin", public=False):
     """Show what the person must do in Tailscale, and return the device's DNS name."""
-    shown = None
+    shown, last = None, time.monotonic()
     while True:
         status = tailnet_status(device) or {}
-        message = None
+        message = link = None
         if status.get("BackendState") == "Running":
             if not status.get("CertDomains"):
-                message = ("HTTPS is off in your tailnet. Turn on MagicDNS and HTTPS certificates here:\n"
-                           "  https://login.tailscale.com/admin/dns")
+                message = "HTTPS is off in your tailnet. Turn on MagicDNS and HTTPS certificates here:"
+                link = "https://login.tailscale.com/admin/dns"
             elif public and "funnel" not in ((status.get("Self") or {}).get("CapMap") or {}):
                 message = ("Your tailnet does not permit a public address (Tailscale Funnel).\n"
                            "A Tailscale administrator must open this page, expand Funnel, and select\n"
-                           "\"Add Funnel to policy\":\n"
-                           "  https://console.tailscale.com/admin/acls")
+                           "\"Add Funnel to policy\":")
+                link = "https://console.tailscale.com/admin/acls"
             else:
                 return status["CertDomains"][0]
         elif status.get("AuthURL"):
-            message = f"Open this page and add the {name} device to your firm's tailnet:\n  {status['AuthURL']}"
+            message = ("This is a second, different link.\n" if public else "") + \
+                f"Open this page and add the {name} device to your firm's tailnet:"
+            link = status["AuthURL"]
         elif status.get("BackendState") == "NeedsMachineAuth":
-            message = (f"A Tailscale administrator must approve the {name} device here:\n"
-                       "  https://login.tailscale.com/admin/machines")
-        if message and message != shown:
-            print(f"\n{message}\nSetup continues when this is done.", flush=True)
-            shown = message
+            message = f"A Tailscale administrator must approve the {name} device here:"
+            link = "https://login.tailscale.com/admin/machines"
+        if link and (message, link) != shown:
+            print(f"\n{message}\n  {link}\nSetup continues when this is done.", flush=True)
+            shown, last = (message, link), time.monotonic()
+        elif time.monotonic() - last >= WAIT_NOTICE:
+            print(f"Still waiting. Open this page:\n  {link}" if link else "Still waiting for Tailscale.", flush=True)
+            last = time.monotonic()
         time.sleep(2)
 
 
 def wait_for_share():
     """Return the public device's DNS name, or None if the person leaves Share for later."""
-    print("\nDevice 2 of 2: the public device for Share. The people who receive files from your firm\n"
-          "open them at its address on the internet, without Tailscale. It serves only those pages.\n"
-          "To set up Share later, press Ctrl+C now.", flush=True)
     try:
+        print("The people who receive files from your firm open them at the address of this device\n"
+              "on the internet, without Tailscale. It serves only those pages.\n"
+              "To set up Share later, press Ctrl+C now.", flush=True)
         return wait_for_tailnet(SHARE_TAILNET_SOCKET, "Linchpin Share", public=True)
     except KeyboardInterrupt:
         print("\nShare is not set up. To set it up, run this command again.")
@@ -273,29 +289,39 @@ def confirm_new():
 def guide():
     licence_keys()  # A wrong value stops setup here, before anything changes.
     confirm_new()
-    print("Connecting to Tailscale.\nDevice 1 of 2: the staff device. Only your firm's tailnet can open it.", flush=True)
+    auth_config = AUTH / "auth.json"
+    configured = auth_config.is_file()
+    begin(1, "staff device", not configured)
+    print("Only your firm's tailnet can open this device.", flush=True)
     settings = {"hostname": wait_for_tailnet()}
-    print(f"\nLinchpin's address is https://{settings['hostname']}", flush=True)
+    print(f"\nLinchpin's address is https://{settings['hostname']}")
+    done()
+    begin(2, "public Share device", not configured)
     share_host = wait_for_share()
     if share_host:
         print(f"\nShare's public address is https://{share_host}")
-    auth_config = AUTH / "auth.json"
-    configured = auth_config.is_file()
+        done()
+    begin(3, "email" if configured else "administrator and email", not configured)
     if not (APP / "auth-installation-id").is_file():
-        settings["admin_name"] = ask("\nFirst administrator's name")
+        settings["admin_name"] = ask("First administrator's name")
         settings["admin_email"] = ask("First administrator's email")
     settings["earlier_mail"] = earlier_mail() if configured else None
     mail = settings["earlier_mail"][0] if settings["earlier_mail"] else mail_setting()
     settings.update(ask_mail() if mail == "disabled" else ask_new_mail(mail["smtp"]))
-    print()
+    done()
+    begin(4, "save settings", not configured)
     configure(settings)
     configure_plugins()
     if share_host:
         configure_share(share_host)
     configure_hosted(sign=bool(share_host))
     publish_app_settings()
+    done()
 
-    print("\nSetup is complete. Start Linchpin with this command:\n  docker compose up -d")
+    # setup.sh starts Linchpin after this program ends.
+    script = os.environ.get("LINCHPIN_SETUP_SCRIPT") == "on"
+    print("\nSetup is complete. "
+          + ("Linchpin starts now." if script else "Start Linchpin with this command:\n  docker compose up -d"))
     if configured:
         print("If Linchpin was already running, load the new settings:\n"
               "  docker compose restart auth app share share-manage plugins draft canlii canlii-proxy"
@@ -303,7 +329,8 @@ def guide():
     link = subprocess.run([AUTH_SERVER, "bootstrap-link", "--config", str(auth_config)],
                           capture_output=True, text=True)
     if link.returncode == 0:
-        print(f"\nThen open this link to make your passkey and sign in:\n\n  {link.stdout.strip()}\n\n"
+        when = "Wait until Linchpin is started. Then" if script else "Then"
+        print(f"\n{when} open this link to make your passkey and sign in:\n\n  {link.stdout.strip()}\n\n"
               "It works once, for 15 minutes. Do not share it.\n"
               "For a new link: docker compose run --rm admin-link")
     else:

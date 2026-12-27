@@ -137,7 +137,7 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
         let p = w.clone();
         listen(editor.as_ref(), "click", move |e| {
             let Some(target) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
-            if target.closest("#sign-recip-add, #sign-recip-list button, #sign-field-add, #sign-field-delete").ok().flatten().is_some() {
+            if target.closest("#sign-recip-add, #sign-recip-list button, #sign-field-add button, #sign-field-delete").ok().flatten().is_some() {
                 p.changed();
             }
         })?;
@@ -237,11 +237,9 @@ impl Workspace {
         self.page.file.set_value("");
         self.title.set_value("");
         self.message.set_value("");
-        self.page.recip_name.set_value("");
-        self.page.recip_email.set_value("");
+        self.page.close_recip_form();
         self.page.rebuild_recip_list();
         self.page.rebuild_field_recip_options();
-        self.page.clear_recip_errors();
         self.summary.set_text_content(None);
         self.technical.set_text_content(None);
         self.destination_label.set_text_content(None);
@@ -493,11 +491,9 @@ impl Workspace {
         self.page.file.set_value("");
         self.title.set_value("");
         self.message.set_value(&self.default_message.borrow());
-        self.page.recip_name.set_value("");
-        self.page.recip_email.set_value("");
+        self.page.close_recip_form();
         self.page.rebuild_recip_list();
         self.page.rebuild_field_recip_options();
-        self.page.clear_recip_errors();
         self.summary.set_text_content(None);
         self.technical.set_text_content(None);
         self.reviewing.set(false);
@@ -587,8 +583,7 @@ impl Workspace {
         self.title.set_value(&draft.title);
         self.message.set_value(&draft.message);
         self.page.pkg_order.set_value(if draft.order == PackageOrder::Parallel { "parallel" } else { "sequential" });
-        self.page.recip_name.set_value("");
-        self.page.recip_email.set_value("");
+        self.page.close_recip_form();
         {
             let mut st = self.page.state.borrow_mut();
             st.recipients = draft.recipients.into_iter().map(|r| Recipient { name: r.name, email: r.email }).collect();
@@ -599,7 +594,7 @@ impl Workspace {
         }
         self.page.clear_thumbnail();
         *self.page.open.borrow_mut() = Some(Open { index: 0, page_count: pages, bytes });
-        self.page.field_delete.set_disabled(true);
+        self.page.sync_selected();
         self.page.rebuild_recip_list();
         self.page.rebuild_field_recip_options();
         self.page.rebuild_overlay();

@@ -105,7 +105,7 @@ async fn an_administrators_own_setting_is_above_the_firms() {
     let mut state = capture_state(dir.path());
     state.bridge = Arc::new(Stub(true));
     let settings = app_page(&routes(state), "/app/settings").await;
-    assert!(settings.find("My recordings").unwrap() < settings.find("id=\"h-get-started\"").unwrap());
+    assert!(settings.find("My recordings").unwrap() < settings.find("id=\"h-settings-firm\"").unwrap());
 }
 
 #[tokio::test]

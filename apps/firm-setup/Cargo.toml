@@ -45,7 +45,7 @@ linchpin-windows-store.workspace = true
 winsafe = { version = "0.0.29", features = ["kernel", "advapi", "shell", "user"] }
 
 [dev-dependencies]
-egui_kittest.workspace = true
+egui_kittest = { workspace = true, features = ["eframe"] }
 
 [lints]
 workspace = true

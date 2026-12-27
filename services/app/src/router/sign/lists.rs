@@ -1,5 +1,6 @@
 //! Server-rendered lists of a person's saved drafts and filed records. They work without
 //! JavaScript. The filter text can hold a client name, so it travels in a form body, never a URL.
+use super::super::icons::{Icon, Tone, counted_heading, icon, state_html};
 use super::super::{AppState, Shell, exact_origin, gate, html_escape, navigation, page, session_tag, signed_out, time_html};
 use super::{Access, Fault, check_id, delete_filed, failure, record_error, record_store, store_error};
 use crate::sign_drafts::SubmissionStatus;
@@ -23,7 +24,7 @@ pub(in crate::router) struct Filter {
     sort: String,
 }
 
-/// One list row. `cells` is finished HTML for every column after the title.
+/// One list row. `cells` is finished HTML for every column after the title, without the date.
 pub(in crate::router) struct Row {
     title: String,
     href: Option<String>,
@@ -37,17 +38,20 @@ pub(in crate::router) struct List {
     /// The items in plain words, such as "drafts".
     items: &'static str,
     empty: &'static str,
+    /// The columns that `Row::cells` fills. The title comes before them and the date after them.
     columns: &'static [&'static str],
+    date: &'static str,
 }
 
 pub(in crate::router) const DRAFT_LIST: List =
-    List { path: DRAFTS, heading: "Drafts", items: "drafts", empty: "No saved drafts yet.", columns: &["Title", "State", "Saved"] };
+    List { path: DRAFTS, heading: "Drafts", items: "drafts", empty: "No saved drafts yet.", columns: &["State"], date: "Saved" };
 pub(in crate::router) const RECORD_LIST: List = List {
     path: RECORDS,
     heading: "Filed records",
     items: "filed records",
     empty: "No filed records yet.",
-    columns: &["Title", "Filed", "Document", "Delete"],
+    columns: &["Document", "Delete"],
+    date: "Filed",
 };
 
 pub(in crate::router) async fn drafts(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -120,23 +124,23 @@ pub(in crate::router) fn draft_rows(a: &Access) -> Result<Vec<Row>, Fault> {
     Ok(drafts
         .into_iter()
         .map(|d| {
-            let state = match d.submission.as_ref().map(|s| s.status) {
-                None => "Draft",
-                Some(SubmissionStatus::Accepted | SubmissionStatus::InProgress) => "Sent",
-                Some(SubmissionStatus::OutcomeUnknown) => "Not confirmed",
-                Some(SubmissionStatus::Rejected) => "Rejected",
-                Some(SubmissionStatus::NotSent) => "Not sent",
-                Some(SubmissionStatus::Completed) => "Signed; not yet filed",
-                Some(SubmissionStatus::Filed) => "Filed",
-                Some(SubmissionStatus::Declined) => "Declined",
-                Some(SubmissionStatus::Expired) => "Expired",
-                Some(SubmissionStatus::Cancelled) => "Cancelled",
+            let (words, which, tone) = match d.submission.as_ref().map(|s| s.status) {
+                None => ("Draft", Icon::Draft, Tone::Plain),
+                Some(SubmissionStatus::Accepted | SubmissionStatus::InProgress) => ("Sent", Icon::Clock, Tone::Info),
+                Some(SubmissionStatus::OutcomeUnknown) => ("Not confirmed", Icon::Warn, Tone::Warn),
+                Some(SubmissionStatus::Rejected) => ("Rejected", Icon::Cross, Tone::Bad),
+                Some(SubmissionStatus::NotSent) => ("Not sent", Icon::Warn, Tone::Warn),
+                Some(SubmissionStatus::Completed) => ("Signed; not yet filed", Icon::Check, Tone::Good),
+                Some(SubmissionStatus::Filed) => ("Filed", Icon::Folder, Tone::Good),
+                Some(SubmissionStatus::Declined) => ("Declined", Icon::Cross, Tone::Bad),
+                Some(SubmissionStatus::Expired) => ("Expired", Icon::Calendar, Tone::Bad),
+                Some(SubmissionStatus::Cancelled) => ("Cancelled", Icon::Cross, Tone::Plain),
             };
             Row {
                 href: Some(format!("/app/sign?draft={}", d.id)),
                 title: d.title.unwrap_or_else(|| "Untitled request".to_owned()),
                 at: Some(d.saved_at),
-                cells: format!("<td>{state}</td><td>{}</td>", time_html(d.saved_at.timestamp())),
+                cells: format!("<td>{}</td>", state_html(words, which, tone)),
             }
         })
         .collect())
@@ -154,12 +158,13 @@ pub(in crate::router) fn record_rows(a: &Access) -> Result<Vec<Row>, Fault> {
         .map(|m| {
             let at = DateTime::parse_from_rfc3339(&m.filed_at).ok().map(|at| at.with_timezone(&Utc));
             let title = html_escape(&m.title);
-            let filed = at.map_or_else(|| "unavailable".to_owned(), |at| time_html(at.timestamp()));
             Row {
                 cells: format!(
-                    "<td>{filed}</td><td><a href=\"/app/sign/api/records/{0}/signed\" download aria-label=\"Download {title}\">Download</a></td>\
-                     <td><a href=\"{RECORDS}/{0}/delete\" aria-label=\"Delete {title}\">Delete</a></td>",
-                    m.id
+                    "<td><a href=\"/app/sign/api/records/{0}/signed\" download class=\"row-action\" aria-label=\"Download {title}\">{1}Download</a></td>\
+                     <td><a href=\"{RECORDS}/{0}/delete\" class=\"row-action\" data-delete aria-label=\"Delete {title}\">{2}Delete</a></td>",
+                    m.id,
+                    icon(Icon::Save),
+                    icon(Icon::Bin),
                 ),
                 title: m.title,
                 href: None,
@@ -179,19 +184,22 @@ pub(in crate::router) fn matching(rows: &mut Vec<Row>, query: &str) {
     rows.sort_by_key(|row| std::cmp::Reverse(row.at));
 }
 
-/// The table, in a scroll region that the element with ID `label` names.
+/// The table, in a scroll region that the element with ID `label` names. A narrow window has no room for the
+/// date column, so the date stands below the title there. The style sheet shows one of the two.
 pub(in crate::router) fn table_html(list: &List, rows: &[Row], label: &str) -> String {
-    let head: String = list.columns.iter().map(|column| format!("<th scope=\"col\">{column}</th>")).collect();
+    let head: String = std::iter::once(&"Title").chain(list.columns).map(|column| format!("<th scope=\"col\">{column}</th>")).collect();
     let body: String = rows
         .iter()
         .map(|row| {
             let title = html_escape(&row.title);
             let name = row.href.as_ref().map_or_else(|| title.clone(), |href| format!("<a href=\"{href}\">{title}</a>"));
-            format!("<tr><th scope=\"row\">{name}</th>{}</tr>", row.cells)
+            let at = row.at.map_or_else(|| "unavailable".to_owned(), |at| time_html(at.timestamp()));
+            format!("<tr><th scope=\"row\">{name}<div class=\"narrow\">{at}</div></th>{}<td class=\"wide\">{at}</td></tr>", row.cells)
         })
         .collect();
     format!(
-        "<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"{label}\" tabindex=\"0\"><table class=\"list-table\"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>"
+        "<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"{label}\" tabindex=\"0\"><table class=\"list-table\"><thead><tr>{head}<th scope=\"col\" class=\"wide\">{}</th></tr></thead><tbody>{body}</tbody></table></div>",
+        list.date
     )
 }
 
@@ -207,17 +215,22 @@ fn list_html(list: &List, mut rows: Vec<Row>, filter: &Filter) -> String {
         rows.sort_by_cached_key(|row| (row.title.to_lowercase(), std::cmp::Reverse(row.at)));
     }
     let items = list.items;
-    let count = if query.is_empty() { format!("Number of {items}: {total}.") } else { format!("{} of {total} {items} match.", rows.len()) };
+    let (shown, spoken) = if query.is_empty() {
+        (total.to_string(), format!("Number of {items}: {total}."))
+    } else {
+        (format!("{} of {total}", rows.len()), format!("{} of {total} {items} match.", rows.len()))
+    };
     let selected = if by_title { " selected" } else { "" };
     format!(
-        "<h1 id=\"list-h\">{heading}</h1>\
+        "{head}\
          <form method=\"post\" action=\"{path}\" class=\"list-filter\" role=\"search\" aria-label=\"Find {items}\">\
-         <p><label for=\"list-q\">Find by title</label> <input type=\"search\" id=\"list-q\" name=\"q\" maxlength=\"255\" autocomplete=\"off\" value=\"{value}\"></p>\
-         <p><label for=\"list-sort\">Sort by</label> <select id=\"list-sort\" name=\"sort\"><option value=\"newest\">Newest first</option><option value=\"title\"{selected}>Title</option></select></p>\
-         <p><button type=\"submit\">Apply</button></p></form>\
-         <p role=\"status\">{count}</p>\
+         <label for=\"list-q\" class=\"visually-hidden\">Find by title</label>\
+         <span class=\"search-box\">{find}<input type=\"search\" id=\"list-q\" name=\"q\" maxlength=\"255\" autocomplete=\"off\" placeholder=\"Find by title\" value=\"{value}\"></span>\
+         <button type=\"submit\">Find</button>\
+         <p class=\"list-sort\"><label for=\"list-sort\">Sort by</label> <select id=\"list-sort\" name=\"sort\"><option value=\"newest\">Newest first</option><option value=\"title\"{selected}>Title</option></select></p></form>\
          {table}",
-        heading = list.heading,
+        head = counted_heading(list.heading, &shown, &spoken),
+        find = icon(Icon::Find),
         path = list.path,
         value = html_escape(query),
         table = table_html(list, &rows, "list-h"),

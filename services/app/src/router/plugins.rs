@@ -254,8 +254,7 @@ impl Admin {
         }
         let Some(plugins) = s.plugins.clone() else {
             let status = if change { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };
-            let body = format!("<p role=\"status\">External Plugins is not configured for this deployment.</p>{}", integrations());
-            return Err(stop(status, &body));
+            return Err(stop(status, "<p role=\"status\">External Plugins is not configured for this deployment.</p>"));
         };
         Ok(Self { title, session, user_id, shell, plugins, members: s.members.clone(), headers })
     }
@@ -513,7 +512,7 @@ impl Op {
                 "Draft has no current licence. Nothing was changed. You can still disable or uninstall Draft and remove staff access."
             }
             ("unavailable", Self::Read) => {
-                "Draft is not available now. Nothing was changed. Try again later. If this continues, ask the deployment operator to check Draft on the server."
+                "Draft is not available now. Nothing was changed. Try again later. If this continues, ask the person who installed Linchpin to check Draft on the server."
             }
             ("unavailable", Self::Enable) => "Draft was not enabled. Its licence or its files could not be checked. Try again later.",
             ("operation_unavailable", Self::Approve) => "The approval does not match this version of Draft. Review the version again.",
@@ -861,9 +860,10 @@ fn draft_notice(licence: Activation, installed: bool, opens: bool) -> String {
         Activation::Active => return String::new(),
         Activation::NotActivated => ("Draft is not activated.", "Enter an activation code for Draft"),
         Activation::Expired => ("The Draft licence has expired.", "Renew the Draft licence"),
-        Activation::Unavailable => {
-            ("The Draft licence could not be checked. If this continues, ask the deployment operator for help.", "Get the current Draft receipt")
-        }
+        Activation::Unavailable => (
+            "The Draft licence could not be checked. If this continues, ask the person who installed Linchpin for help.",
+            "Get the current Draft receipt",
+        ),
     };
     let staff = match licence {
         // The service gives this state for damaged Draft files too, and then staff cannot open drafts.
@@ -920,17 +920,18 @@ async fn installed_page(admin: &Admin, inventory: &Inventory, configured: bool, 
     }
     let list = if rows.is_empty() { "<p>No plugins are installed.</p>".to_owned() } else { format!("<ul>{rows}</ul>") };
     let draft = inventory.draft().map_or(String::new(), |licence| {
-        format!("{}{}", draft_notice(licence, draft_installed, draft_opens), activation_controls(configured, Module::Draft))
+        // Without a licence connection, the message for External Plugins is also true for Draft.
+        let controls = if configured { activation_controls(true, Module::Draft) } else { String::new() };
+        format!("{}{controls}", draft_notice(licence, draft_installed, draft_opens))
     });
     Ok(admin.respond(
         status,
         admin.title,
         &format!(
             "{notice}{}{}{draft}<section class=\"card\" aria-labelledby=\"h-installed\"><h2 id=\"h-installed\">Installed</h2>{list}</section>\
-         <p><a href=\"{AUDIT}\" download>Download the audit list</a> (JSON, latest 500 events)</p>{}",
+         <p><a href=\"{AUDIT}\" download>Download the audit list</a> (JSON, latest 500 events)</p>",
             inventory.activation.notice(),
-            activation_controls(configured, Module::ExternalPlugins),
-            integrations()
+            activation_controls(configured, Module::ExternalPlugins)
         ),
     ))
 }
@@ -942,7 +943,8 @@ fn activation_controls(configured: bool, module: Module) -> String {
         Module::Draft => ("Draft", "draft-", format!("{HOME}/draft")),
     };
     if !configured {
-        return format!("<p role=\"status\">The deployment operator must configure licence delivery before you can activate or renew {name}.</p>");
+        return "<p role=\"status\">The person who installed Linchpin must connect the licence before you can activate or renew a plugin.</p>"
+            .to_owned();
     }
     let about = match module {
         Module::ExternalPlugins => "",
@@ -1040,9 +1042,9 @@ async fn install_receipt(admin: &Admin, module: Module, path: &str, receipt: &st
         Ok(Reply { status: 400 | 409, ref body }) if matches!(error_code(body).as_deref(), Some("invalid_input" | "rejected")) => (
             StatusCode::SERVICE_UNAVAILABLE,
             if fetch {
-                "The plugin service refused the receipt. The installed receipt was not changed. Ask the deployment operator to check the deployment ID and the receipt keys."
+                "The plugin service refused the receipt. The installed receipt was not changed. Ask the person who installed Linchpin to check the deployment ID and the receipt keys."
             } else {
-                "The licensing service accepted the code, but the plugin service refused the receipt. The installed receipt was not changed. Ask the deployment operator to check the deployment ID and the receipt keys. Do not use a new code. Use Get the current receipt after the correction."
+                "The licensing service accepted the code, but the plugin service refused the receipt. The installed receipt was not changed. Ask the person who installed Linchpin to check the deployment ID and the receipt keys. Do not use a new code. Use Get the current receipt after the correction."
             },
         ),
         _ => (
@@ -1061,11 +1063,11 @@ fn licence_refused(error: LicenceError, fetch: bool) -> (StatusCode, &'static st
     match error {
         LicenceError::CodeRefused => (
             StatusCode::FORBIDDEN,
-            "The activation code or the deployment credential was refused. Check the code, or ask the deployment operator to check the linked credential.",
+            "The activation code or the deployment credential was refused. Check the code, or ask the person who installed Linchpin to check the linked credential.",
         ),
         LicenceError::NotLinked | LicenceError::CredentialMismatch => (
             StatusCode::FORBIDDEN,
-            "This deployment has no linked receipt, or its credential was refused. Ask the deployment operator to check its enrolment.",
+            "This deployment has no linked receipt, or its credential was refused. Ask the person who installed Linchpin to check its enrolment.",
         ),
         LicenceError::NotRenewable => {
             (StatusCode::CONFLICT, "Renewal would exceed the five-year term limit. Use Get the current receipt, or contact support.")
@@ -1093,32 +1095,6 @@ async fn audit(State(s): State<AppState>, headers: HeaderMap) -> Page {
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ];
     Ok((file, events.to_string()).into_response())
-}
-
-/// Status and link rows from the approved spec, section 9. The app cannot read a status for them.
-fn integrations() -> String {
-    let rows = [
-        ("LegalX, SignalX", "Staff member", "Staff member and server", "Sign-in, as each connector defines", ""),
-        ("Other approved MCP connectors", "As the connector defines", "Server", "None, key, bearer or sign-in", ""),
-        ("OpenAI, OpenRouter", "Firm administrator", "AI provider connection", "Key or browser sign-in", ""),
-        (
-            "Auth and Sign mail",
-            "Deployment operator",
-            "Service",
-            "Password file",
-            " The deployment operator sets the mail password file on the server. <a href=\"/app/admin/email\">Email</a> shows the mail server of the firm.",
-        ),
-    ]
-    .iter()
-    .map(|(name, owner, scope, kind, setup)| {
-        let setup = if setup.is_empty() { " There is no page for this in Settings yet." } else { setup };
-        format!("<li><strong>{name}</strong>. Owner: {owner}. Scope: {scope}. Type: {kind}.{setup}</li>")
-    })
-    .collect::<String>();
-    format!(
-        "<section class=\"card\" aria-labelledby=\"h-integrations\"><h2 id=\"h-integrations\">Other integrations</h2>\
-         <p>These are not plugins. This page does not check their status.</p><ul>{rows}</ul></section>"
-    )
 }
 
 /// The catalogue list. A failure never hides the uploads.
@@ -1167,7 +1143,9 @@ async fn draft_section(admin: &Admin, inventory: &Inventory) -> String {
             if installed.is_some() { "New version" } else { detail.state.label() }
         ),
         (None, Some(_)) => format!("<p>Draft is installed. <a href=\"{PACKAGES}/{package}\">Open Draft</a></p>"),
-        (None, None) => "<p role=\"status\">Draft cannot be installed now. Ask the deployment operator to check Draft on the server.</p>".to_owned(),
+        (None, None) => {
+            "<p role=\"status\">Draft cannot be installed now. Ask the person who installed Linchpin to check Draft on the server.</p>".to_owned()
+        }
     };
     let notice = if installed.is_some() { String::new() } else { draft_notice(licence, false, false) };
     format!(
@@ -1324,7 +1302,7 @@ impl Review {
             return Err("This version needs a container. This server cannot run plugin containers yet, so you cannot approve it.");
         }
         self.detail.destination.as_deref().ok_or(
-            "No destination is configured for this package. The deployment operator must configure it on the server before you can approve this version.",
+            "No destination is configured for this package. The person who installed Linchpin must configure it on the server before you can approve this version.",
         )
     }
 }

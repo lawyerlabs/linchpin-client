@@ -305,6 +305,7 @@ pub(super) async fn send(router: &Router, method: &str, path: &str, headers: &[(
 /// Opens the page: the pre-auth cookie and the form proof bound to it.
 async fn open(router: &Router) -> (String, String, String) {
     let page = send(router, "GET", "/bootstrap", &[], String::new()).await;
+    assert!(page.body.contains("data-redirect=\"/app/admin/onboarding\""), "the first administrator starts at the setup checklist");
     assert_eq!(page.status, StatusCode::OK);
     let proof = page.body.split("data-csrf=\"").nth(1).unwrap().split('"').next().unwrap().to_owned();
     (page.cookies[0].clone(), proof, page.body)

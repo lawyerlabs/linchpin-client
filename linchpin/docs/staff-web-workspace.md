@@ -27,12 +27,14 @@ each item.
 - Sign orders its tabs **Request**, then **Document**. Request contains the
   Recipients disclosure, message and optional local destination note. Document
   contains page thumbnails.
-- Share orders its tabs **Share setup**, then **Files**. Share setup contains
-  the Recipients disclosure, message and Link settings. It shows the current
-  expiry, access and password choices, which apply to the whole share
-  regardless of the selected preview. A link audience is presented as a
-  link audience. Files contains file thumbnails or file-type icons, and
-  **Add files** appends to the selection.
+- Share has one left panel without tabs (owner decision, 2026-12-26). From top to
+  bottom it contains the files, the message and **Link settings**. A file row has
+  a file-type icon or a thumbnail. **Add files** appends to the selection. Link
+  settings show the current expiry, access and password choices, which apply to
+  the whole share regardless of the selected preview. A link audience is
+  presented as a link audience.
+- Capture shows a transcript in the centre in place of the recordings.
+  **Recordings** goes back to the list and returns focus to the same row.
 - New request, New share and the tasks on Home start new work. If unfinished work
   is in the tab, ask first and name everything that a new start clears. An app's
   own rail link and Continue on Home return to the work.

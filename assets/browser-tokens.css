@@ -3,30 +3,34 @@
    sizes and type mirror crates/linchpin-theme/assets/linchpin-sizes.json. */
 :root {
   color-scheme: light dark;
-  --text-normal: #07090e; /* linchpin-theme.json light text.normal */
-  --text-muted: #565e69; /* linchpin-theme.json light text.muted */
+  --text-normal: #22324a; /* linchpin-theme.json light text.normal */
+  --text-muted: #5a6880; /* linchpin-theme.json light text.muted */
   --text-on-strong: #ffffff; /* linchpin-theme.json light text.on_strong */
-  --text-on-selected: #0d1117; /* linchpin-theme.json light text.on_selected */
+  --text-on-selected: #1a56b8; /* linchpin-theme.json light text.on_selected */
   --surface-background: #ffffff; /* linchpin-theme.json light surface.background */
   --surface-page: #ffffff; /* linchpin-theme.json light surface.page */
-  --surface-panel: #f8f9fa; /* linchpin-theme.json light surface.panel */
-  --surface-canvas: #f0f3f5; /* linchpin-theme.json light surface.canvas */
-  --line-border: #caced3; /* linchpin-theme.json light line.border */
-  --line-control-edge: #73808e; /* linchpin-theme.json light line.control_edge */
-  --line-focus: #115a8b; /* linchpin-theme.json light line.focus */
-  --accent-text: #16324d; /* linchpin-theme.json light accent.text */
-  --accent-strong: #16324d; /* linchpin-theme.json light accent.strong */
-  --accent-border: #115a8b; /* linchpin-theme.json light accent.border */
-  --state-hover: #e9edf2; /* linchpin-theme.json light state.hover */
-  --state-selected: #e8eff7; /* linchpin-theme.json light state.selected */
-  --status-bad-fg: #892122; /* linchpin-theme.json light status.bad.fg */
-  --status-warn-bg: #fff7e4; /* linchpin-theme.json light status.warn.bg */
+  --surface-panel: #ffffff; /* linchpin-theme.json light surface.panel */
+  --surface-canvas: #f3f5f8; /* linchpin-theme.json light surface.canvas */
+  --line-border: #dfe3ea; /* linchpin-theme.json light line.border */
+  --line-control-edge: #76839a; /* linchpin-theme.json light line.control_edge */
+  --line-focus: #3a7de0; /* linchpin-theme.json light line.focus */
+  --accent-text: #1a56b8; /* linchpin-theme.json light accent.text */
+  --accent-strong: #1a5fd0; /* linchpin-theme.json light accent.strong */
+  --accent-border: #1a5fd0; /* linchpin-theme.json light accent.border */
+  --state-hover: #eef1f6; /* linchpin-theme.json light state.hover */
+  --state-selected: #e6effd; /* linchpin-theme.json light state.selected */
+  --status-bad-fg: #ab2a20; /* linchpin-theme.json light status.bad.fg */
+  --status-warn-bg: #fff3d1; /* linchpin-theme.json light status.warn.bg */
+  --status-warn-fg: #8a5200; /* linchpin-theme.json light status.warn.fg */
+  --status-good-fg: #1c6b43; /* linchpin-theme.json light status.good.fg */
+  --status-info-fg: #1a56b8; /* linchpin-theme.json light status.info.fg */
   /* Sizes copied from crates/linchpin-theme/assets/linchpin-sizes.json, expressed in rem. */
   --radius-button: 0.375rem; /* linchpin-sizes.json radius.button (6px) */
   --radius-control: 0.375rem; /* linchpin-sizes.json radius.control (6px) */
   --radius-surface: 0.25rem; /* linchpin-sizes.json radius.surface (4px) */
   --radius-panel: 0; /* linchpin-sizes.json radius.panel (0px) */
   --size-control-md: 2.75rem; /* linchpin-sizes.json size.control.md (44px) */
+  --size-button: 2.25rem; /* linchpin-sizes.json size.button (36px) */
   --size-rail-width: 3rem; /* linchpin-sizes.json size.rail.width (48px) */
   --size-rail-button: 2.125rem; /* linchpin-sizes.json size.rail.button (34px) */
   --size-panel-header: 4rem; /* linchpin-sizes.json size.panel_header (64px) */
@@ -42,22 +46,27 @@
   --elevation-shadow: 0 3px 8px #10203024;
 }
 @media (prefers-color-scheme: dark) { :root {
-  --text-normal: #f1f4f8; /* linchpin-theme.json dark text.normal */
-  --text-muted: #becadb; /* linchpin-theme.json dark text.muted */
-  --text-on-strong: #0d1b2a; /* linchpin-theme.json dark text.on_strong */
-  --text-on-selected: #f1f4f8; /* linchpin-theme.json dark text.on_selected */
-  --surface-background: #111b27; /* linchpin-theme.json dark surface.background */
-  --surface-page: #111b27; /* linchpin-theme.json dark surface.page */
-  --surface-panel: #172332; /* linchpin-theme.json dark surface.panel */
-  --surface-canvas: #0b131e; /* linchpin-theme.json dark surface.canvas */
-  --line-border: #506279; /* linchpin-theme.json dark line.border */
-  --line-control-edge: #7f94ad; /* linchpin-theme.json dark line.control_edge */
-  --line-focus: #8fc4ff; /* linchpin-theme.json dark line.focus */
-  --accent-text: #b7d4f1; /* linchpin-theme.json dark accent.text */
-  --accent-strong: #91b6dc; /* linchpin-theme.json dark accent.strong */
-  --accent-border: #8fc4ff; /* linchpin-theme.json dark accent.border */
-  --state-hover: #293c52; /* linchpin-theme.json dark state.hover */
-  --state-selected: #2b4868; /* linchpin-theme.json dark state.selected */
-  --status-bad-fg: #ffb5bd; /* linchpin-theme.json dark status.bad.fg */
-  --status-warn-bg: #40331d; /* linchpin-theme.json dark status.warn.bg */
+  --text-normal: #d3dae4; /* linchpin-theme.json dark text.normal */
+  --text-muted: #a0abba; /* linchpin-theme.json dark text.muted */
+  --text-on-strong: #11202f; /* linchpin-theme.json dark text.on_strong */
+  --text-on-selected: #8fbcff; /* linchpin-theme.json dark text.on_selected */
+  --surface-background: #1d2229; /* linchpin-theme.json dark surface.background */
+  --surface-page: #1d2229; /* linchpin-theme.json dark surface.page */
+  --surface-panel: #1d2229; /* linchpin-theme.json dark surface.panel */
+  --surface-canvas: #14181d; /* linchpin-theme.json dark surface.canvas */
+  --line-border: #343c47; /* linchpin-theme.json dark line.border */
+  --line-control-edge: #7b8798; /* linchpin-theme.json dark line.control_edge */
+  --line-focus: #8fbcff; /* linchpin-theme.json dark line.focus */
+  --accent-text: #8fbcff; /* linchpin-theme.json dark accent.text */
+  --accent-strong: #74a9ff; /* linchpin-theme.json dark accent.strong */
+  --accent-border: #74a9ff; /* linchpin-theme.json dark accent.border */
+  --state-hover: #28303a; /* linchpin-theme.json dark state.hover */
+  --state-selected: #1f3354; /* linchpin-theme.json dark state.selected */
+  --status-bad-fg: #ffa198; /* linchpin-theme.json dark status.bad.fg */
+  --status-warn-bg: #40331a; /* linchpin-theme.json dark status.warn.bg */
+  --status-warn-fg: #f2c46b; /* linchpin-theme.json dark status.warn.fg */
+  --status-good-fg: #7fdcae; /* linchpin-theme.json dark status.good.fg */
+  --status-info-fg: #8fbcff; /* linchpin-theme.json dark status.info.fg */
 } }
+/* A finger needs a 44 px target. */
+@media (pointer: coarse) { :root { --size-button: 2.75rem; } }

@@ -385,7 +385,7 @@ async fn form_validation_and_configuration_precede_the_management_read() {
     state.licence = None;
     let seen = send(state, "POST", &format!("{HOME}/activate"), "code=", Some(&format!("https://{HOST}"))).await;
     assert_eq!(seen.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(seen.body.contains("deployment operator must configure licence delivery"));
+    assert!(seen.body.contains("The person who installed Linchpin must connect the licence"));
     assert_eq!(f.authority.calls.load(SeqCst), 0);
     assert!(f.desk.wire.calls.lock().unwrap().is_empty());
 }

@@ -2753,6 +2753,7 @@ name = "egui_kittest"
 version = "0.37.0"
 source = "git+https://github.com/storytold/egui.git?rev=c4550042e06a4bb43b2c453464b21e247e295dff#c4550042e06a4bb43b2c453464b21e247e295dff"
 dependencies = [
+ "eframe",
  "egui",
  "kittest",
  "log",
@@ -5340,8 +5341,10 @@ dependencies = [
 name = "linchpin-theme"
 version = "0.21.0"
 dependencies = [
+ "craft-host",
  "craft-theme",
  "craft-ui-shell",
+ "craft-window",
  "egui",
  "serde_json",
  "sha2 0.11.3",

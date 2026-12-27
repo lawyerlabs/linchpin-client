@@ -61,6 +61,7 @@ mod capture;
 mod confirm;
 mod draft;
 pub(crate) mod firm_details;
+mod icons;
 mod people;
 mod plugin_pages;
 mod plugins;
@@ -521,8 +522,33 @@ async fn public(State(s): State<AppState>, headers: HeaderMap, uri: axum::http::
 
 // ── session pages ────────────────────────────────────────────────────────────
 
+/// The next step of the setup checklist, for administrators. Empty when no step is left. A step
+/// that cannot be read is not counted and is never named as the next one.
+async fn setup_next(s: &AppState, firm: &FirmName, token: &str) -> String {
+    let session = Secret::from_string(token.to_owned());
+    let people = match s.members.clone() {
+        Some(members) => tokio::task::spawn_blocking(move || members.list(&session).ok()).await.ok().flatten(),
+        None => None,
+    };
+    let firm_named = match firm {
+        FirmName::Set(_) => Some(true),
+        FirmName::Unset => Some(false),
+        FirmName::NotConfigured | FirmName::Unavailable => None,
+    };
+    let items = settings_items(s, firm);
+    let steps = [
+        (items.firm, firm_named),
+        (items.email, Some(s.mail_on())),
+        (items.people, people.map(|people| people.iter().filter(|person| person.active).count() > 1)),
+        (items.sharing, Some(s.share_management.is_some())),
+    ];
+    let done = steps.iter().filter(|(_, done)| *done == Some(true)).count();
+    let Some(((href, label, _), _)) = steps.iter().find(|(_, done)| *done == Some(false)) else { return String::new() };
+    format!("<p class=\"setup-next\">Setup: {done} of {} done. Next: <a href=\"{href}\">{label}</a></p>", steps.len())
+}
+
 async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, _) = match gate(&s, &headers).await {
+    let (token, is_admin) = match gate(&s, &headers).await {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
@@ -546,7 +572,8 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
         tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/capture\" data-open-tool=\"record\"><strong>Record a meeting</strong><span>Record, transcribe and find what was said</span></a></li>");
     }
     let tasks = if tasks.is_empty() { tasks } else { format!("<ul class=\"workspace-items\">{tasks}</ul>") };
-    let main = format!("<h1>Linchpin</h1><h2>What do you want to do?</h2>{tasks}{missing}");
+    let setup = if is_admin { setup_next(&s, &shell.firm, &token).await } else { String::new() };
+    let main = format!("<h1>Linchpin</h1>{setup}<h2>What do you want to do?</h2>{tasks}{missing}");
     let response = page(StatusCode::OK, "Home", "home", &shell, &main);
     navigation(response, &headers, &session_tag(&token))
 }
@@ -738,18 +765,17 @@ fn share_compose(public_origin: &str, tools: &str) -> String {
          <form id=\"share-form\" data-guard data-review-form>\
          <div class=\"product-grid\" data-workspace-name=\"Share\">\
          <section class=\"product-panel product-workspace\" data-panel-name=\"Share setup\" aria-label=\"Share workspace\" data-product-tabs=\"share-workspace\"><h2>Workspace</h2>\
-         <details open data-product-tab><summary>Share setup</summary><fieldset id=\"share-setup-fields\" aria-label=\"Share setup\">\
+         <details open data-product-tab><summary>Share setup</summary>\
+         <fieldset id=\"share-file-fields\" aria-labelledby=\"share-files-h\"><h3 id=\"share-files-h\" class=\"section-name\">Files</h3>\
+         <ul id=\"share-file-list\" class=\"rows\" aria-labelledby=\"share-files-h\"></ul>\
+         <label class=\"add-button file-button\"><svg class=\"icon\" aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M12 5v14M5 12h14\"></path></svg>Add files<input type=\"file\" id=\"share-add-files\" class=\"visually-hidden\" multiple></label></fieldset>\
+         <fieldset id=\"share-setup-fields\" aria-label=\"Share setup\">\
          <p><label for=\"share-note\">Message to recipients (optional)</label><br><textarea id=\"share-note\" rows=\"4\"></textarea></p>\
-         <h3>Link settings</h3>\
-         <p><label for=\"share-expiry\">Link expires after</label><br><select id=\"share-expiry\">{expiry_options}</select></p>\
-         <p><input type=\"checkbox\" id=\"share-read-once\" checked> <label for=\"share-read-once\">The recipient can open it only once</label></p>\
-         <p><input type=\"checkbox\" id=\"share-password-on\" checked> <label for=\"share-password-on\">Protect it with a generated password</label></p>\
+         <h3 class=\"section-name\">Link settings</h3><ul class=\"rows link-settings\">\
+         <li class=\"row\"><svg class=\"icon\" aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 7v5l3 2\"></path></svg><label class=\"grow\" for=\"share-expiry\">Expires after</label><select id=\"share-expiry\">{expiry_options}</select></li>\
+         <li class=\"row\"><svg class=\"icon\" aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M2.5 12C6 5.5 18 5.5 21.5 12 18 18.5 6 18.5 2.5 12zM9.2 12a2.8 2.8 0 1 0 5.6 0 2.8 2.8 0 1 0-5.6 0\"></path></svg><label class=\"grow\" for=\"share-read-once\">Opens only once</label><input type=\"checkbox\" id=\"share-read-once\" checked></li>\
+         <li class=\"row\"><svg class=\"icon\" aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3\"></path></svg><label class=\"grow\" for=\"share-password-on\">Generated password</label><input type=\"checkbox\" id=\"share-password-on\" checked></li></ul>\
          <p id=\"share-password-warning\" hidden>Without a password, email security scanners may open this message before your recipient, and your email provider can read it.</p>\
-         </fieldset></details>\
-         <details data-product-tab><summary>Files</summary><fieldset id=\"share-file-fields\" aria-label=\"Files\">\
-         <div id=\"share-list-wrap\" hidden>\
-         <ul id=\"share-file-list\" class=\"preview-navigator\" aria-label=\"Files in this share\"></ul></div>\
-         <div id=\"share-add-wrap\" hidden><p><label for=\"share-add-files\">Add files</label><br><input type=\"file\" id=\"share-add-files\" multiple></p></div>\
          </fieldset></details></section>\
          <section class=\"product-preview\" aria-label=\"Share\"><header class=\"product-taskbar\"><div><h1>New share</h1><p id=\"share-task-meta\"></p></div>\
          <div class=\"product-actions\"><button type=\"button\" id=\"share-back\" hidden>Change</button> \
@@ -757,14 +783,13 @@ fn share_compose(public_origin: &str, tools: &str) -> String {
          <button type=\"button\" id=\"share-publish\" hidden>Publish</button></div></header>\
          <p id=\"share-status\" role=\"status\" aria-live=\"polite\"></p>\
          <div id=\"share-draft\" class=\"share-preview-content\" data-share-drop>\
-         <p><label for=\"share-files\">Choose files</label> <input type=\"file\" id=\"share-files\" multiple aria-describedby=\"share-files-replace\"></p>\
-         <p id=\"share-files-replace\">Drop files here, or choose files. Either replaces the current selection.</p>\
-         <h2 id=\"share-preview-heading\">Add files to preview</h2>\
-         <p id=\"share-file-description\" role=\"status\" tabindex=\"-1\">Select the files you want to share. Choose a file to preview it here.</p>\
-         <button type=\"button\" id=\"share-empty-add\">Add files</button>\
+         <div id=\"share-file-view\" hidden><div class=\"pager\"><button type=\"button\" id=\"share-file-prev\" class=\"icon-button\" aria-label=\"Previous file\" title=\"Previous file\"><svg class=\"icon\" aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M14 6l-6 6 6 6\"></path></svg></button>\
+         <div role=\"status\"><h2 id=\"share-preview-heading\" tabindex=\"-1\"></h2></div>\
+         <button type=\"button\" id=\"share-file-next\" class=\"icon-button\" aria-label=\"Next file\" title=\"Next file\"><svg class=\"icon\" aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M10 6l6 6-6 6\"></path></svg></button></div>\
          <canvas id=\"share-file-preview\" role=\"img\" hidden></canvas>\
-         <p id=\"share-file-navigation\" hidden><button type=\"button\" id=\"share-file-prev\">Previous file</button> \
-         <button type=\"button\" id=\"share-file-next\">Next file</button></p>\
+         <p id=\"share-file-description\" role=\"status\"></p></div>\
+         <label class=\"sign-drop-zone\" for=\"share-files\"><span id=\"share-files-replace\">Drop files here, or <span class=\"sign-drop-link\">browse</span></span>\
+         <input type=\"file\" id=\"share-files\" multiple aria-describedby=\"share-files-replace\" aria-label=\"Choose files\" class=\"visually-hidden\"></label>\
          </div>\
          <section id=\"share-reviewed\" class=\"product-preview-content\" hidden aria-labelledby=\"share-reviewed-h\">\
          <h2 id=\"share-reviewed-h\">Review before publishing</h2>\
@@ -1046,7 +1071,7 @@ async fn admin_firm(State(s): State<AppState>, headers: HeaderMap) -> Response {
     };
     let firm = read_firm_name(&s).await;
     let details = firm_details::section(&s).await;
-    let body = format!("{}{}{}", firm_settings_section_html(&firm, None, ""), details, firm_info_section_html(&s));
+    let body = format!("{}{details}", firm_settings_section_html(&firm, None, ""));
     let main = format!("<h1>Firm details</h1>{body}");
     navigation(
         page(StatusCode::OK, "Firm details", "/app/admin/firm", &Shell::new(&s, firm).signed_in(&token), &main),
@@ -1207,15 +1232,20 @@ async fn page_state(s: &AppState, headers: &HeaderMap) -> PageState {
     PageState { firm: read_firm_name(s).await, session: session_cookie(headers) }
 }
 
+/// The four steps a firm needs, in the order that works: email comes before
+/// People, because a new person signs in with an emailed code.
 fn onboarding_checklist_html(s: &AppState, firm: &FirmName) -> String {
-    let items: String = settings_items(s, firm)
-        .iter()
-        .map(|(href, label, status)| format!("<li><a href=\"{href}\">{label}</a> <span class=\"status\">{status}</span></li>"))
-        .collect();
+    let items = settings_items(s, firm);
+    let list = |items: &[SettingsItem]| -> String {
+        items.iter().map(|(href, label, status)| format!("<li><a href=\"{href}\">{label}</a> <span class=\"status\">{status}</span></li>")).collect()
+    };
     format!(
-        "<h1>Get started with Linchpin</h1><p>Use this checklist to set up your firm. Start with Firm details and People.</p>\
+        "<h1>Get started with Linchpin</h1><div class=\"checklist\"><p>Do these steps in order. Set up email before you add people, because each new person signs in with an emailed code.</p>\
          <p class=\"muted\">Each status shows the settings on this server. It does not confirm that a service works.</p>\
-         <ol aria-label=\"Firm setup checklist\">{items}</ol>"
+         <ol aria-label=\"Firm setup checklist\">{}</ol>\
+         <h2 id=\"h-optional\">Optional</h2><ul aria-labelledby=\"h-optional\">{}</ul></div>",
+        list(&[items.firm, items.email, items.people, items.sharing]),
+        list(&[items.signing, items.plugins, items.recording]),
     )
 }
 
@@ -1231,8 +1261,7 @@ async fn admin_onboarding(State(s): State<AppState>, headers: HeaderMap) -> Resp
 }
 
 /// Settings sections, shown below Settings in the open rail. Only pages behind `admin_gate` render them.
-const ADMIN_PLACES: [(&str, &str); 12] = [
-    ("/app/admin", "All settings"),
+const ADMIN_PLACES: [(&str, &str); 10] = [
     ("/app/admin/onboarding", "Get started"),
     ("/app/admin/firm", "Firm details"),
     ("/app/admin/people", "People"),
@@ -1242,7 +1271,6 @@ const ADMIN_PLACES: [(&str, &str); 12] = [
     ("/app/admin/email", "Email"),
     ("/app/admin/plugins", "External Plugins"),
     ("/app/admin/plan", "Plan and usage"),
-    ("/app/admin/audit", "Audit"),
     ("/app/admin/system", "System"),
 ];
 
@@ -1476,9 +1504,8 @@ async fn licence_action(
         Ok(receipt) => {
             let hosted = hosted_sign(&s);
             let results = apply_receipt(plan, token, receipt.receipt.clone(), hosted).await;
-            // Hosted Sign has nothing to apply, so its slot does not count.
-            let applied = results.iter().skip(usize::from(hosted)).all(Result::is_ok);
-            let status = if applied { StatusCode::OK } else { StatusCode::BAD_GATEWAY };
+            // Sign is hosted or not set up here, so only Share decides the result.
+            let status = if results[1].is_ok() { StatusCode::OK } else { StatusCode::BAD_GATEWAY };
             (status, results)
         }
         Err(e) => {
@@ -1905,11 +1932,15 @@ enum FirmName {
 }
 
 fn firm_settings_section_html(name: &FirmName, error: Option<&str>, submitted: &str) -> String {
-    let display = match name {
-        FirmName::NotConfigured => "Firm settings are not configured.".to_owned(),
-        FirmName::Unset => "Not set".to_owned(),
-        FirmName::Set(n) => html_escape(n),
-        FirmName::Unavailable => "Unavailable".to_owned(),
+    let problem = match name {
+        FirmName::NotConfigured => "<p>Firm settings are not configured.</p>",
+        FirmName::Unavailable => "<p class=\"error\">Firm name unavailable</p>",
+        FirmName::Unset | FirmName::Set(_) => "",
+    };
+    // The field shows the saved name, unless the person must correct what they typed.
+    let value = match name {
+        FirmName::Set(saved) if error.is_none() => saved,
+        _ => submitted,
     };
     let error_html = match error {
         None => String::new(),
@@ -1918,17 +1949,16 @@ fn firm_settings_section_html(name: &FirmName, error: Option<&str>, submitted: &
     let aria = if error.is_some() { " aria-describedby=\"firm-name-error\"" } else { "" };
     format!(
         "<section class=\"card\" aria-labelledby=\"h-firm\"><h2 id=\"h-firm\">Firm</h2>\
-         <p>Firm name (Editable): <strong>{display}</strong></p>\
-         {error_html}\
+         {problem}{error_html}\
          <form method=\"post\" action=\"/app/admin/firm/name\" data-guard>\
          <p><label for=\"firm-name\">Firm name</label></p>\
          <p><input id=\"firm-name\" name=\"name\" type=\"text\" required maxlength=\"120\" autocomplete=\"off\" value=\"{}\"{aria}></p>\
          <p><button type=\"submit\">Save firm name</button></p></form></section>",
-        html_escape(submitted),
+        html_escape(value),
     )
 }
 
-/// Firm "Shown" rows: deployment ID, installation IDs, hostname. Changed by the operator, not on this page.
+/// Hostname and IDs that support asks for. Nobody changes them on this page.
 fn firm_info_section_html(s: &AppState) -> String {
     let auth_id = html_escape(&s.auth_installation_id);
     let host = html_escape(&s.expected_hostname);
@@ -1936,37 +1966,33 @@ fn firm_info_section_html(s: &AppState) -> String {
     let sign_id = s.sign_installation_id.as_deref().map(html_escape).unwrap_or_else(|| "Not configured".to_owned());
     // No share_installation_id in AppState; share does not expose an installation ID in the admin page.
     format!(
-        "<section class=\"card\" aria-labelledby=\"h-firm-info\"><h2 id=\"h-firm-info\">Firm — identifiers</h2>\
-         <p class=\"muted\">Configure <code>expected_hostname</code> in web config. Keep <code>licence.deployment_id</code>, <code>auth_installation_id</code> and <code>sign.installation_id</code> matched to existing provisioned services; do not reassign IDs.</p>\
-         <dl><dt>Firm hostname (Shown)</dt><dd><code>{host}</code></dd>\
-         <dt>Deployment ID (Shown)</dt><dd><code>{dep_id}</code></dd>\
-         <dt>Auth installation ID (Shown)</dt><dd><code>{auth_id}</code></dd>\
-         <dt>Sign installation ID (Shown)</dt><dd><code>{sign_id}</code></dd></dl></section>"
+        "<section class=\"card\" aria-labelledby=\"h-technical\"><h2 id=\"h-technical\">Technical details</h2>\
+         <dl><dt>Firm hostname</dt><dd><code>{host}</code></dd>\
+         <dt>Deployment ID</dt><dd><code>{dep_id}</code></dd>\
+         <dt>Auth installation ID</dt><dd><code>{auth_id}</code></dd>\
+         <dt>Sign installation ID</dt><dd><code>{sign_id}</code></dd></dl></section>"
     )
 }
 
-/// Sign section: filing destination ID and name, and mail readiness. Each value is shown only when Auth-checked.
-/// Destination rows are Shown (operator step: change the filing destination in Sign). Firm mail is Status.
+/// Sign section: filing destination name and mail readiness. Each value is shown only when Auth-checked.
 fn sign_section_html(
     s: &AppState,
     destination: &DestinationStatus,
     checked_at: Option<u64>,
     invite: &Result<crate::firm_settings::FirmSettings, InviteReadError>,
 ) -> String {
-    let (dest_rows, mail_status) = match (&s.sign, destination) {
+    let (name, mail) = match (&s.sign, destination) {
         (None, _) | (_, DestinationStatus::NotConfigured) => {
-            ("<dt>Destination (Shown)</dt><dd>Sign is not configured.</dd>".to_owned(), "Not configured")
+            let invite = invite_html(invite, None, None);
+            return format!(
+                "<section class=\"card\" aria-labelledby=\"h-sign\"><h2 id=\"h-sign\">Sign</h2><p>Sign is not set up on this server.</p>{invite}</section>"
+            );
         }
-        (_, DestinationStatus::NotPermitted) => ("<dt>Destination (Shown)</dt><dd>Not permitted for this account.</dd>".to_owned(), "Unavailable"),
-        (_, DestinationStatus::Unavailable) => ("<dt>Destination (Shown)</dt><dd>Unavailable</dd>".to_owned(), "Unavailable"),
-        (Some(ss), DestinationStatus::Shown(d)) => (
-            format!(
-                "<dt>Destination ID (Shown)</dt><dd><code>{}</code></dd><dt>Destination name (Shown)</dt><dd>{}</dd>",
-                html_escape(&d.destination_id),
-                html_escape(&d.destination_name)
-            ),
-            if d.firm_mail_ready && ss.mail_on().is_some() { "Ready" } else { "Not ready" },
-        ),
+        (_, DestinationStatus::NotPermitted) => ("Not permitted for this account.".to_owned(), "Unavailable"),
+        (_, DestinationStatus::Unavailable) => ("Unavailable".to_owned(), "Unavailable"),
+        (Some(ss), DestinationStatus::Shown(d)) => {
+            (html_escape(&d.destination_name), if d.firm_mail_ready && ss.mail_on().is_some() { "Ready" } else { "Not ready" })
+        }
     };
     let checked = match checked_at {
         Some(t) => format!(" Checked {}.", time_html(t)),
@@ -1975,8 +2001,8 @@ fn sign_section_html(
     let invite = invite_html(invite, None, None);
     format!(
         "<section class=\"card\" aria-labelledby=\"h-sign\"><h2 id=\"h-sign\">Sign</h2>\
-         <p class=\"muted\">Shown: the operator changes the filing destination in the hosted Sign service, not on this page. Status: checked for this page using current firm-mail readiness and startup mail configuration; this does not confirm delivery.</p>\
-         <dl>{dest_rows}<dt>Firm mail configured (Status)</dt><dd>{mail_status}{checked}</dd></dl>{invite}</section>"
+         <p>Linchpin sets the filing destination.</p>\
+         <dl><dt>Filing destination</dt><dd>{name}</dd><dt>Email</dt><dd>{mail}.{checked}</dd></dl>{invite}</section>"
     )
 }
 
@@ -2050,19 +2076,19 @@ fn invite_html(read: &Result<crate::firm_settings::FirmSettings, InviteReadError
 fn security_section_html(s: &AppState) -> String {
     let row = |check: &Option<CredentialCheck>| -> String {
         match check {
-            Some(c) => format!("Set (Status). Read at startup, {}", time_html(c.checked_at)),
-            None => "Not checked (Status)".to_owned(),
+            Some(c) => format!("Set. Read at startup, {}", time_html(c.checked_at)),
+            None => "Not checked".to_owned(),
         }
     };
     let c = &s.credential_checks;
     format!(
         "<section class=\"card\" aria-labelledby=\"h-security\"><h2 id=\"h-security\">Security</h2>\
-         <dl><dt>Auth service credential (Status)</dt><dd>{}</dd>\
-         <dt>Sign service credential (Status)</dt><dd>{}</dd>\
-         <dt>Share service credential (Status)</dt><dd>{}</dd>\
-         <dt>Plan Sign credential (Status)</dt><dd>{}</dd>\
-         <dt>Plan Share credential (Status)</dt><dd>{}</dd>\
-         <dt>Licensing credential (Status)</dt><dd>{}</dd></dl></section>",
+         <dl><dt>Auth service credential</dt><dd>{}</dd>\
+         <dt>Sign service credential</dt><dd>{}</dd>\
+         <dt>Share service credential</dt><dd>{}</dd>\
+         <dt>Plan Sign credential</dt><dd>{}</dd>\
+         <dt>Plan Share credential</dt><dd>{}</dd>\
+         <dt>Licensing credential</dt><dd>{}</dd></dl></section>",
         row(&c.auth),
         row(&c.sign),
         row(&c.share),
@@ -2082,7 +2108,7 @@ fn tls_section_html(tls: &TlsStatus) -> String {
     format!(
         "<section class=\"card\" aria-labelledby=\"h-tls\"><h2 id=\"h-tls\">TLS</h2>\
          <p class=\"muted\">Configure Auth TLS with <code>tls</code> and, for private firm TLS, <code>private_tls</code>.</p>\
-         <dl><dt>Auth TLS mode (Shown)</dt><dd>{value}</dd></dl></section>"
+         <dl><dt>Auth TLS mode</dt><dd>{value}</dd></dl></section>"
     )
 }
 
@@ -2093,11 +2119,26 @@ struct LicenceOutcome {
     fingerprint: String,
 }
 
-/// Every settings destination with its status, in setup order. Status comes only
-/// from local configuration already read for the page; configured is not verified.
+/// Address, name and status of one settings page.
+type SettingsItem = (&'static str, &'static str, &'static str);
+
+struct SettingsItems {
+    firm: SettingsItem,
+    people: SettingsItem,
+    signing: SettingsItem,
+    sharing: SettingsItem,
+    recording: SettingsItem,
+    email: SettingsItem,
+    plugins: SettingsItem,
+    plan: SettingsItem,
+    system: SettingsItem,
+}
+
+/// Every settings destination with its status. Status comes only from local
+/// configuration already read for the page; configured is not verified.
 /// External Plugins shows its activation and key states on its own pages, so no
 /// page that lists these waits for the plugin service.
-fn settings_items(s: &AppState, firm: &FirmName) -> [(&'static str, &'static str, &'static str); 10] {
+fn settings_items(s: &AppState, firm: &FirmName) -> SettingsItems {
     let pick = |configured: bool, yes, no| if configured { yes } else { no };
     let firm_status = match firm {
         FirmName::Set(_) => "Firm name set",
@@ -2105,24 +2146,28 @@ fn settings_items(s: &AppState, firm: &FirmName) -> [(&'static str, &'static str
         FirmName::NotConfigured => "Not configured",
         FirmName::Unavailable => "Unavailable",
     };
-    [
-        ("/app/admin/firm", "Firm details", firm_status),
-        ("/app/admin/people", "People", "Manage people and access"),
-        ("/app/admin/signing", "Signing", pick(s.sign.is_some(), "Sign configured", "Sign not configured")),
-        ("/app/admin/sharing", "Sharing", pick(s.share_management.is_some(), "Share management configured", "Share management not configured")),
-        ("/app/admin/recording", "Recording", pick(s.capture.is_some(), "Record configured", "Record not configured")),
-        ("/app/admin/email", "Email", pick(s.mail_on(), "Firm mail configured", "Firm mail not configured")),
-        ("/app/admin/plugins", "External Plugins", pick(s.plugins.is_some(), "Configured", "Not configured")),
-        ("/app/admin/plan", "Plan and usage", pick(s.plan.is_some(), "Plan configured", "Plan not configured")),
-        ("/app/admin/audit", "Audit", "Not available yet"),
-        ("/app/admin/system", "System", "Connection and identifiers"),
-    ]
+    SettingsItems {
+        firm: ("/app/admin/firm", "Firm details", firm_status),
+        people: ("/app/admin/people", "People", "Manage people and access"),
+        signing: ("/app/admin/signing", "Signing", pick(s.sign.is_some(), "Sign configured", "Sign not configured")),
+        sharing: (
+            "/app/admin/sharing",
+            "Sharing",
+            pick(s.share_management.is_some(), "Share management configured", "Share management not configured"),
+        ),
+        recording: ("/app/admin/recording", "Recording", pick(s.capture.is_some(), "Record configured", "Record not configured")),
+        email: ("/app/admin/email", "Email", pick(s.mail_on(), "Firm mail configured", "Firm mail not configured")),
+        plugins: ("/app/admin/plugins", "External Plugins", pick(s.plugins.is_some(), "Open to see status", "Not configured")),
+        // Plan reads without a licence show a placeholder, so both are necessary.
+        plan: ("/app/admin/plan", "Plan and usage", pick(s.plan.is_some() && s.licence.is_some(), "Plan configured", "Plan not configured")),
+        system: ("/app/admin/system", "System", "Connection and identifiers"),
+    }
 }
 
 /// Grouped Settings directory for `/app/admin`. Every link stays usable regardless of status.
 fn settings_directory(s: &AppState, firm: &FirmName) -> String {
     let items = settings_items(s, firm);
-    let list = |items: &[(&str, &str, &str)]| -> String {
+    let list = |items: &[SettingsItem]| -> String {
         items
             .iter()
             .map(|(href, label, status)| {
@@ -2131,14 +2176,13 @@ fn settings_directory(s: &AppState, firm: &FirmName) -> String {
             .collect()
     };
     format!(
-        "<section class=\"card\" aria-labelledby=\"h-get-started\"><h2 id=\"h-get-started\">Get started</h2>\
-         <p><a href=\"/app/admin/onboarding\" data-settings-destination>Get started</a> — the firm setup checklist.</p></section>\
-         <section class=\"card\" aria-labelledby=\"h-settings-firm\"><h2 id=\"h-settings-firm\">Firm and access</h2><ul>{}</ul></section>\
-         <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2><ul>{}</ul></section>\
-         <section class=\"card\" aria-labelledby=\"h-settings-plan\"><h2 id=\"h-settings-plan\">Plan and operations</h2><ul>{}</ul></section>",
-        list(&items[..2]),
-        list(&items[2..7]),
-        list(&items[7..]),
+        "<p><a href=\"/app/admin/onboarding\" data-settings-destination>Open the firm setup checklist</a></p>\
+         <section class=\"card\" aria-labelledby=\"h-settings-firm\"><h2 id=\"h-settings-firm\">Firm and access</h2><ul class=\"settings-list\">{}</ul></section>\
+         <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2><ul class=\"settings-list\">{}</ul></section>\
+         <section class=\"card\" aria-labelledby=\"h-settings-plan\"><h2 id=\"h-settings-plan\">Plan and operations</h2><ul class=\"settings-list\">{}</ul></section>",
+        list(&[items.firm, items.people]),
+        list(&[items.signing, items.sharing, items.recording, items.email, items.plugins]),
+        list(&[items.plan, items.system]),
     )
 }
 
@@ -2188,10 +2232,8 @@ fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Opt
                     }
                     (true, true) => format!("Licence applied to Sign and Share. Revision {}. Expires {exp}.", r.revision),
                     (true, false) => "The licence was applied to Sign but not to Share. Select Check for licence to try again.".to_owned(),
-                    (false, true) => "The licence was applied to Share but not to Sign. Select Check for licence to try again.".to_owned(),
-                    (false, false) => {
-                        "The licence was received but could not be applied to Sign or Share. Select Check for licence to try again.".to_owned()
-                    }
+                    (false, true) => format!("Licence applied to Share. Sign is not set up on this server. Revision {}. Expires {exp}.", r.revision),
+                    (false, false) => "The licence was received but not applied to Share. Select Check for licence to try again.".to_owned(),
                 };
                 body.push_str(&format!("<p role=\"status\">{msg}</p>"));
             }
@@ -2209,24 +2251,24 @@ fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Opt
              <p><button type=\"submit\">Check for licence</button></p></form>",
         );
     } else {
-        body.push_str("<p>Licence delivery is not configured for this deployment.</p>");
+        body.push_str("<p>Linchpin has not connected your licence yet. Contact support.</p>");
     }
     body.push_str("</section>");
 
     let Some(results) = results else {
-        body.push_str("<p>Plan and usage are not configured for this deployment.</p>");
+        if licence.is_some() {
+            body.push_str("<p>Plan and usage are not set up on this server.</p>");
+        }
         return page(status, "Plan and usage", "/app/admin/plan", &shell, &body);
     };
     let receipt = licence.as_ref().and_then(|lic| lic.result.as_ref()).and_then(|result| result.as_ref().ok());
     for (product, result) in PRODUCTS.into_iter().zip(results) {
         let name = product_name(product);
         let id = slug(product);
-        if matches!(product, PlanProduct::Sign) && hosted_sign(s) {
-            // No receipt form: a pasted receipt has no effect on hosted Sign.
-            body.push_str(&format!(
-                "<section class=\"card\" aria-labelledby=\"h-{id}\"><h2 id=\"h-{id}\">{name}</h2>{}</section>",
-                hosted_sign_html(receipt)
-            ));
+        if matches!(product, PlanProduct::Sign) && (s.sign.is_none() || hosted_sign(s)) {
+            // No receipt form: a pasted receipt has no effect on hosted Sign, or without Sign.
+            let sign = if s.sign.is_none() { "<p>Sign is not set up on this server.</p>".to_owned() } else { hosted_sign_html(receipt) };
+            body.push_str(&format!("<section class=\"card\" aria-labelledby=\"h-{id}\"><h2 id=\"h-{id}\">{name}</h2>{sign}</section>"));
             continue;
         }
         body.push_str(&format!(
@@ -2234,10 +2276,10 @@ fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Opt
             render_plan_result(product, result)
         ));
         body.push_str(&format!(
-            "<form method=\"post\" action=\"/app/admin/{id}/activate\" data-guard>\
+            "<details><summary>Advanced</summary><form method=\"post\" action=\"/app/admin/{id}/activate\" data-guard>\
              <p><label for=\"r-{id}\">{name} receipt</label></p>\
              <p><textarea id=\"r-{id}\" name=\"receipt\" required maxlength=\"4096\" autocomplete=\"off\" spellcheck=\"false\"></textarea></p>\
-             <p><button type=\"submit\">Activate {name} receipt</button></p></form></section>"
+             <p><button type=\"submit\">Activate {name} receipt</button></p></form></details></section>"
         ));
     }
     page(status, "Plan and usage", "/app/admin/plan", &shell, &body)
@@ -2294,7 +2336,9 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
     // The rail starts open where people look for work, and closed around an open item.
     let (rail, kind) = if matches!(current, "sign" | "share" | "capture" | "draft-item") { ("closed", "item") } else { ("open", "list") };
     let link = |id: &str, href: &str, label: &str, places: &str| {
-        let here = if id == current || href == current || (id == "draft" && current == "draft-item") {
+        // `/app/admin` is the Settings page under its other address.
+        let here = if id == current || href == current || (id == "draft" && current == "draft-item") || (id == "settings" && current == "/app/admin")
+        {
             " aria-current=\"page\""
         } else if (id == "settings" && in_settings) || (id == "sign" && in_sign) || (id == "share" && in_share) {
             " class=\"rail-active\""
@@ -2342,8 +2386,8 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <title>{title} — Linchpin</title>\
              <link rel=\"icon\" href=\"/app/linchpin-favicon.svg\" type=\"image/svg+xml\">\
              <link rel=\"manifest\" href=\"/app/manifest.webmanifest\">\
-             <meta name=\"theme-color\" content=\"#f8f9fa\">\
-             <meta name=\"theme-color\" content=\"#172332\" media=\"(prefers-color-scheme: dark)\">\
+             <meta name=\"theme-color\" content=\"#f3f5f8\">\
+             <meta name=\"theme-color\" content=\"#14181d\" media=\"(prefers-color-scheme: dark)\">\
              <link rel=\"stylesheet\" href=\"/app/shell.css\">\
              <script src=\"/app/shell.js\" defer></script></head><body>\
              <a class=\"skip\" href=\"#main\">Skip to content</a>\
@@ -2391,7 +2435,9 @@ fn tool_strip(record: bool) -> String {
 /// The page frame for a view without its own grid. It has no side panels; the
 /// body keeps the page's only `<h1>`.
 fn product_grid(body: &str) -> String {
-    format!("<div class=\"product-grid\"><section class=\"product-preview\"><div class=\"product-preview-content\">{body}</div></section></div>")
+    format!(
+        "<div class=\"product-grid page-grid\"><section class=\"product-preview\"><div class=\"product-preview-content\">{body}</div></section></div>"
+    )
 }
 
 /// Bare page for views with no session: no switcher, no script.

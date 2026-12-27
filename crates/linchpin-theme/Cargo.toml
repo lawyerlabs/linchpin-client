@@ -10,8 +10,10 @@ description = "Shared Linchpin native presentation configuration"
 workspace = true
 
 [dependencies]
+craft-host.workspace = true
 craft-theme.workspace = true
 craft-ui-shell.workspace = true
+craft-window.workspace = true
 egui.workspace = true
 
 [dev-dependencies]

@@ -14,7 +14,7 @@ use crate::{
     mail::{self, FirmMail, MailChange, MailConfigError, MailDelivery, MailSetting, MailTransport, SmtpConfig, SmtpTls},
     store::{
         challenge::sha256_hex,
-        mail_change::{Administrator, Approval, outcome},
+        mail_change::{Administrator, Approval, MailPasskey, outcome},
         membership::ActorProof,
         passkey::{CEREMONY_TTL, StartedCeremony},
     },
@@ -97,15 +97,15 @@ pub(super) async fn page(browser: &Browser, headers: &HeaderMap) -> Response {
     let found = browser
         .store(move |s| {
             let Some(session) = s.authorize_session(&token)? else { return Ok(None) };
-            let has_passkey = s.has_mail_passkey(&token, &session.user_id, &rp_id)?;
+            let passkey = s.mail_passkey(&token, &session.user_id, &rp_id)?;
             let new_server = mail_page.and_then(|page| match page.live(s.now()).get(&sha256_hex(token.as_bytes())) {
                 Some(Pending { step: Step::Code { .. }, change, .. }) => Some(change.host().to_owned()),
                 _ => None,
             });
-            Ok(Some((session, has_passkey, new_server)))
+            Ok(Some((session, passkey, new_server)))
         })
         .await;
-    let (session, has_passkey, new_server) = match found {
+    let (session, passkey, new_server) = match found {
         Ok(Some(found)) => found,
         Ok(None) => return sign_in(),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
@@ -116,9 +116,12 @@ pub(super) async fn page(browser: &Browser, headers: &HeaderMap) -> Response {
     let back = "<p><a href=\"/app/admin/email\">Back to Email</a></p>";
     let content = match browser.mail_page.as_ref().and_then(|page| page.firm.editable()) {
         None => format!("<p>{OPERATOR}</p>"),
-        Some(_) if !has_passkey => {
-            "<p>To change email, you need a passkey that you registered before you signed in. <a href=\"/passkeys\">Register a passkey</a> \
-             if you have none. Then sign out, sign in again and open this page.</p>"
+        Some(_) if passkey == MailPasskey::NewerThanSession => format!(
+            "<p>You registered your passkey after you signed in. To change email, sign in again. The Email page then opens.</p>{}",
+            form_with("/sign-out", &session.csrf_token, "", "Sign in again to continue", " data-redirect=\"/login?next=/app/admin/email\"")
+        ),
+        Some(_) if passkey == MailPasskey::None => {
+            "<p>To change email, you need a passkey. <a href=\"/passkeys\">Register a passkey</a>. Then sign out, sign in again and open this page.</p>"
                 .to_owned()
         }
         Some(setting) => match new_server.filter(|_| headers.get("x-restart").is_none()) {

@@ -2,6 +2,7 @@
 //! receives file names or messages, so a row has only dates, size and state. No share id, link or
 //! key is ever part of a label.
 
+use super::icons::{Icon, Tone, counted_heading, icon, state_html};
 use super::sign::lists::problem;
 use super::{AppState, Shell, gate, html_escape, navigation, page, session_tag, share_delete, share_list, signed_out, time_html};
 use axum::{
@@ -20,7 +21,8 @@ struct Row {
     /// When the share was made. It names the share.
     shared: String,
     size: String,
-    state: &'static str,
+    /// The finished status label.
+    state: String,
     expires: String,
     flags: Vec<&'static str>,
     opens: Vec<String>,
@@ -58,7 +60,7 @@ fn row(s: &ShareSummary) -> Row {
         id: s.share_id.clone(),
         shared: time(&s.created_at.to_string()),
         size: size_label(s.total_size),
-        state: state_words(s.state),
+        state: state_label(s.state),
         expires: format!("Expires {}", time(&s.expires_at.to_string())),
         flags,
         opens: s.opens.iter().map(|o| format!("{} · {}", time(&o.at.to_string()), if o.completed { "completed" } else { "not completed" })).collect(),
@@ -66,15 +68,16 @@ fn row(s: &ShareSummary) -> Row {
 }
 
 /// The state in plain words. `Uploading` is not yet available to the recipient.
-fn state_words(state: ShareState) -> &'static str {
-    match state {
-        ShareState::Uploading => "Still uploading",
-        ShareState::Ready => "Ready to open",
-        ShareState::Claimed => "Opened by the recipient",
-        ShareState::Consumed => "Opened and used up",
-        ShareState::Locked => "Locked",
-        ShareState::Expired => "Expired",
-    }
+fn state_label(state: ShareState) -> String {
+    let (words, which, tone) = match state {
+        ShareState::Uploading => ("Still uploading", Icon::Clock, Tone::Plain),
+        ShareState::Ready => ("Ready to open", Icon::Check, Tone::Good),
+        ShareState::Claimed => ("Opened by the recipient", Icon::Check, Tone::Info),
+        ShareState::Consumed => ("Opened and used up", Icon::Check, Tone::Info),
+        ShareState::Locked => ("Locked", Icon::Cross, Tone::Bad),
+        ShareState::Expired => ("Expired", Icon::Calendar, Tone::Bad),
+    };
+    state_html(words, which, tone)
 }
 
 /// The `<time>` element for the wire form `2026-12-17T10:00:00Z`.
@@ -119,13 +122,13 @@ pub(super) async fn list(State(s): State<AppState>, headers: HeaderMap) -> Respo
 }
 
 fn list_html(list: &List) -> String {
-    let mut out = "<h1 id=\"list-h\">Sent</h1><p>Linchpin cannot read the file names or messages in a share, so this list shows dates and sizes.</p>"
-        .to_owned();
+    const PRIVATE: &str = "<p>Linchpin cannot read the file names or messages in a share, so this list shows dates and sizes.</p>";
     if list.rows.is_empty() && list.omitted == 0 {
-        out.push_str("<p>No sent shares yet.</p>");
-        return out;
+        return format!("<h1>Sent</h1>{PRIVATE}<p>No sent shares yet.</p>");
     }
-    out.push_str(&format!("<p role=\"status\">Number of shares: {}.</p>", list.rows.len()));
+    let total = list.rows.len();
+    let mut out = counted_heading("Sent", &total.to_string(), &format!("Number of shares: {total}."));
+    out.push_str(PRIVATE);
     if list.omitted > 0 {
         out.push_str(&format!("<p>{}</p>", omitted_note(list.omitted)));
     }
@@ -136,8 +139,8 @@ fn list_html(list: &List) -> String {
         .enumerate()
         .map(|(n, row)| {
             format!(
-                "<tr><th scope=\"row\"><span id=\"share-{n}\">{shared}</span><div>{size}</div></th><td>{state}{opens}</td><td>{expires}{flags}</td>\
-                 <td><a href=\"{SENT}/{id}/delete\" id=\"delete-{n}\" aria-labelledby=\"delete-{n} share-{n}\">Delete</a></td></tr>",
+                "<tr><th scope=\"row\"><span id=\"share-{n}\">{shared}</span><div>{size}</div><div class=\"narrow\">{expires}{flags}</div></th><td>{state}{opens}</td><td class=\"wide\">{expires}{flags}</td>\
+                 <td><a href=\"{SENT}/{id}/delete\" id=\"delete-{n}\" class=\"row-action\" data-delete aria-labelledby=\"delete-{n} share-{n}\">{bin}Delete</a></td></tr>",
                 shared = row.shared,
                 size = html_escape(&row.size),
                 state = row.state,
@@ -145,12 +148,13 @@ fn list_html(list: &List) -> String {
                 expires = row.expires,
                 flags = lines(&mut row.flags.iter().map(|flag| (*flag).to_owned())),
                 id = html_escape(&row.id),
+                bin = icon(Icon::Bin),
             )
         })
         .collect();
     out.push_str(&format!(
         "<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"list-h\" tabindex=\"0\"><table class=\"list-table\"><thead><tr>\
-         <th scope=\"col\">Shared</th><th scope=\"col\">State</th><th scope=\"col\">Link</th><th scope=\"col\">Delete</th></tr></thead><tbody>{rows}</tbody></table></div>"
+         <th scope=\"col\">Shared</th><th scope=\"col\">State</th><th scope=\"col\" class=\"wide\">Link</th><th scope=\"col\">Delete</th></tr></thead><tbody>{rows}</tbody></table></div>"
     ));
     out
 }
@@ -210,10 +214,16 @@ mod tests {
         )
     }
 
+    /// The words of a status label, which come after its icon.
+    fn words(label: &str) -> &str {
+        label.strip_suffix("</span>").and_then(|label| label.rsplit('>').next()).unwrap_or_default()
+    }
+
     #[test]
     fn state_words_cover_every_state_and_none_is_a_debug_string() {
         for s in [ShareState::Uploading, ShareState::Ready, ShareState::Claimed, ShareState::Consumed, ShareState::Locked, ShareState::Expired] {
-            let w = state_words(s);
+            let label = state_label(s);
+            let w = words(&label);
             assert!(!w.is_empty() && !w.contains('_') && w.chars().next().is_some_and(char::is_uppercase), "{w}");
         }
     }
@@ -225,7 +235,7 @@ mod tests {
         assert_eq!(row.shared, "<time datetime=\"2026-12-17T10:00:00Z\" data-local>2026-12-17 10:00 UTC</time>");
         assert_eq!(row.size, "3 KB");
         assert_eq!(row.id, ID);
-        assert_eq!(row.state, "Ready to open");
+        assert_eq!(words(&row.state), "Ready to open");
         assert!(row.expires.contains("2026-12-24"));
         assert_eq!(row.flags, ["Password", "Opens once"]);
         Ok(())

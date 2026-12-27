@@ -1,0 +1,7 @@
+# Settings for `cargo audit`. Each exception needs a reason and an issue that removes it.
+[advisories]
+ignore = [
+    # zbus 5: a local program can cut a Linux app off from the desktop bus. The fix is only in
+    # zbus 6.9.0, and accesskit, atspi and craft-libs still need zbus 5. Remove with #365.
+    "RUSTSEC-2026-0724",
+]

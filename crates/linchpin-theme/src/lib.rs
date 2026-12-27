@@ -1,14 +1,16 @@
 //! The Linchpin visual language, expressed through the pinned Craft theme/size model.
 //!
-//! Light-mode reference values come from our owner-selected Unified drafting workspace. The native
-//! dark palette preserves its navy family and surface hierarchy. The reference input border was
-//! darkened from #8793a0 to #73808e so control boundaries remain at least 3:1 on supporting surfaces.
+//! Colours are the owner-selected blue look of the staff app (`DESIGN.md`). A test keeps text at
+//! 4.5:1 and control edges and focus at 3:1 on every surface, in light and in dark.
 //! Configurations are first-party assets; provenance is recorded in ATTRIBUTION.md and NOTICE.
 
 use craft_theme::{AppSizes, Appearance, Contrast, Mode, Resolved, Rgba, ThemeDef};
-use craft_ui_shell::runtime::{
-    egui::style::EguiStyle,
-    env::{Env, RootEnv},
+use craft_ui_shell::{
+    InstallSpec,
+    runtime::{
+        egui::style::EguiStyle,
+        env::{Env, RootEnv, SystemReader},
+    },
 };
 use std::{error::Error, sync::Arc};
 
@@ -27,9 +29,34 @@ impl LinchpinTheme {
         Ok(Self { definition, sizes })
     }
 
+    /// Prepares a native window's context: the Craft runtime, then the fonts. Call it once, from
+    /// eframe's `CreationContext`. The `embed` hooks do not work without it: a debug build stops,
+    /// and a release build never resolves this theme.
+    pub fn install(ctx: &egui::Context) -> Result<(), Box<dyn Error + Send + Sync>> {
+        let wake = ctx.clone();
+        Self::install_with(ctx, SystemReader::start(move || wake.request_repaint()))
+    }
+
+    fn install_with(ctx: &egui::Context, system: SystemReader) -> Result<(), Box<dyn Error + Send + Sync>> {
+        let shell = craft_host::target::ShellInfo::default()
+            .backend(craft_host::target::Backend::from_env())
+            .double_click(craft_window::desktop::double_click());
+        let spec = InstallSpec::new(shell, Arc::new(craft_window::system::SystemWindows)).system(system);
+        craft_ui_shell::install(ctx, spec)?;
+        Self::install_fonts(ctx);
+        Ok(())
+    }
+
+    /// Shows a window's whole content in the theme, on the theme's panel colour. eframe paints no
+    /// background of its own: without the panel, its dark clear colour shows in every mode.
+    pub fn page(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
+        Self::apply_egui(ui);
+        egui::CentralPanel::default().show(ui, content);
+    }
+
     /// Embeds committed Geist TTFs and inserts them at the front of the proportional and semibold
     /// families, keeping Craft fallback stacks after them.
-    pub fn install_fonts(ctx: &egui::Context) {
+    fn install_fonts(ctx: &egui::Context) {
         let mut definitions = craft_ui_shell::fonts::deflated_default_definitions();
         let regular = include_bytes!("../fonts/Geist-Regular.ttf");
         let semibold = include_bytes!("../fonts/Geist-SemiBold.ttf");
@@ -75,7 +102,7 @@ impl LinchpinTheme {
 
     /// Aligns retained egui host widgets with the resolved Craft appearance. `EguiStyle::Theme`
     /// alone maps only surfaces; it does not map text, typography, spacing, radius or focus.
-    pub fn apply_egui(ui: &mut egui::Ui) {
+    fn apply_egui(ui: &mut egui::Ui) {
         let env = Env::of(ui);
         let tokens = Arc::clone(&env.tokens);
         // MotionMode's default is Full. Read the actual resolved scope policy, so both explicit
@@ -155,7 +182,42 @@ fn radius(value: f32) -> egui::CornerRadius {
 
 #[cfg(test)]
 mod tests {
+    use super::{Contrast, LinchpinTheme, Mode, SystemReader, color};
+    use craft_ui_shell::{runtime::frame::FrameInput, shell::embed};
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn a_window_paints_the_theme_of_the_system_mode() {
+        for (system, mode) in [(egui::Theme::Light, Mode::Light), (egui::Theme::Dark, Mode::Dark)] {
+            let theme = LinchpinTheme::load().unwrap();
+            let ctx = egui::Context::default();
+            LinchpinTheme::install_with(&ctx, SystemReader::unwatched()).unwrap();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+            let mut shapes = Vec::new();
+            // The runtime checks its hooks from the second frame on.
+            for _ in 0..3 {
+                embed::before_input(&ctx, |_| FrameInput::new(theme.root_env(&ctx)));
+                let input = egui::RawInput { screen_rect: Some(screen), events: vec![egui::Event::SystemTheme(system)], ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| LinchpinTheme::page(ui, |ui| drop(ui.label("Status"))));
+                output.textures_delta.clear();
+                shapes = output.shapes;
+            }
+            let expected = theme.resolved(mode, Contrast::Standard).tokens.color;
+            let background = shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.rect.contains_rect(screen) => Some(rect.fill),
+                _ => None,
+            });
+            assert_eq!(background, Some(color(expected.surface.panel)), "{mode:?} background");
+            let ink = shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => {
+                    let section = text.galley.job.sections[0].format.color;
+                    Some(if section == egui::Color32::PLACEHOLDER { text.fallback_color } else { section })
+                }
+                _ => None,
+            });
+            assert_eq!(ink, Some(color(expected.text.normal)), "{mode:?} text");
+        }
+    }
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -190,6 +252,64 @@ mod tests {
         }
         assert!(!light.is_empty() && size_count > 0, "missing native token mappings");
         assert_eq!(light, dark, "the same color roles must be available in both schemes");
+    }
+
+    fn luminance(hex: &str) -> f64 {
+        let channel = |at: usize| {
+            let value = f64::from(u8::from_str_radix(&hex[at..at + 2], 16).unwrap()) / 255.0;
+            if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+    }
+
+    #[test]
+    fn every_scheme_keeps_text_and_control_contrast() {
+        let theme: serde_json::Value = serde_json::from_str(include_str!("../assets/linchpin-theme.json")).unwrap();
+        let surfaces = [
+            "surface.background",
+            "surface.page",
+            "surface.panel",
+            "surface.raised",
+            "surface.canvas",
+            "surface.control",
+            "state.hover",
+            "state.selected",
+            "state.pressed",
+        ];
+        let text =
+            ["text.normal", "text.muted", "accent.text", "accent.strong", "status.bad.fg", "status.good.fg", "status.warn.fg", "status.info.fg"]
+                .map(|role| (role, 4.5));
+        let edges = ["line.control_edge", "line.focus", "accent.border"].map(|role| (role, 3.0));
+        let on_fills = [
+            ("text.on_strong", "accent.strong"),
+            ("text.on_strong", "accent.strong_hover"),
+            ("text.on_strong", "accent.strong_pressed"),
+            ("text.on_selected", "state.selected"),
+            ("text.normal", "status.warn.bg"),
+            ("status.bad.fg", "status.bad.bg"),
+            ("status.good.fg", "status.good.bg"),
+            ("status.warn.fg", "status.warn.bg"),
+            ("status.info.fg", "status.info.bg"),
+        ];
+        let mut low = Vec::new();
+        for variant in ["light", "dark"] {
+            let mut check = |front: &str, back: &str, least: f64| {
+                let (a, b) = (luminance(theme[variant][front].as_str().unwrap()), luminance(theme[variant][back].as_str().unwrap()));
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                if ratio < least {
+                    low.push(format!("{variant} {front} on {back}: {ratio:.2}, needs {least}"));
+                }
+            };
+            for (role, least) in text.into_iter().chain(edges) {
+                for surface in surfaces {
+                    check(role, surface, least);
+                }
+            }
+            for (front, back) in on_fills {
+                check(front, back, 4.5);
+            }
+        }
+        assert!(low.is_empty(), "contrast is too low:\n{}", low.join("\n"));
     }
 
     #[test]

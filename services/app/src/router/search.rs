@@ -1,7 +1,9 @@
 //! App-wide search. Each app searches its own data after its own access checks; there is no shared
 //! index. The search text can hold a client name, so it travels in a form body and is not kept.
 use super::{
-    ADMIN_PLACES, AppState, SHARE_PLACES, Shell, exact_origin, html_escape, identity, navigation, page, session_tag,
+    ADMIN_PLACES, AppState, SHARE_PLACES, Shell, exact_origin, html_escape,
+    icons::{Icon, icon},
+    identity, navigation, page, session_tag,
     sign::{
         Access, Fault, failure,
         lists::{self, DRAFT_LIST, List, RECORD_LIST, Row},
@@ -108,11 +110,13 @@ fn form_html(shell: &Shell, q: &str) -> String {
     format!(
         "<h1>Search</h1>\
          <form method=\"post\" action=\"/app/search\" class=\"list-filter\" role=\"search\" aria-label=\"Search Linchpin\">\
-         <p><label for=\"search-q\">Search your work</label> <input type=\"search\" id=\"search-q\" name=\"q\" maxlength=\"255\" autocomplete=\"off\" aria-describedby=\"search-scope\" value=\"{}\"></p>\
-         <p><button type=\"submit\">Search</button></p></form>\
+         <label for=\"search-q\" class=\"visually-hidden\">Search your work</label>\
+         <span class=\"search-box\">{find}<input type=\"search\" id=\"search-q\" name=\"q\" maxlength=\"255\" autocomplete=\"off\" aria-describedby=\"search-scope\" placeholder=\"Search your work\" value=\"{}\"></span>\
+         <button type=\"submit\">Search</button></form>\
          <p id=\"search-scope\" class=\"muted\">Search looks in {}.{share}</p>",
         html_escape(q),
         scope,
+        find = icon(Icon::Find),
     )
 }
 

@@ -127,6 +127,9 @@
     Request: 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
     Document: 'M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6',
     Files: 'M8 3h8l4 4v12H8zM16 3v4h4M4 7v15h12',
+    Image: 'M3 5h18v14H3zM3 16l5-5 5 5 3-3 5 5M13.7 9a1.3 1.3 0 1 0 2.6 0 1.3 1.3 0 1 0-2.6 0',
+    Sound: 'M4 10v4h4l5 4V6L8 10zM16.5 9a4.5 4.5 0 0 1 0 6',
+    Table: 'M4 4h16v16H4zM4 9.5h16M4 15h16M10 4v16',
     Fields: 'm4 20 2-6L17 3l4 4L10 18zM14 6l4 4',
     Plugins: 'M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3',
     Review: 'M9 5h9v16H6V5h3m0-2h6v4H9zM9 14l2 2 4-4',
@@ -138,14 +141,17 @@
     'Ask Assistant': 'M4 4h16v12H10l-6 5z',
     'Share setup': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1'
   };
-  function railIcon(button, glyph) {
+  function drawIcon(glyph) {
     var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     var path = document.createElementNS(svg.namespaceURI, 'path');
     svg.setAttribute('viewBox', '0 0 24 24');
     svg.setAttribute('aria-hidden', 'true');
     path.setAttribute('d', glyph);
     svg.append(path);
-    button.append(svg);
+    return svg;
+  }
+  function railIcon(button, glyph) {
+    button.append(drawIcon(glyph));
     button.classList.add('product-rail-icon');
   }
   function railLabel(button, label) {
@@ -270,6 +276,13 @@
         var group = panel.querySelector('[data-product-tabs]') || panel;
         var tabs = Array.from(group.querySelectorAll('[role="tab"]'));
         if (!tabs.length) { return; }
+        // One view is not a choice: the heading names it, and there is no tab row.
+        var single = tabs.length === 1;
+        if (single) {
+          tabs[0].parentElement.hidden = true;
+          heading.tabIndex = -1;
+          if (!setup) { heading.textContent = tabs[0].textContent; }
+        }
         body.id = group.dataset.productTabs + '-body';
         body.append(...Array.from(panel.children).filter(function (child) { return child !== heading; }));
         title.className = 'product-panel-heading';
@@ -345,7 +358,7 @@
           }
           if (focus) {
             var selected = Math.max(0, tabs.findIndex(function (tab) { return tab.getAttribute('aria-selected') === 'true'; }));
-            (open ? tabs[selected] : narrow.matches ? opener : icons[selected]).focus();
+            (open ? (single ? heading : tabs[selected]) : narrow.matches ? opener : icons[selected]).focus();
           }
         }
         setters.set(panel, setOpen);
@@ -432,19 +445,12 @@
     });
   }
   function signContext(root) {
-    var output = root.querySelector('#sign-tool-context');
-    if (!output) { return; }
+    var overlay = root.querySelector('#sign-overlay');
+    if (!overlay) { return; }
     var narrow = matchMedia(NARROW_QUERY);
     previewNavigator(root.querySelector('#sign-page-list'));
     var label = root.querySelector('#sign-page-label');
-    var overlay = root.querySelector('#sign-overlay');
     var title = root.querySelector('#sign-pkg-title');
-    function update() {
-      var selected = overlay.querySelector('.sign-field--selected');
-      var value = [title.value.trim() || 'Untitled request', label.textContent,
-                   selected ? selected.getAttribute('aria-label') || selected.textContent : 'No field selected'].filter(Boolean).join(' · ');
-      if (output.textContent !== value) { output.textContent = value; }
-    }
     var taskTitle = root.querySelector('#sign-task-title');
     var taskMeta = root.querySelector('#sign-task-meta');
     function updateTask() {
@@ -505,12 +511,6 @@
     }).observe(viewer, {attributes: true, attributeFilter: ['data-outcome']});
     updateEmpty();
     updateTask();
-    output.hidden = false;
-    title.addEventListener('input', update);
-    var changes = new MutationObserver(update);
-    changes.observe(label, {childList: true, characterData: true, subtree: true});
-    changes.observe(overlay, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'aria-label']});
-    update();
   }
   // Record belongs to the shell, not to a page, so a recording continues when the app changes.
   var endRecording;
@@ -560,17 +560,11 @@
     var preview = document.getElementById('share-file-preview');
     var description = document.getElementById('share-file-description');
     var previewHeading = document.getElementById('share-preview-heading');
-    var fileNavigation = document.getElementById('share-file-navigation');
+    var fileView = document.getElementById('share-file-view');
+    var dropText = document.getElementById('share-files-replace').firstChild;
     var previousFile = document.getElementById('share-file-prev');
     var nextFile = document.getElementById('share-file-next');
-    var expiry = document.getElementById('share-expiry');
-    var once = document.getElementById('share-read-once');
-    var password = document.getElementById('share-password-on');
-    var emptyAdd = document.getElementById('share-empty-add');
     var taskMeta = document.getElementById('share-task-meta');
-    var addWrap = document.getElementById('share-add-wrap');
-    var listWrap = document.getElementById('share-list-wrap');
-    emptyAdd.addEventListener('click', function () { files.click(); });
     var fileIndex = 0;
     var previewed = 0;
     // The preview is drawn on a canvas, so no page needs a policy that allows object URLs.
@@ -593,15 +587,23 @@
         }
         image.close();
       } catch (_) {
-        if (request === previewed) { description.textContent += ' Image preview could not be opened.'; }
+        if (request === previewed) { description.textContent = 'The image preview could not be opened. Your recipient still gets the file.'; }
       }
+    }
+    // The same units as the review and the Sent page.
+    function sizeWords(bytes) {
+      if (bytes < 1000) { return bytes + ' B'; }
+      var unit = bytes < 1e6 ? ['KB', 1e3] : bytes < 1e9 ? ['MB', 1e6] : ['GB', 1e9];
+      return (bytes / unit[1]).toLocaleString(undefined, {maximumFractionDigits: unit[0] === 'KB' ? 0 : 1}) + ' ' + unit[0];
     }
     function selectFile(index) {
       releasePreview();
       fileIndex = index;
       var file = files.files[index];
-      fileNavigation.hidden = files.files.length < 2;
+      fileView.hidden = !file;
+      dropText.textContent = file ? 'To replace all files, drop files here, or ' : 'Drop files here, or ';
       var focused = document.activeElement;
+      previousFile.hidden = nextFile.hidden = files.files.length < 2;
       previousFile.disabled = index === 0;
       nextFile.disabled = index + 1 >= files.files.length;
       if (files.files.length > 1) {
@@ -611,11 +613,10 @@
       Array.from(fileList.querySelectorAll('button')).forEach(function (button, position) {
         button.setAttribute('aria-pressed', String(position === index));
       });
-      previewHeading.textContent = file ? 'File preview' : 'Add files to preview';
-      if (!file) { description.textContent = 'Select the files you want to share. Choose a file to preview it here.'; return; }
+      previewHeading.textContent = file ? file.name + ', ' + sizeWords(file.size) : '';
+      if (!file) { description.textContent = ''; return; }
       var raster = /^(image\/png|image\/jpeg|image\/webp|image\/gif)$/.test(file.type);
-      description.textContent = file.name + ' — ' + (file.type || 'Unknown type') + ', ' + file.size.toLocaleString() + ' bytes.' +
-        (raster ? '' : ' A preview isn’t available for this file type.');
+      description.textContent = raster ? '' : 'There is no preview for this type of file. Your recipient still gets the file.';
       if (raster) { drawPreview(file); }
     }
     function listFiles(index) {
@@ -623,18 +624,16 @@
       Array.from(files.files).forEach(function (file, position) {
         var button = document.createElement('button');
         var item = document.createElement('li');
-        var icon = document.createElement('span');
         var label = document.createElement('span');
         var name = document.createElement('span');
         var type = document.createElement('small');
         var mime = file.type.toLowerCase();
-        var kind = mime === 'application/pdf' ? 'PDF' :
-          mime.startsWith('image/') ? 'IMG' : mime.startsWith('text/') ? 'TXT' :
-          mime.startsWith('audio/') ? 'AUD' : mime.startsWith('video/') ? 'VID' : 'FILE';
+        var kind = mime.startsWith('image/') ? 'Image' : mime.startsWith('audio/') ? 'Sound' : /csv|spreadsheet|excel/.test(mime) ? 'Table' : 'Document';
+        var icon = drawIcon(railGlyphs[kind]);
+        icon.setAttribute('class', 'icon');
         button.type = 'button';
-        icon.className = 'share-file-icon';
-        icon.setAttribute('aria-hidden', 'true');
-        icon.textContent = kind;
+        button.className = 'row';
+        label.className = 'grow';
         name.textContent = file.name;
         type.textContent = file.type || 'Unknown type';
         label.append(name, type);
@@ -644,21 +643,16 @@
           if (matchMedia(NARROW_QUERY).matches) {
             var panel = share.querySelector('.product-workspace');
             if (panel.dataset.collapsed !== 'yes') { panel.querySelector('.product-panel-heading button').click(); }
-            description.focus();
-            description.scrollIntoView({block: 'nearest'});
+            previewHeading.focus();
+            previewHeading.scrollIntoView({block: 'nearest'});
           }
         });
         item.append(button);
         fileList.append(item);
       });
       selectFile(index);
-      emptyAdd.hidden = files.files.length > 0;
-      addWrap.hidden = listWrap.hidden = files.files.length === 0;
-      linkContext();
-    }
-    function linkContext() {
-      taskMeta.textContent = files.files.length + (files.files.length === 1 ? ' file' : ' files') + ' · Expires after ' + expiry.selectedOptions[0].textContent + ' · ' +
-        (once.checked ? 'One open' : 'Multiple opens') + ' · ' + (password.checked ? 'Password required' : 'No password');
+      var total = files.files.length;
+      taskMeta.textContent = (total === 0 ? '' : total === 1 ? '1 file. ' : total + ' files. ') + 'Nothing is shared until you publish.';
     }
     // Replace the selection, then reuse the #share-files change path (listFiles, WASM review).
     function replaceFiles(list) {
@@ -704,9 +698,8 @@
     });
     previousFile.addEventListener('click', function () { selectFile(fileIndex - 1); });
     nextFile.addEventListener('click', function () { selectFile(fileIndex + 1); });
-    [expiry, once, password].forEach(function (field) { field.addEventListener('change', linkContext); });
-    files.form.addEventListener('reset', function () { queueMicrotask(function () { listFiles(0); linkContext(); }); });
-    linkContext();
+    files.form.addEventListener('reset', function () { queueMicrotask(function () { listFiles(0); }); });
+    listFiles(0);
     // Draft can open Share with one file. It arrives as a normal selection, so review stays the same.
     if (window.opener) {
       var ready = function () {

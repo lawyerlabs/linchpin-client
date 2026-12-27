@@ -20,6 +20,15 @@ impl FieldKind {
         }
     }
 
+    /// The kind that a page control names. A signature is the default.
+    pub fn from_value(value: &str) -> Self {
+        match value {
+            "initials" => Self::Initials,
+            "date" => Self::Date,
+            _ => Self::Signature,
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Signature => "signature",

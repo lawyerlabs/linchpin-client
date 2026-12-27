@@ -94,6 +94,9 @@ async fn drafts_show_only_the_persons_own_titles() {
     assert!(body.contains(&format!("<a href=\"/app/sign?draft={blank}\">Untitled request</a>")));
     assert!(!body.contains(&theirs), "another person's draft must not be listed");
     assert!(body.contains("Number of drafts: 2."));
+    // A status is an icon and words, and a narrow window has the date under the title.
+    assert_eq!(body.matches("</svg>Draft</span></td>").count(), 2);
+    assert_eq!(body.matches("</a><div class=\"narrow\"><time ").count(), 2);
     assert!(body.contains("<a href=\"/app/sign/drafts\" aria-current=\"page\">Drafts</a>") && body.contains(">Filed records</a>"));
 }
 

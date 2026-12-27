@@ -229,12 +229,12 @@ def compose(stack, *arguments):
     return result.stdout + (result.stderr if arguments[0] == "logs" else "")
 
 
-def in_terminal(stack, command, answers):
+def in_terminal(stack, command, answers, program=("docker", "compose", "run", "--rm")):
     """Answer a command's questions in a terminal, as a person does. An answer can use the output."""
     pid, terminal = pty.fork()
     if pid == 0:
         os.chdir(stack)
-        os.execvp("docker", ["docker", "compose", "run", "--rm", *command])
+        os.execvp(program[0], [*program, *command])
     output, answered, answers, end = "", 0, list(answers), time.time() + 300
     while time.time() < end:
         if select.select([terminal], [], [], 1)[0]:
@@ -373,8 +373,13 @@ def move_earlier_stack(stack, project):
 
 
 def set_up_again(stack):
-    """An administrator runs setup again to change a setting. It must accept the private folders of the first setup."""
-    in_terminal(stack, ["init"], [("[y/N]:", "")])
+    """An administrator runs setup again to change a setting. It must accept the private folders of the first setup.
+
+    setup.sh must also keep the settings of an installation that has data."""
+    before = (stack / ".env").read_text()
+    output = in_terminal(stack, ["setup.sh"], [("[y/N]:", "")], ["sh"])
+    if "Linchpin is started" not in output or (stack / ".env").read_text() != before:
+        sys.exit(f"setup.sh did not start the stack, or it changed .env:\n{output}")
 
 
 def add_and_remove_legalx(stack):

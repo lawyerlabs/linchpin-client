@@ -1,23 +1,22 @@
-<div class="product-grid" data-transcripts>
+<div class="product-grid page-grid" data-transcripts>
   <section class="product-preview" aria-label="Capture">
-    <header class="product-taskbar"><div><h1>Recordings</h1></div>
-      <div class="product-actions"><button type="button" data-open-tool="record">New recording</button></div>
-    </header>
-    <div class="product-preview-content">
-      <section data-transcript aria-label="Transcript"></section>
-      <h2>Your recordings</h2>
-      <p role="status" tabindex="-1" data-list-status>Loading…</p>
-      <div class="table-scroll"><table class="list-table" data-recordings aria-label="Your recordings" hidden>
-        <thead><tr><th scope="col">Recorded</th><th scope="col">Length</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
-        <tbody></tbody>
-      </table></div>
-      <h2>Find a transcript</h2>
-      <form data-search role="search" aria-label="Search transcripts">
-        <label>Search transcripts <input type="search" name="phrase" required></label>
+    <div class="product-preview-content" data-list-view>
+      <div class="list-head"><h1>Recordings</h1><p data-count></p>
+        <button type="button" class="with-icon" data-open-tool="record"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"></path></svg>New recording</button>
+      </div>
+      <form class="list-filter" data-search role="search" aria-label="Search transcripts">
+        <span class="search-box"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4.5 11a6.5 6.5 0 1 0 13 0 6.5 6.5 0 1 0-13 0M16 16l4.5 4.5"></path></svg>
+          <input type="search" name="phrase" aria-label="Search transcripts" placeholder="Search transcripts"></span>
         <button type="submit">Search</button>
       </form>
       <p role="status" data-search-status></p>
-      <ul data-results></ul>
+      <ul class="search-hits" data-results></ul>
+      <p role="status" tabindex="-1" data-list-status>Loading…</p>
+      <div class="table-scroll"><table class="list-table" data-recordings aria-label="Your recordings" hidden>
+        <thead><tr><th scope="col">Recorded</th><th scope="col">Length</th><th scope="col">Status</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody></tbody>
+      </table></div>
     </div>
+    <section data-transcript aria-label="Transcript" hidden></section>
   </section>
 </div>

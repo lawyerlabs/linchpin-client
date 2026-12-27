@@ -159,22 +159,22 @@ pub fn render_plan_result(product: PlanProduct, result: Result<PlanSnapshot, Pla
                 PlanKind::Active => "Paid",
                 PlanKind::Expired => "Free (paid plan expired)",
             };
-            let allowance = match (snap.remaining, snap.limit) {
-                (Some(r), Some(l)) => format!("{r} remaining of {l}"),
-                _ => "No limit".to_owned(),
+            let used = match snap.limit {
+                Some(limit) => format!("{} of {limit} used this month", snap.used),
+                None => format!("{} used this month, no limit", snap.used),
             };
             let resets = crate::router::time_html(snap.resets_at);
             let mut h = format!(
                 "<p><strong>Plan:</strong> {kind}</p>\
-                 <p><strong>Used this month:</strong> {} &middot; {allowance}</p>\
-                 <p><strong>Resets:</strong> {resets}</p>",
-                snap.used
+                 <p><strong>Usage:</strong> {used}</p>\
+                 <p><strong>Resets:</strong> {resets}</p>"
             );
             if let Some(exp) = snap.entitlement_expires_at {
                 h.push_str(&format!("<p><strong>Receipt expiry:</strong> {}</p>", crate::router::time_html(exp)));
             }
             if let Some(modules) = &snap.modules {
-                for row in modules {
+                // The rows above already say what this product's own row says.
+                for row in modules.iter().filter(|row| module_name(row.module) != name) {
                     h.push_str(&format!("<p><strong>{}:</strong> {}</p>", module_name(row.module), module_row_text(row)));
                 }
             }
@@ -273,7 +273,7 @@ mod tests {
             modules: Some(vec![included, plugins]),
         };
         let html = render_plan_result(PlanProduct::Sign, Ok(snapshot));
-        assert!(html.contains("<strong>Sign:</strong> Included \u{2014} expires 2027-01-15"), "{html}");
+        assert!(!html.contains("<strong>Sign:</strong>"), "the plan of Sign is above, so it is not repeated: {html}");
         assert!(html.contains("<strong>External plugins:</strong> Included \u{2014} expires 2027-01-15"), "{html}");
         assert!(!html.contains("External plugins:</strong> Free"), "{html}");
     }
@@ -292,6 +292,6 @@ mod tests {
         };
         let html = render_plan_result(PlanProduct::Share, Ok(snapshot));
         assert!(!html.contains("Included"), "{html}");
-        assert!(html.contains("4 remaining of 5"), "{html}");
+        assert!(html.contains("1 of 5 used this month"), "{html}");
     }
 }
