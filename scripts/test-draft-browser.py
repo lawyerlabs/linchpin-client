@@ -528,8 +528,12 @@ def looks(desk, size):
         page.goto(ORIGIN + "/app/draft")
         desk.fits(page, f"list {name}")
         buttons = page.get_by_role("button", name=re.compile("^(Open|Delete): "))
-        for box in [button.bounding_box() for button in buttons.all()]:
+        boxes = [button.bounding_box() for button in buttons.all()]
+        for box in boxes:
             assert box["x"] + box["width"] <= size[0], f"list {name}: a button is outside the window"
+        for one, two in zip(boxes, boxes[1:]):
+            space = max(two["x"] - one["x"] - one["width"], two["y"] - one["y"] - one["height"])
+            assert space >= 8, f"list {name}: two buttons are {space} pixels apart"
         desk.shot(page, f"list-{name}")
         page.get_by_role("button", name="New proceeding", exact=True).click()
         page.wait_for_load_state()
