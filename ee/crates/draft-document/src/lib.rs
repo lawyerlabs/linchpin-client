@@ -14,7 +14,7 @@ use std::fmt;
 
 use linchpin_draft_contract::{Contract, Document, Include, Resolved};
 
-pub use apply::apply;
+pub use apply::{Applied, Disconnected, apply};
 pub use build::build;
 pub use export::without_prompts;
 

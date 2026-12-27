@@ -9,6 +9,7 @@
 
 use super::super::html_escape;
 use linchpin_draft_contract::{Block, BlockKind, Contract, Field, FieldType, Format, Include, Piece, Problem, Resolved, SIDES, Template, Values};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -658,6 +659,23 @@ pub(super) fn choosable(template: &Template) -> impl Iterator<Item = &Block> {
 /// The paragraphs that a new document starts with.
 pub(super) fn suggested(template: &Template) -> BTreeSet<String> {
     template.blocks.iter().filter(|b| b.include == Include::Suggested).map(|b| b.slug.clone()).collect()
+}
+
+/// The fields that Apply could not change, each with the paragraph that has the old value.
+pub(super) fn disconnected_list(contract: &Contract, template: &Template, fields: &[Disconnected]) -> String {
+    let row = |d: &Disconnected| {
+        let block =
+            template.blocks.iter().find(|b| b.slug == d.block).map_or_else(|| "A paragraph".to_owned(), |b| block_label(template, contract, b));
+        format!("<li><strong>{}</strong>, in: {}</li>", html_escape(&label(contract, Some(template), &d.field)), html_escape(&block))
+    };
+    fields.iter().map(row).collect()
+}
+
+/// A field that has a new value, in a paragraph that Apply could not change.
+#[derive(Deserialize)]
+pub(super) struct Disconnected {
+    block: String,
+    field: String,
 }
 
 fn block_label(template: &Template, contract: &Contract, block: &Block) -> String {

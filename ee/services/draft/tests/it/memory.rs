@@ -192,7 +192,7 @@ fn apply_memory_child() {
     let document = store.release().documents.iter().find(|d| d.template.slug == slug).unwrap();
     let resolved = contract.resolve(&document.template, &current.proceeding, &current.details, &current.kept).unwrap();
     let input = linchpin_draft_document::Input { contract: &contract, document, values: &resolved };
-    let rebuilt = linchpin_draft_document::apply(&docx, &input, &resolved).unwrap();
+    let rebuilt = linchpin_draft_document::apply(&docx, &input, &resolved).unwrap().docx;
     assert!(!rebuilt.is_empty());
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     let peak: u64 = status.lines().find_map(|l| l.strip_prefix("VmHWM:")).unwrap().split_whitespace().next().unwrap().parse().unwrap();

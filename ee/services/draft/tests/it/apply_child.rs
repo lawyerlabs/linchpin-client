@@ -42,9 +42,12 @@ impl Setup {
         ContentValues { proceeding, details: self.current.details.clone(), kept: self.current.kept.clone(), sources: vec![] }
     }
     fn apply(&self, runner: &ApplyRunner) -> Result<u64, Error> {
-        runner
-            .apply(&self.store, &pid(PERSON), &self.id, self.current.summary.revision, self.changed(), || Ok(()), |()| Ok::<_, Error>(()))
-            .map(|(revision, ())| revision)
+        runner.apply(&self.store, &pid(PERSON), &self.id, self.current.summary.revision, self.changed(), || Ok(()), |()| Ok::<_, Error>(())).map(
+            |(applied, ())| {
+                assert_eq!(applied.disconnected, []);
+                applied.revision
+            },
+        )
     }
     fn apply_events(&self) -> Vec<AuditResult> {
         let log = self.store.lock().unwrap().audit_log().unwrap();
@@ -100,7 +103,7 @@ fn child_gives_the_same_bytes_as_the_library() {
     let old = contract.resolve(&document.template, &s.current.proceeding, &s.current.details, &s.current.kept).unwrap();
     let new = contract.resolve(&document.template, &values.proceeding, &values.details, &values.kept).unwrap();
     let input = linchpin_draft_document::Input { contract: &contract, document: &document, values: &old };
-    let expected = linchpin_draft_document::apply(&s.current.docx, &input, &new).unwrap();
+    let expected = linchpin_draft_document::apply(&s.current.docx, &input, &new).unwrap().docx;
     assert_ne!(expected, s.current.docx);
 
     assert_eq!(s.apply(&runner()), Ok(2));
@@ -119,6 +122,8 @@ fn a_failed_child_changes_nothing_and_the_store_stays_usable() {
         ("late_failure", LONG, Error::Unavailable),
         ("empty", LONG, Error::Unavailable),
         ("garbage", LONG, Error::Unavailable),
+        ("short_list", LONG, Error::Unavailable),
+        ("unsafe_list", LONG, Error::Unavailable),
         ("unknown_code", LONG, Error::Unavailable),
         ("unsafe_at", LONG, Error::Unavailable),
         ("garbage_document", LONG, refused("not_zip", "file")),

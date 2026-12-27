@@ -222,7 +222,12 @@ fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>, researc
          <p class=\"draft-keys\">Keyboard: F6 goes from the document to the panels. Shift+F6 goes to these buttons.</p></div><div class=\"draft-actions\">{edit}{files}</div></header>\
          <div id=\"draft-message\" class=\"draft-message\" role=\"alert\" tabindex=\"-1\" hidden></div>\
          <div id=\"draft-unapplied\" class=\"draft-message\" hidden><p><strong>You changed details that are not in the document yet.</strong> Apply puts them in. It also clears the Undo history.</p>\
+         <p>Apply does not correct text that you wrote or changed. Check the names and dates in that text.</p>\
          <p><button type=\"button\" id=\"draft-discard\">Undo the changes to the details</button></p></div>\
+         <div id=\"draft-check\" class=\"draft-message\" role=\"group\" aria-labelledby=\"draft-check-h\" tabindex=\"-1\" hidden>\
+         <p id=\"draft-check-h\"><strong>Check these paragraphs. They can have an old value.</strong> You changed these details, but Apply could not change them in the text. The paragraph is not connected to the detail any more.</p>\
+         <ul id=\"draft-check-list\"></ul><p>Read each paragraph and correct the text yourself.</p>\
+         <p><button type=\"button\" id=\"draft-checked\">I checked the paragraphs</button></p></div>\
          <div id=\"draft-conflict\" class=\"draft-message\" role=\"group\" aria-labelledby=\"draft-conflict-h\" hidden>\
          <p id=\"draft-conflict-h\"><strong>There is a newer version of this document.</strong> Someone saved it in another tab or on another device. Your changes are not saved.</p>\
          <p>A new document keeps your text. It does not keep details that you did not apply.</p>\
@@ -542,6 +547,11 @@ async fn update_panels(caller: &Call, body: &Bytes) -> Response {
 
 /// Puts both panels into the saved document, as one new revision.
 async fn apply(caller: &Call, body: &Bytes) -> Response {
+    #[derive(Deserialize)]
+    struct Applied {
+        revision: u64,
+        disconnected: Vec<form::Disconnected>,
+    }
     let draft = &caller.draft;
     let bad = || api_error(StatusCode::BAD_REQUEST, "invalid_input");
     let Some((document, mut sent)) = submitted(draft, body) else { return bad() };
@@ -564,8 +574,11 @@ async fn apply(caller: &Call, body: &Bytes) -> Response {
     }
     let entered = sent.entered;
     let request = json!({"id": id, "revision": revision, "proceeding": entered.proceeding, "details": entered.details, "kept": entered.kept});
-    match call::<Value>(draft, &caller.token, "documents/apply", &request).await {
-        Ok(value) => answer(StatusCode::OK, &value),
+    match call::<Applied>(draft, &caller.token, "documents/apply", &request).await {
+        Ok(done) => {
+            let check = form::disconnected_list(&draft.contract, &document.template, &done.disconnected);
+            answer(StatusCode::OK, &json!({"revision": done.revision, "check": check}))
+        }
         Err(fail) => failed(draft, Some(document), &fail),
     }
 }
