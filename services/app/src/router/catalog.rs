@@ -1,0 +1,379 @@
+//! The live catalog of the staff app's shared parts, for development only. `scripts/catalog.sh` serves it on this
+//! computer. No release has it: the `catalog` feature is off, and the app has no address for it.
+//!
+//! Each example comes from the function or the file that the app uses, so it cannot differ from the app. The tests
+//! below keep the catalog complete and stop a change of a look that nobody approved. `DESIGN.md` has the rules.
+use super::icons::{Icon, Tone, counted_heading, icon, state_html};
+use super::ui::{Button, Column, Message, action_label, empty, field, table};
+use super::{
+    BRAND_MARK, FirmName, GEIST_MEDIUM_WOFF2, GEIST_REGULAR_WOFF2, GEIST_SEMIBOLD_WOFF2, SHELL_CSS, SHELL_JS, SIGN_WORKSPACE, Shell, page,
+    settings_list, share_compose,
+};
+use axum::{
+    Router,
+    extract::Path,
+    http::{HeaderValue, StatusCode, header},
+    response::{Html, IntoResponse, Response},
+    routing::get,
+};
+
+/// One component. Its classes are its look: `approved-look.txt` holds a mark for the style rules and the example.
+struct Part {
+    name: &'static str,
+    rule: &'static str,
+    classes: &'static [&'static str],
+    example: String,
+}
+
+fn part(name: &'static str, rule: &'static str, classes: &'static [&'static str], example: String) -> Part {
+    Part { name, rule, classes, example }
+}
+
+fn line(items: &[String]) -> String {
+    format!("<div class=\"product-actions\">{}</div>", items.concat())
+}
+
+fn buttons() -> String {
+    let looks = [Button::main as fn(&str) -> Button, Button::soft, Button::quiet, Button::danger];
+    let names = ["Save and review", "Save draft", "Reset to default", "Delete share"];
+    let ready: Vec<String> = looks.iter().zip(names).map(|(look, name)| look(name).to_string()).collect();
+    let disabled: Vec<String> = looks.iter().zip(names).map(|(look, name)| look(name).disabled(true).to_string()).collect();
+    let icons = [
+        Button::icon(Icon::Back, "Previous page").to_string(),
+        Button::icon(Icon::Next, "Next page").to_string(),
+        Button::icon(Icon::Bin, "Delete Lease amendment").to_string(),
+        Button::link("Lease amendment").to_string(),
+        format!(
+            "<label class=\"quiet-button file-button\">{}Add files<input type=\"file\" class=\"visually-hidden\" multiple></label>",
+            icon(Icon::Plus)
+        ),
+    ];
+    format!("{}<br>{}<br>{}", line(&ready), line(&disabled), line(&icons))
+}
+
+fn messages() -> String {
+    [
+        Message::good("Firm name saved."),
+        Message::info("External Plugins is not configured for this deployment."),
+        Message::warn("Linchpin cannot send sign-in emails."),
+        Message::bad("The notice was not saved. Try again."),
+    ]
+    .map(|message| message.to_string())
+    .concat()
+}
+
+fn fields() -> String {
+    [
+        field("c-name", "Firm name", "<input id=\"c-name\" value=\"Example Law\">", ""),
+        field("c-lso", "LSO number", "<input id=\"c-lso\">", "<p class=\"muted\">For example: 12345A.</p>"),
+        field(
+            "c-bad",
+            "Email",
+            "<input id=\"c-bad\" type=\"email\" aria-invalid=\"true\" aria-describedby=\"c-bad-e\" value=\"harper\">",
+            &Message::bad("Enter a full email address.").id("c-bad-e").to_string(),
+        ),
+        field("c-order", "Signing order", "<select id=\"c-order\"><option>All at once (parallel)</option></select>", ""),
+        field("c-note", "Message to recipients (optional)", "<textarea id=\"c-note\" rows=\"3\"></textarea>", ""),
+        "<fieldset><legend>Role</legend><p><label><input type=\"radio\" name=\"c-role\" checked> Staff</label></p>\
+         <p><label><input type=\"radio\" name=\"c-role\"> Administrator</label></p></fieldset>\
+         <p><label><input type=\"checkbox\" checked> Opens only once</label></p>"
+            .to_owned(),
+    ]
+    .concat()
+}
+
+fn states() -> String {
+    line(&[
+        state_html("Draft", Icon::Draft, Tone::Plain),
+        state_html("Sent", Icon::Clock, Tone::Info),
+        state_html("Ready", Icon::Check, Tone::Good),
+        state_html("Not confirmed", Icon::Warn, Tone::Warn),
+        state_html("Expired", Icon::Calendar, Tone::Bad),
+    ])
+}
+
+fn list() -> String {
+    let row = |name: &str, below: &str, state: String, detail: &str| {
+        let action = |which, words: &str, delete: &str| {
+            format!("<a href=\"#\" class=\"row-action\"{delete} aria-label=\"{words} {name}\">{}</a>", action_label(which, words))
+        };
+        let actions = action(Icon::Save, "Download", "") + &action(Icon::Bin, "Delete", " data-delete");
+        vec![format!("<a href=\"#\">{name}</a><div>{below}</div>"), "Staff".to_owned(), state, detail.to_owned(), actions]
+    };
+    let rows = [
+        row(
+            "Lease amendment, 210 Mill Street",
+            "Dec 27, 2026, 1:28 PM",
+            state_html("Ready to open", Icon::Check, Tone::Good),
+            "Expires Dec 31, 2026",
+        ),
+        row(
+            "Retainer agreement, Northfield Holdings",
+            "Dec 16, 2026, 5:00 AM",
+            state_html("Transcription failed", Icon::Cross, Tone::Bad),
+            "Expires Jan 4, 2027",
+        ),
+    ];
+    let columns = [Column::Name("Title"), Column::Fact("Role"), Column::State("State"), Column::Detail("Link"), Column::Actions("Actions")];
+    format!(
+        "{}<form class=\"list-filter\"><span class=\"search-box\">{}<input type=\"search\" aria-label=\"Find by title\" placeholder=\"Find by title\"></span>{}\
+         <p class=\"list-sort\"><label for=\"c-sort\">Sort by</label><select id=\"c-sort\"><option>Newest first</option></select></p></form>{}",
+        // A page has one h1. This one is an example.
+        counted_heading("Drafts", "2", "2 drafts").replace("h1", "h3"),
+        icon(Icon::Find),
+        Button::soft("Find"),
+        table("list-h", &columns, rows)
+    )
+}
+
+fn rows() -> String {
+    format!(
+        "<ul class=\"rows\"><li class=\"row sign-recip-row\"><span class=\"avatar\" aria-hidden=\"true\">HB</span>\
+         <span class=\"grow\"><strong>Harper Bell</strong><small>harper@example.com</small></span>\
+         <span class=\"row-actions\">{}</span></li><li>{}</li><li>{}</li></ul>",
+        Button::icon(Icon::Bin, "Remove Harper Bell"),
+        Button::frame("row", &format!("{}<span class=\"grow\">Signature</span>{}", icon(Icon::Draft), icon(Icon::Plus))),
+        Button::frame("row", &format!("{}<span class=\"grow\">Date</span>{}", icon(Icon::Calendar), icon(Icon::Plus))).attr("aria-pressed", "true"),
+    )
+}
+
+fn groups() -> String {
+    format!(
+        "{}<dl><dt>Filing destination</dt><dd>Synthetic Destination</dd><dt>Email</dt><dd>Ready</dd></dl>\
+         <details class=\"reveal\"><summary class=\"quiet-button\">{}Add member</summary>{}</details>",
+        settings_list(&[("#", "Firm details", "Example Law"), ("#", "People", "Manage people and access")]),
+        icon(Icon::Plus),
+        field("c-member", "Name", "<input id=\"c-member\">", "")
+    )
+}
+
+/// Every component. A part without an example stands in one of the screens, or a script makes it.
+fn parts() -> Vec<Part> {
+    vec![
+        part(
+            "Buttons",
+            "One main button for each screen. An icon button has a name and the same words as a tooltip.",
+            &["main-button", "soft-button", "quiet-button", "danger-button", "icon-button", "link-button", "file-button", "icon"],
+            buttons(),
+        ),
+        part("Messages", "About the page or the last action. An empty message takes no room.", &["message"], messages()),
+        part("Empty list and help text", "An empty list says so in words.", &["empty", "muted"], empty("No lawyers yet.") + "<p class=\"muted\">Help text.</p>"),
+        part("Form fields", "The label is above the control. Help or an error is below it.", &["field", "error", "sign-error"], fields()),
+        part("Status labels", "An icon and a word. The colour only repeats them.", &["state"], states()),
+        part(
+            "Lists",
+            "The whole row opens the item. In a narrow list the details go under the name.",
+            &[
+                "table-scroll", "list-table", "cell-name", "cell-fact", "cell-state", "cell-detail", "cell-actions", "narrow", "row-action",
+                "action-label", "list-head", "list-filter", "list-sort", "search-box",
+            ],
+            list(),
+        ),
+        part(
+            "Rows in a panel",
+            "People, files and fields are rows, not cards.",
+            &["rows", "row", "grow", "avatar", "sign-recip-row", "row-actions", "section-head", "section-name", "link-settings"],
+            rows(),
+        ),
+        part(
+            "Groups, settings and facts",
+            "A heading and space make a group. There is no border around it.",
+            &["card", "settings-list", "status", "checklist", "reveal"],
+            groups(),
+        ),
+        part(
+            "Page frame",
+            "The rail is on the left, or at the bottom of a phone. It is around this page.",
+            &[
+                "staff-shell", "app-rail", "brand", "rail-account", "rail-active", "rail-extra", "rail-head", "rail-label", "rail-toggle", "firm-name",
+                "skip", "product-main", "product-rail-icon", "visually-hidden", "long-name", "short-name", "offline",
+            ],
+            String::new(),
+        ),
+        part(
+            "Workspace panels",
+            "An open panel has one close control. Open the Sign and Share screens to see them.",
+            &[
+                "product-grid", "page-grid", "product-panel", "product-panel-heading", "product-panel-open", "product-preview",
+                "product-preview-content", "product-signed-in", "product-strip", "product-tablist", "product-taskbar", "product-taskbar-panels",
+                "product-tools", "product-workspace", "product-actions", "task-head", "share-preview-content",
+            ],
+            String::new(),
+        ),
+        part(
+            "Tool strip",
+            "The tools of the app and of the open item. It is on the right of this page.",
+            &["tool-strip", "tool-panel", "strip-app-tools", "strip-button", "strip-item-tools", "strip-toggle", "strip-toggle-off"],
+            String::new(),
+        ),
+        part(
+            "Document pages and fields",
+            "Paper stays light in dark mode. Open the Sign screen to see the drop zone.",
+            &[
+                "sign-drop-zone", "sign-drop-link", "is-dragging", "sign-page", "sign-overlay", "sign-field", "sign-field--selected", "sign-pager",
+                "pager", "page-number", "page-tile", "preview-navigator",
+            ],
+            String::new(),
+        ),
+        part("Question dialog", "The shell script makes it before unfinished work would go.", &["ask-dialog"], String::new()),
+        part(
+            "Home, search and recordings",
+            "The lists of Home and Search, and the player of a recording.",
+            &["workspace-item", "workspace-items", "search-hits", "capture-playback"],
+            "<ul class=\"workspace-items\"><li><a class=\"workspace-item\" href=\"#\"><strong>Request signatures</strong><span>Prepare a document for signing</span></a></li></ul>".to_owned(),
+        ),
+        part(
+            "Draft",
+            "The form, the outline and the versions of a court document. They need the Draft service, so they have no example here.",
+            &[
+                "draft-actions", "draft-buttons", "draft-form", "draft-group", "draft-keys", "draft-list", "draft-menu", "draft-outline",
+                "draft-paragraphs", "draft-research", "draft-row", "draft-section", "draft-versions",
+            ],
+            String::new(),
+        ),
+        part("Plugin values", "Text from a plugin. It wraps and never runs.", &["plugin-value", "plugin-result"], "<p class=\"plugin-value\">Line one\nLine two</p>".to_owned()),
+    ]
+}
+
+/// The frame of a signed-in person who can use everything.
+fn shell() -> Shell {
+    let mut shell = Shell::guest();
+    shell.firm = FirmName::Set("Example Law".to_owned());
+    (shell.share, shell.sign, shell.drafts, shell.records, shell.draft, shell.capture, shell.plugins) = (true, true, true, true, true, true, true);
+    shell.tag = Some("catalog".to_owned());
+    shell
+}
+
+const SCREENS: [(&str, &str); 3] = [("parts", "All parts"), ("sign", "Sign workspace"), ("share", "Share workspace")];
+
+/// A page of the app with the real frame. The modules of Sign and Share do not run here, so their pages start open.
+fn screen(name: &str) -> Option<Response> {
+    let (current, main) = match name {
+        "parts" => {
+            let parts: String = parts()
+                .iter()
+                .enumerate()
+                .map(|(at, part)| {
+                    let Part { name, rule, classes, example } = part;
+                    format!(
+                        "<section class=\"card\" aria-labelledby=\"part-{at}\"><h2 id=\"part-{at}\">{name}</h2><p class=\"muted\">{rule}</p>{example}\
+                         <details><summary>Classes</summary><p>{}</p></details></section>",
+                        classes.join(", ")
+                    )
+                })
+                .collect();
+            ("home", format!("<h1>Component catalog</h1>{parts}"))
+        }
+        "sign" => ("sign", SIGN_WORKSPACE.replace("id=\"sign-workspace\" hidden", "id=\"sign-workspace\"")),
+        "share" => ("share", share_compose("https://share.example.invalid", "").replace("id=\"share-compose\" hidden", "id=\"share-compose\"")),
+        _ => return None,
+    };
+    // Without its module, the note that a page needs JavaScript would stay.
+    let main = ["sign", "share"].iter().fold(main, |main, app| main.replace(&format!("id=\"{app}-needs-js\""), "hidden"));
+    Some(page(StatusCode::OK, "Component catalog", current, &shell(), &main))
+}
+
+/// The style sheet with one colour scheme, so that light and dark can stand side by side.
+fn styles(scheme: &str) -> String {
+    let dark = if scheme == "dark" { "all" } else { "not all" };
+    SHELL_CSS.replace("(prefers-color-scheme: dark)", dark).replace("color-scheme: light dark", &format!("color-scheme: {scheme}"))
+}
+
+async fn view(Path((scheme, name)): Path<(String, String)>) -> Response {
+    if !matches!(scheme.as_str(), "light" | "dark") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if name == "shell.css" {
+        return ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], styles(&scheme)).into_response();
+    }
+    let Some(response) = screen(&name) else { return StatusCode::NOT_FOUND.into_response() };
+    let (mut head, body) = response.into_parts();
+    let Ok(body) = axum::body::to_bytes(body, usize::MAX).await else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
+    let body = String::from_utf8_lossy(&body).replace("href=\"/app/shell.css\"", &format!("href=\"/view/{scheme}/shell.css\""));
+    // The overview shows the pages in frames. The app forbids that.
+    head.headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; frame-ancestors 'self'"));
+    head.headers.remove(header::CONTENT_LENGTH);
+    Response::from_parts(head, body.into())
+}
+
+async fn overview(name: Option<Path<String>>) -> Response {
+    let name = name.map_or_else(|| "parts".to_owned(), |Path(name)| name);
+    let Some((_, title)) = SCREENS.iter().find(|(screen, _)| *screen == name) else { return StatusCode::NOT_FOUND.into_response() };
+    let links: String = SCREENS
+        .iter()
+        .map(|(screen, title)| format!("<li><a href=\"/{screen}\"{}>{title}</a></li>", if *screen == name { " aria-current=\"page\"" } else { "" }))
+        .collect();
+    let views: String = [("light", "Light", ""), ("dark", "Dark", ""), ("light", "Tablet", "tablet"), ("light", "Phone", "phone"), ("dark", "Phone, dark", "phone")]
+        .iter()
+        .map(|(scheme, label, size)| {
+            format!("<figure class=\"{size}\"><figcaption>{label}</figcaption><iframe src=\"/view/{scheme}/{name}\" title=\"{title}, {label}\"></iframe></figure>")
+        })
+        .collect();
+    Html(format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Component catalog</title><link rel=\"stylesheet\" href=\"/catalog.css\"></head>\
+         <body><h1>Component catalog</h1><p>These are the real parts of the staff app, with synthetic data. DESIGN.md has the rules.</p>\
+         <nav aria-label=\"Screens\"><ul>{links}</ul></nav><div class=\"views\">{views}</div></body></html>"
+    ))
+    .into_response()
+}
+
+async fn asset(Path(name): Path<String>) -> Response {
+    let (kind, body): (&str, &'static [u8]) = match name.as_str() {
+        "shell.js" => ("text/javascript; charset=utf-8", SHELL_JS.as_bytes()),
+        "linchpin-favicon.svg" => ("image/svg+xml", BRAND_MARK.as_bytes()),
+        "fonts/Geist-Regular.woff2" => ("font/woff2", GEIST_REGULAR_WOFF2),
+        "fonts/Geist-Medium.woff2" => ("font/woff2", GEIST_MEDIUM_WOFF2),
+        "fonts/Geist-SemiBold.woff2" => ("font/woff2", GEIST_SEMIBOLD_WOFF2),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    ([(header::CONTENT_TYPE, kind)], body).into_response()
+}
+
+pub fn routes() -> Router {
+    let frame = ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], include_str!("../../assets/catalog.css"));
+    Router::new()
+        .route("/", get(overview))
+        .route("/{screen}", get(overview))
+        .route("/catalog.css", get(move || async move { frame }))
+        .route("/view/{scheme}/{name}", get(view))
+        .route("/app/{*name}", get(asset))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    async fn get(path: &str) -> (StatusCode, String) {
+        let reply = routes().oneshot(Request::builder().uri(path).body(Body::empty()).unwrap()).await.unwrap();
+        let status = reply.status();
+        (status, String::from_utf8_lossy(&axum::body::to_bytes(reply.into_body(), usize::MAX).await.unwrap()).into_owned())
+    }
+
+    #[tokio::test]
+    async fn each_screen_shows_the_real_page() {
+        for (name, _) in SCREENS {
+            let (status, frames) = get(&format!("/{name}")).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(frames.contains(&format!("src=\"/view/dark/{name}\"")), "{frames}");
+            let (status, body) = get(&format!("/view/dark/{name}")).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(body.contains("class=\"app-rail\"") && body.contains("href=\"/view/dark/shell.css\""), "{name}");
+        }
+        let (_, sign) = get("/view/light/sign").await;
+        assert!(sign.contains("id=\"sign-workspace\">"), "without its module the workspace must start open");
+        let (_, share) = get("/view/light/share").await;
+        assert!(share.contains("id=\"share-compose\" data-"), "without its module the workspace must start open");
+        assert_eq!(get("/nothing").await.0, StatusCode::NOT_FOUND);
+    }
+
+    /// Light and dark stand side by side, so neither can follow the setting of the computer.
+    #[test]
+    fn each_view_has_one_colour_scheme() {
+        for scheme in ["light", "dark"] {
+            let css = styles(scheme);
+            assert!(css.contains(&format!("color-scheme: {scheme};")) && !css.contains("prefers-color-scheme"), "{scheme}");
+        }
+    }
+}

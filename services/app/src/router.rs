@@ -60,6 +60,8 @@ use std::sync::Arc;
 use ui::{Button, Message, field};
 
 mod capture;
+#[cfg(any(test, feature = "catalog"))]
+pub mod catalog;
 mod confirm;
 mod draft;
 pub(crate) mod firm_details;
@@ -2214,22 +2216,26 @@ fn settings_items(s: &AppState, firm: &FirmName) -> SettingsItems {
     }
 }
 
+/// One plain row for each page, with its status at the end.
+fn settings_list(items: &[SettingsItem]) -> String {
+    let rows: String = items
+        .iter()
+        .map(|(href, label, status)| {
+            format!("<li><a href=\"{href}\" data-settings-destination>{label}</a> <span class=\"status\">{status}</span></li>")
+        })
+        .collect();
+    format!("<ul class=\"settings-list\">{rows}</ul>")
+}
+
 /// Grouped Settings directory for `/app/admin`. Every link stays usable regardless of status.
 fn settings_directory(s: &AppState, firm: &FirmName) -> String {
     let items = settings_items(s, firm);
-    let list = |items: &[SettingsItem]| -> String {
-        items
-            .iter()
-            .map(|(href, label, status)| {
-                format!("<li><a href=\"{href}\" data-settings-destination>{label}</a> <span class=\"status\">{status}</span></li>")
-            })
-            .collect()
-    };
+    let list = settings_list;
     format!(
         "<p><a href=\"/app/admin/onboarding\" data-settings-destination>Open the firm setup checklist</a></p>\
-         <section class=\"card\" aria-labelledby=\"h-settings-firm\"><h2 id=\"h-settings-firm\">Firm and access</h2><ul class=\"settings-list\">{}</ul></section>\
-         <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2><ul class=\"settings-list\">{}</ul></section>\
-         <section class=\"card\" aria-labelledby=\"h-settings-plan\"><h2 id=\"h-settings-plan\">Plan and operations</h2><ul class=\"settings-list\">{}</ul></section>",
+         <section class=\"card\" aria-labelledby=\"h-settings-firm\"><h2 id=\"h-settings-firm\">Firm and access</h2>{}</section>\
+         <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2>{}</section>\
+         <section class=\"card\" aria-labelledby=\"h-settings-plan\"><h2 id=\"h-settings-plan\">Plan and operations</h2>{}</section>",
         list(&[items.firm, items.people]),
         list(&[items.signing, items.sharing, items.recording, items.email, items.plugins]),
         list(&[items.plan, items.system]),

@@ -135,7 +135,7 @@ textarea { width: 100%; min-height: 6rem; }
 #share-preview-heading { margin: 0; overflow-wrap: anywhere; font-size: var(--type-label-size); font-weight: 500; }
 .preview-navigator button[aria-pressed="true"] { background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
 #sign-page-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-block: 8px; }
-#sign-page-list button { display: grid; gap: 4px; max-width: 100%; width: 100%; }
+.page-tile { display: grid; gap: 4px; max-width: 100%; width: 100%; }
 /* A person: initials, name and email. The buttons go below when the panel has no room beside the name. */
 .avatar { display: grid; place-items: center; flex: none; width: 1.75rem; height: 1.75rem; border-radius: 50%; background: var(--soft); color: var(--text-normal); font-size: .6875rem; font-weight: 600; }
 .sign-recip-row { flex-wrap: wrap; gap: 0 10px; }
@@ -145,19 +145,19 @@ textarea { width: 100%; min-height: 6rem; }
 .section-head { display: flex; align-items: center; justify-content: space-between; margin-top: 16px; }
 .product-panel .section-head > .section-name { margin: 0; }
 #sign-field-editor { padding-top: 12px; }
-#sign-page-numbers button[aria-pressed="true"] { background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
+.page-number { background: transparent; }
+.page-number[aria-pressed="true"] { background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
 #sign-recip-form { margin-top: 8px; }
 #sign-recip-open { margin-inline-start: -8px; padding-inline: 8px; }
 #sign-recip-open + * + .field { margin-top: 16px; }
 :is(.sign-pager, .pager) { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px; margin: 0 0 8px; }
-#sign-page-numbers button { background: transparent; }
 /* The pressed number shows the page, and the task bar says it in words. A phone has only the words. */
 #sign-page-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* Each tile has the same size, with or without its picture. */
-#sign-page-list canvas { width: 100%; height: auto; aspect-ratio: 17 / 22; object-fit: contain; border: 1px solid var(--line-border); background: var(--surface-page); }
-#sign-page-list small:empty { display: none; }
-#sign-page-list small { font-weight: normal; }
+.page-tile canvas { width: 100%; height: auto; aspect-ratio: 17 / 22; object-fit: contain; border: 1px solid var(--line-border); background: var(--surface-page); }
+.page-tile small:empty { display: none; }
+.page-tile small { font-weight: normal; }
 @media (max-width: 700px), (max-width: 950px) and (max-height: 500px) {
  .product-grid { display: flex; flex-direction: column; }
  .product-grid > * { width: 100%; }

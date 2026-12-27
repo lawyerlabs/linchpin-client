@@ -717,7 +717,7 @@ impl Page {
         for page in start..end {
             let pressed = if page == index { "true" } else { "false" };
             html.push_str(&format!(
-                "<button type=\"button\" data-page=\"{page}\" aria-pressed=\"{pressed}\"><span class=\"visually-hidden\">Page </span>{}</button>",
+                "<button type=\"button\" class=\"page-number\" data-page=\"{page}\" aria-pressed=\"{pressed}\"><span class=\"visually-hidden\">Page </span>{}</button>",
                 page + 1
             ));
         }
@@ -737,7 +737,7 @@ impl Page {
             let focused = self.doc.active_element().filter(|e| self.page_list.contains(Some(e))).and_then(|e| e.get_attribute("data-page"));
             let mut html = String::new();
             for page in start..end {
-                html.push_str(&format!("<button type=\"button\" data-page=\"{page}\" aria-pressed=\"false\"><canvas aria-hidden=\"true\" width=\"0\" height=\"0\"></canvas>Page {}<small></small></button>", page + 1));
+                html.push_str(&format!("<button type=\"button\" class=\"page-tile\" data-page=\"{page}\" aria-pressed=\"false\"><canvas aria-hidden=\"true\" width=\"0\" height=\"0\"></canvas>Page {}<small></small></button>", page + 1));
             }
             self.page_list.set_inner_html(&html);
             let _ = self.page_list.set_attribute("data-window", &key);
