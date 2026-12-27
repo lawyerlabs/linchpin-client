@@ -5,9 +5,12 @@
 //! Configurations are first-party assets; provenance is recorded in ATTRIBUTION.md and NOTICE.
 
 use craft_theme::{AppSizes, Appearance, Contrast, Mode, Resolved, Rgba, ThemeDef};
-use craft_ui_shell::runtime::{
-    egui::style::EguiStyle,
-    env::{Env, RootEnv},
+use craft_ui_shell::{
+    InstallSpec,
+    runtime::{
+        egui::style::EguiStyle,
+        env::{Env, RootEnv, SystemReader},
+    },
 };
 use std::{error::Error, sync::Arc};
 
@@ -26,9 +29,34 @@ impl LinchpinTheme {
         Ok(Self { definition, sizes })
     }
 
+    /// Prepares a native window's context: the Craft runtime, then the fonts. Call it once, from
+    /// eframe's `CreationContext`. The `embed` hooks do not work without it: a debug build stops,
+    /// and a release build never resolves this theme.
+    pub fn install(ctx: &egui::Context) -> Result<(), Box<dyn Error + Send + Sync>> {
+        let wake = ctx.clone();
+        Self::install_with(ctx, SystemReader::start(move || wake.request_repaint()))
+    }
+
+    fn install_with(ctx: &egui::Context, system: SystemReader) -> Result<(), Box<dyn Error + Send + Sync>> {
+        let shell = craft_host::target::ShellInfo::default()
+            .backend(craft_host::target::Backend::from_env())
+            .double_click(craft_window::desktop::double_click());
+        let spec = InstallSpec::new(shell, Arc::new(craft_window::system::SystemWindows)).system(system);
+        craft_ui_shell::install(ctx, spec)?;
+        Self::install_fonts(ctx);
+        Ok(())
+    }
+
+    /// Shows a window's whole content in the theme, on the theme's panel colour. eframe paints no
+    /// background of its own: without the panel, its dark clear colour shows in every mode.
+    pub fn page(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
+        Self::apply_egui(ui);
+        egui::CentralPanel::default().show(ui, content);
+    }
+
     /// Embeds committed Geist TTFs and inserts them at the front of the proportional and semibold
     /// families, keeping Craft fallback stacks after them.
-    pub fn install_fonts(ctx: &egui::Context) {
+    fn install_fonts(ctx: &egui::Context) {
         let mut definitions = craft_ui_shell::fonts::deflated_default_definitions();
         let regular = include_bytes!("../fonts/Geist-Regular.ttf");
         let semibold = include_bytes!("../fonts/Geist-SemiBold.ttf");
@@ -74,7 +102,7 @@ impl LinchpinTheme {
 
     /// Aligns retained egui host widgets with the resolved Craft appearance. `EguiStyle::Theme`
     /// alone maps only surfaces; it does not map text, typography, spacing, radius or focus.
-    pub fn apply_egui(ui: &mut egui::Ui) {
+    fn apply_egui(ui: &mut egui::Ui) {
         let env = Env::of(ui);
         let tokens = Arc::clone(&env.tokens);
         // MotionMode's default is Full. Read the actual resolved scope policy, so both explicit
@@ -154,7 +182,42 @@ fn radius(value: f32) -> egui::CornerRadius {
 
 #[cfg(test)]
 mod tests {
+    use super::{Contrast, LinchpinTheme, Mode, SystemReader, color};
+    use craft_ui_shell::{runtime::frame::FrameInput, shell::embed};
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn a_window_paints_the_theme_of_the_system_mode() {
+        for (system, mode) in [(egui::Theme::Light, Mode::Light), (egui::Theme::Dark, Mode::Dark)] {
+            let theme = LinchpinTheme::load().unwrap();
+            let ctx = egui::Context::default();
+            LinchpinTheme::install_with(&ctx, SystemReader::unwatched()).unwrap();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+            let mut shapes = Vec::new();
+            // The runtime checks its hooks from the second frame on.
+            for _ in 0..3 {
+                embed::before_input(&ctx, |_| FrameInput::new(theme.root_env(&ctx)));
+                let input = egui::RawInput { screen_rect: Some(screen), events: vec![egui::Event::SystemTheme(system)], ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| LinchpinTheme::page(ui, |ui| drop(ui.label("Status"))));
+                output.textures_delta.clear();
+                shapes = output.shapes;
+            }
+            let expected = theme.resolved(mode, Contrast::Standard).tokens.color;
+            let background = shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.rect.contains_rect(screen) => Some(rect.fill),
+                _ => None,
+            });
+            assert_eq!(background, Some(color(expected.surface.panel)), "{mode:?} background");
+            let ink = shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => {
+                    let section = text.galley.job.sections[0].format.color;
+                    Some(if section == egui::Color32::PLACEHOLDER { text.fallback_color } else { section })
+                }
+                _ => None,
+            });
+            assert_eq!(ink, Some(color(expected.text.normal)), "{mode:?} text");
+        }
+    }
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
