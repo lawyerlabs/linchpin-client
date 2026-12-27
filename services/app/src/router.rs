@@ -1479,9 +1479,8 @@ async fn licence_action(
         Ok(receipt) => {
             let hosted = hosted_sign(&s);
             let results = apply_receipt(plan, token, receipt.receipt.clone(), hosted).await;
-            // Hosted Sign has nothing to apply, so its slot does not count.
-            let applied = results.iter().skip(usize::from(hosted)).all(Result::is_ok);
-            let status = if applied { StatusCode::OK } else { StatusCode::BAD_GATEWAY };
+            // Sign is hosted or not set up here, so only Share decides the result.
+            let status = if results[1].is_ok() { StatusCode::OK } else { StatusCode::BAD_GATEWAY };
             (status, results)
         }
         Err(e) => {
@@ -2209,10 +2208,8 @@ fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Opt
                     }
                     (true, true) => format!("Licence applied to Sign and Share. Revision {}. Expires {exp}.", r.revision),
                     (true, false) => "The licence was applied to Sign but not to Share. Select Check for licence to try again.".to_owned(),
-                    (false, true) => "The licence was applied to Share but not to Sign. Select Check for licence to try again.".to_owned(),
-                    (false, false) => {
-                        "The licence was received but could not be applied to Sign or Share. Select Check for licence to try again.".to_owned()
-                    }
+                    (false, true) => format!("Licence applied to Share. Sign is not set up on this server. Revision {}. Expires {exp}.", r.revision),
+                    (false, false) => "The licence was received but not applied to Share. Select Check for licence to try again.".to_owned(),
                 };
                 body.push_str(&format!("<p role=\"status\">{msg}</p>"));
             }
@@ -2242,12 +2239,10 @@ fn plan_page(status: StatusCode, results: Option<[Observation; 2]>, licence: Opt
     for (product, result) in PRODUCTS.into_iter().zip(results) {
         let name = product_name(product);
         let id = slug(product);
-        if matches!(product, PlanProduct::Sign) && hosted_sign(s) {
-            // No receipt form: a pasted receipt has no effect on hosted Sign.
-            body.push_str(&format!(
-                "<section class=\"card\" aria-labelledby=\"h-{id}\"><h2 id=\"h-{id}\">{name}</h2>{}</section>",
-                hosted_sign_html(receipt)
-            ));
+        if matches!(product, PlanProduct::Sign) && (s.sign.is_none() || hosted_sign(s)) {
+            // No receipt form: a pasted receipt has no effect on hosted Sign, or without Sign.
+            let sign = if s.sign.is_none() { "<p>Sign is not set up on this server.</p>".to_owned() } else { hosted_sign_html(receipt) };
+            body.push_str(&format!("<section class=\"card\" aria-labelledby=\"h-{id}\"><h2 id=\"h-{id}\">{name}</h2>{sign}</section>"));
             continue;
         }
         body.push_str(&format!(

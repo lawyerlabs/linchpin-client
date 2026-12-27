@@ -4716,6 +4716,49 @@ fn sign_section(body: &str) -> &str {
     &rest[..rest.find("</section>").unwrap()]
 }
 
+/// The Sign plan service does not answer. Share works.
+struct SignPlanDown;
+impl PlanExchange for SignPlanDown {
+    fn read(&self, product: PlanProduct, session: Secret) -> Result<PlanSnapshot, PlanBridgeError> {
+        match product {
+            PlanProduct::Sign => Err(PlanBridgeError::Unavailable),
+            PlanProduct::Share => StubPlan.read(product, session),
+        }
+    }
+    fn activate(&self, product: PlanProduct, session: Secret, _receipt: &str) -> Result<PlanSnapshot, PlanBridgeError> {
+        self.read(product, session)
+    }
+    fn admit_activation(&self, _product: PlanProduct, _session: Secret) -> Result<(), PlanBridgeError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn plan_page_shows_a_sign_error_only_where_sign_is_set_up() {
+    let get = || {
+        let cookie = format!("__Host-auth-session={SESSION}");
+        Request::builder().uri("/app/admin/plan").header(header::HOST, HOST).header(header::COOKIE, cookie).body(Body::empty()).unwrap()
+    };
+    let without = lic_state(StubLicence::ok(), Arc::new(SignPlanDown));
+    let (_, body) = send(without.clone(), get()).await;
+    let sign = sign_section(&body);
+    assert!(sign.contains("Sign is not set up on this server."), "{sign}");
+    assert!(!sign.contains("class=\"error\"") && !sign.contains("<form"), "{sign}");
+    assert!(body.contains("action=\"/app/admin/share/activate\""), "Share keeps its form");
+
+    let mut with = hosted_plan_state(StubLicence::ok(), Arc::new(SignPlanDown));
+    with.licence = None;
+    let (_, body) = send(with, get()).await;
+    let sign = sign_section(&body);
+    assert!(sign.contains("<p class=\"error\">Sign plan service is unavailable."), "{sign}");
+    assert!(sign.contains("action=\"/app/admin/sign/activate\""), "{sign}");
+
+    // A licence that Share accepts is a success, although there is no Sign to accept it.
+    let (status, body) = send(without, form_post("/app/admin/licence/check", "")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Licence applied to Share. Sign is not set up on this server."), "{body}");
+}
+
 #[tokio::test]
 async fn hosted_sign_plan_page_points_to_the_licence_check() {
     let cookie = format!("__Host-auth-session={SESSION}");
