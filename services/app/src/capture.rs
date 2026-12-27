@@ -1247,10 +1247,14 @@ mod tests {
     }
 
     fn recorded(store: &Store, id: &str, webm: bool, parts: &[&[u8]]) {
-        store.start_session(id, "2026-12-21T00:00:00Z", true, webm).unwrap();
-        store.mark_consent(id, "2026-12-21T00:00:01Z").unwrap();
+        recorded_at(store, id, webm, parts, "2026-12-21T00:00:00Z");
+    }
+
+    fn recorded_at(store: &Store, id: &str, webm: bool, parts: &[&[u8]], at: &str) {
+        store.start_session(id, at, true, webm).unwrap();
+        store.mark_consent(id, at).unwrap();
         for (seq, part) in parts.iter().enumerate() {
-            assert!(store.add_chunk(id, seq as i64, part, i64::from(!webm) * 100, "2026-12-21T00:00:30Z").unwrap());
+            assert!(store.add_chunk(id, seq as i64, part, i64::from(!webm) * 100, at).unwrap());
         }
     }
 
@@ -1376,9 +1380,10 @@ mod tests {
         };
         let first = open();
         let session = first.session("person").unwrap();
-        recorded(&session.store, "s1", false, &[b"abc"]);
+        // The worker runs now, and it removes a recording that looks abandoned.
+        recorded_at(&session.store, "s1", false, &[b"abc"], &now());
         session.store.complete_upload("s1", 1).unwrap();
-        session.store.stop("s1", "2026-12-21T00:01:00Z").unwrap();
+        session.store.stop("s1", &now()).unwrap();
         // No wake: this is what a crash leaves behind.
         drop((first, session));
         let second = open();
