@@ -380,15 +380,10 @@ fn cited_span(bytes: &[u8], mention: &linchpin_graph::Mention) -> Option<String>
             Some(value)
         }
         linchpin_graph::Locator::MimePart { path } => {
-            if path.is_empty() {
-                return None;
-            }
-            let att = linchpin_graph::email::attachments(bytes).into_iter().find(|a| &a.part == path)?;
-            let name = att.name?;
-            if mention.text != name {
-                return None;
-            }
-            Some(name)
+            // Duplicate or conflicting file-name metadata stays unverified.
+            // An empty path is a single-part message's own attachment.
+            let name = linchpin_graph::email::mime_attachment_name(bytes, path).ok().flatten()?;
+            (mention.text == name).then_some(name)
         }
         linchpin_graph::Locator::MimeText { path, start, end } => {
             let text = linchpin_graph::email::mime_text_span(bytes, path, *start, *end).ok()?;

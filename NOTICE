@@ -298,6 +298,8 @@ cap-std 4.0.3 is an unmodified dependency from the Bytecode Alliance
 (https://github.com/bytecodealliance/cap-std), used under its MIT OR Apache-2.0
 licence option. Source and licence notices ship through Cargo dependency
 licensing; no upstream source or asset is copied into this repository.
+The `graph-build` development tool in ee/crates/graph-attachments uses the
+same dependency to read only inside the chosen input folder.
 
 Geist font files optionally fetched for the approved workspace design study:
 Copyright 2026 The Geist Project Authors (https://github.com/vercel/geist-font).
