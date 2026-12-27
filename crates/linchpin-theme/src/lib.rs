@@ -1,8 +1,7 @@
 //! The Linchpin visual language, expressed through the pinned Craft theme/size model.
 //!
-//! Light-mode reference values come from our owner-selected Unified drafting workspace. The native
-//! dark palette preserves its navy family and surface hierarchy. The reference input border was
-//! darkened from #8793a0 to #73808e so control boundaries remain at least 3:1 on supporting surfaces.
+//! Colours are the owner-selected blue look of the staff app (`DESIGN.md`). A test keeps text at
+//! 4.5:1 and control edges and focus at 3:1 on every surface, in light and in dark.
 //! Configurations are first-party assets; provenance is recorded in ATTRIBUTION.md and NOTICE.
 
 use craft_theme::{AppSizes, Appearance, Contrast, Mode, Resolved, Rgba, ThemeDef};
@@ -190,6 +189,64 @@ mod tests {
         }
         assert!(!light.is_empty() && size_count > 0, "missing native token mappings");
         assert_eq!(light, dark, "the same color roles must be available in both schemes");
+    }
+
+    fn luminance(hex: &str) -> f64 {
+        let channel = |at: usize| {
+            let value = f64::from(u8::from_str_radix(&hex[at..at + 2], 16).unwrap()) / 255.0;
+            if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+    }
+
+    #[test]
+    fn every_scheme_keeps_text_and_control_contrast() {
+        let theme: serde_json::Value = serde_json::from_str(include_str!("../assets/linchpin-theme.json")).unwrap();
+        let surfaces = [
+            "surface.background",
+            "surface.page",
+            "surface.panel",
+            "surface.raised",
+            "surface.canvas",
+            "surface.control",
+            "state.hover",
+            "state.selected",
+            "state.pressed",
+        ];
+        let text =
+            ["text.normal", "text.muted", "accent.text", "accent.strong", "status.bad.fg", "status.good.fg", "status.warn.fg", "status.info.fg"]
+                .map(|role| (role, 4.5));
+        let edges = ["line.control_edge", "line.focus", "accent.border"].map(|role| (role, 3.0));
+        let on_fills = [
+            ("text.on_strong", "accent.strong"),
+            ("text.on_strong", "accent.strong_hover"),
+            ("text.on_strong", "accent.strong_pressed"),
+            ("text.on_selected", "state.selected"),
+            ("text.normal", "status.warn.bg"),
+            ("status.bad.fg", "status.bad.bg"),
+            ("status.good.fg", "status.good.bg"),
+            ("status.warn.fg", "status.warn.bg"),
+            ("status.info.fg", "status.info.bg"),
+        ];
+        let mut low = Vec::new();
+        for variant in ["light", "dark"] {
+            let mut check = |front: &str, back: &str, least: f64| {
+                let (a, b) = (luminance(theme[variant][front].as_str().unwrap()), luminance(theme[variant][back].as_str().unwrap()));
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                if ratio < least {
+                    low.push(format!("{variant} {front} on {back}: {ratio:.2}, needs {least}"));
+                }
+            };
+            for (role, least) in text.into_iter().chain(edges) {
+                for surface in surfaces {
+                    check(role, surface, least);
+                }
+            }
+            for (front, back) in on_fills {
+                check(front, back, 4.5);
+            }
+        }
+        assert!(low.is_empty(), "contrast is too low:\n{}", low.join("\n"));
     }
 
     #[test]
