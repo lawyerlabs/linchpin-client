@@ -403,6 +403,12 @@ fn button(action: &str, fields: &[(&str, &str)], words: &str, about: &str) -> St
     format!("<form method=\"post\" action=\"{action}\">{fields}{}</form>", button.submit().named(&format!("{words}: {about}")))
 }
 
+/// The title of an item in a list. It opens the item.
+fn opens(action: &str, id: &str, title: &str, about: &str) -> String {
+    let open = Button::link(title).submit().named(&format!("Open: {about}"));
+    format!("<form method=\"post\" action=\"{action}\">{}{open}</form>", hidden("id", id))
+}
+
 fn when(time: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(time).map_or_else(|_| "Unknown".to_owned(), |time| super::time_html(time.timestamp()))
 }
@@ -546,13 +552,9 @@ async fn start_page(staff: &Staff, owner: &str, said: &str) -> Page {
     } else {
         let rows = proceedings_now.iter().map(|p| {
             vec![
-                format!("{}{}", html_escape(titled(&p.title)), facts(&[&p.court_file_number])),
+                format!("{}{}", opens("/app/draft/proceeding", &p.id, titled(&p.title), titled(&p.title)), facts(&[&p.court_file_number])),
                 when(&p.updated),
-                format!(
-                    "{}{}",
-                    button("/app/draft/proceeding", &[("id", &p.id)], "Open", titled(&p.title)),
-                    button("/app/draft/delete", &[("kind", "proceeding"), ("id", &p.id)], "Delete", titled(&p.title)),
-                ),
+                button("/app/draft/delete", &[("kind", "proceeding"), ("id", &p.id)], "Delete", titled(&p.title)),
             ]
         });
         main += &table("h-draft-proceedings", &[Column::Name("Title"), Column::Detail("Last change"), Column::Actions("Actions")], rows);
@@ -566,17 +568,13 @@ async fn start_page(staff: &Staff, owner: &str, said: &str) -> Page {
             vec![
                 format!(
                     "{}{}<div>Owner: {}</div>",
-                    html_escape(titled(&d.title)),
+                    opens("/app/draft/open", &d.id, titled(&d.title), &name),
                     facts(&[&d.kind(&staff.draft), &d.court_file_number]),
                     staff.owner_name(&d.owner)
                 ),
                 when(&d.updated),
                 if d.incomplete { state_html("Incomplete", Icon::Draft, Tone::Plain) } else { state_html("Complete", Icon::Check, Tone::Good) },
-                format!(
-                    "{}{}",
-                    button("/app/draft/open", &[("id", &d.id)], "Open", &name),
-                    button("/app/draft/delete", &[("kind", "document"), ("id", &d.id)], "Delete", &name),
-                ),
+                button("/app/draft/delete", &[("kind", "document"), ("id", &d.id)], "Delete", &name),
             ]
         });
         main += &table(

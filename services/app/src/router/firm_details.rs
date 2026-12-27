@@ -403,7 +403,7 @@ pub(crate) async fn section(s: &AppState) -> String {
 async fn confirm_response(s: &AppState, heading: &str, rows: &str, action: &str, hidden: &str, button: &str) -> Response {
     let firm = read_firm_name(s).await;
     let body = format!(
-        "<h1>Firm details</h1><section class=\"card\" aria-labelledby=\"h-confirm\"><h2 id=\"h-confirm\">{}</h2><dl>{}</dl>\
+        "<h1>{}</h1><section class=\"card\"><dl>{}</dl>\
          <form method=\"post\" action=\"{}\" data-guard>{}<p>{} <a href=\"/app/admin/firm\">Cancel</a></p></form></section>",
         html_escape(heading),
         rows,

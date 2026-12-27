@@ -415,7 +415,8 @@ def thumbnail_case(browser, module_dir, port=0):
         assert numbers.count() == 3 and numbers.nth(0).get_attribute('aria-pressed') == 'true'
         assert items.nth(1).get_attribute('data-rendered') is None
         assert items.nth(2).get_attribute('data-rendered') is None
-        assert 'Select page to show thumbnail' in items.nth(2).inner_text()
+        # Each tile has the same size, with or without its picture.
+        assert len({(round(b['width']), round(b['height'])) for b in (items.nth(i).bounding_box() for i in range(3))}) == 1
         first_image = items.nth(0).locator('canvas').evaluate('c => c.toDataURL()')
         third = items.nth(2)
         third.focus()
@@ -433,8 +434,8 @@ def thumbnail_case(browser, module_dir, port=0):
         items.nth(0).click()
         page.locator('#sign-page-label').get_by_text('Page 1 of 3').wait_for()
         first = page.locator("#sign-thumbnail").evaluate("c => c.toDataURL()")
-        assert page.locator("#sign-thumb-prev").is_disabled()
-        page.locator("#sign-thumb-next").click()
+        assert page.locator("#sign-prev").is_disabled()
+        page.locator("#sign-next").click()
         page.locator("#sign-thumb-label").get_by_text("Page 2 of 3").wait_for()
         assert page.locator("#sign-page-label").inner_text() == "Page 2 of 3"
         assert page.locator("#sign-thumbnail").evaluate("c => c.toDataURL()") != first
@@ -448,20 +449,20 @@ def thumbnail_case(browser, module_dir, port=0):
         assert items.nth(0).bounding_box()['y'] == items.nth(1).bounding_box()['y']
         assert items.nth(2).bounding_box()['y'] > items.nth(0).bounding_box()['y']
         # Keyboard navigation retains real focus when either boundary disables a button.
-        page.locator("#sign-thumb-next").focus()
+        page.locator("#sign-next").focus()
         page.keyboard.press("Enter")
         page.locator("#sign-thumb-label").get_by_text("Page 3 of 3").wait_for()
-        assert page.locator("#sign-thumb-prev").evaluate("e => e === document.activeElement")
+        assert page.locator("#sign-prev").evaluate("e => e === document.activeElement")
         page.keyboard.press("Enter")
         page.locator("#sign-thumb-label").get_by_text("Page 2 of 3").wait_for()
         page.keyboard.press("Enter")
         page.locator("#sign-thumb-label").get_by_text("Page 1 of 3").wait_for()
-        assert page.locator("#sign-thumb-next").evaluate("e => e === document.activeElement")
+        assert page.locator("#sign-next").evaluate("e => e === document.activeElement")
         # Programmatic navigation while focus is elsewhere must not steal it.
         page.locator("#sign-file").focus()
-        page.locator("#sign-thumb-next").evaluate("e => e.click()")
+        page.locator("#sign-next").evaluate("e => e.click()")
         page.locator("#sign-thumb-label").get_by_text("Page 2 of 3").wait_for()
-        page.locator("#sign-thumb-next").evaluate("e => e.click()")
+        page.locator("#sign-next").evaluate("e => e.click()")
         page.locator("#sign-thumb-label").get_by_text("Page 3 of 3").wait_for()
         assert page.locator("#sign-file").evaluate("e => e === document.activeElement")
 
@@ -471,21 +472,20 @@ def thumbnail_case(browser, module_dir, port=0):
             const original = canvas.getContext.bind(canvas);
             canvas.getContext = (...args) => args[0] === '2d' ? null : original(...args);
         }""")
-        page.locator("#sign-thumb-prev").click()
+        items.nth(1).click()
         page.locator("#sign-status").get_by_text("This page could not be shown.").wait_for()
         assert page.locator("#sign-viewer").is_hidden()
         assert page.locator("#sign-thumbnails").is_visible()
         assert page.locator("#sign-thumb-label").inner_text() == "Page 2 of 3"
         assert page.locator("#sign-page-label").inner_text() == ""
         assert page.locator('#sign-page-list button[aria-pressed=true]').get_attribute('data-rendered') == 'failed'
-        assert page.locator('#sign-thumb-prev').evaluate('e => e === document.activeElement')
+        assert items.nth(1).evaluate('e => e === document.activeElement')
         page.evaluate("delete document.querySelector('#sign-page').getContext")
-        page.locator('#sign-thumb-prev').click()
+        items.nth(0).click()
         page.locator('#sign-page-label').get_by_text('Page 1 of 3').wait_for()
-        assert page.locator('#sign-thumb-next').evaluate('e => e === document.activeElement')
         page.locator("#sign-file").set_input_files({"name": "one.pdf", "mimeType": "application/pdf", "buffer": synthetic_pdf()})
         page.locator("#sign-thumb-label").get_by_text("Page 1 of 1").wait_for()
-        assert page.locator("#sign-thumb-next").is_disabled()
+        assert page.locator("#sign-next").is_disabled()
         # Replacing a document must discard the old page count and render the new
         # document's second page, rather than retaining the previous preview.
         page.locator("#sign-file").set_input_files({"name": "two.pdf", "mimeType": "application/pdf", "buffer": synthetic_pdf(2)})
@@ -493,7 +493,7 @@ def thumbnail_case(browser, module_dir, port=0):
         replacement_first = page.locator("#sign-thumbnail").evaluate("c => c.toDataURL()")
         page.locator("#sign-next").click()
         page.locator("#sign-thumb-label").get_by_text("Page 2 of 2").wait_for()
-        assert page.locator("#sign-thumb-next").is_disabled()
+        assert page.locator("#sign-next").is_disabled()
         assert page.locator("#sign-thumbnail").evaluate("c => c.toDataURL()") != replacement_first
 
         # A large list never schedules speculative renders, even after replacement.
@@ -536,7 +536,7 @@ def thumbnail_case(browser, module_dir, port=0):
         page.locator('#sign-file').set_input_files({'name': 'failure.pdf', 'mimeType': 'application/pdf', 'buffer': synthetic_pdf(3)})
         page.locator('#sign-thumb-label').get_by_text('Page 1 of 3').wait_for()
         failed = page.locator('#sign-page-list button').nth(0)
-        assert 'Thumbnail unavailable' in failed.inner_text()
+        assert 'Picture unavailable' in failed.inner_text()
         assert failed.locator('canvas').evaluate('c => c.width === 0 && c.height === 0')
         page.locator('#sign-page-list button').nth(1).click()
         page.locator('#sign-page-label').get_by_text('Page 2 of 3').wait_for()
@@ -546,13 +546,12 @@ def thumbnail_case(browser, module_dir, port=0):
         huge = synthetic_pdf(2, ['612 792', '612 99999999'])
         page.locator('#sign-file').set_input_files({'name': 'huge.pdf', 'mimeType': 'application/pdf', 'buffer': huge})
         page.locator('#sign-thumb-label').get_by_text('Page 1 of 2').wait_for()
-        page.locator('#sign-thumb-next').focus()
+        page.locator('#sign-next').focus()
         page.keyboard.press('Enter')
         page.locator('#sign-status').get_by_text('This page is too large to show.').wait_for()
         assert page.locator('#sign-thumbnails').is_visible()
         assert page.locator('#sign-page-list button[aria-pressed=true]').evaluate('e => e === document.activeElement')
-        page.keyboard.press('Shift+Tab')
-        page.locator('#sign-thumb-prev').click()
+        page.locator('#sign-page-list button').first.click()
         page.locator('#sign-page-label').get_by_text('Page 1 of 2').wait_for()
 
         # Extreme portrait geometry fits both axes without squashing.

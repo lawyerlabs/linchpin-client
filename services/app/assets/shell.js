@@ -199,8 +199,7 @@
       var open = shown();
       var first = strip.querySelector('.strip-button');
       last = open || (last && last.isConnected ? last : first);
-      toggle.setAttribute('aria-expanded', String(!!open));
-      railLabel(toggle, open ? 'Close tools' : 'Open tools');
+      toggle.classList.toggle('strip-toggle-off', !!open);
       strip.hidden = !first;
       syncInert();
     }
@@ -228,12 +227,8 @@
       button.addEventListener('click', function () { setTool(panel, panel.hidden, true); });
       panel.addEventListener('keydown', function (event) { if (event.key === 'Escape') { setTool(panel, false, true); } });
     });
-    toggle.addEventListener('click', function () {
-      var open = shown();
-      last.click();
-      // Closing moves focus to the tool's own button; the person pressed this one.
-      if (open) { toggle.focus(); }
-    });
+    // An open panel has its own close control in its title row, so this one only opens.
+    toggle.addEventListener('click', function () { last.click(); });
     // On a phone a tool covers the page, so choosing a destination must show it.
     function showPage() { if (narrow.matches) { closeTools(); } }
     document.querySelector('.app-rail').addEventListener('click', showPage);
@@ -584,7 +579,7 @@
     var description = document.getElementById('share-file-description');
     var previewHeading = document.getElementById('share-preview-heading');
     var fileView = document.getElementById('share-file-view');
-    var dropText = document.getElementById('share-files-replace').firstChild;
+    var dropText = document.querySelector('#share-files-replace .sign-drop-link');
     var previousFile = document.getElementById('share-file-prev');
     var nextFile = document.getElementById('share-file-next');
     var taskMeta = document.getElementById('share-task-meta');
@@ -624,7 +619,7 @@
       fileIndex = index;
       var file = files.files[index];
       fileView.hidden = !file;
-      dropText.textContent = file ? 'To replace all files, drop files here, or ' : 'Drop files here, or ';
+      dropText.textContent = file ? 'Choose files to replace all of these' : 'Choose files';
       var focused = document.activeElement;
       previousFile.hidden = nextFile.hidden = files.files.length < 2;
       previousFile.disabled = index === 0;
@@ -740,6 +735,14 @@
     }
   }
   shareFiles(document);
+
+  // The whole row opens its item. The name stays the real link or button, for the keyboard and a screen reader.
+  document.addEventListener('click', function (event) {
+    var row = event.target.closest('.list-table tbody tr');
+    if (!row || event.target.closest('a, button, input, select, label, .cell-actions') || String(getSelection())) { return; }
+    var open = row.querySelector('th :is(a, .link-button)');
+    if (open) { open.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey})); }
+  });
 
   // Switch between places in memory, so that unfinished Share and Sign work stays in this tab
   // (ADR 0027). A page without a session tag does not start this, and normal links work without it.

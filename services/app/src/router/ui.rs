@@ -30,6 +30,10 @@ impl Button {
     pub(crate) fn danger(label: &str) -> Self {
         Self::new("danger-button", label)
     }
+    /// Looks like a link. In a list it is the name of the item, and it opens the item.
+    pub(crate) fn link(label: &str) -> Self {
+        Self::new("link-button", label)
+    }
     /// Only an icon. `name` is the accessible name and the tooltip.
     pub(crate) fn icon(which: Icon, name: &str) -> Self {
         let button = Self { class: "icon-button", submit: false, attributes: String::new(), content: icon(which) };

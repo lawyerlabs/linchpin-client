@@ -11,6 +11,7 @@ a { color: var(--accent-text); }
 .skip { position: absolute; left: -999px; }
 .skip:focus { left: 8px; top: 8px; background: var(--surface-page); padding: 8px; z-index: 2; }
 nav ul { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
+#main nav a[aria-current="page"] { background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
 nav a { display: flex; align-items: center; min-height: var(--size-button); padding: 6px 12px; border-radius: var(--radius-control); text-decoration: none; }
 main { margin: 0 auto; padding: 16px; }
 /* A group of settings: space and a heading, no box. */
@@ -75,7 +76,7 @@ textarea { width: 100%; min-height: 6rem; }
 .staff-shell { display: flex; min-height: 100dvh; align-items: stretch; }
 .staff-shell :is(input, select, canvas, img, fieldset, .sign-overlay) { min-width: 0; max-width: 100%; }
 /* The rail is open (names, and the active app's places) or closed (icons with short names). */
-.app-rail { flex: 0 0 4.5rem; display: flex; flex-direction: column; gap: 8px; padding: 8px 4px; background: var(--surface-canvas); position: sticky; top: 0; align-self: flex-start; height: 100dvh; overflow-y: auto; }
+.app-rail { flex: 0 0 var(--size-rail-width); display: flex; flex-direction: column; gap: 8px; padding: 8px 4px; background: var(--surface-canvas); position: sticky; top: 0; align-self: flex-start; height: 100dvh; overflow-y: auto; }
 .app-rail[data-rail="open"] { flex-basis: 15rem; padding: 8px; }
 .rail-head { display: flex; align-items: center; gap: 8px; min-height: var(--size-button); }
 .app-rail .brand { display: block; flex: none; width: var(--size-rail-button); height: var(--size-rail-button); }
@@ -109,7 +110,7 @@ textarea { width: 100%; min-height: 6rem; }
 .product-grid { overflow-wrap: normal; --workspace-width: minmax(14rem, var(--size-dock-column)); --tools-width: minmax(14rem, var(--size-dock-column)); display: grid; grid-template-columns: var(--workspace-width) minmax(16rem, 1fr) var(--tools-width); gap: 0; align-items: stretch; min-height: 100dvh; }
 .product-grid:not(:has(> .product-workspace:not([hidden]))) { --workspace-width: 0px; }
 .product-grid:not(:has(> .product-tools:not([hidden]))) { --tools-width: 0px; }
-.product-grid:has(> .product-strip:not([hidden])) { --workspace-width: 4.5rem; }
+.product-grid:has(> .product-strip:not([hidden])) { --workspace-width: var(--size-rail-width); }
 .product-grid > :is(.product-workspace, .product-strip) { grid-area: 1 / 1; }
 .product-grid > .product-preview { grid-area: 1 / 2; }
 .product-grid > .product-tools { grid-area: 1 / 3; }
@@ -134,7 +135,7 @@ textarea { width: 100%; min-height: 6rem; }
 #share-preview-heading { margin: 0; overflow-wrap: anywhere; font-size: var(--type-label-size); font-weight: 500; }
 .preview-navigator button[aria-pressed="true"] { background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
 #sign-page-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-block: 8px; }
-#sign-page-list button { max-width: 100%; width: 100%; }
+#sign-page-list button { display: grid; gap: 4px; max-width: 100%; width: 100%; }
 /* A person: initials, name and email. The buttons go below when the panel has no room beside the name. */
 .avatar { display: grid; place-items: center; flex: none; width: 1.75rem; height: 1.75rem; border-radius: 50%; background: var(--soft); color: var(--text-normal); font-size: .6875rem; font-weight: 600; }
 .sign-recip-row { flex-wrap: wrap; gap: 0 10px; }
@@ -153,8 +154,10 @@ textarea { width: 100%; min-height: 6rem; }
 /* The pressed number shows the page, and the task bar says it in words. A phone has only the words. */
 #sign-page-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-#sign-page-list canvas { display: block; max-width: 100%; max-height: 160px; width: auto; height: auto; margin: auto; }
-#sign-page-list small { display: block; font-weight: normal; }
+/* Each tile has the same size, with or without its picture. */
+#sign-page-list canvas { width: 100%; height: auto; aspect-ratio: 17 / 22; object-fit: contain; border: 1px solid var(--line-border); background: var(--surface-page); }
+#sign-page-list small:empty { display: none; }
+#sign-page-list small { font-weight: normal; }
 @media (max-width: 700px), (max-width: 950px) and (max-height: 500px) {
  .product-grid { display: flex; flex-direction: column; }
  .product-grid > * { width: 100%; }
@@ -215,7 +218,9 @@ html:has(.product-taskbar) { scroll-padding-top: 7.5rem; }
 .product-taskbar .product-panel-open[hidden], .product-taskbar-panels[hidden] { display: none; }
 /* The icon strips. A closed left panel leaves one in its place; the right strip is always there. */
 .product-strip, .tool-strip { display: flex; flex-direction: column; gap: 4px; padding: 8px 4px; background: var(--surface-canvas); position: sticky; top: 0; height: 100dvh; overflow-y: auto; }
-.tool-strip { flex: 0 0 4.5rem; align-self: flex-start; }
+.tool-strip { flex: 0 0 var(--size-rail-width); align-self: flex-start; }
+/* The open panel has the close control. The space stays, so that the icons do not move. */
+.strip-toggle-off { visibility: hidden; }
 .tool-strip ul { display: contents; }
 .tool-strip li { list-style: none; }
 .strip-item-tools { display: flex; flex-direction: column; gap: 4px; }
@@ -399,6 +404,8 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 .list-table tbody th { font-weight: 500; overflow-wrap: anywhere; min-width: 10rem; }
 .list-table tbody th > a { text-decoration: none; }
 .list-table tbody th > a:hover { text-decoration: underline; }
+.list-table tbody tr:has(> th :is(a, .link-button)) { cursor: pointer; }
+.list-table tbody tr:has(> th :is(a, .link-button)):hover { background: var(--state-hover); }
 .list-table td { white-space: nowrap; }
 .list-table td.cell-detail { color: var(--text-muted); }
 .list-table .narrow { display: none; }
@@ -509,7 +516,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 /* Offline page (SH-05): the wheel mark and a restrained column, reusing shell tokens.
    The mark is inlined so it renders with no network and no service-worker cache entry. */
 .offline { max-width: 32rem; margin: 0 auto; padding: 48px 24px; }
-.offline .brand { display: block; width: var(--size-rail-width); height: var(--size-rail-width); margin-bottom: 16px; }
+.offline .brand { display: block; width: 3rem; height: 3rem; margin-bottom: 16px; }
 .plugin-value { white-space: pre-wrap; overflow-wrap: anywhere; }
 .plugin-result { overflow-wrap: anywhere; }
 

@@ -361,7 +361,7 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
         Ok((t, _)) => t,
         Err(r) => return *r,
     };
-    let shell = admin_shell(&s).await;
+    let shell = admin_shell(&s).await.signed_in(&token);
     let m = match members_or_503(&s, &shell) {
         Ok(m) => m,
         Err(r) => return *r,
@@ -393,13 +393,12 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
             state,
         ]
     });
-    let members = table("h-members", &[Column::Name("Name"), Column::Fact("Role"), Column::State("State")], rows);
+    let members = table("h-people", &[Column::Name("Name"), Column::Fact("Role"), Column::State("State")], rows);
 
     let body = format!(
-        "<h1>People</h1>\
+        "<h1 id=\"h-people\">People</h1>\
          {status_msg}{email_warning}\
-         <section class=\"card\" aria-labelledby=\"h-members\">\
-         <h2 id=\"h-members\">Members</h2>\
+         <section class=\"card\">\
          {members}\
          </section>\
          <details class=\"card reveal\"><summary class=\"quiet-button\">{plus}Add member</summary>\
@@ -540,7 +539,7 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
         Ok((t, _)) => t,
         Err(r) => return *r,
     };
-    let shell = admin_shell(&s).await;
+    let shell = admin_shell(&s).await.signed_in(&token);
     let m = match members_or_503(&s, &shell) {
         Ok(m) => m,
         Err(r) => return *r,
@@ -577,12 +576,12 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
 
     // State section.
     let (state_label, state_action, state_confirm) =
-        if member.active { ("Active", "disable", "action=disable") } else { ("Disabled", "re-enable", "action=enable") };
+        if member.active { ("Active", "Disable member", "action=disable") } else { ("Disabled", "Re-enable member", "action=enable") };
     let state_section = format!(
         "<section class=\"card\" aria-labelledby=\"h-state\">\
          <h2 id=\"h-state\">State</h2>\
          <p>Current state: <strong>{state_label}</strong></p>\
-         <p><a href=\"/app/admin/people/{id_e}/state/confirm?{state_confirm}\">Change to {state_action}</a></p>\
+         <p><a href=\"/app/admin/people/{id_e}/state/confirm?{state_confirm}\">{state_action}</a></p>\
          </section>"
     );
 

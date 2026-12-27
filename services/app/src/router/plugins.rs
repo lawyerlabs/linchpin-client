@@ -412,11 +412,12 @@ impl Admin {
 }
 
 fn framed(status: StatusCode, title: &str, heading: &str, shell: &Shell, body: &str, headers: &HeaderMap, session: &str) -> Response {
-    let main = format!(
-        "<h1>{}</h1><nav aria-label=\"External Plugins\"><ul><li><a href=\"{HOME}\">Installed</a></li>\
-         <li><a href=\"{AVAILABLE}\">Available</a></li><li><a href=\"{UPLOAD}\">Upload</a></li></ul></nav>{body}",
-        html_escape(heading)
-    );
+    let places: String =
+        [(HOME, "Installed", "External Plugins"), (AVAILABLE, "Available", "Available plugins"), (UPLOAD, "Upload", "Upload a plugin")]
+            .iter()
+            .map(|(href, name, page)| format!("<li><a href=\"{href}\"{}>{name}</a></li>", if *page == title { " aria-current=\"page\"" } else { "" }))
+            .collect();
+    let main = format!("<h1>{}</h1><nav aria-label=\"External Plugins\"><ul>{places}</ul></nav>{body}", html_escape(heading));
     navigation(page(status, title, HOME, shell, &main), headers, &session_tag(session))
 }
 

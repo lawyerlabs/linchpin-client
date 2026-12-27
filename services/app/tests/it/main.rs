@@ -808,8 +808,10 @@ async fn admin_settings_directory_groups_all_destinations() {
             assert_eq!(s, StatusCode::FORBIDDEN, "staff target {href}");
         }
     }
-    // Audit shows nothing yet, so Settings and the rail do not lead to it. Its address still opens.
+    // There is no Audit page until it has records to show.
     assert!(!text.contains("/app/admin/audit") && !text.contains("All settings"));
+    let (status, _, _) = get(routes(make_state(true)), "/app/admin/audit", false, cookie()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(text.contains(
         "<li><a href=\"/app/admin/plugins\" data-settings-destination>External Plugins</a> <span class=\"status\">Not configured</span></li>"
     ));
@@ -839,7 +841,7 @@ async fn admin_settings_directory_groups_all_destinations() {
 #[tokio::test]
 async fn admin_sections_require_admin() {
     let cookie = format!("__Host-auth-session={SESSION}");
-    let paths = ["/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/audit", "/app/admin/system"];
+    let paths = ["/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/system"];
     for path in paths {
         let r = routes(make_state(true))
             .oneshot(Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
@@ -850,10 +852,8 @@ async fn admin_sections_require_admin() {
         let main = body.split_once("<main").unwrap().1;
         assert!(body.contains("<nav aria-label=\"Admin sections\">") && !main.contains("Admin sections"), "sections in the rail on {path}");
         assert!(body.contains("href=\"/app/settings\" class=\"rail-active\""), "Settings stays marked on {path}");
-        // Audit keeps its address but has no place in the rail until it shows records.
-        let placed = |path: &str| path != "/app/admin/audit";
-        assert_eq!(body.contains(&format!("href=\"{path}\" aria-current=\"page\"")), placed(path), "{path}");
-        for other in paths.into_iter().filter(|other| placed(other)) {
+        assert!(body.contains(&format!("href=\"{path}\" aria-current=\"page\"")), "{path}");
+        for other in paths {
             assert!(body.contains(&format!("href=\"{other}\"")), "nav link {other} on {path}");
         }
         let r = routes(make_staff_state())
@@ -885,7 +885,6 @@ async fn admin_sections_show_truthful_states() {
     assert!(email.contains("Firm mail is not configured."));
     assert!(!email.contains("Firm mail is configured"));
     assert!(email.contains("The server operator controls email") && !email.contains("href=\"/mail\""));
-    assert!(get("/app/admin/audit").await.contains("Audit records are not shown or available on this page yet."));
     assert!(get("/app/admin/signing").await.contains("Sign is not set up on this server."));
     let sharing = get("/app/admin/sharing").await;
     assert!(sharing.contains("Share sender management is not configured"));
@@ -1001,7 +1000,7 @@ async fn settings_and_admin_each_exchange_once_and_cancel_links_own_sections() {
 #[tokio::test]
 async fn admin_sections_denied_requests_do_not_read_tls() {
     let cookie = format!("__Host-auth-session={SESSION}");
-    for path in ["/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/audit", "/app/admin/system"] {
+    for path in ["/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/system"] {
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let r = routes(counting_state(false, calls.clone()))
             .oneshot(Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
@@ -2452,7 +2451,7 @@ mod firm_name {
         app_state.plan = None;
         let (status, body) = send(app_state.clone(), admin_get()).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(body.contains("id=\"h-firm\""), "firm section must render without Plan");
+        assert!(body.contains("action=\"/app/admin/firm/name\""), "firm section must render without Plan");
         let (_, body) = send(app_state, section_get("/app/admin/system")).await;
         assert!(body.contains("id=\"h-security\""), "security section must render without Plan");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -3376,9 +3375,9 @@ mod destination_shell {
         app.plan = None;
         let (status, body) = send(app.clone(), sign_get("/app/admin/firm")).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(body.contains("id=\"h-firm\""));
+        assert!(body.contains("action=\"/app/admin/firm/name\""));
         let (_, body) = send(app, admin_get()).await;
-        assert!(body.contains("id=\"h-sign\""));
+        assert!(body.contains("<h1>Signing</h1>") && body.contains("id=\"h-invite\""));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

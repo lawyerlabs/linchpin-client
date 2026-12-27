@@ -30,18 +30,26 @@ class State:
     broken_boot = False
     plugin_requests = ()
     tools = False
+    items = False
     sign_page = False
 
 
 # The real markup of the right strip is in router.rs; the shell needs these parts of it.
 TOOLS = ("<section class='tool-panel' id='tool-record' aria-label='Record' hidden><div class='product-panel-heading'>"
          "<h2 tabindex='-1'>Record</h2></div><p data-status></p></section><aside class='tool-strip' hidden>"
-         "<button type='button' class='strip-toggle'></button><ul class='strip-app-tools'><li><button type='button' "
+         "<button type='button' class='strip-toggle' aria-label='Open tools'></button><ul class='strip-app-tools'><li><button type='button' "
          "class='strip-button' aria-controls='tool-record'><span>Record</span></button></li></ul><div class='strip-item-tools'></div></aside>")
 ITEM = ("<div class='product-grid'><section class='product-preview'></section><section class='product-panel product-tools' "
         "data-product-tabs='item'><h2>Tools</h2><details open data-product-tab><summary>Fields</summary>Kind</details>"
         "<details data-product-tab><summary>Plugins</summary><p><a href='/app/plugins?app=sign' target='_blank' "
         "rel='noopener noreferrer'>Plugins for Sign (opens in a new tab)</a></p></details></section></div>")
+
+
+# Two rows of a list: a link opens the first, and a form opens the second.
+LIST = ("<table class='list-table'><tbody><tr><th><a href='/app/sign/drafts'>Lease</a></th><td class='cell-state'>Draft</td>"
+        "<td class='cell-actions'><button type='button'>Delete</button></td></tr><tr><th><form method='post' action='/app/search'>"
+        "<input type='hidden' name='q' value='opened'><button class='link-button'>Claim</button></form></th><td class='cell-state'>Complete</td></tr>"
+        "</tbody></table>")
 
 
 # The real page of Sign, with a stand-in for its module: a new field goes on the page and takes the focus.
@@ -77,6 +85,8 @@ def render(path, state, query=""):
         main = SIGN_PAGE
     elif state.tools and path == "/app/sign":
         main += ITEM
+    if state.items and path == "/app/":
+        main += LIST
     if path == "/app/search":
         main += f"<form method='post' action='/app/search' class='list-filter'><input name='q'><button>Search</button></form><p id='found'>{query}</p>"
     if path == "/app/share/sent":
@@ -461,10 +471,35 @@ def names_in_the_bar_fit_with_large_text(page, origin, state):
         assert len(places) > 2 and all(a[1] <= b[0] + 1 for a, b in zip(places, places[1:])) and places[-1][1] <= width, places
 
 
+def an_open_panel_has_one_close_control(page, origin, state):
+    sign_at(page, origin, state, 1366, 768)
+    page.get_by_role("button", name="Close Tools").click()
+    fields = page.get_by_role("button", name="Fields", exact=True)
+    before = fields.bounding_box()
+    page.get_by_role("button", name="Open tools").click()
+    assert page.locator(".product-tools").is_visible()
+    assert page.get_by_role("button", name="Open tools").count() == 0
+    assert page.get_by_role("button", name="Close Tools").count() == 1
+    assert fields.bounding_box()["y"] == before["y"], "the icons of the strip must not move"
+
+
+def the_whole_row_opens_the_item(page, origin, state):
+    state.items = True
+    page.goto(origin + "/app/")
+    page.locator("td.cell-actions").first.get_by_role("button").click()
+    assert page.url.endswith("/app/"), "an action must not open the item"
+    page.locator("td.cell-state").first.click()
+    page.wait_for_url("**/app/sign/drafts")
+    page.goto(origin + "/app/")
+    page.locator("td.cell-state").last.click()
+    page.locator("#found").wait_for()
+
+
 CASES = [unfinished_work_is_visible, new_work_asks_first, each_start_page, search_keeps_work, ended_session_discards_work, lost_connection_shows_nothing,
          other_forms_block_a_switch, failed_start_offers_a_new_tab, times_are_local, closed_rail_has_places, right_strip,
          plugins_learn_nothing, a_published_share_keeps_its_tools, rail_starts_closed_on_a_tablet, the_header_shows_its_title,
-         a_phone_on_its_side_is_a_phone, a_new_field_shows_on_a_phone, names_in_the_bar_fit_with_large_text]
+         a_phone_on_its_side_is_a_phone, a_new_field_shows_on_a_phone, names_in_the_bar_fit_with_large_text,
+         an_open_panel_has_one_close_control, the_whole_row_opens_the_item]
 
 
 def main():

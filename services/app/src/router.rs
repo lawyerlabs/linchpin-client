@@ -299,7 +299,6 @@ pub fn routes(state: AppState) -> Router {
         .route("/app/admin/signing", get(admin_signing))
         .route("/app/admin/sharing", get(admin_sharing))
         .route("/app/admin/email", get(admin_email))
-        .route("/app/admin/audit", get(admin_audit))
         .route("/app/admin/system", get(admin_system))
         // Specific licence routes BEFORE the {product} wildcard.
         .route("/app/admin/licence/code", post(licence_code).layer(DefaultBodyLimit::max(8192)))
@@ -472,7 +471,7 @@ async fn health() -> Response {
 
 async fn not_found(State(s): State<AppState>, headers: HeaderMap) -> Response {
     match gate(&s, &headers).await {
-        Ok(_) => missing(&Shell::read(&s).await),
+        Ok((token, _)) => missing(&Shell::read(&s).await.signed_in(&token)),
         Err(r) => *r,
     }
 }
@@ -791,7 +790,7 @@ fn share_compose(public_origin: &str, tools: &str) -> String {
          {next_file}</div>\
          <canvas id=\"share-file-preview\" role=\"img\" hidden></canvas>\
          <p id=\"share-file-description\" role=\"status\"></p></div>\
-         <label class=\"sign-drop-zone\" for=\"share-files\"><span id=\"share-files-replace\">Drop files here, or <span class=\"sign-drop-link\">browse</span></span>\
+         <label class=\"sign-drop-zone\" for=\"share-files\"><span id=\"share-files-replace\"><span class=\"sign-drop-link\">Choose files</span>, or drop them here</span>\
          <input type=\"file\" id=\"share-files\" multiple aria-describedby=\"share-files-replace\" aria-label=\"Choose files\" class=\"visually-hidden\"></label>\
          </div>\
          <section id=\"share-reviewed\" class=\"product-preview-content\" hidden aria-labelledby=\"share-reviewed-h\">\
@@ -1320,9 +1319,14 @@ async fn admin_sharing(State(s): State<AppState>, headers: HeaderMap) -> Respons
     } else {
         "Share sender management is not configured for this deployment."
     };
-    admin_section(s, headers, "/app/admin/sharing", "Sharing", format!(
-        "<section class=\"card\" aria-labelledby=\"h-sharing\"><h2 id=\"h-sharing\">Share management</h2><p>{status}</p><p><a href=\"/app/admin/people\">Manage people and Share senders</a></p></section>"
-    )).await
+    admin_section(
+        s,
+        headers,
+        "/app/admin/sharing",
+        "Sharing",
+        format!("<section class=\"card\"><p>{status}</p><p><a href=\"/app/admin/people\">Manage people and Share senders</a></p></section>"),
+    )
+    .await
 }
 
 async fn admin_email(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -1334,8 +1338,7 @@ async fn admin_email(State(s): State<AppState>, headers: HeaderMap) -> Response 
     let status = read_mail_status(&s).await;
     let warning = sign_in_email_warning(status.as_ref());
     let setting = mail_setting_html(&s, status.as_ref());
-    let main =
-        format!("<h1>Email</h1><section class=\"card\" aria-labelledby=\"h-email\"><h2 id=\"h-email\">Mail server</h2>{warning}{setting}</section>");
+    let main = format!("<h1>Email</h1><section class=\"card\">{warning}{setting}</section>");
     navigation(page(StatusCode::OK, "Email", "/app/admin/email", &Shell::read(&s).await.signed_in(&token), &main), &headers, &session_tag(&token))
 }
 
@@ -1381,12 +1384,6 @@ fn mail_setting_html(s: &AppState, status: Option<&MailStatus>) -> String {
         result(|status| status.last_failure_at),
         change("Change email server")
     )
-}
-
-async fn admin_audit(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    admin_section(s, headers, "/app/admin/audit", "Audit", String::from(
-        "<section class=\"card\" aria-labelledby=\"h-audit\"><h2 id=\"h-audit\">Audit</h2><p>Audit records are not shown or available on this page yet.</p></section>"
-    )).await
 }
 
 async fn admin_system(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -1671,7 +1668,7 @@ async fn firm_name(State(s): State<AppState>, headers: HeaderMap, Form(form): Fo
         return firm_name_page(&s, &firm, StatusCode::SERVICE_UNAVAILABLE, Some("Could not start confirmation. Try again."), &form.name);
     };
     let body = format!(
-        "<h1>Admin</h1><section class=\"card\" aria-labelledby=\"h-firm-confirm\"><h2 id=\"h-firm-confirm\">Confirm firm name</h2>\
+        "<h1>Confirm firm name</h1><section class=\"card\">\
          <p>Save <strong>{}</strong> as the firm name? The change is recorded in the firm-name history.</p>\
          <form method=\"post\" action=\"/app/admin/firm/name/confirm\" data-guard>\
          <input type=\"hidden\" name=\"name\" value=\"{}\">\
@@ -1681,7 +1678,7 @@ async fn firm_name(State(s): State<AppState>, headers: HeaderMap, Form(form): Fo
         html_escape(&name),
         confirm_firm_name = Button::main("Confirm firm name").submit()
     );
-    page(StatusCode::OK, "Admin", "/app/admin/firm", &Shell::new(&s, firm), &body)
+    page(StatusCode::OK, "Firm details", "/app/admin/firm", &Shell::new(&s, firm), &body)
 }
 
 /// `POST /app/admin/firm/name/confirm` — step 2: write only with a fresh, one-use token bound to this session and name.
@@ -1768,10 +1765,10 @@ async fn invite_review(State(s): State<AppState>, headers: HeaderMap, Form(form)
         return invite_page(&s, StatusCode::SERVICE_UNAVAILABLE, Some((&subject, &message)), "Could not start confirmation. Try again.").await;
     };
     let body = format!(
-        "<h1>Admin</h1><section class=\"card\" aria-labelledby=\"h-invite-confirm\"><h2 id=\"h-invite-confirm\">Confirm invitation text</h2>\
+        "<h1>Confirm invitation text</h1><section class=\"card\">\
          <p>Save this invitation text as the firm default? The change is recorded in the invitation history. The text is not kept there.</p>\
-          <h3 id=\"h-invite-confirm-subject\">Subject</h3><p id=\"invite-confirm-subject\">{}</p>\
-          <h3 id=\"h-invite-confirm-message\">Message</h3><pre id=\"invite-confirm-message\">{}</pre>\
+          <h2 id=\"h-invite-confirm-subject\">Subject</h2><p id=\"invite-confirm-subject\">{}</p>\
+          <h2 id=\"h-invite-confirm-message\">Message</h2><pre id=\"invite-confirm-message\">{}</pre>\
          <form method=\"post\" action=\"/app/admin/sign/invitation/confirm\" data-guard>\
          <input type=\"hidden\" name=\"subject\" value=\"{}\">\
          <input type=\"hidden\" name=\"message\" value=\"{}\">\
@@ -1784,7 +1781,7 @@ async fn invite_review(State(s): State<AppState>, headers: HeaderMap, Form(form)
         confirm_invitation_text = Button::main("Confirm invitation text").submit()
     );
     let firm = read_firm_name(&s).await;
-    page(StatusCode::OK, "Admin", "/app/admin/signing", &Shell::new(&s, firm), &body)
+    page(StatusCode::OK, "Signing", "/app/admin/signing", &Shell::new(&s, firm), &body)
 }
 
 /// `POST /app/admin/sign/invitation/confirm` — step 2 of a save: write only with a fresh, one-use token for these exact values.
@@ -1829,7 +1826,7 @@ async fn invite_reset(State(s): State<AppState>, headers: HeaderMap) -> Response
         return invite_page(&s, StatusCode::SERVICE_UNAVAILABLE, None, "Could not start confirmation. Try again.").await;
     };
     let body = format!(
-        "<h1>Admin</h1><section class=\"card\" aria-labelledby=\"h-invite-reset\"><h2 id=\"h-invite-reset\">Reset invitation text</h2>\
+        "<h1>Reset invitation text</h1><section class=\"card\">\
          <p>Restore the built-in invitation text as the firm default? The change is recorded in the invitation history.</p>\
          <form method=\"post\" action=\"/app/admin/sign/invitation/reset/confirm\" data-guard>\
          <input type=\"hidden\" name=\"review\" value=\"{review}\">\
@@ -1837,7 +1834,7 @@ async fn invite_reset(State(s): State<AppState>, headers: HeaderMap) -> Response
         confirm_reset = Button::main("Confirm reset").submit()
     );
     let firm = read_firm_name(&s).await;
-    page(StatusCode::OK, "Admin", "/app/admin/signing", &Shell::new(&s, firm), &body)
+    page(StatusCode::OK, "Signing", "/app/admin/signing", &Shell::new(&s, firm), &body)
 }
 
 /// `POST /app/admin/sign/invitation/reset/confirm` — step 2 of a reset: restore defaults with a fresh one-use token.
@@ -1890,11 +1887,8 @@ async fn invite_write(
 async fn invite_page(s: &AppState, status: StatusCode, typed: Option<(&str, &str)>, why: &str) -> Response {
     let settings = read_invite_settings(s).await;
     let firm = read_firm_name(s).await;
-    let body = format!(
-        "<h1>Admin</h1><section class=\"card\" aria-labelledby=\"h-sign\"><h2 id=\"h-sign\">Sign</h2>{}</section>",
-        invite_html(&settings, typed, Some(why))
-    );
-    page(status, "Admin", "/app/admin/signing", &Shell::new(s, firm), &body)
+    let body = format!("<h1>Signing</h1><section class=\"card\">{}</section>", invite_html(&settings, typed, Some(why)));
+    page(status, "Signing", "/app/admin/signing", &Shell::new(s, firm), &body)
 }
 
 /// Success page after a saved invitation change, shown with the current invitation section.
@@ -1902,12 +1896,12 @@ async fn invite_saved(s: &AppState) -> Response {
     let settings = read_invite_settings(s).await;
     let firm = read_firm_name(s).await;
     let body = format!(
-        "<h1>Admin</h1>{message}\
-         <section class=\"card\" aria-labelledby=\"h-sign\"><h2 id=\"h-sign\">Sign</h2>{}</section>",
+        "<h1>Signing</h1>{message}\
+         <section class=\"card\">{}</section>",
         invite_html(&settings, None, None),
         message = Message::good("Invitation text saved.").id("invite-saved")
     );
-    page(StatusCode::OK, "Admin", "/app/admin/signing", &Shell::new(s, firm), &body)
+    page(StatusCode::OK, "Signing", "/app/admin/signing", &Shell::new(s, firm), &body)
 }
 
 /// Reads the firm invitation settings off the async thread.
@@ -1928,19 +1922,19 @@ enum InviteReadError {
 fn firm_name_saved(s: &AppState, name: &str) -> Response {
     let firm = FirmName::Set(name.to_owned());
     let body = format!(
-        "<h1>Admin</h1>{message}\
+        "<h1>Firm details</h1>{message}\
          <p><a href=\"/app/admin/firm\">Back to Firm details</a></p>{}",
         firm_settings_section_html(&firm, None, ""),
         message = Message::good("Firm name saved.").id("firm-name-saved")
     );
-    page(StatusCode::OK, "Admin", "/app/admin/firm", &Shell::new(s, firm), &body)
+    page(StatusCode::OK, "Firm details", "/app/admin/firm", &Shell::new(s, firm), &body)
 }
 
 /// Re-renders only the Firm section with an error. Used for 409/422/503.
 /// Plan, Sign and Security are not read here, so these steps make no remote TLS or destination request.
 fn firm_name_page(s: &AppState, firm: &FirmName, status: StatusCode, error: Option<&str>, submitted: &str) -> Response {
-    let body = format!("<h1>Admin</h1>{}", firm_settings_section_html(firm, error, submitted));
-    page(status, "Admin", "/app/admin/firm", &Shell::new(s, firm.clone()), &body)
+    let body = format!("<h1>Firm details</h1>{}", firm_settings_section_html(firm, error, submitted));
+    page(status, "Firm details", "/app/admin/firm", &Shell::new(s, firm.clone()), &body)
 }
 
 /// Firm name as read for display. Distinguishes unset from unreadable, so a corrupt store never shows as unset.
@@ -1969,7 +1963,7 @@ fn firm_settings_section_html(name: &FirmName, error: Option<&str>, submitted: &
     };
     let aria = if error.is_some() { " aria-describedby=\"firm-name-error\"" } else { "" };
     format!(
-        "<section class=\"card\" aria-labelledby=\"h-firm\"><h2 id=\"h-firm\">Firm</h2>\
+        "<section class=\"card\">\
          {problem}{error_html}\
          <form method=\"post\" action=\"/app/admin/firm/name\" data-guard>\
          {field}\
@@ -2013,9 +2007,7 @@ fn sign_section_html(
     let (name, mail) = match (&s.sign, destination) {
         (None, _) | (_, DestinationStatus::NotConfigured) => {
             let invite = invite_html(invite, None, None);
-            return format!(
-                "<section class=\"card\" aria-labelledby=\"h-sign\"><h2 id=\"h-sign\">Sign</h2><p>Sign is not set up on this server.</p>{invite}</section>"
-            );
+            return format!("<section class=\"card\"><p>Sign is not set up on this server.</p>{invite}</section>");
         }
         (_, DestinationStatus::NotPermitted) => ("Not permitted for this account.".to_owned(), "Unavailable"),
         (_, DestinationStatus::Unavailable) => ("Unavailable".to_owned(), "Unavailable"),
@@ -2029,7 +2021,7 @@ fn sign_section_html(
     };
     let invite = invite_html(invite, None, None);
     format!(
-        "<section class=\"card\" aria-labelledby=\"h-sign\"><h2 id=\"h-sign\">Sign</h2>\
+        "<section class=\"card\">\
          <p>Linchpin sets the filing destination.</p>\
          <dl><dt>Filing destination</dt><dd>{name}</dd><dt>Email</dt><dd>{mail}.{checked}</dd></dl>{invite}</section>"
     )
@@ -2076,7 +2068,7 @@ fn invite_html(read: &Result<crate::firm_settings::FirmSettings, InviteReadError
                 ),
             };
             return format!(
-                "<h3 id=\"h-invite\">Invitation email</h3>{error_html}{message}{kept}",
+                "<h2 id=\"h-invite\">Invitation email</h2>{error_html}{message}{kept}",
                 message = Message::info(status).id("invite-status")
             );
         }
@@ -2095,7 +2087,7 @@ fn invite_html(read: &Result<crate::firm_settings::FirmSettings, InviteReadError
         fill(saved_message, &fields)
     );
     format!(
-        "<h3 id=\"h-invite\">Invitation email</h3>{error_html}\
+        "<h2 id=\"h-invite\">Invitation email</h2>{error_html}\
          <form method=\"post\" action=\"/app/admin/sign/invitation/review\" data-guard>\
          <p id=\"invite-fields\">Allowed fields: <code>{{sender_name}}</code>, <code>{{document_title}}</code>, <code>{{firm_name}}</code>. \
          The signing link and safety text are always added after the message.</p>\
@@ -2103,7 +2095,7 @@ fn invite_html(read: &Result<crate::firm_settings::FirmSettings, InviteReadError
          <p>{save_invitation_text}</p></form>\
          <form method=\"post\" action=\"/app/admin/sign/invitation/reset\" data-guard>\
          <p>{reset_to_default}</p></form>\
-         <h4 id=\"h-invite-preview\">Preview (synthetic values)</h4>\
+         <h3 id=\"h-invite-preview\">Preview (synthetic values)</h3>\
          <pre aria-labelledby=\"h-invite-preview\">{}</pre>",
         html_escape(&preview),
         subject_field = field(
@@ -2510,7 +2502,9 @@ fn tool_strip(record: bool) -> String {
     };
     let button = if button.is_empty() { button } else { format!("<li>{button}</li>") };
     let toggle =
-        Button::frame("product-rail-icon strip-toggle", "<svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M3 4h18v16H3zM15 4v16\"/></svg>");
+        Button::frame("product-rail-icon strip-toggle", "<svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M3 4h18v16H3zM15 4v16\"/></svg>")
+            .named("Open tools")
+            .attr("title", "Open tools");
     format!(
         "{panel}<aside class=\"tool-strip\" aria-label=\"Tools\" hidden>\
          {toggle}\
