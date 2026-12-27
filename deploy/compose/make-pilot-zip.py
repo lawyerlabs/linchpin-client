@@ -29,7 +29,7 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     # A new top folder for each version, so that an unzip never mixes two versions.
-    folder = f"linchpin-staff-{args.version}"
+    folder = f"linchpin-client-{args.version}"
     with zipfile.ZipFile(args.output, "x", zipfile.ZIP_DEFLATED) as archive:
         for file in FILES:
             archive.write(file, f"{folder}/{file.name}")

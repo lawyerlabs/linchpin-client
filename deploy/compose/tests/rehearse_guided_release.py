@@ -31,7 +31,7 @@ class Guided(rehearse_release.Rehearsal):
         archive.unlink(missing_ok=True)
         run(sys.executable, str(COMPOSE / "make-pilot-zip.py"), "rehearsal", self.others["init"], str(archive))
         shutil.unpack_archive(archive, self.work / "zip")
-        (self.work / "zip/linchpin-staff-rehearsal").rename(self.stack)
+        (self.work / "zip/linchpin-client-rehearsal").rename(self.stack)
         settings = self.stack / ".env"
         text = settings.read_text()
         user = self.stack.stat()
