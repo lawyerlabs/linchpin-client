@@ -28,6 +28,10 @@ now puts the details that documents share in the left panel and the details of o
 document in the right panel. The operator accepts this amendment by approving its
 PR.
 
+**Amended a sixth time:** 2026-12-26, on the operator's instruction of 2026-12-24.
+Decision 7 now says what Apply does when a paragraph that staff own lost the marker
+of a field. The operator accepts this amendment by approving its PR.
+
 **Date:** 2026-12-22
 
 **Issue:** lawyerlabs/linchpin-ops#80, part of lawyerlabs/linchpin-ops#79
@@ -207,6 +211,15 @@ administrator confirms a link. Access by matter needs a later decision.
   show this, and a rebuild would delete that text.
 - Staff can delete their own paragraph with a named field in it. Apply accepts
   that. A named field in locked text cannot be deleted.
+- Staff can also remove only the marker of a field in their own paragraph. The old
+  value then stays as plain text. If the value changes, Apply continues, and returns
+  a warning with the paragraph and the field. It does not refuse, because staff can
+  remove a marker on purpose. The warning does not change the document. The page
+  shows it until staff say that they checked the paragraph.
+- **Known limit:** Draft finds such a paragraph by the text that Draft wrote. If
+  staff also changed its words, there is no warning. A later Apply also does not
+  find it, because its value is then two values old. The page tells staff to check
+  names and dates in text that they wrote or changed.
 - Apply uses the `draft.document.save` operation. It adds no new permission.
 - Keep the last 20 versions of each draft. Automatic saves do not count.
 - Keep drafts until staff delete them. A deleted draft or proceeding can be

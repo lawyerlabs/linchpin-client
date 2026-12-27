@@ -55,7 +55,7 @@ fn each_shipped_document_builds_with_every_value() {
             let new = contract.resolve(&document.template, &proceeding, &details, &default_blocks(document)).unwrap();
             assert_ne!(values.text["moving_party"], new.text["moving_party"]);
             let saved = Input { contract: &contract, document, values: &values };
-            let after = read(&apply(&docx, &saved, &new).unwrap());
+            let after = read(&apply(&docx, &saved, &new).unwrap().docx);
             assert_eq!(crate::tagged(&after, "field:moving_party"), [new.text["moving_party"].clone()]);
             let mut damaged = word.clone();
             let at = position(&damaged, &values.text["moving_party"]);
@@ -111,13 +111,13 @@ fn a_save_without_a_change_does_not_affect_apply() {
             let plain = craft_docx::write(&read(&docx)).unwrap();
             let word = craft_docx::write(&super::apply::word_save(&docx)).unwrap();
             for file in [&plain, &word] {
-                assert_eq!(texts(&apply(file, &saved, &values).unwrap()), texts(&docx), "{}", template.slug);
+                assert_eq!(texts(&apply(file, &saved, &values).unwrap().docx), texts(&docx), "{}", template.slug);
                 for choice in choices.iter().filter(|_| (first, step) == (0, 0)) {
                     let mut kept = choices.clone();
                     kept.remove(choice);
                     let new = resolve(&kept);
                     let want = texts(&build(&Input { values: &new, ..saved }).unwrap());
-                    assert_eq!(texts(&apply(file, &saved, &new).unwrap()), want, "{choice}");
+                    assert_eq!(texts(&apply(file, &saved, &new).unwrap().docx), want, "{choice}");
                     taken_out += 1;
                 }
             }

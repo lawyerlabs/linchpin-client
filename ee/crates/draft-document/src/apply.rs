@@ -15,6 +15,22 @@ use crate::{Input, Refused};
 
 const MARKER: usize = '\u{fffc}'.len_utf8();
 
+/// The file that Apply wrote, and the old values that it could not change.
+#[derive(Debug)]
+pub struct Applied {
+    pub docx: Vec<u8>,
+    pub disconnected: BTreeSet<Disconnected>,
+}
+
+/// A field with a new value in a paragraph that staff own. The paragraph has the text that Draft
+/// wrote, but not the control of the field, so the old value stays.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Disconnected {
+    /// The slug of the block.
+    pub block: String,
+    pub field: String,
+}
+
 /// One control, as walked in document order. `start_block`/`end_block` are top-level block
 /// indices; `*_top` says whether the paragraph itself was top-level, not in a table cell.
 #[derive(Debug)]
@@ -321,6 +337,39 @@ fn locate(block: &ContentBlock, body: &[Arc<Block>], content: &Range<usize>, rec
     found.next().filter(|_| found.next().is_none())
 }
 
+/// Each paragraph of the body, also in tables.
+fn body_paragraphs<'a>(block: &'a Block, out: &mut Vec<&'a Paragraph>) {
+    match block {
+        Block::Para(p) => out.push(p),
+        Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks).for_each(|b| body_paragraphs(b, out)),
+    }
+}
+
+/// The changed fields that have lost a control in a paragraph with the text that Draft wrote. The
+/// caller gives the blocks that Apply keeps. Locked wording is refused before, not listed here.
+fn disconnected<'a>(kept: impl Iterator<Item = &'a Block>, saved: &Input, values: &Resolved) -> BTreeSet<Disconnected> {
+    let mut paragraphs = Vec::new();
+    kept.for_each(|block| body_paragraphs(block, &mut paragraphs));
+    let mut out = BTreeSet::new();
+    for block in saved.document.template.blocks.iter().filter(|b| !b.locked) {
+        let changed: BTreeSet<&str> = block.fields().filter(|key| saved.values.text.get(*key) != values.text.get(*key)).collect();
+        // Without its values a block can be empty. Then each empty paragraph would have its text.
+        let Some(text) = block_text(block, saved.values).ok().filter(|t| !changed.is_empty() && !t.trim().is_empty()) else { continue };
+        for p in paragraphs.iter().filter(|p| visible(p) == text) {
+            for key in &changed {
+                let controls = p
+                    .objects
+                    .iter()
+                    .filter(|o| matches!(o, InlineObject::ControlStart { control } if control.tag.strip_prefix("field:") == Some(*key)));
+                if controls.count() < block.fields().filter(|k| k == key).count() {
+                    out.insert(Disconnected { block: block.slug.clone(), field: (*key).to_owned() });
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Where to add the block at `n` of the template: beside its closest neighbour in the template that
 /// is in the file. The ends of the content are neighbours too.
 fn place(n: usize, located: &[Option<usize>], content: &Range<usize>) -> usize {
@@ -448,11 +497,14 @@ fn control_ids(body: &Blocks, is_part_block: impl Fn(usize) -> bool) -> (Option<
 /// A paragraph that staff changed is never removed. If it still has a field that does not apply any
 /// more, the file is refused, because that value must not stay in it.
 ///
+/// Staff can remove the control of a field in their own paragraph. Then Apply does not change the old
+/// value, and reports it if the paragraph still has the text that Draft wrote.
+///
 /// The refusal codes are `not_docx`, `unreadable_content`, `layout_version`, `unbalanced`,
 /// `unknown_tag`, `field_moved`, `part_missing`, `part_repeated`, `part_moved`, `part_changed`,
 /// `block_missing`, `block_repeated`, `block_changed`, `field_changed`, `field_not_used`,
 /// `missing_value`, `numbering` and `write`.
-pub fn apply(docx: &[u8], saved: &Input, values: &Resolved) -> Result<Vec<u8>, Refused> {
+pub fn apply(docx: &[u8], saved: &Input, values: &Resolved) -> Result<Applied, Refused> {
     let mut doc = craft_docx::read(docx).map_err(|_| Refused::new("not_docx", "file"))?;
     // The reader left something out, so writing the file would lose it.
     if !doc.skipped_parts.is_empty() || !doc.missing_pictures.list.is_empty() || doc.missing_pictures.truncated {
@@ -627,6 +679,8 @@ pub fn apply(docx: &[u8], saved: &Input, values: &Resolved) -> Result<Vec<u8>, R
     }
 
     let is_part_block = |i: usize| ranges.values().any(|(s, e)| i >= *s && i <= *e);
+    let kept = doc.body.iter().enumerate().filter(|(i, _)| !is_part_block(*i) && !removed.contains(i));
+    let disconnected = disconnected(kept.map(|(_, block)| &**block), saved, values);
     let (max_id, used_ids) = control_ids(&doc.body, is_part_block);
     let (built, mut content_blocks) = write_blocks(&parts, &added, saved, values, &used_ids, max_id)?;
 
@@ -665,5 +719,6 @@ pub fn apply(docx: &[u8], saved: &Input, values: &Resolved) -> Result<Vec<u8>, R
     // A place after the last block of the file.
     new_body.extend(content_blocks.into_values().flatten());
     doc.body = new_body;
-    craft_docx::write(&doc).map_err(|_| Refused::new("write", "file"))
+    let docx = craft_docx::write(&doc).map_err(|_| Refused::new("write", "file"))?;
+    Ok(Applied { docx, disconnected })
 }

@@ -50,6 +50,8 @@ fn main() -> ExitCode {
         "empty" => {}
         "garbage" => stdout.write_all(b"synthetic garbage").unwrap(),
         "garbage_document" => stdout.write_all(b"Dsynthetic garbage").unwrap(),
+        "short_list" => stdout.write_all(b"W\x09\x00\x00\x00[]").unwrap(),
+        "unsafe_list" => stdout.write_all(b"W\x27\x00\x00\x00[{\"block\":\"some text\",\"field\":\"moving\"}]").unwrap(),
         "unknown_code" => stdout.write_all(b"R{\"code\":\"synthetic\",\"at\":\"file\"}").unwrap(),
         "unsafe_at" => stdout.write_all(b"R{\"code\":\"values\",\"at\":\"some document text\"}").unwrap(),
         "flood" => {

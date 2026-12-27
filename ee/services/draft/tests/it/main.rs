@@ -7,6 +7,7 @@ mod docx;
 #[cfg(target_os = "linux")]
 mod full_disk;
 mod http;
+mod largest;
 mod memory;
 mod store_regressions;
 
@@ -84,7 +85,7 @@ impl ApplyDraft for Store {
         kept: BTreeSet<String>,
     ) -> Result<u64, Error> {
         let mut job = self.apply_prepare(person, id, expected, ContentValues { proceeding, details, kept, sources: vec![] })?;
-        let rebuilt = runner().run(&mut job);
+        let rebuilt = runner().run(&mut job).map(|rebuilt| rebuilt.docx);
         self.apply_finish(job, rebuilt)
     }
 }

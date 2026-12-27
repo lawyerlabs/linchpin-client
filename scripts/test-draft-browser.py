@@ -32,6 +32,7 @@ import threading
 import time
 import traceback
 import urllib.request
+from xml.etree import ElementTree
 import zipfile
 
 import pypdf
@@ -45,6 +46,7 @@ BO = "2" * 64
 PLAINTIFF = 'Synthétique & Søn <b>"One"</b> Inc.'
 SIZES = [(390, 844), (1050, 900), (1600, 1000)]
 EDITOR_WAIT = 90_000
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 # A prompt of the statement of claim.
 PROMPT = "State the precise relief claimed"
 
@@ -96,6 +98,32 @@ def serve_tls(port, app_port, folder):
 def words(docx):
     with zipfile.ZipFile(io.BytesIO(docx)) as package:
         return html.unescape("".join(re.findall(r"<w:t(?: [^>]*)?>([^<]*)", package.read("word/document.xml").decode())))
+
+
+def tags(docx):
+    """The tag and the text of each control that Draft made, in order."""
+    with zipfile.ZipFile(io.BytesIO(docx)) as parts:
+        body = ElementTree.fromstring(parts.read("word/document.xml"))
+    found = []
+    for control in body.iter(W + "sdt"):
+        tag = control.find(f"{W}sdtPr/{W}tag")
+        if tag is not None and tag.get(W + "val").startswith(("part:", "fixed:", "prompt:", "field:")):
+            found.append((tag.get(W + "val"), "".join(text.text or "" for text in control.iter(W + "t"))))
+    assert len(found) > 10, found
+    return found
+
+
+def without_marker(docx, tag):
+    """The same file without the control that has this tag. The text of the control stays."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(docx)) as old, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as new:
+        for name in old.namelist():
+            part = old.read(name)
+            if name == "word/document.xml":
+                part, count = re.subn(rf'<w:sdt><w:sdtPr>(?:(?!</w:sdtPr>).)*<w:tag w:val="{tag}"/>.*?<w:sdtContent>(.*?)</w:sdtContent></w:sdt>'.encode(), rb"\1", part, flags=re.S)
+                assert count == 1, f"{tag}: {count} controls"
+            new.writestr(name, part)
+    return out.getvalue()
 
 
 class Desk:
@@ -603,6 +631,19 @@ def documents(desk):
 
     for number, kind in enumerate(kinds):
         made[kind] = start(kind)
+        # The editor permits a new paragraph above the locked heading of each kind.
+        page.locator("#wordcraft_canvas").focus()
+        page.evaluate("window.wordcraft.execute('edit.goto', {paragraph: 1})")
+        page.keyboard.press("Enter")
+        page.keyboard.press("ArrowUp")
+        page.keyboard.type("STAFFWORDS")
+        until(page, lambda: "STAFFWORDS" in editor_text(page) and "Not saved" in page.locator("#draft-state").inner_text(), f"{kind}: the editor did not take the words")
+        save(page)
+        page.goto(ORIGIN + "/app/draft")
+        saved = open_from_list(page, kind.split(" (")[0] + " - ")
+        assert "STAFFWORDS" in words(saved) and tags(saved) == tags(made[kind]), f"{kind}: a save in the editor changed the controls"
+        made[kind] = saved
+        editor_ready(page)
         assert PLAINTIFF in words(made[kind]), f"{kind}: the file does not have the party as it was typed"
         until(page, lambda: json.dumps(PLAINTIFF, ensure_ascii=False)[1:-1] in editor_text(page), f"{kind}: the editor does not have the party as it was typed")
         incomplete += page.locator("#draft-incomplete").is_visible()
@@ -620,6 +661,58 @@ def documents(desk):
         page.goto(ORIGIN + "/app/draft")
         assert open_from_list(page, kind.split(" (")[0] + " - ") == made[kind], f"{kind}: a change to the proceeding changed the document"
     assert "Later Defendant Ltd." in words(start(kinds[0])), "a new document does not have the new party"
+
+
+def disconnected(desk):
+    """A paragraph that lost the marker of a field keeps the old value. Apply says so before staff continue."""
+    page = desk.context().new_page()
+    page.goto(ORIGIN + "/app/draft")
+    fill_proceeding(page)
+    page.get_by_role("button", name="Save and start a document", exact=True).click()
+    page.get_by_label("Document", exact=True).select_option(label=next(
+        kind for kind in page.get_by_label("Document", exact=True).locator("option").all_inner_texts() if kind.startswith("Notice of Motion")))
+    page.get_by_role("button", name="Continue", exact=True).click()
+    page.locator("[name='d.affidavit_deponent']").fill("Old Synthetic Name")
+    page.get_by_role("button", name="Review", exact=True).click()
+    page.get_by_role("button", name="Create document", exact=True).click()
+    editor_ready(page)
+    until(page, lambda: "Old Synthetic Name" in editor_text(page), "the document does not have the value")
+
+    # The page cannot give the editor command that removes a marker. This saves the file as that command leaves it.
+    page.goto(ORIGIN + "/app/draft")
+    docx = without_marker(open_from_list(page, "Notice of Motion"), "field:affidavit_deponent")
+    editor_ready(page)
+    status = page.evaluate("""async (docx) => {
+      const {id, revision, person} = document.getElementById('draft-editor').dataset;
+      const body = JSON.stringify({id, revision: Number(revision), kind: 'manual', docx, sources: []});
+      const headers = {'Content-Type': 'application/json', 'X-Linchpin-Person': person};
+      return (await fetch('/app/draft/api/save', {method: 'POST', headers, body})).status;
+    }""", base64.b64encode(docx).decode())
+    assert status == 200, status
+    page.goto(ORIGIN + "/app/draft")
+    open_from_list(page, "Notice of Motion")
+    editor_ready(page)
+    until(page, lambda: "Old Synthetic Name" in editor_text(page), "the text is not there without the marker")
+    tool(page, "Details")
+    page.locator("[name='d.affidavit_deponent']").fill("New Synthetic Name")
+    expect(page.locator("#draft-unapplied")).to_contain_text("Check the names and dates in that text.")
+    page.locator("#draft-apply").click()
+    box = page.locator("#draft-check")
+    expect(box).to_be_visible(timeout=60_000)
+    expect(box).to_be_focused(timeout=60_000)
+    expect(box.locator("li")).to_have_count(1)
+    expect(box).to_contain_text("The affidavit of")
+    until(page, lambda: "Old Synthetic Name" in editor_text(page), "the warning changed the text")
+    assert "New Synthetic Name" not in editor_text(page), "Apply changed a paragraph without the marker"
+    desk.shot(page, "warning")
+
+    # The next work does not hide the warning. A person closes it.
+    page.locator("[name='p.court_file_number']").fill("SYN-0002")
+    page.locator("#draft-apply").click()
+    until(page, lambda: "SYN-0002" in editor_text(page), "the second Apply did not work")
+    expect(box.locator("li")).to_have_count(1)
+    page.get_by_role("button", name="I checked the paragraphs", exact=True).click()
+    expect(box).to_be_hidden()
 
 
 def faults(desk):
@@ -804,7 +897,7 @@ def nothing_stays(desk):
 
 
 PARTS = {
-    "people": people, "documents": documents, "faults": faults, "keyboard": keyboard,
+    "people": people, "documents": documents, "disconnected": disconnected, "faults": faults, "keyboard": keyboard,
     "edit": edit, "outline": outline, "research": research, "restore": restore, "session": session, "conflict": conflict, "without-editor": without_editor,
     **{f"looks-{size[0]}": lambda desk, size=size: looks(desk, size) for size in SIZES},
 }

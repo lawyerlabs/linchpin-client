@@ -471,7 +471,9 @@ async function apply() {
   const values = fieldValues('refresh');
   hold(true);
   try {
-    await call('apply', values);
+    const {check} = await call('apply', values);
+    // The server changed the document, so the warning stays if the editor cannot open it now.
+    addChecks(check);
     await openChanged();
     message('');
   } catch (fault) {
@@ -480,7 +482,20 @@ async function apply() {
     throw fault;
   } finally {
     hold(false);
+    if (!byId('draft-check').hidden) { byId('draft-check').focus(); }
   }
+}
+
+// The paragraphs that kept an old value. A later Apply does not find them again, so they stay on the
+// page until a person says that they are checked.
+function addChecks(html) {
+  if (!html) { return; }
+  const list = byId('draft-check-list');
+  const shown = Array.from(list.children, (row) => row.textContent);
+  const rows = document.createElement('ul');
+  rows.innerHTML = html;
+  list.append(...Array.from(rows.children).filter((row) => !shown.includes(row.textContent)));
+  byId('draft-check').hidden = false;
 }
 
 // Opens the panel with the wrong value and goes to the field.
@@ -589,6 +604,11 @@ function on(name, job) { if (byId(name)) { byId(name).addEventListener('click', 
 on('draft-save', () => run('Saving…', () => save('manual')));
 on('draft-apply', () => run('Applying…', apply));
 on('draft-unlock', unlock);
+on('draft-checked', () => {
+  byId('draft-check-list').replaceChildren();
+  byId('draft-check').hidden = true;
+  showText('.product-preview');
+});
 on('draft-discard', () => run('Updating…', async () => {
   const reply = await call('open', {id, version: null, read_only: false});
   if (reply.revision !== revision) { conflict = true; throw new Fault('conflict'); }

@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::access::{Auth, Plugins};
-use crate::apply_child::ApplyRunner;
+use crate::apply_child::{Applied, ApplyRunner};
 use crate::audit::{AuditAction, AuditKind};
 use crate::docx::MAX_DOCX_BYTES;
 use crate::error::Error;
@@ -242,7 +242,7 @@ fn in_time(grant: &DraftGrant) -> Outcome<()> {
 
 /// The only caller of Apply. The child runs without the store lock; Auth Effect comes after it,
 /// immediately before the commit.
-fn run_apply(service: &Service, effect: impl FnOnce() -> Outcome<DraftGrant>, person: &Id, body: ApplyDocument) -> Outcome<(u64, DraftGrant)> {
+fn run_apply(service: &Service, effect: impl FnOnce() -> Outcome<DraftGrant>, person: &Id, body: ApplyDocument) -> Outcome<(Applied, DraftGrant)> {
     let values = ContentValues { proceeding: body.proceeding, details: body.details, kept: body.kept, sources: Vec::new() };
     service.apply.apply(&service.store, person, &body.id, body.revision, values, effect, in_time)
 }
@@ -685,9 +685,9 @@ fn document_apply(service: &Service, token: &Secret, body: ApplyDocument) -> Out
     let id = body.id;
     let (first, owner) = service.admit_record(token, AuditKind::Draft, op, &id)?;
     let person = service.admit_plugin(&first, Licence::Needed)?;
-    let (revision, effect) = run_apply(service, || service.effect(token, &first, op, &id, &owner), &person, body)?;
+    let (applied, effect) = run_apply(service, || service.effect(token, &first, op, &id, &owner), &person, body)?;
     service.disclose_commit(token, &effect, op, &id, &owner)?;
-    ok(json!({"id": id, "revision": revision}))
+    ok(json!({"id": id, "revision": applied.revision, "disconnected": applied.disconnected}))
 }
 
 fn version_restore(service: &Service, token: &Secret, body: RestoreVersion) -> Outcome<Reply> {

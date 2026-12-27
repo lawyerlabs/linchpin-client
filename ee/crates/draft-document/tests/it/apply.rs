@@ -4,7 +4,7 @@ use craft_wordmodel::control::ControlKind;
 use craft_wordmodel::numbering::ListKind;
 use craft_wordmodel::props::CharProps;
 use craft_wordmodel::{Block, Comment, ContentControl, Document as Word, InlineObject, Paragraph, PartKind, Revision, RevisionKind};
-use linchpin_draft_document::{Refused, apply, build};
+use linchpin_draft_document::{Disconnected, Refused, apply, build};
 use serde_json::json;
 
 use crate::{Case, TYPES, controls, labels, para, paragraphs, position, read, tagged, text};
@@ -23,7 +23,14 @@ fn changed(case: &Case) -> Case {
 /// Apply the values of `new` to `doc`, which was built from `case`.
 fn run(case: &Case, new: &Case, doc: &Word) -> Result<Word, Refused> {
     let docx = craft_docx::write(doc).unwrap();
-    apply(&docx, &case.input(&case.values()), &new.values()).map(|b| read(&b))
+    apply(&docx, &case.input(&case.values()), &new.values()).map(|done| read(&done.docx))
+}
+
+/// The document after Apply, and the block and field of each old value that it reports.
+fn run_and_report(case: &Case, new: &Case, doc: &Word) -> (Word, Vec<(String, String)>) {
+    let docx = craft_docx::write(doc).unwrap();
+    let done = apply(&docx, &case.input(&case.values()), &new.values()).unwrap();
+    (read(&done.docx), done.disconnected.into_iter().map(|Disconnected { block, field }| (block, field)).collect())
 }
 
 /// Remove a control's two markers, keeping all of its text and outer controls.
@@ -314,10 +321,53 @@ fn a_kept_staff_paragraph_without_field_markers_keeps_its_old_text() {
         }
         let before = text(para(&mut doc, at));
         remove_control(para(&mut doc, at), "field:source_name");
-        let mut after = run(&case, &new, &doc).unwrap();
+        let (mut after, reported) = run_and_report(&case, &new, &doc);
         assert_eq!(text(para(&mut after, at)), before, "prompt: {prompt}");
         assert!(tagged(&after, "field:source_name").is_empty());
+        assert_eq!(reported, [(case.slug("source"), "source_name".to_owned())], "prompt: {prompt}");
     }
+}
+
+/// Apply reports an old value that it cannot change, and only that.
+#[test]
+fn an_old_value_without_field_markers_is_reported() {
+    let case = Case::new("affidavit");
+    let good = case.built();
+    let at = position(&good, "Synthetic Source");
+    let words = text(para(&mut good.clone(), at));
+    let mut new = changed(&case);
+    new.details.insert("source_name".into(), json!("Replacement Source"));
+    let source = [(case.slug("source"), "source_name".to_owned())];
+    assert_eq!(run_and_report(&case, &new, &good).1, [], "each field has its markers");
+
+    let mut lost = good.clone();
+    remove_control(para(&mut lost, at), "field:source_name");
+    assert_eq!(run_and_report(&case, &changed(&case), &lost).1, [], "the value of the field is the same");
+    let (after, reported) = run_and_report(&case, &new, &lost);
+    assert_eq!(reported, source);
+    // The report changes nothing: the paragraph is byte for byte the one that Apply got.
+    assert_eq!(after.body[position(&after, &words)], read(&craft_docx::write(&lost).unwrap()).body[at]);
+
+    // Formatting does not hide it, and neither does a second paragraph that is still right.
+    let mut two = lost.clone();
+    let p = para(&mut two, at);
+    p.format(0, p.len(), &|c| c.bold = Some(true)).unwrap();
+    two.body.insert(at, good.body[at].clone());
+    let (after, reported) = run_and_report(&case, &new, &two);
+    assert_eq!((reported, tagged(&after, "field:source_name")), (source.to_vec(), vec!["Replacement Source".to_owned()]));
+
+    // Known limit: Draft cannot find a paragraph whose words staff also changed.
+    let mut reworded = lost.clone();
+    para(&mut reworded, at).insert_text(0, "Staff words. ", &CharProps::default()).unwrap();
+    assert_eq!(run_and_report(&case, &new, &reworded).1, []);
+
+    // A paragraph that Apply takes out does not have an old value.
+    let mut without = Case::new("affidavit");
+    without.details.insert("source_name".into(), json!("Replacement Source"));
+    assert!(without.kept.remove(&without.slug("source")));
+    let (after, reported) = run_and_report(&case, &without, &lost);
+    assert_eq!(reported, []);
+    assert!(!paragraphs(&after.body).iter().any(|p| text(p) == words));
 }
 
 /// The changes that a save in Word can make when staff change nothing: new control ids, `rsid`
@@ -492,8 +542,8 @@ fn applying_the_result_again_changes_nothing() {
     for kind in TYPES {
         let case = Case::new(kind);
         let new = changed(&case);
-        let one = apply(&build(&case.input(&case.values())).unwrap(), &case.input(&case.values()), &new.values()).unwrap();
-        let two = apply(&one, &new.input(&new.values()), &new.values()).unwrap();
+        let one = apply(&build(&case.input(&case.values())).unwrap(), &case.input(&case.values()), &new.values()).unwrap().docx;
+        let two = apply(&one, &new.input(&new.values()), &new.values()).unwrap().docx;
         assert_eq!(outside_parts(&read(&one)), outside_parts(&read(&two)), "{kind}");
         let texts = |b: &[u8]| controls(&read(b)).into_iter().map(|(c, t)| (c.tag, t)).collect::<Vec<_>>();
         assert_eq!(texts(&one), texts(&two), "{kind}");

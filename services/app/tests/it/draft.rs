@@ -36,6 +36,8 @@ struct World {
     /// Calls whose path ends with this get no answer.
     lost: Option<(&'static str, fn() -> ForwardError)>,
     calls: Vec<(String, Value)>,
+    /// What Apply reports, if the test has no Apply program.
+    disconnected: Value,
 }
 
 #[derive(Clone)]
@@ -102,7 +104,10 @@ impl ShareForward for Wire {
             return Err(error);
         }
         if !self.real_apply && request.path.ends_with("/documents/apply") {
-            return Ok(Reply { status: 200, body: json!({"revision": 2}).to_string().into_bytes() });
+            return Ok(Reply {
+                status: 200,
+                body: json!({"revision": 2, "disconnected": self.world.lock().unwrap().disconnected}).to_string().into_bytes(),
+            });
         }
         let upstream = Request::post(&request.path)
             .header(header::CONTENT_TYPE, request.content_type)
@@ -178,7 +183,8 @@ impl Desk {
     /// `program` is the Draft service program that does Apply. Without it, an export gives the saved file.
     fn start(dir: tempfile::TempDir, editor: Option<EditorFiles>, program: Option<std::path::PathBuf>) -> Self {
         logs();
-        let world = Arc::new(Mutex::new(World { person: Ok(ADA), linked: false, plugin: ACTIVE, lost: None, calls: vec![] }));
+        let world =
+            Arc::new(Mutex::new(World { person: Ok(ADA), linked: false, plugin: ACTIVE, lost: None, calls: vec![], disconnected: json!([]) }));
         let fake = Fake(world.clone());
         let store = Store::open(&dir.path().join("state")).unwrap();
         let real_apply = program.is_some();
@@ -563,7 +569,13 @@ async fn the_editor_calls_save_apply_and_report_a_conflict() {
     assert_eq!(desk.api("apply", &tag, FORM, fields("&d.not_a_field=1")).await.status, StatusCode::BAD_REQUEST);
     assert!(desk.calls("documents/apply").is_empty());
     assert!(desk.api("panels", &tag, FORM, fields("")).await.json()["shared"].as_str().unwrap().contains(TITLE));
-    assert_eq!(desk.api("apply", &tag, FORM, fields("")).await.json(), json!({"revision": 2}));
+    assert_eq!(desk.api("apply", &tag, FORM, fields("")).await.json(), json!({"revision": 2, "check": ""}));
+    // Apply says which paragraph kept an old value, in the words of the screen.
+    let template = &desk.draft.release.offered().next().unwrap().template;
+    let (block, field) = (&template.blocks[0], template.own_fields().next().unwrap());
+    desk.world().disconnected = json!([{"block": block.slug, "field": field.key}]);
+    let check = desk.api("apply", &tag, FORM, fields("")).await.json()["check"].as_str().unwrap().to_owned();
+    assert!(check.starts_with(&format!("<li><strong>{}</strong>, in: ", field.label)) && !check.contains(&block.slug), "{check}");
     let sent = &desk.calls("documents/apply")[0];
     let fixture: Value = serde_json::from_str(include_str!("../../../../linchpin/contracts/draft/fixtures/proceeding.json")).unwrap();
     assert_eq!((&sent["id"], &sent["revision"], &sent["proceeding"]), (&json!(id), &json!(2), &fixture));

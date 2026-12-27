@@ -131,6 +131,9 @@ Apply changes only what Draft wrote:
   Apply refuses the file with `field_not_used`.
 - If staff select a block again and its formatted paragraph is still there, Apply does not add a second one.
 - It refuses to remove a block with a comment or a tracked change.
+- If an unlocked block has its text but lost the control of a field, Apply keeps the old value and
+  continues. If that value changed, Apply returns the slug of the block and the key of the field, and the
+  page shows a warning.
 - It refuses locked wording with `block_changed` if its text or its field controls changed.
 
 ## LegalX rules
