@@ -2386,8 +2386,8 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <title>{title} — Linchpin</title>\
              <link rel=\"icon\" href=\"/app/linchpin-favicon.svg\" type=\"image/svg+xml\">\
              <link rel=\"manifest\" href=\"/app/manifest.webmanifest\">\
-             <meta name=\"theme-color\" content=\"#f8f9fa\">\
-             <meta name=\"theme-color\" content=\"#172332\" media=\"(prefers-color-scheme: dark)\">\
+             <meta name=\"theme-color\" content=\"#f3f5f8\">\
+             <meta name=\"theme-color\" content=\"#14181d\" media=\"(prefers-color-scheme: dark)\">\
              <link rel=\"stylesheet\" href=\"/app/shell.css\">\
              <script src=\"/app/shell.js\" defer></script></head><body>\
              <a class=\"skip\" href=\"#main\">Skip to content</a>\
@@ -2435,7 +2435,9 @@ fn tool_strip(record: bool) -> String {
 /// The page frame for a view without its own grid. It has no side panels; the
 /// body keeps the page's only `<h1>`.
 fn product_grid(body: &str) -> String {
-    format!("<div class=\"product-grid\"><section class=\"product-preview\"><div class=\"product-preview-content\">{body}</div></section></div>")
+    format!(
+        "<div class=\"product-grid page-grid\"><section class=\"product-preview\"><div class=\"product-preview-content\">{body}</div></section></div>"
+    )
 }
 
 /// Bare page for views with no session: no switcher, no script.

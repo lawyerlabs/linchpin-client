@@ -270,6 +270,13 @@
         var group = panel.querySelector('[data-product-tabs]') || panel;
         var tabs = Array.from(group.querySelectorAll('[role="tab"]'));
         if (!tabs.length) { return; }
+        // One view is not a choice: the heading names it, and there is no tab row.
+        var single = tabs.length === 1;
+        if (single) {
+          tabs[0].parentElement.hidden = true;
+          heading.tabIndex = -1;
+          if (!setup) { heading.textContent = tabs[0].textContent; }
+        }
         body.id = group.dataset.productTabs + '-body';
         body.append(...Array.from(panel.children).filter(function (child) { return child !== heading; }));
         title.className = 'product-panel-heading';
@@ -345,7 +352,7 @@
           }
           if (focus) {
             var selected = Math.max(0, tabs.findIndex(function (tab) { return tab.getAttribute('aria-selected') === 'true'; }));
-            (open ? tabs[selected] : narrow.matches ? opener : icons[selected]).focus();
+            (open ? (single ? heading : tabs[selected]) : narrow.matches ? opener : icons[selected]).focus();
           }
         }
         setters.set(panel, setOpen);

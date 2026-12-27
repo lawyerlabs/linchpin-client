@@ -225,15 +225,9 @@ async fn shell_stylesheet_compiles_shared_browser_tokens() {
         css,
         concat!(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/browser-tokens.css")), "\n", include_str!("../../assets/shell.css"))
     );
-    for role in [
-        "--text-normal:",
-        "--surface-background:",
-        "--line-focus:",
-        "--size-control-md:",
-        "--radius-control:",
-        "--type-family:",
-        "--elevation-shadow:",
-    ] {
+    for role in
+        ["--text-normal:", "--surface-background:", "--line-focus:", "--size-button:", "--radius-control:", "--type-family:", "--elevation-shadow:"]
+    {
         assert!(css.contains(role), "missing shared role {role}");
     }
     assert!(css.contains("prefers-color-scheme: dark") && css.contains("var(--type-family)"));
@@ -1480,8 +1474,8 @@ async fn share_page_composes_ids_only_when_configured() {
     assert!(!body.contains(">Add files</button>"));
     assert!(at("share-copy-link") < at("share-qr") && at("share-qr") < at("share-password-row"));
     assert!(body.contains("<option value=\"3600\">1 hour</option><option value=\"86400\">1 day</option><option value=\"604800\" selected>7 days</option><option value=\"2592000\">30 days</option>"));
-    assert!(body.contains("<meta name=\"theme-color\" content=\"#f8f9fa\">"));
-    assert!(body.contains("<meta name=\"theme-color\" content=\"#172332\" media=\"(prefers-color-scheme: dark)\">"));
+    assert!(body.contains("<meta name=\"theme-color\" content=\"#f3f5f8\">"));
+    assert!(body.contains("<meta name=\"theme-color\" content=\"#14181d\" media=\"(prefers-color-scheme: dark)\">"));
     assert!(body.contains("You haven't copied the link. It can't be shown again. Leave anyway?"));
     assert!(at("share-leave") < at("share-leave-yes") && at("share-leave-yes") < at("share-leave-no"));
     let (off, _) = share_state(None, Ok(Reply { status: 201, body: vec![] }), false);
