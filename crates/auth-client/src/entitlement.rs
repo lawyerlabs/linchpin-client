@@ -20,6 +20,16 @@ pub enum ModuleId {
     BatchConversion,
     McpGateway,
     Chat,
+    Extraction,
+    ExternalPlugins,
+    Draft,
+}
+
+impl ModuleId {
+    /// Unmetered modules never carry a monthly limit or a usage row.
+    pub fn is_unmetered(self) -> bool {
+        matches!(self, Self::ExternalPlugins | Self::Draft)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, serde::Serialize)]
@@ -73,20 +83,23 @@ where
 pub struct ModuleRow {
     pub module: ModuleId,
     pub state: ModuleState,
-    #[serde(default, deserialize_with = "present_or_absent")]
+    #[serde(default, deserialize_with = "present_or_absent", skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
-    #[serde(default, deserialize_with = "present_or_absent")]
+    #[serde(default, deserialize_with = "present_or_absent", skip_serializing_if = "Option::is_none")]
     pub used: Option<u64>,
-    #[serde(default, deserialize_with = "present_or_absent")]
+    #[serde(default, deserialize_with = "present_or_absent", skip_serializing_if = "Option::is_none")]
     pub limit: Option<u64>,
-    #[serde(default, deserialize_with = "present_or_absent")]
+    #[serde(default, deserialize_with = "present_or_absent", skip_serializing_if = "Option::is_none")]
     pub remaining: Option<u64>,
-    #[serde(default, deserialize_with = "present_or_absent")]
+    #[serde(default, deserialize_with = "present_or_absent", skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<i64>,
 }
 
 impl ModuleRow {
     pub fn validate(&self, observed_at: i64) -> bool {
+        if self.module.is_unmetered() && matches!(self.state, ModuleState::Free | ModuleState::AllowanceUsed) {
+            return false;
+        }
         let usage = (self.used, self.limit, self.remaining, self.resets_at);
         let expiry = self.expires_at;
         match self.state {
@@ -113,7 +126,7 @@ impl ModuleRow {
 /// Validate a module row list against `observed_at`: no duplicates, every row
 /// internally consistent.
 pub fn validate_modules(rows: &[ModuleRow], observed_at: i64) -> bool {
-    let mut seen = [false; 6];
+    let mut seen = [false; 9];
     for row in rows {
         let index = match row.module {
             ModuleId::Sign => 0,
@@ -122,6 +135,9 @@ pub fn validate_modules(rows: &[ModuleRow], observed_at: i64) -> bool {
             ModuleId::BatchConversion => 3,
             ModuleId::McpGateway => 4,
             ModuleId::Chat => 5,
+            ModuleId::Extraction => 6,
+            ModuleId::ExternalPlugins => 7,
+            ModuleId::Draft => 8,
         };
         if seen[index] || !row.validate(observed_at) {
             return false;
@@ -297,6 +313,7 @@ pub fn verify_module(
     if !check_common(payload.revision, payload.issued_at, payload.expires_at, now, MAX_GRANT_LIFETIME_SECONDS)
         || payload.installation_id != installation_id
         || payload.monthly_limit.is_some_and(|limit| limit == 0)
+        || (payload.module.is_unmetered() && payload.monthly_limit.is_some())
     {
         return Err(InvalidReceipt);
     }
@@ -324,6 +341,15 @@ mod tests {
 
     fn row(module: ModuleId, state: ModuleState) -> ModuleRow {
         ModuleRow { module, state, expires_at: None, used: None, limit: None, remaining: None, resets_at: None }
+    }
+
+    #[test]
+    fn the_client_accepts_each_row_that_a_service_writes() {
+        for state in [ModuleState::NotIncluded, ModuleState::Free, ModuleState::Expired] {
+            let row = row(ModuleId::Share, state);
+            let json = serde_json::to_string(&row).unwrap();
+            assert_eq!(serde_json::from_str::<ModuleRow>(&json).unwrap(), row);
+        }
     }
 
     #[test]
@@ -359,5 +385,81 @@ mod tests {
         free.used = Some(5);
         assert!(free.validate(observed));
         assert!(!validate_modules(&[free.clone(), free], observed), "duplicates rejected");
+
+        let mut plugins = row(ModuleId::ExternalPlugins, ModuleState::Included);
+        plugins.expires_at = Some(observed + 1);
+        assert!(plugins.validate(observed));
+        let mut metered_plugins = row(ModuleId::ExternalPlugins, ModuleState::Free);
+        metered_plugins.used = Some(0);
+        metered_plugins.limit = Some(5);
+        metered_plugins.remaining = Some(5);
+        metered_plugins.resets_at = Some(observed + 1);
+        assert!(!metered_plugins.validate(observed));
+    }
+
+    fn lm1_unmetered_vectors(json: &str, module: ModuleId, wire_name: &str) {
+        #[derive(Deserialize)]
+        struct Fixture {
+            keys: std::collections::BTreeMap<String, String>,
+            vectors: Vec<Vector>,
+        }
+        #[derive(Deserialize)]
+        struct Vector {
+            name: String,
+            token: String,
+            installation_id: String,
+            now: i64,
+            status: String,
+            receipt: Claims,
+        }
+        #[derive(Deserialize)]
+        struct Claims {
+            module: String,
+            revision: i64,
+            expires_at: i64,
+        }
+
+        let fixture: Fixture = serde_json::from_str(json).unwrap();
+        let keys: std::collections::BTreeMap<_, [u8; 32]> = fixture
+            .keys
+            .into_iter()
+            .map(|(id, encoded)| {
+                let key = URL_SAFE_NO_PAD.decode(encoded).unwrap().try_into().unwrap();
+                (id, key)
+            })
+            .collect();
+        for vector in fixture.vectors {
+            let actual = verify_module(&vector.token, &vector.installation_id, vector.now, |id| keys.get(id).copied());
+            match vector.status.as_str() {
+                "invalid" => assert!(actual.is_err(), "{}", vector.name),
+                status @ ("valid" | "expired") => {
+                    let grant = actual.unwrap_or_else(|_| panic!("{}: expected success", vector.name));
+                    assert_eq!(vector.receipt.module, wire_name, "{}", vector.name);
+                    assert_eq!(grant.module, module, "{}", vector.name);
+                    assert_eq!(grant.validity, if status == "valid" { Validity::Current } else { Validity::Expired }, "{}", vector.name);
+                    assert_eq!(grant.revision, vector.receipt.revision, "{}", vector.name);
+                    assert_eq!(grant.expires_at, vector.receipt.expires_at, "{}", vector.name);
+                    assert_eq!(grant.monthly_limit, None, "{}", vector.name);
+                    assert!(verify_module(&vector.token, &vector.installation_id, vector.now, |_| None).is_err(), "removed key: {}", vector.name);
+                }
+                other => panic!("invalid status {other}: {}", vector.name),
+            }
+        }
+        assert_eq!(serde_json::from_str::<ModuleId>(&format!("\"{wire_name}\"")).unwrap(), module);
+        assert_eq!(serde_json::to_string(&module).unwrap(), format!("\"{wire_name}\""));
+    }
+
+    #[test]
+    fn external_plugins_g0_lm1_vectors() {
+        lm1_unmetered_vectors(
+            include_str!("../../../linchpin/contracts/firm-apps/fixtures/external-plugins/lm1-external-plugins-vectors.json"),
+            ModuleId::ExternalPlugins,
+            "external_plugins",
+        );
+    }
+
+    #[test]
+    fn draft_lm1_vectors() {
+        lm1_unmetered_vectors(include_str!("../../../linchpin/contracts/firm-apps/fixtures/lm1-draft-vectors.json"), ModuleId::Draft, "draft");
     }
 }

@@ -1,0 +1,21 @@
+{
+  "key_id": "synthetic-release-test",
+  "manifest": {
+    "schema": 4, "product": "linchpin",
+    "release_id": "synthetic-stack-interop-v4", "revision": 9007199254740991,
+    "release_type": "security", "state": "published",
+    "channel": "stable",
+    "images": [
+      {"role": "app", "reference": "ghcr.io/lawyerlabs/linchpin/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      {"role": "auth", "reference": "ghcr.io/lawyerlabs/linchpin/auth@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+      {"role": "share", "reference": "ghcr.io/lawyerlabs/linchpin/share@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
+      {"role": "init", "reference": "ghcr.io/lawyerlabs/linchpin/init@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"},
+      {"role": "backup", "reference": "ghcr.io/lawyerlabs/linchpin/backup@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"},
+      {"role": "tailscale", "reference": "ghcr.io/lawyerlabs/linchpin/tailscale@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"},
+      {"role": "plugins", "reference": "ghcr.io/lawyerlabs/linchpin/plugins@sha256:9999999999999999999999999999999999999999999999999999999999999999"},
+      {"role": "draft", "reference": "ghcr.io/lawyerlabs/linchpin/draft@sha256:8888888888888888888888888888888888888888888888888888888888888888"},
+      {"role": "canlii", "reference": "ghcr.io/lawyerlabs/linchpin/canlii@sha256:7777777777777777777777777777777777777777777777777777777777777777"}
+    ]
+  },
+  "signature": "pQhKadoisasYcMgV62hyKEGx0YGS2hsnEDvK49QLlup57w0wG1vG05YlhfQB8cnmp0NavmNc2D1Jon42Kc9rBw=="
+}

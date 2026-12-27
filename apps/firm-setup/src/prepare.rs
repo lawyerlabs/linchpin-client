@@ -121,7 +121,7 @@ impl Candidate {
     }
 }
 
-type Verify = fn(&[u8]) -> Result<VerifiedRelease, VerifyError>;
+pub(crate) type Verify = fn(&[u8]) -> Result<VerifiedRelease, VerifyError>;
 
 fn inspect_with(envelope: &[u8], verify: Verify) -> Result<Candidate, Failure> {
     let release = verify(envelope).map_err(Failure::InvalidRelease)?;

@@ -3,6 +3,18 @@
 **Status:** Accepted by the operator on 2026-12-15. Partially implemented. The authority enrolment and credential check, mail relay, and signing firm mode have landed. The complete installer, staff-web Sign integration and firm stack remain open. Auth,
 Sign and Share owner review applies to each implementing change.
 
+**External Plugins amendment (lawyerlabs/linchpin-ops#64):** Operator approved on 2026-12-22. See the amendment at the end of this record.
+
+**Draft amendment (lawyerlabs/linchpin-ops#80):** Accepted by the operator on 2026-12-22. See [ADR 0026](0026-draft-app-plugin.md) decision 13 for the `draft` image role, and decision 7 for the backup.
+
+**Engine amendment (lawyerlabs/linchpin-ops#122):** Accepted by the operator on 2026-12-24. Windows runs the stack with Docker Engine and Compose inside WSL. See the amendment at the end of this record.
+
+**Setup amendment (lawyerlabs/linchpin-ops#122):** Accepted by the operator on 2026-12-24. Linchpin has no Windows program. Windows is only a host for WSL. The Compose guided setup replaces the setup app in Decision 8. See the amendment at the end of this record.
+
+**Release amendment (lawyerlabs/linchpin-ops#122):** Accepted by the operator on 2026-12-26. Release schema 4 has no payloads. The Windows setup files (`setup`, `docs-msi`, `credential-store-provisioner`) stay in schema 3 only.
+
+**Amended (2026-12-26):** [ADR 0023](0023-single-admin-console.md#amendment-one-mail-setting-for-each-firm-2026-12-26) makes the firm's mail server the sender of all mail from the guided stack. It replaces section 5 for that stack.
+
 **Issues:** Epic #273 (internal).
 Sign PWA #278 (internal).
 Builds on [ADR 0012](0012-staff-sign-in-and-private-network.md),
@@ -220,6 +232,8 @@ signing service.
 
 ### 8. A setup app hides Docker and Tailscale
 
+> Replaced on 2026-12-24 by the setup amendment at the end of this record.
+
 The setup app runs on the firm PC. It installs or checks the container
 engine, signs in to Tailscale, enrols with the Linchpin API (Free status), saves the
 backup key, starts the stack and shows status, backups and updates.
@@ -304,3 +318,126 @@ Other choices:
 - How images are signed and verified.
 - The setup app's technology and how it is signed for Windows.
 - Whether a firm can run without the Linchpin API (Share only).
+
+## Amendment for lawyerlabs/linchpin-ops#64: firm plugin service boundary and release role
+
+**Status:** Operator approved on 2026-12-22. Implementation is downstream. It adds no image, Compose file, installer behavior or authority feed change.
+
+### Runner and plugin backend isolation
+
+- **Host-only runner, no listener.** The plugin runner is a host-side component with no network listener. It owns the only container-engine access used to manage plugin backends. No container in the firm stack or a plugin project receives the container-engine socket, API endpoint or credentials. The runner reads desired state over a host-local control path and writes back status only. The control path requires platform qualification before one-click installation.
+- **Separate Compose project.** Plugin backends run in a separate Compose project from the core firm-stack project, not as services added to the core stack. The runner independently verifies the approved manifest digest and the plugin's current firm-admin approval before creating, starting or replacing a backend; it does not trust a host request or manifest alone.
+- **Container hardening.** Every plugin backend container runs as a non-root user with a read-only root filesystem, all Linux capabilities dropped, `no-new-privileges`, no host-published ports and explicit bounded resource limits (CPU, memory and process count). Only the plugin's own approved configuration and plugin-specific key material are mounted, read-only where possible. No host network, host PID or privileged mode is allowed.
+- **Own internal network and allowlist egress.** Each plugin backend has its own internal network, isolated from Auth, the browser application, Share, the backup role and other plugins. It receives no inbound network listener reachable outside that boundary; the plugin service reaches only the approved backend endpoint. Outbound access is allowed only through an allowlist proxy that names the approved destination (for CanLII, only the approved CanLII API). No container gets direct general internet egress, host ports or container-engine access.
+- **First CanLII backend path.** Before an automated runner exists, the first CanLII backend may be started separately by the operator on the firm host using the same approved manifest digest, firm-admin approval, per-plugin key mount, non-root/read-only/no-capabilities/no-new-privileges/no-host-ports/resource-limit and isolated-network-through-allowlist-proxy rules. The plugin service still enforces the module entitlement, current approval, access and explicit write confirmation. This is a documented operator-started path, not automatic installation, qualification or permission to expose an unapproved backend. The path and its exact commands need separate implementation review.
+
+### Adding the plugin service to the signed firm release
+
+Existing constraints inspected in the repository:
+
+- `apps/firm-setup/src/release.rs` fixes `IMAGE_ROLES` to exactly six ordered roles — `app`, `auth`, `share`, `init`, `backup`, `tailscale` — for schemas 2 and 3. The normal configured verifier requires schema 3 (`MIN_SCHEMA = 3`), a signed `channel` and the exact three payload roles; schema 2 is accepted only by the synthetic Windows-pilot mode.
+- Signature domains are version-bound (`linchpin-release-v2\0`, `linchpin-release-v3\0`). Role lists, counts and order are exact. The authority serves one configured pre-signed envelope, not parallel schema feeds.
+
+Changing the schema-2 or schema-3 role list in place is not backward-compatible: existing verifiers reject a seventh role, and a new verifier requiring seven roles would reject existing six-role releases. Approved rollout:
+
+1. Define a **schema 4** envelope with its own domain, `linchpin-release-v4\0`, reusing the schema-3 envelope shape, key selection, channel and payload rules and adding exactly one fixed ordered role `plugins` to the existing six (after the six existing roles). Keep schema 3 verification unchanged for existing releases and pilots.
+2. Ship verifier and renderer support in a schema-3 `setup` payload first, so installed setups can verify both schema 3 and schema 4 while the authority continues serving a schema-3 release. Only after that setup is distributed should the authority's configured envelope move to schema-4 releases with the `plugins` role. Old setups continue running their verified schema-3 stack but will reject schema-4 updates, so the rollout must be monitored and may need capability-negotiated feed selection if old setups must keep receiving updates. Withdraw or roll back only to still-approved releases; a schema-3 rollback removes the plugin service, whose state remains governed by approval and backup policy.
+3. The `plugins` image role runs only the firm plugin service. The runner remains a separate host component. No container from the plugin release is given container-engine access, and plugin backends remain in their separate Compose project. The downstream schema-4 implementation and release deployment require their own reviews.
+
+## Amendment for lawyerlabs/linchpin-ops#122: Docker Engine and Compose inside WSL
+
+**Status:** Accepted by the operator on 2026-12-24. The Linux part (`linchpin-stack`) is merged
+([PR #270](https://github.com/lawyerlabs/linchpin-client/pull/270)). The Windows
+restart test stays open.
+
+### Decision
+
+- On Windows, the firm stack runs with Docker Engine and Docker Compose inside a WSL 2 distribution. The stack is the same as on Linux.
+- Install, update, health check and rollback run inside WSL. One Linux tool does these steps for both systems.
+- The tool verifies the signed release and pins each image by digest before it changes the stack. This rule does not change.
+- Windows keeps a small part. It installs WSL and Docker Engine, and starts the stack after a restart without a Windows sign-in. The setup amendment below makes this part a guide, not a program.
+- New work does not use the `wslc.exe` start code. The synthetic Windows pilot stays until the new route replaces it.
+
+This replaces Docker Desktop and `wslc.exe` as the engine on Windows. It also replaces the part of Decision 8 that gives the engine steps to a Windows program.
+
+### Reasons
+
+- `wslc.exe` has no Compose. Windows would need its own code to start, update and roll back each service. That code does not exist, and each new service would need more of it.
+- With Docker Desktop, the stack stays down after a restart until a person signs in to Windows.
+- One route for Linux and Windows needs one set of tests.
+
+### Consequences
+
+- Schema 4 releases do not need plugin service code in the Windows setup. The setup continues to refuse schema 4 until it uses the new route.
+  **Note (2026-12-26):** `linchpin-stack` is that route. It accepts schema 4.
+- The Windows part must be tested with a restart and no sign-in before a firm uses it. WSL can stop a distribution that has no active process, so this test must include some hours without use.
+- The WSL virtual disk holds the firm data. The backup rules in Decision 6 and the [plugin key rules](../../operations/plugin-key-copies.md) apply to it.
+- An update makes a data copy for rollback. This copy is on the same disk and does not replace the encrypted backup that Decision 7 requires before each update.
+- The release feed does not change. A change needs separate operator approval.
+
+## Amendment for lawyerlabs/linchpin-ops#122: no Windows program
+
+**Status:** Accepted by the operator on 2026-12-24. Partly implemented: the Compose
+guided setup exists (`deploy/compose/`). The old Windows setup code is not yet
+removed.
+
+### Decision
+
+- Linchpin has no Windows program.
+- Windows is only a host for WSL.
+- The Compose guided setup replaces the setup app.
+
+This replaces Decision 8. Where this record gives a task to the setup app, the task moves to the Compose guided setup. The task and its rules do not change.
+
+### Consequences
+
+- A guide tells the firm how to install WSL and Docker Engine, and how to start the stack after a Windows restart without a sign-in. It uses only functions of Windows and WSL.
+- The restart test in the engine amendment stays necessary before a firm uses a Windows computer.
+- The guided setup says to use Docker Desktop on Windows. Correct that guide when the WSL steps are tested.
+- The old Windows setup code stays until the Compose guided setup replaces it. Then remove it in its own PR. This agrees with [ADR 0028](0028-browser-only-staff-app.md) decision 4.
+- Staff can continue to use a browser on Windows.
+
+## Amendment for lawyerlabs/linchpin-ops#196: CanLII backend in the stack
+
+**Status:** Accepted by the operator on 2026-12-26.
+
+### Decision
+
+- The CanLII backend is a fixed service of the firm stack. It does not wait for the plugin runner.
+- It is not in the network namespace of Auth, the app and Share. It has only an internal network, and only the proxy is also on that network. The two containers have limits for CPU, memory and processes.
+- A proxy in the stack is its only way in and out. In: HTTPS from the plugin service. Out: TLS to `api.canlii.org`, which the proxy does not decrypt.
+- Schema 4 of the signed release has a ninth image role, `canlii`. No schema 4 release was distributed, so the schema number does not change.
+
+### Reasons
+
+- Without a backend in the stack, a firm can approve the CanLII plugin but cannot use it.
+- Linchpin builds and signs this backend. The plugin runner is for backends that a firm adds later.
+- The backend holds the firm's plain-text CanLII key. A fault in it must not open Auth, client files or other internet hosts.
+
+### Consequences
+
+- Each firm stack runs two more small containers, also if the firm does not use CanLII.
+- An update of the backend is a stack update.
+- Docker puts the host on each bridge network. A service of the host that listens on all addresses is thus reachable from the backend. The firm must not open such services to Docker networks.
+
+## Amendment for lawyerlabs/linchpin-ops#31: optional LegalX backend
+
+**Status:** Proposed. The operator accepts it with the merge of the pull request.
+
+### Decision
+
+- The LegalX backend is not a fixed service. `compose.legalx.yaml` adds it, and the operator of a stack selects that file.
+- It has the same limits as the CanLII backend: an internal network, a proxy that permits only `mcp.legalx.ca`, a token of its own and its own key folder in memory. The two backends cannot reach each other.
+- The signed release has no image role for it. The operator sets the image address, with a digest.
+- Setup adds the backend to the settings of the plugin service, and removes it when the file is not in the stack.
+
+### Reasons
+
+- The image is private and LegalX is paid. A fixed service would stop the start of each stack that cannot download the image.
+- A public release must not need a registry account.
+
+### Consequences
+
+- The release signature does not cover this image. The digest in `.env` selects it.
+- The operator updates it separately from the stack.
+- A server needs a registry account with read access to download it.

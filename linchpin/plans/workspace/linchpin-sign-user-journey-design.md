@@ -1,5 +1,8 @@
 # LinchpinSign: approved request-workspace foundation
 
+> **Historical (2026-12-24).** The native Sign app is removed. Sign is part of the
+> browser application. See [ADR 0028](../../../docs/adr/linchpin/0028-browser-only-staff-app.md).
+
 ## Current visual precedence
 
 The owner-approved [Geist workspace](../prototypes/current/linchpin-workspace-geist.html) is authoritative for the next shared workspace appearance and composition: three regions with local headers, centre-scoped document actions, bottom-left settings/account access and icon-only destinations on both supporting panes. The [older studies](../prototypes/archive/README.md), including both Sign prototypes, are historical visual evidence. Their toolbar, app-rail and font treatments do not override the current reference. Product-specific journey, authorization, privacy, review, persistence and recovery requirements below remain in force. The approved desktop concept does not settle native constrained-window behavior or qualify rendering.

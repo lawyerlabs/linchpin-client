@@ -1,0 +1,201 @@
+{
+  "description": "Synthetic LM1 Ed25519 vectors for the external_plugins module (ADR 0019 draft amendment #64). Public keys and signed tokens only; no private key, live key or usage counter. external_plugins is installation-bound, has no monthly_limit (its presence is invalid, not metered), uses lm1- key IDs and the five-year maximum term. Current existing parser module enums do not yet include external_plugins; these vectors define the new module conformance.",
+  "envelope": "LM1.<key_id>.<base64url-payload>.<base64url-signature>",
+  "five_year_seconds": 158112000,
+  "key_encoding": "base64url-unpadded",
+  "keys": {
+    "k1-ext": "7pOk9m-NFrgZu5vrn_zN_NwUEuh_7moyTCqZoeDmcUg",
+    "lm1-ext-test": "Y1VpHBeKj_kQB6dHivuVXvc1LGPnslcDmEz3iybiGlY"
+  },
+  "schema": 1,
+  "status_values": [
+    "valid",
+    "expired",
+    "invalid"
+  ],
+  "vectors": [
+    {
+      "name": "external_plugins_valid",
+      "token": "LM1.lm1-ext-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJleHRlcm5hbF9wbHVnaW5zIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTgzMTYyMjQwMH0.ZzaszSzFXh7bDThIZ-p0QxqrvQSBZA3RmJdwHMf2O8M8ut9nQJF6Y_tdSvl6BvXaL43253NsePs0W3Mdb1XHAg",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "valid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "external_plugins",
+        "revision": 1
+      }
+    },
+    {
+      "name": "external_plugins_five_year_valid",
+      "token": "LM1.lm1-ext-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJleHRlcm5hbF9wbHVnaW5zIiwicmV2aXNpb24iOjIsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTk1ODExMjAwMH0.oBzUdxO-wwsTuooQSdW9LKnRnDJeJ6cLCw3va8UAVR7qHJOZ4cL_teLytd-PkiWQTocNFKbkYt_cU1KfN8jcCw",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "valid",
+      "receipt": {
+        "expires_at": 1958112000,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "external_plugins",
+        "revision": 2
+      }
+    },
+    {
+      "name": "expired",
+      "token": "LM1.lm1-ext-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJleHRlcm5hbF9wbHVnaW5zIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTc2NDkwMDAwMCwiZXhwaXJlc19hdCI6MTc2NTUwNDgwMH0._BRalNn5hVP9IKEDqIfNVuBp9E_ZkXOIbjrrk0ubqbBg3_T690k2sB5N35NXXtGUzCLCNIgMPT5lQI6d6HQRAA",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1766000000,
+      "status": "expired",
+      "receipt": {
+        "expires_at": 1765504800,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1764900000,
+        "module": "external_plugins",
+        "revision": 1
+      }
+    },
+    {
+      "name": "wrong_installation",
+      "token": "LM1.lm1-ext-test.eyJpbnN0YWxsYXRpb25faWQiOiI5Yzg1ODkwMS04YTU3LTQ3OTEtODFmZS00YzQ1NWIwOTliYzkiLCJtb2R1bGUiOiJleHRlcm5hbF9wbHVnaW5zIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTgzMTYyMjQwMH0.Fvqer32yMhRRVqsYT4TSdmAAGSnWRF_NUXi8KP_MAf26i0sznsbmnZjg2ysMbYqzRrmKsnRVlUexs5OsUxDBCQ",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "9c858901-8a57-4791-81fe-4c455b099bc9",
+        "issued_at": 1800000000,
+        "module": "external_plugins",
+        "revision": 1
+      }
+    },
+    {
+      "name": "wrong_key_prefix",
+      "token": "LM1.k1-ext.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJleHRlcm5hbF9wbHVnaW5zIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTgzMTYyMjQwMH0.-lVhas6SziD8Qlcbp3CcAOXaolMZZYHBYTdqxQn5D8d2HiQrT-Og3Tjk3pdQWrT-sa1esrIkmiKoubJYuUj7Ag",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "external_plugins",
+        "revision": 1
+      }
+    },
+    {
+      "name": "monthly_limit_present_invalid",
+      "token": "LM1.lm1-ext-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJleHRlcm5hbF9wbHVnaW5zIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTgzMTYyMjQwMCwibW9udGhseV9saW1pdCI6NX0.Gtv2wmZo2r8NvU13fPt4SrgN_pMsAOgleWsD-_mqY9lI3PSd7BgTQ5771dlTvp0UvbrROMyfMFzDcp-hOpcIBw",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "external_plugins",
+        "monthly_limit": 5,
+        "revision": 1
+      }
+    },
+    {
+      "name": "over_five_years_invalid",
+      "token": "LM1.lm1-ext-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJleHRlcm5hbF9wbHVnaW5zIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTk1ODExMjAwMX0.7zni-fLDzkHLHfEapPYgdWdf9ROiiXXoE-nnotrPSCCVolm95s-IYMV46YJ009ZdAX3s32zJNbeDF6tzkBsPCQ",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1958112001,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "external_plugins",
+        "revision": 1
+      }
+    },
+    {
+      "name": "revision_zero_invalid",
+      "token": "LM1.lm1-ext-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJleHRlcm5hbF9wbHVnaW5zIiwicmV2aXNpb24iOjAsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTgzMTYyMjQwMH0.oPJn4LzUs4Ka-CiE_eptOB6rVvqzJlIoAYpRliwPP0JfElHQ-nkGdZBJQ4HbfMecPaLesxkQK3dq2yq6g8RbCA",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "external_plugins",
+        "revision": 0
+      }
+    },
+    {
+      "name": "issued_in_future_invalid",
+      "token": "LM1.lm1-ext-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJleHRlcm5hbF9wbHVnaW5zIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTgwMDAwMTAwMCwiZXhwaXJlc19hdCI6MTgzMTYyMjQwMH0.NIWGNuKd_NofkN9E2ZgNWODTjRgLOgZoYI95WtE4Ur1eCNP5y9Y8CqscvpM266x0aSstIpDkF3U1GBxluwi5BA",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800001000,
+        "module": "external_plugins",
+        "revision": 1
+      }
+    },
+    {
+      "name": "unknown_module_invalid",
+      "token": "LM1.lm1-ext-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJleHRlcm5hbF9wbHVnaW4iLCJyZXZpc2lvbiI6MSwiaXNzdWVkX2F0IjoxODAwMDAwMDAwLCJleHBpcmVzX2F0IjoxODMxNjIyNDAwfQ.nN0-ybjHWY0QkNb33_DzNsYoQZ2AsT6lmJLkD88zv1DXOQHmdUahFQnpHmlbpq7A6Cx282T-9GKj9ZQxxs8EBQ",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "external_plugin",
+        "revision": 1
+      }
+    },
+    {
+      "name": "unknown_field_invalid",
+      "token": "LM1.lm1-ext-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJleHRlcm5hbF9wbHVnaW5zIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTgzMTYyMjQwMCwic2NvcGUiOiJpbnN0YWxsYXRpb24ifQ.QEd2IJhz9UgXQ4bLrEdABxQJo11Z6yX8XU_sO8o_ArjdudLK0luVoRnt7c2jfGooGWzye-ns_UClXVReaozAAA",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "external_plugins",
+        "revision": 1
+      }
+    },
+    {
+      "name": "duplicate_field_invalid",
+      "token": "LM1.lm1-ext-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJleHRlcm5hbF9wbHVnaW5zIiwicmV2aXNpb24iOjEsInJldmlzaW9uIjoxLCJpc3N1ZWRfYXQiOjE4MDAwMDAwMDAsImV4cGlyZXNfYXQiOjE4MzE2MjI0MDB9.VJ4Q06F5KY1sR5uGE9tySnyfHcSkeT-RIXeRhreswKvY2FmsOlLd6AtnzvmuqQ3uifl9YqgDc5M4v4hbmQzbCQ",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "external_plugins",
+        "revision": 1
+      }
+    },
+    {
+      "name": "bad_signature_invalid",
+      "token": "LM1.lm1-ext-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJleHRlcm5hbF9wbHVnaW5zIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTgzMTYyMjQwMH0.ZjaszSzFXh7bDThIZ-p0QxqrvQSBZA3RmJdwHMf2O8M8ut9nQJF6Y_tdSvl6BvXaL43253NsePs0W3Mdb1XHAg",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "external_plugins",
+        "revision": 1
+      }
+    }
+  ]
+}

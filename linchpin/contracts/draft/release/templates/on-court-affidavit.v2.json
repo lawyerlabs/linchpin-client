@@ -1,0 +1,173 @@
+{
+  "template": {
+    "slug": "on-court-affidavit",
+    "name": "Affidavit",
+    "description": "Ontario court document: Affidavit.",
+    "matter_type_code": "21",
+    "review_status": "unreviewed",
+    "metadata": {
+      "schema": "court-template/v1",
+      "template_version": 2,
+      "document_type": "affidavit",
+      "title": "AFFIDAVIT",
+      "court_level": "onsc",
+      "form": {
+        "number": "4D",
+        "version_date": "2021-02-01",
+        "source_url": "https://ontariocourtforms.on.ca/static/media/uploads/courtforms/civil/04d/rcp-e-4d-feb21.docx"
+      },
+      "layout_parts": [
+        "court_heading",
+        "body",
+        "jurat",
+        "backsheet"
+      ],
+      "numbering": "document",
+      "shared": {
+        "uses": [],
+        "requires": [
+          "court_file_number"
+        ]
+      },
+      "inputs": [
+        {
+          "key": "deponent_name",
+          "type": "text",
+          "label": "Full name",
+          "group": "Deponent",
+          "required": true,
+          "help": "The person who makes the affidavit."
+        },
+        {
+          "key": "deponent_place",
+          "type": "text",
+          "label": "City or town, and county or region",
+          "group": "Deponent",
+          "required": true,
+          "help": "For example: City of Ottawa, in the Province of Ontario"
+        },
+        {
+          "key": "deponent_connection",
+          "type": "choice",
+          "label": "Is the deponent a party, or connected to a party?",
+          "group": "Deponent",
+          "required": true,
+          "options": [
+            {
+              "id": "connected",
+              "label": "Yes"
+            },
+            {
+              "id": "none",
+              "label": "No"
+            }
+          ]
+        },
+        {
+          "key": "deponent_capacity",
+          "type": "text",
+          "label": "Position",
+          "group": "Deponent",
+          "required": true,
+          "help": "For example: the Plaintiff, or a director of the Defendant"
+        },
+        {
+          "key": "oath",
+          "type": "choice",
+          "label": "Oath or affirmation",
+          "group": "Deponent",
+          "required": true,
+          "options": [
+            {
+              "id": "swear",
+              "label": "Oath",
+              "text": "MAKE OATH AND SAY"
+            },
+            {
+              "id": "affirm",
+              "label": "Affirmation",
+              "text": "AFFIRM"
+            }
+          ]
+        },
+        {
+          "key": "oath_method",
+          "type": "choice",
+          "label": "How the deponent takes the oath or affirmation",
+          "group": "Deponent",
+          "required": true,
+          "options": [
+            {
+              "id": "in_person",
+              "label": "In person"
+            },
+            {
+              "id": "video_same_place",
+              "label": "By video conference, in the same city or town"
+            },
+            {
+              "id": "video_other_place",
+              "label": "By video conference, in different cities or towns"
+            }
+          ]
+        }
+      ],
+      "review": null
+    }
+  },
+  "blocks": [
+    {
+      "slug": "on-court-affidavit-opening-connected",
+      "kind": "paragraph",
+      "text": "I, {{deponent_name}}, of the {{deponent_place}}, {{deponent_capacity}}, {{oath}}:",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "deponent_connection": [
+            "connected"
+          ]
+        }
+      }
+    },
+    {
+      "slug": "on-court-affidavit-opening",
+      "kind": "paragraph",
+      "text": "I, {{deponent_name}}, of the {{deponent_place}}, {{oath}}:",
+      "locked": true,
+      "numbered": false,
+      "include": {
+        "when": {
+          "deponent_connection": [
+            "none"
+          ]
+        }
+      }
+    },
+    {
+      "slug": "on-court-affidavit-knowledge",
+      "kind": "paragraph",
+      "text": "I have personal knowledge of the matters in this affidavit, except where I state that others gave me the information. In those cases, I name the source and believe the information to be true.",
+      "locked": false,
+      "numbered": true,
+      "level": 1,
+      "include": "suggested"
+    },
+    {
+      "slug": "on-court-affidavit-background",
+      "kind": "heading",
+      "text": "BACKGROUND",
+      "locked": false,
+      "level": 1,
+      "include": "suggested"
+    },
+    {
+      "slug": "on-court-affidavit-facts-prompt",
+      "kind": "prompt",
+      "text": "State the facts in numbered paragraphs. Use one paragraph for each statement of fact.",
+      "numbered": true,
+      "level": 1,
+      "include": "always"
+    }
+  ]
+}

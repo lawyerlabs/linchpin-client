@@ -1,7 +1,14 @@
 # Share administration contract
 
-For #219. **Status: agreed by the operator on 2026-12-14; implementation pending.** Nothing in this file is implemented unless
-the [current pilot](#current-implemented-pilot) section says so. The
+> **Changed by ADR 0028.** Auth no longer has a native sign-in, `POST /native/delegate`,
+> `GET /native/session` or `GET /native/admin/users`. The browser application gets each
+> delegated token through `POST /internal/v1/session/delegate`. In admission replies,
+> `device_id` is the browser session and `device_revoked` means that it was signed out.
+> Share's own sender devices do not change.
+
+For #219. **Status: agreed by the operator on 2026-12-14.** **Note (2026-12-26):** Most routes now
+exist (`ee/services/share/src/sender_management.rs`), and `enrol --secret-fd` is built.
+"Pending" and "not implemented" passages below are history. Not qualified. The
 operator chose online Auth admission (Option A in
 [ADR 0013](../../../../docs/adr/linchpin/0013-auth-service-admission.md)).
 The exact strings, numbers and limits in [approved values](#approved-values)
@@ -561,7 +568,10 @@ state; an expired pending code simply fails to redeem.
   or general output. Share keeps only the hash, expiry and state. The audit
   records the issue event without the code.
 
-**CLI, current.** The v1 `enrol` command prints the plaintext code to
+**Note (2026-12-26):** The follow-up requirements below are now built. `enrol` requires
+`--secret-fd`.
+
+**CLI, at 2026-12-14.** The v1 `enrol` command prints the plaintext code to
 standard output (`ee/services/share/src/cli.rs:214-218`). It stays the current
 v1 route. It is **unqualified** under this contract's secret-output rule.
 

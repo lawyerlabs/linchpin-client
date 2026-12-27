@@ -19,7 +19,7 @@ shape, keyring, key selection and Ed25519 construction are unchanged.
   `{ "role": <id>, "sha256": <64 lowercase hex> }`. The list is a fixed allowlist, all
   entries required, exact count and order; there is no repository prefix and no
   optional name. `images` keeps its schema-2 meaning and validation.
-- **Minimum schema.** The configured production path accepts schema 3 only. Schemas 1
+- **Minimum schema.** The configured production path accepts schemas 3 and 4. Schemas 1
   and 2 stay verifiable through the test/interop seam (`verify_with_keys`), which takes
   no channel and enforces no minimum. A recorded state written under an older schema is
   corrupt under the configured verifier, not silently usable; the product is

@@ -58,6 +58,10 @@ class State:
         self.status = "draft"
         self.send_posts = 0
         self.status_gets = 0
+        self.filed = False
+        self.copy_posts = 0
+        self.invitation = None
+        self.invite_slots = []
 
     def meta(self):
         return {"id": DRAFT_ID, "revision": REVISION, "status": self.status}
@@ -87,7 +91,7 @@ def serve(module_dir, state, port=0):
 
         def do_GET(self):
             path = self.path
-            if path == "/app/sign":
+            if path in ("/app/sign", f"/app/sign?draft={DRAFT_ID}"):
                 page = ("<!doctype html><html lang='en'><head><meta charset='utf-8'>"
                         "<title>Synthetic Sign rehearsal</title><link rel='stylesheet' href='/app/shell.css'>"
                         "</head><body><main>" + markup + "</main></body></html>")
@@ -110,8 +114,6 @@ def serve(module_dir, state, port=0):
                                   "application/wasm" if name.endswith(".wasm") else "text/javascript")
             if path == "/app/sign/api/destination":
                 return self.reply(200, {"destination_id": DESTINATION, "destination_name": "Synthetic firm", "firm_mail_ready": True})
-            if path == "/app/sign/api/drafts":
-                return self.reply(200, [state.meta()] if state.draft else [])
             if path == f"/app/sign/api/drafts/{DRAFT_ID}":
                 if state.draft:
                     if state.mode == "restore_fetch_fail":
@@ -126,6 +128,12 @@ def serve(module_dir, state, port=0):
                 state.status_gets += 1
                 if state.mode == "revoked":
                     return self.reply(401, {"error": "signed_out"})
+                if state.invitation:
+                    signers = [{"slot": 0, "name": "One", "email": "one@example.test", "state": "pending", "invitation": "accepted"},
+                               {"slot": 1, "name": "Two", "email": "two@example.test", "state": "pending", "invitation": state.invitation}]
+                    return self.reply(200, {"status": "in_progress", "lifecycle": {"state": "in_progress", "signers": signers}})
+                if state.filed:
+                    return self.reply(200, {"status": "filed", "lifecycle": {"state": "filed", "signers": []}})
                 if state.status == "send_accepted":
                     return self.reply(200, {"status": state.status, "mail": "accepted"})
                 if state.status == "outcome_unknown":
@@ -160,6 +168,18 @@ def serve(module_dir, state, port=0):
                     self.connection.close()
                     return
                 return self.reply(200, {"status": "send_accepted", "mail": "accepted"})
+            if self.path == f"/app/sign/api/drafts/{DRAFT_ID}/invitations":
+                if body["kind"] == "invitation":
+                    assert body == {"kind": "invitation", "slot": 1}, "Only the refused invitation may go again"
+                    state.invite_slots.append(1)
+                    if len(state.invite_slots) == 2:
+                        state.invitation = "accepted"
+                    return self.reply(200, {"status": "send_accepted", "mail": state.invitation})
+                assert body == {"kind": "completed_copy", "slot": "owner", "confirm_duplicate": True}
+                state.copy_posts += 1
+                if state.copy_posts == 1:
+                    return self.reply(503, {"error": "mail_failed"})
+                return self.reply(200, {"status": "filed", "lifecycle": {"state": "filed", "signers": []}})
             self.reply(404, {"error": "not_found"})
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
@@ -180,17 +200,25 @@ def no_persistent_storage(page):
     assert empty, "Unexpected browser storage; contents withheld"
 
 
-def assert_empty_replacement(page):
-    assert page.locator("#sign-editor").is_visible()
-    assert page.locator("#sign-file").is_enabled()
-    assert page.locator("#sign-viewer").is_hidden()
+def assert_not_open(page, reason):
+    # An empty form would look like a new request, so the page says that the draft is not open.
+    page.get_by_role("region", name="This draft is not open").get_by_text(reason, exact=False).wait_for()
+    assert page.locator("#sign-reopen").evaluate("e => e === document.activeElement")
+    for control in ("#sign-editor", "#sign-save", "#sign-file", "#sign-viewer"):
+        assert page.locator(control).is_hidden(), control
+    assert page.locator("#sign-save").is_disabled() and page.locator("#sign-file").is_disabled()
     assert page.locator("#sign-page").get_attribute("width") == "0"
     assert page.locator("#sign-pkg-title").input_value() == ""
 
 
-def open_drafts(page):
-    # This rehearsal omits shell.js, so open the native Drafts disclosure explicitly.
-    page.locator("#sign-editor > details").nth(1).evaluate("e => { e.open = true; }")
+def open_draft(page, origin):
+    # The server-rendered Drafts list links a draft by its ID in the address.
+    page.goto(f"{origin}/app/sign?draft={DRAFT_ID}")
+
+
+def ready(page):
+    page.locator("#sign-workspace").wait_for(state="visible", timeout=30000)
+    page.locator("#sign-destination").get_by_text("Destination: Synthetic firm", exact=False).wait_for()
 
 
 def run_case(browser, module_dir, scenario, evidence, port=0):
@@ -202,12 +230,21 @@ def run_case(browser, module_dir, scenario, evidence, port=0):
     page = context.new_page()
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
+    page.add_init_script('''
+        if (window.name === 'hold-timers') {
+            window.name = '';
+            window.realTimeout = window.setTimeout;
+            window.pendingThumbnails = [];
+            window.setTimeout = (fn, delay, ...args) => delay === 0
+                ? (window.pendingThumbnails.push(() => fn(...args)), 1)
+                : window.realTimeout(fn, delay, ...args);
+        }
+    ''')
     # Fail closed: the rehearsal must not contact anything except this server.
     page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(origin + "/") else route.abort())
     try:
         page.goto(origin + "/app/sign")
-        page.locator("#sign-workspace").wait_for(state="visible", timeout=30000)
-        page.locator("#sign-status").get_by_text("Draft list refreshed.").wait_for()
+        ready(page)
         page.locator("#sign-file").set_input_files({"name": "synthetic.pdf", "mimeType": "application/pdf", "buffer": pdf})
         page.locator("#sign-page-label").get_by_text(f"Page 1 of {3 if scenario == 'accepted' else 1}").wait_for(timeout=30000)
         # An empty title takes the PDF file name.
@@ -227,29 +264,20 @@ def run_case(browser, module_dir, scenario, evidence, port=0):
         page.locator("#sign-save").click()
         page.locator("#sign-status").get_by_text("Draft saved", exact=False).wait_for()
         if scenario == "accepted":
-            page.reload()
-            open_drafts(page)
-            page.locator('#sign-drafts button[data-open]').wait_for()
             state.mode = "restore_fetch_fail"
-            page.locator('#sign-drafts button[data-open]').click()
-            page.locator('#sign-status').get_by_text('Draft could not be opened', exact=False).wait_for()
-            assert_empty_replacement(page)
-            state.mode = "invalid_package"
-            page.locator('#sign-drafts button[data-open]').click()
-            page.locator('#sign-status').get_by_text('saved package does not match', exact=False).wait_for()
-            assert_empty_replacement(page)
+            open_draft(page, origin)
+            assert_not_open(page, 'Draft could not be opened')
             state.mode = "accepted"
-            page.reload()
-            open_drafts(page)
-            page.locator('#sign-drafts button[data-open]').wait_for()
-            page.evaluate('''() => {
-                window.realTimeout = window.setTimeout;
-                window.pendingThumbnails = [];
-                window.setTimeout = (fn, delay, ...args) => delay === 0
-                    ? (window.pendingThumbnails.push(() => fn(...args)), 1)
-                    : window.realTimeout(fn, delay, ...args);
-            }''')
-            page.locator('#sign-drafts button[data-open]').click()
+            page.locator("#sign-reopen").click()
+            page.locator('#sign-status').get_by_text('Saved draft opened', exact=False).wait_for()
+            assert page.locator("#sign-unopened").is_hidden() and page.locator("#sign-editor").is_visible()
+            state.mode = "invalid_package"
+            open_draft(page, origin)
+            assert_not_open(page, 'saved package does not match')
+            state.mode = "accepted"
+            # Hold zero-delay timers from the start of the next page only.
+            page.evaluate("() => { window.name = 'hold-timers'; }")
+            open_draft(page, origin)
             page.locator('#sign-status').get_by_text('Saved draft opened', exact=False).wait_for()
             assert page.locator('#sign-pkg-title').evaluate('e => e === document.activeElement')
             page.locator('#sign-file').focus()
@@ -271,6 +299,7 @@ def run_case(browser, module_dir, scenario, evidence, port=0):
             assert page.locator("#sign-file").is_hidden()
             # A synthetic change can bypass a disabled input. It must still
             # invalidate the old review before the replacement is rendered.
+            page.once("dialog", lambda dialog: dialog.accept())
             page.locator("#sign-file").set_input_files({"name": "replacement.pdf", "mimeType": "application/pdf", "buffer": synthetic_pdf(2)})
             page.locator("#sign-page-label").get_by_text("Page 1 of 2").wait_for(timeout=30000)
             assert page.locator("#sign-reviewed").is_hidden()
@@ -306,20 +335,41 @@ def run_case(browser, module_dir, scenario, evidence, port=0):
         assert state.send_posts == 1
         no_persistent_storage(page)
         if scenario in ("accepted", "lost"):
-            page.reload()
-            open_drafts(page)
-            page.locator("#sign-drafts button[data-open]").click()
+            open_draft(page, origin)
             page.locator("#sign-check").click()
             page.locator("#sign-status").get_by_text("Send accepted", exact=False).wait_for()
             assert page.locator("#sign-viewer").is_hidden()
             assert page.locator("#sign-review").is_disabled()
             assert state.send_posts == 1
+            copy = page.locator("#sign-copy-resend")
+            assert copy.is_hidden(), "No filed record yet"
+            again = page.locator("#sign-invite-again")
+            assert again.is_hidden(), "No refused invitation yet"
+            state.invitation = "failed"
+            page.locator("#sign-check").click()
+            again.wait_for(state="visible")
+            again.click()
+            page.locator("#sign-status").get_by_text("At least one invitation was not sent.", exact=False).wait_for()
+            assert again.is_visible()
+            again.click()
+            page.locator("#sign-status").get_by_text("The refused invitations were tried again.", exact=False).wait_for()
+            assert again.is_hidden() and state.invite_slots == [1, 1]
+            state.invitation = None
+            state.filed = True
+            page.locator("#sign-check").click()
+            copy.wait_for(state="visible")
+            page.once("dialog", lambda dialog: dialog.dismiss())
+            copy.click()
+            assert state.copy_posts == 0, "A copy was sent without confirmation"
+            page.on("dialog", lambda dialog: dialog.accept())
+            copy.click()
+            page.locator("#sign-status").get_by_text("The completed copy was not confirmed.", exact=False).wait_for()
+            copy.click()
+            page.locator("#sign-status").get_by_text("Completed copy sent again to the owner.").wait_for()
+            assert state.copy_posts == 2 and copy.is_visible()
             no_persistent_storage(page)
         if scenario == "unknown":
-            page.reload()
-            open_drafts(page)
-            page.locator("#sign-drafts button[data-open]").wait_for()
-            page.locator("#sign-drafts button[data-open]").click()
+            open_draft(page, origin)
             page.locator("#sign-status").get_by_text("Saved draft opened", exact=False).wait_for()
             assert page.locator("#sign-editor").get_attribute("disabled") is not None
             assert page.locator("#sign-file").is_disabled()
@@ -349,6 +399,8 @@ def thumbnail_case(browser, module_dir, port=0):
     try:
         page.goto(origin + "/app/sign")
         page.locator("#sign-workspace").wait_for(state="visible", timeout=30000)
+        # This rehearsal omits shell.js, so open the Document section that holds the navigator.
+        page.locator("#sign-editor > details").nth(1).evaluate("e => { e.open = true; }")
         page.locator("#sign-file").set_input_files({"name": "synthetic.pdf", "mimeType": "application/pdf", "buffer": pdf})
         page.locator("#sign-thumb-label").get_by_text("Page 1 of 3").wait_for(timeout=30000)
         # The page list selects an actual non-current page, not an adjacent control.
@@ -520,6 +572,78 @@ def thumbnail_case(browser, module_dir, port=0):
         thread.join()
 
 
+def replace_case(browser, module_dir, port=0):
+    """A second PDF never removes placed fields unasked, and a bad one changes nothing."""
+    state = State("accepted", synthetic_pdf(2))
+    server, thread = serve(module_dir, state, port)
+    origin = f"http://127.0.0.1:{server.server_port}"
+    context = browser.new_context()
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(origin + "/") else route.abort())
+    asked = []
+    answer = [False]
+
+    def reply(dialog):
+        asked.append(dialog.message)
+        dialog.accept() if answer[0] else dialog.dismiss()
+
+    def choose(name, data):
+        page.locator("#sign-file").set_input_files({"name": name, "mimeType": "application/pdf", "buffer": data})
+
+    page.on("dialog", reply)
+    fields = page.locator("#sign-overlay button[data-field-id]")
+    status = page.locator("#sign-status")
+    try:
+        page.goto(origin + "/app/sign")
+        ready(page)
+        page.locator("#sign-review").click()
+        status.get_by_text("Choose a PDF first.").wait_for()
+        assert state.draft is None and page.locator("#sign-reviewed").is_hidden()
+        choose("two.pdf", synthetic_pdf(2))
+        page.locator("#sign-page-label").get_by_text("Page 1 of 2").wait_for(timeout=30000)
+        page.locator("#sign-recip-name").fill("Synthetic signer")
+        page.locator("#sign-recip-email").fill("signer@example.test")
+        page.locator("#sign-recip-add").click()
+        page.locator("#sign-next").click()
+        page.locator("#sign-page-label").get_by_text("Page 2 of 2").wait_for()
+        page.locator("#sign-field-add").click()
+        page.locator("#sign-field-add").click()
+        assert fields.count() == 2
+        choose("three.pdf", synthetic_pdf(3))
+        status.get_by_text("The PDF was not replaced.").wait_for()
+        assert asked == ["Replacing the PDF removes the 2 fields you placed. Replace it?"]
+        assert fields.count() == 2 and page.locator("#sign-page-label").inner_text() == "Page 2 of 2"
+        # Agreeing to replace it with a file that does not open puts the old PDF back.
+        answer[0] = True
+        choose("broken.pdf", b"not a PDF")
+        status.get_by_text("The PDF you had open was not replaced.", exact=False).wait_for()
+        assert page.locator("#sign-viewer").is_visible() and fields.count() == 2
+        page.locator("#sign-prev").click()
+        page.locator("#sign-page-label").get_by_text("Page 1 of 2").wait_for()
+        assert "2 fields assigned" in page.locator("#sign-recip-list li").first.inner_text()
+        # The server stub accepts only the first PDF, so this also proves that its bytes came back.
+        page.locator("#sign-pkg-title").fill("Synthetic acceptance package")
+        # One press saves the request and opens its review. Nothing is sent.
+        review = page.locator("#sign-review")
+        assert review.inner_text() == "Save and review"
+        review.click()
+        page.locator("#sign-reviewed").wait_for(state="visible")
+        assert state.draft and state.send_posts == 0
+        page.locator("#sign-edit").click()
+        assert review.inner_text() == "Review request" and page.locator("#sign-save").is_hidden()
+        choose("three.pdf", synthetic_pdf(3))
+        page.locator("#sign-page-label").get_by_text("Page 1 of 3").wait_for()
+        assert fields.count() == 0 and "0 fields assigned" in page.locator("#sign-recip-list li").first.inner_text()
+        assert not errors, f"Browser runtime errors: {errors}"
+    finally:
+        context.close()
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--module-dir", required=True, type=Path)
@@ -540,6 +664,8 @@ def main():
         try:
             thumbnail_case(browser, args.module_dir, args.listen_port)
             print("thumbnails: passed")
+            replace_case(browser, args.module_dir, args.listen_port)
+            print("replace: passed")
             for scenario in ("accepted", "review_replace", "quota", "lost", "unknown", "revoked"):
                 run_case(browser, args.module_dir, scenario, args.evidence, args.listen_port)
                 print(f"{scenario}: passed")

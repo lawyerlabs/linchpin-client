@@ -1,0 +1,17 @@
+RUST LIBRARIES IN THIS PROGRAM
+
+Each section gives a licence and the libraries that use it. The source code of
+each library, including those under the MPL-2.0, is at the address after its name.
+{{#each licenses}}
+
+================================================================================
+{{{name}}} ({{{id}}})
+
+Used by:
+{{#each used_by}}
+  - {{{crate.name}}} {{{crate.version}}}: {{#if crate.repository}}{{{crate.repository}}}{{else}}https://crates.io/crates/{{{crate.name}}}{{/if}}{{#if crate.authors}}
+    Authors: {{#each crate.authors}}{{{this}}}{{#unless @last}}, {{/unless}}{{/each}}{{/if}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

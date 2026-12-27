@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "description": "Synthetic LM1 Ed25519 per-module entitlement vectors for ADR 0019. Public keys and signed tokens only; no private key, seed or secret. An LM1 receipt is valid only under a key ID starting with lm1-; its payload carries one module from the closed list sign, share, redaction, batch_conversion, mcp_gateway, chat; monthly_limit is a positive integer when present and absent means unlimited; the term may not exceed 5*366*86400 seconds; revision is monotonic per (installation_id, module). LP2 and LM1 revisions are separate domains.",
+ "description": "Synthetic LM1 Ed25519 per-module entitlement vectors for ADR 0019. Public keys and signed tokens only; no private key, seed or secret. An LM1 receipt is valid only under a key ID starting with lm1-; its payload carries one module from the closed list sign, share, redaction, batch_conversion, mcp_gateway, chat, extraction; monthly_limit is a positive integer when present and absent means unlimited; the term may not exceed 5*366*86400 seconds; revision is monotonic per (installation_id, module). LP2 and LM1 revisions are separate domains.",
  "envelope": "LM1.<key_id>.<base64url-payload>.<base64url-signature>",
  "key_encoding": "base64url-unpadded",
  "status_values": [
@@ -11,7 +11,8 @@
  "five_year_seconds": 158112000,
  "keys": {
   "lm1-test-1": "I57NqBOPeBXL7F9UnN5x1sBDdYlzPWxCtL2f6zcGXXs",
-  "k1": "yuY-cs0KKT7mrS8UlAm5nGVxdHRg88bMLpwwUO_Cbhc"
+  "k1": "yuY-cs0KKT7mrS8UlAm5nGVxdHRg88bMLpwwUO_Cbhc",
+  "lm1-test-unknown-module": "fl7hgE8klslDFkuKzrGixTwm0nKOm01lMuZKVzjPAVg"
  },
  "vectors": [
   {
@@ -100,14 +101,28 @@
    }
   },
   {
-   "name": "unknown_module",
+   "name": "extraction_valid",
    "token": "LM1.lm1-test-1.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJleHRyYWN0aW9uIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTgzMTYyMjQwMH0.4-nAuKMX7QNEiSf3YeGBEGrLaz1L96NMn_33Zr0ymrZX0p11M5mtRzDuhs-5W89tiobdYpgaHxVZwbd1ZWVjCg",
+   "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+   "now": 1800000001,
+   "status": "valid",
+   "receipt": {
+    "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+    "module": "extraction",
+    "revision": 1,
+    "issued_at": 1800000000,
+    "expires_at": 1831622400
+   }
+  },
+  {
+   "name": "unknown_module",
+   "token": "LM1.lm1-test-unknown-module.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJmdXR1cmVfbW9kdWxlIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTgzMTYyMjQwMH0.a-wxxyrgJRmkJly7H1ZRQ4n7-lV3wkCycnye87IrYa0PmyML4avZbvXG-fAh3wlB2jdrvzkZgxCOePfYe8XbCg",
    "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
    "now": 1800000001,
    "status": "invalid",
    "receipt": {
     "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
-    "module": "extraction",
+    "module": "future_module",
     "revision": 1,
     "issued_at": 1800000000,
     "expires_at": 1831622400

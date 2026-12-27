@@ -10,6 +10,11 @@
 # Local agent handoffs; may contain host and deployment details
 /docs/handoffs/
 
+# Local Compose settings
+/deploy/compose/.env
+/deploy/compose/backups/
+/deploy/compose/data/
+
 # Python bytecode
 __pycache__/
 *.pyc

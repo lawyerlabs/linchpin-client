@@ -1,0 +1,195 @@
+{
+  "schema": "draft-contract/v1",
+  "limits": {"template_bytes": 1048576, "blocks": 200, "block_chars": 20000, "text_chars": 300, "lines_chars": 600, "lines": 6, "names": 50},
+  "proceeding": [
+    {
+      "label": "Court",
+      "fields": [
+        {
+          "key": "court_name",
+          "label": "Court",
+          "type": "choice",
+          "required": true,
+          "options": [
+            {"id": "scj", "label": "Superior Court of Justice", "text": "SUPERIOR COURT OF JUSTICE"},
+            {"id": "scj_commercial", "label": "Superior Court of Justice (Commercial List)", "text": "SUPERIOR COURT OF JUSTICE (COMMERCIAL LIST)"}
+          ]
+        },
+        {
+          "key": "court_location",
+          "label": "Place where the proceeding started",
+          "help": "The city or town of the court office.",
+          "type": "text",
+          "required": true,
+          "max_chars": 120
+        },
+        {
+          "key": "court_file_number",
+          "label": "Court file number",
+          "help": "Leave empty if the court has not given a number yet.",
+          "type": "text",
+          "required": false,
+          "max_chars": 60
+        },
+        {
+          "key": "proceeding_type",
+          "label": "Type of proceeding",
+          "help": "This sets the names of the two sides.",
+          "type": "choice",
+          "required": true,
+          "options": [{"id": "action", "label": "Action"}, {"id": "application", "label": "Application"}]
+        },
+        {
+          "key": "application_under",
+          "label": "Application made under",
+          "help": "The statute or rule. For example: rule 14.05(3) of the Rules of Civil Procedure.",
+          "type": "lines",
+          "required": true,
+          "applies_when": {"proceeding_type": ["application"]},
+          "max_chars": 600,
+          "max_lines": 6
+        }
+      ]
+    },
+    {
+      "label": "Parties",
+      "fields": [
+        {
+          "key": "first_parties",
+          "label": "Plaintiffs or applicants",
+          "help": "One name for each party, as it must appear in the title of the proceeding.",
+          "type": "names",
+          "required": true,
+          "max_items": 50,
+          "max_chars": 300
+        },
+        {
+          "key": "second_parties",
+          "label": "Defendants or respondents",
+          "help": "One name for each party, as it must appear in the title of the proceeding.",
+          "type": "names",
+          "required": true,
+          "max_items": 50,
+          "max_chars": 300
+        }
+      ]
+    },
+    {
+      "label": "Our lawyer",
+      "fields": [
+        {"key": "firm_name", "label": "Firm", "type": "text", "required": true, "max_chars": 200},
+        {"key": "lawyer_address", "label": "Address", "type": "lines", "required": true, "max_chars": 400, "max_lines": 5},
+        {"key": "lawyer_name", "label": "Lawyer", "type": "text", "required": true, "max_chars": 200},
+        {
+          "key": "lawyer_lso_number",
+          "label": "LSO number",
+          "help": "For example: 12345A.",
+          "type": "text",
+          "required": true,
+          "max_chars": 10,
+          "format": "lso_number"
+        },
+        {"key": "lawyer_phone", "label": "Telephone", "type": "text", "required": true, "max_chars": 40, "format": "phone"},
+        {"key": "lawyer_email", "label": "Email", "type": "text", "required": true, "max_chars": 254, "format": "email"},
+        {"key": "lawyer_for", "label": "Lawyer for the", "help": "Choose a side, or one party on a side.", "type": "party", "required": true}
+      ]
+    },
+    {
+      "label": "Other lawyers and parties to serve",
+      "fields": [
+        {
+          "key": "other_lawyers",
+          "label": "Other lawyers and parties to serve",
+          "help": "For a party without a lawyer, enter the party's own name and address.",
+          "type": "records",
+          "required": false,
+          "max_items": 50,
+          "columns": [
+            {"key": "firm_name", "label": "Firm", "type": "text", "required": false, "max_chars": 200},
+            {"key": "address", "label": "Address", "type": "lines", "required": true, "max_chars": 400, "max_lines": 5},
+            {"key": "name", "label": "Lawyer or party", "type": "text", "required": true, "max_chars": 200},
+            {"key": "lso_number", "label": "LSO number", "type": "text", "required": false, "max_chars": 10, "format": "lso_number"},
+            {"key": "phone", "label": "Telephone", "type": "text", "required": false, "max_chars": 40, "format": "phone"},
+            {"key": "email", "label": "Email", "type": "text", "required": false, "max_chars": 254, "format": "email"},
+            {
+              "key": "acts_for",
+              "label": "Lawyer for the",
+              "help": "Choose a side, or one party on a side. Leave empty for a party without a lawyer.",
+              "type": "party",
+              "required": false
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "derived": [
+    {"key": "first_role", "label": "Name of the first side", "help": "Plaintiff, Plaintiffs, Applicant or Applicants."},
+    {"key": "second_role", "label": "Name of the second side", "help": "Defendant, Defendants, Respondent or Respondents."}
+  ],
+  "layout_parts": [
+    {
+      "key": "court_heading",
+      "versions": [
+        {
+          "version": 1,
+          "fields": ["court_name", "court_file_number", "first_parties", "first_role", "second_parties", "second_role", "application_under"],
+          "by_hand": []
+        }
+      ]
+    },
+    {
+      "key": "signature_block",
+      "versions": [
+        {
+          "version": 1,
+          "fields": ["firm_name", "lawyer_address", "lawyer_name", "lawyer_lso_number", "lawyer_phone", "lawyer_email", "lawyer_for", "other_lawyers"],
+          "by_hand": ["date", "lawyer_signature"]
+        }
+      ]
+    },
+    {
+      "key": "jurat",
+      "versions": [
+        {
+          "version": 1,
+          "fields": [],
+          "by_hand": ["name", "place", "date", "commissioner_signature", "deponent_signature"],
+          "wording": {
+            "oath": {"swear": "SWORN", "affirm": "AFFIRMED"},
+            "oath_method": {
+              "in_person": "before me\nat the ____________________________\nof _______________________________,\nin the Province of Ontario,\non _______________________________.",
+              "video_same_place": "by ______________\n(name of deponent)\nat the ____________________________\nof _______________________________,\nin the ____________________________\nof _______________________________,\nbefore me on ______________________\nin accordance with O. Reg. 431/20,\nAdministering Oath or Declaration\nRemotely.",
+              "video_other_place": "by ______________\n(name of deponent)\nof the ____________________________\nof _______________________________,\nin the ____________________________\nof _______________________________,\nbefore me\nat the ____________________________\nof _______________________________,\nin the ____________________________\nof _______________________________,\non _______________________________\nin accordance with O. Reg. 431/20,\nAdministering Oath or Declaration\nRemotely."
+            }
+          }
+        }
+      ]
+    },
+    {
+      "key": "backsheet",
+      "versions": [
+        {
+          "version": 1,
+          "fields": [
+            "court_file_number",
+            "first_parties",
+            "first_role",
+            "second_parties",
+            "second_role",
+            "court_name",
+            "court_location",
+            "firm_name",
+            "lawyer_address",
+            "lawyer_name",
+            "lawyer_lso_number",
+            "lawyer_phone",
+            "lawyer_email",
+            "lawyer_for"
+          ],
+          "by_hand": []
+        }
+      ]
+    }
+  ]
+}

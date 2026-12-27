@@ -127,7 +127,7 @@ The authority origin is baked in at build time via the `LINCHPIN_ENROL_ORIGIN` e
 Setup shows a plain message instead of a disabled button.
 
 The `protected-store` Cargo feature enables the protected credential store and gates enrolment in Setup.
-`windows-pilot` implies `protected-store`. No `production` feature exists yet; production initialization is
-T04 and production release trust is T05. The existing synthetic pilot stages remain synthetic and are not production qualification.
+`windows-pilot` implies `protected-store`. The `production` feature exists and implies `protected-store`.
+It does not by itself qualify production initialization (T04) or release trust (T05). The existing synthetic pilot stages remain synthetic and are not production qualification.
 
 Handing the credential to the firm stack is not wired yet; that handoff remains T03.

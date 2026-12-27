@@ -1,9 +1,9 @@
 /* Auth layout; shared colour, size and type roles come from assets/browser-tokens.css. */
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--surface-canvas); color: var(--text-normal); font: var(--type-body-size)/1.5 var(--type-family); }
-button, input { font: inherit; color: inherit; }
+button, input, select { font: inherit; color: inherit; }
 a { color: var(--accent-strong); }
-a:focus-visible, button:focus-visible, input:focus-visible { outline: 3px solid var(--line-focus); outline-offset: 2px; }
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid var(--line-focus); outline-offset: 2px; }
 button, a.secondary {
   display: inline-flex; align-items: center; justify-content: center; min-height: var(--size-control-md);
   cursor: pointer; background: var(--accent-strong); color: var(--text-on-strong);
@@ -13,7 +13,7 @@ button, a.secondary {
 button:disabled { opacity: .65; cursor: not-allowed; }
 /* Outlined secondary actions: resend code, per-device sign-out and table actions. */
 form.secondary button, td button, a.secondary { background: var(--surface-page); color: var(--accent-strong); border-color: var(--line-control-edge); }
-input:not([type=checkbox]):not([type=radio]) {
+input:not([type=checkbox]):not([type=radio]), select {
   display: block; width: 100%; max-width: 32rem; background: var(--surface-page);
   border: 1px solid var(--line-control-edge); border-radius: var(--radius-control); padding: .55rem .7rem; margin: .35rem 0 1rem;
 }

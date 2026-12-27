@@ -4,6 +4,9 @@
 
 **Date:** 2026-12-13
 
+**Amended (2026-12-24):** [ADR 0028](0028-browser-only-staff-app.md) removes the native staff apps. This record now
+applies only to the Firm Setup window.
+
 ## Context
 
 Sign, PDF and Docs should share a coherent native UI without rebuilding the existing Craft design system. [storytold/craft-libs](https://github.com/storytold/craft-libs) already supplies shell/runtime infrastructure, theme and appearance machinery, widgets, panels/rails, canvas primitives and platform/quit infrastructure. A Linchpin brand does not itself require a fork or a wrapper around each upstream API.

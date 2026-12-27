@@ -47,6 +47,15 @@ pub struct RecordMeta {
     pub artifact_sha256: HashMap<String, String>,
 }
 
+impl RecordMeta {
+    /// The latest signing time, only when the record has the time of every signer.
+    /// Records filed by an older version have none.
+    pub fn last_signed_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        let times = self.signers.iter().map(|s| chrono::DateTime::parse_from_rfc3339(s.signed_at.as_deref()?).ok());
+        times.collect::<Option<Vec<_>>>()?.into_iter().max().map(|t| t.with_timezone(&chrono::Utc))
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct SignerMeta {
     pub name: String,
@@ -65,7 +74,7 @@ impl RecordStore {
     }
 
     fn dir(&self, id: &str) -> Result<PathBuf, RecordError> {
-        if !(id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) {
+        if !crate::firm_sign::valid_hex32(id) {
             return Err(RecordError::NotFound);
         }
         Ok(self.records_dir.join(id))
@@ -82,7 +91,7 @@ impl RecordStore {
         let dir = self.dir(id)?;
         std::fs::create_dir_all(&dir).map_err(|e| RecordError::Io(e.to_string()))?;
         let blob = self.drafts.encrypt_record(plain, &Self::aad(id, filename))?;
-        crate::sign_drafts::atomic_write(&dir, &dir.join(filename), &blob).map_err(RecordError::from)?;
+        linchpin_sealed_store::atomic_write(&dir, &dir.join(filename), &blob).map_err(DraftError::from)?;
         Ok(())
     }
 

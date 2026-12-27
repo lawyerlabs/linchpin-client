@@ -1,5 +1,7 @@
 # Native UI foundation: pinned component map
 
+> **Historical (2026-12-26).** This record refers to native apps, which are removed ([ADR 0028](../../docs/adr/linchpin/0028-browser-only-staff-app.md)). Staff use Linchpin in a browser.
+
 Stage 2 API map; API inspection is not build or accessibility qualification. Authority: [shared workspace standard](../plans/workspace/shared-workspace-standard.md), [Sign journey](../plans/workspace/linchpin-sign-user-journey-design.md), [approved prototype](../plans/prototypes/archive/linchpin-sign-workspace-v2.html).
 
 Canonical Sign dependency revision: Craft `21804e1e7e523b7d17d6ad6b80d401eee3e14320`. Consume `craft-ui-shell` reexports rather than adding every component crate. Keep current egui and wgpu pins. The preserved PDF frontend now compiles at these same pins; see [compatibility evidence](ui-foundation/compatibility.md). The original experiment keeps its original pins.

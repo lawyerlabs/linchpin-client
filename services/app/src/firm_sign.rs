@@ -74,7 +74,12 @@ pub fn valid_deployment(s: &str) -> bool {
 
 /// True when `s` is 32 lowercase hex characters (submission ID and Auth user ID).
 pub fn valid_hex32(s: &str) -> bool {
-    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    lower_hex(s, 32)
+}
+
+/// True when `s` is exactly `len` lowercase hex characters.
+pub fn lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Read-only preflight for the deployment's configured filing destination.
@@ -257,8 +262,9 @@ impl FirmSign {
         )
     }
 
-    /// GET returning the body plus one named response header's first value.
-    fn get_with_header(&self, path: &str, user: &str, header_name: &str) -> Result<(Reply, Option<String>), FirmError> {
+    /// GET of a file up to `MAX_ARTIFACT_BYTES`, plus one named response header's first value.
+    /// The other replies are small JSON, so they keep the smaller limit of `read_reply`.
+    fn get_file(&self, path: &str, user: &str, header_name: &str) -> Result<(Reply, Option<String>), FirmError> {
         if !valid_hex32(user) {
             return Err(FirmError::Invalid);
         }
@@ -272,7 +278,7 @@ impl FirmSign {
             .call();
         let response = sent.map_err(|e| forward_error(share::send_error(e)))?;
         let header = response.headers().get(header_name).and_then(|v| v.to_str().ok()).map(str::to_owned);
-        Ok((share::read_reply(response).map_err(forward_error)?, header))
+        Ok((share::read_reply_within(response, MAX_ARTIFACT_BYTES as u64).map_err(forward_error)?, header))
     }
 }
 
@@ -338,14 +344,11 @@ impl FirmForward for FirmSign {
         if !valid_hex32(id) {
             return Err(FirmError::Invalid);
         }
-        let (reply, sha) = self.get_with_header(&format!("/v1/submissions/{id}/artifacts/{}", kind.as_path()), user, "x-sign-artifact-sha256")?;
+        let (reply, sha) = self.get_file(&format!("/v1/submissions/{id}/artifacts/{}", kind.as_path()), user, "x-sign-artifact-sha256")?;
         if reply.status != 200 {
             return Err(FirmError::Unknown);
         }
-        if reply.body.len() > MAX_ARTIFACT_BYTES {
-            return Err(FirmError::TooLarge);
-        }
-        let sha256_hex = sha.filter(|s| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).ok_or(FirmError::Unknown)?;
+        let sha256_hex = sha.filter(|s| lower_hex(s, 64)).ok_or(FirmError::Unknown)?;
         Ok(ArtifactReply { bytes: reply.body, sha256_hex })
     }
 }
@@ -381,6 +384,38 @@ fn forward_error(e: ForwardError) -> FirmError {
 }
 
 /// Lowercase hex SHA-256 of `bytes`.
+/// The final answer of the firm Sign service for one submission.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Settled {
+    Accepted,
+    AllowanceExhausted,
+    Rejected,
+}
+
+/// Reads a submission reply. The caller must first match its request ID and snapshot hash.
+/// `None` means that the outcome is still unknown.
+pub fn settled(http_status: u16, status: Option<&str>, reason: Option<&str>) -> Option<Settled> {
+    match (http_status, status, reason) {
+        (200, Some("send_accepted"), Some("")) => Some(Settled::Accepted),
+        (429, Some("rejected"), Some("allowance_exhausted")) => Some(Settled::AllowanceExhausted),
+        (
+            400 | 409 | 413 | 415,
+            Some("rejected"),
+            Some(
+                "invalid_request"
+                | "invalid_package"
+                | "not_canonical"
+                | "invalid_pdf"
+                | "pdf_hash_mismatch"
+                | "pdf_too_large"
+                | "destination_mismatch"
+                | "unsupported_media_type",
+            ),
+        ) => Some(Settled::Rejected),
+        _ => None,
+    }
+}
+
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes).iter().fold(String::with_capacity(64), |mut s, b| {
@@ -443,6 +478,41 @@ mod tests {
         let id = "0123456789abcdef0123456789abcdef";
         let r = Request { method: Method::Post, submission_id: id, user_id: id, body: b"{}", owner_id: None, actor_id: None };
         assert!(r.owner_id.is_none() && r.actor_id.is_none());
+    }
+
+    /// A transport to a loopback server that gives one reply with a body of `len` bytes.
+    fn one_reply(len: usize) -> FirmSign {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let origin = format!("http://{}", listener.local_addr().expect("address"));
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let _ = stream.read(&mut [0u8; 4096]);
+            let body = vec![b' '; len];
+            let sha = sha256_hex(&body);
+            let head = format!("HTTP/1.1 200 OK\r\nx-sign-artifact-sha256: {sha}\r\ncontent-length: {len}\r\nconnection: close\r\n\r\n");
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        });
+        let credential = crate::licence::load_or_create_credential(&tmp_cred()).expect("credential");
+        // `new` allows only https.
+        let agent = ureq::Agent::config_builder().proxy(None).build().into();
+        FirmSign { agent, origin, deployment_id: "123e4567-e89b-12d3-a456-426614174000".into(), credential: Arc::new(credential) }
+    }
+
+    #[test]
+    fn a_signed_file_can_be_as_large_as_the_contract_allows() {
+        let id = "0123456789abcdef0123456789abcdef";
+        // A usual signed PDF is larger than the limit for the JSON replies.
+        for len in [share::MAX_UPSTREAM as usize + 1, MAX_ARTIFACT_BYTES] {
+            let reply = one_reply(len).artifact(id, id, ArtifactKind::Signed);
+            let reply = reply.unwrap_or_else(|e| panic!("{len} bytes: {e:?}"));
+            assert_eq!((reply.bytes.len(), sha256_hex(&reply.bytes)), (len, reply.sha256_hex));
+        }
+        let over = one_reply(MAX_ARTIFACT_BYTES + 1).artifact(id, id, ArtifactKind::Signed);
+        assert_eq!(over.err(), Some(FirmError::TooLarge));
+        // The JSON replies keep their smaller limit.
+        assert_eq!(one_reply(share::MAX_UPSTREAM as usize + 1).recipients_extended(id, id).err(), Some(FirmError::TooLarge));
     }
 
     #[test]

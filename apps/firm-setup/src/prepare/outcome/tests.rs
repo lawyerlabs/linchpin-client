@@ -1,5 +1,6 @@
 use super::*;
-use crate::release::tests::{synthetic_v3, verify_synthetic};
+use crate::release::IMAGE_ROLES_V4;
+use crate::release::tests::{synthetic_v3, synthetic_v4, verify_synthetic};
 
 fn release() -> VerifiedRelease {
     verify_synthetic(&synthetic_v3("published")).unwrap()
@@ -163,4 +164,27 @@ fn unconfirmed_directory_sync_fences_a_visible_terminal_record() {
 #[test]
 fn legacy_not_published_class_still_deserializes() {
     assert_eq!(serde_json::from_str::<FailureClass>("\"NotPublishedV2\"").unwrap(), FailureClass::NotPublished);
+}
+
+fn roles_v4() -> Vec<String> {
+    IMAGE_ROLES_V4.iter().map(|role| (*role).to_owned()).collect()
+}
+
+#[test]
+fn schema4_attempt_requires_seven_roles_and_reads_back() {
+    let root = tempfile::tempdir().unwrap();
+    let release = verify_synthetic(&synthetic_v4("published")).unwrap();
+    let attempt = begin_for(root.path(), &release).unwrap();
+    assert_eq!(attempt.finish(Terminal::Prepared { verified_roles: roles() }), Err(Error::InvalidOutcome));
+    assert_eq!(status(root.path()).unwrap(), Status::Interrupted);
+    // The refused attempt stays blocked, so the success case uses a new directory.
+    assert!(begin(root.path()).is_err());
+    let root = tempfile::tempdir().unwrap();
+    let attempt = begin_for(root.path(), &verify_synthetic(&synthetic_v4("published")).unwrap()).unwrap();
+    attempt.finish(Terminal::Prepared { verified_roles: roles_v4() }).unwrap();
+    assert!(matches!(status(root.path()).unwrap(), Status::Prepared { .. }));
+    // Seven roles do not finish a schema-3 attempt.
+    let root = tempfile::tempdir().unwrap();
+    let attempt = begin(root.path()).unwrap();
+    assert_eq!(attempt.finish(Terminal::Prepared { verified_roles: roles_v4() }), Err(Error::InvalidOutcome));
 }

@@ -86,6 +86,34 @@
     }
   }
 
+  // Runs the browser half of a passkey check; null means a message is on screen.
+  async function getCredential(options) {
+    let credential;
+    try {
+      credential = await navigator.credentials.get(requestOptions(options));
+    } catch {
+      show('The passkey request was cancelled or failed. Try again.');
+      return null;
+    }
+    if (!credential) show('No passkey was selected. Try again.');
+    return credential;
+  }
+
+  // A new mail server: the settings go up once, and the passkey approves them.
+  async function passkeyMail(form) {
+    const body = await envelope(await post(form.action, form.dataset.csrf, new FormData(form)));
+    const credential = body && (await getCredential(body.options));
+    if (!credential) return;
+    show('Testing the new server…');
+    const finish = await post('/mail/finish', form.dataset.csrf, { credential: credentialJson(credential, false) });
+    const message = await finish.text();
+    if (finish.ok) {
+      window.location.assign(form.dataset.redirect);
+    } else {
+      show(message || 'The test failed. Try again.');
+    }
+  }
+
   async function passkeyLogin(form) {
     const started = await post(form.action, form.dataset.csrf);
     const csrf = started.headers.get('x-csrf-token');
@@ -94,17 +122,8 @@
       if (body && !csrf) show('Passkey sign-in could not start. Try again.');
       return;
     }
-    let credential;
-    try {
-      credential = await navigator.credentials.get(requestOptions(body.options));
-    } catch {
-      show('The passkey request was cancelled or failed. Try again.');
-      return;
-    }
-    if (!credential) {
-      show('No passkey was selected. Try again.');
-      return;
-    }
+    const credential = await getCredential(body.options);
+    if (!credential) return;
     const finish = await post('/passkeys/login/finish', csrf, { credential: credentialJson(credential, false) });
     const message = await finish.text();
     if (finish.ok) {
@@ -114,21 +133,24 @@
     }
   }
 
+  // Runs the browser half of registration; null means a message is on screen.
+  async function createCredential(options) {
+    let credential;
+    try {
+      credential = await navigator.credentials.create(creationOptions(options));
+    } catch {
+      show('The passkey request was cancelled or failed. Try again.');
+      return null;
+    }
+    if (!credential) show('No passkey was created. Try again.');
+    return credential;
+  }
+
   async function passkeyRegister(form) {
     const started = await post(form.action, form.dataset.csrf);
     const body = await envelope(started);
-    if (!body) return;
-    let credential;
-    try {
-      credential = await navigator.credentials.create(creationOptions(body.options));
-    } catch {
-      show('The passkey request was cancelled or failed. Try again.');
-      return;
-    }
-    if (!credential) {
-      show('No passkey was created. Try again.');
-      return;
-    }
+    const credential = body && (await createCredential(body.options));
+    if (!credential) return;
     const finish = await post('/passkeys/register/finish', form.dataset.csrf, {
       ceremony: body.ceremony,
       credential: credentialJson(credential, true),
@@ -141,6 +163,43 @@
     }
   }
 
+  // The first administrator's link carries its token in the fragment, which is
+  // never sent to the server. Take it out of the address bar and history at once.
+  let bootstrapToken = '';
+  function takeBootstrapToken() {
+    const token = window.location.hash.slice(1);
+    if (!token) return;
+    bootstrapToken = token;
+    window.history.replaceState(null, '', window.location.pathname);
+    show('');
+  }
+
+  async function passkeyBootstrap(form) {
+    if (!bootstrapToken) {
+      show('Open the complete link that the server printed.');
+      return;
+    }
+    const started = await post(form.action, form.dataset.csrf, { token: bootstrapToken });
+    const csrf = started.headers.get('x-csrf-token');
+    const body = await envelope(started);
+    const credential = body && (await createCredential(body.options));
+    if (!credential) return;
+    const finish = await post('/bootstrap/finish', csrf, { credential: credentialJson(credential, true) });
+    const message = await finish.text();
+    if (finish.ok) {
+      window.location.assign(form.dataset.redirect);
+    } else {
+      show(message || 'Passkey registration failed. Try again.');
+    }
+  }
+
+  if (document.querySelector('form[data-passkey="bootstrap"]')) {
+    takeBootstrapToken();
+    if (!bootstrapToken) show('Open the complete link that the server printed.');
+    // A second link pasted into the same tab changes only the fragment.
+    window.addEventListener('hashchange', takeBootstrapToken);
+  }
+
   for (const form of document.querySelectorAll('form[data-csrf]')) {
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -149,6 +208,14 @@
       try {
         if (form.dataset.passkey === 'login') {
           await passkeyLogin(form);
+          return;
+        }
+        if (form.dataset.passkey === 'bootstrap') {
+          await passkeyBootstrap(form);
+          return;
+        }
+        if (form.dataset.passkey === 'mail') {
+          await passkeyMail(form);
           return;
         }
         if (form.dataset.passkey === 'register') {
@@ -162,20 +229,11 @@
           body: new URLSearchParams(new FormData(form)),
         });
         const text = await response.text();
-        if (form.dataset.native) {
-          // The body is the exact loopback callback URL. Navigate to it; the
-          // script never fetches the loopback address itself.
-          if (response.ok && /^http:\/\/(127\.0\.0\.1|\[::1\]):[1-9][0-9]{0,4}\/callback\?code=[0-9a-f]{64}&state=[0-9a-f]{64}$/.test(text)) {
-            show('Returning to the desktop app.');
-            window.location.assign(text);
-          } else {
-            show('Desktop sign-in could not be approved. Start again from the app.');
-          }
-          return;
-        }
         show(text);
         const path = new URL(form.action).pathname;
-        const stays = path === '/login/resend' || path === '/admin/recovery';
+        const stays = path === '/login/resend' || path === '/admin/recovery' || path === '/mail/confirm';
+        // The code is spent; the result stays on screen.
+        if (response.ok && path === '/mail/confirm') form.hidden = true;
         const redirect = form.dataset.redirect || (stays ? null : path.startsWith('/admin/') ? '/admin' : '/');
         if (response.ok && redirect) window.location.assign(redirect);
       } catch {

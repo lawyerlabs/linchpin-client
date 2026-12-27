@@ -1,0 +1,19 @@
+[Unit]
+Description=Linchpin App
+After=network.target linchpin-auth.service
+Requires=linchpin-auth.service
+
+[Service]
+Type=simple
+User=linchpin
+Group=linchpin
+ExecStart=/opt/linchpin/bin/linchpin-app --config /etc/linchpin/linchpin-app.json
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

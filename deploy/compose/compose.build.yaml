@@ -1,0 +1,6 @@
+# Builds the desktop image from this checkout if it is absent. desktop.env applies this file.
+services:
+  init:
+    build:
+      context: ../..
+      dockerfile: deploy/compose/Dockerfile.desktop

@@ -1,5 +1,9 @@
 # Native confirmed submission, development contract v1
 
+> **Historical (2026-12-26).** This record refers to native apps, which are removed ([ADR 0028](../../../docs/adr/linchpin/0028-browser-only-staff-app.md)). Staff use Linchpin in a browser.
+> The browser application still uses this submission path. For the current
+> specification, see [Sign PWA](../../../docs/specs/sign-pwa.md).
+
 Implements the native #119/#108 boundary and #79 accounting against the existing
 loopback signing adapter and a stub provider. This does not qualify staff sign-in,
 a real provider, a repository transfer or production Send. ADR 0012 decision 8

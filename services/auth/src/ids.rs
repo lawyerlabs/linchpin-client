@@ -49,6 +49,12 @@ pub fn random_code() -> Result<String, AuthError> {
     }
 }
 
+/// Generates the code of a mail server test: 6 decimal digits. The last digits of
+/// a uniform login code are uniform.
+pub fn random_mail_code() -> Result<String, AuthError> {
+    Ok(random_code()?.split_off(2))
+}
+
 fn random_hex(bytes: usize) -> Result<String, AuthError> {
     let mut raw = vec![0u8; bytes];
     getrandom::fill(&mut raw).map_err(|_| AuthError::Random)?;

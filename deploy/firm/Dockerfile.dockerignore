@@ -5,6 +5,10 @@
 !LICENSE-MIT
 !LICENSE-APACHE
 !NOTICE
+!deploy/
+!deploy/firm/
+!deploy/firm/backup/
+!deploy/firm/backup/**
 !apps/
 !apps/**
 !crates/
@@ -20,6 +24,9 @@
 !ee/services/
 !ee/services/share/
 !ee/services/share/**
+!linchpin/
+!linchpin/contracts/
+!linchpin/contracts/**
 **/.git
 **/.env
 **/.env.*

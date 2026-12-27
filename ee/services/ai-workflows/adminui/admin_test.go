@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
+	browserassets "github.com/lawyerlabs/linchpin-client/assets"
 )
 
 const host = "admin.example.com"
@@ -102,6 +103,11 @@ func TestBootstrapAndSession(t *testing.T) {
 	}
 	finish := func(kind string, cookie *http.Cookie, body any, want int) *httptest.ResponseRecorder {
 		return call("POST", "/auth/"+kind+"/finish", origin, cookie, body, want)
+	}
+	css := call("GET", "/settings.css", "", nil, nil, 200)
+	if css.Header().Get("Content-Type") != "text/css; charset=utf-8" || !strings.HasPrefix(css.Body.String(), browserassets.BrowserTokens) ||
+		!strings.Contains(css.Body.String(), "background: var(--surface-page)") {
+		t.Fatal("settings stylesheet must serve shared browser tokens before console styles")
 	}
 	get(nil, 401)
 	plain := httptest.NewRequest("GET", "http://admin.example.test/setup", nil)

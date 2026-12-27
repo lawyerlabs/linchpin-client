@@ -27,11 +27,10 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo check -p linchpin-share-workflow --target wasm32-unknown-unknown --locked
-cargo check -p linchpin-sign --lib --target wasm32-unknown-unknown --locked
 ```
 
 The workspace checks compile and run the `ee/` Share server in tests (Share,
-Share CLI, Admin and the Share client use it as a test dependency).
+Share CLI and the Share client use it as a test dependency).
 [ee/LICENSE](ee/LICENSE) does not license running self-built `ee/` code. If
 you have no written permission from LawyerLabs Inc., run checks only for the
 crates you changed that do not depend on `ee/`, say so in the PR, and

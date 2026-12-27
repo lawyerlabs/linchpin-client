@@ -16,19 +16,26 @@ name = "linchpin-app"
 path = "src/main.rs"
 
 [dependencies]
+linchpin-stt = { workspace = true, features = ["candle", "webm"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 linchpin-auth-client = { path = "../../crates/auth-client" }
 linchpin-sendmail = { path = "../../crates/sendmail" }
 linchpin-share-workflow = { path = "../../crates/share-workflow" }
 linchpin-assistant = { path = "../../ee/crates/assistant" }
+linchpin-draft-contract = { path = "../../ee/crates/draft-contract" }
 linchpin-guard = { workspace = true }
-linchpin-local-ai = { workspace = true }
+linchpin-sealed-store = { workspace = true }
+# The one manifest parser: the review page reads a manifest with the rules the plugin service uses.
+linchpin-plugin-contract = { workspace = true }
+linchpin-llm = { workspace = true }
+linchpin-llm-openai = { workspace = true }
 url = "2.5"
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "form", "query"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "form", "query", "json"] }
 chrono = { workspace = true, features = ["serde"] }
 log = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true }
 base64 = { workspace = true }
 getrandom = { workspace = true }
@@ -40,6 +47,15 @@ zeroize = { workspace = true }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 tempfile = "3"
+# Signs synthetic catalogues. The contract crate already uses it.
+ring = "0.17"
+# The admin pages run against the real plugin service in one test.
+linchpin-plugins-service = { path = "../../ee/services/plugins" }
+# The Draft pages run against the real Draft service.
+linchpin-draft-service = { path = "../../ee/services/draft" }
+linchpin-canlii-plugin = { path = "../../crates/canlii-plugin" }
+# The Share proxy runs against the real Auth handler and store.
+linchpin-auth-server = { path = "../auth" }
 
 [[test]]
 name = "it"

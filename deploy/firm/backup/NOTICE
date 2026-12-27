@@ -1,3 +1,3 @@
-The fixture experiment depends on age, hpke, Go crypto and Go sys.
+The fixture experiment and stackbackup depend on age, hpke, Go crypto and Go sys.
 Their copyright notices and BSD-3-Clause licence texts are reproduced in the
 corresponding files under licenses/; see ATTRIBUTION.md for versions and sources.

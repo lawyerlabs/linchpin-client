@@ -1,6 +1,4 @@
-use crate::{Error, Result};
 use std::fmt;
-use subtle::ConstantTimeEq as _;
 use zeroize::Zeroizing;
 
 /// A bearer value. Zeroed on drop; never printed.
@@ -34,25 +32,8 @@ impl<'de> serde::Deserialize<'de> for Secret {
     }
 }
 
-/// 32 random bytes as 64 lowercase hex characters.
-pub(crate) fn random_hex() -> Result<Secret> {
-    let mut bytes = Zeroizing::new([0u8; 32]);
-    getrandom::fill(bytes.as_mut()).map_err(|_| Error::Platform)?;
-    let mut out = String::with_capacity(64);
-    for b in bytes.iter() {
-        out.push(char::from(HEX[usize::from(b >> 4)]));
-        out.push(char::from(HEX[usize::from(b & 15)]));
-    }
-    Ok(Secret::new(out))
-}
-
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
 pub(crate) fn is_hex64(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| HEX.contains(&b))
-}
-
-/// Comparison time independent of where the inputs differ.
-pub(crate) fn same(a: &str, b: &str) -> bool {
-    bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }

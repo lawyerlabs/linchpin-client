@@ -162,6 +162,37 @@ mod tests {
     }
 
     #[test]
+    fn shared_browser_tokens_match_documented_native_roles() {
+        let css = include_str!("../../../assets/browser-tokens.css");
+        let theme: serde_json::Value = serde_json::from_str(include_str!("../assets/linchpin-theme.json")).unwrap();
+        let sizes: serde_json::Value = serde_json::from_str(include_str!("../assets/linchpin-sizes.json")).unwrap();
+        let mut light = std::collections::BTreeSet::new();
+        let mut dark = std::collections::BTreeSet::new();
+        let mut size_count = 0;
+        for line in css.lines() {
+            if let Some((declaration, source)) = line.split_once("; /* linchpin-theme.json ") {
+                let (property, value) = declaration.trim().split_once(": ").unwrap();
+                let (variant, role) = source.strip_suffix(" */").unwrap().split_once(' ').unwrap();
+                assert_eq!(theme[variant][role].as_str(), Some(value), "{variant} {property} ({role})");
+                match variant {
+                    "light" => assert!(light.insert(property), "duplicate light token {property}"),
+                    "dark" => assert!(dark.insert(property), "duplicate dark token {property}"),
+                    _ => panic!("unknown theme variant {variant}"),
+                }
+            }
+            if let Some((declaration, source)) = line.split_once("; /* linchpin-sizes.json ") {
+                let (property, value) = declaration.trim().split_once(": ").unwrap();
+                let role = source.split_once(' ').unwrap().0;
+                let pixels = if value == "0" { 0.0 } else { value.strip_suffix("rem").unwrap().parse::<f64>().unwrap() * 16.0 };
+                assert_eq!(sizes["all"][role].as_f64(), Some(pixels), "{property} ({role})");
+                size_count += 1;
+            }
+        }
+        assert!(!light.is_empty() && size_count > 0, "missing native token mappings");
+        assert_eq!(light, dark, "the same color roles must be available in both schemes");
+    }
+
+    #[test]
     fn committed_ttf_hashes_match_pins() {
         let manifest: serde_json::Value = serde_json::from_str(include_str!("../geist-fonts.json")).expect("geist-fonts.json must be valid JSON");
         let assets = manifest["assets"].as_array().expect("assets array");

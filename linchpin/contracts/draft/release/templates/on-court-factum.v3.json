@@ -1,0 +1,151 @@
+{
+  "template": {
+    "slug": "on-court-factum",
+    "name": "Factum",
+    "description": "Ontario court document: Factum.",
+    "matter_type_code": "21",
+    "review_status": "unreviewed",
+    "metadata": {
+      "schema": "court-template/v1",
+      "template_version": 3,
+      "document_type": "factum",
+      "title": "FACTUM",
+      "court_level": "onsc",
+      "form": {
+        "number": null,
+        "version_date": "2026-09-01",
+        "source_url": "https://www.ontario.ca/laws/regulation/900194"
+      },
+      "layout_parts": [
+        "court_heading",
+        "body",
+        "signature_block",
+        "backsheet"
+      ],
+      "numbering": "document",
+      "shared": {
+        "uses": [],
+        "requires": [
+          "court_file_number"
+        ]
+      },
+      "inputs": [
+        {
+          "key": "filing_party",
+          "type": "party",
+          "label": "Who files the factum?",
+          "group": "Document",
+          "required": true
+        }
+      ],
+      "review": null
+    }
+  },
+  "blocks": [
+    {
+      "slug": "on-court-factum-b001",
+      "kind": "heading",
+      "text": "INTRODUCTION",
+      "include": "suggested",
+      "level": 1,
+      "locked": false
+    },
+    {
+      "slug": "on-court-factum-b001-prompt",
+      "kind": "prompt",
+      "text": "State what the case is about, and the order that you ask for.",
+      "include": "suggested",
+      "numbered": true,
+      "level": 1
+    },
+    {
+      "slug": "on-court-factum-b002",
+      "kind": "heading",
+      "text": "SUMMARY OF FACTS",
+      "include": "suggested",
+      "level": 1,
+      "locked": false
+    },
+    {
+      "slug": "on-court-factum-b003",
+      "kind": "prompt",
+      "text": "Write this paragraph.",
+      "include": "suggested",
+      "numbered": true,
+      "level": 1
+    },
+    {
+      "slug": "on-court-factum-b004",
+      "kind": "heading",
+      "text": "STATEMENT OF ISSUES, LAW & AUTHORITIES",
+      "include": "suggested",
+      "level": 1,
+      "locked": false
+    },
+    {
+      "slug": "on-court-factum-b005",
+      "kind": "prompt",
+      "text": "Write this paragraph.",
+      "include": "suggested",
+      "numbered": true,
+      "level": 1
+    },
+    {
+      "slug": "on-court-factum-b006",
+      "kind": "heading",
+      "text": "Issue 1",
+      "include": "suggested",
+      "level": 1,
+      "locked": false
+    },
+    {
+      "slug": "on-court-factum-b007",
+      "kind": "prompt",
+      "text": "State the conclusion on this issue, and the order that follows from it.",
+      "include": "suggested",
+      "numbered": true,
+      "level": 1
+    },
+    {
+      "slug": "on-court-factum-b008",
+      "kind": "prompt",
+      "text": "Write this paragraph. For each authority, give the paragraph, provision or page number.",
+      "include": "suggested",
+      "numbered": true,
+      "level": 2
+    },
+    {
+      "slug": "on-court-factum-b009",
+      "kind": "heading",
+      "text": "ORDER REQUESTED",
+      "include": "suggested",
+      "level": 1,
+      "locked": false
+    },
+    {
+      "slug": "on-court-factum-b010",
+      "kind": "paragraph",
+      "text": "For all of the above reasons, an order in the form requested is respectfully sought by the {{filing_party}}.",
+      "include": "suggested",
+      "numbered": true,
+      "locked": false,
+      "level": 1
+    },
+    {
+      "slug": "on-court-factum-authorities-certificate",
+      "kind": "paragraph",
+      "text": "The person who signs this factum certifies that they are satisfied that every authority cited in the factum is authentic, and that every quotation from an authority that appears in the factum accurately reproduces the text of the authority.",
+      "include": "always",
+      "numbered": false,
+      "locked": true
+    },
+    {
+      "slug": "on-court-factum-b011",
+      "kind": "paragraph",
+      "text": "ALL OF WHICH IS RESPECTFULLY SUBMITTED.",
+      "include": "always",
+      "numbered": false,
+      "locked": true
+    }
+  ]
+}

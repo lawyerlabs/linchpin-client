@@ -4,34 +4,19 @@ package adminui
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
-	"flag"
 	"io"
-	"math/big"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/adminui/internal/providerconn"
 )
-
-var nativeActivityProbe = flag.String("native-activity-probe", "", "absolute path to the optional Rust synthetic TLS probe")
 
 type fixtureReadGrant struct {
 	actor   AIActor
@@ -177,9 +162,6 @@ func TestSharedAIReadsEnforcePermissionsAcrossRestart(t *testing.T) {
 	if body := call(emptyServer, http.MethodGet, SharedProvidersPath, "provider-reader", http.StatusOK); strings.TrimSpace(body) != `{"providers":[]}` {
 		t.Fatal("an empty provider installation must return an empty array")
 	}
-	if *nativeActivityProbe != "" {
-		runNativeAIProbeTLS(t, empty, "providers-empty")
-	}
 	emptyServer.Close()
 	if err := empty.Close(); err != nil {
 		t.Fatal(err)
@@ -231,9 +213,6 @@ func TestSharedAIReadsEnforcePermissionsAcrossRestart(t *testing.T) {
 	auth.omitAdmit = false
 	auth.mu.Unlock()
 	before := read(originalServer)
-	if *nativeActivityProbe != "" {
-		checkNativeActivityTLS(t, first)
-	}
 	originalServer.Close()
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
@@ -254,113 +233,4 @@ func TestSharedAIReadsEnforcePermissionsAcrossRestart(t *testing.T) {
 	auth.mu.Unlock()
 	call(server, http.MethodGet, SharedActivityPath, "authorized", http.StatusForbidden)
 	call(server, http.MethodGet, SharedProvidersPath, "provider-reader", http.StatusForbidden)
-}
-
-func checkNativeActivityTLS(t *testing.T, handler http.Handler) {
-	t.Helper()
-	var redirectFollowed atomic.Bool
-	faults := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/unexpected-redirect" {
-			redirectFollowed.Store(true)
-			http.NotFound(w, r)
-			return
-		}
-		switch r.Header.Get("Authorization") {
-		case "Bearer test-redirect":
-			http.Redirect(w, r, "/unexpected-redirect", http.StatusTemporaryRedirect)
-		case "Bearer test-invalid-response":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"events":[],"secret":"synthetic"}`)
-		case "Bearer test-too-large":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"events":[]}`+strings.Repeat(" ", 512*1024))
-		case "Bearer test-unavailable":
-			http.Error(w, "synthetic failure", http.StatusServiceUnavailable)
-		default:
-			handler.ServeHTTP(w, r)
-		}
-	})
-	runNativeAIProbeTLS(t, faults, "trusted", "untrusted")
-	if redirectFollowed.Load() {
-		t.Fatal("native activity probe followed a redirect")
-	}
-}
-
-func runNativeAIProbeTLS(t *testing.T, handler http.Handler, scenarios ...string) {
-	t.Helper()
-	if !filepath.IsAbs(*nativeActivityProbe) {
-		t.Fatal("native AI probe must be an absolute path")
-	}
-	server := httptest.NewUnstartedServer(handler)
-	cert, ca := nativeProbeCertificates(t)
-	server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
-	server.StartTLS()
-	defer server.Close()
-
-	dir := t.TempDir()
-	emptyCertDir := filepath.Join(dir, "empty-cert-directory")
-	if err := os.Mkdir(emptyCertDir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	root := filepath.Join(dir, "fixture.pem")
-	if err := os.WriteFile(root, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca}), 0600); err != nil {
-		t.Fatal(err)
-	}
-	empty := filepath.Join(dir, "untrusted.pem")
-	if err := os.WriteFile(empty, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	for _, scenario := range scenarios {
-		certFile := root
-		if scenario == "untrusted" {
-			certFile = empty
-		}
-		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-		probe := exec.CommandContext(ctx, *nativeActivityProbe, server.URL, scenario)
-		probe.Env = []string{
-			"SSL_CERT_FILE=" + certFile,
-			"SSL_CERT_DIR=" + emptyCertDir,
-			"HTTPS_PROXY=http://127.0.0.1:1",
-		}
-		out, err := probe.CombinedOutput()
-		cancel()
-		if err != nil {
-			t.Fatalf("native AI probe (%s) failed: %v: %s", scenario, err, out)
-		}
-	}
-}
-
-// Use a separate ephemeral CA and leaf: the default httptest certificate
-// doubles as a CA, which strict native verifiers can reject as a TLS leaf.
-func nativeProbeCertificates(t *testing.T) (tls.Certificate, []byte) {
-	t.Helper()
-	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	ca := &x509.Certificate{
-		SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
-		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
-	}
-	// The issuer needs a non-empty subject for native path building.
-	ca.Subject.CommonName = "Synthetic Linchpin test CA"
-	caDER, err := x509.CreateCertificate(rand.Reader, ca, ca, caKey.Public(), caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaf := &x509.Certificate{
-		SerialNumber: big.NewInt(2), NotBefore: ca.NotBefore, NotAfter: ca.NotAfter,
-		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
-		KeyUsage:    x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	leafDER, err := x509.CreateCertificate(rand.Reader, leaf, ca, leafKey.Public(), caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tls.Certificate{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}, caDER
 }

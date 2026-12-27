@@ -14,6 +14,11 @@ and [ADR 0013](0013-auth-service-admission.md). Departs from Craft rule 11
 
 **Current reading:** The context below records the original baseline. [ADR 0015](0015-firm-container-stack.md) refines the network topology and moves the Sign staff check to staff-web in firm mode. For current operation policy, see the [staff operation contract](../../../linchpin/contracts/firm-apps/staff-operations.md) and [ADR index](INDEX.md).
 
+**Draft amendment (lawyerlabs/linchpin-ops#80):** Accepted by the operator on 2026-12-22. See [ADR 0026](0026-draft-app-plugin.md) decision 9 for the editor page exception to decision 5, and decision 10 for the browser storage rule.
+
+**Amended (2026-12-24):** [ADR 0028](0028-browser-only-staff-app.md) removes the desktop apps, so the consequence
+"Desktop apps keep their native flows" no longer applies.
+
 ## Context
 
 Epic #273 asks for one installable PWA in which staff sign in once and
@@ -32,6 +37,9 @@ online-first operation. Evidence below is from `linchpin-apps-dev` at
   audience-bound delegated token and check it through
   `/internal/v1/admission/check` (ADR 0013). Only native clients can get a
   delegated token (`POST /native/delegate`).
+
+  **Note (2026-12-26):** [ADR 0028](0028-browser-only-staff-app.md) removed this path.
+
 - Auth admission policy v1 admits only active firm administrators
   (`services/auth/src/store/admission.rs:434`).
 - Signing authenticates every caller with one shared
@@ -55,6 +63,9 @@ online-first operation. Evidence below is from `linchpin-apps-dev` at
    and accepts only tailnet peers. Path mounts (`--set-path`) form an
    explicit allowlist, each forwarding to a loopback service:
    - Auth browser and native paths.
+
+     **Note (2026-12-26):** The native paths are removed ([ADR 0028](0028-browser-only-staff-app.md)).
+
    - The staff web service (Decision 3) under `/app/`, including the web
      manifest and service worker.
 
@@ -169,7 +180,7 @@ online-first operation. Evidence below is from `linchpin-apps-dev` at
   shows the disconnected state; it never falls back to cached authority.
 - Revocation takes effect on the next protected request. An idle
   workspace locks when its recheck fails.
-- Desktop apps keep their native flows. The PWA does not replace them for
+- (Retired: [ADR 0028](0028-browser-only-staff-app.md).) Desktop apps keep their native flows. The PWA does not replace them for
   workflows outside the first browser release.
 - Signing and Share prerequisite changes belong to their owners and need
   their own issues.

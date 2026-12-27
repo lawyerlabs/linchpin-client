@@ -16,7 +16,7 @@ fn request(method: &str, path: &str) -> Request<Body> {
 }
 
 #[tokio::test]
-async fn staff_surface_allows_only_exact_browser_and_native_routes() {
+async fn staff_surface_allows_only_exact_browser_routes() {
     let h = harness();
     let browser = router::Browser::new(h.store, "https://auth.example.invalid".into(), "example.invalid".into(), Arc::new(FakeSink::new()))
         .unwrap()
@@ -29,9 +29,6 @@ async fn staff_surface_allows_only_exact_browser_and_native_routes() {
         ("GET", "/login?next=/app/share"),
         ("GET", "/passkeys"),
         ("GET", "/admin"),
-        ("GET", "/native/authorize"),
-        ("GET", "/native/session"),
-        ("GET", "/native/admin/users"),
         ("POST", "/login"),
         ("POST", "/login/resend"),
         ("POST", "/login/verify"),
@@ -46,12 +43,6 @@ async fn staff_surface_allows_only_exact_browser_and_native_routes() {
         ("POST", "/admin/users/enable"),
         ("POST", "/admin/recovery"),
         ("POST", "/admin/policy"),
-        ("POST", "/devices/revoke"),
-        ("POST", "/native/authorize"),
-        ("POST", "/native/exchange"),
-        ("POST", "/native/refresh"),
-        ("POST", "/native/revoke"),
-        ("POST", "/native/delegate"),
     ] {
         let a = staff.clone().oneshot(request(method, path)).await.unwrap();
         let b = private.clone().oneshot(request(method, path)).await.unwrap();
@@ -67,10 +58,18 @@ async fn staff_surface_allows_only_exact_browser_and_native_routes() {
     }
     for (method, path) in [
         ("POST", "/login/extra"),
-        ("GET", "/native/delegate"),
         ("PUT", "/login"),
         ("POST", "/internal/v1/admission/check/"),
-        ("POST", "/native%2Fdelegate"),
+        // The desktop sign-in is gone (ADR 0028).
+        ("GET", "/native/authorize"),
+        ("GET", "/native/session"),
+        ("GET", "/native/admin/users"),
+        ("POST", "/native/authorize"),
+        ("POST", "/native/exchange"),
+        ("POST", "/native/refresh"),
+        ("POST", "/native/revoke"),
+        ("POST", "/native/delegate"),
+        ("POST", "/devices/revoke"),
     ] {
         let response = staff.clone().oneshot(request(method, path)).await.unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");

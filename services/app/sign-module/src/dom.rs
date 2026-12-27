@@ -116,6 +116,8 @@ struct Page {
     field_delete: HtmlButtonElement,
     doc: Document,
     open: RefCell<Option<Open>>,
+    /// The open PDF and its fields while a chosen file is opened to replace them.
+    kept: RefCell<Option<(Open, Vec<PlacedField>)>>,
     state: RefCell<State>,
     /// Incremented each time `show()` starts; lets a concurrent show() detect staleness.
     render_gen: Cell<u32>,
@@ -148,6 +150,12 @@ fn listen(target: &EventTarget, event: &str, f: impl FnMut(Event) + 'static) -> 
     target.add_event_listener_with_callback(event, cb.as_ref().unchecked_ref())?;
     cb.forget();
     Ok(())
+}
+
+/// The page index of the page button that a delegated click hit.
+fn clicked_page(event: &Event) -> Option<usize> {
+    let target = event.target()?.dyn_into::<Element>().ok()?;
+    target.closest("button[data-page]").ok()??.get_attribute("data-page")?.parse().ok()
 }
 
 fn listen_key(target: &EventTarget, event: &str, f: impl FnMut(KeyboardEvent) + 'static) -> Result<(), JsValue> {
@@ -267,13 +275,7 @@ pub fn start() -> Result<(), JsValue> {
     listen(&page.thumb_next, "click", move |_| p.step(1))?;
     let p = page.clone();
     listen(&page.page_list, "click", move |event| {
-        let index = event
-            .target()
-            .and_then(|t| t.dyn_into::<Element>().ok())
-            .and_then(|e| e.closest("button[data-page]").ok().flatten())
-            .and_then(|e| e.get_attribute("data-page"))
-            .and_then(|s| s.parse::<usize>().ok());
-        if let Some(index) = index {
+        if let Some(index) = clicked_page(&event) {
             p.select_page(index);
         }
     })?;
@@ -281,13 +283,7 @@ pub fn start() -> Result<(), JsValue> {
     // Page-number buttons in the viewer toolbar (delegated).
     let p = page.clone();
     listen(&page.page_numbers, "click", move |event| {
-        let index = event
-            .target()
-            .and_then(|t| t.dyn_into::<Element>().ok())
-            .and_then(|e| e.closest("button[data-page]").ok().flatten())
-            .and_then(|e| e.get_attribute("data-page"))
-            .and_then(|s| s.parse::<usize>().ok());
-        if let Some(index) = index {
+        if let Some(index) = clicked_page(&event) {
             p.select_page(index);
         }
     })?;
@@ -458,6 +454,7 @@ impl Page {
             field_add: by(&doc, "sign-field-add")?,
             field_delete: by(&doc, "sign-field-delete")?,
             open: RefCell::new(None),
+            kept: RefCell::new(None),
             state: RefCell::new(State::new()),
             render_gen: Cell::new(0),
             signed_out: Cell::new(false),
@@ -478,16 +475,47 @@ impl Page {
 
     // ── File choose ───────────────────────────────────────────────────────────
 
-    async fn choose(&self) {
+    /// The newly chosen file, if it is to replace the open PDF. Placed fields belong to the open
+    /// PDF and go with it, so ask first. In every other case the open PDF stays.
+    fn accept_choice(&self) -> Option<web_sys::File> {
+        let file = self.file.files().and_then(|f| f.get(0))?;
+        if file.size() > render::MAX_PDF_BYTES as f64 {
+            self.not_replaced(&RenderError::TooLarge.to_string());
+            return None;
+        }
+        let question = match self.state.borrow().fields.len() {
+            0 => return Some(file),
+            1 => "Replacing the PDF removes the field you placed. Replace it?".to_owned(),
+            n => format!("Replacing the PDF removes the {n} fields you placed. Replace it?"),
+        };
+        if web_sys::window().and_then(|w| w.confirm_with_message(&question).ok()).unwrap_or(false) {
+            return Some(file);
+        }
+        self.file.set_value("");
+        self.say("The PDF was not replaced.");
+        None
+    }
+
+    fn not_replaced(&self, reason: &str) {
+        self.outcome("failed");
+        self.file.set_value("");
+        if self.open.borrow().is_some() {
+            self.say(&format!("{reason} The PDF you had open was not replaced."));
+        } else {
+            self.say(reason);
+        }
+    }
+
+    async fn choose(&self, file: web_sys::File) {
         let token = self.render_gen.get().wrapping_add(1);
         self.render_gen.set(token);
-        worker_reset();
-        *self.open.borrow_mut() = None;
-        {
-            let mut st = self.state.borrow_mut();
-            st.fields.clear();
-            st.selected = None;
+        // The worker holds one document. Keep the open one here until the new one opens. A newer
+        // choice that supersedes this one finds it still kept.
+        if let Some(open) = self.open.borrow_mut().take() {
+            let fields = std::mem::take(&mut self.state.borrow_mut().fields);
+            *self.kept.borrow_mut() = Some((open, fields));
         }
+        self.state.borrow_mut().selected = None;
         // Field counts on the recipient cards drop to zero with the fields.
         self.rebuild_recip_list();
         self.clear_overlay();
@@ -495,21 +523,13 @@ impl Page {
         let _ = self.viewer.remove_attribute("data-outcome");
         self.clear_thumbnail();
         self.field_delete.set_disabled(true);
-        let Some(file) = self.file.files().and_then(|f| f.get(0)) else { return self.outcome("failed") };
-        if file.size() > render::MAX_PDF_BYTES as f64 {
-            self.outcome("failed");
-            return self.say(&RenderError::TooLarge.to_string());
-        }
         self.say("Opening the PDF\u{2026}");
         let read = JsFuture::from(file.array_buffer()).await;
         // A newer choose() (or file change) started while reading: discard this result.
         if self.render_gen.get() != token {
             return;
         }
-        let Ok(buffer) = read else {
-            self.outcome("failed");
-            return self.say(&RenderError::Unreadable.to_string());
-        };
+        let Ok(buffer) = read else { return self.restore_kept(RenderError::Unreadable).await };
         let bytes = std::sync::Arc::new(js_sys::Uint8Array::new(&buffer).to_vec());
         yield_once().await;
         if self.render_gen.get() != token {
@@ -521,15 +541,34 @@ impl Page {
         }
         match opened {
             Ok(pages) => {
+                *self.kept.borrow_mut() = None;
                 *self.open.borrow_mut() = Some(Open { index: 0, page_count: pages, bytes });
                 self.default_title(&file.name());
                 self.show().await;
             }
-            Err(e) => {
-                self.outcome("failed");
-                self.say(&e.to_string());
+            Err(e) => self.restore_kept(e).await,
+        }
+    }
+
+    /// Puts back the PDF and fields that the chosen file did not replace.
+    async fn restore_kept(&self, error: RenderError) {
+        let token = self.render_gen.get();
+        let kept = self.kept.borrow().as_ref().map(|(open, _)| open.bytes.clone());
+        if let Some(bytes) = kept {
+            let reopened = worker_open(js_sys::Uint8Array::from(bytes.as_slice())).await;
+            if self.render_gen.get() != token {
+                return;
+            }
+            let kept = self.kept.borrow_mut().take();
+            if let (Ok(_), Some((open, fields))) = (reopened, kept) {
+                *self.open.borrow_mut() = Some(open);
+                self.state.borrow_mut().fields = fields;
+                self.rebuild_recip_list();
+                self.rebuild_overlay();
+                self.show().await;
             }
         }
+        self.not_replaced(&error.to_string());
     }
 
     /// Marks each render attempt on `#sign-viewer` as `painted` or `failed`, so the
@@ -1172,6 +1211,7 @@ impl Page {
         let _ = el.set_attribute("aria-pressed", "false");
         let (text, label) = Self::field_labels(&st, f);
         let _ = el.set_attribute("aria-label", &label);
+        let _ = el.set_attribute("title", &text);
         let (x, y, w, h) = f.canonical();
         set_field_style(&el, x, y, w, h);
         el.set_text_content(Some(&text));
@@ -1370,6 +1410,7 @@ impl Page {
         if let Ok(el) = el.dyn_into::<HtmlElement>() {
             set_field_style(&el, x, y, w, h);
             let _ = el.set_attribute("aria-label", &label);
+            let _ = el.set_attribute("title", &kind);
             el.set_text_content(Some(&kind));
         }
     }

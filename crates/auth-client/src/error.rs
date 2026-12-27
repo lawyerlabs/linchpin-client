@@ -21,27 +21,15 @@ pub enum Error {
     /// The change would leave no active administrator.
     LastActiveAdmin,
     /// The change conflicts with current state; the code is the server's fixed reason
-    /// (`email_in_use`, `staff_limit_reached`).
+    /// (`email_in_use`, `staff_limit_reached`, `draft_link_limit_reached`).
     Conflict(&'static str),
     DeviceRevoked,
     Expired,
     /// Server answered but is temporarily unavailable.
     Unavailable,
-    /// The browser returned a callback that does not belong to this flow.
-    InvalidCallback,
-    TimedOut,
-    Cancelled,
-    /// OS-protected storage is absent, locked, not persistent or failed. Never a plaintext fallback.
-    StorageUnavailable(&'static str),
-    NotSignedIn,
-    CleanupIncomplete,
     /// Unexpected or malformed server answer, including any redirect.
     Protocol,
-    /// The system browser could not be started.
-    Browser,
-    /// This platform is not qualified for native sign-in.
-    Unsupported,
-    /// Local OS facility (randomness, loopback socket, lock file) failed.
+    /// Local OS facility (randomness, clock) failed.
     Platform,
 }
 
@@ -60,15 +48,7 @@ impl fmt::Display for Error {
             Self::DeviceRevoked => "This device was signed out remotely.",
             Self::Expired => "Sign-in expired. Sign in again.",
             Self::Unavailable => "Server temporarily unavailable.",
-            Self::InvalidCallback => "The browser returned an invalid sign-in response.",
-            Self::TimedOut => "Sign-in timed out.",
-            Self::Cancelled => "Sign-in cancelled.",
-            Self::StorageUnavailable(why) => return write!(f, "Protected credential storage unavailable: {why}."),
-            Self::NotSignedIn => "Not signed in.",
-            Self::CleanupIncomplete => "Sign-in did not finish. A server device may remain; ask an administrator to revoke it.",
             Self::Protocol => "Unexpected server response.",
-            Self::Browser => "The system browser could not be opened.",
-            Self::Unsupported => "Sign-in is not supported on this platform. Linux only.",
             Self::Platform => "A local system facility failed.",
         };
         f.write_str(text)

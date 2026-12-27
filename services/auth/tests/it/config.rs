@@ -75,6 +75,18 @@ fn accepts_the_documented_configuration() {
 }
 
 #[test]
+fn staff_proxy_needs_the_staff_listener_and_a_known_name() {
+    let on = serde_json::json!({"staff_bind_address": "127.0.0.1:8081", "staff_proxy": "tailscale_serve"});
+    assert!(run_with(on, false).unwrap().config.staff_proxy.is_some());
+    assert!(run_with(serde_json::json!({}), false).unwrap().config.staff_proxy.is_none());
+    for patch in
+        [serde_json::json!({"staff_proxy": "tailscale_serve"}), serde_json::json!({"staff_bind_address": "127.0.0.1:8081", "staff_proxy": "nginx"})]
+    {
+        assert!(run_with(patch.clone(), true).is_err(), "accepted {patch}");
+    }
+}
+
+#[test]
 fn staff_listener_is_opt_in_and_requires_distinct_loopback_binds() {
     assert!(run_with(serde_json::json!({}), false).unwrap().staff_bind.is_none());
     let valid = run_with(serde_json::json!({"staff_bind_address": "127.0.0.1:8081"}), false).unwrap();
@@ -348,4 +360,26 @@ fn error_messages_never_echo_operator_input() {
     assert!(!error.to_string().contains(secret), "Display echoed operator input");
     let malformed = Config::from_json(&format!("{{\"x\": \"{secret}\"}}")).unwrap_err();
     assert!(!malformed.to_string().contains(secret), "Display echoed operator input");
+}
+
+#[test]
+fn email_can_be_turned_off_only_with_the_exact_word() {
+    assert!(run_with(serde_json::json!({ "email_delivery": "disabled" }), false).is_ok());
+    // An omitted field is covered with the other required fields; a value that
+    // could come from a mistake must not turn mail off.
+    for value in [serde_json::json!(null), serde_json::json!(false), serde_json::json!(""), serde_json::json!("off"), serde_json::json!({})] {
+        expect_malformed(run_with(serde_json::json!({ "email_delivery": value }), false));
+    }
+}
+
+#[test]
+fn mail_file_replaces_email_delivery_and_never_joins_it() {
+    let mut value = base_value();
+    value.as_object_mut().unwrap().remove("email_delivery");
+    value["mail_file"] = "/var/lib/linchpin/mail/mail.json".into();
+    // Validation reads no file: the setting is read when the service starts.
+    assert!(run_raw(&value.to_string(), false).is_ok());
+    value["email_delivery"] = "disabled".into();
+    expect_invalid(run_raw(&value.to_string(), false), "set email_delivery or mail_file, not both");
+    expect_malformed(run_with(serde_json::json!({ "mail_file": null }), false));
 }

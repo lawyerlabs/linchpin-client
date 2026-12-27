@@ -1,13 +1,19 @@
 # Plan: one Linchpin application and admin console
 
+**Note (2026-12-26):** The parity table and ticket T7 are older than [ADR 0028](../adr/linchpin/0028-browser-only-staff-app.md).
+`apps/admin` and `crates/linchpin-workspace` are removed. Do not keep or restore them.
+The mail page exists (`/app/admin/email`).
+
 Delivers [ADR 0023](../adr/linchpin/0023-single-admin-console.md). Each
 ticket is one PR from `origin/dev` to `dev`. Do not start a ticket before its
 dependencies merge.
 
 ## Parity
 
-Native Admin capability and where it goes. Delete `apps/admin` (T7) only
-when every row has an application home.
+Native Admin capability and where it goes. [ADR 0028](../adr/linchpin/0028-browser-only-staff-app.md)
+removed `apps/admin` on 2026-12-24, before every row had an application home. The
+open rows showed synthetic or unavailable states in native Admin, so no working
+task was lost. They stay open here.
 
 | Native Admin capability | Browser application today | Ticket |
 |---|---|---|
@@ -133,6 +139,8 @@ when every row has an application home.
   confirmation.
 
 ### T7: Retire native Admin
+
+**Done by ADR 0028**, without waiting for the dependencies below.
 
 - **Depends on:** T2, T4, T6 merged. The parity table has no open row.
   **Irreversible:** operator approval before merge.

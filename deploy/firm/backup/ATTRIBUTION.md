@@ -1,6 +1,6 @@
 # Dependencies
 
-The isolated fixture experiment uses these unmodified Go modules; all are
+The fixture experiment and `stackbackup` use these unmodified Go modules; all are
 BSD-3-Clause, on the Craft licence allowlist. The Go standard library is part
 of the Go toolchain and is not vendored here. Source and notices:
 

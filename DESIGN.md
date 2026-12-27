@@ -1,6 +1,9 @@
 # Linchpin native UI design
 
-The native workspace guidance below applies to the existing desktop apps.
+Staff use only the browser application
+([ADR 0028](docs/adr/linchpin/0028-browser-only-staff-app.md)). The native Sign,
+Share and Admin apps are removed. The native guidance below is a historical
+record; it applies now only to the Firm Setup window.
 The staff PWA uses the browser presentation and accessibility decisions in
 [ADR 0014](docs/adr/linchpin/0014-staff-browser-access.md). See the
 [ADR index](docs/adr/linchpin/INDEX.md) for cross-product scope.
@@ -9,12 +12,106 @@ The staff PWA uses the browser presentation and accessibility decisions in
 
 The [Linchpin browser application workspace specification](linchpin/docs/staff-web-workspace.md)
 governs browser workspace behavior. Use the
-[approved Linchpin browser application prototype](linchpin/plans/prototypes/current/staff-web-workspace.html)
-for visual comparison. The native Geist reference below retains its desktop scope.
+[Linchpin browser application prototype](linchpin/plans/prototypes/current/staff-web-workspace.html)
+to compare typography, spacing and colour. It is historical for layout. The native Geist reference below retains its desktop scope.
 
-## Current authoritative workspace direction
+### Panel placement
 
-The owner approved the [Geist workspace concept](linchpin/plans/prototypes/current/linchpin-workspace-geist.html), with icon-only destinations on both supporting panes. This is the current visual authority for the next shared native Sign/Admin refinement. It combines Linchpin sidebar organization, Unified document composition and distilled framing.
+The staff PWA has four regions. Each region answers one question.
+
+| Region | Question | Collapsible |
+| --- | --- | --- |
+| Rail | Where am I going? | Yes, to app icons with short names |
+| Left panel | How is this task set up? | Yes |
+| Workspace | Which item, or the open item | No |
+| Right panel | What can I do with the open item? | Yes |
+
+Left and right mean logical Start and End. This rule applies to every staff PWA
+app and to Settings. Where the prototype places an item differently, this rule
+takes precedence. It is a design target and does not claim that the current apps
+conform.
+
+#### Two states
+
+| State | Rail | Left panel | Workspace | Right panel |
+| --- | --- | --- | --- | --- |
+| **List:** the user looks for an item | Open | None | Table with sort and filter | None |
+| **Item:** the user works on an item | Closed | Task setup | The document or form | Tools for the open item |
+
+The rail starts open for lists and closed for items. If the user changes it,
+keep that choice for the session.
+
+#### Where an item goes
+
+Ask these questions in order. Stop at the first yes.
+
+1. Does it take the user to different work, such as another app, an area, a
+   saved view, drafts, sent items or records? Put it in the rail.
+2. Does it choose what the workspace shows inside the open task, such as a page,
+   file or section? Put it on the left.
+3. Would it stay the same if the user opened another item in this task, such as
+   recipients, a message or an expiry date? Put it on the left.
+4. Does it describe or change the open item or the selection? Put it on the
+   right.
+5. Is it a personal or firm-wide default? Put it in Settings.
+
+#### Rail
+
+- The open rail shows names. The active app's areas and views sit below its
+  name. Other apps stay closed.
+- The closed rail shows each app with an icon and a short visible name. The open
+  app's areas and views are below it as text, one click away. Do not give them
+  icons. Settings places show only in the open rail, because the Settings page
+  lists them. The phone bar shows apps only.
+- Home is first, and app-wide Search is directly below it. Settings and Profile
+  are at the bottom.
+- The rail holds destinations, not actions.
+
+#### Apps
+
+| App | Rail, below the app name | Left: the task | Workspace: the item | Right: the open item |
+| --- | --- | --- | --- | --- |
+| Sign | New request, Drafts, Filed records | Tabs: Request (title, message, recipients, order) and Document (pages) | PDF | Field type, assigned recipient, selected field |
+| Share | New share, Sent | Tabs: Share setup (message, recipients or link audience, link settings) and Files | File preview | None |
+| Draft (proposed) | Documents | Documents in the task, and the details they share: court file, parties, lawyer | Editor | Details for this document, such as the deponent |
+| Capture | Transcripts | None | Transcript with playback | Record is an app-wide tool, with its consent |
+| Settings | Sections | None | Form | None |
+| Bookkeeping (example of a larger app) | Areas, with saved views below each | None | Bill or invoice | Fields and files |
+
+#### Supporting rules
+
+- **Lists are for finding work.** Each row shows a readable name, state and date.
+  Never use an internal ID as the name. Design and test lists with 200 items.
+- **Review is a step, not a tab.** The workspace shows exactly what will go out.
+  The panels stay visible and read-only. The final send or publish action is in
+  the workspace header. A change to what will go out still invalidates the
+  review. Each send needs its own review; there is no bulk send.
+- **The workspace header has one main action.** Other actions look secondary.
+- **The right strip has two groups.** App-wide tools, such as Record and later the
+  Assistant, are above the separator and stay the same everywhere. Tools for the
+  open task or document, such as Fields, are below it. Show a tool only when it
+  works.
+- **No content means no panel.** Do not fill a side for symmetry.
+- **A collapsed side panel leaves an icon strip.** Each icon opens its tab. The
+  [staff workspace prototype](linchpin/plans/prototypes/current/staff-web-workspace.html)
+  shows both strips.
+- **Unfinished work is never hidden, reopened or cleared by surprise.** When it is
+  out of view, the rail marks its app and Home lists it under Continue. A command
+  that starts new work asks first: continue the named item, or start new. A page
+  that cannot open an item says so and does not show an empty form in its place.
+- **Each item has one home.** Another panel can show its value, but not a second
+  control for it.
+- **The left panel has at most two tabs:** one for setup, and one for pages,
+  files or documents.
+
+[ADR 0026](docs/adr/linchpin/0026-draft-app-plugin.md) puts all of a document's
+fields in Draft's right panel. It governs Draft until an amendment is approved.
+
+## Historical implementation plan and evidence
+
+### Earlier native workspace direction
+
+The owner approved the [Geist workspace concept](linchpin/plans/prototypes/current/linchpin-workspace-geist.html), with icon-only destinations on both supporting panes. It was the visual authority for the native Sign/Admin apps, which are now removed. It combines Linchpin sidebar organization, Unified document composition and distilled framing.
 
 Use three primary regions with local headers: Start context/navigation, centre work and End contextual tools. The centre header owns active-item identity, state and relevant quick/task actions; **there is no full-width application toolbar**. Start has identity, workspace/search access and a bottom-anchored settings/account area, exposed only where real capabilities exist. Both side panes may remain open, resize and collapse independently; remember layout by app/task type, constrained to the current window. Geist is the selected interface face; native font packaging remains a separate implementation requirement.
 
@@ -22,9 +119,9 @@ The [design brief](linchpin/docs/ui-foundation/workspace-design-brief.md) record
 
 The [prototype archive](linchpin/plans/prototypes/archive/README.md), including both Sign studies, is historical evidence only. Where older sections below call a prototype current or approved, those descriptions belong to that historical checkpoint and do not override this section. Written product/safety rules and existing app document ownership remain in force. Existing Word native chrome is not replaced by this Sign/Admin composition.
 
-## Historical implementation plan and evidence
+### Earlier plan
 
-The remaining sections retain the earlier implementation plan and its evidence. Their visual-source and composition directions are superseded by the current authoritative section above; product safety and native acceptance obligations still apply.
+The remaining sections retain the earlier implementation plan and its evidence. Their visual-source and composition directions are superseded by the earlier native workspace direction above; product safety and native acceptance obligations still apply.
 
 This document records the owner-agreed correction plan for the shared Linchpin UI foundation. The current Sign and separate PDF frontend demonstrate Craft integration and bounded functional behavior. **Visual conformance to the selected layout and approved product journeys remains open.** Passing compilation, tests or accessibility-tree checks alone does not establish design acceptance.
 
@@ -114,6 +211,8 @@ Direct Craft consumption is the current implementation choice. Revisit it after 
 Any shared crate owns only proven presentation configuration/composition. Sign retains recipients, fields, review and local-draft policy. PDF retains its frontend/backend boundary and document/edit/save ownership. No application crate becomes another application's dependency; no document or recovery framework is introduced through styling.
 
 ## Safety boundaries
+
+This section records the native Sign app. Current note (2026-12-26): browser Sign shows the PDF pages and sends only after an explicit Send. Placement accuracy is still not verified.
 
 - Preserve local-only preparation and zero upload/provider calls before a future explicit Send. Send remains disabled in the present local-preparation build.
 - Preserve model-owned autosave, failed-save close protection, retry, explicit Resume/Discard, recovery guidance and review invalidation.

@@ -23,7 +23,6 @@ Linchpin is and how to build it, start with the [root README](../README.md).
 
 ## Evidence folders
 
-- `apps/sign/evidence/`
 - `linchpin/docs/ui-foundation/evidence/`
 
 ## Note on these records

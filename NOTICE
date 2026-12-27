@@ -276,16 +276,16 @@ workspace in linchpin/plans/prototypes/; the inventory records earlier Sign v2 i
 Craft configuration were authored for this implementation. No third-party code,
 font, artwork or prototype application runtime is included in these assets.
 
-Linchpin Sign uses the existing Craft embedded Inter Regular and SemiBold interface
+Linchpin Firm Setup uses the existing Craft embedded Inter Regular and SemiBold interface
 stack (craft-libs 21804e1e7e523b7d17d6ad6b80d401eee3e14320,
 crates/ui-contract/fonts/inter). Copyright (c) 2016 The Inter Project Authors
 (https://github.com/rsms/inter). Licensed under the SIL Open Font License 1.1;
 see assets/fonts/OFL-Inter.txt and the pinned upstream fonts/inter/OFL.txt.
-No font file is newly copied into the Sign application.
+No Inter font file is copied into this repository.
 
-Linchpin Sign native PDF preview
---------------------------------
-The native preview links craft-pdf and its raster dependencies from the existing
+Linchpin Sign PDF preview
+-------------------------
+The browser preview links craft-pdf and its raster dependencies from the existing
 Craft revision and crates.io releases pinned in Cargo.lock. Package versions,
 original release sources and licence expressions are recorded in
 `docs/dependencies/sign-preview.md`; their upstream copyright and licence notices
@@ -308,29 +308,26 @@ Fonts remain in an ignored preview cache, not embedded in an application.
 Geist interface fonts (committed):
 Copyright 2026 The Geist Project Authors (https://github.com/vercel/geist-font).
 SIL Open Font License 1.1; unmodified fonts from commit d07fbc10040381664adb11ca590ba9402ee1914c.
-See crates/linchpin-theme/licences/OFL-Geist.txt and LICENSE-Geist.txt.
-The TTF files are embedded in native apps and the WOFF2 files are served by Linchpin browser application.
-Release packaging must include the notices in crates/linchpin-theme/licences/.
+See assets/fonts/OFL-Geist.txt and assets/fonts/LICENSE-Geist.txt.
+The TTF files are embedded in Firm Setup and the WOFF2 files are served by Linchpin browser application.
+Release packaging must include both notices.
 
 Linchpin Sign development submission dependencies
 -----------------------------------------------
-The native loopback client uses unmodified ureq, base64, getrandom and zeroize
+The Sign request path uses unmodified ureq, base64, getrandom and zeroize
 crate releases already pinned in Cargo.lock, under their MIT OR Apache-2.0
 licence options. Exact versions and original-source licence expressions are
 recorded in docs/dependencies/sign-submission.md. Their upstream copyright and
 licence notices remain applicable; no provider source or asset is copied.
 
-Linchpin native staff identity
------------------------------
-The native identity client and Auth device protocol use unmodified zbus 5.19.0
-(MIT), ureq 3.5.0 (MIT OR Apache-2.0), subtle 2.6.1 (BSD-3-Clause), aes-gcm 0.11.1
+Linchpin staff identity
+-----------------------
+The Auth client and the Auth server use unmodified ureq 3.5.0 (MIT OR Apache-2.0), subtle 2.6.1 (BSD-3-Clause), aes-gcm 0.11.1
 (Apache-2.0 OR MIT), hkdf 0.13.0, base64 0.23.1 and url 2.5.8 (MIT OR Apache-2.0).
 Their original copyright and licence notices remain applicable. The locked Linux
 normal/build graph and source releases are recorded in
 `docs/dependencies/auth-native.json`; distribution packaging must retain the
-upstream notices. No third-party source or credentials are copied into this
-change. Linux protected storage communicates with the operator's existing Secret
-Service over its standard D-Bus interface; no keyring implementation is vendored.
+upstream notices. No third-party source or credentials are copied.
 
 Linchpin Share recipient-link QR code
 -------------------------------------

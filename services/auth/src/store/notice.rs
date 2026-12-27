@@ -38,8 +38,6 @@ pub struct NoticeRecord {
     pub event: String,
     /// When the notice was queued: the time the message names.
     pub created_at: i64,
-    /// The member-chosen device name for `new_device` notices.
-    pub device_label: Option<String>,
 }
 
 /// What one worker pass did.
@@ -59,13 +57,13 @@ impl Store {
         }
         let now = self.clock.now();
         let mut stmt = self.conn.prepare(
-            "SELECT n.id, u.email, n.event, n.created_at, n.device_label \
+            "SELECT n.id, u.email, n.event, n.created_at \
              FROM notices n JOIN users u ON u.id = n.user_id \
              WHERE n.delivered = 0 AND n.deliver_after <= ?1 \
              ORDER BY n.deliver_after, n.id LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![now, limit], |row| {
-            Ok(NoticeRecord { id: row.get(0)?, recipient: row.get(1)?, event: row.get(2)?, created_at: row.get(3)?, device_label: row.get(4)? })
+            Ok(NoticeRecord { id: row.get(0)?, recipient: row.get(1)?, event: row.get(2)?, created_at: row.get(3)? })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(AuthError::from)
     }
@@ -128,18 +126,19 @@ impl NoticeWorker {
     /// outside any transaction and then marked in its own transaction. A send
     /// failure is a marked outcome, never a failed pass; only a store error
     /// aborts the pass with `Err`.
+    ///
+    /// While mail is off nothing is sent or marked: notices stay queued and go
+    /// out once it is on.
     pub fn run_due(&mut self) -> Result<DeliveryReport, AuthError> {
+        if !self.transport.is_on() {
+            return Ok(DeliveryReport::default());
+        }
         let due = self.store.due_notices(NOTICE_BATCH)?;
         let mut report = DeliveryReport::default();
         for notice in due {
             let outcome = match notice.event.as_str() {
                 "new_session" => {
                     let message = mail::new_session_message(&notice.recipient, notice.created_at);
-                    message.and_then(|message| self.transport.deliver(&notice.recipient, &message))
-                }
-                "new_device" => {
-                    let label = notice.device_label.as_deref().unwrap_or_default();
-                    let message = mail::new_device_message(&notice.recipient, label, notice.created_at);
                     message.and_then(|message| self.transport.deliver(&notice.recipient, &message))
                 }
                 // Only fixed labels are ever written; an unknown one means a

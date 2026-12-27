@@ -1,10 +1,14 @@
 # ADR 0024: Browser Sign is the Sign path and runs the full signing lifecycle
 
-**Status:** Accepted by the operator on 2026-12-20. Not implemented. The Auth
+**Status:** Accepted by the operator on 2026-12-20. Built. The Auth
 policy change (decision 4) needs operator review before its implementation PR
-merges.
+merges. Hosted Sign qualification stays open. The
+[lifecycle specification](../../specs/sign-completion-lifecycle.md#known-gaps)
+lists the known gaps.
 
 **Date:** 2026-12-20
+
+**Amended (2026-12-26):** The guided setup's backup includes the filed records and `draft.key`, which encrypts them. Drafts stay out. This changes the backup consequence below.
 
 Builds on [ADR 0015](0015-firm-container-stack.md) decision 4 and
 [ADR 0017](0017-sign-pwa-drafts-and-recovery-ids.md). Keeps

@@ -1,5 +1,7 @@
 # Annual Sign and Share plan: implementation inventory
 
+> **Historical (2026-12-26).** This record refers to native apps, which are removed ([ADR 0028](../../docs/adr/linchpin/0028-browser-only-staff-app.md)). Staff use Linchpin in a browser.
+
 Working proposal for #245. This records the owner's 2026-12-14 direction;
 it does not change the currently enforced receipt or seat policy.
 

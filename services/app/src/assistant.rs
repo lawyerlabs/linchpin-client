@@ -17,7 +17,7 @@
 //!   by `mock:*` prefixes in the question.
 //! - `Loopback`: real runs through the `linchpin-assistant` workflow
 //!   core to a firm-hosted local model runtime via the pinned
-//!   `linchpin-local-ai` crate (loopback-only, no credentials). The
+//!   `linchpin-llm-openai` crate (loopback-only by default, no credentials). The
 //!   Go completion endpoint remains the binding-verified seam for the
 //!   OpenRouter route, where credentials must stay server-side.
 
@@ -29,7 +29,8 @@ use axum::{
 };
 use linchpin_assistant::{AnswerRequest, Answerer, ChatProvider, ProviderError, ProviderErrorKind, ProviderMessage, Source};
 use linchpin_guard::Pipeline;
-use linchpin_local_ai::{ChatMessage, ClientConfig, LocalAiClient};
+use linchpin_llm::{ClientConfig, Message, ProviderErrorKind as LlmProviderErrorKind};
+use linchpin_llm_openai::OpenAiClient;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -42,6 +43,7 @@ use linchpin_auth_client::entitlement::ModuleId;
 
 pub const POLICY_REVISION: &str = "assistant-p1";
 const TOKEN_TTL_SECS: u64 = 15 * 60;
+const MAX_SOURCE_ID_BYTES: usize = 64;
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
 const MODEL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -50,7 +52,7 @@ const MODEL_TIMEOUT: Duration = Duration::from_secs(60);
 pub enum AssistantMode {
     Disabled,
     Mock,
-    Loopback { client: Arc<LocalAiClient> },
+    Loopback { client: Arc<OpenAiClient> },
 }
 
 pub struct AssistantState {
@@ -85,10 +87,10 @@ impl AssistantState {
 
     /// Loopback mode only for a literal loopback IP base URL with a
     /// non-empty model; anything else is refused at construction,
-    /// never at request time. The `LocalAiClient` re-validates the
+    /// never at request time. The `OpenAiClient` re-validates the
     /// endpoint as a literal loopback IP over plain HTTP.
     pub fn loopback(base_url: &str, model: &str) -> Option<Arc<Self>> {
-        let client = LocalAiClient::new(base_url, model, ClientConfig { read_timeout: MODEL_TIMEOUT, ..ClientConfig::default() }).ok()?;
+        let client = OpenAiClient::new(base_url, model, ClientConfig { read_timeout: MODEL_TIMEOUT, ..ClientConfig::default() }).ok()?;
         Some(Arc::new(Self { mode: AssistantMode::Loopback { client: Arc::new(client) }, tokens: Mutex::new(HashMap::new()) }))
     }
 }
@@ -220,6 +222,20 @@ async fn assistant_entitled(state: &AppState, assistant: &AssistantState, sessio
     }
 }
 
+/// The checks both assistant endpoints start with. Returns the assistant and the signed-in user ID.
+async fn admit(state: &AppState, headers: &HeaderMap) -> Result<(Arc<AssistantState>, String), Box<Response>> {
+    let refuse = |reason| Err(Box::new(reason_response(reason)));
+    let Some(assistant) = state.assistant.clone() else { return refuse("not_entitled") };
+    if !exact_origin(headers, &state.expected_hostname) {
+        return refuse("forbidden_origin");
+    }
+    let (user_id, session) = assistant_identity(state, headers).await?;
+    if matches!(assistant.mode, AssistantMode::Disabled) || !assistant_entitled(state, &assistant, session).await {
+        return refuse("not_entitled");
+    }
+    Ok((assistant, user_id))
+}
+
 fn exact_origin(headers: &HeaderMap, host: &str) -> bool {
     let mut values = headers.get_all(header::ORIGIN).iter();
     let Some(value) = values.next() else { return false };
@@ -255,29 +271,17 @@ fn new_token() -> String {
 // ── preflight ──────────────────────────────────────────────────────────────
 
 pub async fn preflight(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let Some(assistant) = state.assistant.clone() else {
-        return reason_response("not_entitled");
-    };
-    if !exact_origin(&headers, &state.expected_hostname) {
-        return reason_response("forbidden_origin");
-    }
-    let (user_id, session) = match assistant_identity(&state, &headers).await {
-        Ok(pair) => pair,
+    let (assistant, user_id) = match admit(&state, &headers).await {
+        Ok(admitted) => admitted,
         Err(r) => return *r,
     };
-    if matches!(assistant.mode, AssistantMode::Disabled) {
-        return reason_response("not_entitled");
-    }
-    if !assistant_entitled(&state, &assistant, session).await {
-        return reason_response("not_entitled");
-    }
     let Some(value) = parse_strict(&body, &["source_ids"]) else {
         return reason_response("invalid_request");
     };
     let Some(source_ids) = string_array(value.get("source_ids")) else {
         return reason_response("invalid_request");
     };
-    if source_ids.len() > linchpin_assistant::MAX_SOURCES {
+    if source_ids.len() > linchpin_assistant::MAX_SOURCES || source_ids.iter().any(|id| id.len() > MAX_SOURCE_ID_BYTES) {
         return reason_response("invalid_request");
     }
     let mut sources = Vec::new();
@@ -304,11 +308,11 @@ pub async fn preflight(State(state): State<AppState>, headers: HeaderMap, body: 
         }
     }
     let token = new_token();
-    assistant
-        .tokens
-        .lock()
-        .unwrap()
-        .insert(token.clone(), Binding { user_id, source_ids, versions, notices: binding_notices, issued_at: now_secs() });
+    let now = now_secs();
+    let mut tokens = assistant.tokens.lock().unwrap();
+    tokens.retain(|_, binding| now.saturating_sub(binding.issued_at) <= TOKEN_TTL_SECS);
+    tokens.insert(token.clone(), Binding { user_id, source_ids, versions, notices: binding_notices, issued_at: now });
+    drop(tokens);
     json_response(
         StatusCode::OK,
         json!({
@@ -327,22 +331,10 @@ pub async fn preflight(State(state): State<AppState>, headers: HeaderMap, body: 
 // ── runs ───────────────────────────────────────────────────────────────────
 
 pub async fn runs(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let Some(assistant) = state.assistant.clone() else {
-        return reason_response("not_entitled");
-    };
-    if !exact_origin(&headers, &state.expected_hostname) {
-        return reason_response("forbidden_origin");
-    }
-    let (user_id, session) = match assistant_identity(&state, &headers).await {
-        Ok(pair) => pair,
+    let (assistant, user_id) = match admit(&state, &headers).await {
+        Ok(admitted) => admitted,
         Err(r) => return *r,
     };
-    if matches!(assistant.mode, AssistantMode::Disabled) {
-        return reason_response("not_entitled");
-    }
-    if !assistant_entitled(&state, &assistant, session).await {
-        return reason_response("not_entitled");
-    }
     let Some(value) = parse_strict(&body, &["preflight_token", "policy_revision", "source_ids", "question"]) else {
         return reason_response("invalid_request");
     };
@@ -391,7 +383,13 @@ pub async fn runs(State(state): State<AppState>, headers: HeaderMap, body: Bytes
     match &assistant.mode {
         AssistantMode::Disabled => reason_response("not_entitled"),
         AssistantMode::Mock => mock_run(question, &resolved, &binding),
-        AssistantMode::Loopback { client } => loopback_run(client, question, &resolved, &binding),
+        // The model call blocks for up to its read timeout, so it must not hold a server thread.
+        AssistantMode::Loopback { client } => {
+            let (client, question) = (client.clone(), question.to_owned());
+            tokio::task::spawn_blocking(move || loopback_run(&client, &question, &resolved, &binding))
+                .await
+                .unwrap_or_else(|_| reason_response("internal"))
+        }
     }
 }
 
@@ -449,32 +447,32 @@ fn mock_run(question: &str, sources: &[Source], binding: &Binding) -> Response {
 // ── loopback dispatch ──────────────────────────────────────────────────────
 
 struct LoopbackProvider {
-    client: Arc<LocalAiClient>,
+    client: Arc<OpenAiClient>,
 }
 
 impl ChatProvider for LoopbackProvider {
     fn complete(&self, messages: &[ProviderMessage], sink: &mut dyn FnMut(&str) -> std::ops::ControlFlow<()>) -> Result<String, ProviderError> {
-        let mapped: Vec<ChatMessage> = messages
+        let mapped: Vec<Message> = messages
             .iter()
             .map(|m| match m {
-                ProviderMessage::System(text) => ChatMessage::System(text.clone()),
-                ProviderMessage::User(text) => ChatMessage::User(text.clone()),
-                ProviderMessage::Source { id, text, .. } => ChatMessage::Tool { id: id.clone(), text: text.clone() },
+                ProviderMessage::System(text) => Message::System(text.clone()),
+                ProviderMessage::User(text) => Message::User(text.clone()),
+                ProviderMessage::Source { id, text, .. } => Message::Tool { id: id.clone(), text: text.clone() },
             })
             .collect();
         self.client.complete(&mapped, sink).map_err(|e| {
             ProviderError::new(match e.kind {
-                linchpin_local_ai::ProviderErrorKind::Unavailable => ProviderErrorKind::Unavailable,
-                linchpin_local_ai::ProviderErrorKind::BadResponse => ProviderErrorKind::BadResponse,
-                linchpin_local_ai::ProviderErrorKind::Timeout => ProviderErrorKind::Timeout,
-                linchpin_local_ai::ProviderErrorKind::TooLarge => ProviderErrorKind::TooLarge,
-                linchpin_local_ai::ProviderErrorKind::Cancelled => ProviderErrorKind::Cancelled,
+                LlmProviderErrorKind::Unavailable => ProviderErrorKind::Unavailable,
+                LlmProviderErrorKind::BadResponse => ProviderErrorKind::BadResponse,
+                LlmProviderErrorKind::Timeout => ProviderErrorKind::Timeout,
+                LlmProviderErrorKind::TooLarge => ProviderErrorKind::TooLarge,
+                LlmProviderErrorKind::Cancelled => ProviderErrorKind::Cancelled,
             })
         })
     }
 }
 
-fn loopback_run(client: &Arc<LocalAiClient>, question: &str, sources: &[Source], binding: &Binding) -> Response {
+fn loopback_run(client: &Arc<OpenAiClient>, question: &str, sources: &[Source], binding: &Binding) -> Response {
     let provider = Box::new(LoopbackProvider { client: client.clone() });
     let pipeline = Pipeline::builder().max_len(MAX_SOURCE_BYTES + linchpin_assistant::MAX_QUESTION_CHARS * 4).build();
     let answerer = Answerer::new(provider, pipeline, MAX_SOURCE_BYTES);

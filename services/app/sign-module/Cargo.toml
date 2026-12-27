@@ -22,7 +22,7 @@ base64 = { workspace = true }
 js-sys = "0.3.106"
 wasm-bindgen = "0.2.129"
 wasm-bindgen-futures = "0.4.79"
-web-sys = { version = "0.3.106", features = ["CanvasRenderingContext2d", "CssStyleDeclaration", "DomRect", "Document", "Element", "Event", "EventInit", "EventTarget", "File", "FileList", "HtmlButtonElement", "HtmlCanvasElement", "HtmlElement", "HtmlFieldSetElement", "HtmlInputElement", "HtmlSelectElement", "HtmlTextAreaElement", "ImageData", "KeyboardEvent", "MouseEvent", "PointerEvent", "Window", "Headers", "Request", "RequestInit", "RequestCache", "RequestCredentials", "RequestRedirect", "Response", "ReadableStream", "ReadableStreamDefaultReader", "BeforeUnloadEvent", "DomStringMap", "NodeList"] }
+web-sys = { version = "0.3.106", features = ["CanvasRenderingContext2d", "CssStyleDeclaration", "DomRect", "Document", "Element", "Event", "EventInit", "EventTarget", "File", "FileList", "HtmlButtonElement", "HtmlCanvasElement", "HtmlElement", "HtmlFieldSetElement", "HtmlInputElement", "HtmlSelectElement", "HtmlTextAreaElement", "ImageData", "KeyboardEvent", "Location", "MouseEvent", "PointerEvent", "Window", "Headers", "Request", "RequestInit", "RequestCache", "RequestCredentials", "RequestRedirect", "Response", "ReadableStream", "ReadableStreamDefaultReader", "BeforeUnloadEvent", "DomStringMap", "NodeList"] }
 
 [lints]
 workspace = true

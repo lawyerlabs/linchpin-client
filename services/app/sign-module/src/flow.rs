@@ -13,6 +13,12 @@ pub struct Flow {
     pub dirty: bool,
     pub busy: bool,
     pub signed_out: bool,
+    /// The requested draft did not open, so this page holds no request to edit or save.
+    pub unopened: bool,
+    /// The service reported that the open request has a filed record.
+    filed: bool,
+    /// Signer slots whose invitation the firm's mail server refused, from the last status check.
+    refused: Vec<u64>,
     reviewed: Option<(String, String, String)>,
 }
 
@@ -22,6 +28,8 @@ impl Flow {
             return;
         }
         self.saved = Some(Saved { id, revision, status });
+        self.filed = false;
+        self.refused.clear();
         self.dirty = false;
         self.reviewed = None;
     }
@@ -57,8 +65,40 @@ impl Flow {
         !self.signed_out && !self.observe_http(status, value)
     }
 
+    /// Only a filed record has a completed copy to send again.
+    pub fn copy_available(&self) -> bool {
+        !self.signed_out && self.saved.is_some() && self.filed
+    }
+
+    /// Keeps the refused invitations of a status reply. A reply without a lifecycle changes nothing.
+    pub fn observed_invitations(&mut self, value: &serde_json::Value) {
+        let Some(lifecycle) = value.get("lifecycle") else { return };
+        let text = |v: &serde_json::Value, key: &str| v.get(key).and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+        let open = matches!(text(lifecycle, "state").as_str(), "accepted" | "in_progress") && text(lifecycle, "attention") != "recipients_mismatch";
+        let signers = lifecycle.get("signers").and_then(serde_json::Value::as_array).into_iter().flatten();
+        self.refused = signers
+            .filter(|s| open && text(s, "invitation") == "failed" && text(s, "state") == "pending")
+            .filter_map(|s| s.get("slot").and_then(serde_json::Value::as_u64))
+            .collect();
+    }
+
+    pub fn refused_invitations(&self) -> &[u64] {
+        if self.signed_out || self.saved.is_none() { &[] } else { &self.refused }
+    }
+
+    /// The saved revision has a status from which a send may start.
+    pub fn saved_is_sendable(&self) -> bool {
+        self.saved.as_ref().is_some_and(|s| matches!(s.status.as_str(), "draft" | "not_sent"))
+    }
+
     pub fn reviewable(&self) -> bool {
-        !self.signed_out && !self.busy && !self.dirty && self.saved.as_ref().is_some_and(|s| matches!(s.status.as_str(), "draft" | "not_sent"))
+        !self.signed_out && !self.busy && !self.dirty && self.saved_is_sendable()
+    }
+
+    /// The next step is review: the request is new, changed, or saved and ready to send.
+    pub fn review_is_next(&self) -> bool {
+        let changeable = self.saved.as_ref().is_none_or(|s| matches!(s.status.as_str(), "draft" | "not_sent" | "rejected" | "allowance_exhausted"));
+        !self.unopened && if self.dirty || self.saved.is_none() { changeable } else { self.saved_is_sendable() }
     }
 
     pub fn review(&mut self, destination: String, complete: bool) -> bool {
@@ -87,12 +127,15 @@ impl Flow {
     pub fn observed(&mut self, status: &str) {
         self.reviewed = None;
         if let Some(saved) = &mut self.saved {
+            self.filed |= status == "filed";
             if saved.status == "send_accepted" {
                 return;
             }
             saved.status = match status {
                 "draft" | "not_sent" | "rejected" | "allowance_exhausted" | "send_accepted" => status,
-                "sequential_unavailable" => "draft",
+                // The service accepted the request in each of these. The page unlocks nothing.
+                "in_progress" | "completed" | "filed" | "declined" | "expired" | "cancelled" => "send_accepted",
+                "sequential_unavailable" | "plan_check_unavailable" => "draft",
                 _ => "outcome_unknown",
             }
             .to_owned();
@@ -102,6 +145,7 @@ impl Flow {
     pub fn editable(&self) -> bool {
         !self.signed_out
             && !self.busy
+            && !self.unopened
             && self.saved.as_ref().is_none_or(|s| matches!(s.status.as_str(), "draft" | "not_sent" | "rejected" | "allowance_exhausted"))
     }
 }
@@ -117,7 +161,7 @@ pub fn send_code(http: u16, value: &serde_json::Value) -> Option<&str> {
     let valid = if (200..300).contains(&http) {
         code == "send_accepted"
     } else {
-        matches!(code, "rejected" | "allowance_exhausted" | "outcome_unknown" | "sequential_unavailable")
+        matches!(code, "rejected" | "allowance_exhausted" | "outcome_unknown" | "sequential_unavailable" | "plan_check_unavailable")
     };
     valid.then_some(code)
 }
@@ -151,9 +195,33 @@ pub fn lifecycle_text(value: &serde_json::Value) -> Option<String> {
         }
     }
     if let Some(attention) = lifecycle.get("attention").and_then(serde_json::Value::as_str) {
-        lines.push(format!("Needs attention: {attention}"));
+        lines.push(format!("Needs attention: {}", attention_message(attention)));
+    }
+    let unsent: Vec<&str> =
+        lifecycle.get("unsent_copies").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
+    if !unsent.is_empty() {
+        lines.push(format!("Signed copy not confirmed for: {}", unsent.join(", ")));
     }
     Some(lines.join("\n"))
+}
+
+/// What is wrong and what to do, for each `attention` code of a status reply.
+fn attention_message(code: &str) -> &'static str {
+    match code {
+        "recipients_mismatch" => {
+            "The signing service lists different signers from the ones in this request. The app does not send or file anything while this is so. Tell your administrator now, and give them the request title."
+        }
+        "filing_failed" => {
+            "Everyone has signed, but the app could not file the signed documents. The app keeps trying. Do not send the request again. If this message stays for more than one hour, tell your administrator."
+        }
+        "copy_not_sent" => {
+            "The signed documents are filed, but the app cannot confirm that each person got the signed copy by email. The app does not send these copies again. Ask each person listed below. If a person did not get it, download the signed document from Filed records and send it to them. For the owner, you can also use Send completed copy again. If you cannot do this, tell your administrator."
+        }
+        "hosted_unavailable" => {
+            "The app could not check this request with the signing service for more than 30 minutes. The signer states can be out of date. Check again later. If this message stays, tell your administrator."
+        }
+        _ => "Tell your administrator, and give them the request title.",
+    }
 }
 
 /// Mail state is meaningful only on an authoritative accepted-signing response.
@@ -271,6 +339,20 @@ mod tests {
     }
 
     #[test]
+    fn each_fault_code_reads_as_its_own_plain_message() {
+        let text = |code: &str| {
+            let value = serde_json::json!({"lifecycle": {"state": "completed", "signers": [], "attention": code}});
+            lifecycle_text(&value).unwrap_or_default()
+        };
+        let messages = ["recipients_mismatch", "filing_failed", "copy_not_sent", "hosted_unavailable"].map(|code| {
+            let message = text(code);
+            assert!(!message.contains(code) && message.contains("administrator"), "{message}");
+            message
+        });
+        assert!(messages[0] != messages[1] && messages[1] != messages[2] && messages[0] != messages[2]);
+    }
+
+    #[test]
     fn only_accepted_records_can_open_without_a_pdf() {
         assert!(!requires_document("send_accepted"));
         for status in ["draft", "not_sent", "rejected", "allowance_exhausted", "outcome_unknown", "unknown"] {
@@ -287,6 +369,71 @@ mod tests {
         assert_eq!(mail_state(200, &json!({"status":"send_accepted","mail":"pending"})), Some("pending"));
         assert_eq!(mail_state(200, &json!({"status":"draft","mail":"pending"})), None);
         assert_eq!(mail_state(503, &json!({"status":"send_accepted","mail":"pending"})), None);
+    }
+
+    #[test]
+    fn a_copy_is_available_only_for_the_open_filed_request() {
+        let mut state = Flow::default();
+        state.saved("id".into(), "rev".into(), "send_accepted".into());
+        for status in ["in_progress", "completed", "declined"] {
+            state.observed(status);
+            assert!(!state.copy_available(), "{status}");
+        }
+        state.observed("filed");
+        assert!(state.copy_available());
+        // A later status check without an answer does not remove the filed record.
+        state.observed("outcome_unknown");
+        assert!(state.copy_available());
+        state.saved("other".into(), "rev".into(), "send_accepted".into());
+        assert!(!state.copy_available(), "another request");
+        state.observed("filed");
+        assert!(state.observe_http(401, &serde_json::json!({"error": "signed_out"})));
+        assert!(!state.copy_available(), "signed out");
+    }
+
+    #[test]
+    fn only_refused_invitations_of_an_open_request_can_go_again() {
+        let reply = |state: &str| {
+            serde_json::json!({"lifecycle": {"state": state, "signers": [
+                {"slot": 0, "state": "pending", "invitation": "accepted"},
+                {"slot": 1, "state": "pending", "invitation": "failed"},
+                {"slot": 2, "state": "pending", "invitation": "uncertain"},
+                {"slot": 3, "state": "signed", "invitation": "failed"},
+            ]}})
+        };
+        let mut state = Flow::default();
+        state.saved("id".into(), "rev".into(), "send_accepted".into());
+        assert!(state.refused_invitations().is_empty());
+        state.observed_invitations(&reply("in_progress"));
+        assert_eq!(state.refused_invitations(), [1]);
+        state.observed_invitations(&serde_json::json!({"error": "disconnected"}));
+        assert_eq!(state.refused_invitations(), [1], "no answer changes nothing");
+        state.observed_invitations(&reply("cancelled"));
+        assert!(state.refused_invitations().is_empty());
+        state.observed_invitations(&reply("accepted"));
+        state.saved("other".into(), "rev".into(), "send_accepted".into());
+        assert!(state.refused_invitations().is_empty(), "another request");
+    }
+
+    #[test]
+    fn review_is_offered_only_when_a_send_may_follow() {
+        let mut state = Flow::default();
+        assert!(state.review_is_next(), "a new request");
+        for (status, unchanged, changed) in [
+            ("draft", true, true),
+            ("not_sent", true, true),
+            ("rejected", false, true),
+            ("allowance_exhausted", false, true),
+            ("outcome_unknown", false, false),
+            ("send_accepted", false, false),
+        ] {
+            state.saved("id".into(), "rev".into(), status.into());
+            assert_eq!(state.review_is_next(), unchanged, "{status}");
+            state.edited();
+            assert_eq!(state.review_is_next(), changed, "{status}, changed");
+        }
+        let failed = Flow { unopened: true, ..Flow::default() };
+        assert!(!failed.review_is_next(), "a draft that did not open");
     }
 
     #[test]
@@ -310,5 +457,25 @@ mod tests {
         assert!(!state.review("firm".into(), true));
         state.observed("draft");
         assert!(!state.review("firm".into(), true));
+    }
+    #[test]
+    fn a_state_after_acceptance_locks_the_request() {
+        for status in ["in_progress", "completed", "filed", "declined", "expired", "cancelled"] {
+            let mut flow = Flow::default();
+            flow.saved("id".into(), "rev".into(), "outcome_unknown".into());
+            assert_eq!(status_code(200, &serde_json::json!({ "status": status })), Some(status));
+            flow.observed(status);
+            assert!(flow.saved.as_ref().is_some_and(|saved| saved.status == "send_accepted"), "{status}");
+            assert!(!flow.editable() && !flow.reviewable(), "{status}");
+        }
+    }
+    #[test]
+    fn unfinished_plan_check_leaves_the_request_unsent() {
+        let reply = serde_json::json!({"error": "plan_check_unavailable"});
+        assert_eq!(send_code(503, &reply), Some("plan_check_unavailable"));
+        let mut flow = Flow { saved: Some(Saved { id: "a".into(), revision: "b".into(), status: "draft".into() }), ..Flow::default() };
+        flow.send_started();
+        flow.observed("plan_check_unavailable");
+        assert!(flow.editable());
     }
 }

@@ -1,0 +1,93 @@
+name: Dev images
+
+# Unsigned images for testing, built from dev. They are not release images: the release roles use
+# ghcr.io/lawyerlabs/linchpin/<role> and need a signed manifest. See docs/operations/dev-images.md.
+# Pull requests that change the build only build. Nothing is published from a pull request.
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "apps/**"
+      - "crates/**"
+      - "ee/crates/**"
+      - "ee/services/draft/**"
+      - "ee/services/plugins/**"
+      - "ee/services/share/**"
+      - "services/**"
+      - "assets/**"
+      - "scripts/**"
+      - "deploy/firm/Dockerfile*"
+      - "deploy/firm/backup/**"
+      - "linchpin/contracts/draft/**"
+      - ".github/scripts/check-image-programs.sh"
+      - ".github/workflows/dev-images.yml"
+  pull_request:
+    branches: [dev]
+    paths:
+      - "deploy/firm/Dockerfile*"
+      - "deploy/firm/backup/**"
+      - ".github/scripts/check-image-programs.sh"
+      - ".github/workflows/dev-images.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-images-${{ github.ref }}
+  # On dev, let a running build finish and publish. Merges close together otherwise publish nothing.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REGISTRY: ghcr.io/lawyerlabs/linchpin-dev
+      ROLES: app auth plugins draft canlii share init backup
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        shell: bash
+        run: |
+          labels=(--label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
+                  --label "org.opencontainers.image.revision=$GITHUB_SHA")
+          for role in $ROLES; do
+            docker build -f deploy/firm/Dockerfile --target "$role" "${labels[@]}" -t "$REGISTRY/$role:sha-$GITHUB_SHA" .
+          done
+      - name: Check that each program can load
+        shell: bash
+        run: |
+          images=()
+          for role in $ROLES; do images+=("$REGISTRY/$role:sha-$GITHUB_SHA"); done
+          .github/scripts/check-image-programs.sh "${images[@]}"
+      - name: Publish
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/dev'
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # The first push of a new package creates it, then GHCR can answer "denied" until the token has access.
+          push() {
+            for wait in 10 30 0; do
+              if docker push "$1"; then return 0; fi
+              sleep "$wait"
+            done
+            return 1
+          }
+          for role in $ROLES; do push "$REGISTRY/$role:sha-$GITHUB_SHA"; done
+          # Move the dev tag only after all images of this commit are in the registry.
+          for role in $ROLES; do
+            docker tag "$REGISTRY/$role:sha-$GITHUB_SHA" "$REGISTRY/$role:dev"
+            push "$REGISTRY/$role:dev"
+          done
+          docker logout ghcr.io

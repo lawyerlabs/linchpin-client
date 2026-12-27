@@ -1,5 +1,7 @@
 # Sign requirements for shared staff authorization
 
+> **Historical (2026-12-26).** This record refers to native apps, which are removed ([ADR 0028](../../../docs/adr/linchpin/0028-browser-only-staff-app.md)). Staff use Linchpin in a browser.
+
 Status: consumer requirements, 2026-12-14; no production verification protocol is
 implemented or selected here. The owner kept Auth #180–186 with its current
 owner and asked Sign to prepare for integration. This records Sign's needs for

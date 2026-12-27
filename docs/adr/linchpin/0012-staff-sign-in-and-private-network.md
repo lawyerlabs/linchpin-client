@@ -4,9 +4,17 @@
 
 **Date:** 2026-12-13
 
+**Amended:** 2026-12-23 — [first administrator link](#amendment-first-administrator-link-2026-12-23)
+
+**Amended:** 2026-12-24 — [sign-in limit for each device](#amendment-sign-in-limit-for-each-device-2026-12-24)
+
 **Issues:** Parent #117 (internal). Records the design for #165 (internal), which blocks #119 (internal). Send allowance policy from #79 (internal).
 
 [ADR 0014](0014-staff-browser-access.md) adds the shared browser session and PWA. [ADR 0015](0015-firm-container-stack.md) selects the firm-stack network, separate Share recipient hostname and hosted signing relay. [ADR 0016](0016-annual-licensing.md) governs the Free allowance and Paid terms.
+
+**Amended (2026-12-24):** [ADR 0028](0028-browser-only-staff-app.md) retires decision 2 (desktop flow).
+
+**Amended (2026-12-26):** [ADR 0023](0023-single-admin-console.md#amendment-one-mail-setting-for-each-firm-2026-12-26) adds mail settings in the browser.
 
 ## Context
 
@@ -25,14 +33,18 @@ These facts constrain the choice:
 ## Decision
 
 1. **Sign-in methods.** Firm staff sign in with an emailed code or with a passkey.
-   - The emailed code is the method for the first sign-in, a new device and recovery.
+   - The emailed code is the method for the first sign-in, a new device and recovery. The [amendment](#amendment-first-administrator-link-2026-12-23) makes one exception, for the first administrator.
    - A signed-in user may register a passkey. Later sign-ins may use it instead of an emailed code.
    - After either method succeeds, the server checks that the user exists in the firm and is active. Neither method alone grants access.
    - Both methods end in the same device credential and the same sessions. Nothing after sign-in depends on the method used.
+
+   **Note (2026-12-26):** [ADR 0028](0028-browser-only-staff-app.md) removed the desktop
+   sign-in. Sign-in now ends in a browser session.
+
    - An admin can remove a user's passkeys.
    - A firm setting can require that, after a user has a passkey, a new device signs in with a passkey or after an admin reset, not with an emailed code alone. Without it, a person with access to the mailbox gets past every passkey.
    - The user gets a "new device signed in" notice for each new device, whichever method was used.
-2. **Desktop flow.** The desktop app opens the firm's sign-in page in the system browser. The browser runs the emailed-code or passkey step. The server returns a one-time code to a loopback address (`127.0.0.1:<port>`) on the device. The app exchanges that code for its device credential. A PKCE-style verifier binds the exchange to the app instance that started it. This is one flow, not a general OAuth or RFC 8628 server. The flow must also have:
+2. **Desktop flow.** (Retired on 2026-12-24 by [ADR 0028](0028-browser-only-staff-app.md).) The desktop app opens the firm's sign-in page in the system browser. The browser runs the emailed-code or passkey step. The server returns a one-time code to a loopback address (`127.0.0.1:<port>`) on the device. The app exchanges that code for its device credential. A PKCE-style verifier binds the exchange to the app instance that started it. This is one flow, not a general OAuth or RFC 8628 server. The flow must also have:
    - a random `state` value, checked on return, to stop login injection;
    - a loopback one-time code that is single-use and expires in about 120 seconds;
    - a server that returns codes only to `127.0.0.1` or `[::1]`, on any port (RFC 8252 §7.3), and to no other address. Without this rule, an attacker who starts a sign-in with their own verifier can send the code to their own server and take over the account. PKCE alone does not stop that;
@@ -62,6 +74,9 @@ These facts constrain the choice:
 
 - HTTPS is always present, so passkeys are always available. No "emailed code only, because no HTTPS" mode is needed.
 - Every firm device must join the private network before sign-in works. The desktop client must show three separate errors: the server cannot be reached (check the private-network connection), sign-in was refused, and the account is disabled.
+
+  **Note (2026-12-26):** [ADR 0028](0028-browser-only-staff-app.md) removed the desktop client.
+
 - Renaming the private-network domain invalidates every passkey. Users then recover with an emailed code, unless the firm setting requires a passkey for new devices; under that setting, an admin must reset the user's new-device requirement before recovery. The admin documentation must warn about this before a rename.
 - The certificate for the private hostname goes into public Certificate Transparency logs. Do not put the firm's name in the machine or network name.
 - The sign-in page needs a small amount of JavaScript to call `navigator.credentials`. Rule 11 applies to apps; this page belongs to the server. Record this departure in the implementing PR.
@@ -77,3 +92,56 @@ These facts constrain the choice:
 - How Share's existing senders, enrolment codes and device tokens migrate to the shared identity model.
 - The server-side passkey library and the licence check against `standards/licences.md`.
 - Whether one deployment always holds exactly one firm.
+
+## Amendment: first administrator link (2026-12-23)
+
+**Status:** Design approved by the owner, 2026-12-23. The code merge needs a separate owner approval. Tracked in linchpin-ops#106 (internal).
+
+### Context
+
+Decision 1 makes the first sign-in depend on working mail. If the mail setting is wrong, nobody can sign in, and nobody can correct it in the app.
+
+### Decision
+
+1. **One exception.** The first administrator may complete the first sign-in with a one-time link. All other staff keep decision 1.
+2. **Local command only.** `auth-server bootstrap-link --config FILE` makes the link. It needs access to the Auth data directory. No network route can make a link.
+3. **A short window.** The link works once and expires after 15 minutes. A new link cancels the earlier one. After any completed sign-in, no link works and the command refuses.
+4. **Passkey required.** The link gives no session by itself. The passkey, the spent link, the session and the audit events are one transaction. A cancelled or failed passkey prompt does not spend the link.
+5. **One person.** The link signs in only the administrator that setup created. It cannot create a user or change a role.
+6. **Secret handling.** The token is random. Auth stores only a keyed hash of it. The token is in the URL fragment, so it does not go into server or proxy logs. The page removes it from the address bar and sends it only when the person selects the button.
+7. **Request checks.** The requests need the exact Origin and a CSRF value. A wrong token counts against the sign-in rate limits. A correct token does not: behind a proxy all clients share one limit, and ordinary sign-in attempts must not block the only way in. Every refused link gives the same answer.
+8. **Staff listener only.** The private Auth listener does not serve the page. A deployment without `staff_bind_address` cannot use the link.
+9. **Mail can be off.** `"email_delivery": "disabled"` starts Auth without mail. It is explicit; a missing setting is still an error. Auth then sends no codes and no notices. Notices stay in the queue until mail works. The server log, the link page and the administrator's account page show a warning.
+10. **Address not confirmed.** The link does not prove control of the administrator's address. The account page says so until the first emailed code succeeds.
+
+### Consequences
+
+- A person who can run commands as the Auth service user can sign in as the first administrator, but only before the first sign-in. That person can already read and change the Auth database.
+- With mail off, new staff cannot sign in.
+- If the only passkey is lost before mail works, there is no recovery. A recovery command is a separate decision.
+- The notice for a new sign-in still goes into the queue. The sign-in does not wait for it.
+
+### Not included
+
+Mail settings in the app, links for other staff, and sign-in from network identity (decision 4 above).
+
+## Amendment: sign-in limit for each device (2026-12-24)
+
+**Status:** Accepted by merge to `dev`. Built.
+
+### Context
+
+Auth allows 10 sign-in starts each hour for one client address. Tailscale Serve is the front door, so Auth sees one address, `127.0.0.1`, for all staff. The whole firm shares the 10 starts. On a pilot stack, the 11th start in an hour was refused. One person can also use up the limit and keep the other staff out.
+
+### Decision
+
+1. **An explicit setting.** `"staff_proxy": "tailscale_serve"` tells Auth that only Tailscale Serve connects to the staff listener. Without it, Auth ignores proxy headers, as before.
+2. **The device address counts.** With the setting, the sign-in limits use the address in `X-Forwarded-For`. Serve replaces any value from the client with the tailnet address of the device.
+3. **Safe for an unexpected header.** The header must be present once and hold one address. If not, Auth uses the socket address and the shared limit.
+4. **Limits only.** The address does not identify a person and gives no access. Decision 4 above already permits private-network addresses to key rate limits. The numbers of the limits do not change.
+5. **Guided setup turns it on.** The one-stack pilot always uses Tailscale Serve. A second `init` adds the setting to an earlier stack.
+
+### Consequences
+
+- A program on the server that can connect to the staff listener can choose the address, and so avoid the limit for one address. In the pilot stack, only the containers of the stack share that network. The limits for the subnet, the email address and wrong codes still apply.
+- Other proxies must not use this setting. Many of them add to the header and keep the value from the client.

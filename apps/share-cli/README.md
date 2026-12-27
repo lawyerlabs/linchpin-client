@@ -1,7 +1,7 @@
 # LinchpinShare CLI
 
 Build with `cargo build --locked -p linchpin-share-cli`. Run `share-cli --help` for commands.
-The CLI and desktop app use the same device file: `LINCHPIN_SHARE_CREDENTIALS`, or the platform settings folder (`$XDG_CONFIG_HOME/linchpin-share/device.json` on Linux, falling back to `$HOME/.config/linchpin-share/device.json`). There is no built-in server, enrolment code or token. Ask the firm admin for a single-use code; `enrol --code -` reads it from standard input without placing it in shell history.
+The CLI uses this device file: `LINCHPIN_SHARE_CREDENTIALS`, or the platform settings folder (`$XDG_CONFIG_HOME/linchpin-share/device.json` on Linux, falling back to `$HOME/.config/linchpin-share/device.json`). There is no built-in server, enrolment code or token. Ask the firm admin for a single-use code; `enrol --code -` reads it from standard input without placing it in shell history.
 
 `create` reads a bounded snapshot, shows the note, file names, sizes, hashes and options, then asks for confirmation. `--yes` is explicit unattended confirmation for the CLI; it does not enable MCP creation. A password is generated unless explicitly disabled. Link and password are printed separately on success. Protect terminal output and share the password through another channel. Password input currently uses standard input and is echoed on interactive terminals; the prompt warns about this.
 

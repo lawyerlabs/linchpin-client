@@ -65,8 +65,10 @@ func restore(h restoreHooks, ciphertext []byte, identity *age.X25519Identity, m 
 		return errors.New("missing input")
 	}
 	for _, name := range m.Names {
-		if reserved(name) {
-			return fmt.Errorf("manifest entry %q uses a reserved restore name", name)
+		for _, part := range strings.Split(name, "/") {
+			if reserved(part) {
+				return fmt.Errorf("manifest entry %q uses a reserved restore name", name)
+			}
 		}
 	}
 	if err := refusePending(target); err != nil {
@@ -108,7 +110,7 @@ func restore(h restoreHooks, ciphertext []byte, identity *age.X25519Identity, m 
 	if err != nil {
 		return errors.Join(err, abandon(target, retained))
 	}
-	var moved, installed []string
+	var moved, installed, createdDirs []string
 	// step renames one entry and records it for rollback before the test hook runs.
 	step := func(from, to string, done *[]string, name string) error {
 		if err := target.Rename(from, to); err != nil {
@@ -134,15 +136,39 @@ func restore(h restoreHooks, ciphertext []byte, identity *age.X25519Identity, m 
 				return err
 			}
 		}
+		// Create parent folders 0700 for nested installs (displaced
+		// top-level folders were already moved aside).
+		seenDir := map[string]bool{}
+		for _, name := range m.Names {
+			parts := strings.Split(name, "/")
+			for depth := 1; depth < len(parts); depth++ {
+				p := strings.Join(parts[:depth], "/")
+				if seenDir[p] {
+					continue
+				}
+				seenDir[p] = true
+				if err := target.Mkdir(p, 0700); err != nil {
+					return err
+				}
+				createdDirs = append(createdDirs, p)
+			}
+		}
 		for _, name := range m.Names {
 			if err := step(scratch+"/"+name, name, &installed, name); err != nil {
+				return err
+			}
+		}
+		// Sync every created folder, then the target root, so nested
+		// installs are durable.
+		for _, dir := range createdDirs {
+			if err := syncPath(target, dir); err != nil {
 				return err
 			}
 		}
 		return syncDir(target)
 	}
 	if err := swap(); err != nil {
-		if rbErr := rollback(target, scratch, retained, moved, installed); rbErr != nil {
+		if rbErr := rollback(target, scratch, retained, moved, installed, createdDirs); rbErr != nil {
 			keepScratch = true
 			return errors.Join(err, fmt.Errorf("%w; staged entries kept in %s", rbErr, scratch))
 		}
@@ -172,9 +198,14 @@ func restore(h restoreHooks, ciphertext []byte, identity *age.X25519Identity, m 
 // rollback undoes a partial swap in reverse: installed entries go back into
 // scratch, displaced entries return to their names. Only a complete rollback
 // clears the pending marker and removes the then-empty retained directory.
-func rollback(target *os.Root, scratch, retained string, moved, installed []string) error {
+func rollback(target *os.Root, scratch, retained string, moved, installed, createdDirs []string) error {
 	for i := len(installed) - 1; i >= 0; i-- {
 		if err := target.Rename(installed[i], scratch+"/"+installed[i]); err != nil {
+			return fmt.Errorf("rollback incomplete; see %s: %w", retained, err)
+		}
+	}
+	for i := len(createdDirs) - 1; i >= 0; i-- {
+		if err := target.Remove(createdDirs[i]); err != nil {
 			return fmt.Errorf("rollback incomplete; see %s: %w", retained, err)
 		}
 	}

@@ -1,6 +1,7 @@
-//! Linux scratch-fixture orchestration, not a runtime adapter or production entry point.
+//! Linux cutover orchestration. `crate::stack` supplies the Compose adapter; the tests
+//! supply fixtures.
 //!
-//! Evidence is independently supplied by the fixture adapter: these types do not
+//! Evidence is independently supplied by the adapter: these types do not
 //! perform release, backup, restore, or health verification. A trusted operator
 //! surface is responsible for collecting approval; the driver binds it to the
 //! installation, evidence and one persisted, strictly increasing generation.
@@ -30,7 +31,7 @@ pub struct VerifiedIdentity {
     pub verified: bool,
 }
 
-/// Fixture-only assertion of a retained backup and a verified restore rehearsal.
+/// Adapter assertion of a retained copy that a rollback can restore.
 /// A discarded scratch restore archive does not meet this contract.
 pub struct BackupCapability {
     pub binding: Binding,

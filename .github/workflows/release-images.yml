@@ -1,0 +1,174 @@
+name: Release images
+
+# Builds the nine images of a firm release, the linchpin-stack program and the unsigned manifest.
+# See docs/operations/firm-release.md. This workflow does not sign: the owner signs the manifest.
+#
+# To publish, start it by hand on a vMAJOR.MINOR.PATCH tag of main. The `release` environment then
+# needs approval. A pull request does the same steps with a registry in the job, and publishes nothing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: Release type in the manifest
+        type: choice
+        options: [feature, security]
+        required: true
+  pull_request:
+    paths:
+      - "deploy/firm/edge/**"
+      - ".github/scripts/check-image-programs.sh"
+      - ".github/scripts/release_manifest.py"
+      - ".github/scripts/test_release_manifest.py"
+      - ".github/workflows/release-images.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-images-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TAG: ${{ github.event_name == 'workflow_dispatch' && github.ref_name || 'v0.0.1' }}
+  TYPE: ${{ inputs.release_type || 'feature' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Test the manifest script
+        run: python3 .github/scripts/test_release_manifest.py
+      - name: Check the tag
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          if [ "$GITHUB_REF_TYPE" != tag ]; then echo "Start this workflow on a tag."; exit 1; fi
+          (cd .github/scripts && python3 -c 'import sys, release_manifest; release_manifest.revision(sys.argv[1])' "$TAG")
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then echo "The tag is not on main."; exit 1; fi
+
+  tool:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build linchpin-stack
+        env:
+          # One file that does not need the libraries of the firm's Linux version.
+          RUSTFLAGS: -C target-feature=+crt-static
+          CARGO_INCREMENTAL: 0
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          cargo +1.98.1 build --locked --release --target x86_64-unknown-linux-gnu -p linchpin-firm-setup --bin linchpin-stack
+          mkdir out
+          strip -o out/linchpin-stack target/x86_64-unknown-linux-gnu/release/linchpin-stack
+      - name: Check the program
+        run: |
+          if readelf -l out/linchpin-stack | grep -q INTERP; then echo "linchpin-stack is not static."; exit 1; fi
+          # The public test key must not be in a program for a firm. This release has its signature.
+          fixture=linchpin/contracts/firm-apps/fixtures/release-v4-envelope.json
+          code=0
+          out/linchpin-stack show "$fixture" || code=$?
+          if [ "$code" != 1 ]; then echo "linchpin-stack did not refuse the test release (exit $code)."; exit 1; fi
+          (cd out && sha256sum linchpin-stack | tee linchpin-stack.sha256)
+      - name: Record build provenance
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/linchpin-stack
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linchpin-stack
+          path: out/
+          if-no-files-found: error
+
+  images:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: ${{ github.event_name == 'workflow_dispatch' && 'release' || '' }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      REGISTRY: ${{ github.event_name == 'workflow_dispatch' && 'ghcr.io/lawyerlabs/linchpin' || '127.0.0.1:5055/linchpin' }}
+      ROLES: app auth share init backup plugins draft canlii
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          build() {
+            docker build --platform linux/amd64 --target "$2" -f "$1" -t "$REGISTRY/$2:$TAG" \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.version=$TAG" .
+          }
+          for role in $ROLES; do build deploy/firm/Dockerfile "$role"; done
+          build deploy/firm/edge/Dockerfile tailscale
+      - name: Check that each program can load
+        run: |
+          images=()
+          for role in $ROLES; do images+=("$REGISTRY/$role:$TAG"); done
+          .github/scripts/check-image-programs.sh "${images[@]}"
+          # This image has no shell. Its program must start, and stop because it has no configuration.
+          code=0
+          timeout 30 docker run --rm --network none --read-only "$REGISTRY/tailscale:$TAG" || code=$?
+          if [ "$code" = 0 ] || [ "$code" -ge 124 ]; then echo "tailscale: exit $code"; exit 1; fi
+      - name: Start a registry for the pull request
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          docker run --detach --name registry --publish 127.0.0.1:5055:5000 \
+            registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+          for wait in 1 2 4 8; do curl -fsS http://127.0.0.1:5055/v2/ && exit 0; sleep "$wait"; done; exit 1
+      - name: Sign in to the registry
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TOKEN: ${{ github.token }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Push the images and make the manifest
+        run: |
+          # The first push of a new package creates it, then GHCR can answer "denied" until the token has access.
+          push() {
+            for wait in 10 30 0; do
+              if docker push "$1"; then return 0; fi
+              sleep "$wait"
+            done
+            return 1
+          }
+          mkdir out
+          for role in $ROLES tailscale; do
+            push "$REGISTRY/$role:$TAG"
+            reference="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$REGISTRY/$role:$TAG" |
+              grep "^$REGISTRY/$role@")"
+            # The registry must have exactly this digest.
+            docker buildx imagetools inspect "$reference" > /dev/null
+            echo "$role ${reference#*@}" >> digests
+          done
+          python3 .github/scripts/release_manifest.py "$TAG" "$TYPE" < digests > out/manifest.json
+          cat out/manifest.json
+          docker logout ghcr.io
+      - name: Record build provenance
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/manifest.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: manifest
+          path: out/
+          if-no-files-found: error

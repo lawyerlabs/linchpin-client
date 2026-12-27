@@ -58,18 +58,12 @@ pub enum AuthError {
     LastActiveAdmin,
     /// Adding or reactivating a member would exceed the firm's active-staff limit.
     StaffLimitReached,
+    /// Granting a new Draft link would exceed the caller's live-link limit.
+    DraftLinkLimitReached,
     /// The normalized email already belongs to a member.
     EmailInUse,
-    /// A desktop request was malformed (shape, URI or field validation).
+    /// A service request was malformed (shape or field validation).
     InvalidRequest,
-    /// A proven desktop code or token belongs to a disabled member.
-    AccountDisabled,
-    /// A proven desktop token belongs to a revoked device.
-    DeviceRevoked,
-    /// A proven desktop code or token has expired.
-    Expired,
-    /// The device does not exist, is revoked, or is not the actor's to revoke.
-    DeviceNotFound,
     /// Admission is not available: no installation identity, or a request the
     /// service cannot decide. Always fail closed.
     AdmissionUnavailable,
@@ -83,6 +77,9 @@ pub enum AuthError {
     SelfLink,
     /// A management audience was requested by a session whose user is not an administrator.
     AdminRequired,
+    /// A first-administrator link was requested after a sign-in completed, or
+    /// without an active first administrator.
+    BootstrapClosed,
 }
 
 impl fmt::Display for AuthError {
@@ -110,18 +107,16 @@ impl fmt::Display for AuthError {
             Self::RecoveryNotReady => write!(f, "another active administrator with independent recovery access is required"),
             Self::LastActiveAdmin => write!(f, "the last active administrator cannot be disabled"),
             Self::StaffLimitReached => write!(f, "the firm already has ten active staff"),
+            Self::DraftLinkLimitReached => write!(f, "the caller already has 32 live Draft links"),
             Self::EmailInUse => write!(f, "the email address already belongs to a member"),
             Self::InvalidRequest => write!(f, "the request was malformed"),
-            Self::AccountDisabled => write!(f, "the account is disabled"),
-            Self::DeviceRevoked => write!(f, "the device was revoked"),
-            Self::Expired => write!(f, "the credential has expired"),
-            Self::DeviceNotFound => write!(f, "the device does not exist"),
             Self::AdmissionUnavailable => write!(f, "admission is unavailable"),
             Self::AlreadyInstalled => write!(f, "this database already has an installation identity"),
             Self::CredentialLimit => write!(f, "the binding already has two live service credentials"),
             Self::CredentialNotFound => write!(f, "the service credential does not exist"),
             Self::SelfLink => write!(f, "a member cannot be linked to themselves"),
             Self::AdminRequired => write!(f, "a firm administrator is required for this audience"),
+            Self::BootstrapClosed => write!(f, "no link was made: a sign-in has already completed, or there is no active first administrator"),
         }
     }
 }

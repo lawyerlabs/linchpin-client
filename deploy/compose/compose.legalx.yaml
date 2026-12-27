@@ -1,0 +1,102 @@
+# Adds the backend of the LegalX plugin to the guided stack. It is optional, because its image is private.
+# To add it, see "Use the LegalX plugin" in DESKTOP.md. Apply after compose.desktop.yaml.
+x-legalx: &legalx
+  user: "${RUN_UID:?set RUN_UID}:${RUN_GID:?set RUN_GID}"
+  read_only: true
+  init: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp]
+  restart: unless-stopped
+  cpus: 1
+  mem_limit: 256m
+  pids_limit: 64
+
+services:
+  net:
+    networks:
+      legalx-ingress:
+        ipv4_address: ${SHARE_NETWORK:-10.197.7}.34
+
+  # Setup adds the backend to the settings of the plugin service only if it finds this value.
+  init:
+    environment:
+      LINCHPIN_LEGALX: "on"
+
+  plugins:
+    volumes:
+      - legalx-key:/instance/legalx-key
+
+  # It does nothing until an administrator approves the plugin and saves the firm's LegalX key.
+  # It is not on the network of the other programs: it can reach only its proxy.
+  legalx:
+    <<: *legalx
+    image: ${LINCHPIN_LEGALX_IMAGE:?set LINCHPIN_LEGALX_IMAGE to the image address from Linchpin}
+    pull_policy: missing
+    networks:
+      legalx:
+        ipv4_address: ${SHARE_NETWORK:-10.197.7}.28
+    # The proxy sends this name to LegalX, and no other name.
+    extra_hosts: ["mcp.legalx.ca:${SHARE_NETWORK:-10.197.7}.27"]
+    environment:
+      PLUGIN_LISTEN: 0.0.0.0:18445
+      PLUGIN_API_KEY_FILE: /run/plugin-keys/api_key
+      PLUGIN_BACKEND_TOKEN_FILE: /run/plugin-token/token
+    healthcheck:
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      test: [CMD, bash, -c, "</dev/tcp/127.0.0.2/18445"]
+    volumes:
+      # Only the plugin service writes to this folder.
+      - legalx-key:/run/plugin-keys:ro
+      - ./data/plugins-config/legalx:/run/plugin-token:ro
+
+  legalx-proxy:
+    <<: *legalx
+    image: nginx@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+    networks:
+      legalx-egress: {}
+      legalx-ingress:
+        ipv4_address: ${SHARE_NETWORK:-10.197.7}.35
+      legalx:
+        ipv4_address: ${SHARE_NETWORK:-10.197.7}.27
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        until [ -s /instance/tls/legalx-cert.pem ]; do sleep 2; done
+        exec nginx -c /etc/legalx-proxy.conf -g "daemon off;"
+    # The backend refuses a request without its token. Thus 401 shows that the certificate, the proxy and the backend work.
+    healthcheck:
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      test:
+        - CMD-SHELL
+        - >-
+          curl -s -o /dev/null -w '%{http_code}' --max-time 2 --cacert /instance/tls/ca.pem
+          --resolve legalx-proxy:8443:127.0.0.2 https://legalx-proxy:8443/healthz | grep -qx 401
+    volumes:
+      - ./legalx-proxy.conf:/etc/legalx-proxy.conf:ro
+      - ./data/plugins-config/legalx-tls:/instance/tls:ro
+
+networks:
+  legalx-egress: {}
+  # Only the LegalX backend and its proxy. These two networks use the same range setting as share-recipients.
+  legalx:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${SHARE_NETWORK:-10.197.7}.24/29
+  # Only the plugin service, which shares its network with the other programs, and the proxy.
+  legalx-ingress:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${SHARE_NETWORK:-10.197.7}.32/29
+
+volumes:
+  # The plain-text copy of the LegalX key. It is in memory only, and the plugin service writes it again at each start.
+  legalx-key:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,mode=0700,uid=${RUN_UID},gid=${RUN_GID}"}

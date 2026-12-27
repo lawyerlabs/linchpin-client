@@ -1,0 +1,59 @@
+[package]
+name = "linchpin-draft-service"
+version = "0.1.0"
+edition.workspace = true
+license-file = "../../LICENSE"
+rust-version.workspace = true
+publish = false
+description = "Draft service: encrypted, versioned drafts and proceedings, and their staff routes (ADR 0026)"
+
+[features]
+# Test-only fault injection. Never enabled in production builds.
+test-faults = []
+
+[lib]
+name = "linchpin_draft_service"
+path = "src/lib.rs"
+
+[[bin]]
+name = "linchpin-draft-service"
+path = "src/main.rs"
+
+# The child side of Apply for the tests, and faulty children. Not in production builds.
+[[bin]]
+name = "draft-test-child"
+path = "tests/it/child.rs"
+test = false
+required-features = ["test-faults"]
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+base64 = { workspace = true }
+chrono = { workspace = true, features = ["clock", "serde"] }
+linchpin-auth-client = { path = "../../../crates/auth-client" }
+linchpin-draft-contract = { path = "../../crates/draft-contract" }
+linchpin-draft-document = { path = "../../crates/draft-document" }
+linchpin-sealed-store = { path = "../../../crates/sealed-store" }
+quick-xml = "0.42"
+rustix = { version = "1.1.6", features = ["process"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+craft-docx = { workspace = true }
+craft-wordmodel = { workspace = true }
+linchpin-draft-service = { path = ".", features = ["test-faults"] }
+rustix = { version = "1.1.6", features = ["stdio"] }
+tempfile = "3"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true

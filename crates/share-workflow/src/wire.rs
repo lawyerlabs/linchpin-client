@@ -19,6 +19,24 @@ pub const DEFAULT_EXPIRY: u64 = 604_800;
 pub fn expiry_label(secs: u64) -> Option<&'static str> {
     EXPIRY_CHOICES.iter().position(|&choice| choice == secs).map(|index| EXPIRY_LABELS[index])
 }
+
+/// A human size, 1000-based: "12 KB", and one decimal from MB up. Used in the review and in Sent.
+pub fn size_label(bytes: u64) -> String {
+    const STEP: f64 = 1000.0;
+    let b = bytes as f64;
+    if b < STEP {
+        return format!("{bytes} B");
+    }
+    let kb = b / STEP;
+    if kb.round() < STEP {
+        return format!("{} KB", kb.round() as u64);
+    }
+    let mb = kb / STEP;
+    if mb < STEP {
+        return format!("{mb:.1} MB");
+    }
+    format!("{:.1} GB", mb / STEP)
+}
 /// Most whole ciphertext chunks in one upload part.
 pub const MAX_PART_CHUNKS: u64 = 127;
 /// The size in bytes of every upload part except the last of an object.

@@ -1,0 +1,382 @@
+{
+  "schema": 1,
+  "description": "Synthetic wire v2 conformance vectors. The request keeps the exact form-v1 members version, operation and inputs with version 2; no other member is allowed. Requests and responses are capped at 64 KiB each. Successful results are status/v1 or card/v1. Error vocabulary is v1 invalid_input, not_authorized, operation_unavailable, rejected, unavailable plus not_found on 404 and setup_required on 503. All CanLII inputs and content are synthetic.",
+  "request_members": [
+    "version",
+    "operation",
+    "inputs"
+  ],
+  "wire_version": 2,
+  "max_utf8_bytes_each_direction": 65536,
+  "canlii_operation": "canlii.research_case",
+  "canlii_inputs": [
+    "database_id",
+    "case_id"
+  ],
+  "allowed_https_link_hosts": [
+    "www.canlii.org"
+  ],
+  "result_types": [
+    "status/v1",
+    "card/v1"
+  ],
+  "error_status_map": {
+    "400": [
+      "invalid_input"
+    ],
+    "401": [
+      "not_authorized"
+    ],
+    "403": [
+      "not_authorized"
+    ],
+    "404": [
+      "operation_unavailable",
+      "not_found"
+    ],
+    "409": [
+      "rejected"
+    ],
+    "503": [
+      "unavailable",
+      "setup_required"
+    ]
+  },
+  "size_probe_construction": "For the named base vector, take request_raw or response_raw, insert the stated number of ASCII spaces immediately before the final closing brace, and count UTF-8 bytes. The object is unchanged and remains valid JSON.",
+  "vectors": [
+    {
+      "name": "status_accepted_valid",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 200,
+      "response_raw": "{\"version\":2,\"result\":{\"type\":\"status/v1\",\"status\":\"accepted\"}}",
+      "expected": "valid"
+    },
+    {
+      "name": "card_canlii_valid",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 200,
+      "response_raw": "{\"version\":2,\"result\":{\"type\":\"card/v1\",\"title\":\"2024 ONSC 1 (synthetic)\",\"fields\":[{\"label\":\"Citation\",\"value\":\"2024 ONSC 1\"},{\"label\":\"Court\",\"value\":\"Ontario Superior Court\"}],\"sections\":[{\"label\":\"Summary\",\"items\":[{\"text\":\"Synthetic summary text.\"},{\"text\":\"CanLII case page\",\"url\":\"https://www.canlii.org/en/on/onsc/doc/2024/2024onsc1/2024onsc1.html\"}],\"truncated\":false}],\"source\":{\"name\":\"CanLII\",\"operation\":\"canlii.research_case\",\"fetched_at\":\"2026-12-22T16:00:00Z\"}}}",
+      "expected": "valid"
+    },
+    {
+      "name": "error_invalid_input_400_valid",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 400,
+      "response_raw": "{\"version\":2,\"error\":{\"code\":\"invalid_input\"}}",
+      "expected": "valid"
+    },
+    {
+      "name": "error_not_authorized_401_valid",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 401,
+      "response_raw": "{\"version\":2,\"error\":{\"code\":\"not_authorized\"}}",
+      "expected": "valid"
+    },
+    {
+      "name": "error_not_authorized_403_valid",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 403,
+      "response_raw": "{\"version\":2,\"error\":{\"code\":\"not_authorized\"}}",
+      "expected": "valid"
+    },
+    {
+      "name": "error_operation_unavailable_404_valid",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 404,
+      "response_raw": "{\"version\":2,\"error\":{\"code\":\"operation_unavailable\"}}",
+      "expected": "valid"
+    },
+    {
+      "name": "error_not_found_404_valid",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 404,
+      "response_raw": "{\"version\":2,\"error\":{\"code\":\"not_found\"}}",
+      "expected": "valid"
+    },
+    {
+      "name": "error_rejected_409_valid",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 409,
+      "response_raw": "{\"version\":2,\"error\":{\"code\":\"rejected\"}}",
+      "expected": "valid"
+    },
+    {
+      "name": "error_unavailable_503_valid",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 503,
+      "response_raw": "{\"version\":2,\"error\":{\"code\":\"unavailable\"}}",
+      "expected": "valid"
+    },
+    {
+      "name": "error_setup_required_503_valid",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 503,
+      "response_raw": "{\"version\":2,\"error\":{\"code\":\"setup_required\"}}",
+      "expected": "valid"
+    },
+    {
+      "name": "request_extra_member",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"},\"destination\":\"https://canlii.firm.example\"}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 200,
+      "response_raw": "{\"version\":2,\"result\":{\"type\":\"status/v1\",\"status\":\"accepted\"}}",
+      "expected": "invalid",
+      "reason": "request_extra_member"
+    },
+    {
+      "name": "request_duplicate_key",
+      "request_raw": "{\"version\":2,\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 200,
+      "response_raw": "{\"version\":2,\"result\":{\"type\":\"status/v1\",\"status\":\"accepted\"}}",
+      "expected": "invalid",
+      "reason": "duplicate_key"
+    },
+    {
+      "name": "request_undeclared_input",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\",\"statute_id\":\"rso-1990-c-a1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 200,
+      "response_raw": "{\"version\":2,\"result\":{\"type\":\"status/v1\",\"status\":\"accepted\"}}",
+      "expected": "invalid",
+      "reason": "undeclared_input"
+    },
+    {
+      "name": "request_missing_input",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 200,
+      "response_raw": "{\"version\":2,\"result\":{\"type\":\"status/v1\",\"status\":\"accepted\"}}",
+      "expected": "invalid",
+      "reason": "missing_input"
+    },
+    {
+      "name": "request_wire_version_1",
+      "request_raw": "{\"version\":1,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 200,
+      "response_raw": "{\"version\":2,\"result\":{\"type\":\"status/v1\",\"status\":\"accepted\"}}",
+      "expected": "invalid",
+      "reason": "unsupported_wire_version"
+    },
+    {
+      "name": "response_extra_top_level_member",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 200,
+      "response_raw": "{\"version\":2,\"html\":\"<b>raw</b>\",\"result\":{\"type\":\"status/v1\",\"status\":\"accepted\"}}",
+      "expected": "invalid",
+      "reason": "response_extra_member"
+    },
+    {
+      "name": "response_duplicate_key",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 200,
+      "response_raw": "{\"version\":2,\"version\":2,\"result\":{\"type\":\"status/v1\",\"status\":\"accepted\"}}",
+      "expected": "invalid",
+      "reason": "duplicate_key"
+    },
+    {
+      "name": "error_status_code_mismatch_404_invalid_input",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 404,
+      "response_raw": "{\"version\":2,\"error\":{\"code\":\"invalid_input\"}}",
+      "expected": "invalid",
+      "reason": "status_code_mismatch"
+    },
+    {
+      "name": "error_unknown_code",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 400,
+      "response_raw": "{\"version\":2,\"error\":{\"code\":\"bad_code\"}}",
+      "expected": "invalid",
+      "reason": "unknown_error_code"
+    },
+    {
+      "name": "card_url_host_not_allowed",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 200,
+      "response_raw": "{\"version\":2,\"result\":{\"type\":\"card/v1\",\"title\":\"2024 ONSC 1 (synthetic)\",\"fields\":[{\"label\":\"Citation\",\"value\":\"2024 ONSC 1\"},{\"label\":\"Court\",\"value\":\"Ontario Superior Court\"}],\"sections\":[{\"label\":\"Summary\",\"items\":[{\"text\":\"Synthetic summary text.\"},{\"text\":\"CanLII case page\",\"url\":\"https://evil.example/en/on/onsc/doc/2024/2024onsc1.html\"}],\"truncated\":false}],\"source\":{\"name\":\"CanLII\",\"operation\":\"canlii.research_case\",\"fetched_at\":\"2026-12-22T16:00:00Z\"}}}",
+      "expected": "valid",
+      "expected_link": "suppressed"
+    },
+    {
+      "name": "card_url_not_https",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 200,
+      "response_raw": "{\"version\":2,\"result\":{\"type\":\"card/v1\",\"title\":\"2024 ONSC 1 (synthetic)\",\"fields\":[{\"label\":\"Citation\",\"value\":\"2024 ONSC 1\"},{\"label\":\"Court\",\"value\":\"Ontario Superior Court\"}],\"sections\":[{\"label\":\"Summary\",\"items\":[{\"text\":\"Synthetic summary text.\"},{\"text\":\"CanLII case page\",\"url\":\"http://www.canlii.org/en/on/onsc/doc/2024/2024onsc1.html\"}],\"truncated\":false}],\"source\":{\"name\":\"CanLII\",\"operation\":\"canlii.research_case\",\"fetched_at\":\"2026-12-22T16:00:00Z\"}}}",
+      "expected": "valid",
+      "expected_link": "suppressed"
+    },
+    {
+      "name": "card_unknown_key",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 200,
+      "response_raw": "{\"version\":2,\"result\":{\"type\":\"card/v1\",\"title\":\"2024 ONSC 1 (synthetic)\",\"fields\":[{\"label\":\"Citation\",\"value\":\"2024 ONSC 1\"},{\"label\":\"Court\",\"value\":\"Ontario Superior Court\"}],\"sections\":[{\"label\":\"Summary\",\"items\":[{\"text\":\"Synthetic summary text.\"},{\"text\":\"CanLII case page\",\"url\":\"https://www.canlii.org/en/on/onsc/doc/2024/2024onsc1/2024onsc1.html\"}],\"truncated\":false}],\"source\":{\"name\":\"CanLII\",\"operation\":\"canlii.research_case\",\"fetched_at\":\"2026-12-22T16:00:00Z\"},\"html\":\"<b>raw</b>\"}}",
+      "expected": "invalid",
+      "reason": "unknown_card_key"
+    },
+    {
+      "name": "card_missing_source",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 200,
+      "response_raw": "{\"version\":2,\"result\":{\"type\":\"card/v1\",\"title\":\"2024 ONSC 1 (synthetic)\",\"fields\":[{\"label\":\"Citation\",\"value\":\"2024 ONSC 1\"},{\"label\":\"Court\",\"value\":\"Ontario Superior Court\"}],\"sections\":[{\"label\":\"Summary\",\"items\":[{\"text\":\"Synthetic summary text.\"},{\"text\":\"CanLII case page\",\"url\":\"https://www.canlii.org/en/on/onsc/doc/2024/2024onsc1/2024onsc1.html\"}],\"truncated\":false}]}}",
+      "expected": "invalid",
+      "reason": "missing_source"
+    },
+    {
+      "name": "card_source_operation_mismatch",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 200,
+      "response_raw": "{\"version\":2,\"result\":{\"type\":\"card/v1\",\"title\":\"2024 ONSC 1 (synthetic)\",\"fields\":[{\"label\":\"Citation\",\"value\":\"2024 ONSC 1\"},{\"label\":\"Court\",\"value\":\"Ontario Superior Court\"}],\"sections\":[{\"label\":\"Summary\",\"items\":[{\"text\":\"Synthetic summary text.\"},{\"text\":\"CanLII case page\",\"url\":\"https://www.canlii.org/en/on/onsc/doc/2024/2024onsc1/2024onsc1.html\"}],\"truncated\":false}],\"source\":{\"name\":\"CanLII\",\"operation\":\"canlii.graph_case\",\"fetched_at\":\"2026-12-22T16:00:00Z\"}}}",
+      "expected": "invalid",
+      "reason": "source_operation_mismatch"
+    },
+    {
+      "name": "card_field_extra_key",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 200,
+      "response_raw": "{\"version\":2,\"result\":{\"type\":\"card/v1\",\"title\":\"2024 ONSC 1 (synthetic)\",\"fields\":[{\"label\":\"Citation\",\"value\":\"2024 ONSC 1\",\"style\":\"bold\"},{\"label\":\"Court\",\"value\":\"Ontario Superior Court\"}],\"sections\":[{\"label\":\"Summary\",\"items\":[{\"text\":\"Synthetic summary text.\"},{\"text\":\"CanLII case page\",\"url\":\"https://www.canlii.org/en/on/onsc/doc/2024/2024onsc1/2024onsc1.html\"}],\"truncated\":false}],\"source\":{\"name\":\"CanLII\",\"operation\":\"canlii.research_case\",\"fetched_at\":\"2026-12-22T16:00:00Z\"}}}",
+      "expected": "invalid",
+      "reason": "unknown_field"
+    },
+    {
+      "name": "card_section_missing_truncated",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 200,
+      "response_raw": "{\"version\":2,\"result\":{\"type\":\"card/v1\",\"title\":\"2024 ONSC 1 (synthetic)\",\"fields\":[{\"label\":\"Citation\",\"value\":\"2024 ONSC 1\"},{\"label\":\"Court\",\"value\":\"Ontario Superior Court\"}],\"sections\":[{\"label\":\"Summary\",\"items\":[{\"text\":\"Synthetic summary text.\"},{\"text\":\"CanLII case page\",\"url\":\"https://www.canlii.org/en/on/onsc/doc/2024/2024onsc1/2024onsc1.html\"}]}],\"source\":{\"name\":\"CanLII\",\"operation\":\"canlii.research_case\",\"fetched_at\":\"2026-12-22T16:00:00Z\"}}}",
+      "expected": "invalid",
+      "reason": "missing_section_field"
+    },
+    {
+      "name": "card_item_missing_text",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 200,
+      "response_raw": "{\"version\":2,\"result\":{\"type\":\"card/v1\",\"title\":\"2024 ONSC 1 (synthetic)\",\"fields\":[{\"label\":\"Citation\",\"value\":\"2024 ONSC 1\"},{\"label\":\"Court\",\"value\":\"Ontario Superior Court\"}],\"sections\":[{\"label\":\"Summary\",\"items\":[{},{\"text\":\"CanLII case page\",\"url\":\"https://www.canlii.org/en/on/onsc/doc/2024/2024onsc1/2024onsc1.html\"}],\"truncated\":false}],\"source\":{\"name\":\"CanLII\",\"operation\":\"canlii.research_case\",\"fetched_at\":\"2026-12-22T16:00:00Z\"}}}",
+      "expected": "invalid",
+      "reason": "missing_item_text"
+    },
+    {
+      "name": "malformed_legacy_canlii_provenance_data_invalid",
+      "request_raw": "{\"version\":2,\"operation\":\"canlii.research_case\",\"inputs\":{\"database_id\":\"onsc\",\"case_id\":\"2024onsc1\"}}",
+      "allowed_link_hosts": [
+        "www.canlii.org"
+      ],
+      "http_status": 200,
+      "response_raw": "{\"version\":1,\"result\":{\"type\":\"status/v1\",\"status\":\"accepted\"},\"provenance\":{\"server\":\"canlii\",\"tool\":\"canlii_research_case\",\"fetched_at\":\"2026-12-22T16:00:00Z\"},\"data\":{\"metadata\":{\"url\":\"https://www.canlii.org/en/on/onsc/doc/2024/2024onsc1/2024onsc1.html\"},\"caseURL\":\"https://www.canlii.org/en/on/onsc/doc/2024/2024onsc1/2024onsc1.html\"}}",
+      "expected": "invalid",
+      "reason": "unsupported_wire_version"
+    }
+  ],
+  "size_probes": [
+    {
+      "name": "request_raw_exact_64_kib_valid",
+      "base": "card_canlii_valid",
+      "side": "request_raw",
+      "append_ascii_spaces": 65434,
+      "resulting_utf8_bytes": 65536,
+      "expected": "valid"
+    },
+    {
+      "name": "response_raw_exact_64_kib_valid",
+      "base": "card_canlii_valid",
+      "side": "response_raw",
+      "append_ascii_spaces": 65058,
+      "resulting_utf8_bytes": 65536,
+      "expected": "valid"
+    },
+    {
+      "name": "request_raw_over_64_kib_invalid",
+      "base": "card_canlii_valid",
+      "side": "request_raw",
+      "append_ascii_spaces": 65435,
+      "resulting_utf8_bytes": 65537,
+      "expected": "invalid",
+      "reason": "request_exceeds_64_kib"
+    },
+    {
+      "name": "response_raw_over_64_kib_invalid",
+      "base": "card_canlii_valid",
+      "side": "response_raw",
+      "append_ascii_spaces": 65059,
+      "resulting_utf8_bytes": 65537,
+      "expected": "invalid",
+      "reason": "response_exceeds_64_kib"
+    }
+  ]
+}

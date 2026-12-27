@@ -91,6 +91,14 @@ fn pilot_and_release_signatures_and_repositories_are_isolated() {
         let envelope = signed_with_context(&v3.to_string(), &pilot_signer, b"linchpin-release-v3\0");
         assert!(super::verify_windows_pilot_with(envelope.as_bytes(), pilot_keys).is_err());
     }
+    let mut v4 = v4_value();
+    v4["release_id"] = "synthetic-windows-pilot-d30e51910".into();
+    for image in v4["images"].as_array_mut().unwrap() {
+        let reference = image["reference"].as_str().unwrap().replace("/linchpin/", "/linchpin-pilot/");
+        image["reference"] = reference.into();
+    }
+    let envelope = signed_with_context(&v4.to_string(), &pilot_signer, b"linchpin-release-v4\0");
+    assert!(super::verify_windows_pilot_with(envelope.as_bytes(), pilot_keys).is_err());
 }
 
 #[cfg(feature = "production")]
@@ -195,21 +203,42 @@ fn v3_envelope(raw: &str) -> String {
     signed_with_context(raw, &test_signer(), b"linchpin-release-v3\0")
 }
 
+fn v4_value() -> serde_json::Value {
+    let mut value = v3_value();
+    value["schema"] = 4.into();
+    value.as_object_mut().unwrap().remove("payloads");
+    let mut images = value["images"].as_array().unwrap().clone();
+    for role in ["plugins", "draft", "canlii"] {
+        images.push(serde_json::json!({"role": role, "reference": format!("ghcr.io/lawyerlabs/linchpin/{role}@sha256:{}", "a".repeat(64))}));
+    }
+    value["images"] = images.into();
+    value
+}
+
+fn v4_envelope(raw: &str) -> String {
+    signed_with_context(raw, &test_signer(), b"linchpin-release-v4\0")
+}
+
+/// Each revision has its own image digest.
+pub(crate) fn synthetic_v4_release(revision: u64, release_id: &str) -> Vec<u8> {
+    let mut value = v4_value();
+    value["revision"] = revision.into();
+    value["release_id"] = release_id.into();
+    let raw = value.to_string().replace(&"a".repeat(64), &format!("{revision:064x}"));
+    v4_envelope(&raw).into_bytes()
+}
+
+pub(crate) fn synthetic_v4(state: &str) -> Vec<u8> {
+    let mut value = v4_value();
+    value["state"] = state.into();
+    v4_envelope(&value.to_string()).into_bytes()
+}
+
 /// The normal firm-stack configured path, on the deterministic test key: the
 /// schema-3 minimum and the expected channel, without an embedded production key.
 pub(crate) fn verify_configured_test(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {
     let raw = std::str::from_utf8(raw).map_err(|_| VerifyError::Envelope)?;
     super::require_configured(verify(raw)?, super::CHANNEL)
-}
-
-/// A verified schema-3 release whose three payload digests are supplied, so a
-/// test can stage content and match (or deliberately mismatch) a signed digest.
-pub(crate) fn synthetic_v3_payloads(digests: [&str; 3]) -> VerifiedRelease {
-    let mut value = v3_value();
-    for (payload, digest) in value["payloads"].as_array_mut().unwrap().iter_mut().zip(digests) {
-        payload["sha256"] = digest.into();
-    }
-    verify_configured_test(v3_envelope(&value.to_string()).as_bytes()).unwrap()
 }
 
 #[test]
@@ -307,9 +336,10 @@ fn local_rehearsal_verifier_rejects_untrusted_envelopes() {
 /// Explicit opt-in test seam; emits only verified ordered rows when a path is supplied.
 #[cfg(feature = "compose-rehearsal")]
 #[test]
+#[ignore = "deploy/firm/rehearsal/rehearse_signed_local.py starts this"]
 fn verify_supplied_local_rehearsal_envelope() {
     use std::io::Read as _;
-    let Some(path) = std::env::var_os("LINCHPIN_REHEARSAL_ENVELOPE") else { return };
+    let path = std::env::var_os("LINCHPIN_REHEARSAL_ENVELOPE").expect("set LINCHPIN_REHEARSAL_ENVELOPE");
     let mut raw = Vec::new();
     std::fs::File::open(path).unwrap().take((super::MAX_ENVELOPE_BYTES + 1) as u64).read_to_end(&mut raw).unwrap();
     let refs = verified_local_rehearsal_refs(&raw).expect("untrusted rehearsal envelope");
@@ -449,4 +479,95 @@ fn trusted_key_ids_carry_their_public_key_fingerprint() {
         assert!(id.ends_with(&format!("-{fingerprint}")), "{id}");
     }
     assert!(super::KEYS.iter().all(|(id, _)| *id != "release-20261215-ab7028ec"));
+}
+
+#[test]
+fn v4_fixture_verifies_and_proposes_plugins_and_draft() {
+    use crate::deployment;
+    let raw = include_str!("../../../../linchpin/contracts/firm-apps/fixtures/release-v4-envelope.json");
+    let release = verify(raw).unwrap();
+    assert_eq!(release.manifest().release_id, "synthetic-stack-interop-v4");
+    assert_eq!(release.image_roles().len(), 9);
+    assert!(release.manifest().payloads.is_empty());
+    let artifact = deployment::propose_verified(&release, r"C:\FirmData", r"D:\FirmBackup").unwrap();
+    for name in ["plugins", "draft"] {
+        let service = artifact.services().iter().find(|s| s.name() == name).unwrap();
+        assert_eq!(service.role(), name);
+        assert!(artifact.mounts().iter().any(|m| m.service() == name
+            && m.host() == format!(r"C:\FirmData\{name}")
+            && m.container() == format!("/var/lib/linchpin/{name}")
+            && !m.read_only()));
+    }
+}
+
+#[test]
+fn v4_requires_exact_nine_ordered_roles() {
+    let base = v4_value();
+    let ok = v4_envelope(&base.to_string());
+    assert!(verify_configured_test(ok.as_bytes()).is_ok());
+    let mut invalid = Vec::new();
+    let mut v = base.clone();
+    v["images"].as_array_mut().unwrap().pop();
+    invalid.push(v); // missing
+    let mut v = base.clone();
+    v["images"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"role": "extra", "reference": format!("ghcr.io/lawyerlabs/linchpin/extra@sha256:{}", "a".repeat(64))}));
+    invalid.push(v); // extra
+    let mut v = base.clone();
+    v["images"].as_array_mut().unwrap().swap(0, 1);
+    invalid.push(v); // reordered
+    let mut v = base.clone();
+    v["images"][1] = base["images"][0].clone();
+    invalid.push(v); // duplicate
+    let mut v = base.clone();
+    v["images"][6]["role"] = "plugin".into();
+    invalid.push(v); // renamed
+    let mut v = base.clone();
+    v["images"].as_array_mut().unwrap().swap(6, 7);
+    invalid.push(v); // draft before plugins
+    let mut v = base.clone();
+    v["images"].as_array_mut().unwrap().swap(7, 8);
+    invalid.push(v); // canlii before draft
+    for v in invalid {
+        assert!(verify_configured_test(v4_envelope(&v.to_string()).as_bytes()).is_err(), "{v}");
+    }
+    // plugins in schema 3, and six roles in schema 4.
+    let mut v3 = v3_value();
+    v3["images"].as_array_mut().unwrap().push(base["images"][6].clone());
+    assert!(verify_configured_test(v3_envelope(&v3.to_string()).as_bytes()).is_err());
+    let mut v = base.clone();
+    v["images"] = v3_value()["images"].clone();
+    assert!(verify_configured_test(v4_envelope(&v.to_string()).as_bytes()).is_err());
+    // Domain separation across v3/v4.
+    assert!(verify(&signed_with_context(&base.to_string(), &test_signer(), b"linchpin-release-v3\0")).is_err());
+    assert!(verify(&signed_with_context(&v3_value().to_string(), &test_signer(), b"linchpin-release-v4\0")).is_err());
+}
+
+#[test]
+fn v4_requires_the_channel_and_refuses_payloads() {
+    let mut beta = v4_value();
+    beta["channel"] = "beta".into();
+    assert!(matches!(verify_configured_test(v4_envelope(&beta.to_string()).as_bytes()), Err(VerifyError::Channel)));
+    let mut v = v4_value();
+    v.as_object_mut().unwrap().remove("channel");
+    assert!(matches!(verify_configured_test(v4_envelope(&v.to_string()).as_bytes()), Err(VerifyError::Manifest)));
+    // The complete schema 3 list, and one payload.
+    let all = v3_value()["payloads"].clone();
+    for payloads in [all.clone(), serde_json::json!([all[0]])] {
+        let mut v = v4_value();
+        v["payloads"] = payloads;
+        assert!(matches!(verify_configured_test(v4_envelope(&v.to_string()).as_bytes()), Err(VerifyError::Manifest)), "{v}");
+    }
+    assert!(verify_configured_test(&synthetic_v4("published")).is_ok());
+    assert!(verify_configured_test(&synthetic_v3("published")).is_ok());
+}
+
+#[test]
+fn windows_refuses_a_release_with_a_service_it_cannot_start() {
+    let v3 = verify(&signed_with_context(&v3_value().to_string(), &test_signer(), b"linchpin-release-v3\0")).unwrap();
+    let v4 = verify(&v4_envelope(&v4_value().to_string())).unwrap();
+    assert!(v3.windows_can_start());
+    assert!(!v4.windows_can_start());
 }

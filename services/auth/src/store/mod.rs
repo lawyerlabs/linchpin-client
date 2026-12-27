@@ -27,10 +27,14 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_v7.sql"),
     include_str!("schema_v8.sql"),
     include_str!("schema_v9.sql"),
+    include_str!("schema_v10.sql"),
+    include_str!("schema_v11.sql"),
+    include_str!("schema_v12.sql"),
 ];
 
 /// The email-code challenge, verification and session core (#183).
 pub mod challenge;
+pub mod mail_change;
 
 /// The new-device notice queue and its delivery worker (#183, plan D6).
 pub mod notice;
@@ -41,8 +45,8 @@ pub mod membership;
 /// Passkey registration, sign-in, removal and administrator recovery (#185).
 pub mod passkey;
 
-/// Desktop loopback authorization, device credentials and revocation (#186).
-pub mod native;
+/// One-time sign-in link for the first administrator (ADR 0012 amendment).
+pub mod bootstrap_link;
 
 /// Installation identity, audience-bound delegation, service credentials and
 /// the online admission check (ADR 0013).
@@ -128,6 +132,14 @@ impl Store {
         let hmac_key = load_or_create_hmac_key(&mut conn, &dir, fresh)?;
         migrate(&mut conn)?;
         Ok(Self { conn, clock, hmac_key, registry: Arc::new(admission::Registry::builtin()), _data_lock: lock })
+    }
+
+    /// Opens a store that setup already created. A mistyped or empty directory
+    /// fails without creating anything, so it stays usable for `fresh-init`.
+    pub fn open_existing(data_dir: &Path, clock: Arc<dyn Clock>) -> Result<Self, AuthError> {
+        let dir = verify_existing_data_dir(data_dir)?;
+        verify_existing_database_file(&dir.join(DATABASE_FILE))?;
+        Self::open(&dir, clock)
     }
 
     /// Opens an empty directory and reserves it against other Auth store opens.
@@ -568,7 +580,8 @@ fn check_sidecar_meta(meta: &std::fs::Metadata) -> Result<(), AuthError> {
     if !meta.is_file() {
         return Err(AuthError::DataDirectory("a database sidecar file must be a regular file"));
     }
-    if meta.nlink() != 1 {
+    // The count is 0 while a concurrent SQLite commit removes the file.
+    if meta.nlink() > 1 {
         return Err(AuthError::DataDirectory("a database sidecar file must not be hard-linked"));
     }
     if meta.uid() != rustix::process::geteuid().as_raw() {
@@ -774,5 +787,22 @@ mod drop_lock {
         drop(store);
         assert!(Store::open(&data, clock).is_ok(), "the lock is released the moment the Store drops");
         drop(shared);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_sidecar_meta;
+
+    #[test]
+    fn a_sidecar_can_vanish_during_the_check_but_not_have_a_second_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, other) = (dir.path().join("auth.db-journal"), dir.path().join("other"));
+        let file = std::fs::File::create(&path).unwrap();
+        std::fs::hard_link(&path, &other).unwrap();
+        assert!(check_sidecar_meta(&file.metadata().unwrap()).is_err());
+        std::fs::remove_file(&other).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(check_sidecar_meta(&file.metadata().unwrap()).is_ok());
     }
 }

@@ -163,7 +163,7 @@ pub fn render_plan_result(product: PlanProduct, result: Result<PlanSnapshot, Pla
                 (Some(r), Some(l)) => format!("{r} remaining of {l}"),
                 _ => "No limit".to_owned(),
             };
-            let resets = fmt_ts(snap.resets_at);
+            let resets = crate::router::time_html(snap.resets_at);
             let mut h = format!(
                 "<p><strong>Plan:</strong> {kind}</p>\
                  <p><strong>Used this month:</strong> {} &middot; {allowance}</p>\
@@ -171,7 +171,7 @@ pub fn render_plan_result(product: PlanProduct, result: Result<PlanSnapshot, Pla
                 snap.used
             );
             if let Some(exp) = snap.entitlement_expires_at {
-                h.push_str(&format!("<p><strong>Receipt expiry:</strong> {}</p>", fmt_ts(exp)));
+                h.push_str(&format!("<p><strong>Receipt expiry:</strong> {}</p>", crate::router::time_html(exp)));
             }
             if let Some(modules) = &snap.modules {
                 for row in modules {
@@ -200,6 +200,9 @@ fn module_name(module: linchpin_auth_client::entitlement::ModuleId) -> &'static 
         ModuleId::BatchConversion => "Batch conversion",
         ModuleId::McpGateway => "MCP gateway",
         ModuleId::Chat => "Chat",
+        ModuleId::Extraction => "Extraction",
+        ModuleId::ExternalPlugins => "External plugins",
+        ModuleId::Draft => "Draft",
     }
 }
 
@@ -230,10 +233,6 @@ pub fn product_name(product: PlanProduct) -> &'static str {
     }
 }
 
-fn fmt_ts(ts: i64) -> String {
-    chrono::DateTime::from_timestamp(ts, 0).map_or_else(|| "unavailable".to_owned(), |t| t.format("%Y-%m-%d %H:%M UTC").to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,6 +253,15 @@ mod tests {
             remaining: None,
             resets_at: None,
         };
+        let plugins = ModuleRow {
+            module: ModuleId::ExternalPlugins,
+            state: ModuleState::Included,
+            expires_at: Some(1_800_000_000),
+            used: None,
+            limit: None,
+            remaining: None,
+            resets_at: None,
+        };
         let snapshot = PlanSnapshot {
             plan: PlanKind::Active,
             used: 0,
@@ -262,10 +270,12 @@ mod tests {
             resets_at: 2_000_000_000,
             observed_at: 1_000_000_000,
             entitlement_expires_at: Some(1_800_000_000),
-            modules: Some(vec![included]),
+            modules: Some(vec![included, plugins]),
         };
         let html = render_plan_result(PlanProduct::Sign, Ok(snapshot));
         assert!(html.contains("<strong>Sign:</strong> Included \u{2014} expires 2027-01-15"), "{html}");
+        assert!(html.contains("<strong>External plugins:</strong> Included \u{2014} expires 2027-01-15"), "{html}");
+        assert!(!html.contains("External plugins:</strong> Free"), "{html}");
     }
 
     #[test]
