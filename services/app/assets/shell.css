@@ -553,7 +553,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 @media (hover: none), (max-width: 700px), (max-width: 950px) and (max-height: 500px) { .draft-keys { display: none; } }
 .draft-menu { position: relative; }
 .draft-menu > summary { display: flex; align-items: center; min-height: var(--size-button); padding: 6px 12px; border: 1px solid transparent; border-radius: var(--radius-button); background: var(--soft); color: var(--text-normal); font-weight: 500; cursor: pointer; }
-.draft-menu > div { position: absolute; inset-inline-end: 0; z-index: 3; display: grid; gap: 4px; min-width: 14rem; margin-top: 4px; padding: 8px; border: 1px solid transparent; border-radius: var(--radius-surface); background: var(--surface-page); box-shadow: 0 8px 24px #10203038, 0 0 1px #10203060; }
+.draft-menu > div { position: absolute; inset-inline-end: 0; z-index: 3; display: grid; gap: 4px; min-width: 14rem; margin-top: 4px; padding: 8px; border: 1px solid transparent; border-radius: var(--radius-surface); background: var(--surface-page); box-shadow: var(--elevation-shadow); }
 #draft-fields[hidden] { display: none; }
 #draft-fields .product-preview { display: flex; flex-direction: column; height: 100dvh; min-height: 0; }
 /* The text field of the editor follows the cursor, also below the window. */

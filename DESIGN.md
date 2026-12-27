@@ -39,6 +39,21 @@ they stay light in dark mode, because the document is light.
 Text has a contrast of 4.5:1 or more on each surface that carries it. The edge of an input and the focus ring have
 3:1. A test in `crates/linchpin-theme` measures them in light and dark. Colour is never the only signal.
 
+### Catalog and checks
+
+`scripts/catalog.sh` shows the parts of the staff app from the real code, in light, dark, tablet width and phone width.
+Look there before you make a new part.
+
+- Get buttons, messages, form fields, lists and status labels from `services/app/src/router/ui.rs` and `icons.rs`. Do not
+  write their markup in a page.
+- Add a new part to `parts` in `services/app/src/router/catalog.rs`, with its classes and an example.
+- `services/app/approved-look.txt` holds a mark for the look of each part. When a look changes, its test fails and names
+  the part. Look at the part in the catalog. When the owner approves it, run
+  `APPROVE_LOOK=1 cargo test -p linchpin-app each_look_is_approved` and commit the file.
+
+The tests in `services/app/src/router/catalog/rules.rs` fail for a button or a colour that is written by hand, for a part
+that is not in the catalog, and for a look that is not approved.
+
 ### Regions and lines
 
 - **Background separates regions.** The rail, the panels and the workspace have no line between them.

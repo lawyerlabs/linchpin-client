@@ -340,6 +340,9 @@ pub fn routes() -> Router {
 }
 
 #[cfg(test)]
+mod rules;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use axum::{body::Body, http::Request};
