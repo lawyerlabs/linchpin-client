@@ -15,7 +15,8 @@ Status: Built, not released. Last updated 2026-12-26.
 
 - **Needs activation.** It needs a licence and values from Linchpin. See
   [the guided setup](../../deploy/compose/DESKTOP.md#use-external-plugins-and-draft).
-- **No plugin backend in the guided setup.** CanLII needs a separate service.
+- **CanLII needs a service key.** The guided setup includes its backend; an
+  administrator must activate the plugin and provide the firm's CanLII key.
 - **Not proven live.** Tests used synthetic keys and a stand-in for CanLII.
   There was no live CanLII call, and no test got a catalogue from a real server.
 

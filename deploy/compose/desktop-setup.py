@@ -790,7 +790,8 @@ def configure_hosted(sign=True):
     if not licence_origin and not sign_origin:
         if "licence" not in current:
             print("\nSign is not set up, and nobody can activate External Plugins or Draft.\n"
-                  "They need the addresses of Linchpin's hosted services. See DESKTOP.md.")
+                  "They need the addresses of Linchpin's hosted services. See\n"
+                  "https://github.com/lawyerlabs/linchpin-client/blob/main/deploy/compose/DESKTOP.md")
         return
     if not all(re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?", origin) for origin in (licence_origin, sign_origin or licence_origin)):
         sys.exit("LINCHPIN_LICENCE_ORIGIN and LINCHPIN_SIGN_ORIGIN in .env are https:// and a host name.\n"
