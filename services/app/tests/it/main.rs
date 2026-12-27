@@ -701,25 +701,32 @@ async fn onboarding_requires_an_admin_session_and_lists_setup_destinations() {
     let body = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
     let body = std::str::from_utf8(&body).unwrap();
     let (_, checklist) = body.split_once("<ol aria-label=\"Firm setup checklist\">").expect("named firm setup checklist");
-    let (checklist, _) = checklist.split_once("</ol>").expect("closed checklist");
-    for (href, status) in [
-        ("/app/admin/firm", "Not configured"),
-        ("/app/admin/people", "Manage people and access"),
-        ("/app/admin/signing", "Sign not configured"),
-        ("/app/admin/sharing", "Share management not configured"),
-        ("/app/admin/email", "Firm mail not configured"),
-        ("/app/admin/plugins", "Not configured"),
-        ("/app/admin/plan", "Plan not configured"),
-        ("/app/admin/audit", "Not available yet"),
-        ("/app/admin/system", "Connection and identifiers"),
-    ] {
-        assert!(
-            checklist
-                .split("</li>")
-                .any(|item| item.contains(&format!("href=\"{href}\"")) && item.contains(&format!("<span class=\"status\">{status}</span>"))),
-            "missing checklist item for {href}"
-        );
-    }
+    let (steps, rest) = checklist.split_once("</ol>").expect("closed checklist");
+    let (_, optional) = rest.split_once("Optional</h2>").expect("optional tools");
+    let (optional, _) = optional.split_once("</ul>").expect("closed optional tools");
+    // Email comes before People: a new person signs in with an emailed code.
+    let row = |href: &str, label: &str, status: &str| format!("<li><a href=\"{href}\">{label}</a> <span class=\"status\">{status}</span></li>");
+    assert_eq!(
+        steps,
+        [
+            row("/app/admin/firm", "Firm details", "Not configured"),
+            row("/app/admin/email", "Email", "Firm mail not configured"),
+            row("/app/admin/people", "People", "Manage people and access"),
+            row("/app/admin/sharing", "Sharing", "Share management not configured"),
+        ]
+        .concat()
+    );
+    assert!(
+        optional.ends_with(
+            &[
+                row("/app/admin/signing", "Signing", "Sign not configured"),
+                row("/app/admin/plugins", "External Plugins", "Not configured"),
+                row("/app/admin/recording", "Recording", "Record not configured"),
+            ]
+            .concat()
+        ),
+        "{optional}"
+    );
     assert!(body.contains("It does not confirm that a service works."), "configuration must not look like verification");
     assert!(body.contains("href=\"/app/admin/onboarding\" aria-current=\"page\""), "the checklist must keep the settings navigation");
     let admin = routes(make_state(true))
@@ -773,14 +780,14 @@ async fn admin_settings_directory_groups_all_destinations() {
     assert!(text.contains("<h1>Settings</h1>"));
     assert!(!text.contains("<form"), "directory landing must have no inline editable forms");
     // Links grouped under their headings, in order.
-    let groups: [(&str, &[&str]); 4] = [
-        ("<h2 id=\"h-get-started\">Get started</h2>", &["/app/admin/onboarding"]),
+    assert_eq!(text.matches("href=\"/app/admin/onboarding\" data-settings-destination").count(), 1);
+    let groups: [(&str, &[&str]); 3] = [
         ("<h2 id=\"h-settings-firm\">Firm and access</h2>", &["/app/admin/firm", "/app/admin/people"]),
         (
             "<h2 id=\"h-settings-tools\">Tools and integrations</h2>",
             &["/app/admin/signing", "/app/admin/sharing", "/app/admin/recording", "/app/admin/email", "/app/admin/plugins"],
         ),
-        ("<h2 id=\"h-settings-plan\">Plan and operations</h2>", &["/app/admin/plan", "/app/admin/audit", "/app/admin/system"]),
+        ("<h2 id=\"h-settings-plan\">Plan and operations</h2>", &["/app/admin/plan", "/app/admin/system"]),
     ];
     let mut last = 0;
     for (i, (heading, hrefs)) in groups.iter().enumerate() {
@@ -802,10 +809,8 @@ async fn admin_settings_directory_groups_all_destinations() {
             assert_eq!(s, StatusCode::FORBIDDEN, "staff target {href}");
         }
     }
-    // Audit stays unavailable; External Plugins is a real link (plugins: None here).
-    assert!(
-        text.contains("<li><a href=\"/app/admin/audit\" data-settings-destination>Audit</a> <span class=\"status\">Not available yet</span></li>")
-    );
+    // Audit shows nothing yet, so Settings and the rail do not lead to it. Its address still opens.
+    assert!(!text.contains("/app/admin/audit") && !text.contains("All settings"));
     assert!(text.contains(
         "<li><a href=\"/app/admin/plugins\" data-settings-destination>External Plugins</a> <span class=\"status\">Not configured</span></li>"
     ));
@@ -826,8 +831,7 @@ async fn admin_settings_directory_groups_all_destinations() {
     assert!(settings.contains("href=\"/app/settings\" aria-current=\"page\""), "rail Settings is current on the alias");
     let (_, _, admin_page) = get(routes(make_state(true)), "/app/admin", false, cookie()).await;
     assert_eq!(admin_page.matches("aria-current").count(), 1, "/app/admin must mark exactly one current link");
-    assert!(admin_page.contains("href=\"/app/admin\" aria-current=\"page\""));
-    assert!(!admin_page.contains("href=\"/app/settings\" aria-current"));
+    assert!(admin_page.contains("href=\"/app/settings\" aria-current=\"page\""));
     let (status, _, staff) = get(routes(make_staff_state()), "/app/settings", true, cookie()).await;
     assert_eq!(status, StatusCode::OK);
     assert!(staff.contains("Workspace settings are not available yet."));
@@ -847,8 +851,10 @@ async fn admin_sections_require_admin() {
         let main = body.split_once("<main").unwrap().1;
         assert!(body.contains("<nav aria-label=\"Admin sections\">") && !main.contains("Admin sections"), "sections in the rail on {path}");
         assert!(body.contains("href=\"/app/settings\" class=\"rail-active\""), "Settings stays marked on {path}");
-        assert!(body.contains(&format!("href=\"{path}\" aria-current=\"page\"")), "{path}");
-        for other in paths {
+        // Audit keeps its address but has no place in the rail until it shows records.
+        let placed = |path: &str| path != "/app/admin/audit";
+        assert_eq!(body.contains(&format!("href=\"{path}\" aria-current=\"page\"")), placed(path), "{path}");
+        for other in paths.into_iter().filter(|other| placed(other)) {
             assert!(body.contains(&format!("href=\"{other}\"")), "nav link {other} on {path}");
         }
         let r = routes(make_staff_state())

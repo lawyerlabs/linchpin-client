@@ -1207,15 +1207,20 @@ async fn page_state(s: &AppState, headers: &HeaderMap) -> PageState {
     PageState { firm: read_firm_name(s).await, session: session_cookie(headers) }
 }
 
+/// The four steps a firm needs, in the order that works: email comes before
+/// People, because a new person signs in with an emailed code.
 fn onboarding_checklist_html(s: &AppState, firm: &FirmName) -> String {
-    let items: String = settings_items(s, firm)
-        .iter()
-        .map(|(href, label, status)| format!("<li><a href=\"{href}\">{label}</a> <span class=\"status\">{status}</span></li>"))
-        .collect();
+    let items = settings_items(s, firm);
+    let list = |items: &[SettingsItem]| -> String {
+        items.iter().map(|(href, label, status)| format!("<li><a href=\"{href}\">{label}</a> <span class=\"status\">{status}</span></li>")).collect()
+    };
     format!(
-        "<h1>Get started with Linchpin</h1><p>Use this checklist to set up your firm. Start with Firm details and People.</p>\
+        "<h1>Get started with Linchpin</h1><p>Do these steps in order. Set up email before you add people, because each new person signs in with an emailed code.</p>\
          <p class=\"muted\">Each status shows the settings on this server. It does not confirm that a service works.</p>\
-         <ol aria-label=\"Firm setup checklist\">{items}</ol>"
+         <ol aria-label=\"Firm setup checklist\">{}</ol>\
+         <h2 id=\"h-optional\">Optional</h2><ul aria-labelledby=\"h-optional\">{}</ul>",
+        list(&[items.firm, items.email, items.people, items.sharing]),
+        list(&[items.signing, items.plugins, items.recording]),
     )
 }
 
@@ -1231,8 +1236,7 @@ async fn admin_onboarding(State(s): State<AppState>, headers: HeaderMap) -> Resp
 }
 
 /// Settings sections, shown below Settings in the open rail. Only pages behind `admin_gate` render them.
-const ADMIN_PLACES: [(&str, &str); 12] = [
-    ("/app/admin", "All settings"),
+const ADMIN_PLACES: [(&str, &str); 10] = [
     ("/app/admin/onboarding", "Get started"),
     ("/app/admin/firm", "Firm details"),
     ("/app/admin/people", "People"),
@@ -1242,7 +1246,6 @@ const ADMIN_PLACES: [(&str, &str); 12] = [
     ("/app/admin/email", "Email"),
     ("/app/admin/plugins", "External Plugins"),
     ("/app/admin/plan", "Plan and usage"),
-    ("/app/admin/audit", "Audit"),
     ("/app/admin/system", "System"),
 ];
 
@@ -2093,11 +2096,26 @@ struct LicenceOutcome {
     fingerprint: String,
 }
 
-/// Every settings destination with its status, in setup order. Status comes only
-/// from local configuration already read for the page; configured is not verified.
+/// Address, name and status of one settings page.
+type SettingsItem = (&'static str, &'static str, &'static str);
+
+struct SettingsItems {
+    firm: SettingsItem,
+    people: SettingsItem,
+    signing: SettingsItem,
+    sharing: SettingsItem,
+    recording: SettingsItem,
+    email: SettingsItem,
+    plugins: SettingsItem,
+    plan: SettingsItem,
+    system: SettingsItem,
+}
+
+/// Every settings destination with its status. Status comes only from local
+/// configuration already read for the page; configured is not verified.
 /// External Plugins shows its activation and key states on its own pages, so no
 /// page that lists these waits for the plugin service.
-fn settings_items(s: &AppState, firm: &FirmName) -> [(&'static str, &'static str, &'static str); 10] {
+fn settings_items(s: &AppState, firm: &FirmName) -> SettingsItems {
     let pick = |configured: bool, yes, no| if configured { yes } else { no };
     let firm_status = match firm {
         FirmName::Set(_) => "Firm name set",
@@ -2105,24 +2123,28 @@ fn settings_items(s: &AppState, firm: &FirmName) -> [(&'static str, &'static str
         FirmName::NotConfigured => "Not configured",
         FirmName::Unavailable => "Unavailable",
     };
-    [
-        ("/app/admin/firm", "Firm details", firm_status),
-        ("/app/admin/people", "People", "Manage people and access"),
-        ("/app/admin/signing", "Signing", pick(s.sign.is_some(), "Sign configured", "Sign not configured")),
-        ("/app/admin/sharing", "Sharing", pick(s.share_management.is_some(), "Share management configured", "Share management not configured")),
-        ("/app/admin/recording", "Recording", pick(s.capture.is_some(), "Record configured", "Record not configured")),
-        ("/app/admin/email", "Email", pick(s.mail_on(), "Firm mail configured", "Firm mail not configured")),
-        ("/app/admin/plugins", "External Plugins", pick(s.plugins.is_some(), "Configured", "Not configured")),
-        ("/app/admin/plan", "Plan and usage", pick(s.plan.is_some(), "Plan configured", "Plan not configured")),
-        ("/app/admin/audit", "Audit", "Not available yet"),
-        ("/app/admin/system", "System", "Connection and identifiers"),
-    ]
+    SettingsItems {
+        firm: ("/app/admin/firm", "Firm details", firm_status),
+        people: ("/app/admin/people", "People", "Manage people and access"),
+        signing: ("/app/admin/signing", "Signing", pick(s.sign.is_some(), "Sign configured", "Sign not configured")),
+        sharing: (
+            "/app/admin/sharing",
+            "Sharing",
+            pick(s.share_management.is_some(), "Share management configured", "Share management not configured"),
+        ),
+        recording: ("/app/admin/recording", "Recording", pick(s.capture.is_some(), "Record configured", "Record not configured")),
+        email: ("/app/admin/email", "Email", pick(s.mail_on(), "Firm mail configured", "Firm mail not configured")),
+        plugins: ("/app/admin/plugins", "External Plugins", pick(s.plugins.is_some(), "Open to see status", "Not configured")),
+        // Plan reads without a licence show a placeholder, so both are necessary.
+        plan: ("/app/admin/plan", "Plan and usage", pick(s.plan.is_some() && s.licence.is_some(), "Plan configured", "Plan not configured")),
+        system: ("/app/admin/system", "System", "Connection and identifiers"),
+    }
 }
 
 /// Grouped Settings directory for `/app/admin`. Every link stays usable regardless of status.
 fn settings_directory(s: &AppState, firm: &FirmName) -> String {
     let items = settings_items(s, firm);
-    let list = |items: &[(&str, &str, &str)]| -> String {
+    let list = |items: &[SettingsItem]| -> String {
         items
             .iter()
             .map(|(href, label, status)| {
@@ -2131,14 +2153,13 @@ fn settings_directory(s: &AppState, firm: &FirmName) -> String {
             .collect()
     };
     format!(
-        "<section class=\"card\" aria-labelledby=\"h-get-started\"><h2 id=\"h-get-started\">Get started</h2>\
-         <p><a href=\"/app/admin/onboarding\" data-settings-destination>Get started</a> — the firm setup checklist.</p></section>\
+        "<p><a href=\"/app/admin/onboarding\" data-settings-destination>Open the firm setup checklist</a></p>\
          <section class=\"card\" aria-labelledby=\"h-settings-firm\"><h2 id=\"h-settings-firm\">Firm and access</h2><ul>{}</ul></section>\
          <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2><ul>{}</ul></section>\
          <section class=\"card\" aria-labelledby=\"h-settings-plan\"><h2 id=\"h-settings-plan\">Plan and operations</h2><ul>{}</ul></section>",
-        list(&items[..2]),
-        list(&items[2..7]),
-        list(&items[7..]),
+        list(&[items.firm, items.people]),
+        list(&[items.signing, items.sharing, items.recording, items.email, items.plugins]),
+        list(&[items.plan, items.system]),
     )
 }
 
@@ -2294,7 +2315,9 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
     // The rail starts open where people look for work, and closed around an open item.
     let (rail, kind) = if matches!(current, "sign" | "share" | "capture" | "draft-item") { ("closed", "item") } else { ("open", "list") };
     let link = |id: &str, href: &str, label: &str, places: &str| {
-        let here = if id == current || href == current || (id == "draft" && current == "draft-item") {
+        // `/app/admin` is the Settings page under its other address.
+        let here = if id == current || href == current || (id == "draft" && current == "draft-item") || (id == "settings" && current == "/app/admin")
+        {
             " aria-current=\"page\""
         } else if (id == "settings" && in_settings) || (id == "sign" && in_sign) || (id == "share" && in_share) {
             " class=\"rail-active\""

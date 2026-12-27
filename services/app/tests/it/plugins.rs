@@ -331,7 +331,7 @@ async fn the_settings_directory_links_external_plugins_for_administrators_only()
         assert_eq!(seen.status, StatusCode::OK, "{path}");
         assert!(
             seen.body.contains(
-                "<li><a href=\"/app/admin/plugins\" data-settings-destination>External Plugins</a> <span class=\"status\">Configured</span></li>"
+                "<li><a href=\"/app/admin/plugins\" data-settings-destination>External Plugins</a> <span class=\"status\">Open to see status</span></li>"
             ),
             "{path}"
         );
