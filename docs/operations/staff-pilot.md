@@ -2,8 +2,8 @@
 
 The workflow `.github/workflows/staff-pilot.yml` makes the pilot for Docker on Windows, Mac and Linux:
 
-- One image for Intel/AMD and ARM: `ghcr.io/lawyerlabs/linchpin-pilot/staff`.
-- One download, `linchpin-staff-<version>.zip`. It names the exact Linchpin, Tailscale and nginx images. A firm needs no Git and builds nothing.
+- One image for Intel/AMD and ARM: `ghcr.io/lawyerlabs/linchpin-client`.
+- One download, `linchpin-client-<version>.zip`. It names the exact Linchpin, Tailscale and nginx images. A firm needs no Git and builds nothing.
 
 The containers are one Compose stack. Tailscale stays in its own containers, so the Linchpin programs cannot read its device key.
 
@@ -19,10 +19,10 @@ An owner does these steps. The workflow publishes nothing before step 2.
 ## Publish a version
 
 1. Promote the change to `main`.
-2. Push a tag on `main`, for example `staff-v0.1.0-pilot.1`.
+2. Push a tag on `main`, for example `staff-v0.1.0-pilot.2`.
 3. The workflow builds both images and installs the download in real containers. Then it waits for approval.
 4. Approve the `staff-pilot` deployment. The workflow publishes the image, signs the image and the download, and makes a draft release.
-5. For the first version, make the package `linchpin-pilot/staff` public in its GitHub settings. New packages are private, and then firms cannot download the image.
+5. For the first version, make the package `linchpin-client` public in its GitHub settings. New packages are private, and then firms cannot download the image.
 6. Install the draft download on a computer with a real Tailscale account and a passkey. Then publish the release.
 
 A published version never changes. To correct it, publish a new version.
@@ -53,8 +53,8 @@ Each build makes the Rust library lists again from `Cargo.lock`. The build stops
 ## Check a download
 
 ```sh
-gh attestation verify linchpin-staff-<version>.zip --repo lawyerlabs/linchpin-client --signer-workflow lawyerlabs/linchpin-client/.github/workflows/staff-pilot.yml
-gh attestation verify oci://ghcr.io/lawyerlabs/linchpin-pilot/staff:<version> --repo lawyerlabs/linchpin-client --signer-workflow lawyerlabs/linchpin-client/.github/workflows/staff-pilot.yml
+gh attestation verify linchpin-client-<version>.zip --repo lawyerlabs/linchpin-client --signer-workflow lawyerlabs/linchpin-client/.github/workflows/staff-pilot.yml
+gh attestation verify oci://ghcr.io/lawyerlabs/linchpin-client:<version> --repo lawyerlabs/linchpin-client --signer-workflow lawyerlabs/linchpin-client/.github/workflows/staff-pilot.yml
 ```
 
 The signature proves that this repository's staff pilot workflow made the file. It uses no stored key.

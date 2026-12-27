@@ -1,4 +1,6 @@
-LINCHPIN STAFF APP - PILOT @VERSION@
+LINCHPIN CLIENT - PILOT @VERSION@
+
+Linchpin client is the part of Linchpin that runs at your firm.
 
 This is a pilot. Use it only with test data. It has no update tool yet.
 
@@ -178,4 +180,4 @@ LICENCES
 
 CHECK THE DOWNLOAD (optional, needs the GitHub command line tool)
 
-       gh attestation verify linchpin-staff-@VERSION@.zip --repo lawyerlabs/linchpin-client --signer-workflow lawyerlabs/linchpin-client/.github/workflows/staff-pilot.yml
+       gh attestation verify linchpin-client-@VERSION@.zip --repo lawyerlabs/linchpin-client --signer-workflow lawyerlabs/linchpin-client/.github/workflows/staff-pilot.yml
