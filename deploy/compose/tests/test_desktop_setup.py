@@ -726,7 +726,7 @@ class StartHereTests(unittest.TestCase):
         commands = [line.split() for line in text.splitlines() if line.startswith(" " * 7)]
         self.assertTrue(commands)
         for command in commands:
-            self.assertIn(command[0], ("docker", "gh"))
+            self.assertIn(command[0], ("sh", "docker", "sudo", "gh"))
 
 
 if __name__ == "__main__":

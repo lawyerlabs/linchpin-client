@@ -318,7 +318,10 @@ def guide():
     publish_app_settings()
     done()
 
-    print("\nSetup is complete. Start Linchpin with this command:\n  docker compose up -d")
+    # setup.sh starts Linchpin after this program ends.
+    script = os.environ.get("LINCHPIN_SETUP_SCRIPT") == "on"
+    print("\nSetup is complete. "
+          + ("Linchpin starts now." if script else "Start Linchpin with this command:\n  docker compose up -d"))
     if configured:
         print("If Linchpin was already running, load the new settings:\n"
               "  docker compose restart auth app share share-manage plugins draft canlii canlii-proxy"
@@ -326,7 +329,8 @@ def guide():
     link = subprocess.run([AUTH_SERVER, "bootstrap-link", "--config", str(auth_config)],
                           capture_output=True, text=True)
     if link.returncode == 0:
-        print(f"\nThen open this link to make your passkey and sign in:\n\n  {link.stdout.strip()}\n\n"
+        when = "Wait until Linchpin is started. Then" if script else "Then"
+        print(f"\n{when} open this link to make your passkey and sign in:\n\n  {link.stdout.strip()}\n\n"
               "It works once, for 15 minutes. Do not share it.\n"
               "For a new link: docker compose run --rm admin-link")
     else:
