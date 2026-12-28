@@ -775,7 +775,9 @@ def configure_plugins():
 def enrol(origin, deployment_id, secret):
     """Bind this deployment's credential at the licensing service. A repeat is accepted."""
     request = urllib.request.Request(
-        f"{origin}/v1/firm/enrol", method="POST", headers={"Content-Type": "application/json"},
+        f"{origin}/v1/firm/enrol", method="POST",
+        # Cloudflare refuses Python's own name with 403 before the service gets the request.
+        headers={"Content-Type": "application/json", "User-Agent": "linchpin-setup"},
         data=json.dumps({"deployment": deployment_id, "credential": secret}).encode())
     with urllib.request.urlopen(request, timeout=30):
         pass
