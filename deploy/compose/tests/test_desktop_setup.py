@@ -1,8 +1,10 @@
+import http.server
 import importlib.util
 import json
 import os
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -286,6 +288,28 @@ class EmailSettingTests(unittest.TestCase):
         app_config.write_text(json.dumps(custom))
         self.configure()
         self.assertEqual(json.loads(app_config.read_text()), custom)
+
+
+class EnrolTests(unittest.TestCase):
+    def test_the_request_does_not_use_the_name_of_python_that_cloudflare_refuses(self):
+        seen = []
+
+        class Licensing(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append((self.path, self.headers["User-Agent"], body))
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Licensing)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        desktop_setup.enrol(f"http://127.0.0.1:{server.server_port}", "deployment", "secret")
+        self.assertEqual(seen, [("/v1/firm/enrol", "linchpin-setup",
+                                 {"deployment": "deployment", "credential": "secret"})])
 
 
 class ShareAndSignTests(unittest.TestCase):
