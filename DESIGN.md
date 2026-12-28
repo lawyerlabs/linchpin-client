@@ -85,6 +85,10 @@ that is not in the catalog, and for a look that is not approved.
 - A long text box is at most 640 px wide. On a phone, each field uses the full width.
 - On a touch screen, the text in a field is 16 px, because some phone browsers zoom in on smaller text.
 - Let the person choose from names. Do not ask for an internal ID.
+- Put short fields that belong together in one row, such as a name, a number and an email. When the space is narrow,
+  they go one below the other. A long field, such as an address, has its own line.
+- A form has one save for all of its fields. A normal save has no confirmation page.
+- A setup step opens in place, with its fields and one label: Done, Not set up or Needs attention.
 
 ### Rows, lists and status
 
@@ -95,6 +99,10 @@ that is not in the catalog, and for a look that is not approved.
 - On a tablet, a list shows the extra details under the name. A list never hides a column or an action past its edge.
 - On a phone, a row shows the name, then the details, then the status, with an icon for its action. The column titles are
   hidden from view, not from a screen reader.
+- Use a table to compare items that have the same facts, such as lawyers or people. Do not use one for a form, or for
+  the facts of one thing.
+- The status is at the right edge of a list or a setup step, before the actions. It has the same place in each list.
+- **Edit** in a row opens the fields below that row. The form around the list still has one save.
 - An empty list says what is missing and what makes it appear.
 
 ### Type and icons

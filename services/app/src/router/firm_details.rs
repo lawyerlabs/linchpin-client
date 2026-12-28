@@ -1,808 +1,446 @@
-//! Firm address and lawyer roster on the Firm details page. Server-rendered, no JavaScript.
+//! The firm name, address and lawyers: one form with one Save, on the Firm details page and in Get started.
+//! Server-rendered, no JavaScript. The form carries each value as the page showed it, so that a save never
+//! undoes the change of another administrator.
 
-use super::ui::{Button, Message, empty, field};
-use super::{Action, AppState, Shell, admin_gate, exact_origin, html_escape, page, read_firm_name, session_tag};
-use crate::firm_settings::{FirmSettings, LawyerDraft, SettingsError, ValidationError, field_meta, validate_address, validate_lawyer};
+use super::icons::Icon;
+use super::ui::{Button, Column, Editor, Message, action_label, edit_table, empty, field};
+use super::{Action, AppState, admin_gate, exact_origin, html_escape, navigation, onboarding, page, session_tag};
+use super::{Shell, read_firm_name};
+use crate::firm_settings::{
+    FirmDetails, FirmSettings, Lawyer, LawyerDraft, SettingsError, field_meta, validate_address, validate_firm_name, validate_lawyer,
+};
 use axum::{
     Form,
-    extract::State,
-    http::{HeaderMap, StatusCode},
+    extract::{Query, State},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use std::collections::{BTreeSet, HashMap};
 
-#[derive(Debug, serde::Deserialize)]
-pub(crate) struct LawyerValues {
-    name: String,
-    lso_number: String,
-    phone: String,
-    email: String,
+const PAGE: &str = "/app/admin/firm";
+/// The parts of a lawyer: the form name and the field in the Draft contract.
+const PARTS: [(&str, &str); 4] = [("name", "lawyer_name"), ("lso_number", "lawyer_lso_number"), ("phone", "lawyer_phone"), ("email", "lawyer_email")];
+
+type Fields = HashMap<String, String>;
+
+/// One control: what the person typed, and what the page showed before.
+#[derive(Clone, Default)]
+struct Entry {
+    value: String,
+    was: String,
 }
-impl LawyerValues {
-    fn draft(&self) -> LawyerDraft {
-        LawyerDraft { name: self.name.clone(), lso_number: self.lso_number.clone(), phone: self.phone.clone(), email: self.email.clone() }
+
+impl Entry {
+    fn shown(value: &str) -> Self {
+        Self { value: value.to_owned(), was: value.to_owned() }
     }
-}
-
-#[derive(Debug, serde::Deserialize)]
-pub(crate) struct Expected {
-    expected_name: String,
-    expected_lso_number: String,
-    expected_phone: String,
-    expected_email: String,
-}
-impl Expected {
-    /// The one conversion from expected_* form fields to a `LawyerDraft`.
-    fn draft(&self) -> LawyerDraft {
-        LawyerDraft {
-            name: self.expected_name.clone(),
-            lso_number: self.expected_lso_number.clone(),
-            phone: self.expected_phone.clone(),
-            email: self.expected_email.clone(),
+    /// Browsers send line breaks as CRLF. Stored values use LF.
+    fn typed(fields: &Fields, name: &str) -> Self {
+        let get = |name: &str| fields.get(name).map(|value| value.replace("\r\n", "\n")).unwrap_or_default();
+        Self { value: get(name), was: get(&format!("was.{name}")) }
+    }
+    fn changed(&self) -> bool {
+        self.value.trim() != self.was
+    }
+    /// Starts again from `current`, and keeps what the person changed.
+    fn rebase(&mut self, typed: &Self) {
+        if typed.changed() {
+            self.value = typed.value.clone();
         }
     }
 }
 
-/// Browsers send line breaks in hidden/textarea fields as CRLF; stored values use LF.
-fn norm_line_breaks(s: &str) -> String {
-    s.replace("\r\n", "\n")
+type Parts = [Entry; 4];
+
+fn draft(parts: &Parts, pick: fn(&Entry) -> &String) -> LawyerDraft {
+    let [name, lso_number, phone, email] = parts.each_ref().map(|part| pick(part).trim().to_owned());
+    LawyerDraft { name, lso_number, phone, email }
 }
 
-#[derive(Debug, serde::Deserialize)]
-pub(crate) struct AddressForm {
-    address: String,
-    expected_address: String,
-    expected_set: String,
+#[derive(Clone, Default)]
+struct Values {
+    name: Entry,
+    address: Entry,
+    lawyers: Vec<(String, Parts)>,
+    new: Parts,
 }
-#[derive(Debug, serde::Deserialize)]
-pub(crate) struct AddressConfirm {
-    address: String,
-    expected_address: String,
-    expected_set: String,
-    review: String,
-}
-impl AddressForm {
-    fn expected(&self) -> Option<String> {
-        (self.expected_set == "1").then(|| norm_line_breaks(&self.expected_address))
+
+impl Values {
+    fn shown(settings: &FirmSettings) -> Self {
+        let lawyer = |l: &Lawyer| (l.id.clone(), [&l.name, &l.lso_number, &l.phone, &l.email].map(|part| Entry::shown(part)));
+        Self {
+            name: Entry::shown(settings.firm_name.as_deref().unwrap_or_default()),
+            address: Entry::shown(settings.firm_address.as_deref().unwrap_or_default()),
+            lawyers: settings.lawyers.iter().map(lawyer).collect(),
+            new: Parts::default(),
+        }
     }
-}
-impl AddressConfirm {
-    fn expected(&self) -> Option<String> {
-        (self.expected_set == "1").then(|| norm_line_breaks(&self.expected_address))
+
+    fn typed(fields: &Fields) -> Self {
+        let parts = |prefix: &str| PARTS.map(|(part, _)| Entry::typed(fields, &format!("{prefix}.{part}")));
+        // The order of the page. An ID that the store does not have makes the save stale.
+        let order = fields.get("lawyers").map(String::as_str).unwrap_or_default();
+        let mut seen = BTreeSet::new();
+        let ids = order.split(' ').filter(|id| crate::firm_sign::valid_hex32(id) && seen.insert(*id));
+        Self {
+            name: Entry::typed(fields, "name"),
+            address: Entry::typed(fields, "address"),
+            lawyers: ids.map(|id| (id.to_owned(), parts(&format!("lawyer.{id}")))).collect(),
+            new: parts("new"),
+        }
     }
-}
-#[derive(Debug, serde::Deserialize)]
-pub(crate) struct AddForm {
-    #[serde(flatten)]
-    values: LawyerValues,
-}
-#[derive(Debug, serde::Deserialize)]
-pub(crate) struct AddConfirm {
-    #[serde(flatten)]
-    values: LawyerValues,
-    review: String,
-}
-#[derive(Debug, serde::Deserialize)]
-pub(crate) struct EditForm {
-    id: String,
-    #[serde(flatten)]
-    values: LawyerValues,
-    #[serde(flatten)]
-    expected: Expected,
-}
-impl EditForm {
-    fn expected(&self) -> LawyerDraft {
-        self.expected.draft()
+
+    /// The stored values, with each change that the person made. The changes for a removed lawyer go to the new one.
+    fn rebased(&self, settings: &FirmSettings) -> Self {
+        let mut next = Self::shown(settings);
+        next.name.rebase(&self.name);
+        next.address.rebase(&self.address);
+        next.new = self.new.clone();
+        for (id, typed) in &self.lawyers {
+            if let Some((_, parts)) = next.lawyers.iter_mut().find(|(current, _)| current == id) {
+                parts.iter_mut().zip(typed).for_each(|(part, typed)| part.rebase(typed));
+            } else if typed.iter().any(Entry::changed) && !next.adds() {
+                next.new = typed.clone().map(|part| Entry { value: part.value, was: String::new() });
+            }
+        }
+        next
     }
-}
-#[derive(Debug, serde::Deserialize)]
-pub(crate) struct EditConfirm {
-    id: String,
-    #[serde(flatten)]
-    values: LawyerValues,
-    #[serde(flatten)]
-    expected: Expected,
-    review: String,
-}
-impl EditConfirm {
-    fn expected(&self) -> LawyerDraft {
-        self.expected.draft()
+
+    fn adds(&self) -> bool {
+        self.new.iter().any(|part| !part.value.trim().is_empty())
     }
-}
-#[derive(Debug, serde::Deserialize)]
-pub(crate) struct RemoveForm {
-    id: String,
-    #[serde(flatten)]
-    expected: Expected,
-}
-impl RemoveForm {
-    fn expected(&self) -> LawyerDraft {
-        self.expected.draft()
+
+    /// The values that the page showed.
+    fn was(&self) -> FirmDetails {
+        let set = |value: &str| (!value.is_empty()).then(|| value.to_owned());
+        FirmDetails {
+            name: set(&self.name.was),
+            address: set(&self.address.was),
+            lawyers: self.lawyers.iter().map(|(id, parts)| draft(parts, |part| &part.was).to_lawyer(id.clone())).collect(),
+        }
     }
-}
-#[derive(Debug, serde::Deserialize)]
-pub(crate) struct RemoveConfirm {
-    id: String,
-    #[serde(flatten)]
-    expected: Expected,
-    review: String,
-}
-impl RemoveConfirm {
-    fn expected(&self) -> LawyerDraft {
-        self.expected.draft()
+
+    /// The values to save, or every problem with the control that has it.
+    fn check(&self) -> Result<(FirmDetails, Option<LawyerDraft>), Errors> {
+        let mut errors = Errors::new();
+        let mut problem = |control: String, error: SettingsError| {
+            let message = match error {
+                SettingsError::InvalidField(e) => e.message,
+                _ => SAVE_FAILED.to_owned(),
+            };
+            errors.push((control, message));
+        };
+        let name = self.name.value.trim().to_owned();
+        if let Err(why) = validate_firm_name(&name) {
+            let message = if name.is_empty() { "Enter the firm name.".to_owned() } else { format!("The {why}.") };
+            problem("name".into(), SettingsError::InvalidField(crate::firm_settings::ValidationError { field: "name", message }));
+        }
+        // A firm can save its name before it has the address. It cannot remove a saved address.
+        let address = if self.address.value.trim().is_empty() && self.address.was.is_empty() {
+            None
+        } else {
+            validate_address(&self.address.value).map_err(|e| problem("address".into(), e)).ok()
+        };
+        let mut check = |prefix: String, parts: &Parts| {
+            let typed = draft(parts, |part| &part.value);
+            validate_lawyer(&typed)
+                .map_err(|e| {
+                    let part = if let SettingsError::InvalidField(e) = &e { e.field } else { "name" };
+                    problem(format!("{prefix}.{part}"), e);
+                })
+                .unwrap_or(typed)
+        };
+        let lawyers: Vec<Lawyer> = self.lawyers.iter().map(|(id, parts)| check(format!("lawyer.{id}"), parts).to_lawyer(id.clone())).collect();
+        let added = self.adds().then(|| check("new".into(), &self.new));
+        let mut numbers = BTreeSet::new();
+        let rows = lawyers.iter().map(|l| (format!("lawyer.{}", l.id), &l.lso_number)).chain(added.iter().map(|l| ("new".into(), &l.lso_number)));
+        for (prefix, number) in rows {
+            if !number.is_empty() && !numbers.insert(number.to_ascii_lowercase()) {
+                errors.push((format!("{prefix}.lso_number"), "Another lawyer already has this LSO number.".into()));
+            }
+        }
+        if errors.is_empty() { Ok((FirmDetails { name: Some(name), address, lawyers }, added)) } else { Err(errors) }
     }
 }
 
+type Errors = Vec<(String, String)>;
+
+const SAVE_FAILED: &str = "Linchpin could not save the firm details. Try again.";
+
+/// The controls of the form. `control` is the form name, and its ID starts with "firm-".
+struct Controls<'a>(&'a Errors);
+
+impl Controls<'_> {
+    fn has_error(&self, prefix: &str) -> bool {
+        self.0.iter().any(|(control, _)| control.starts_with(prefix))
+    }
+
+    fn input(&self, control: &str, key: Option<&str>, entry: &Entry) -> String {
+        let id = format!("firm-{control}");
+        let (label, help, max, _) = match key {
+            Some(key) => field_meta(key),
+            None => ("Firm name".to_owned(), String::new(), Some(crate::firm_settings::FIRM_NAME_MAX_CHARS), None),
+        };
+        let error = self.0.iter().find(|(name, _)| name == control).map(|(_, message)| message);
+        let aria = if error.is_some() { format!(" aria-invalid=\"true\" aria-describedby=\"err-{id}\"") } else { String::new() };
+        let value = html_escape(&entry.value);
+        let common = format!("id=\"{id}\" name=\"{control}\" maxlength=\"{}\" autocomplete=\"off\"{aria}", max.unwrap_or(400));
+        // No control here is "required": a browser cannot show that message in a closed section. The server checks each one.
+        let element = if control == "address" {
+            format!("<textarea {common} rows=\"5\">\n{value}</textarea>")
+        } else {
+            format!("<input {common} type=\"text\" value=\"{value}\">")
+        };
+        let mut note = if help.is_empty() { String::new() } else { format!("<p class=\"muted\">{}</p>", html_escape(&help)) };
+        if let Some(message) = error {
+            note += &Message::bad(&html_escape(message)).id(&format!("err-{id}")).to_string();
+        }
+        let was = format!("<input type=\"hidden\" name=\"was.{control}\" value=\"{}\">", html_escape(&entry.was));
+        field(&id, &html_escape(&label), &element, &note) + &was
+    }
+
+    fn lawyer(&self, prefix: &str, parts: &Parts) -> String {
+        let fields: String = PARTS.iter().zip(parts).map(|((part, key), entry)| self.input(&format!("{prefix}.{part}"), Some(key), entry)).collect();
+        format!("<div class=\"field-row\">{fields}</div>")
+    }
+}
+
+fn form(values: &Values, errors: &Errors, from: From) -> String {
+    let controls = Controls(errors);
+    let ids: Vec<&str> = values.lawyers.iter().map(|(id, _)| id.as_str()).collect();
+    let columns =
+        [Column::Name("Name"), Column::Fact("LSO number"), Column::Detail("Telephone"), Column::Detail("Email"), Column::Actions("Actions")];
+    // The row has the saved values. The typed ones are in the fields below it.
+    let rows = values.lawyers.iter().map(|(id, parts)| {
+        let prefix = format!("lawyer.{id}");
+        let mut cells = parts.each_ref().map(|part| html_escape(&part.was)).to_vec();
+        let name = cells[0].clone();
+        cells.push(format!(
+            "<a href=\"/app/admin/firm/lawyer/remove?id={id}\" class=\"row-action\" data-delete aria-label=\"Remove {name}\">{}</a>",
+            action_label(Icon::Bin, "Remove")
+        ));
+        let open = controls.has_error(&prefix) || parts.iter().any(Entry::changed);
+        (cells, Editor { name, fields: controls.lawyer(&prefix, parts), open })
+    });
+    let lawyers = if values.lawyers.is_empty() { empty("No lawyers yet.") } else { edit_table("h-lawyers", &columns, rows) };
+    let open = if values.adds() { " open" } else { "" };
+    format!(
+        "<form method=\"post\" action=\"/app/admin/firm/save\" data-guard>{from}<input type=\"hidden\" name=\"lawyers\" value=\"{ids}\">\
+         {name}{address}<h3 id=\"h-lawyers\">Lawyers</h3>{lawyers}\
+         <details class=\"reveal\"{open}><summary class=\"quiet-button\">{plus}Add a lawyer</summary>{new}</details>\
+         <p>{save}</p></form>",
+        from = from.field(),
+        ids = ids.join(" "),
+        name = controls.input("name", None, &values.name),
+        address = controls.input("address", Some("lawyer_address"), &values.address),
+        plus = super::icons::icon(Icon::Plus),
+        new = controls.lawyer("new", &values.new),
+        save = Button::main("Save firm details").submit()
+    )
+}
+
+/// The page that has the form, so that a save returns to it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum StoreState {
-    NotConfigured,
-    Unavailable,
+pub(super) enum From {
+    Page,
+    Onboarding,
 }
 
-/// Which form an error belongs to.
-#[derive(Clone, PartialEq, Eq)]
-enum Target {
-    Address,
-    Add,
-    Edit(String),
-}
-impl Target {
-    fn prefix(&self) -> String {
+impl From {
+    pub(super) fn read(value: Option<&str>) -> Self {
+        if value == Some("onboarding") { Self::Onboarding } else { Self::Page }
+    }
+    pub(super) fn field(self) -> &'static str {
         match self {
-            Target::Address => "address".into(),
-            Target::Add => "lawyer-add".into(),
-            // The ID comes from the submitted form, so escape it for use in HTML attributes.
-            Target::Edit(id) => format!("lawyer-{}", html_escape(id)),
+            Self::Page => "",
+            Self::Onboarding => "<input type=\"hidden\" name=\"from\" value=\"onboarding\">",
         }
     }
 }
 
-#[derive(Default)]
-struct Typed {
-    address: Option<String>,
-    add: Option<LawyerDraft>,
-    edit: Option<(String, LawyerDraft)>,
+async fn read(s: &AppState) -> Result<FirmSettings, &'static str> {
+    let store = s.firm_settings.clone().ok_or("Firm settings are not configured on this server.")?;
+    const UNREADABLE: &str = "Linchpin cannot read the firm details. Your saved details are not changed.";
+    tokio::task::spawn_blocking(move || store.read()).await.map_err(|_| UNREADABLE)?.map_err(|_| UNREADABLE)
 }
 
-struct View {
-    state: Result<FirmSettings, StoreState>,
-    error: Option<(Target, ValidationError)>,
-    typed: Typed,
-    note: Option<String>,
-    saved: bool,
-}
-impl View {
-    fn new(error: Option<(Target, ValidationError)>, typed: Typed) -> Self {
-        Self { state: Ok(FirmSettings::default()), error, typed, note: None, saved: false }
-    }
-    fn empty() -> Self {
-        Self::new(None, Typed::default())
+/// The form with the saved values, or why it cannot open.
+pub(super) async fn saved_form(s: &AppState, from: From) -> String {
+    match read(s).await {
+        Ok(settings) => form(&Values::shown(&settings), &Errors::new(), from),
+        Err(why) => Message::warn(why).to_string(),
     }
 }
 
-async fn read_view(s: &AppState) -> Result<FirmSettings, StoreState> {
-    let Some(store) = s.firm_settings.clone() else { return Err(StoreState::NotConfigured) };
-    tokio::task::spawn_blocking(move || store.read()).await.map_err(|_| StoreState::Unavailable)?.map_err(|_| StoreState::Unavailable)
+#[derive(serde::Deserialize)]
+pub(super) struct DoneQuery {
+    done: Option<String>,
+}
+
+pub(super) async fn show(State(s): State<AppState>, headers: HeaderMap, Query(q): Query<DoneQuery>) -> Response {
+    let (token, _) = match admin_gate(&s, &headers).await {
+        Ok(admin) => admin,
+        Err(r) => return *r,
+    };
+    let note = match q.done.as_deref() {
+        Some("saved") => Message::good("Firm details saved.").to_string(),
+        Some("removed") => Message::good("Lawyer removed.").to_string(),
+        _ => String::new(),
+    };
+    let body = note + &saved_form(&s, From::Page).await;
+    navigation(firm_page(&s, &token, StatusCode::OK, &body).await, &headers, &session_tag(&token))
+}
+
+async fn firm_page(s: &AppState, token: &str, status: StatusCode, body: &str) -> Response {
+    let shell = Shell::new(s, read_firm_name(s).await).signed_in(token);
+    page(status, "Firm details", PAGE, &shell, &format!("<h1>Firm details</h1><section class=\"card\">{body}</section>"))
+}
+
+fn redirect(to: &str) -> Response {
+    (StatusCode::SEE_OTHER, [(header::LOCATION, to)]).into_response()
 }
 
 async fn gate(s: &AppState, headers: &HeaderMap) -> Result<(String, String), Box<Response>> {
-    let (t, u) = admin_gate(s, headers).await?;
+    let admin = admin_gate(s, headers).await?;
     if !exact_origin(headers, &s.expected_hostname) {
         return Err(Box::new((StatusCode::FORBIDDEN, "cross-origin request refused").into_response()));
     }
-    Ok((t, u))
+    Ok(admin)
 }
 
-/// Maps a validation/store error to (status, View error) for one form.
-fn fail(status: StatusCode, target: Target, e: SettingsError, typed: Typed) -> (StatusCode, View) {
-    let err = match e {
-        SettingsError::InvalidField(_) | SettingsError::DuplicateLso | SettingsError::TooLarge => (status, store_error_view(&e, &target)),
-        other => (StatusCode::SERVICE_UNAVAILABLE, store_error_view(&other, &target)),
-    };
-    (err.0, View::new(Some((target, err.1)), typed))
-}
-fn store_error_view(e: &SettingsError, target: &Target) -> ValidationError {
-    let field = match target {
-        Target::Address => "address",
-        _ => "name",
-    };
-    match e {
-        SettingsError::InvalidField(v) => v.clone(),
-        SettingsError::DuplicateLso => ValidationError { field: "lso_number", message: "Another lawyer already has this LSO number.".into() },
-        SettingsError::TooLarge => ValidationError { field, message: "The firm settings record is full. Your change was not saved.".into() },
-        _ => ValidationError { field, message: "Could not save. Try again.".into() },
-    }
-}
-fn busy(target: Target, typed: Typed) -> (StatusCode, View) {
-    let field = if matches!(target, Target::Address) { "address" } else { "name" };
-    (StatusCode::SERVICE_UNAVAILABLE, View::new(Some((target, ValidationError { field, message: "The server is busy. Try again.".into() })), typed))
-}
-
-fn msg_view(status: StatusCode, target: Target, field: &'static str, message: &str, typed: Typed) -> (StatusCode, View) {
-    (status, View::new(Some((target, ValidationError { field, message: message.into() })), typed))
-}
-fn err_html(prefix: &str, field: &str, error: &Option<(Target, ValidationError)>) -> String {
-    match error.as_ref().filter(|(t, e)| t.prefix() == prefix && e.field == field) {
-        Some((_, e)) => Message::bad(&html_escape(&e.message)).id(&format!("err-{prefix}-{field}")).to_string(),
-        None => String::new(),
-    }
-}
-fn aria(prefix: &str, field: &str, error: &Option<(Target, ValidationError)>) -> String {
-    if error.as_ref().is_some_and(|(t, e)| t.prefix() == prefix && e.field == field) {
-        format!(" aria-invalid=\"true\" aria-describedby=\"err-{prefix}-{field}\"")
-    } else {
-        String::new()
-    }
-}
-fn lawyer_inputs(prefix: &str, d: &LawyerDraft, error: &Option<(Target, ValidationError)>) -> String {
-    let mut out = String::new();
-    for (input, key, value) in [
-        ("name", "lawyer_name", &d.name),
-        ("lso_number", "lawyer_lso_number", &d.lso_number),
-        ("phone", "lawyer_phone", &d.phone),
-        ("email", "lawyer_email", &d.email),
-    ] {
-        let (label, help, max, _) = field_meta(key);
-        let id = format!("{prefix}-{input}");
-        let control = format!(
-            "<input id=\"{id}\" name=\"{input}\" type=\"text\" required maxlength=\"{}\" autocomplete=\"off\" value=\"{}\"{}>",
-            max.unwrap_or(200),
-            html_escape(value),
-            aria(prefix, input, error),
-        );
-        out.push_str(&field(&id, &label, &control, &format!("{}{}", help_html(&help), err_html(prefix, input, error))));
-    }
-    out
-}
-fn help_html(help: &str) -> String {
-    if help.is_empty() { String::new() } else { format!("<p class=\"muted\">{}</p>", html_escape(help)) }
-}
-fn hidden_expected(d: &LawyerDraft) -> String {
-    format!(
-        "<input type=\"hidden\" name=\"expected_name\" value=\"{}\"><input type=\"hidden\" name=\"expected_lso_number\" value=\"{}\"><input type=\"hidden\" name=\"expected_phone\" value=\"{}\"><input type=\"hidden\" name=\"expected_email\" value=\"{}\">",
-        html_escape(&d.name),
-        html_escape(&d.lso_number),
-        html_escape(&d.phone),
-        html_escape(&d.email),
-    )
-}
-fn hidden_values(d: &LawyerDraft) -> String {
-    format!(
-        "<input type=\"hidden\" name=\"name\" value=\"{}\"><input type=\"hidden\" name=\"lso_number\" value=\"{}\"><input type=\"hidden\" name=\"phone\" value=\"{}\"><input type=\"hidden\" name=\"email\" value=\"{}\">",
-        html_escape(&d.name),
-        html_escape(&d.lso_number),
-        html_escape(&d.phone),
-        html_escape(&d.email),
-    )
-}
-
-fn address_form(settings: Option<&FirmSettings>, view: &View) -> String {
-    let (label, help, max, _) = field_meta("lawyer_address");
-    let value = view.typed.address.clone().unwrap_or_else(|| settings.and_then(|s| s.firm_address.clone()).unwrap_or_default());
-    let (exp_set, exp_addr) = match settings.and_then(|s| s.firm_address.as_ref()) {
-        Some(a) => ("1", html_escape(a)),
-        None => ("0", String::new()),
-    };
-    let control = format!(
-        "<textarea id=\"firm-address\" name=\"address\" required maxlength=\"{}\" rows=\"5\"{}>{}</textarea>",
-        max.unwrap_or(400),
-        aria("address", "address", &view.error),
-        html_escape(&value),
-    );
-    format!(
-        "<form method=\"post\" action=\"/app/admin/firm/address\" data-guard>\
-         <input type=\"hidden\" name=\"expected_address\" value=\"{exp_addr}\"><input type=\"hidden\" name=\"expected_set\" value=\"{exp_set}\">\
-         {}\
-         <p>{save_firm_address}</p></form>",
-        field("firm-address", &label, &control, &format!("{}{}", help_html(&help), err_html("address", "address", &view.error))),
-        save_firm_address = Button::soft("Save firm address").submit()
-    )
-}
-fn add_form(view: &View) -> String {
-    let d = view.typed.add.clone().unwrap_or_default();
-    format!(
-        "<h3>Add a lawyer</h3><form method=\"post\" action=\"/app/admin/firm/lawyer/add\" data-guard>{}<p>{add_lawyer}</p></form>",
-        lawyer_inputs("lawyer-add", &d, &view.error),
-        add_lawyer = Button::soft("Add lawyer").submit()
-    )
-}
-fn edit_form(id: &str, current: &LawyerDraft, typed: Option<&LawyerDraft>, view: &View) -> String {
-    let prefix = Target::Edit(id.to_owned()).prefix();
-    let shown = typed.cloned().unwrap_or_else(|| current.clone());
-    format!(
-        "<form method=\"post\" action=\"/app/admin/firm/lawyer/edit\" data-guard><input type=\"hidden\" name=\"id\" value=\"{}\">{}{}<p>{save_changes_to_name_lso}</p></form>",
-        html_escape(id),
-        hidden_expected(current),
-        lawyer_inputs(&prefix, &shown, &view.error),
-        save_changes_to_name_lso = Button::soft(&format!("Save changes to {} ({})", current.name, current.lso_number)).submit()
-    )
-}
-fn remove_form(id: &str, current: &LawyerDraft) -> String {
-    format!(
-        "<form method=\"post\" action=\"/app/admin/firm/lawyer/remove\" data-guard><input type=\"hidden\" name=\"id\" value=\"{}\">{}\
-         <p>{remove_name_lso}</p></form>",
-        html_escape(id),
-        hidden_expected(current),
-        remove_name_lso = Button::danger(&format!("Remove {} ({})", current.name, current.lso_number)).submit()
-    )
-}
-
-fn render(view: &View) -> String {
-    let banner = match &view.state {
-        Err(StoreState::NotConfigured) => Message::warn("Firm settings are not configured for this deployment.").to_string(),
-        Err(StoreState::Unavailable) => Message::warn("Firm address and lawyers are unavailable.").to_string(),
-        Ok(_) => String::new(),
-    };
-    let saved_html = if view.saved { Message::good("Saved.").id("details-saved").to_string() } else { String::new() };
-    let note_html = view.note.as_ref().map_or(String::new(), |n| Message::info(&html_escape(n)).to_string());
-    let back = if view.error.is_some() || view.note.is_some() { "<p><a href=\"/app/admin/firm\">Back to Firm details</a></p>" } else { "" };
-    let mut out = format!(
-        "<section class=\"card\" aria-labelledby=\"h-details\"><h2 id=\"h-details\">Firm address and lawyers</h2>{banner}{saved_html}{note_html}{back}"
-    );
-    match &view.state {
-        Err(_) => {
-            // Banner only, plus the one form the user submitted, with typed values.
-            if view.typed.address.is_some() {
-                out.push_str(&address_form(None, view));
-            }
-            if view.typed.add.is_some() {
-                out.push_str(&add_form(view));
-            }
-            if let Some((id, typed)) = &view.typed.edit {
-                out.push_str(&format!("<h4>Editing lawyer</h4>{}", edit_form(id, typed, Some(typed), view)));
-            }
-        }
-        Ok(settings) => {
-            out.push_str(&address_form(Some(settings), view));
-            out.push_str("<h3>Lawyers</h3>");
-            if settings.lawyers.is_empty() {
-                out.push_str(&empty("No lawyers yet."));
-            }
-            for l in &settings.lawyers {
-                let current = LawyerDraft::from_lawyer(l);
-                let typed = view.typed.edit.as_ref().filter(|(id, _)| *id == l.id).map(|(_, t)| t.clone());
-                out.push_str(&format!(
-                    "<h4>{}</h4><p>{} · {} · {}</p>",
-                    html_escape(&l.name),
-                    html_escape(&l.lso_number),
-                    html_escape(&l.phone),
-                    html_escape(&l.email)
-                ));
-                out.push_str(&edit_form(&l.id, &current, typed.as_ref(), view));
-                out.push_str(&remove_form(&l.id, &current));
-            }
-            out.push_str(&add_form(view));
-        }
-    }
-    out.push_str("</section>");
-    out
-}
-
-async fn details_page(s: &AppState, status: StatusCode, mut view: View) -> Response {
-    view.state = read_view(s).await;
-    // The lawyer was removed during the edit: keep the typed values in the Add form.
-    if let Ok(settings) = &view.state
-        && let Some((_, typed)) = view.typed.edit.take_if(|(id, _)| !settings.lawyers.iter().any(|l| l.id == *id))
-    {
-        view.typed.add = Some(typed);
-        view.note = Some("That lawyer was removed. Your entry is in the Add a lawyer form below.".into());
-        view.error = view.error.map(|(_, e)| (Target::Add, e));
-    }
-    let firm = read_firm_name(s).await;
-    page(status, "Firm details", "/app/admin/firm", &Shell::new(s, firm), &format!("<h1>Firm details</h1>{}", render(&view)))
-}
-async fn respond(s: &AppState, result: (StatusCode, View)) -> Response {
-    details_page(s, result.0, result.1).await
-}
-
-pub(crate) async fn section(s: &AppState) -> String {
-    let mut view = View::empty();
-    view.state = read_view(s).await;
-    render(&view)
-}
-
-async fn confirm_response(s: &AppState, heading: &str, rows: &str, action: &str, hidden: &str, button: &str) -> Response {
-    let firm = read_firm_name(s).await;
-    let body = format!(
-        "<h1>{}</h1><section class=\"card\"><dl>{}</dl>\
-         <form method=\"post\" action=\"{}\" data-guard>{}<p>{} <a href=\"/app/admin/firm\">Cancel</a></p></form></section>",
-        html_escape(heading),
-        rows,
-        html_escape(action),
-        hidden,
-        Button::main(button).submit(),
-    );
-    page(StatusCode::OK, "Firm details", "/app/admin/firm", &Shell::new(s, firm), &body)
-}
-fn row(label: &str, value: &str) -> String {
-    format!("<dt>{label}</dt><dd>{}</dd>", html_escape(value).replace('\n', "<br>"))
-}
-fn lawyer_rows(d: &LawyerDraft) -> String {
-    format!(
-        "{}{}{}{}",
-        row(&field_meta("lawyer_name").0, &d.name),
-        row(&field_meta("lawyer_lso_number").0, &d.lso_number),
-        row(&field_meta("lawyer_phone").0, &d.phone),
-        row(&field_meta("lawyer_email").0, &d.email),
-    )
-}
-fn change_rows(expected: &LawyerDraft, new: &LawyerDraft) -> String {
-    format!(
-        "{}{}{}{}",
-        row(&field_meta("lawyer_name").0, &format!("{} → {}", expected.name, new.name)),
-        row(&field_meta("lawyer_lso_number").0, &format!("{} → {}", expected.lso_number, new.lso_number)),
-        row(&field_meta("lawyer_phone").0, &format!("{} → {}", expected.phone, new.phone)),
-        row(&field_meta("lawyer_email").0, &format!("{} → {}", expected.email, new.email)),
-    )
-}
-
-pub(crate) async fn address(State(s): State<AppState>, headers: HeaderMap, Form(f): Form<AddressForm>) -> Response {
-    let (token, _) = match gate(&s, &headers).await {
-        Ok(v) => v,
-        Err(r) => return *r,
-    };
-    let typed = Typed { address: Some(f.address.clone()), ..Default::default() };
-    let address = match validate_address(&f.address) {
-        Ok(a) => a,
-        Err(e) => return respond(&s, fail(StatusCode::UNPROCESSABLE_ENTITY, Target::Address, e, typed)).await,
-    };
-    let expected = f.expected();
-    let Some(review) = s.firm_reviews.issue(session_tag(&token), Action::Address { address: address.clone(), expected: expected.clone() }) else {
-        return respond(&s, busy(Target::Address, typed)).await;
-    };
-    let hidden = format!(
-        "<input type=\"hidden\" name=\"address\" value=\"{}\"><input type=\"hidden\" name=\"expected_address\" value=\"{}\"><input type=\"hidden\" name=\"expected_set\" value=\"{}\"><input type=\"hidden\" name=\"review\" value=\"{review}\">",
-        html_escape(&address),
-        expected.as_deref().map(html_escape).unwrap_or_default(),
-        if expected.is_some() { "1" } else { "0" },
-    );
-    confirm_response(
-        &s,
-        "Confirm firm address",
-        &row(&field_meta("lawyer_address").0, &address),
-        "/app/admin/firm/address/confirm",
-        &hidden,
-        "Confirm firm address",
-    )
-    .await
-}
-
-pub(crate) async fn address_confirm(State(s): State<AppState>, headers: HeaderMap, Form(f): Form<AddressConfirm>) -> Response {
+/// `POST /app/admin/firm/save`: checks everything, then saves everything in one write.
+pub(super) async fn save(State(s): State<AppState>, headers: HeaderMap, Form(fields): Form<Fields>) -> Response {
     let (token, user) = match gate(&s, &headers).await {
-        Ok(v) => v,
+        Ok(admin) => admin,
         Err(r) => return *r,
     };
-    let typed = Typed { address: Some(f.address.clone()), ..Default::default() };
+    let from = From::read(fields.get("from").map(String::as_str));
+    let typed = Values::typed(&fields);
+    let answer = async |status, note: Message, values: &Values, errors: &Errors| {
+        let body = format!("{note}{}", form(values, errors, from));
+        match from {
+            From::Page => firm_page(&s, &token, status, &body).await,
+            From::Onboarding => onboarding::with_firm_form(&s, &token, &user, status, body).await,
+        }
+    };
     let Some(store) = s.firm_settings.clone() else {
-        return respond(
-            &s,
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                View::new(Some((Target::Address, ValidationError { field: "address", message: "Firm settings are not configured.".into() })), typed),
-            ),
-        )
-        .await;
+        return answer(StatusCode::SERVICE_UNAVAILABLE, Message::warn("Firm settings are not configured on this server."), &typed, &Errors::new())
+            .await;
     };
-    let address = match validate_address(&f.address) {
-        Ok(a) => a,
-        Err(e) => return respond(&s, fail(StatusCode::UNPROCESSABLE_ENTITY, Target::Address, e, typed)).await,
+    let (new, added) = match typed.check() {
+        Ok(checked) => checked,
+        Err(errors) => {
+            let note = Message::bad("Nothing is saved yet. Correct the marked fields, then save again.").focused();
+            return answer(StatusCode::UNPROCESSABLE_ENTITY, note, &typed, &errors).await;
+        }
     };
-    let expected = f.expected();
-    if !s.firm_reviews.take(&f.review, &session_tag(&token), &Action::Address { address: address.clone(), expected: expected.clone() }) {
-        return respond(
-            &s,
-            (
-                StatusCode::CONFLICT,
-                View::new(
-                    Some((
-                        Target::Address,
-                        ValidationError {
-                            field: "address",
-                            message: "This confirmation has expired or does not match. Enter the address again.".into(),
-                        },
-                    )),
-                    typed,
-                ),
-            ),
-        )
-        .await;
-    }
-    let actor = user.clone();
-    match tokio::task::spawn_blocking(move || store.set_firm_address(&address, &expected, &actor)).await {
+    let (was, actor) = (typed.was(), user.clone());
+    let saved = tokio::task::spawn_blocking(move || store.save_details(&was, new, added.as_ref(), &actor)).await;
+    match saved {
         Ok(Ok(_)) => {
-            log::info!("firm address updated by {user}");
-            let mut v = View::empty();
-            v.saved = true;
-            details_page(&s, StatusCode::OK, v).await
+            log::info!("firm details updated by {user}");
+            redirect(match from {
+                From::Page => "/app/admin/firm?done=saved",
+                From::Onboarding => "/app/admin/onboarding?done=firm",
+            })
         }
-        Ok(Err(SettingsError::Stale)) => {
-            respond(
-                &s,
-                msg_view(
-                    StatusCode::CONFLICT,
-                    Target::Address,
-                    "address",
-                    "The firm address has changed since you started. Your entry is kept below with the current address as the new starting point.",
-                    typed,
-                ),
-            )
-            .await
-        }
-        Ok(Err(e)) => respond(&s, fail(StatusCode::UNPROCESSABLE_ENTITY, Target::Address, e, typed)).await,
-        Err(_) => respond(&s, busy(Target::Address, typed)).await,
-    }
-}
-
-pub(crate) async fn lawyer_add(State(s): State<AppState>, headers: HeaderMap, Form(f): Form<AddForm>) -> Response {
-    let (token, _) = match gate(&s, &headers).await {
-        Ok(v) => v,
-        Err(r) => return *r,
-    };
-    let typed = Typed { add: Some(f.values.draft()), ..Default::default() };
-    let draft = match validate_lawyer(&f.values.draft()) {
-        Ok(d) => d,
-        Err(e) => return respond(&s, fail(StatusCode::UNPROCESSABLE_ENTITY, Target::Add, e, typed)).await,
-    };
-    let Some(review) = s.firm_reviews.issue(session_tag(&token), Action::LawyerAdd(draft.clone())) else {
-        return respond(&s, busy(Target::Add, Typed { add: Some(draft), ..Default::default() })).await;
-    };
-    let hidden = format!("{}<input type=\"hidden\" name=\"review\" value=\"{review}\">", hidden_values(&draft));
-    confirm_response(&s, "Confirm adding a lawyer", &lawyer_rows(&draft), "/app/admin/firm/lawyer/add/confirm", &hidden, "Confirm add lawyer").await
-}
-
-pub(crate) async fn lawyer_add_confirm(State(s): State<AppState>, headers: HeaderMap, Form(f): Form<AddConfirm>) -> Response {
-    let (token, user) = match gate(&s, &headers).await {
-        Ok(v) => v,
-        Err(r) => return *r,
-    };
-    let typed = Typed { add: Some(f.values.draft()), ..Default::default() };
-    let Some(store) = s.firm_settings.clone() else {
-        return respond(
-            &s,
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                View::new(Some((Target::Add, ValidationError { field: "name", message: "Firm settings are not configured.".into() })), typed),
-            ),
-        )
-        .await;
-    };
-    let draft = match validate_lawyer(&f.values.draft()) {
-        Ok(d) => d,
-        Err(e) => return respond(&s, fail(StatusCode::UNPROCESSABLE_ENTITY, Target::Add, e, typed)).await,
-    };
-    if !s.firm_reviews.take(&f.review, &session_tag(&token), &Action::LawyerAdd(draft.clone())) {
-        return respond(
-            &s,
-            (
-                StatusCode::CONFLICT,
-                View::new(
-                    Some((
-                        Target::Add,
-                        ValidationError { field: "name", message: "This confirmation has expired or does not match. Enter the lawyer again.".into() },
-                    )),
-                    Typed { add: Some(draft), ..Default::default() },
-                ),
-            ),
-        )
-        .await;
-    }
-    let actor = user.clone();
-    let value = draft.clone();
-    match tokio::task::spawn_blocking(move || store.add_lawyer(&value, &actor)).await {
-        Ok(Ok(_)) => {
-            log::info!("lawyer added by {user}");
-            let mut v = View::empty();
-            v.saved = true;
-            details_page(&s, StatusCode::OK, v).await
-        }
-        Ok(Err(e)) => respond(&s, fail(StatusCode::UNPROCESSABLE_ENTITY, Target::Add, e, Typed { add: Some(draft), ..Default::default() })).await,
-        Err(_) => respond(&s, busy(Target::Add, Typed { add: Some(draft), ..Default::default() })).await,
-    }
-}
-
-pub(crate) async fn lawyer_edit(State(s): State<AppState>, headers: HeaderMap, Form(f): Form<EditForm>) -> Response {
-    let (token, _) = match gate(&s, &headers).await {
-        Ok(v) => v,
-        Err(r) => return *r,
-    };
-    let typed = Typed { edit: Some((f.id.clone(), f.values.draft())), ..Default::default() };
-    let new = match validate_lawyer(&f.values.draft()) {
-        Ok(d) => d,
-        Err(e) => return respond(&s, fail(StatusCode::UNPROCESSABLE_ENTITY, Target::Edit(f.id.clone()), e, typed)).await,
-    };
-    let expected = f.expected();
-    let Some(review) =
-        s.firm_reviews.issue(session_tag(&token), Action::LawyerEdit { id: f.id.clone(), expected: expected.clone(), new: new.clone() })
-    else {
-        return respond(&s, busy(Target::Edit(f.id.clone()), Typed { edit: Some((f.id.clone(), new)), ..Default::default() })).await;
-    };
-    let hidden = format!(
-        "<input type=\"hidden\" name=\"id\" value=\"{}\">{}{}<input type=\"hidden\" name=\"review\" value=\"{review}\">",
-        html_escape(&f.id),
-        hidden_values(&new),
-        hidden_expected(&expected),
-    );
-    confirm_response(
-        &s,
-        "Confirm changes to this lawyer",
-        &change_rows(&expected, &new),
-        "/app/admin/firm/lawyer/edit/confirm",
-        &hidden,
-        "Confirm changes",
-    )
-    .await
-}
-
-pub(crate) async fn lawyer_edit_confirm(State(s): State<AppState>, headers: HeaderMap, Form(f): Form<EditConfirm>) -> Response {
-    let (token, user) = match gate(&s, &headers).await {
-        Ok(v) => v,
-        Err(r) => return *r,
-    };
-    let typed = Typed { edit: Some((f.id.clone(), f.values.draft())), ..Default::default() };
-    let Some(store) = s.firm_settings.clone() else {
-        return respond(
-            &s,
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                View::new(
-                    Some((Target::Edit(f.id.clone()), ValidationError { field: "name", message: "Firm settings are not configured.".into() })),
-                    typed,
-                ),
-            ),
-        )
-        .await;
-    };
-    let new = match validate_lawyer(&f.values.draft()) {
-        Ok(d) => d,
-        Err(e) => return respond(&s, fail(StatusCode::UNPROCESSABLE_ENTITY, Target::Edit(f.id.clone()), e, typed)).await,
-    };
-    let expected = f.expected();
-    if !s.firm_reviews.take(&f.review, &session_tag(&token), &Action::LawyerEdit { id: f.id.clone(), expected: expected.clone(), new: new.clone() }) {
-        return respond(
-            &s,
-            (
-                StatusCode::CONFLICT,
-                View::new(
-                    Some((
-                        Target::Edit(f.id.clone()),
-                        ValidationError { field: "name", message: "This confirmation has expired or does not match. Enter the lawyer again.".into() },
-                    )),
-                    Typed { edit: Some((f.id.clone(), new)), ..Default::default() },
-                ),
-            ),
-        )
-        .await;
-    }
-    let actor = user.clone();
-    let id = f.id.clone();
-    let value = new.clone();
-    match tokio::task::spawn_blocking(move || store.update_lawyer(&id, &expected, &value, &actor)).await {
-        Ok(Ok(_)) => {
-            log::info!("lawyer updated by {user}");
-            let mut v = View::empty();
-            v.saved = true;
-            details_page(&s, StatusCode::OK, v).await
-        }
-        Ok(Err(SettingsError::Stale)) => match read_view(&s).await {
-            Ok(cur) if !cur.lawyers.iter().any(|l| l.id == f.id) => {
-                // Lawyer removed during edit: typed values go in the Add form.
-                let mut v = View::new(None, Typed { add: Some(new), ..Default::default() });
-                v.note = Some("That lawyer was removed. Your entry is in the Add a lawyer form below.".into());
-                details_page(&s, StatusCode::CONFLICT, v).await
-            }
-            Ok(_) => {
-                respond(
-                    &s,
-                    msg_view(
-                        StatusCode::CONFLICT,
-                        Target::Edit(f.id.clone()),
-                        "name",
-                        "This lawyer has changed since you started. Your entry is kept below with the current values as the new starting point.",
-                        Typed { edit: Some((f.id.clone(), new)), ..Default::default() },
-                    ),
+        Ok(Err(SettingsError::Stale)) => match read(&s).await {
+            Ok(settings) => {
+                let note = Message::warn(
+                    "Another administrator changed the firm details after you opened this page. Nothing is saved yet. Your changes are below with the current details. Check them, then save again.",
                 )
-                .await
+                .focused();
+                answer(StatusCode::CONFLICT, note, &typed.rebased(&settings), &Errors::new()).await
             }
-            Err(_) => {
-                respond(
-                    &s,
-                    msg_view(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        Target::Edit(f.id.clone()),
-                        "name",
-                        "Could not check the current lawyer list.",
-                        Typed { edit: Some((f.id.clone(), new)), ..Default::default() },
-                    ),
-                )
-                .await
-            }
+            Err(why) => answer(StatusCode::SERVICE_UNAVAILABLE, Message::bad(why).focused(), &typed, &Errors::new()).await,
         },
-        Ok(Err(e)) => {
-            respond(
-                &s,
-                fail(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    Target::Edit(f.id.clone()),
-                    e,
-                    Typed { edit: Some((f.id.clone(), new)), ..Default::default() },
-                ),
-            )
-            .await
+        Ok(Err(error)) => {
+            let message = match error {
+                SettingsError::TooLarge => "The firm settings record is full. Your change was not saved.".to_owned(),
+                SettingsError::InvalidField(e) => html_escape(&e.message),
+                _ => SAVE_FAILED.to_owned(),
+            };
+            answer(StatusCode::SERVICE_UNAVAILABLE, Message::bad(&message).focused(), &typed, &Errors::new()).await
         }
-        Err(_) => respond(&s, busy(Target::Edit(f.id.clone()), Typed { edit: Some((f.id.clone(), new)), ..Default::default() })).await,
+        Err(_) => answer(StatusCode::SERVICE_UNAVAILABLE, Message::bad(SAVE_FAILED).focused(), &typed, &Errors::new()).await,
     }
 }
 
-pub(crate) async fn lawyer_remove(State(s): State<AppState>, headers: HeaderMap, Form(f): Form<RemoveForm>) -> Response {
-    let (token, _) = match gate(&s, &headers).await {
-        Ok(v) => v,
+// ── Remove a lawyer: a confirm page, then the removal ────────────────────────
+
+#[derive(serde::Deserialize)]
+pub(super) struct RemoveQuery {
+    id: String,
+}
+
+fn back(message: Message) -> String {
+    format!("{message}<p><a href=\"{PAGE}\">Back to Firm details</a></p>")
+}
+
+pub(super) async fn remove_confirm(State(s): State<AppState>, headers: HeaderMap, Query(q): Query<RemoveQuery>) -> Response {
+    let (token, _) = match admin_gate(&s, &headers).await {
+        Ok(admin) => admin,
         Err(r) => return *r,
     };
-    let expected = f.expected();
-    let Some(review) = s.firm_reviews.issue(session_tag(&token), Action::LawyerRemove { id: f.id.clone(), expected: expected.clone() }) else {
-        let mut v = View::empty();
-        v.note = Some("Could not start confirmation. Try again.".into());
-        return details_page(&s, StatusCode::SERVICE_UNAVAILABLE, v).await;
+    let settings = match read(&s).await {
+        Ok(settings) => settings,
+        Err(why) => return firm_page(&s, &token, StatusCode::SERVICE_UNAVAILABLE, &back(Message::warn(why))).await,
     };
-    let hidden = format!(
-        "<input type=\"hidden\" name=\"id\" value=\"{}\">{}\n<input type=\"hidden\" name=\"review\" value=\"{review}\">",
-        html_escape(&f.id),
-        hidden_expected(&expected)
+    let Some(lawyer) = settings.lawyers.iter().find(|l| l.id == q.id) else {
+        return firm_page(&s, &token, StatusCode::NOT_FOUND, &back(Message::info("That lawyer is not on the list."))).await;
+    };
+    let expected = LawyerDraft::from_lawyer(lawyer);
+    let Some(review) = s.firm_reviews.issue(session_tag(&token), Action::LawyerRemove { id: lawyer.id.clone(), expected }) else {
+        let note = back(Message::warn("Linchpin could not start the confirmation. Try again."));
+        return firm_page(&s, &token, StatusCode::SERVICE_UNAVAILABLE, &note).await;
+    };
+    let rows: String = PARTS
+        .iter()
+        .zip([&lawyer.name, &lawyer.lso_number, &lawyer.phone, &lawyer.email])
+        .map(|((_, key), value)| format!("<dt>{}</dt><dd>{}</dd>", html_escape(&field_meta(key).0), html_escape(value)))
+        .collect();
+    let body = format!(
+        "<h2>Remove this lawyer?</h2><dl>{rows}</dl><form method=\"post\" action=\"/app/admin/firm/lawyer/remove\">\
+         <input type=\"hidden\" name=\"id\" value=\"{}\"><input type=\"hidden\" name=\"review\" value=\"{review}\">\
+         <p>{} <a href=\"{PAGE}\">Cancel</a></p></form>",
+        html_escape(&lawyer.id),
+        Button::danger("Remove lawyer").submit()
     );
-    confirm_response(&s, "Remove this lawyer", &lawyer_rows(&expected), "/app/admin/firm/lawyer/remove/confirm", &hidden, "Confirm removal").await
+    firm_page(&s, &token, StatusCode::OK, &body).await
 }
 
-pub(crate) async fn lawyer_remove_confirm(State(s): State<AppState>, headers: HeaderMap, Form(f): Form<RemoveConfirm>) -> Response {
+#[derive(serde::Deserialize)]
+pub(super) struct RemoveForm {
+    id: String,
+    review: String,
+}
+
+pub(super) async fn remove(State(s): State<AppState>, headers: HeaderMap, Form(f): Form<RemoveForm>) -> Response {
     let (token, user) = match gate(&s, &headers).await {
-        Ok(v) => v,
+        Ok(admin) => admin,
         Err(r) => return *r,
     };
-    let Some(store) = s.firm_settings.clone() else {
-        let mut v = View::empty();
-        v.note = Some("Firm settings are not configured.".into());
-        return details_page(&s, StatusCode::SERVICE_UNAVAILABLE, v).await;
+    let settings = match read(&s).await {
+        Ok(settings) => settings,
+        Err(why) => return firm_page(&s, &token, StatusCode::SERVICE_UNAVAILABLE, &back(Message::warn(why))).await,
     };
-    let expected = f.expected();
-    if !s.firm_reviews.take(&f.review, &session_tag(&token), &Action::LawyerRemove { id: f.id.clone(), expected: expected.clone() }) {
-        let mut v = View::empty();
-        v.note = Some("This confirmation has expired or does not match. Start the removal again.".into());
-        return details_page(&s, StatusCode::CONFLICT, v).await;
+    let Some(expected) = settings.lawyers.iter().find(|l| l.id == f.id).map(LawyerDraft::from_lawyer) else {
+        return firm_page(&s, &token, StatusCode::CONFLICT, &back(Message::info("That lawyer has already been removed."))).await;
+    };
+    let action = Action::LawyerRemove { id: f.id.clone(), expected: expected.clone() };
+    let stale = || back(Message::warn("The confirmation expired, or the lawyer changed. Start the removal again."));
+    // The review has the values that the person saw.
+    if !s.firm_reviews.take(&f.review, &session_tag(&token), &action) {
+        return firm_page(&s, &token, StatusCode::CONFLICT, &stale()).await;
     }
+    let Some(store) = s.firm_settings.clone() else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
     let actor = user.clone();
-    let id = f.id.clone();
-    let value = expected.clone();
-    match tokio::task::spawn_blocking(move || store.remove_lawyer(&id, &value, &actor)).await {
+    match tokio::task::spawn_blocking(move || store.remove_lawyer(&f.id, &expected, &actor)).await {
         Ok(Ok(_)) => {
             log::info!("lawyer removed by {user}");
-            let mut v = View::empty();
-            v.saved = true;
-            details_page(&s, StatusCode::OK, v).await
+            redirect("/app/admin/firm?done=removed")
         }
-        Ok(Err(SettingsError::Stale)) => match read_view(&s).await {
-            Ok(cur) if !cur.lawyers.iter().any(|l| l.id == f.id) => {
-                let mut v = View::empty();
-                v.note = Some("That lawyer has already been removed.".into());
-                details_page(&s, StatusCode::CONFLICT, v).await
-            }
-            Ok(_) => {
-                let mut v = View::empty();
-                v.note = Some("This lawyer has changed since you started. The form below uses the current values.".into());
-                details_page(&s, StatusCode::CONFLICT, v).await
-            }
-            Err(_) => {
-                let mut v = View::empty();
-                v.note = Some("Could not check the current lawyer list.".into());
-                details_page(&s, StatusCode::SERVICE_UNAVAILABLE, v).await
-            }
-        },
-        Ok(Err(e)) => {
-            let mut v = View::empty();
-            v.note = Some(store_error_view(&e, &Target::Edit(f.id.clone())).message);
-            details_page(&s, StatusCode::SERVICE_UNAVAILABLE, v).await
-        }
-        Err(_) => {
-            let mut v = View::empty();
-            v.note = Some("The server is busy. Try again.".into());
-            details_page(&s, StatusCode::SERVICE_UNAVAILABLE, v).await
-        }
+        Ok(Err(SettingsError::Stale)) => firm_page(&s, &token, StatusCode::CONFLICT, &stale()).await,
+        _ => firm_page(&s, &token, StatusCode::SERVICE_UNAVAILABLE, &back(Message::bad(SAVE_FAILED))).await,
     }
 }

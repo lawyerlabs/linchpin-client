@@ -4,7 +4,7 @@
 //! Each example comes from the function or the file that the app uses, so it cannot differ from the app. The tests
 //! below keep the catalog complete and stop a change of a look that nobody approved. `DESIGN.md` has the rules.
 use super::icons::{Icon, Tone, counted_heading, icon, state_html};
-use super::ui::{Button, Column, Message, action_label, empty, field, table};
+use super::ui::{Button, Column, Editor, Message, action_label, edit_table, empty, field, table};
 use super::{
     BRAND_MARK, FirmName, GEIST_MEDIUM_WOFF2, GEIST_REGULAR_WOFF2, GEIST_SEMIBOLD_WOFF2, SHELL_CSS, SHELL_JS, SIGN_WORKSPACE, Shell, page,
     settings_list, share_compose,
@@ -63,7 +63,7 @@ fn messages() -> String {
 }
 
 fn fields() -> String {
-    [
+    let row = [
         field("c-name", "Firm name", "<input id=\"c-name\" value=\"Example Law\">", ""),
         field("c-lso", "LSO number", "<input id=\"c-lso\">", "<p class=\"muted\">For example: 12345A.</p>"),
         field(
@@ -72,6 +72,10 @@ fn fields() -> String {
             "<input id=\"c-bad\" type=\"email\" aria-invalid=\"true\" aria-describedby=\"c-bad-e\" value=\"harper\">",
             &Message::bad("Enter a full email address.").id("c-bad-e").to_string(),
         ),
+    ]
+    .concat();
+    [
+        format!("<div class=\"field-row\">{row}</div>"),
         field("c-order", "Signing order", "<select id=\"c-order\"><option>All at once (parallel)</option></select>", ""),
         field("c-note", "Message to recipients (optional)", "<textarea id=\"c-note\" rows=\"3\"></textarea>", ""),
         "<fieldset><legend>Role</legend><p><label><input type=\"radio\" name=\"c-role\" checked> Staff</label></p>\
@@ -123,7 +127,25 @@ fn list() -> String {
         icon(Icon::Find),
         Button::soft("Find"),
         table("list-h", &columns, rows)
-    )
+    ) + &editable()
+}
+
+/// A list where the fields of an item open below its row.
+fn editable() -> String {
+    let row = |n: usize, name: &str, number: &str, open| {
+        let remove = action_label(Icon::Bin, "Remove");
+        let cells = vec![
+            name.to_owned(),
+            number.to_owned(),
+            "416-555-0100".to_owned(),
+            format!("<a href=\"#\" class=\"row-action\" data-delete aria-label=\"Remove {name}\">{remove}</a>"),
+        ];
+        let input = format!("<input id=\"c-lawyer-{n}\" value=\"{name}\">");
+        (cells, Editor { name: name.to_owned(), fields: field(&format!("c-lawyer-{n}"), "Lawyer", &input, ""), open })
+    };
+    let columns = [Column::Name("Name"), Column::Fact("LSO number"), Column::Detail("Telephone"), Column::Actions("Actions")];
+    let rows = [row(1, "Harper Bell", "12345A", true), row(2, "Quinn Reyes", "P67890", false)];
+    format!("<h3 id=\"c-lawyers\">Lawyers</h3>{}", edit_table("c-lawyers", &columns, rows))
 }
 
 fn rows() -> String {
@@ -140,10 +162,13 @@ fn rows() -> String {
 fn groups() -> String {
     format!(
         "{}<dl><dt>Filing destination</dt><dd>Synthetic Destination</dd><dt>Email</dt><dd>Ready</dd></dl>\
-         <details class=\"reveal\"><summary class=\"quiet-button\">{}Add member</summary>{}</details>",
+         <details class=\"reveal\"><summary class=\"quiet-button\">{}Add member</summary>{}</details>\
+         <ol class=\"setup-steps\"><li><details class=\"setup-step\" open><summary><span class=\"grow\">Firm details</span>{}</summary>\
+         <div class=\"setup-step-body\"><p>The fields of the step.</p></div></details></li></ol>",
         settings_list(&[("#", "Firm details", "Example Law"), ("#", "People", "Manage people and access")]),
         icon(Icon::Plus),
-        field("c-member", "Name", "<input id=\"c-member\">", "")
+        field("c-member", "Name", "<input id=\"c-member\">", ""),
+        state_html("Done", Icon::Check, Tone::Good)
     )
 }
 
@@ -158,14 +183,14 @@ fn parts() -> Vec<Part> {
         ),
         part("Messages", "About the page or the last action. An empty message takes no room.", &["message"], messages()),
         part("Empty list and help text", "An empty list says so in words.", &["empty", "muted"], empty("No lawyers yet.") + "<p class=\"muted\">Help text.</p>"),
-        part("Form fields", "The label is above the control. Help or an error is below it.", &["field", "error", "sign-error"], fields()),
+        part("Form fields", "The label is above the control. Help or an error is below it.", &["field", "field-row", "error", "sign-error"], fields()),
         part("Status labels", "An icon and a word. The colour only repeats them.", &["state"], states()),
         part(
             "Lists",
-            "The whole row opens the item. In a narrow list the details go under the name.",
+            "The whole row opens the item. The state is at the right edge, before the actions. In a narrow list the details go under the name.",
             &[
                 "table-scroll", "list-table", "cell-name", "cell-fact", "cell-state", "cell-detail", "cell-actions", "narrow", "row-action",
-                "action-label", "list-head", "list-filter", "list-sort", "search-box",
+                "action-label", "row-edit", "row-editor", "list-head", "list-filter", "list-sort", "search-box",
             ],
             list(),
         ),
@@ -178,7 +203,7 @@ fn parts() -> Vec<Part> {
         part(
             "Groups, settings and facts",
             "A heading and space make a group. There is no border around it.",
-            &["card", "settings-list", "status", "checklist", "reveal"],
+            &["card", "settings-list", "status", "setup-steps", "setup-step", "setup-step-body", "reveal"],
             groups(),
         ),
         part(
