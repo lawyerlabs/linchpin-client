@@ -17,6 +17,7 @@ input:not([type=checkbox]):not([type=radio]), select {
   display: block; width: 100%; max-width: 32rem; background: var(--surface-page);
   border: 1px solid var(--line-control-edge); border-radius: var(--radius-control); padding: .55rem .7rem; margin: .35rem 0 1rem;
 }
+.field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); column-gap: 1rem; max-width: 60rem; }
 label { font-weight: 500; font-size: var(--type-label-size); }
 form { margin: 1rem 0; }
 fieldset { border: 1px solid var(--line-border); border-radius: var(--radius-control); }

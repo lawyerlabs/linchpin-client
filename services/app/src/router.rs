@@ -43,7 +43,7 @@ use crate::share::{self, ForwardError, Method, ShareExchange, ShareForward, Upst
 use axum::{
     Form, Router,
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, HeaderName, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
@@ -1305,7 +1305,7 @@ async fn admin_sharing(State(s): State<AppState>, headers: HeaderMap) -> Respons
     .await
 }
 
-async fn admin_email(State(s): State<AppState>, headers: HeaderMap) -> Response {
+async fn admin_email(State(s): State<AppState>, headers: HeaderMap, Query(q): Query<onboarding::DoneQuery>) -> Response {
     // Gate first so denied sessions do not trigger the Auth read.
     let (token, _) = match admin_gate(&s, &headers).await {
         Ok(t) => t,
@@ -1314,12 +1314,25 @@ async fn admin_email(State(s): State<AppState>, headers: HeaderMap) -> Response 
     let status = read_mail_status(&s).await;
     let warning = sign_in_email_warning(status.as_ref());
     let setting = mail_setting_html(&s, status.as_ref());
-    let main = format!("<h1>Email</h1><section class=\"card\">{warning}{setting}</section>");
+    let note = q.done.as_deref().and_then(mail_changed_message).map(|message| message.to_string()).unwrap_or_default();
+    let main = format!("<h1>Email</h1>{note}<section class=\"card\">{warning}{setting}</section>");
     navigation(page(StatusCode::OK, "Email", "/app/admin/email", &Shell::read(&s).await.signed_in(&token), &main), &headers, &session_tag(&token))
 }
 
-/// The firm mail setting without its user name and password. Auth changes it at
-/// `/mail`; the application only reads the file.
+/// The result of an email change, for the page that the browser opens after it.
+fn mail_changed_message(done: &str) -> Option<Message> {
+    match done {
+        "email" => Some(Message::good("Email is changed. Linchpin now uses the new server.")),
+        "email-no-notice" => Some(Message::warn(
+            "Email is changed. Linchpin now uses the new server. The earlier server did not accept the notice to each administrator. Tell them about the change.",
+        )),
+        _ => None,
+    }
+}
+
+/// The firm mail setting without its user name and password. The application only
+/// reads the file. The form comes from Auth: `/auth.js` puts it in place of the link
+/// and sends it to Auth, so this service never gets the password (ADR 0023 amendment).
 fn mail_setting_html(s: &AppState, status: Option<&MailStatus>) -> String {
     use linchpin_sendmail::{MailDelivery, MailSetting, SmtpTls};
     const OPERATOR: &str = "<p>The server operator controls email on this server.</p>";
@@ -1327,12 +1340,13 @@ fn mail_setting_html(s: &AppState, status: Option<&MailStatus>) -> String {
     let Ok(setting) = mail.setting() else {
         return Message::warn("Linchpin cannot read the mail setting. No email goes out until the server operator corrects it.").to_string();
     };
-    let change = |label| if mail.editable().is_some() { format!("<p><a href=\"/mail\">{label}</a></p>") } else { OPERATOR.to_owned() };
+    let form = |label| format!("<div data-auth-mail><p><a href=\"/mail\">{label}</a></p></div><script src=\"/auth.js\" defer></script>");
+    let editable = mail.editable().is_some();
     let server = match setting {
         MailSetting::Off(_) => {
             return format!(
                 "<p>Firm mail is not configured. New people cannot sign in, and Sign cannot send invitations.</p>{}",
-                change("Set up email")
+                if editable { form("Set up email") } else { OPERATOR.to_owned() }
             );
         }
         MailSetting::Delivery(MailDelivery::Executable(_)) => "<dt>Server</dt><dd>A program on this server</dd>".to_owned(),
@@ -1358,7 +1372,11 @@ fn mail_setting_html(s: &AppState, status: Option<&MailStatus>) -> String {
          <p class=\"muted\">The last results are from the time since Auth started.</p>{}",
         result(|status| status.last_success_at),
         result(|status| status.last_failure_at),
-        change("Change email server")
+        if editable {
+            format!("<details class=\"reveal\"><summary>Change email server</summary>{}</details>", form("Change email server"))
+        } else {
+            OPERATOR.to_owned()
+        }
     )
 }
 

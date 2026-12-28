@@ -230,6 +230,7 @@ async fn a_passkey_and_a_code_change_the_server_and_the_earlier_server_tells_eac
     w.s.store.create_user(w.session.proof(), "grace@example.invalid", "Grace", true).unwrap();
     w.s.store.create_user(w.session.proof(), "joan@example.invalid", "Joan", false).unwrap();
     let page = w.page("/mail", &w.session).await;
+    assert!(page.body.contains("<div id=\"mail-change\">"), "auth.js looks for this part");
     assert!(page.body.contains("value=\"127.0.0.1\"") && page.body.contains("value=\"old@example.invalid\""), "{}", page.body);
 
     let code = w.code("smtp.example.invalid").await;
@@ -244,6 +245,7 @@ async fn a_passkey_and_a_code_change_the_server_and_the_earlier_server_tells_eac
     assert!(w.page("/mail?restart=1", &w.session).await.body.contains("/mail/start"));
     let done = w.confirm(&code).await;
     assert_eq!((done.status, done.body.as_str()), (StatusCode::OK, "Email is changed. Linchpin now uses the new server."));
+    assert!(!done.notice_failed);
 
     let saved: serde_json::Value = serde_json::from_str(&w.setting()).unwrap();
     assert_eq!((&saved["smtp"]["host"], &saved["smtp"]["tls"]), (&"smtp.example.invalid".into(), &"starttls".into()));
@@ -288,7 +290,7 @@ async fn a_notice_that_fails_does_not_stop_the_change_and_is_reported() {
     let w = world(&plain(port));
     let code = w.code("smtp.example.invalid").await;
     let done = w.confirm(&code).await;
-    assert!(done.status == StatusCode::OK && done.body.contains("did not accept the notice"), "{}", done.body);
+    assert!(done.status == StatusCode::OK && done.notice_failed && done.body.contains("did not accept the notice"), "{}", done.body);
     assert!(w.setting().contains("smtp.example.invalid"));
     assert_eq!((w.audit("mail_change_notice", "failed"), w.audit("mail_change", "succeeded")), (1, 1));
 }

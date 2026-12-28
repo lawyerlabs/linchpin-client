@@ -4,7 +4,8 @@ use super::firm_details::{self, From};
 use super::icons::{Icon, Tone, state_html};
 use super::ui::Message;
 use super::{
-    AppState, Shell, admin_gate, mail_setting_html, navigation, page, people, read_firm_name, read_mail_status, session_tag, sign_in_email_warning,
+    AppState, Shell, admin_gate, mail_changed_message, mail_setting_html, navigation, page, people, read_firm_name, read_mail_status, session_tag,
+    sign_in_email_warning,
 };
 use axum::{
     extract::{Query, State},
@@ -161,7 +162,7 @@ async fn render(s: &AppState, token: &str, user: &str, status: StatusCode, note:
 
 #[derive(serde::Deserialize)]
 pub(super) struct DoneQuery {
-    done: Option<String>,
+    pub(super) done: Option<String>,
 }
 
 /// Administrator-only destination after initial sign-in.
@@ -174,7 +175,7 @@ pub(super) async fn show(State(s): State<AppState>, headers: HeaderMap, Query(q)
         Some("firm") => (Message::good("Firm details saved.").to_string(), None),
         Some(key) => match people::added_message(key) {
             Some(message) => (message.to_string(), Some("people")),
-            None => (String::new(), None),
+            None => (mail_changed_message(key).map(|message| message.to_string()).unwrap_or_default(), None),
         },
         None => (String::new(), None),
     };

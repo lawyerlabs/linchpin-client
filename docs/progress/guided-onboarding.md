@@ -12,6 +12,6 @@
 - The firm settings record has a new optional list, `member_invites`. A record from an earlier release opens without a change. An earlier release also opens the new record, and drops the list at its next save.
 - Home and **Get started** count the same steps: the firm step is done when the firm has a name and an address.
 
-The Email step still links to `/mail`. Auth owns that form: it needs the Auth CSRF token, a passkey and an emailed code (ADR 0023). To put its fields in the step needs a separate Auth change.
+The fields of the Email step came later: see [mail-in-setup.md](mail-in-setup.md).
 
 Checks: unit and integration tests; the full flow in Chromium at desk and phone width, light and dark, against the real router with synthetic Auth and mail stand-ins. Not tested with a real mail server.
