@@ -457,14 +457,23 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .row-action:hover { background: var(--soft); color: var(--text-normal); }
 .row-action[data-delete]:hover { color: var(--status-bad-fg); }
 /* Settings: one plain row for each page, with its status at the end. The whole row opens the page. */
-.settings-list, .checklist :is(ol, ul) { margin: 0; padding: 0; list-style: none; }
-.checklist ol { counter-reset: step; }
-:is(.settings-list, .checklist) li { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; min-height: 2.75rem; padding: 6px 8px; border-bottom: 1px solid var(--line-border); }
-.checklist ol li::before { counter-increment: step; content: counter(step) "."; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-:is(.settings-list, .checklist) li a { font-weight: 500; text-decoration: none; }
-:is(.settings-list, .checklist) li a::after { content: ""; position: absolute; inset: 0; }
-:is(.settings-list, .checklist) li:hover { background: var(--state-hover); }
-:is(.settings-list, .checklist) .status { margin-inline-start: auto; color: var(--text-muted); }
+.settings-list { margin: 0; padding: 0; list-style: none; }
+.settings-list li { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; min-height: 2.75rem; padding: 6px 8px; border-bottom: 1px solid var(--line-border); }
+.settings-list li a { font-weight: 500; text-decoration: none; }
+.settings-list li a::after { content: ""; position: absolute; inset: 0; }
+.settings-list li:hover { background: var(--state-hover); }
+.settings-list .status { margin-inline-start: auto; color: var(--text-muted); }
+/* Get started: each step opens in place. Its number, name and status are on one line. */
+.setup-steps { margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.setup-steps > li { border-bottom: 1px solid var(--line-border); }
+.setup-step > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; min-height: 2.75rem; padding: 6px 8px; font-weight: 500; cursor: pointer; list-style: none; }
+.setup-step > summary::-webkit-details-marker { display: none; }
+.setup-step > summary:hover { background: var(--state-hover); }
+ol.setup-steps .setup-step > summary::before { counter-increment: step; content: counter(step) "."; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.setup-step > summary::after, .reveal > summary:not(.quiet-button)::after { content: ""; flex: none; display: inline-block; width: .45rem; height: .45rem; margin: 0 6px 2px 10px; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.setup-step > summary::after { margin-inline-start: auto; }
+.setup-step[open] > summary::after, .reveal[open] > summary:not(.quiet-button)::after { transform: rotate(45deg); }
+.setup-step-body { padding: 4px 8px 20px; }
 /* A form for an extra step stays closed until a person asks for it. */
 .reveal > summary { width: fit-content; min-height: var(--size-button); margin-inline-start: -12px; padding: 6px 12px; border-radius: var(--radius-button); font-weight: 500; cursor: pointer; list-style: none; }
 .reveal > summary::-webkit-details-marker { display: none; }

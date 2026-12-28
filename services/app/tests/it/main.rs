@@ -710,33 +710,33 @@ async fn onboarding_requires_an_admin_session_and_lists_setup_destinations() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
     let body = std::str::from_utf8(&body).unwrap();
-    let (_, checklist) = body.split_once("<ol aria-label=\"Firm setup checklist\">").expect("named firm setup checklist");
-    let (steps, rest) = checklist.split_once("</ol>").expect("closed checklist");
-    let (_, optional) = rest.split_once("Optional</h2>").expect("optional tools");
-    let (optional, _) = optional.split_once("</ul>").expect("closed optional tools");
-    // Email comes before People: a new person signs in with an emailed code.
-    let row = |href: &str, label: &str, status: &str| format!("<li><a href=\"{href}\">{label}</a> <span class=\"status\">{status}</span></li>");
+    let (_, checklist) = body.split_once("aria-label=\"Firm setup checklist\">").expect("named firm setup checklist");
+    let (steps, optional) = checklist.split_once("</ol>").expect("closed checklist");
+    // Each step with its state, and the one that is open. Email comes before People: a new person signs in with an emailed code.
+    let read = |list: &str| -> Vec<(String, String, bool)> {
+        let summaries = list.split("<details class=\"setup-step\"").skip(1);
+        summaries
+            .map(|step| {
+                let (tag, rest) = step.split_once("<summary><span class=\"grow\">").unwrap();
+                let (title, rest) = rest.split_once("</span>").unwrap();
+                let state = rest.split_once("</summary>").unwrap().0;
+                let state = ["Done", "Not set up", "Needs attention"].into_iter().find(|name| state.contains(name)).unwrap_or_default();
+                (title.to_owned(), state.to_owned(), tag.contains(" open"))
+            })
+            .collect()
+    };
+    let row = |title: &str, state: &str, open: bool| (title.to_owned(), state.to_owned(), open);
     assert_eq!(
-        steps,
+        read(steps),
         [
-            row("/app/admin/firm", "Firm details", "Not configured"),
-            row("/app/admin/email", "Email", "Firm mail not configured"),
-            row("/app/admin/people", "People", "Manage people and access"),
-            row("/app/admin/sharing", "Sharing", "Share management not configured"),
+            row("Firm details", "Not set up", true),
+            row("Email", "Not set up", false),
+            row("People", "Needs attention", false),
+            row("Sharing", "Not set up", false)
         ]
-        .concat()
     );
-    assert!(
-        optional.ends_with(
-            &[
-                row("/app/admin/signing", "Signing", "Sign not configured"),
-                row("/app/admin/plugins", "Manage plugins", "Not configured"),
-                row("/app/admin/recording", "Recording", "Record not configured"),
-            ]
-            .concat()
-        ),
-        "{optional}"
-    );
+    assert_eq!(read(optional), ["Signing", "Plugins", "Recording"].map(|title| row(title, "Not set up", false)));
+    assert!(body.contains("0 of 4 steps done"));
     assert!(body.contains("It does not confirm that a service works."), "configuration must not look like verification");
     assert!(body.contains("href=\"/app/admin/onboarding\" aria-current=\"page\""), "the checklist must keep the settings navigation");
     let admin = routes(make_state(true))
@@ -827,9 +827,9 @@ async fn admin_settings_directory_groups_all_destinations() {
         "<li><a href=\"/app/admin/plugins\" data-settings-destination>Manage plugins</a> <span class=\"status\">Not configured</span></li>"
     ));
     assert!(text.contains("Plan not configured"), "local-config status (s.plan) expected");
-    // Firm/plan owning sections keep their forms; nav marks the real Plan route.
+    // Without a store the firm page says so; nav marks the real Plan route.
     let (_, _, firm) = get(routes(make_state(true)), "/app/admin/firm", false, cookie()).await;
-    assert!(firm.contains("<form method=\"post\" action=\"/app/admin/firm/name\""));
+    assert!(firm.contains("Firm settings are not configured on this server.") && !firm.contains("/app/admin/firm/save"));
     let (_, _, plan) = get(routes(make_state(true)), "/app/admin/plan", false, cookie()).await;
     assert!(plan.contains("<h1>Plan and usage</h1>"));
     assert!(plan.contains("href=\"/app/admin/plan\" aria-current=\"page\""));
@@ -991,7 +991,7 @@ fn counting_identity_state(is_admin: bool, calls: Arc<std::sync::atomic::AtomicU
     }
 }
 #[tokio::test]
-async fn settings_and_admin_each_exchange_once_and_cancel_links_own_sections() {
+async fn settings_and_admin_each_exchange_once() {
     let cookie = format!("__Host-auth-session={SESSION}");
     for (path, is_admin) in [("/app/settings", true), ("/app/admin", true), ("/app/settings", false)] {
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1002,16 +1002,6 @@ async fn settings_and_admin_each_exchange_once_and_cancel_links_own_sections() {
         assert_eq!(r.status(), StatusCode::OK, "{path}");
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "{path} must exchange exactly once");
     }
-    // Cancel/back links return to the owning section, not the directory.
-    let firm = routes(make_state(true))
-        .oneshot(Request::builder().uri("/app/admin/firm").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let firm = String::from_utf8(axum::body::to_bytes(firm.into_body(), 65536).await.unwrap().to_vec()).unwrap();
-    assert!(firm.contains("action=\"/app/admin/firm/name\""));
-    // Invitation Cancel links are asserted on the POST review pages in the
-    // firm_name / invitation suites (the invite form only renders when Sign
-    // is configured).
 }
 
 #[tokio::test]
@@ -1096,13 +1086,13 @@ async fn admin_activate_sign_ok() {
 
 #[tokio::test]
 async fn admin_forms_without_an_origin_are_refused() {
-    const BODY: &str = "receipt=x&code=x&name=Acme&expected=&review=r&subject=S&message=M&expected_subject=S&expected_message=M";
+    const BODY: &str = "receipt=x&code=x&id=x&name=Acme&expected=&review=r&subject=S&message=M&expected_subject=S&expected_message=M";
     for path in [
         "/app/admin/sign/activate",
         "/app/admin/licence/code",
         "/app/admin/licence/check",
-        "/app/admin/firm/name",
-        "/app/admin/firm/name/confirm",
+        "/app/admin/firm/save",
+        "/app/admin/firm/lawyer/remove",
         "/app/admin/sign/invitation/review",
         "/app/admin/sign/invitation/confirm",
         "/app/admin/sign/invitation/reset",
@@ -1187,6 +1177,10 @@ use std::sync::Mutex;
 const SHARE_ID: &str = "AAAAAAAAAAAAAAAAAAAAAA";
 const TOKEN: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 const ORIGIN: &str = "https://firm.example.ts.net";
+
+fn set_firm_name(store: &linchpin_app::firm_settings::FirmSettingsStore, name: &str) {
+    store.update(|settings| linchpin_app::firm_settings::FirmSettings { firm_name: Some(name.into()), ..settings }).unwrap();
+}
 
 /// The files of a Share or Sign module.
 fn module_files(js: &str) -> ModuleFiles {
@@ -2058,19 +2052,6 @@ mod firm_name {
         }
     }
 
-    fn set_name(body: &str, origin: Option<&str>) -> Request<Body> {
-        let mut b = Request::builder()
-            .method("POST")
-            .uri("/app/admin/firm/name")
-            .header(header::HOST, HOST)
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"));
-        if let Some(o) = origin {
-            b = b.header(header::ORIGIN, o);
-        }
-        b.body(Body::from(body.to_owned())).unwrap()
-    }
-
     fn admin_get() -> Request<Body> {
         Request::builder()
             .uri("/app/admin/firm")
@@ -2093,64 +2074,11 @@ mod firm_name {
         format!("https://{HOST}")
     }
 
-    #[tokio::test]
-    async fn admin_sets_name_and_page_shows_it() {
-        let (store, dir) = store();
-        let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
-        let (status, body) = send_on(app.clone(), set_name("name=Acme+Law+LLP", Some(&origin()))).await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(body.contains("href=\"/app/admin/firm\">Cancel"), "firm confirm Cancel returns to Firm details");
-        let token = review_token(&body);
-        let (status, saved) = send_on(app.clone(), confirm_req("Acme Law LLP", &token, SESSION)).await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(saved.contains("id=\"firm-name-saved\""), "success must be announced");
-        assert!(saved.contains("href=\"/app/admin/firm\">Back to Firm details"), "saved page returns to Firm details");
-        let stored = store.read().unwrap();
-        assert_eq!(stored.firm_name.as_deref(), Some("Acme Law LLP"));
-        assert_eq!(stored.firm_name_actor.as_deref(), Some(ADMIN_ID));
-        let (status, body) = send_on(app, admin_get()).await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(body.contains("Acme Law LLP"));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
     async fn send_on(app: axum::Router, r: Request<Body>) -> (StatusCode, String) {
         let res = app.oneshot(r).await.unwrap();
         let s = res.status();
         let b = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
         (s, String::from_utf8_lossy(&b).into_owned())
-    }
-
-    #[tokio::test]
-    async fn staff_is_refused_and_nothing_is_stored() {
-        let (store, dir) = store();
-        let (status, _) = send(state(Arc::new(StaffStub), Some(store.clone())), set_name("name=Acme", Some(&origin()))).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert!(store.read().unwrap().firm_name.is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn wrong_origin_is_refused_and_nothing_is_stored() {
-        let (store, dir) = store();
-        let (status, _) = send(state(Arc::new(Stub(true)), Some(store.clone())), set_name("name=Acme", Some("https://evil.example"))).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert!(store.read().unwrap().firm_name.is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn invalid_names_get_422_with_alert_and_nothing_is_stored() {
-        let (store, dir) = store();
-        let too_long = format!("name={}", "x".repeat(121));
-        for body in ["name=A%0D%0AB", "name=A%09B", too_long.as_str()] {
-            let (status, text) = send(state(Arc::new(Stub(true)), Some(store.clone())), set_name(body, Some(&origin()))).await;
-            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-            assert!(text.contains("role=\"alert\""), "{body}");
-            assert!(text.contains("aria-describedby=\"firm-name-error\""), "{body}");
-            assert!(store.read().unwrap().firm_name.is_none(), "{body}");
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn post_to(path: &str, body: &str) -> Request<Body> {
@@ -2230,12 +2158,6 @@ mod firm_name {
             assert!(stored.invite_subject.is_none() && stored.invite_message.is_none(), "{body}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn no_store_gets_503() {
-        let (status, _) = send(state(Arc::new(Stub(true)), None), set_name("name=Acme", Some(&origin()))).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     fn invite_post(path: &str, body: &str, session: &str) -> Request<Body> {
@@ -2396,109 +2318,9 @@ mod firm_name {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    fn confirm_req(name: &str, review: &str, session: &str) -> Request<Body> {
-        Request::builder()
-            .method("POST")
-            .uri("/app/admin/firm/name/confirm")
-            .header(header::HOST, HOST)
-            .header(header::ORIGIN, origin())
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .header(header::COOKIE, format!("__Host-auth-session={session}"))
-            .body(Body::from(format!("name={name}&review={review}")))
-            .unwrap()
-    }
-
     fn review_token(body: &str) -> String {
         let start = body.find("name=\"review\" value=\"").expect("review field") + "name=\"review\" value=\"".len();
         body[start..].split('"').next().unwrap().to_owned()
-    }
-
-    #[tokio::test]
-    async fn confirmation_writes_once_and_refuses_replay() {
-        let (store, dir) = store();
-        let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
-        let (status, body) = send_on(app.clone(), set_name("name=Acme", Some(&origin()))).await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(store.read().unwrap().firm_name.is_none(), "step 1 must not write");
-        let token = review_token(&body);
-        let (status, saved) = send_on(app.clone(), confirm_req("Acme", &token, SESSION)).await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(saved.contains("Firm name saved."));
-        assert_eq!(store.read().unwrap().firm_name.as_deref(), Some("Acme"));
-        let (status, _) = send_on(app, confirm_req("Acme", &token, SESSION)).await;
-        assert_eq!(status, StatusCode::CONFLICT, "replay must not write");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn confirmation_refuses_missing_tampered_and_substituted_tokens() {
-        let (store, dir) = store();
-        let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
-        let (status, _) = send_on(app.clone(), confirm_req("Acme", "", SESSION)).await;
-        assert_eq!(status, StatusCode::CONFLICT, "missing token");
-        let (_, body) = send_on(app.clone(), set_name("name=Acme", Some(&origin()))).await;
-        let token = review_token(&body);
-        let (status, _) = send_on(app.clone(), confirm_req("Other", &token, SESSION)).await;
-        assert_eq!(status, StatusCode::CONFLICT, "name substitution");
-        // A fresh token for the same name must still fail when the name is substituted at confirm time.
-        let (_, body) = send_on(app.clone(), set_name("name=Acme", Some(&origin()))).await;
-        let fresh = review_token(&body);
-        let (status, _) = send_on(app.clone(), confirm_req("Other", &fresh, SESSION)).await;
-        assert_eq!(status, StatusCode::CONFLICT, "fresh token, substituted name");
-        let (_, body) = send_on(app.clone(), set_name("name=Acme", Some(&origin()))).await;
-        let other_session_token = review_token(&body);
-        let (status, _) = send_on(app.clone(), confirm_req("Acme", &other_session_token, &"1".repeat(64))).await;
-        assert_eq!(status, StatusCode::CONFLICT, "other session");
-        assert!(store.read().unwrap().firm_name.is_none(), "settings must not change");
-        assert!(store.read().unwrap().firm_name_history.is_empty(), "history must not change");
-        // A failed attempt consumes its token (one use), so the valid session needs its own new token.
-        let (_, body) = send_on(app.clone(), set_name("name=Acme", Some(&origin()))).await;
-        let valid = review_token(&body);
-        let (status, _) = send_on(app, confirm_req("Acme", &valid, SESSION)).await;
-        assert_eq!(status, StatusCode::OK, "valid session still accepted");
-        assert_eq!(store.read().unwrap().firm_name.as_deref(), Some("Acme"));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn audit_is_recorded_only_after_successful_save() {
-        let (store, dir) = store();
-        let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
-        let _ = send_on(app.clone(), set_name("name=A%0D%0AB", Some(&origin()))).await;
-        assert!(store.read().unwrap().firm_name_history.is_empty());
-        let (_, body) = send_on(app.clone(), set_name("name=Acme", Some(&origin()))).await;
-        let token = review_token(&body);
-        let _ = send_on(app, confirm_req("Acme", &token, SESSION)).await;
-        assert_eq!(store.read().unwrap().firm_name_history.len(), 1);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// Counts remote TLS reads, so a test can prove the POST steps make none.
-    struct CountingTls(std::sync::atomic::AtomicUsize);
-    impl Exchange for CountingTls {
-        fn exchange(&self, _t: Secret) -> AuthResult<()> {
-            Ok(())
-        }
-        fn exchange_identity(&self, _t: Secret) -> AuthResult<(String, bool)> {
-            Ok((ADMIN_ID.to_owned(), true))
-        }
-        fn tls_mode(&self) -> AuthResult<linchpin_auth_client::TlsMode> {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(linchpin_auth_client::TlsMode { tls: "reverse_proxy".to_owned(), auth_installation_id: "lpa_test".into() })
-        }
-    }
-
-    #[tokio::test]
-    async fn firm_name_post_steps_make_no_tls_request() {
-        let (store, dir) = store();
-        let counting = Arc::new(CountingTls(Default::default()));
-        let app = routes(state(counting.clone(), Some(store.clone())));
-        let (_, body) = send_on(app.clone(), set_name("name=Acme", Some(&origin()))).await;
-        let token = review_token(&body);
-        let _ = send_on(app.clone(), set_name("name=A%0D%0AB", Some(&origin()))).await;
-        let _ = send_on(app.clone(), confirm_req("Acme", &token, SESSION)).await;
-        assert_eq!(counting.0.load(std::sync::atomic::Ordering::SeqCst), 0, "POST steps must not read TLS");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
@@ -2508,7 +2330,7 @@ mod firm_name {
         app_state.plan = None;
         let (status, body) = send(app_state.clone(), admin_get()).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(body.contains("action=\"/app/admin/firm/name\""), "firm section must render without Plan");
+        assert!(body.contains("action=\"/app/admin/firm/save\""), "firm section must render without Plan");
         let (_, body) = send(app_state, section_get("/app/admin/system")).await;
         assert!(body.contains("id=\"h-security\""), "security section must render without Plan");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2519,8 +2341,7 @@ mod firm_name {
         let (store, dir) = store();
         std::fs::write(dir.join("firm-settings.bin"), b"not a record").unwrap();
         let (_, body) = send(state(Arc::new(Stub(true)), Some(store)), admin_get()).await;
-        assert!(message(&body, "bad", "Firm name unavailable"));
-        assert!(!body.contains("Firm name not set"));
+        assert!(body.contains("Linchpin cannot read the firm details.") && !body.contains("/app/admin/firm/save"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2757,7 +2578,7 @@ mod sign_relay {
         let drafts = sign.drafts.clone().unwrap();
         sign.records = Some(Arc::new(RecordStore::new(drafts.records_dir(), drafts)));
         let settings = Arc::new(linchpin_app::firm_settings::FirmSettingsStore::open(&dir.0).unwrap());
-        settings.set_firm_name("Synthetic Law LLP", USER).unwrap();
+        set_firm_name(&settings, "Synthetic Law LLP");
         app.firm_settings = Some(settings.clone());
         let package = serde_json::json!({"signing_order": "parallel", "title": "Synthetic Lease", "recipients": [{"name": "Signer One", "email": "Signer1@Example.invalid"}]});
         let created = send(app.clone(), draft_call("POST", "", serde_json::json!({"pdf": "JVBERi0xLjQKJSVFT0YK", "package": package}))).await;
@@ -2787,7 +2608,7 @@ mod sign_relay {
         assert!(sent[1..].iter().all(|m| m.1.contains("\r\nFirm: Synthetic Law LLP\r\nOwner: Synthetic Owner\r\n")));
 
         // A copy that staff send from the page has the firm name from Send, also after a name change.
-        settings.set_firm_name("Renamed Law LLP", USER).unwrap();
+        set_firm_name(&settings, "Renamed Law LLP");
         let copy = serde_json::json!({"kind": "completed_copy", "slot": "sender"});
         let (status, body) = send(app.clone(), draft_call("POST", &format!("/{id}/invitations"), copy)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -3407,7 +3228,7 @@ mod destination_shell {
     #[tokio::test]
     async fn shell_header_shows_escaped_firm_name_on_non_admin_pages() {
         let (store, dir) = store();
-        store.set_firm_name("<img src=x onerror=alert(1)> & Co", ADMIN_ID).unwrap();
+        set_firm_name(&store, "<img src=x onerror=alert(1)> & Co");
         let (_, body) = send(state(Arc::new(StaffStub), Some(store)), sign_get("/app/profile")).await;
         assert!(body.contains("&lt;img src=x onerror=alert(1)&gt; &amp; Co"), "{body}");
         assert!(body.contains("<p class=\"firm-name\">&lt;img src=x onerror=alert(1)&gt; &amp; Co</p>"), "{body}");
@@ -3432,7 +3253,7 @@ mod destination_shell {
         app.plan = None;
         let (status, body) = send(app.clone(), sign_get("/app/admin/firm")).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(body.contains("action=\"/app/admin/firm/name\""));
+        assert!(body.contains("action=\"/app/admin/firm/save\""));
         let (_, body) = send(app, admin_get()).await;
         assert!(body.contains("<h1>Signing</h1>") && body.contains("id=\"h-invite\""));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -3470,6 +3291,8 @@ mod people {
         draft_link: Mutex<bool>,
         draft_links_fail: Mutex<bool>,
         draft_limit: Mutex<bool>,
+        /// Lists the administrator that is signed in, too.
+        caller: Mutex<bool>,
     }
     impl Fake {
         fn log(&self, s: String) {
@@ -3501,6 +3324,16 @@ mod people {
                     id: OTHER.into(),
                     email: "other@example.invalid".into(),
                     display_name: "Other".into(),
+                    is_admin: true,
+                    active: true,
+                    created_at: 0,
+                });
+            }
+            if *self.caller.lock().unwrap() {
+                members.push(Member {
+                    id: ADMIN_ID.into(),
+                    email: "caller@example.invalid".into(),
+                    display_name: "Caller".into(),
                     is_admin: true,
                     active: true,
                     created_at: 0,
@@ -3707,7 +3540,10 @@ mod people {
         let (s, body) = send(state(true, &fake), call("GET", "/app/admin/people", "", None)).await;
         assert!(body.contains("tabindex=\"0\"><table class=\"list-table\" "), "the table must scroll inside the page on a phone");
         assert_eq!(s, StatusCode::OK);
-        assert!(body.contains("<details class=\"card reveal\"><summary"), "the form to add a member stays closed until a person opens it");
+        assert!(
+            body.contains("<details class=\"reveal\"><summary class=\"quiet-button\">"),
+            "the form to add a member stays closed until a person opens it"
+        );
         assert!(body.contains("a@example.invalid") && body.contains("Ada &lt;b&gt;") && !body.contains("Ada <b>"));
     }
 
@@ -3722,6 +3558,81 @@ mod people {
         let res = routes(state(true, &fake)).oneshot(call("POST", &format!("/app/admin/people/{UID}/role"), "is_admin=1", None)).await.unwrap();
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
         assert_eq!(fake.calls(), ["add n@example.invalid New true", &format!("admin {UID} true")]);
+    }
+
+    /// Firm mail that a program takes (`true`) or refuses.
+    fn mail(dir: &std::path::Path, takes: bool) -> Arc<linchpin_sendmail::FirmMail> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let setting = dir.join(format!("mail-{takes}.json"));
+        let program = if takes { concat!(env!("CARGO_MANIFEST_DIR"), "/tests/it/mail-program.sh") } else { "/nonexistent/mail-program" };
+        std::fs::write(&setting, serde_json::json!({ "executable": program }).to_string()).unwrap();
+        std::fs::set_permissions(&setting, std::fs::Permissions::from_mode(0o600)).unwrap();
+        Arc::new(linchpin_sendmail::FirmMail::sign(linchpin_sendmail::MailSource::File(setting)))
+    }
+
+    #[tokio::test]
+    async fn a_new_person_gets_an_invitation_and_the_state_follows_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(linchpin_app::firm_settings::FirmSettingsStore::open(&dir.path().join("firm")).unwrap());
+        let fake = Arc::new(Fake::default());
+        *fake.caller.lock().unwrap() = true;
+        let app = |takes: Option<bool>| {
+            let mail = takes.map(|takes| mail(dir.path(), takes));
+            AppState { mail, firm_settings: Some(store.clone()), ..state(true, &fake) }
+        };
+        let to = async |app: AppState, path: &str, body: &'static str| {
+            let response = routes(app).oneshot(call("POST", path, body, None)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            response.headers()[header::LOCATION].to_str().unwrap().to_owned()
+        };
+        const ADD: &str = "/app/admin/people/add";
+        const NEW: &str = "email=n%40example.invalid&display_name=New&is_admin=0&invite=1&from=onboarding";
+        let (member, send_again) = (format!("/app/admin/people/{UID}"), format!("/app/admin/people/{UID}/invite"));
+
+        // The box is on, and the mail server refuses the message: the person is added, and the page says what happened.
+        assert_eq!(to(app(Some(false)), ADD, NEW).await, "/app/admin/onboarding?done=member_invite_failed");
+        let (_, body) = send(app(Some(false)), call("GET", "/app/admin/onboarding?done=member_invite_failed", "", None)).await;
+        assert!(body.contains("Member added, but the invitation was not sent.") && body.contains("Invite failed"));
+        assert!(body.contains("id=\"step-people\" open") && body.contains("name=\"invite\" value=\"1\" checked"));
+        // Send again works.
+        let (_, body) = send(app(Some(true)), call("GET", &member, "", None)).await;
+        assert!(body.contains("Send again") && body.contains("Ada &lt;b&gt;") && !body.contains("Ada <b>"));
+        assert_eq!(to(app(Some(true)), &send_again, "").await, format!("{member}?done=invite_sent"));
+        let (_, body) = send(app(Some(true)), call("GET", "/app/admin/people", "", None)).await;
+        assert!(body.contains("Invited") && !body.contains("Invite failed"));
+        // The first visit of the person ends the invitation.
+        store.complete_invite(UID).unwrap();
+        let (_, body) = send(app(Some(true)), call("GET", "/app/admin/people", "", None)).await;
+        assert!(!body.contains("Invited"));
+        // The box is off: no message and no state.
+        assert_eq!(to(app(Some(true)), ADD, "email=n%40example.invalid&display_name=New&is_admin=0").await, "/app/admin/people?done=member_added");
+        assert!(store.read().unwrap().member_invites.is_empty());
+        // Email is off: no box, and the text to copy.
+        let (_, body) = send(app(None), call("GET", "/app/admin/people", "", None)).await;
+        assert!(body.contains("Email is not set up.") && !body.contains("name=\"invite\""));
+        let (_, body) = send(app(None), call("GET", &member, "", None)).await;
+        assert!(body.contains("id=\"invite-text\"") && body.contains(&format!("https://{HOST}/app/")) && !body.contains(&send_again));
+    }
+
+    #[tokio::test]
+    async fn only_an_administrator_on_this_page_sends_an_invitation() {
+        let fake = Arc::new(Fake::default());
+        let path = format!("/app/admin/people/{UID}/invite");
+        assert_eq!(send(state(false, &fake), call("POST", &path, "", None)).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(state(true, &fake), call("POST", &path, "", Some("https://evil.example"))).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(state(true, &fake), call("POST", "/app/admin/people/x/invite", "", None)).await.0, StatusCode::NOT_FOUND);
+        assert!(fake.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_first_visit_ends_the_invitation_of_that_person_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(linchpin_app::firm_settings::FirmSettingsStore::open(&dir.path().join("firm")).unwrap());
+        store.record_invite(ADMIN_ID, true).unwrap();
+        store.record_invite(UID, true).unwrap();
+        let app = AppState { firm_settings: Some(store.clone()), ..make_state(true) };
+        assert_eq!(send(app, call("GET", "/app/", "", None)).await.0, StatusCode::OK);
+        assert_eq!(store.read().unwrap().member_invites.iter().map(|i| i.user_id.as_str()).collect::<Vec<_>>(), [UID]);
     }
 
     #[tokio::test]
@@ -4766,7 +4677,10 @@ mod people {
 
         let body = home(app.clone()).await;
         assert!(body.contains(&next(1, "/app/admin/firm", "Firm details")), "{body}");
-        store.set_firm_name("Synthetic Law", UID).unwrap();
+        // The name alone does not complete the step.
+        set_firm_name(&store, "Synthetic Law");
+        assert!(home(app.clone()).await.contains(&next(1, "/app/admin/firm", "Firm details")));
+        store.update(|settings| linchpin_app::firm_settings::FirmSettings { firm_address: Some("1 Main St".into()), ..settings }).unwrap();
         let body = home(app.clone()).await;
         assert!(body.contains(&next(2, "/app/admin/email", "Email")), "{body}");
 

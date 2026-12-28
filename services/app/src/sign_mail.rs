@@ -108,7 +108,7 @@ fn clean_text(text: &str) -> String {
     out
 }
 
-fn deliver_plain(
+pub(crate) fn deliver_plain(
     transport: &dyn MailTransport,
     to_mailbox: &str,
     reply_to_mailbox: &str,

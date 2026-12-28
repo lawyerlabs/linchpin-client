@@ -140,10 +140,13 @@ fn rows() -> String {
 fn groups() -> String {
     format!(
         "{}<dl><dt>Filing destination</dt><dd>Synthetic Destination</dd><dt>Email</dt><dd>Ready</dd></dl>\
-         <details class=\"reveal\"><summary class=\"quiet-button\">{}Add member</summary>{}</details>",
+         <details class=\"reveal\"><summary class=\"quiet-button\">{}Add member</summary>{}</details>\
+         <ol class=\"setup-steps\"><li><details class=\"setup-step\" open><summary><span class=\"grow\">Firm details</span>{}</summary>\
+         <div class=\"setup-step-body\"><p>The fields of the step.</p></div></details></li></ol>",
         settings_list(&[("#", "Firm details", "Example Law"), ("#", "People", "Manage people and access")]),
         icon(Icon::Plus),
-        field("c-member", "Name", "<input id=\"c-member\">", "")
+        field("c-member", "Name", "<input id=\"c-member\">", ""),
+        state_html("Done", Icon::Check, Tone::Good)
     )
 }
 
@@ -178,7 +181,7 @@ fn parts() -> Vec<Part> {
         part(
             "Groups, settings and facts",
             "A heading and space make a group. There is no border around it.",
-            &["card", "settings-list", "status", "checklist", "reveal"],
+            &["card", "settings-list", "status", "setup-steps", "setup-step", "setup-step-body", "reveal"],
             groups(),
         ),
         part(
