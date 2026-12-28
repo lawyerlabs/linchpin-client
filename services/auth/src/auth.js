@@ -67,9 +67,12 @@
     });
   }
 
-  function show(message) {
+  function show(message, tone) {
     const region = status();
-    if (region) region.textContent = message;
+    if (!region) return;
+    region.textContent = message;
+    // Only the application page has a colour for each result.
+    region.dataset.tone = tone || 'bad';
   }
 
   async function envelope(response) {
@@ -104,14 +107,50 @@
     const body = await envelope(await post(form.action, form.dataset.csrf, new FormData(form)));
     const credential = body && (await getCredential(body.options));
     if (!credential) return;
-    show('Testing the new server…');
+    show('Testing the new server…', 'info');
     const finish = await post('/mail/finish', form.dataset.csrf, { credential: credentialJson(credential, false) });
     const message = await finish.text();
     if (finish.ok) {
-      window.location.assign(form.dataset.redirect);
+      const place = form.closest('[data-auth-mail]');
+      if (place) await mailInPlace(place, '/mail');
+      else window.location.assign(form.dataset.redirect);
     } else {
       show(message || 'The test failed. Try again.');
     }
+  }
+
+  // Puts the mail form of Auth in a page of the application. The form still posts to Auth only.
+  // When this does not work, the link to the Auth page stays.
+  async function mailInPlace(place, path) {
+    const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store' });
+    const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+    const part = page.getElementById('mail-change');
+    if (!response.ok || !part) return;
+    const region = document.createElement('p');
+    region.id = 'status';
+    region.className = 'message';
+    region.setAttribute('role', 'status');
+    const first = !place.dataset.loaded;
+    place.dataset.loaded = 'true';
+    // Clears what the person typed, so the application does not count the old form as unsaved work.
+    for (const form of place.querySelectorAll('form')) form.reset();
+    place.replaceChildren(...Array.from(part.childNodes, (node) => document.importNode(node, true)), region);
+    const restart = place.querySelector('a[href="/mail?restart=1"]');
+    if (restart) {
+      restart.addEventListener('click', (event) => {
+        event.preventDefault();
+        mailInPlace(place, '/mail?restart=1').catch(() => window.location.assign(restart.href));
+      });
+      // A code that waits is not hidden behind a closed part.
+      for (let closed = place.closest('details'); closed; closed = closed.parentElement.closest('details')) closed.open = true;
+    }
+    for (const form of place.querySelectorAll('form[data-csrf]')) {
+      // After a new sign-in, the person comes back to this page.
+      if (new URL(form.action).pathname === '/sign-out') form.dataset.redirect = `/login?next=${window.location.pathname}`;
+      bind(form);
+    }
+    const field = place.querySelector('input');
+    if (!first && field) field.focus();
   }
 
   async function passkeyLogin(form) {
@@ -200,7 +239,7 @@
     window.addEventListener('hashchange', takeBootstrapToken);
   }
 
-  for (const form of document.querySelectorAll('form[data-csrf]')) {
+  function bind(form) {
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const button = event.submitter;
@@ -229,11 +268,19 @@
           body: new URLSearchParams(new FormData(form)),
         });
         const text = await response.text();
-        show(text);
+        show(text, response.ok ? 'good' : 'bad');
         const path = new URL(form.action).pathname;
         const stays = path === '/login/resend' || path === '/admin/recovery' || path === '/mail/confirm';
         // The code is spent; the result stays on screen.
-        if (response.ok && path === '/mail/confirm') form.hidden = true;
+        if (response.ok && path === '/mail/confirm') {
+          form.hidden = true;
+          const place = form.closest('[data-auth-mail]');
+          if (place) {
+            const told = response.headers.get('x-linchpin-notice') !== 'failed';
+            window.location.assign(`${window.location.pathname}?done=${told ? 'email' : 'email-no-notice'}`);
+            return;
+          }
+        }
         const redirect = form.dataset.redirect || (stays ? null : path.startsWith('/admin/') ? '/admin' : '/');
         if (response.ok && redirect) window.location.assign(redirect);
       } catch {
@@ -243,4 +290,8 @@
       }
     });
   }
+
+  for (const form of document.querySelectorAll('form[data-csrf]')) bind(form);
+  const place = document.querySelector('[data-auth-mail]');
+  if (place) mailInPlace(place, '/mail').catch(() => {});
 })();

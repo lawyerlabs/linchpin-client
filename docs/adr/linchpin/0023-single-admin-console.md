@@ -17,6 +17,8 @@ for administration only. Supersedes the navigation and ownership sections of
 **Amended (2026-12-24):** [ADR 0028](0028-browser-only-staff-app.md) replaces decision 7. Native Admin is removed before
 full parity, and `crates/linchpin-workspace` is removed with it.
 
+**Amended (2026-12-28):** [the mail form is in the Email step](#amendment-the-mail-form-is-in-the-email-step-2026-12-28).
+
 **Amended (2026-12-26):** [one mail setting for each firm](#amendment-one-mail-setting-for-each-firm-2026-12-26).
 
 ## Context
@@ -277,3 +279,29 @@ setting: `email_delivery` in Auth and `sign.mail` in the application.
 - An administrator without a passkey must register one, and sign in again, before they
   can change mail.
 - Changes that setup makes are not in Auth's audit record.
+
+## Amendment: the mail form is in the Email step (2026-12-28)
+
+**Status:** Proposed. The owner accepts it when they merge its PR.
+
+Changes point 5 of the amendment above. All other points stay the same.
+
+### Decision
+
+1. The form to set up or change email is in the Email step of Get started and on the
+   Email page. The person does not go to a separate page.
+2. Auth still makes the form and its script. The application page loads `/auth.js` from
+   Auth. The script gets the form from `/mail` and puts it in the page.
+3. The form posts to Auth only. The application service does not receive the password.
+4. The `/mail` page stays. The application links to it, and the link stays if the script
+   cannot get the form.
+
+### Consequences
+
+- The person types the mail password in a page that also runs the scripts of the
+  application. Before, only Auth's script ran there. A harmful script in the application
+  could now read the password. The page policy still allows scripts from the firm's own
+  address only.
+- The passkey, the emailed code, the notice to each administrator and the audit record
+  do not change. A harmful script cannot save a new mail server without the passkey and
+  the code.

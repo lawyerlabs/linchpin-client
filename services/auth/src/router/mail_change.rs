@@ -129,22 +129,33 @@ pub(super) async fn page(browser: &Browser, headers: &HeaderMap) -> Response {
             None => settings_form(&session.csrf_token, setting),
         },
     };
-    signed_in_document("Change email", &format!("{content}{back}"), "/mail")
+    // `auth.js` puts this part in the Email step of the application.
+    signed_in_document("Change email", &format!("<div id=\"mail-change\">{content}</div>{back}"), "/mail")
 }
 
 fn code_form(csrf: &str, host: &str) -> String {
-    let confirm = form_with(
+    let confirm = mail_form(
         "/mail/confirm",
         csrf,
-        "<label for=\"code\">Code from the new server</label>\
-         <input id=\"code\" name=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" minlength=\"6\" maxlength=\"6\" required>",
-        "Change email",
+        "<div class=\"field\"><label for=\"code\">Code from the new server</label>\
+         <input id=\"code\" name=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" minlength=\"6\" maxlength=\"6\" required></div>",
+        "Save email settings",
         "",
     );
     format!(
         "<p>Linchpin sent a code to your address through the new server, {}. Enter it within 10 minutes. Until then, the earlier setting stays in use.</p>\
          {confirm}<p><a class=\"secondary\" href=\"/mail?restart=1\">Start again</a></p>",
         escape(host)
+    )
+}
+
+/// A form that also works in the application page. There, `main-button` gives the button its
+/// look, and `data-guard` asks the person before they leave with values that are not sent.
+fn mail_form(action: &str, csrf: &str, fields: &str, label: &str, extra: &str) -> String {
+    format!(
+        "<form method=\"post\" action=\"{action}\" data-csrf=\"{}\" data-guard{extra}>{fields}\
+         <button class=\"main-button\" type=\"submit\">{label}</button></form>",
+        escape(csrf)
     )
 }
 
@@ -158,15 +169,15 @@ fn settings_form(csrf: &str, setting: MailSetting) -> String {
     let (host, port, from) = smtp.as_ref().map_or((String::new(), 587, String::new()), |smtp| (escape(&smtp.host), smtp.port, escape(&smtp.from)));
     let implicit = if smtp.is_some_and(|smtp| smtp.tls == SmtpTls::Implicit) { " selected" } else { "" };
     let fields = format!(
-        "<label for=\"host\">Server</label><input id=\"host\" name=\"host\" value=\"{host}\" maxlength=\"253\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" required>\
-         <label for=\"port\">Port</label><input id=\"port\" name=\"port\" type=\"number\" min=\"1\" max=\"65535\" value=\"{port}\" required>\
-         <label for=\"tls\">Security</label><select id=\"tls\" name=\"tls\"><option value=\"starttls\">STARTTLS (usually port 587)</option>\
-         <option value=\"implicit\"{implicit}>TLS (usually port 465)</option></select>\
-         <label for=\"username\">User name</label><input id=\"username\" name=\"username\" maxlength=\"256\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\">\
-         <label for=\"password\">Password or API key</label><input id=\"password\" name=\"password\" type=\"password\" maxlength=\"512\" autocomplete=\"new-password\">\
-         <label for=\"from\">Sender address</label><input id=\"from\" name=\"from\" type=\"email\" value=\"{from}\" maxlength=\"254\" autocomplete=\"off\" required>"
+        "<div class=\"field-row\"><div class=\"field\"><label for=\"host\">Server</label><input id=\"host\" name=\"host\" value=\"{host}\" maxlength=\"253\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" required></div>\
+         <div class=\"field\"><label for=\"port\">Port</label><input id=\"port\" name=\"port\" type=\"number\" min=\"1\" max=\"65535\" value=\"{port}\" required></div>\
+         <div class=\"field\"><label for=\"tls\">Security</label><select id=\"tls\" name=\"tls\"><option value=\"starttls\">STARTTLS (usually port 587)</option>\
+         <option value=\"implicit\"{implicit}>TLS (usually port 465)</option></select></div></div>\
+         <div class=\"field-row\"><div class=\"field\"><label for=\"username\">User name</label><input id=\"username\" name=\"username\" maxlength=\"256\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\"></div>\
+         <div class=\"field\"><label for=\"password\">Password or API key</label><input id=\"password\" name=\"password\" type=\"password\" maxlength=\"512\" autocomplete=\"new-password\"></div></div>\
+         <div class=\"field\"><label for=\"from\">Sender address</label><input id=\"from\" name=\"from\" type=\"email\" value=\"{from}\" maxlength=\"254\" autocomplete=\"off\" required></div>"
     );
-    let form = form_with("/mail/start", csrf, &fields, "Test with a passkey", " data-passkey=\"mail\" data-redirect=\"/mail\"");
+    let form = mail_form("/mail/start", csrf, &fields, "Test with a passkey", " data-passkey=\"mail\" data-redirect=\"/mail\"");
     format!(
         "<p>All email of the firm goes through this server: sign-in codes, notices and Sign email. Enter the password again for each change. \
          If the server needs no sign-in, leave the user name and the password empty.</p>\
@@ -363,8 +374,12 @@ async fn confirm(browser: &Browser, page: Arc<MailPage>, caller: Caller, entered
     Ok(match (saved, missed) {
         (false, _) => (StatusCode::SERVICE_UNAVAILABLE, NOT_SAVED).into_response(),
         (true, 0) => "Email is changed. Linchpin now uses the new server.".into_response(),
-        (true, _) => "Email is changed. Linchpin now uses the new server. The earlier server did not accept the notice to each administrator. \
-                      Tell them about the change."
+        // The header tells the application page which result to show.
+        (true, _) => (
+            [("x-linchpin-notice", "failed")],
+            "Email is changed. Linchpin now uses the new server. The earlier server did not accept the notice to each administrator. \
+             Tell them about the change.",
+        )
             .into_response(),
     })
 }

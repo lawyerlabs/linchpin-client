@@ -419,9 +419,9 @@ def an_administrator_changes_the_mail_server_with_the_keyboard(walk):
     page.set_viewport_size({"width": 360, "height": 640})
     admin.shows("/app/admin/email", "1025")
     fits()
-    admin.tab_to(page.get_by_role("link", name="Change email server"))
+    admin.tab_to(page.locator("summary", has_text="Change email server"))
     page.keyboard.press("Enter")
-    admin.at("/mail")
+    expect(page.locator("#host")).to_be_visible()
     fits()
     for name, text in {"host": RELAY, "port": "1025", "username": "relay", "password": password, "from": "firm@example.invalid"}.items():
         admin.type_in(name, text)
@@ -429,12 +429,13 @@ def an_administrator_changes_the_mail_server_with_the_keyboard(walk):
     expect(page.locator("#code")).to_be_visible(timeout=30_000)
     fits()
     admin.shows("/app/admin/email", "127.0.0.1")  # The change waits for the code.
-    admin.go("/mail")
+    expect(page.locator("#code")).to_be_visible()
     walk.mail = walk.relay
     admin.type_in("code", walk.code(ADMIN, digits=6))
     page.keyboard.press("Enter")
-    expect(page.locator("#status")).to_contain_text("Email is changed", timeout=30_000)
-    assert "notice" not in page.locator("#status").inner_text(), "the earlier server did not take each notice"
+    # The other address, ?done=email-no-notice, says that the earlier server did not take each notice.
+    page.wait_for_url(ORIGIN + "/app/admin/email?done=email", timeout=30_000)
+    expect(page.locator("main")).to_contain_text("Email is changed")
     page.set_viewport_size(size)
     admin.shows("/app/admin/email", RELAY)
     admin.shows("/app/admin/email", password, shown=False)

@@ -274,10 +274,11 @@ An administrator can add or change the mail server in the browser. You need a
 passkey that you registered before you signed in. After you register a new
 passkey, sign out and sign in again.
 
-1. In **Settings**, open **Email**. Select **Set up email** or
-   **Change email server**.
+1. In **Get started**, open the **Email** step. You can also use **Settings**, then
+   **Email**. If email is already set up, select **Change email server**.
 2. Enter the mail server and its password. Select **Test with a passkey**.
 3. Linchpin sends a code to your address through the new server. Enter the code.
+   Select **Save email settings**.
 
 The earlier server stays in use until you enter the code. Linchpin then tells
 each administrator about the change through the earlier server. You do not

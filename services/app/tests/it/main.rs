@@ -527,11 +527,13 @@ async fn email_page_shows_firm_mail_without_sign() {
     .to_string();
     for (setting, path, text) in [
         (off, "/app/admin/email", "Firm mail is not configured."),
-        (off, "/app/admin/email", "<a href=\"/mail\">Set up email</a>"),
+        (off, "/app/admin/email", "<div data-auth-mail><p><a href=\"/mail\">Set up email</a></p></div><script src=\"/auth.js\" defer></script>"),
         (program, "/app/admin/email", "The server operator controls email"),
         (&smtp, "/app/admin/email", "<dd>smtp.example.invalid</dd><dt>Port</dt><dd>2525</dd><dt>Security</dt><dd>STARTTLS</dd>"),
         (&smtp, "/app/admin/email", "<dt>Sender</dt><dd>mail@example.invalid</dd>"),
-        (&smtp, "/app/admin/email", "<a href=\"/mail\">Change email server</a>"),
+        (&smtp, "/app/admin/email", "<summary>Change email server</summary><div data-auth-mail>"),
+        (&smtp, "/app/admin/email?done=email", "Email is changed."),
+        (&smtp, "/app/admin/email?done=email-no-notice", "Tell them about the change."),
         ("not a setting", "/app/admin/email", "cannot read the mail setting"),
         (&smtp, "/app/admin", "Firm mail configured"),
         (off, "/app/admin", "Firm mail not configured"),
