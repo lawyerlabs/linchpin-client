@@ -99,11 +99,7 @@ def serve(module_dir, state, port=0):
             if path == "/app/shell.css":
                 return self.reply(200, style, "text/css")
             if path == "/app/sign/boot.js":
-                boot = (b'import init from "/app/sign/sign.js";\n'
-                        b'import * as signWorker from "/app/sign/worker-client.js";\n'
-                        b'globalThis.signWorker = signWorker;\n'
-                        b'await init({ module_or_path: "/app/sign/sign_bg.wasm" });\n')
-                return self.reply(200, boot, "text/javascript")
+                return self.reply(200, (ROOT / "services/app/assets/module-boot.js").read_bytes(), "text/javascript")
             if path == "/app/sign/worker-client.js":
                 return self.reply(200, (ROOT / "services/app/sign-module/app/sign/worker-client.js").read_bytes(), "text/javascript")
             if path == "/app/sign/sign-worker.js":

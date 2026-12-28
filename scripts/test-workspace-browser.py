@@ -32,6 +32,8 @@ class State:
     tools = False
     items = False
     sign_page = False
+    module = None
+    script_error = False
 
 
 # The real markup of the right strip is in router.rs; the shell needs these parts of it.
@@ -79,6 +81,8 @@ def render(path, state, query=""):
         main += "<ul><li><a href='/app/sign'>Request signatures</a></li></ul>"
     if path in APPS:
         app = APPS[path]
+        if state.module:
+            main += f"<p id='{app}-needs-js' role='status'>Loading</p>"
         main += (f"<form data-guard><input id='{app}-note'></form><p id='{app}-booted'></p>"
                  f"<script type='module' src='{path}/boot.js'></script>")
     if state.sign_page and path == "/app/sign":
@@ -132,6 +136,11 @@ def serve(state):
                 return self.reply(200, "// The worker's own behaviour is not under test.", "text/javascript")
             if state.sign_page and self.path == "/app/sign/boot.js":
                 return self.reply(200, SIGN_BOOT, "text/javascript")
+            if state.module and self.path == "/app/share/boot.js":
+                return self.reply(200, (ROOT / "services/app/assets/module-boot.js").read_text(), "text/javascript")
+            if state.module and self.path == "/app/share/share.js":
+                ready = "export default () => { document.getElementById('share-needs-js').hidden = true; };"
+                return self.reply(200, ready, "text/javascript") if state.module == "ready" else self.reply(503, "", "text/javascript")
             for path, app in APPS.items():
                 if self.path == path + "/boot.js":
                     if state.broken_boot:
@@ -243,6 +252,22 @@ def failed_start_offers_a_new_tab(page, origin, state):
     link = page.get_by_role("link", name="Open Share in a new tab")
     link.wait_for()
     assert link.get_attribute("href") == "/app/share"
+
+
+def a_failed_start_offers_reload(page, origin, state):
+    state.module = "missing"
+    state.script_error = True
+    page.goto(origin + "/app/share")
+    note = page.locator("#share-needs-js")
+    note.get_by_text("Share could not start.").wait_for()
+    state.module = "ready"
+    note.get_by_role("button", name="Reload").click()
+    note.wait_for(state="hidden")
+    state.module = "missing"
+    page.add_init_script("delete globalThis.WebAssembly")
+    page.reload()
+    note.get_by_text("Share needs WebAssembly.").wait_for()
+    assert note.get_by_role("button").count() == 0
 
 
 def unfinished_work_is_visible(page, origin, _state):
@@ -525,7 +550,7 @@ def the_whole_row_opens_the_item(page, origin, state):
 
 
 CASES = [unfinished_work_is_visible, new_work_asks_first, each_start_page, search_keeps_work, ended_session_discards_work, lost_connection_shows_nothing,
-         other_forms_block_a_switch, failed_start_offers_a_new_tab, times_are_local, closed_rail_has_places, right_strip,
+         other_forms_block_a_switch, failed_start_offers_a_new_tab, a_failed_start_offers_reload, times_are_local, closed_rail_has_places, right_strip,
          the_bar_stays_as_the_person_left_it, the_phone_bar_has_five_places,
          plugins_learn_nothing, a_published_share_keeps_its_tools, rail_starts_closed_on_a_tablet, the_header_shows_its_title,
          a_phone_on_its_side_is_a_phone, a_new_field_shows_on_a_phone, names_in_the_bar_fit_with_large_text,
@@ -548,7 +573,7 @@ def main():
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.on("dialog", lambda dialog: dialog.accept())
             case(page, f"http://127.0.0.1:{server.server_port}", state)
-            assert not errors, errors
+            assert bool(errors) == state.script_error, errors
             stored = page.evaluate("async () => localStorage.length + sessionStorage.length + (await caches.keys()).length")
             assert stored == 0, "work must not reach browser storage"
             context.close()

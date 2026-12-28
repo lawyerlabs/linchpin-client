@@ -557,6 +557,7 @@ async fn sign_configured_serves_workspace_and_module() {
     assert_eq!(r.status(), StatusCode::OK);
     let body = String::from_utf8(axum::body::to_bytes(r.into_body(), 65536).await.unwrap().to_vec()).unwrap();
     assert!(body.contains("id=\"sign-file\"") && body.contains("/app/sign/boot.js"));
+    assert!(body.contains(">Loading Sign…</p>\n<noscript><p>Sign needs JavaScript"));
     // #278: new element IDs the WASM module requires.
     for id in [
         "sign-overlay",
@@ -1179,13 +1180,18 @@ async fn admin_activate_unknown_product_is_404() {
 
 use linchpin_app::{
     router::ShareState,
-    share::{ForwardError, Method, ModuleFiles, Reply, ShareExchange, ShareForward, Upstream},
+    share::{ForwardError, Method, ModuleFile, ModuleFiles, Reply, ShareExchange, ShareForward, Upstream},
 };
 use std::sync::Mutex;
 
 const SHARE_ID: &str = "AAAAAAAAAAAAAAAAAAAAAA";
 const TOKEN: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 const ORIGIN: &str = "https://firm.example.ts.net";
+
+/// The files of a Share or Sign module.
+fn module_files(js: &str) -> ModuleFiles {
+    ModuleFiles { js: ModuleFile::new(js.into()).unwrap(), wasm: ModuleFile::new(b"\0asm".to_vec()).unwrap() }
+}
 
 /// Auth stub: `Ok` returns the delegated token; `Err` maps to the given error.
 struct ShareAuth(Mutex<Option<AuthError>>);
@@ -1217,7 +1223,7 @@ fn share_state(auth: Option<AuthError>, answer: Result<Reply, ForwardError>, wit
             exchange: Arc::new(ShareAuth(Mutex::new(auth))),
             forward: up.clone(),
             public_origin: "https://share.firm.example".into(),
-            files: Arc::new(ModuleFiles { js: "js".into(), wasm: "\0asm".into() }),
+            files: Arc::new(module_files("js")),
         })
     });
     let state = AppState {
@@ -1534,13 +1540,48 @@ async fn module_assets_served_without_session_when_configured() {
     let (state, _) = share_state(None, Ok(Reply { status: 201, body: vec![] }), true);
     let (s, h) = send(state.clone(), Request::builder().uri("/app/share/boot.js").header(header::HOST, HOST).body(Body::empty()).unwrap()).await;
     assert_eq!(s, StatusCode::OK);
-    assert!(h.contains("init"));
+    assert!(h.contains("await module.default("));
     let res = routes(state)
         .oneshot(Request::builder().uri("/app/share/share_bg.wasm").header(header::HOST, HOST).body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(res.headers()[header::CONTENT_TYPE], "application/wasm");
+}
+
+/// A module file is compressed for a browser that accepts it, and is not sent again until it changes.
+#[tokio::test]
+async fn module_files_are_compressed_and_not_sent_again() {
+    let (share, _) = share_state(None, Ok(Reply { status: 201, body: vec![] }), true);
+    let sign = sign_relay::state(Ok(Reply { status: 200, body: b"{}".to_vec() })).0;
+    for (state, path, content) in [
+        (&share, "/app/share/share.js", &b"js"[..]),
+        (&share, "/app/share/share_bg.wasm", b"\0asm"),
+        (&sign, "/app/sign/sign.js", b"js"),
+        (&sign, "/app/sign/sign_bg.wasm", b"\0asm"),
+    ] {
+        let get = |name: header::HeaderName, value: String| async move {
+            let request = Request::builder().uri(path).header(header::HOST, HOST).header(name, value).body(Body::empty()).unwrap();
+            let r = routes(state.clone()).oneshot(request).await.unwrap();
+            let (parts, body) = r.into_parts();
+            (parts.status, parts.headers, axum::body::to_bytes(body, 65536).await.unwrap())
+        };
+        let (status, headers, body) = get(header::ACCEPT_ENCODING, "identity".into()).await;
+        assert_eq!((status, &body[..], headers.get(header::CONTENT_ENCODING)), (StatusCode::OK, content, None), "{path}");
+        assert_eq!((&headers[header::CACHE_CONTROL], &headers[header::VARY]), (&"no-cache".parse().unwrap(), &"accept-encoding".parse().unwrap()));
+        let tag = headers[header::ETAG].to_str().unwrap().to_owned();
+
+        let (status, headers, body) = get(header::ACCEPT_ENCODING, "br, gzip, zstd".into()).await;
+        let mut plain = vec![];
+        flate2::read::GzDecoder::new(&body[..]).read_to_end(&mut plain).unwrap();
+        assert_eq!((status, &plain[..], &headers[header::CONTENT_ENCODING]), (StatusCode::OK, content, &"gzip".parse().unwrap()), "{path}");
+        assert_eq!(headers[header::ETAG], tag);
+
+        let (status, headers, body) = get(header::IF_NONE_MATCH, format!("\"old\", {tag}")).await;
+        assert_eq!((status, body.len()), (StatusCode::NOT_MODIFIED, 0), "{path}");
+        assert_eq!(headers[header::ETAG], tag);
+        assert_eq!(get(header::IF_NONE_MATCH, "W/\"old\"".into()).await.0, StatusCode::OK, "{path}");
+    }
 }
 
 #[tokio::test]
@@ -2533,7 +2574,7 @@ mod sign_relay {
     use linchpin_app::{
         firm_sign::{FirmError, FirmForward, Method as FirmMethod, Request as FirmRequest},
         router::{SignAuthorize, SignExchange, SignIdentity, SignState},
-        share::{ModuleFiles, Reply},
+        share::Reply,
     };
     use linchpin_auth_client::admission::{AdmissionError, Phase, SignGrant, SignOperation};
 
@@ -2651,7 +2692,7 @@ mod sign_relay {
             exchange: auth.clone(),
             admission: auth.clone(),
             firm: firm.clone(),
-            files: Arc::new(ModuleFiles { js: "js".into(), wasm: "\0asm".into() }),
+            files: Arc::new(module_files("js")),
             installation_id: "lps_11111111111111111111111111111111".into(),
             drafts: None,
             mail: None,

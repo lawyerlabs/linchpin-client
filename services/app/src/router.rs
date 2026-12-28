@@ -665,23 +665,47 @@ async fn sign_frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
 /// The page contract for `/app/sign`; element IDs are shared with the WASM module.
 const SIGN_WORKSPACE: &str = include_str!("../assets/sign-workspace.html");
 
-const SIGN_BOOT_JS: &str = "import init from \"/app/sign/sign.js\";\nimport * as signWorker from \"/app/sign/worker-client.js\";\nglobalThis.signWorker = signWorker;\nawait init({ module_or_path: \"/app/sign/sign_bg.wasm\" });\n";
+const MODULE_BOOT_JS: &str = include_str!("../assets/module-boot.js");
 const SIGN_WORKER_CLIENT: &str = include_str!("../sign-module/app/sign/worker-client.js");
 const SIGN_WORKER: &str = include_str!("../sign-module/sign-worker.js");
+
+const JAVASCRIPT: &str = "text/javascript; charset=utf-8";
+
+fn module_script(script: &'static str) -> Response {
+    (StatusCode::OK, [(header::CONTENT_TYPE, JAVASCRIPT), (header::CACHE_CONTROL, "no-cache"), (NOSNIFF, "nosniff")], script).into_response()
+}
+
+/// The browser asks each time, but downloads a module file again only after it changed: the Sign module is
+/// over 6 MB. The tag is weak, because the compressed and the plain file share it.
+fn module_file(headers: &HeaderMap, kind: &'static str, file: &share::ModuleFile) -> Response {
+    let has = |name: HeaderName, wanted: &dyn Fn(&str) -> bool| {
+        headers.get_all(name).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).any(|item| wanted(item.trim()))
+    };
+    let same = [(header::CACHE_CONTROL, "no-cache"), (header::VARY, "accept-encoding"), (header::ETAG, file.tag())];
+    if has(header::IF_NONE_MATCH, &|tag| tag == file.tag()) {
+        return (StatusCode::NOT_MODIFIED, same).into_response();
+    }
+    let head = [(header::CONTENT_TYPE, kind), (NOSNIFF, "nosniff")];
+    // A browser never sends "gzip;q=0". A client that does gets the plain file.
+    if has(header::ACCEPT_ENCODING, &|coding| coding == "gzip") {
+        return (StatusCode::OK, same, head, [(header::CONTENT_ENCODING, "gzip")], file.gzip()).into_response();
+    }
+    (StatusCode::OK, same, head, file.plain()).into_response()
+}
 
 async fn sign_asset(State(s): State<AppState>, headers: HeaderMap, uri: axum::http::Uri) -> Response {
     if !host_ok(&headers, &s.expected_hostname) {
         return misdirected();
     }
     let Some(sign) = &s.sign else { return missing(&Shell::guest()) };
-    let (kind, body): (&str, Bytes) = match uri.path() {
-        "/app/sign/boot.js" => ("text/javascript; charset=utf-8", Bytes::from_static(SIGN_BOOT_JS.as_bytes())),
-        "/app/sign/sign.js" => ("text/javascript; charset=utf-8", sign.files.js.clone()),
-        "/app/sign/worker-client.js" => ("text/javascript; charset=utf-8", Bytes::from_static(SIGN_WORKER_CLIENT.as_bytes())),
-        "/app/sign/sign-worker.js" => ("text/javascript; charset=utf-8", Bytes::from_static(SIGN_WORKER.as_bytes())),
-        _ => ("application/wasm", sign.files.wasm.clone()),
+    let script = match uri.path() {
+        "/app/sign/boot.js" => MODULE_BOOT_JS,
+        "/app/sign/worker-client.js" => SIGN_WORKER_CLIENT,
+        "/app/sign/sign-worker.js" => SIGN_WORKER,
+        "/app/sign/sign.js" => return module_file(&headers, JAVASCRIPT, &sign.files.js),
+        _ => return module_file(&headers, "application/wasm", &sign.files.wasm),
     };
-    (StatusCode::OK, [(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache"), (NOSNIFF, "nosniff")], body).into_response()
+    module_script(script)
 }
 
 // ── Sign: self-owned submission relay (#278) ─────────────────────────────────
@@ -765,7 +789,8 @@ fn share_compose(public_origin: &str, tools: &str) -> String {
         .collect();
     format!(
         "<h1>Share</h1>\
-         <p id=\"share-needs-js\">Share needs JavaScript and WebAssembly. Turn them on to continue.</p>\
+         <p id=\"share-needs-js\" role=\"status\">Loading Share…</p>\
+         <noscript><p>Share needs JavaScript and WebAssembly. Turn them on to continue.</p></noscript>\
          <section id=\"share-compose\" hidden data-public-origin=\"{origin}\">\
          <form id=\"share-form\" data-guard data-review-form>\
          <div class=\"product-grid\" data-workspace-name=\"Share\">\
@@ -844,19 +869,16 @@ fn html_escape(s: &str) -> String {
 
 // ── Share: module assets (public, host-checked, no session) ──────────────────
 
-const BOOT_JS: &str = "import init from \"/app/share/share.js\";\ninit({ module_or_path: \"/app/share/share_bg.wasm\" });\n";
-
 async fn share_asset(State(s): State<AppState>, headers: HeaderMap, uri: axum::http::Uri) -> Response {
     if !host_ok(&headers, &s.expected_hostname) {
         return misdirected();
     }
     let Some(share) = &s.share else { return missing(&Shell::guest()) };
-    let (kind, body): (&str, Bytes) = match uri.path() {
-        "/app/share/boot.js" => ("text/javascript; charset=utf-8", Bytes::from_static(BOOT_JS.as_bytes())),
-        "/app/share/share.js" => ("text/javascript; charset=utf-8", share.files.js.clone()),
-        _ => ("application/wasm", share.files.wasm.clone()),
-    };
-    (StatusCode::OK, [(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache"), (NOSNIFF, "nosniff")], body).into_response()
+    match uri.path() {
+        "/app/share/boot.js" => module_script(MODULE_BOOT_JS),
+        "/app/share/share.js" => module_file(&headers, JAVASCRIPT, &share.files.js),
+        _ => module_file(&headers, "application/wasm", &share.files.wasm),
+    }
 }
 
 // ── Share: same-origin proxy to the staff listener ───────────────────────────
