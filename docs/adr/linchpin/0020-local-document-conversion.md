@@ -110,6 +110,8 @@ Synthetic fixtures only, created for this repo with provenance recorded. Tests a
 
 Indra Tiny read all 45 facts on the same tilted page, and 50 pages in 17 seconds. It also rebuilds tables. It is Apache-2.0, and its models are about 1 MB together.
 
+[A later test on real scans](../../../investigations/ocr-engine-comparison/EVIDENCE.md#real-scans) agrees. On 30 typed or printed historic pages, Indra Tiny made fewer errors than the engine of decision 4. It also showed two faults of Indra Tiny: images that hold two pages with different tilts, and narrow columns.
+
 ### Decision
 
 1. **Engine.** Replace the OCR part of decision 4 with Indra Tiny (`datalab-to/indra-tiny`, at one fixed revision with checked file hashes). `pdf_oxide` still reads the text layer and the images of a PDF. Its OCR and `tract` are removed.
@@ -122,7 +124,10 @@ Indra Tiny read all 45 facts on the same tilted page, and 50 pages in 17 seconds
 
 ### Gates before release
 
-- Tests with real scans that hold no client data, including poor copies and office scanner output.
+- Tests with real scans that hold no client data, including poor copies and office scanner output. The historic pages in the evidence do not pass this gate: modern leases, court forms and office scans are still necessary.
+- An image that holds two pages is split and each page is read alone. If the split is not certain, the page gets a note.
+- A page with narrow columns has the correct reading order, or gets a note to check the order. Confidence does not find this fault.
+- A page with many lines of low confidence gets a note that it can be handwritten or not clear. Set the limit from test pages, not by estimate.
 - A tilt test from 0 to 3 degrees, in the automatic tests.
 - The Rust version gives the same text as the Python version on the synthetic pages.
 - A correct result, or a clear mark, for table cells with more than one line. In the comparison, Indra Tiny put the second line of some cells in a separate row.
@@ -152,4 +157,4 @@ Until these gates pass, do not offer OCR to staff.
 - `ort` 2 is still a release candidate. Pin the exact version, and plan for changes.
 - Indra Tiny reads printed Latin text only. Handwriting stays unsupported.
 - We own the ported steps, and must check each new Indra version before we use it.
-- Confidence does not find wrong characters, so the user must still check scanned text against the original page.
+- Low confidence is a useful sign of handwriting or a bad page. High confidence does not prove that the text is correct, so the user must still check scanned text against the original page.
