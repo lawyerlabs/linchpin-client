@@ -269,7 +269,7 @@ fn shell() -> Shell {
     shell
 }
 
-const SCREENS: [(&str, &str); 3] = [("parts", "All parts"), ("sign", "Sign workspace"), ("share", "Share workspace")];
+const SCREENS: [(&str, &str); 4] = [("parts", "All parts"), ("sign", "Sign workspace"), ("share", "Share workspace"), ("plugin", "Manage a plugin")];
 
 /// A page of the app with the real frame. The modules of Sign and Share do not run here, so their pages start open.
 fn screen(name: &str) -> Option<Response> {
@@ -291,6 +291,7 @@ fn screen(name: &str) -> Option<Response> {
         }
         "sign" => ("sign", SIGN_WORKSPACE.replace("id=\"sign-workspace\" hidden", "id=\"sign-workspace\"")),
         "share" => ("share", share_compose("https://share.example.invalid", "").replace("id=\"share-compose\" hidden", "id=\"share-compose\"")),
+        "plugin" => ("/app/admin/plugins", super::plugins::example()),
         _ => return None,
     };
     // Without its module, the note that a page needs JavaScript would stay.

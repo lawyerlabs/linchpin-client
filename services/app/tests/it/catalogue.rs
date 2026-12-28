@@ -153,7 +153,7 @@ async fn an_altered_or_unsigned_index_is_refused_and_shows_nothing() {
         let seen = read(&state, AVAILABLE).await;
         assert_eq!(seen.status, StatusCode::OK, "{name}");
         assert!(seen.body.contains(DOWN) && seen.body.contains("Upload a plugin"), "{name}");
-        assert!(!seen.body.contains(PACKAGE) && !seen.body.contains("Add for review"), "{name}");
+        assert!(!seen.body.contains(PACKAGE) && !seen.body.contains("Review and install"), "{name}");
         let digest = sha256_hex(raw("existing_read").as_bytes());
         assert_eq!(post(&state, ADD, &format!("digest={digest}")).await.status, StatusCode::SERVICE_UNAVAILABLE, "{name}");
         assert!(service.changes().is_empty(), "{name}");
@@ -175,9 +175,9 @@ async fn installed_plugins_and_uploads_work_without_the_catalogue() {
         let staff = read(&state, "/app/plugins").await;
         assert!(staff.status == StatusCode::OK && staff.body.contains("Synthetic staff plugin"));
         let installed = read(&state, "/app/admin/plugins").await;
-        assert!(installed.status == StatusCode::OK && installed.body.contains(&low()));
+        assert!(installed.status == StatusCode::OK && installed.body.contains(&format!("<a href=\"{BASE}\">")));
         let uploaded = post(&state, "/app/admin/plugins/upload", &format!("manifest={}", encode(&raw("existing_read")))).await;
-        assert!(uploaded.status == StatusCode::OK && uploaded.body.contains("Uploaded firm.canlii"));
+        assert!(uploaded.status == StatusCode::SEE_OTHER);
         assert_eq!(post(&state, &format!("{}/enable", version(&low())), "").await.status, StatusCode::OK);
         assert_eq!(post(&state, &format!("{BASE}/disable"), "").await.status, StatusCode::OK);
         assert_eq!(service.changes().len(), 3);
@@ -206,19 +206,18 @@ async fn add_for_review_uploads_the_exact_manifest_and_nothing_else() {
 
     let page = read(&state, AVAILABLE).await;
     assert_eq!(hidden(&page.body, "digest"), digest);
-    assert!(page.body.contains("A catalogue entry is not an approval. Review each version before you approve it."));
+    assert!(page.body.contains("A catalogue entry is not an approval. You review each version before you install it."));
     assert!(service.changes().is_empty());
 
     let seen = post(&state, ADD, &format!("digest={digest}")).await;
-    assert_eq!(seen.status, StatusCode::OK);
-    assert!(seen.body.contains(&format!("href=\"{}\"", version(&digest))));
-    assert!(seen.body.contains("Uploading does not approve or install a version."));
+    assert_eq!(seen.status, StatusCode::SEE_OTHER);
+    assert!(seen.headers.contains(&version(&digest)), "{}", seen.headers);
     assert_eq!(service.changes(), [(Method::Post, "/management/v1/packages".to_owned(), text)]);
 
     // The page then links to the review instead.
     service.fake.lock().unwrap().versions = vec![(digest.clone(), "uploaded")];
     let page = read(&state, AVAILABLE).await;
-    assert!(!page.body.contains("Add for review") && page.body.contains("Review this version"));
+    assert!(!page.body.contains("Review and install") && page.body.contains("Review this version"));
     let review = read(&state, &version(&digest)).await;
     assert!(review.body.contains("Source: signed Linchpin catalogue. This is not an approval."));
     assert!(!review.body.contains("private upload"));
@@ -280,7 +279,7 @@ async fn the_available_page_names_each_catalogue_state_and_escapes_text() {
     // Without an active module there is a list, but nothing to add.
     service.fake.lock().unwrap().activation = "expired";
     let seen = read(&state, AVAILABLE).await;
-    assert!(seen.body.contains("&lt;script&gt;") && !seen.body.contains("Add for review"));
+    assert!(seen.body.contains("&lt;script&gt;") && !seen.body.contains("Review and install"));
 }
 
 #[test]

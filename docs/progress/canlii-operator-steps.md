@@ -141,14 +141,13 @@ The plugin service waits 25 seconds for an answer. The backend stops its CanLII 
 An administrator does these steps in the app, in Settings, External Plugins.
 
 1. Enter the activation code. The page must show that the module is active.
-2. Upload `crates/canlii-plugin/src/manifest.json` without changes.
-3. Open the review. Compare the destination with the address in step 6.
-4. Approve the version.
-5. Enable the version. The plugin service does the health check at this time.
-6. Save the key. Use a synthetic key, unless a real key is approved.
-7. Give access to one staff member.
+2. Upload `crates/canlii-plugin/src/manifest.json` without changes. The review opens.
+3. Compare the destination with the address in step 6.
+4. Enter the key. Use a synthetic key, unless a real key is approved.
+5. Choose one staff member.
+6. Select **Approve and install**. The plugin service does the health check at this time.
 
-Version 0.4.0 adds the Research tab in Draft. If the firm has an earlier version, do steps 2 to 5 again for the new version.
+Version 0.4.0 adds the Research tab in Draft. If the firm has an earlier version, do steps 2, 3 and 6 again for the new version.
 
 ## 9. First lookup
 
@@ -184,8 +183,7 @@ The approval includes the destination. A new server name, tailnet name or port c
 
 1. The administrator disables the plugin.
 2. Change the address as in steps 4 and 6. Do the check in step 5.
-3. The administrator opens the review, compares the new destination and approves the version again.
-4. The administrator enables the version.
+3. The administrator opens the review, compares the new destination, and selects **Approve and install**.
 
 ## Stop and go back
 

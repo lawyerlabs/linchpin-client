@@ -150,7 +150,7 @@ async fn expiry_then_renewal_keeps_keys_approvals_and_staff_access() {
     assert_eq!(f.activate().await.status, StatusCode::OK);
     assert_eq!(keys(), saved_keys);
     let package = send(f.state.clone(), "GET", ADMIN, "", None).await;
-    assert!(package.body.contains("<strong>Ready</strong>") && package.body.contains("Remove access for Ada"));
+    assert!(package.body.contains("</svg>Ready</span></dd>") && package.body.contains("Remove access for Ada"));
     assert!(f.staff(PAGE).await.body.contains("Find result"));
     assert_eq!(f.desk.submit(&FIND).await.status, StatusCode::OK);
     assert_eq!(f.desk.backend.requests().len(), 1);
