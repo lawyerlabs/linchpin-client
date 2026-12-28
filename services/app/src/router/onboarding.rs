@@ -4,8 +4,8 @@ use super::firm_details::{self, From};
 use super::icons::{Icon, Tone, state_html};
 use super::ui::Message;
 use super::{
-    AppState, Shell, admin_gate, mail_changed_message, mail_setting_html, navigation, page, people, read_firm_name, read_mail_status, session_tag,
-    sign_in_email_warning,
+    AppState, MailStatus, Shell, admin_gate, mail_changed_message, mail_setting_html, navigation, page, people, read_firm_name, read_mail_status,
+    session_tag, sign_in_email_warning,
 };
 use axum::{
     extract::{Query, State},
@@ -76,6 +76,18 @@ async fn firm_status(s: &AppState) -> Status {
     }
 }
 
+/// Whether firm mail is on, and Auth reports no fault with it.
+pub(super) async fn email_done(s: &AppState) -> bool {
+    s.mail_on() && email_status(true, read_mail_status(s).await.as_ref()) == Status::Done
+}
+
+fn email_status(mail_on: bool, mail: Option<&MailStatus>) -> Status {
+    match mail {
+        Some(mail) if mail_on && (!mail.worker_running || mail.last_failure_at > mail.last_success_at) => Status::Attention,
+        _ => Status::set(mail_on),
+    }
+}
+
 /// The page with a different firm form, for a save that did not work.
 pub(super) async fn with_firm_form(s: &AppState, token: &str, user: &str, status: StatusCode, form: String) -> Response {
     render(s, token, user, status, "", Some("firm"), Some(form)).await
@@ -88,10 +100,7 @@ async fn render(s: &AppState, token: &str, user: &str, status: StatusCode, note:
     };
     let (firm, mail, members) = tokio::join!(firm_status(s), read_mail_status(s), people::members(s, token));
     let mail_on = s.mail_on();
-    let email = match &mail {
-        Some(mail) if mail_on && (!mail.worker_running || mail.last_failure_at > mail.last_success_at) => Status::Attention,
-        _ => Status::set(mail_on),
-    };
+    let email = email_status(mail_on, mail.as_ref());
     let (people_status, team) = match &members {
         Some(members) => (Status::set(members.iter().filter(|member| member.active).count() > 1), people::summary(s, members).await),
         None => (Status::Attention, Message::warn("Linchpin cannot read the list of people. Try again later.").to_string()),
