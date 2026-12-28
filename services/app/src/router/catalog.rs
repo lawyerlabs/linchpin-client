@@ -4,7 +4,7 @@
 //! Each example comes from the function or the file that the app uses, so it cannot differ from the app. The tests
 //! below keep the catalog complete and stop a change of a look that nobody approved. `DESIGN.md` has the rules.
 use super::icons::{Icon, Tone, counted_heading, icon, state_html};
-use super::ui::{Button, Column, Message, action_label, empty, field, table};
+use super::ui::{Button, Column, Editor, Message, action_label, edit_table, empty, field, table};
 use super::{
     BRAND_MARK, FirmName, GEIST_MEDIUM_WOFF2, GEIST_REGULAR_WOFF2, GEIST_SEMIBOLD_WOFF2, SHELL_CSS, SHELL_JS, SIGN_WORKSPACE, Shell, page,
     settings_list, share_compose,
@@ -123,7 +123,25 @@ fn list() -> String {
         icon(Icon::Find),
         Button::soft("Find"),
         table("list-h", &columns, rows)
-    )
+    ) + &editable()
+}
+
+/// A list where the fields of an item open below its row.
+fn editable() -> String {
+    let row = |n: usize, name: &str, number: &str, open| {
+        let remove = action_label(Icon::Bin, "Remove");
+        let cells = vec![
+            name.to_owned(),
+            number.to_owned(),
+            "416-555-0100".to_owned(),
+            format!("<a href=\"#\" class=\"row-action\" data-delete aria-label=\"Remove {name}\">{remove}</a>"),
+        ];
+        let input = format!("<input id=\"c-lawyer-{n}\" value=\"{name}\">");
+        (cells, Editor { name: name.to_owned(), fields: field(&format!("c-lawyer-{n}"), "Lawyer", &input, ""), open })
+    };
+    let columns = [Column::Name("Name"), Column::Fact("LSO number"), Column::Detail("Telephone"), Column::Actions("Actions")];
+    let rows = [row(1, "Harper Bell", "12345A", true), row(2, "Quinn Reyes", "P67890", false)];
+    format!("<h3 id=\"c-lawyers\">Lawyers</h3>{}", edit_table("c-lawyers", &columns, rows))
 }
 
 fn rows() -> String {
@@ -165,10 +183,10 @@ fn parts() -> Vec<Part> {
         part("Status labels", "An icon and a word. The colour only repeats them.", &["state"], states()),
         part(
             "Lists",
-            "The whole row opens the item. In a narrow list the details go under the name.",
+            "The whole row opens the item. The state is at the right edge, before the actions. In a narrow list the details go under the name.",
             &[
                 "table-scroll", "list-table", "cell-name", "cell-fact", "cell-state", "cell-detail", "cell-actions", "narrow", "row-action",
-                "action-label", "list-head", "list-filter", "list-sort", "search-box",
+                "action-label", "row-edit", "row-editor", "list-head", "list-filter", "list-sort", "search-box",
             ],
             list(),
         ),

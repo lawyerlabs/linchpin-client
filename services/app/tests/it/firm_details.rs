@@ -154,7 +154,7 @@ async fn one_save_writes_the_name_the_address_and_a_new_lawyer() {
     assert_eq!(d.firm_address.as_deref(), Some("1 Main St\nToronto"));
     assert_eq!((d.lawyers.len(), d.details_history.len(), d.firm_name_history.len()), (1, 2, 1));
     let (_, page) = send_on(app.clone(), get("/app/admin/firm?done=saved")).await;
-    assert!(page.contains("Firm details saved.") && page.contains("Ada Lovelace") && page.contains("ada@example.com"));
+    assert!(page.contains("Firm details saved.") && page.contains("class=\"cell-name\">Ada Lovelace<") && page.contains("ada@example.com</td>"));
     assert_eq!(page.matches("type=\"submit\"").count(), 1, "one Save for the page");
     // A save with no change adds no history.
     assert_eq!(save(&app, &[]).await.0, StatusCode::SEE_OTHER);
@@ -197,7 +197,8 @@ async fn each_bad_field_is_marked_and_nothing_is_saved() {
         }
         assert!(text.contains("value=\"bad\"") && text.contains("value=\"Bob\"") && text.contains("a\nb\nc\nd\ne\nf"), "the typed values stay");
         // The typed values and the error are not in a closed section.
-        assert_eq!(text.matches("<details class=\"reveal\" open>").count(), if from == PAGE { 2 } else { 3 });
+        assert_eq!(text.matches("<details class=\"row-edit\" open>").count(), 1);
+        assert_eq!(text.matches("<details class=\"reveal\" open>").count(), if from == PAGE { 1 } else { 2 });
         let mut names: Vec<&str> = text.split(" id=\"").skip(1).filter_map(|t| t.split('"').next()).collect();
         names.sort_unstable();
         assert!(names.windows(2).all(|w| w[0] != w[1]), "duplicate ids: {names:?}");

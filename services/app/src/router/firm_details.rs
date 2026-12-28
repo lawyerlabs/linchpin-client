@@ -2,7 +2,8 @@
 //! Server-rendered, no JavaScript. The form carries each value as the page showed it, so that a save never
 //! undoes the change of another administrator.
 
-use super::ui::{Button, Message, field};
+use super::icons::Icon;
+use super::ui::{Button, Column, Editor, Message, action_label, edit_table, empty, field};
 use super::{Action, AppState, admin_gate, exact_origin, html_escape, navigation, onboarding, page, session_tag};
 use super::{Shell, read_firm_name};
 use crate::firm_settings::{
@@ -206,29 +207,32 @@ impl Controls<'_> {
 fn form(values: &Values, errors: &Errors, from: From) -> String {
     let controls = Controls(errors);
     let ids: Vec<&str> = values.lawyers.iter().map(|(id, _)| id.as_str()).collect();
-    let mut lawyers = String::new();
-    for (id, parts) in &values.lawyers {
+    let columns =
+        [Column::Name("Name"), Column::Fact("LSO number"), Column::Detail("Telephone"), Column::Detail("Email"), Column::Actions("Actions")];
+    // The row has the saved values. The typed ones are in the fields below it.
+    let rows = values.lawyers.iter().map(|(id, parts)| {
         let prefix = format!("lawyer.{id}");
-        let open = if controls.has_error(&prefix) || parts.iter().any(Entry::changed) { " open" } else { "" };
-        let name = html_escape(&parts[0].was);
-        lawyers += &format!(
-            "<details class=\"reveal\"{open}><summary>{name} <span class=\"muted\">{}</span></summary>{}\
-             <p><a href=\"/app/admin/firm/lawyer/remove?id={id}\">Remove {name}</a></p></details>",
-            html_escape(&parts[1].was),
-            controls.lawyer(&prefix, parts)
-        );
-    }
+        let mut cells = parts.each_ref().map(|part| html_escape(&part.was)).to_vec();
+        let name = cells[0].clone();
+        cells.push(format!(
+            "<a href=\"/app/admin/firm/lawyer/remove?id={id}\" class=\"row-action\" data-delete aria-label=\"Remove {name}\">{}</a>",
+            action_label(Icon::Bin, "Remove")
+        ));
+        let open = controls.has_error(&prefix) || parts.iter().any(Entry::changed);
+        (cells, Editor { name, fields: controls.lawyer(&prefix, parts), open })
+    });
+    let lawyers = if values.lawyers.is_empty() { empty("No lawyers yet.") } else { edit_table("h-lawyers", &columns, rows) };
     let open = if values.adds() { " open" } else { "" };
     format!(
         "<form method=\"post\" action=\"/app/admin/firm/save\" data-guard>{from}<input type=\"hidden\" name=\"lawyers\" value=\"{ids}\">\
-         {name}{address}<h3>Lawyers</h3>{lawyers}\
+         {name}{address}<h3 id=\"h-lawyers\">Lawyers</h3>{lawyers}\
          <details class=\"reveal\"{open}><summary class=\"quiet-button\">{plus}Add a lawyer</summary>{new}</details>\
          <p>{save}</p></form>",
         from = from.field(),
         ids = ids.join(" "),
         name = controls.input("name", None, &values.name),
         address = controls.input("address", Some("lawyer_address"), &values.address),
-        plus = super::icons::icon(super::Icon::Plus),
+        plus = super::icons::icon(Icon::Plus),
         new = controls.lawyer("new", &values.new),
         save = Button::main("Save firm details").submit()
     )

@@ -423,6 +423,17 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 .table-scroll { container-type: inline-size; }
 .list-table .cell-actions { width: 1%; text-align: end; }
 .list-table td.cell-actions { white-space: nowrap; }
+/* The state of each item stands at the right edge, so that there is one place to look. */
+.list-table .cell-state { text-align: end; }
+.list-table .cell-state .state { text-align: start; }
+/* "Edit" opens the fields of the item in the row below. */
+.row-edit { display: inline-block; }
+.row-edit > summary { cursor: pointer; list-style: none; }
+.row-edit > summary::-webkit-details-marker { display: none; }
+.row-edit[open] > summary { background: var(--soft); color: var(--text-normal); }
+.list-table tbody .row-editor { display: none; }
+.list-table tbody tr:has(.row-edit[open]) + .row-editor { display: table-row; }
+.list-table .row-editor > td { padding-bottom: 20px; white-space: normal; }
 .cell-actions form { display: inline-block; margin: 4px 0 4px 8px; }
 /* Short facts about one item share a line. */
 .narrow > div { display: inline; }
@@ -436,10 +447,12 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
   .list-table, .list-table tbody { display: block; }
   .list-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .list-table tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line-border); }
+  .list-table tbody tr:has(.row-edit[open]) + .row-editor { display: block; }
   .list-table tbody :is(th, td) { grid-column: 1; min-width: 0; padding: 0; border: 0; }
   .list-table tbody td:empty { display: none; }
   .list-table :is(.narrow, .cell-fact, .cell-name > div) { font-size: var(--type-caption-size); }
   .list-table .cell-fact { color: var(--text-muted); }
+  .list-table .row-editor > td { display: block; padding: 0 0 16px; }
   .list-table tbody .cell-state { grid-area: 1 / 2; }
   .list-table tbody .cell-actions { grid-area: 1 / 2 / span 4; width: auto; }
   .list-table tr:has(> .cell-actions:not(:empty)) .cell-state { grid-area: auto / 1; }

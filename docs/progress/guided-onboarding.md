@@ -2,6 +2,8 @@
 
 - **Get started** shows each step as a section that opens in place, with one label: Done, Not set up or Needs attention. The first step that is not done is open, and the page counts the steps that are done.
 - The firm name, address and lawyers are one form with one **Save firm details**. The same form is on **Firm details**. `POST /app/admin/firm/save` replaces the name, address, add and edit routes and their confirm pages. Only the removal of a lawyer has a confirm page.
+- Lawyers are a table: name, LSO number, telephone and email. **Edit** opens the fields below the row, and **Remove** opens the confirmation. People also shows email and role.
+- In each list, the state is at the right edge, before the actions (`ui::table`). The setup steps have the same place for it.
 - A save checks every field, then writes everything in one record update. A bad field is marked, the typed values stay, and nothing is saved.
 - The form carries each value as the page showed it. If another administrator changed the details, the save stops with 409. The page then shows the current details with the changes that the person typed, and a second save writes them.
 - A new person gets an email invitation, unless the administrator clears the box. It says where and how to sign in, and has no link that signs a person in and no secret. The person must already be on the firm's Tailscale network.

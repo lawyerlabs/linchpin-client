@@ -97,6 +97,10 @@ that is not in the catalog, and for a look that is not approved.
 - On a tablet, a list shows the extra details under the name. A list never hides a column or an action past its edge.
 - On a phone, a row shows the name, then the details, then the status, with an icon for its action. The column titles are
   hidden from view, not from a screen reader.
+- Use a table to compare items that have the same facts, such as lawyers or people. Do not use one for a form, or for
+  the facts of one thing.
+- The status is at the right edge of a list or a setup step, before the actions. It has the same place in each list.
+- **Edit** in a row opens the fields below that row. The form around the list still has one save.
 - An empty list says what is missing and what makes it appear.
 
 ### Type and icons

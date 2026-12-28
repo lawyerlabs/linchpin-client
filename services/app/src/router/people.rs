@@ -411,16 +411,7 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
 
     let email_warning = super::sign_in_email_warning(super::read_mail_status(&s).await.as_ref());
 
-    let invites = invites(&s).await;
-    let rows = members.iter().map(|m| {
-        let state = member_state(m, &invites);
-        vec![
-            format!("<a href=\"/app/admin/people/{}\">{}</a><div>{}</div>", html_escape(&m.id), html_escape(&m.display_name), html_escape(&m.email)),
-            if m.is_admin { "Administrator" } else { "Staff" }.to_owned(),
-            state,
-        ]
-    });
-    let members = table("h-people", &[Column::Name("Name"), Column::Fact("Role"), Column::State("State")], rows);
+    let members = member_table("h-people", &members, &invites(&s).await);
 
     let body = format!(
         "<h1 id=\"h-people\">People</h1>\
@@ -527,13 +518,21 @@ fn member_state(member: &Member, invites: &[MemberInvite]) -> String {
     }
 }
 
-/// Each member with their state, for Get started.
-pub(super) async fn summary(s: &AppState, members: &[Member]) -> String {
-    let invites = invites(s).await;
+fn member_table(label: &str, members: &[Member], invites: &[MemberInvite]) -> String {
     let rows = members.iter().map(|m| {
-        vec![format!("<a href=\"/app/admin/people/{}\">{}</a>", html_escape(&m.id), html_escape(&m.display_name)), member_state(m, &invites)]
+        vec![
+            format!("<a href=\"/app/admin/people/{}\">{}</a>", html_escape(&m.id), html_escape(&m.display_name)),
+            html_escape(&m.email),
+            if m.is_admin { "Administrator" } else { "Staff" }.to_owned(),
+            member_state(m, invites),
+        ]
     });
-    format!("<h3 id=\"h-team\">People in Linchpin</h3>{}", table("h-team", &[Column::Name("Name"), Column::State("State")], rows))
+    table(label, &[Column::Name("Name"), Column::Detail("Email"), Column::Fact("Role"), Column::State("State")], rows)
+}
+
+/// The members, for Get started.
+pub(super) async fn summary(s: &AppState, members: &[Member]) -> String {
+    format!("<h3 id=\"h-team\">People in Linchpin</h3>{}", member_table("h-team", members, &invites(s).await))
 }
 
 pub(super) fn add_form(mail_on: bool, from: From) -> String {

@@ -153,7 +153,8 @@ pub(crate) enum Column {
     Name(&'static str),
     /// A short fact.
     Fact(&'static str),
-    /// The state of the item. In a narrow list it stands at the end of the name's line.
+    /// The state of the item. It stands at the right edge, before the actions. In a narrow list without actions it
+    /// stands at the end of the name's line.
     State(&'static str),
     /// A detail that goes below the name when there is no room for its column.
     Detail(&'static str),
@@ -179,37 +180,71 @@ pub(crate) fn action_label(which: Icon, words: &str) -> String {
     format!("{}<span class=\"action-label\">{words}</span>", icon(which))
 }
 
-/// A list of items. `rows` has finished HTML: one cell for each column. `label` is the ID of the heading.
+/// A list of items. `rows` has finished HTML: one cell for each column. The state and then the actions come last,
+/// whatever the order of `columns`, so that each list has them in the same place. `label` is the ID of the heading.
 /// The roles repeat what the elements mean, because a browser drops that when the style sheet lays a table
 /// out as rows on a phone. The region takes the focus, so that a person can scroll it with the keyboard.
 pub(crate) fn table(label: &str, columns: &[Column], rows: impl IntoIterator<Item = Vec<String>>) -> String {
+    render(label, columns, rows.into_iter().map(|cells| (cells, None)))
+}
+
+/// A list where **Edit** in a row opens the fields of the item below that row. The fields are in the page also when
+/// they are closed, so a form around the list sends all of them.
+pub(crate) fn edit_table(label: &str, columns: &[Column], rows: impl IntoIterator<Item = (Vec<String>, Editor)>) -> String {
+    render(label, columns, rows.into_iter().map(|(cells, editor)| (cells, Some(editor))))
+}
+
+pub(crate) struct Editor {
+    /// The name of the item, escaped.
+    pub name: String,
+    pub fields: String,
+    pub open: bool,
+}
+
+fn render(label: &str, columns: &[Column], rows: impl Iterator<Item = (Vec<String>, Option<Editor>)>) -> String {
     let label = html_escape(label);
-    let head: String = columns
+    let mut order: Vec<usize> = (0..columns.len()).collect();
+    order.sort_by_key(|at| match columns[*at] {
+        Column::State(_) => 1,
+        Column::Actions(_) => 2,
+        _ => 0,
+    });
+    let head: String = order
         .iter()
-        .map(|column| {
-            let (name, class) = column.parts();
+        .map(|at| {
+            let (name, class) = columns[*at].parts();
             format!("<th scope=\"col\" role=\"columnheader\" class=\"{class}\">{name}</th>")
         })
         .collect();
     let body: String = rows
-        .into_iter()
-        .map(|cells| {
+        .map(|(mut cells, editor)| {
             debug_assert_eq!(cells.len(), columns.len(), "a row must have one cell for each column");
+            let mut below_row = String::new();
+            if let Some(Editor { name, fields, open }) = editor {
+                let open = if open { " open" } else { "" };
+                let edit = action_label(Icon::Draft, "Edit");
+                if let Some(at) = columns.iter().position(|column| matches!(column, Column::Actions(_))) {
+                    let toggle = format!(
+                        "<details class=\"row-edit\"{open}><summary class=\"row-action\" aria-label=\"Edit {name}\">{edit}</summary></details>"
+                    );
+                    cells[at].insert_str(0, &toggle);
+                }
+                below_row = format!("<tr role=\"row\" class=\"row-editor\"><td role=\"cell\" colspan=\"{}\">{fields}</td></tr>", columns.len());
+            }
             let below: String = columns
                 .iter()
                 .zip(&cells)
                 .filter(|(column, _)| matches!(column, Column::Detail(_)))
                 .map(|(_, cell)| format!("<div class=\"narrow\">{cell}</div>"))
                 .collect();
-            let cells: String = columns
+            let cells: String = order
                 .iter()
-                .zip(&cells)
-                .map(|(column, cell)| match column {
-                    Column::Name(_) => format!("<th scope=\"row\" role=\"rowheader\" class=\"cell-name\">{cell}{below}</th>"),
-                    _ => format!("<td role=\"cell\" class=\"{}\">{cell}</td>", column.parts().1),
+                .map(|at| match (columns[*at], &cells[*at]) {
+                    (Column::Name(_), cell) => format!("<th scope=\"row\" role=\"rowheader\" class=\"cell-name\">{cell}{below}</th>"),
+                    (column, cell) => format!("<td role=\"cell\" class=\"{}\">{cell}</td>", column.parts().1),
                 })
                 .collect();
-            format!("<tr role=\"row\">{cells}</tr>")
+            format!("<tr role=\"row\">{cells}</tr>{below_row}")
         })
         .collect();
     format!(
@@ -272,6 +307,20 @@ mod tests {
         assert!(html.contains("class=\"cell-name\">Lease<div class=\"narrow\">Monday</div></th>"), "{html}");
         assert!(html.contains("class=\"cell-detail\">Monday</td>"), "{html}");
         assert_eq!(html.matches("Draft").count(), 1, "only a detail has two places: {html}");
+    }
+
+    #[test]
+    fn the_state_and_the_actions_come_last_with_the_fields_below_the_row() {
+        let columns = [Column::Name("Name"), Column::Actions("Actions"), Column::State("State"), Column::Detail("Saved")];
+        let editor = |open| Editor { name: "Ada".into(), fields: "<input>".into(), open };
+        let row = || ["Ada", "Remove", "Done", "Monday"].map(str::to_owned).to_vec();
+        let html = edit_table("h", &columns, [(row(), editor(false)), (row(), editor(true))]);
+        let (head, body) = html.split_once("</thead>").unwrap();
+        let places = |html: &str, words: [&str; 3]| words.map(|word| html.find(word).unwrap());
+        assert!(places(head, [">Saved<", ">State<", ">Actions<"]).is_sorted(), "{head}");
+        assert!(places(body, ["\">Monday</td>", ">Done<", "Remove"]).is_sorted(), "{body}");
+        assert!(body.contains("class=\"row-editor\"><td role=\"cell\" colspan=\"4\"><input></td>"), "{body}");
+        assert_eq!(body.matches("<details class=\"row-edit\" open>").count(), 1);
     }
 
     /// `display: grid` drops the meaning of table elements, so each one has its role.
