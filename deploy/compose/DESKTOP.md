@@ -170,10 +170,11 @@ Draft also needs its signed package. Put `manifest.json` and `manifest.sig` in
 The CanLII backend is in the stack. It can reach only `api.canlii.org`.
 
 1. Get an API key from CanLII for your firm.
-2. In **Settings**, open **Manage plugins** and select the CanLII plugin.
-3. Compare the destination with `https://canlii-proxy:8443/v2/action`. Then approve
-   the plugin.
-4. Save the CanLII key, enable the plugin, and give staff access to it.
+2. In **Settings**, open **Manage plugins**, then **Available**. For the CanLII
+   plugin, select **Review and install**.
+3. Compare the destination with `https://canlii-proxy:8443/v2/action`.
+4. Enter the CanLII key, choose the staff who can use the plugin, and select
+   **Approve and install**.
 
 **Warning:** A search sends the words that staff type to CanLII. Do not type client
 information.
@@ -214,10 +215,11 @@ Add the backend to the stack:
 
 Then use the plugin:
 
-1. In **Settings**, open **Manage plugins** and upload the plugin manifest.
-2. Compare the destination with `https://legalx-proxy:8443/v2/action`. Then approve
-   the plugin.
-3. Save the LegalX key, enable the plugin, and give staff access to it.
+1. In **Settings**, open **Manage plugins** and upload the plugin manifest. The
+   review opens.
+2. Compare the destination with `https://legalx-proxy:8443/v2/action`.
+3. Enter the LegalX key, choose the staff who can use the plugin, and select
+   **Approve and install**.
 
 **Warning:** A search sends the words that staff type to LegalX. Do not type client
 information.

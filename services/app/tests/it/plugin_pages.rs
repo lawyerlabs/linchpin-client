@@ -199,11 +199,10 @@ impl Desk {
     async fn install(&self, manifest: &Value) {
         let raw = manifest.to_string();
         let version = format!("{ADMIN}/versions/{}", sha256_hex(raw.as_bytes()));
-        assert_eq!(self.admin("/app/admin/plugins/upload", &format!("manifest={}", encode(&raw))).await.status, StatusCode::OK);
+        assert_eq!(self.admin("/app/admin/plugins/upload", &format!("manifest={}", encode(&raw))).await.status, StatusCode::SEE_OTHER);
         let review = send(self.state(make_state(true)), "GET", &version, "", None).await.body;
         let form = format!("confirm={}&destination={}", encode(&hidden(&review, "confirm")), encode(DESTINATION));
-        assert_eq!(self.admin(&format!("{version}/approve"), &form).await.status, StatusCode::OK);
-        assert_eq!(self.admin(&format!("{version}/enable"), "").await.status, StatusCode::OK);
+        assert_eq!(self.admin(&format!("{version}/install"), &form).await.status, StatusCode::OK);
     }
 
     pub(super) async fn admin(&self, uri: &str, body: &str) -> Seen {

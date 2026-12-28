@@ -6,10 +6,10 @@ Issue: lawyerlabs/linchpin-ops#75. Contract: [plugin-catalogue-v1.md](../../linc
 
 - Admin, External Plugins, Available shows the signed Linchpin catalogue above the uploaded versions.
 - The app checks the signature before it reads the index. It refuses the full index if one check fails.
-- "Add for review" sends the exact manifest from the index to the plugin service as an upload. It does not approve or enable a version.
+- "Review and install" sends the exact manifest from the index to the plugin service as an upload. It does not approve or enable a version.
 - The review page shows if the exact version is in the signed catalogue.
 - If the catalogue is not reachable or is not valid, the page says so. Installed plugins and private uploads continue to work.
-- Only the Available page, the review page and "Add for review" read the catalogue. The request has no credential and no firm data.
+- Only the Available page, the review page and "Review and install" read the catalogue. The request has no credential and no firm data.
 - The app keeps a good index for 5 minutes. After a failure, it waits 30 seconds before it tries again.
 - The app refuses a revision that is lower than one it accepted since its last start.
 

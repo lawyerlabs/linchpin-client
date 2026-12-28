@@ -1,11 +1,13 @@
 //! External Plugins admin pages: server-rendered, usable without JavaScript.
 //!
 //! The plugin service decides every change. These pages show its state and send
-//! one request per action. Saved keys, submitted keys and delegated tokens are
-//! never rendered.
+//! one request per action. An install sends its separate requests in order and
+//! stops at the first refusal. Saved keys, submitted keys and delegated tokens
+//! are never rendered.
 
 use super::confirm::{confirm_form, mint_confirm, spend_confirm};
-use super::ui::{Button, Message, empty, field};
+use super::icons::{Icon, Tone, icon, state_html};
+use super::ui::{Button, Column, Message, empty, field, table};
 use super::{AppState, Shell, admin_gate, exact_origin, html_escape, navigation, page, session_tag};
 use crate::catalogue::{Catalogue, Index, Unavailable};
 use crate::firm_sign::{lower_hex, valid_hex32};
@@ -16,7 +18,7 @@ use axum::{
     Form, Router,
     extract::{DefaultBodyLimit, Path, State, rejection::FormRejection},
     http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
 use linchpin_auth_client::{Error as AuthError, Secret, members::Member};
@@ -47,6 +49,8 @@ const MAX_MANIFEST: usize = 32 * 1024;
 const UPLOAD_LIMIT: usize = 6 * MAX_MANIFEST + 1024;
 /// A 4096-byte key can take three form bytes for each character.
 const KEY_LIMIT: usize = 16 * 1024;
+/// An install form has the keys and one 39-byte value for each staff member.
+const INSTALL_LIMIT: usize = 8 * KEY_LIMIT;
 const SMALL_LIMIT: usize = 4096;
 
 pub struct PluginState {
@@ -207,7 +211,7 @@ pub fn routes() -> Router<AppState> {
         .route(CATALOGUE_ADD, post(catalogue_add).layer(small()))
         .route("/app/admin/plugins/packages/{package}", get(package_page))
         .route("/app/admin/plugins/packages/{package}/versions/{digest}", get(review))
-        .route("/app/admin/plugins/packages/{package}/versions/{digest}/approve", post(approve).layer(small()))
+        .route("/app/admin/plugins/packages/{package}/versions/{digest}/install", post(install).layer(DefaultBodyLimit::max(INSTALL_LIMIT)))
         .route("/app/admin/plugins/packages/{package}/versions/{digest}/enable", post(enable).layer(small()))
         .route("/app/admin/plugins/packages/{package}/disable", post(disable).layer(small()))
         .route("/app/admin/plugins/packages/{package}/uninstall", post(uninstall_confirm).layer(small()))
@@ -232,6 +236,23 @@ impl IntoResponse for Stop {
 pub(super) type Page = Result<Response, Stop>;
 pub(super) type Submitted<T> = Result<Form<T>, FormRejection>;
 
+/// Uses one delegated token for all the service requests of one page. Auth refuses the 33rd live
+/// administrator token of a session, and an install can send more requests than that.
+struct OneToken {
+    exchange: Arc<dyn PluginExchange>,
+    token: Mutex<Option<Secret>>,
+}
+
+impl PluginExchange for OneToken {
+    fn delegate(&self, session: Secret) -> linchpin_auth_client::Result<Secret> {
+        let mut token = self.token.lock().unwrap_or_else(PoisonError::into_inner);
+        if token.is_none() {
+            *token = Some(self.exchange.delegate(session)?);
+        }
+        token.as_ref().map(|token| Secret::from_string(token.expose().to_owned())).ok_or(AuthError::Rejected)
+    }
+}
+
 /// An admitted administrator request, with everything a page needs.
 struct Admin {
     title: &'static str,
@@ -240,6 +261,7 @@ struct Admin {
     user_id: String,
     shell: Shell,
     plugins: Arc<PluginState>,
+    exchange: Arc<dyn PluginExchange>,
     members: Option<Arc<dyn crate::people::Members>>,
 }
 
@@ -257,7 +279,8 @@ impl Admin {
             let status = if change { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };
             return Err(stop(status, &Message::info("External Plugins is not configured for this deployment.").to_string()));
         };
-        Ok(Self { title, session, user_id, shell, plugins, members: s.members.clone(), headers })
+        let exchange = Arc::new(OneToken { exchange: plugins.exchange.clone(), token: Mutex::default() });
+        Ok(Self { title, session, user_id, shell, plugins, exchange, members: s.members.clone(), headers })
     }
 
     fn respond(&self, status: StatusCode, heading: &str, body: &str) -> Response {
@@ -313,7 +336,7 @@ impl Admin {
         let request = json_request(method, &path, body);
         let installs = self.plugins.not_activated.installs();
         let changes_package = matches!(op, Op::Enable | Op::Disable | Op::Uninstall);
-        let reply = deliver(&self.plugins.exchange, &self.plugins.forward, &self.session, request).await;
+        let reply = deliver(&self.exchange, &self.plugins.forward, &self.session, request).await;
         if changes_package {
             self.plugins.not_activated.package_changed();
         }
@@ -411,13 +434,18 @@ impl Admin {
     }
 }
 
-fn framed(status: StatusCode, title: &str, heading: &str, shell: &Shell, body: &str, headers: &HeaderMap, session: &str) -> Response {
+/// The heading of a page and the places of these pages.
+fn page_head(title: &str, heading: &str) -> String {
     let places: String =
         [(HOME, "Installed", "Manage plugins"), (AVAILABLE, "Available", "Available plugins"), (UPLOAD, "Upload", "Upload a plugin")]
             .iter()
             .map(|(href, name, page)| format!("<li><a href=\"{href}\"{}>{name}</a></li>", if *page == title { " aria-current=\"page\"" } else { "" }))
             .collect();
-    let main = format!("<h1>{}</h1><nav aria-label=\"Manage plugins\"><ul>{places}</ul></nav>{body}", html_escape(heading));
+    format!("<h1>{}</h1><nav class=\"card\" aria-label=\"Manage plugins\"><ul>{places}</ul></nav>", html_escape(heading))
+}
+
+fn framed(status: StatusCode, title: &str, heading: &str, shell: &Shell, body: &str, headers: &HeaderMap, session: &str) -> Response {
+    let main = format!("{}{body}", page_head(title, heading));
     navigation(page(status, title, HOME, shell, &main), headers, &session_tag(session))
 }
 
@@ -806,6 +834,36 @@ fn valid_staff(value: &str) -> bool {
     valid_hex32(value)
 }
 
+// ── shared parts of these pages ──────────────────────────────────────────────
+
+/// The words of a status, with an icon and a tone from the catalog. A status that stops a plugin is a warning.
+fn state_label(words: &'static str) -> String {
+    let (which, tone) = match words {
+        "Ready" | "Enabled" | "Configured" | "Has access" => (Icon::Check, Tone::Good),
+        "New version" | "Other version installed" => (Icon::Info, Tone::Info),
+        "Disabled" | "Uninstalled" | "Not installed" | "No access" | "Not saved" => (Icon::Cross, Tone::Plain),
+        _ => (Icon::Warn, Tone::Warn),
+    };
+    state_html(words, which, tone)
+}
+
+/// Puts actions beside each other. They wrap when there is no room.
+fn action_line(actions: &str) -> String {
+    format!("<div class=\"product-actions\">{actions}</div>")
+}
+
+/// A form with only a button.
+fn button_form(action: &str, fields: &str, button: Button) -> String {
+    format!("<form method=\"post\" action=\"{action}\">{fields}{}</form>", button.submit())
+}
+
+/// The name of a plugin in a list, with its version below it. `label` is plain text.
+fn plugin_name(href: Option<&str>, label: &str, version: &str) -> String {
+    let label = html_escape(label);
+    let name = href.map_or(label.clone(), |href| format!("<a href=\"{href}\">{label}</a>"));
+    format!("{name}<div>Version {}</div>", html_escape(version))
+}
+
 // ── installed and available ──────────────────────────────────────────────────
 
 /// The status of an installed package. It names the first problem that stops the plugin.
@@ -882,7 +940,7 @@ async fn installed(State(s): State<AppState>, headers: HeaderMap) -> Page {
             return Ok(admin.respond(
                 fail.status,
                 admin.title,
-                &format!("{}{}", alert(fail.message), activation_controls(s.licence.is_some(), Module::ExternalPlugins)),
+                &format!("{}{}", alert(fail.message), activation_controls(s.licence.is_some(), Module::ExternalPlugins, true)),
             ));
         }
     };
@@ -890,7 +948,7 @@ async fn installed(State(s): State<AppState>, headers: HeaderMap) -> Page {
 }
 
 async fn installed_page(admin: &Admin, inventory: &Inventory, configured: bool, status: StatusCode, notice: &str) -> Page {
-    let mut rows = String::new();
+    let mut rows = vec![];
     let (mut draft_installed, mut draft_opens) = (false, false);
     for entry in inventory.packages.iter().filter(|entry| entry.state.installed()) {
         let draft = is_draft(&entry.package);
@@ -908,35 +966,42 @@ async fn installed_page(admin: &Admin, inventory: &Inventory, configured: bool, 
             installed_status(inventory.activation, entry.state, detail.as_ref(), keys.as_deref())
         };
         let (label, version) = detail.as_ref().map_or((entry.package.as_str(), "not available"), |d| (d.manifest.label(), d.manifest.version()));
-        rows.push_str(&format!(
-            "<li><a href=\"{PACKAGES}/{package}\">{}</a> ({package}), version {}, digest <code>{}</code> <span class=\"status\">{}</span></li>",
-            html_escape(label),
-            html_escape(version),
-            entry.digest,
-            status,
-            package = entry.package,
-        ));
+        rows.push(vec![plugin_name(Some(&format!("{PACKAGES}/{}", entry.package)), label, version), state_label(status)]);
     }
-    let list = if rows.is_empty() { "<p>No plugins are installed.</p>".to_owned() } else { format!("<ul>{rows}</ul>") };
-    let draft = inventory.draft().map_or(String::new(), |licence| {
+    let list = if rows.is_empty() {
+        empty(&format!("No plugins are installed. <a href=\"{AVAILABLE}\">Choose a plugin</a>."))
+    } else {
+        table("h-installed", &[Column::Name("Plugin"), Column::State("Status")], rows)
+    };
+    // A licence that needs a code comes before the list. A current one stays closed below it.
+    let (mut first, mut last) = (inventory.activation.notice(), String::new());
+    if inventory.activation == Activation::Active && configured {
+        last += &activation_controls(true, Module::ExternalPlugins, false);
+    } else {
+        first += &activation_controls(configured, Module::ExternalPlugins, true);
+    }
+    if let Some(licence) = inventory.draft() {
+        first += &draft_notice(licence, draft_installed, draft_opens);
         // Without a licence connection, the message for External Plugins is also true for Draft.
-        let controls = if configured { activation_controls(true, Module::Draft) } else { String::new() };
-        format!("{}{controls}", draft_notice(licence, draft_installed, draft_opens))
-    });
+        if configured {
+            let open = licence != Activation::Active;
+            let place = if open { &mut first } else { &mut last };
+            *place += &activation_controls(true, Module::Draft, open);
+        }
+    }
     Ok(admin.respond(
         status,
         admin.title,
         &format!(
-            "{notice}{}{}{draft}<section class=\"card\" aria-labelledby=\"h-installed\"><h2 id=\"h-installed\">Installed</h2>{list}</section>\
-         <p><a href=\"{AUDIT}\" download>Download the audit list</a> (JSON, latest 500 events)</p>",
-            inventory.activation.notice(),
-            activation_controls(configured, Module::ExternalPlugins)
+            "{notice}{first}<section class=\"card\" aria-labelledby=\"h-installed\"><h2 id=\"h-installed\">Installed</h2>{list}</section>{last}\
+             <p><a href=\"{AUDIT}\" download>Download the audit list</a> (JSON, latest 500 events)</p>"
         ),
     ))
 }
 
 // Both controls stay available in every activation state, including active.
-fn activation_controls(configured: bool, module: Module) -> String {
+// `open`: the licence needs a code now. If not, the form stays closed until a person asks for it.
+fn activation_controls(configured: bool, module: Module, open: bool) -> String {
     let (name, prefix, action) = match module {
         Module::ExternalPlugins => ("External Plugins", "", HOME.to_owned()),
         Module::Draft => ("Draft", "draft-", format!("{HOME}/draft")),
@@ -944,16 +1009,15 @@ fn activation_controls(configured: bool, module: Module) -> String {
     if !configured {
         return Message::info("The person who installed Linchpin must connect the licence before you can activate or renew a plugin.").to_string();
     }
-    let about = match module {
-        Module::ExternalPlugins => "",
-        Module::Draft => "<p>Draft has its own licence. It does not need External Plugins.</p>",
+    // The page can have both forms, and a page has one main button.
+    let (about, look): (_, fn(&str) -> Button) = match module {
+        Module::ExternalPlugins => ("", Button::main),
+        Module::Draft => ("<p>Draft has its own licence. It does not need External Plugins.</p>", Button::soft),
     };
-    format!(
-        "<section class=\"card\" aria-labelledby=\"h-{prefix}activation\"><h2 id=\"h-{prefix}activation\">Activate or renew {name}</h2>{about}\
-         <form method=\"post\" action=\"{action}/activate\">{code}\
-         <p>{activate_or_renew}</p></form>\
-         <form method=\"post\" action=\"{action}/receipt\"><p>{get_the_current_receipt}</p></form>\
-         <p>Get the current receipt after a lost answer. It does not renew the term. Retrying the same code also returns the current receipt without adding time.</p></section>",
+    let form = format!(
+        "{about}<form id=\"{prefix}receipt-form\" method=\"post\" action=\"{action}/receipt\"></form>\
+         <form method=\"post\" action=\"{action}/activate\">{code}{buttons}</form>\
+         <p class=\"muted\">Get the current receipt after a lost answer. It does not renew the term. Retrying the same code also returns the current receipt without adding time.</p>",
         code = field(
             &format!("{prefix}activation-code"),
             "Activation code",
@@ -962,9 +1026,19 @@ fn activation_controls(configured: bool, module: Module) -> String {
             ),
             ""
         ),
-        activate_or_renew = Button::main("Activate or renew").submit(),
-        get_the_current_receipt = Button::soft("Get the current receipt").submit()
-    )
+        // The second button sends the empty form above, so that both stand on one line.
+        buttons = action_line(&format!(
+            "{}{}",
+            look("Activate or renew").submit(),
+            Button::soft("Get the current receipt").submit().attr("form", &format!("{prefix}receipt-form"))
+        ))
+    );
+    let id = format!("h-{prefix}activation");
+    if open {
+        format!("<section class=\"card\" aria-labelledby=\"{id}\"><h2 id=\"{id}\">Activate or renew {name}</h2>{form}</section>")
+    } else {
+        format!("<details class=\"card reveal\"><summary class=\"quiet-button\" id=\"{id}\">Activate or renew {name}</summary>{form}</details>")
+    }
 }
 
 async fn activate_module(State(s): State<AppState>, headers: HeaderMap, form: Submitted<Vec<(String, String)>>) -> Page {
@@ -986,7 +1060,7 @@ async fn fetch_draft(State(s): State<AppState>, headers: HeaderMap, form: Submit
 async fn module_action(s: AppState, headers: HeaderMap, submitted: Submitted<Vec<(String, String)>>, module: Module, fetch: bool) -> Page {
     let admin = Admin::open(&s, headers, "Manage plugins", true).await?;
     let Some(licence) = s.licence.as_ref() else {
-        return Ok(admin.respond(StatusCode::SERVICE_UNAVAILABLE, admin.title, &activation_controls(false, module)));
+        return Ok(admin.respond(StatusCode::SERVICE_UNAVAILABLE, admin.title, &activation_controls(false, module, true)));
     };
     let values = admin.form(submitted)?;
     let code = match (fetch, values.as_slice()) {
@@ -1033,7 +1107,7 @@ async fn module_action(s: AppState, headers: HeaderMap, submitted: Submitted<Vec
 /// Sends the receipt to the plugin service. The result is the status and the message for the administrator.
 async fn install_receipt(admin: &Admin, module: Module, path: &str, receipt: &str, fetch: bool) -> (StatusCode, &'static str) {
     let request = json_request(Method::Put, path, json!({"receipt": receipt}).to_string().into_bytes());
-    let installed = deliver(&admin.plugins.exchange, &admin.plugins.forward, &admin.session, request).await;
+    let installed = deliver(&admin.exchange, &admin.plugins.forward, &admin.session, request).await;
     if module == Module::ExternalPlugins {
         admin.plugins.not_activated.install_sent(matches!(&installed, Ok(reply) if reply.status == 204));
     }
@@ -1107,7 +1181,7 @@ async fn audit(State(s): State<AppState>, headers: HeaderMap) -> Page {
 /// The catalogue list. A failure never hides the uploads.
 fn catalogue_section(catalogue: Option<&Result<Arc<Index>, Unavailable>>, inventory: &Inventory) -> String {
     let content = match catalogue {
-        None => "<p>The Linchpin catalogue is not configured. You can upload a private plugin.</p>".to_owned(),
+        None => empty("The Linchpin catalogue is not configured. You can upload a private plugin."),
         Some(Err(Unavailable)) => {
             Message::info("The Linchpin catalogue is not available now. Installed plugins and private uploads continue to work.").to_string()
         }
@@ -1115,27 +1189,33 @@ fn catalogue_section(catalogue: Option<&Result<Arc<Index>, Unavailable>>, invent
         Some(Ok(index)) => {
             let rows = index.entries().iter().map(|entry| {
                 let (package, digest) = (entry.manifest.id(), &entry.digest);
-                let (label, version) = (html_escape(entry.manifest.label()), html_escape(entry.manifest.version()));
+                let (label, version) = (entry.manifest.label(), entry.manifest.version());
+                let other = if inventory.installed(package).is_some() { "Other version installed" } else { "Not installed" };
                 let known = inventory.packages.iter().find(|known| known.package == package && known.digest == *digest);
-                let next = match known {
-                    Some(known) => format!(
-                        "<a href=\"{PACKAGES}/{package}/versions/{digest}\">Review this version</a> <span class=\"status\">{}</span>",
-                        known.state.label()
+                let (state, action) = match known {
+                    Some(known) => (
+                        state_label(known.state.label()),
+                        format!(
+                            "<a class=\"row-action\" href=\"{PACKAGES}/{package}/versions/{digest}\" aria-label=\"Review this version: {}, version {}\">Review this version</a>",
+                            html_escape(label),
+                            html_escape(version)
+                        ),
                     ),
-                    None if inventory.activation == Activation::Active => format!(
-                        "<form method=\"post\" action=\"{CATALOGUE_ADD}\" data-guard><input type=\"hidden\" name=\"digest\" value=\"{digest}\">\
-                         {add_for_review}</form>",
-                        add_for_review = Button::soft("Add for review").submit().named(&format!(
-                            "Add for review: {}, version {}",
-                            entry.manifest.label(),
-                            entry.manifest.version()
-                        ))
+                    None if inventory.activation == Activation::Active => (
+                        state_label(other),
+                        format!(
+                            "<form method=\"post\" action=\"{CATALOGUE_ADD}\" data-guard><input type=\"hidden\" name=\"digest\" value=\"{digest}\">{}</form>",
+                            Button::soft("Review and install").submit().named(&format!("Review and install: {label}, version {version}"))
+                        ),
                     ),
-                    None => String::new(),
+                    None => (state_label(other), String::new()),
                 };
-                format!("<li><strong>{label}</strong> ({package}), version {version}, digest <code>{digest}</code> {next}</li>")
+                vec![plugin_name(None, label, version), state, action]
             });
-            format!("<p>A catalogue entry is not an approval. Review each version before you approve it.</p><ul>{}</ul>", rows.collect::<String>())
+            format!(
+                "<p>A catalogue entry is not an approval. You review each version before you install it.</p>{}",
+                table("h-catalogue", &[Column::Name("Plugin"), Column::State("Status"), Column::Actions("Actions")], rows)
+            )
         }
     };
     format!("<section class=\"card\" aria-labelledby=\"h-catalogue\"><h2 id=\"h-catalogue\">Linchpin catalogue</h2>{content}</section>")
@@ -1147,12 +1227,13 @@ async fn draft_section(admin: &Admin, inventory: &Inventory) -> String {
     let package = AppPlugin::Draft.package_id();
     let installed = inventory.installed(package);
     let content = match (admin.new_draft(inventory).await, installed) {
-        (Some((digest, detail)), _) => format!(
-            "<ul><li><a href=\"{PACKAGES}/{package}/versions/{digest}\">{}</a> ({package}), version {}, digest <code>{digest}</code> \
-             <span class=\"status\">{}</span></li></ul>",
-            html_escape(detail.manifest.label()),
-            html_escape(detail.manifest.version()),
-            if installed.is_some() { "New version" } else { detail.state.label() }
+        (Some((digest, detail)), _) => table(
+            "h-draft",
+            &[Column::Name("Version"), Column::State("Status")],
+            [vec![
+                plugin_name(Some(&format!("{PACKAGES}/{package}/versions/{digest}")), detail.manifest.label(), detail.manifest.version()),
+                state_label(if installed.is_some() { "New version" } else { detail.state.label() }),
+            ]],
         ),
         (None, Some(_)) => format!("<p>Draft is installed. <a href=\"{PACKAGES}/{package}\">Open Draft</a></p>"),
         (None, None) => {
@@ -1169,24 +1250,24 @@ async fn draft_section(admin: &Admin, inventory: &Inventory) -> String {
 async fn available(State(s): State<AppState>, headers: HeaderMap) -> Page {
     let admin = Admin::open(&s, headers, "Available plugins", false).await?;
     let inventory = admin.or_stop(admin.inventory().await)?;
-    let rows = inventory
-        .packages
-        .iter()
-        .filter(|entry| !entry.state.installed() && !is_draft(&entry.package))
-        .map(|entry| {
-            format!(
-                "<li><a href=\"{PACKAGES}/{package}/versions/{digest}\">{package}, digest <code>{digest}</code></a> <span class=\"status\">{}</span></li>",
-                entry.state.label(),
-                package = entry.package,
-                digest = entry.digest,
-            )
-        })
-        .collect::<String>();
-    let list = if rows.is_empty() { "<p>No uploaded versions are waiting.</p>".to_owned() } else { format!("<ul>{rows}</ul>") };
+    let mut rows = vec![];
+    for entry in inventory.packages.iter().filter(|entry| !entry.state.installed() && !is_draft(&entry.package)) {
+        let (package, digest) = (&entry.package, &entry.digest);
+        let detail = admin.detail(package, digest).await.ok();
+        let (label, version) = detail.as_ref().map_or((package.as_str(), "not available"), |d| (d.manifest.label(), d.manifest.version()));
+        // Two uploads can have the same name and version. The start of the digest tells them apart.
+        let name = plugin_name(Some(&format!("{PACKAGES}/{package}/versions/{digest}")), label, version);
+        rows.push(vec![format!("{name}<div>Digest starts with <code>{}</code></div>", &digest[..12]), state_label(entry.state.label())]);
+    }
+    let list = if rows.is_empty() {
+        empty("No uploaded versions are waiting.")
+    } else {
+        table("h-available", &[Column::Name("Plugin"), Column::State("Status")], rows)
+    };
     let upload = if inventory.activation == Activation::Active { format!("<p><a href=\"{UPLOAD}\">Upload a plugin</a></p>") } else { String::new() };
     Ok(admin.show(&format!(
-        "{}{}{}{upload}\
-         <section class=\"card\" aria-labelledby=\"h-available\"><h2 id=\"h-available\">Uploaded versions</h2>{list}</section>",
+        "{}{}{}\
+         <section class=\"card\" aria-labelledby=\"h-available\"><h2 id=\"h-available\">Uploaded versions</h2>{list}{upload}</section>",
         inventory.activation.notice(),
         draft_section(&admin, &inventory).await,
         catalogue_section(admin.catalogue().await.as_ref(), &inventory)
@@ -1219,7 +1300,7 @@ async fn upload(State(s): State<AppState>, headers: HeaderMap, form: Submitted<U
         return Err(admin.stop(StatusCode::PAYLOAD_TOO_LARGE, "The manifest is larger than 32 KiB. Nothing was uploaded."));
     }
     let uploaded = store(&admin, manifest).await?;
-    Ok(uploaded_page(&admin, &uploaded))
+    Ok(open_review(&uploaded))
 }
 
 #[derive(Deserialize)]
@@ -1237,12 +1318,9 @@ async fn store(admin: &Admin, manifest: String) -> Result<Uploaded, Stop> {
         .ok_or_else(|| admin.fail(Op::Upload.unexpected()))
 }
 
-fn uploaded_page(admin: &Admin, Uploaded { package, digest }: &Uploaded) -> Response {
-    admin.show(&format!(
-        "{message}<p>Digest: <code>{digest}</code></p>\
-         <p><a href=\"{PACKAGES}/{package}/versions/{digest}\">Review this version</a></p>",
-        message = Message::info(&format!("Uploaded {package}. Uploading does not approve or install a version."))
-    ))
+/// An upload does not approve or install a version. The review page is the next step.
+fn open_review(Uploaded { package, digest }: &Uploaded) -> Response {
+    Redirect::to(&format!("{PACKAGES}/{package}/versions/{digest}")).into_response()
 }
 
 #[derive(Deserialize)]
@@ -1272,10 +1350,10 @@ async fn catalogue_add(State(s): State<AppState>, headers: HeaderMap, form: Subm
     if uploaded.package != entry.manifest.id() || uploaded.digest != entry.digest {
         return Err(admin.fail(Op::Upload.unexpected()));
     }
-    Ok(uploaded_page(&admin, &uploaded))
+    Ok(open_review(&uploaded))
 }
 
-// ── review, approval and enable ──────────────────────────────────────────────
+// ── review and install ──────────────────────────────────────────────
 
 struct Review {
     activation: Activation,
@@ -1316,7 +1394,7 @@ impl Review {
     }
 }
 
-fn approve_target(package: &str, digest: &str, destination: &str) -> String {
+fn install_target(package: &str, digest: &str, destination: &str) -> String {
     format!("{package}:{digest}:{destination}")
 }
 
@@ -1324,20 +1402,85 @@ fn installed_link(package: &str) -> String {
     format!("<p><a href=\"{PACKAGES}/{package}\">Open the installed package</a></p>")
 }
 
-fn enable_form(package: &str, digest: &str, installed: Option<&str>) -> String {
-    let replaces = installed.filter(|current| *current != digest).map_or(String::new(), |current| {
+/// The approval, the keys that are not saved and the staff without access, in one form.
+async fn install_form(admin: &Admin, package: &str, digest: &str, review: &Review, destination: &str) -> String {
+    let Some(token) = admin.mint("plugin-install", &install_target(package, digest, destination)) else {
+        return alert("The install cannot start now. Load this page again.");
+    };
+    let replaces = review.installed.as_deref().filter(|current| *current != digest).map_or(String::new(), |current| {
         let kept = if is_draft(package) { "Drafts" } else { "Saved keys" };
         format!("<p>Another version is installed, digest <code>{current}</code>. This version replaces it. {kept} and staff access are kept.</p>")
     });
-    format!(
-        "{replaces}<form method=\"post\" action=\"{PACKAGES}/{package}/versions/{digest}/enable\"><p>{enable_this_version}</p></form>",
-        enable_this_version = Button::main("Enable this version").submit()
+    // Keys and access are kept in an update, so the form asks only for what is new.
+    let (saved, access) = if review.installed.is_some() {
+        let saved = if is_draft(package) { Some(vec![]) } else { admin.keys(package).await.ok() };
+        (saved, admin.staff_with_access(package).await.ok())
+    } else {
+        (Some(vec![]), Some(vec![]))
+    };
+    let choices = match (saved, access) {
+        // Draft can be updated without a current licence, but new access needs one.
+        _ if review.activation != Activation::Active => String::new(),
+        (Some(saved), Some(access)) => {
+            format!("{}{}", key_fields(&review.detail, &saved), staff_fields(admin.member_list().await.as_deref(), &access))
+        }
+        _ => alert("The saved keys or the staff access could not be read. Check them on the plugin page after the install."),
+    };
+    confirm_form(
+        &format!("{PACKAGES}/{package}/versions/{digest}/install"),
+        &format!(
+            "<input type=\"hidden\" name=\"destination\" value=\"{}\"><h3>Install this version</h3>{replaces}{choices}<p class=\"muted\">You can use this form for 5 minutes. After that, load the page again.</p>",
+            html_escape(destination)
+        ),
+        &token,
+        "Approve and install",
+        AVAILABLE,
     )
 }
 
+fn key_fields(detail: &Detail, saved: &[Key]) -> String {
+    let configured = |id: &str| saved.iter().any(|key| key.id == id && key.status == KeyStatus::Configured);
+    detail
+        .secrets()
+        .iter()
+        .filter(|secret| !configured(&secret.id))
+        .map(|secret| {
+            let id = &secret.id;
+            let note = if secret.required {
+                "Staff cannot use the plugin without this key. You can also add it after the install."
+            } else {
+                "Optional. You can also add it after the install."
+            };
+            field(
+                &format!("key-{id}"),
+                &html_escape(&secret.label),
+                &format!(
+                    "<input id=\"key-{id}\" name=\"{KEY_FIELD}{id}\" type=\"password\" autocomplete=\"off\" maxlength=\"4096\" aria-describedby=\"key-{id}-hint\">"
+                ),
+                &format!("<p id=\"key-{id}-hint\" class=\"muted\">{note} A saved key is never shown again.</p>"),
+            )
+        })
+        .collect()
+}
+
+fn staff_fields(members: Option<&[Member]>, access: &[String]) -> String {
+    let Some(members) = members else {
+        return alert("The member list could not be read. Give staff access on the plugin page after the install.");
+    };
+    let rows = members
+        .iter()
+        .filter(|member| member.active && valid_staff(&member.id) && !access.contains(&member.id))
+        .map(|member| {
+            let name = html_escape(&format!("{} ({})", member.display_name, member.email));
+            format!("<p><label><input type=\"checkbox\" name=\"staff\" value=\"{}\"> {name}</label></p>", member.id)
+        })
+        .collect::<String>();
+    if rows.is_empty() { String::new() } else { format!("<fieldset><legend>Give access to</legend>{rows}</fieldset>") }
+}
+
 fn list(items: impl IntoIterator<Item = String>) -> String {
-    let items = items.into_iter().map(|item| format!("<li>{}</li>", html_escape(&item))).collect::<String>();
-    if items.is_empty() { "<p>None</p>".to_owned() } else { format!("<ul>{items}</ul>") }
+    let items = items.into_iter().map(|item| format!("<div>{}</div>", html_escape(&item))).collect::<String>();
+    if items.is_empty() { "None".to_owned() } else { items }
 }
 
 /// Where this exact version comes from.
@@ -1352,37 +1495,44 @@ async fn source(admin: &Admin, package: &str, digest: &str) -> &'static str {
     }
 }
 
-/// No keys, destination or actions: Draft has none.
-const DRAFT_ABOUT: &str = "<h3>What Draft does</h3><p>Staff use Draft to prepare court documents in the browser. Drafts are saved on your firm's Linchpin server.</p>\
-     <h3>Who can use Draft</h3><p>No staff have access by default. After you enable Draft, you choose the staff who can use it.</p>";
+/// As `plugin_about`, without keys, a destination or actions: Draft has none.
+const DRAFT_ABOUT: &str = "</dl><h3>What Draft does</h3><p>Staff use Draft to prepare court documents in the browser. Drafts are saved on your firm's Linchpin server.</p>\
+     <h3>Who can use Draft</h3><p>No staff have access by default. You choose the staff who can use it.</p>";
 
-/// What an approval of this plugin allows.
+/// The last facts of the list on the review page, and then what an approval of this plugin allows.
 fn plugin_about(detail: &Detail, manifest: &Manifest) -> String {
     let actions = manifest.actions().iter().map(|action| {
         let effect = match action.effect() {
-            Effect::Read => "reads data",
-            Effect::Write => "changes data",
+            Effect::Read => "Reads data",
+            Effect::Write => "Changes data",
         };
         let inputs = if action.inputs().is_empty() { "none".to_owned() } else { action.inputs().join(", ") };
-        format!("{}: {effect}. Operation: {}. Inputs: {inputs}.", action.id(), action.operation())
+        let name = format!(
+            "{}<div>Operation: {}</div><div>Inputs: {}</div>",
+            html_escape(action.id()),
+            html_escape(action.operation()),
+            html_escape(&inputs)
+        );
+        vec![name, effect.to_owned()]
     });
     let (hosts, image) = match manifest.backend() {
         Backend::Existing { .. } => (vec![], String::new()),
-        Backend::Container { image, egress, .. } => (egress.clone(), format!("<p>Image: <code>{}</code></p>", html_escape(image))),
+        Backend::Container { image, egress, .. } => (egress.clone(), format!("<dt>Image</dt><dd><code>{}</code></dd>", html_escape(image))),
     };
     let keys =
         detail.secrets().iter().map(|secret| format!("{} ({}), {}", secret.label, secret.id, if secret.required { "required" } else { "optional" }));
     format!(
-        "<p>Destination: {}</p>{image}<h3>Actions</h3>{}<h3>Internet hosts</h3>{}<h3>Link hosts</h3>{}<h3>Keys</h3>{}",
+        "<dt>Destination</dt><dd>{}</dd>{image}<dt>Internet hosts</dt><dd>{}</dd><dt>Link hosts</dt><dd>{}</dd><dt>Keys</dt><dd>{}</dd></dl>\
+         <h3 id=\"h-actions\">Actions</h3>{}",
         detail.destination.as_deref().map_or("not configured".to_owned(), html_escape),
-        list(actions),
         list(hosts),
         list(manifest.link_hosts().iter().cloned()),
         list(keys),
+        table("h-actions", &[Column::Name("Action"), Column::Fact("Effect")], actions),
     )
 }
 
-fn review_body(admin: &Admin, package: &str, digest: &str, review: &Review, source: &str) -> String {
+async fn review_body(admin: &Admin, package: &str, digest: &str, review: &Review, source: &str) -> String {
     let detail = &review.detail;
     let approval = match (detail.approval_current, detail.state) {
         (true, _) if is_draft(package) => "Approved.",
@@ -1405,31 +1555,20 @@ fn review_body(admin: &Admin, package: &str, digest: &str, review: &Review, sour
     };
     let next = if detail.uninstall_pending {
         format!("{message}{}", installed_link(package), message = Message::info(UNINSTALL_PENDING))
-    } else if !review.can_change {
+    } else if !review.can_change || (detail.approval_current && detail.state == InstallState::Ready) {
         String::new()
-    } else if detail.approval_current {
-        if detail.state == InstallState::Ready { String::new() } else { enable_form(package, digest, review.installed.as_deref()) }
     } else {
         match review.approvable() {
             Err(reason) => Message::info(reason).to_string(),
-            Ok(destination) => match admin.mint("plugin-approve", &approve_target(package, digest, destination)) {
-                Some(token) => confirm_form(
-                    &format!("{PACKAGES}/{package}/versions/{digest}/approve"),
-                    &format!("<input type=\"hidden\" name=\"destination\" value=\"{}\">", html_escape(destination)),
-                    &token,
-                    "Approve this version",
-                    AVAILABLE,
-                ),
-                None => alert("Approval cannot start now. Load this page again."),
-            },
+            Ok(destination) => install_form(admin, package, digest, review, destination).await,
         }
     };
     let package_link = if detail.state.installed() && !detail.uninstall_pending { installed_link(package) } else { String::new() };
     format!(
         "{}<section class=\"card\" aria-labelledby=\"h-review\"><h2 id=\"h-review\">{}</h2>\
          <p>{source}</p>\
-         <p>Package: {package}. Version: {}.</p><p>Digest: <code>{digest}</code></p>\
-         <p>State: {state} {approval}</p>{about}{next}{package_link}</section>",
+         <dl><dt>State</dt><dd>{state} {approval}</dd><dt>Version</dt><dd>{}</dd><dt>Package</dt><dd>{package}</dd>\
+         <dt>Digest</dt><dd><code>{digest}</code></dd>{about}{next}{package_link}</section>",
         review.notice(),
         html_escape(detail.manifest.label()),
         html_escape(detail.manifest.version()),
@@ -1441,13 +1580,39 @@ async fn review(State(s): State<AppState>, headers: HeaderMap, Path((package, di
     admin.require(valid_id(&package) && valid_digest(&digest))?;
     let review = read_review(&admin, &package, &digest).await?;
     let source = source(&admin, &package, &digest).await;
-    Ok(admin.show(&review_body(&admin, &package, &digest, &review, source)))
+    Ok(admin.show(&review_body(&admin, &package, &digest, &review, source).await))
 }
 
-#[derive(Deserialize)]
-struct ApproveForm {
-    confirm: Option<String>,
+/// The name of a key field is this prefix and the key ID.
+const KEY_FIELD: &str = "key.";
+
+#[derive(Default)]
+struct InstallForm {
+    confirm: Option<Secret>,
     destination: String,
+    keys: Vec<(String, Secret)>,
+    staff: Vec<String>,
+}
+
+impl InstallForm {
+    /// `None` for a field that the form does not have. An empty key field means that the key comes later.
+    fn read(fields: Vec<(String, Secret)>) -> Option<Self> {
+        let mut form = Self::default();
+        for (name, value) in fields {
+            match (name.as_str(), name.strip_prefix(KEY_FIELD)) {
+                ("confirm", _) => form.confirm = Some(value),
+                ("destination", _) => form.destination = value.expose().to_owned(),
+                ("staff", _) if valid_staff(value.expose()) => form.staff.push(value.expose().to_owned()),
+                (_, Some(id)) if valid_id(id) => {
+                    if !value.expose().is_empty() {
+                        form.keys.push((id.to_owned(), value));
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(form)
+    }
 }
 
 /// The approval names exactly what the review page showed. The service checks it again.
@@ -1474,15 +1639,16 @@ fn approval(manifest: &Shown, digest: &str, destination: &str) -> Value {
     })
 }
 
-async fn approve(
+async fn install(
     State(s): State<AppState>,
     headers: HeaderMap,
     Path((package, digest)): Path<(String, String)>,
-    form: Submitted<ApproveForm>,
+    form: Submitted<Vec<(String, Secret)>>,
 ) -> Page {
     let admin = Admin::open(&s, headers, "Review a plugin", true).await?;
     admin.require(valid_id(&package) && valid_digest(&digest))?;
-    let form = admin.form(form)?;
+    let refused = || admin.stop(StatusCode::BAD_REQUEST, "The form was not accepted. Nothing was changed.");
+    let form = InstallForm::read(admin.form(form)?).ok_or_else(refused)?;
     let review = read_review(&admin, &package, &digest).await?;
     if !review.can_change {
         return Ok(admin.respond(StatusCode::SERVICE_UNAVAILABLE, admin.title, &review.notice()));
@@ -1494,19 +1660,48 @@ async fn approve(
         let body = format!(
             "{}{}",
             alert("The destination changed after you opened the review. Nothing was approved. Review this version again."),
-            review_body(&admin, &package, &digest, &review, source(&admin, &package, &digest).await)
+            review_body(&admin, &package, &digest, &review, source(&admin, &package, &digest).await).await
         );
         return Ok(admin.respond(StatusCode::CONFLICT, admin.title, &body));
     }
-    admin.spend(form.confirm.as_deref(), "plugin-approve", &approve_target(&package, &digest, &form.destination))?;
+    if form.keys.iter().any(|(id, _)| !review.detail.secrets().iter().any(|secret| secret.id == *id)) {
+        return Err(refused());
+    }
+    admin.spend(form.confirm.as_ref().map(Secret::expose), "plugin-install", &install_target(&package, &digest, &form.destination))?;
+
     let body = approval(&review.detail.manifest, &digest, &form.destination).to_string().into_bytes();
     admin.or_stop(admin.send(Op::Approve, Method::Put, format!("{SERVICE}/{package}/{digest}/approval"), body).await)?;
-    let next = if review.detail.state == InstallState::Ready {
-        installed_link(&package)
-    } else {
-        format!("<p>It is not enabled yet.</p>{}", enable_form(&package, &digest, review.installed.as_deref()))
-    };
-    Ok(admin.show(&format!("{message}{next}", message = Message::info(&format!("Approved {package}, digest <code>{digest}</code>.")))))
+    if let Err(fail) = admin.send(Op::Enable, Method::Post, format!("{SERVICE}/{package}/{digest}/enable"), vec![]).await {
+        let body = format!(
+            "{}<p><a href=\"{PACKAGES}/{package}/versions/{digest}\">Review this version again</a></p>",
+            alert(&format!("The approval was saved, but the install did not finish. {}", fail.message))
+        );
+        return Ok(admin.respond(fail.status, admin.title, &body));
+    }
+    let label = review.detail.manifest.label();
+    Ok(match set_up(&admin, &package, &review.detail, form).await {
+        Ok(()) => changed(&admin, &package, StatusCode::OK, Message::good(&html_escape(&format!("{label} is installed.")))).await,
+        Err((step, fail)) => {
+            let text = format!(
+                "{label} is installed, but the setup stopped at this step: {step}. {} Check the keys and the staff access on this page.",
+                fail.message
+            );
+            changed(&admin, &package, fail.status, Message::bad(&html_escape(&text))).await
+        }
+    })
+}
+
+/// Saves the keys, then gives access. An error has the step that did not finish; later steps were not sent.
+async fn set_up(admin: &Admin, package: &str, detail: &Detail, form: InstallForm) -> Result<(), (String, Fail)> {
+    for (id, key) in form.keys {
+        let label = detail.secrets().iter().find(|secret| secret.id == id).map_or(id.as_str(), |secret| secret.label.as_str());
+        save_key(admin, package, &id, &key).await.map_err(|fail| (format!("save {label}"), fail))?;
+    }
+    let count = form.staff.len();
+    for (index, staff) in form.staff.iter().enumerate() {
+        set_access(admin, package, staff, true).await.map_err(|fail| (format!("give staff access, {index} of {count} done"), fail))?;
+    }
+    Ok(())
 }
 
 /// The service refuses a version without a current approval, so this page does not repeat that check.
@@ -1514,16 +1709,21 @@ async fn enable(State(s): State<AppState>, headers: HeaderMap, Path((package, di
     let admin = Admin::open(&s, headers, "Enable a plugin", true).await?;
     admin.require(valid_id(&package) && valid_digest(&digest))?;
     admin.or_stop(admin.send(Op::Enable, Method::Post, format!("{SERVICE}/{package}/{digest}/enable"), vec![]).await)?;
-    let message = if is_draft(&package) {
-        "Enabled. Choose the staff who can use Draft on the Draft page."
-    } else {
-        "Enabled. Add the keys and give staff access on the package page."
-    };
-    Ok(done(&admin, &package, message))
+    let message = if is_draft(&package) { "Enabled. Choose the staff who can use Draft." } else { "Enabled. Check the keys and the staff access." };
+    Ok(done(&admin, &package, message).await)
 }
 
-fn done(admin: &Admin, package: &str, message: &str) -> Response {
-    admin.show(&format!("{}<p><a href=\"{PACKAGES}/{package}\">Open {package}</a></p>", Message::good(&html_escape(message))))
+async fn done(admin: &Admin, package: &str, message: &str) -> Response {
+    changed(admin, package, StatusCode::OK, Message::good(&html_escape(message))).await
+}
+
+/// The package page with the result of a change. A failed read after the change must not hide the result.
+async fn changed(admin: &Admin, package: &str, status: StatusCode, result: Message) -> Response {
+    let result = result.focused().to_string();
+    match admin.inventory().await {
+        Ok(inventory) if inventory.installed(package).is_some() => package_view(admin, package, &inventory, status, &result).await,
+        _ => admin.respond(status, admin.title, &format!("{result}<p><a href=\"{PACKAGES}/{package}\">Open {package}</a></p>")),
+    }
 }
 
 // ── package page ─────────────────────────────────────────────────────────────
@@ -1532,109 +1732,143 @@ async fn package_page(State(s): State<AppState>, headers: HeaderMap, Path(packag
     let admin = Admin::open(&s, headers, "Plugin", false).await?;
     admin.require(valid_id(&package))?;
     let inventory = admin.or_stop(admin.inventory().await)?;
-    let known = !is_draft(&package) || inventory.draft().is_some();
-    let Some(entry) = inventory.installed(&package).filter(|_| known) else {
+    Ok(package_view(&admin, &package, &inventory, StatusCode::OK, "").await)
+}
+
+async fn package_view(admin: &Admin, package: &str, inventory: &Inventory, status: StatusCode, result: &str) -> Response {
+    let known = !is_draft(package) || inventory.draft().is_some();
+    let Some(entry) = inventory.installed(package).filter(|_| known) else {
         let body = format!("{}<p><a href=\"{AVAILABLE}\">See the uploaded versions</a></p>", alert("That package is not installed."));
-        return Ok(admin.respond(StatusCode::NOT_FOUND, admin.title, &body));
+        return admin.respond(StatusCode::NOT_FOUND, admin.title, &body);
     };
     let digest = &entry.digest;
-    let draft = is_draft(&package);
-    let licence = inventory.licence(&package);
-    let detail = admin.detail(&package, digest).await.ok();
-    let new_version = if draft && detail.is_none() { admin.new_draft(&inventory).await } else { None };
+    let draft = is_draft(package);
+    let licence = inventory.licence(package);
+    let detail = admin.detail(package, digest).await.ok();
+    let new_version = if draft && detail.is_none() { admin.new_draft(inventory).await } else { None };
     let newer = new_version.as_ref().map(|(_, detail)| detail);
     let pending = detail.as_ref().or(newer).is_some_and(|detail| detail.uninstall_pending);
     // Only a repeated uninstall can finish an uninstall, so nothing new is offered.
     let active = licence == Activation::Active && !pending;
-    let keys = if draft { None } else { admin.keys(&package).await.ok() };
-    let access = admin.staff_with_access(&package).await.ok();
+    let keys = if draft { None } else { admin.keys(package).await.ok() };
+    let access = admin.staff_with_access(package).await.ok();
     let members = admin.member_list().await;
 
-    let about = package_about(&package, detail.as_ref(), new_version.as_ref(), pending);
-    let review_link = if draft && detail.is_none() {
-        String::new()
+    let heading = detail.as_ref().or(newer).map_or(package, |detail| detail.manifest.label());
+    let body = package_body(&Package {
+        entry,
+        licence,
+        detail: detail.as_ref(),
+        new_version: new_version.as_ref(),
+        pending,
+        active,
+        keys: keys.as_deref(),
+        access: access.as_deref(),
+        members: members.as_deref(),
+    });
+    admin.respond(status, heading, &format!("{result}{body}"))
+}
+
+/// What the page of an installed package shows. `None`: it could not be read.
+struct Package<'a> {
+    entry: &'a Entry,
+    licence: Activation,
+    detail: Option<&'a Detail>,
+    new_version: Option<&'a (String, Detail)>,
+    /// An uninstall started and did not finish.
+    pending: bool,
+    /// New keys and new access are possible.
+    active: bool,
+    keys: Option<&'a [Key]>,
+    access: Option<&'a [String]>,
+    members: Option<&'a [Member]>,
+}
+
+fn package_body(shown: &Package<'_>) -> String {
+    let Package { entry, licence, detail, new_version, pending, active, keys, access, members } = *shown;
+    let Entry { package, digest, state } = entry;
+    let draft = is_draft(package);
+    let (notice, status) = if draft {
+        let newer = new_version.map(|(_, detail)| detail);
+        (draft_notice(licence, true, detail.is_some_and(Detail::draft_opens)), draft_status(licence, *state, detail, newer))
     } else {
-        format!("<p><a href=\"{PACKAGES}/{package}/versions/{digest}\">Review this version</a></p>")
+        (licence.notice(), installed_status(licence, *state, detail, keys))
     };
-    let actions = package_actions(&package, entry, licence, detail.as_ref(), pending);
+    let facts = detail.map_or(String::new(), |detail| {
+        let destination = if draft {
+            String::new()
+        } else {
+            format!("<dt>Destination</dt><dd>{}</dd>", detail.destination.as_deref().map_or("not configured".to_owned(), html_escape))
+        };
+        format!("<dt>Version</dt><dd>{}</dd>{destination}", html_escape(detail.manifest.version()))
+    });
+    let about = if detail.is_none() && !pending { new_version_notice(package, new_version) } else { String::new() };
+    let actions = package_actions(entry, licence, detail, pending);
     let keys_card = if draft {
         String::new()
     } else {
         let content = if pending {
             "<p>Uninstall the plugin again to delete its saved keys.</p>".to_owned()
         } else {
-            keys_section(&package, active, detail.as_ref(), keys.as_deref())
+            keys_section(package, active, detail, keys)
         };
         format!("<section class=\"card\" aria-labelledby=\"h-keys\"><h2 id=\"h-keys\">Keys</h2>{content}</section>")
     };
-    let heading = detail.as_ref().or(newer).map_or(package.as_str(), |detail| detail.manifest.label());
-    let body = format!(
-        "{}<section class=\"card\" aria-labelledby=\"h-state\"><h2 id=\"h-state\">State</h2><p>Status: <strong>{}</strong></p>\
-         <p>Package: {package}. Digest: <code>{digest}</code></p>{about}{review_link}{actions}</section>\
+    format!(
+        "{notice}<section class=\"card\" aria-labelledby=\"h-state\"><h2 id=\"h-state\">State</h2>\
+         <dl><dt>Status</dt><dd>{}</dd>{facts}</dl>{about}{actions}\
+         <details class=\"reveal\"><summary class=\"quiet-button\">Technical details</summary>\
+         <dl><dt>Package</dt><dd>{package}</dd><dt>Digest</dt><dd><code>{digest}</code></dd></dl></details></section>\
          {keys_card}\
          <section class=\"card\" aria-labelledby=\"h-access\"><h2 id=\"h-access\">Staff access</h2>{}</section>",
-        if draft { draft_notice(licence, true, detail.as_ref().is_some_and(Detail::draft_opens)) } else { licence.notice() },
-        if draft {
-            draft_status(licence, entry.state, detail.as_ref(), newer)
-        } else {
-            installed_status(licence, entry.state, detail.as_ref(), keys.as_deref())
-        },
-        access_section(&package, active, access.as_deref(), members.as_deref()),
-    );
-    Ok(admin.respond(StatusCode::OK, heading, &body))
+        state_label(status),
+        access_section(package, active, access, members),
+    )
 }
 
-/// The version of the installed package, or why it is not known.
-fn package_about(package: &str, detail: Option<&Detail>, new_version: Option<&(String, Detail)>, pending: bool) -> String {
-    match detail {
-        Some(detail) if is_draft(package) => format!("<p>Version: {}.</p>", html_escape(detail.manifest.version())),
-        Some(detail) => format!(
-            "<p>Version: {}. Destination: {}.</p>",
-            html_escape(detail.manifest.version()),
-            detail.destination.as_deref().map_or("not configured".to_owned(), html_escape)
+/// Why the page cannot show the installed version.
+fn new_version_notice(package: &str, new_version: Option<&(String, Detail)>) -> String {
+    match new_version {
+        Some((new, detail)) => format!(
+            "{}<p><a href=\"{PACKAGES}/{package}/versions/{new}\">Review the new version</a></p>",
+            Message::info(&format!(
+                "Linchpin was updated and has a new version of Draft. Staff cannot open drafts until you approve and enable version {}. Drafts and staff access are kept.",
+                html_escape(detail.manifest.version())
+            ))
         ),
-        None if pending => String::new(),
-        None => match new_version {
-            Some((new, detail)) => format!(
-                "{}<p><a href=\"{PACKAGES}/{package}/versions/{new}\">Review the new version</a></p>",
-                Message::info(&format!(
-                    "Linchpin was updated and has a new version of Draft. Staff cannot open drafts until you approve and enable version {}. Drafts and staff access are kept.",
-                    html_escape(detail.manifest.version())
-                ))
-            ),
-            None => alert("The package details could not be read. Load the page again."),
-        },
+        None => alert("The package details could not be read. Load the page again."),
     }
 }
 
 /// The changes that this package can have now, and what each problem means for staff.
-fn package_actions(package: &str, entry: &Entry, licence: Activation, detail: Option<&Detail>, pending: bool) -> String {
+fn package_actions(entry: &Entry, licence: Activation, detail: Option<&Detail>, pending: bool) -> String {
+    let Entry { package, digest, state } = entry;
     let current = detail.is_some_and(|detail| detail.approval_current);
-    let mut actions = String::new();
+    let mut notes = String::new();
     if pending {
-        actions.push_str("<p>An uninstall started and did not finish. Staff cannot use this plugin. Uninstall it again to finish.</p>");
+        notes.push_str("<p>An uninstall started and did not finish. Staff cannot use this plugin. Uninstall it again to finish.</p>");
     }
     if detail.is_some() && !current {
-        actions.push_str("<p>This version is not approved for the current configuration. Staff cannot use it. Review this version again.</p>");
+        notes.push_str("<p>This version is not approved for the current configuration. Staff cannot use it. Review this version again.</p>");
     }
     if is_draft(package) && licence != Activation::Active && detail.is_some_and(Detail::draft_opens) {
-        actions.push_str(
+        notes.push_str(
             "<p>If you disable or uninstall Draft now, staff cannot open their drafts. You need a current licence to enable or install Draft again.</p>",
         );
     }
-    if entry.state == InstallState::Ready {
-        actions.push_str(&format!(
-            "<form method=\"post\" action=\"{PACKAGES}/{package}/disable\"><p>{disable}</p></form>",
-            disable = Button::danger("Disable").submit()
-        ));
+    let change = |path: &str, button| button_form(&format!("{PACKAGES}/{package}/{path}"), "", button);
+    let mut actions = String::new();
+    if *state == InstallState::Ready {
+        // It can be enabled again, so it has no confirmation page and is not a danger button.
+        actions += &change("disable", Button::soft("Disable"));
     } else if licence == Activation::Active && !pending && current {
-        actions.push_str(&enable_form(package, &entry.digest, None));
+        actions += &change(&format!("versions/{digest}/enable"), Button::main("Enable this version"));
     }
-    actions.push_str(&format!(
-        "<form method=\"post\" action=\"{PACKAGES}/{package}/uninstall\"><p>{uninstall}</p></form>",
-        uninstall = Button::danger("Uninstall").submit()
-    ));
-    actions
+    actions += &change("uninstall", Button::danger("Uninstall"));
+    if !is_draft(package) || detail.is_some() {
+        actions += &format!("<a href=\"{PACKAGES}/{package}/versions/{digest}\">Review this version</a>");
+    }
+    notes + &action_line(&actions)
 }
 
 fn keys_section(package: &str, active: bool, detail: Option<&Detail>, keys: Option<&[Key]>) -> String {
@@ -1642,85 +1876,128 @@ fn keys_section(package: &str, active: bool, detail: Option<&Detail>, keys: Opti
     if keys.is_empty() {
         return empty("This plugin does not use keys.");
     }
-    let rows = keys
-        .iter()
-        .map(|key| {
-            let id = &key.id;
-            let declared = detail.and_then(|detail| detail.secrets().iter().find(|secret| secret.id == *id));
-            let words = declared.map_or(id.as_str(), |secret| secret.label.as_str());
-            let label = html_escape(words);
-            let need = declared.map_or("", |secret| if secret.required { ", required" } else { ", optional" });
-            let status = match key.status {
-                KeyStatus::Configured => "Configured",
-                KeyStatus::Missing => "Missing",
-                KeyStatus::Incomplete => "Not finished",
-            };
-            let help = match key.status {
-                KeyStatus::Incomplete if active => {
-                    "<p>The last key change did not finish. Save or delete the key again, or uninstall the plugin.</p>"
-                }
-                KeyStatus::Incomplete => "<p>The last key change did not finish. Delete the key again, or uninstall the plugin.</p>",
-                _ => "",
-            };
-            let save = if active {
-                format!(
-                    "<form method=\"post\" action=\"{PACKAGES}/{package}/keys/{id}\" data-guard>{field}<p>{save_label}</p></form>",
-                    field = field(
-                        &format!("key-{id}"),
-                        &format!("New key for {label}"),
-                        &format!("<input id=\"key-{id}\" name=\"value\" type=\"password\" autocomplete=\"off\" maxlength=\"4096\" required>"),
-                        ""
-                    ),
-                    save_label = Button::soft(&format!("Save {words}")).submit()
-                )
-            } else {
-                String::new()
-            };
-            let delete = if key.status == KeyStatus::Missing {
-                String::new()
-            } else {
-                format!(
-                    "<form method=\"post\" action=\"{PACKAGES}/{package}/keys/{id}/delete\"><p>{delete_label}</p></form>",
-                    delete_label = Button::danger(&format!("Delete {words}")).submit()
-                )
-            };
-            format!("<li>{label} ({id}{need}) <span class=\"status\">{status}</span>{help}{save}{delete}</li>")
-        })
-        .collect::<String>();
-    format!("<p>A saved key is never shown again.</p><ul>{rows}</ul>")
+    let mut forms = String::new();
+    let mut rows = vec![];
+    for key in keys {
+        let id = &key.id;
+        let declared = detail.and_then(|detail| detail.secrets().iter().find(|secret| secret.id == *id));
+        let words = declared.map_or(id.as_str(), |secret| secret.label.as_str());
+        let label = html_escape(words);
+        let required = declared.is_some_and(|secret| secret.required);
+        let need = declared.map_or("", |_| if required { "<div>Required</div>" } else { "<div>Optional</div>" });
+        let status = match key.status {
+            KeyStatus::Configured => "Configured",
+            KeyStatus::Missing if required => "Missing",
+            KeyStatus::Missing => "Not saved",
+            KeyStatus::Incomplete => "Not finished",
+        };
+        let help = match key.status {
+            KeyStatus::Incomplete if active => {
+                "<div>The last key change did not finish. Save or delete the key again, or uninstall the plugin.</div>"
+            }
+            KeyStatus::Incomplete => "<div>The last key change did not finish. Delete the key again, or uninstall the plugin.</div>",
+            _ => "",
+        };
+        let delete = if key.status == KeyStatus::Missing {
+            String::new()
+        } else {
+            button_form(&format!("{PACKAGES}/{package}/keys/{id}/delete"), "", Button::danger("Delete").named(&format!("Delete {words}")))
+        };
+        rows.push(vec![format!("{label}{need}{help}"), state_label(status), delete]);
+        if active {
+            // A missing key is the next step, so its form is open. A saved key stays as it is until a person asks.
+            let (open, act) = if key.status == KeyStatus::Configured { ("", "Replace") } else { (" open", "Enter") };
+            forms += &format!(
+                "<details class=\"reveal\"{open}><summary class=\"quiet-button\">{}{act} {label}</summary>\
+                 <form method=\"post\" action=\"{PACKAGES}/{package}/keys/{id}\" data-guard>{field}{save}</form></details>",
+                icon(Icon::Draft),
+                field = field(
+                    &format!("key-{id}"),
+                    &format!("New key for {label}"),
+                    &format!("<input id=\"key-{id}\" name=\"value\" type=\"password\" autocomplete=\"off\" maxlength=\"4096\" required>"),
+                    "<p class=\"muted\">A saved key is never shown again.</p>"
+                ),
+                save = Button::soft(&format!("Save {words}")).submit()
+            );
+        }
+    }
+    let columns = [Column::Name("Key"), Column::State("Status"), Column::Actions("Actions")];
+    format!("{}{forms}", table("h-keys", &columns, rows))
 }
 
 fn access_section(package: &str, active: bool, access: Option<&[String]>, members: Option<&[Member]>) -> String {
     let Some(access) = access else { return alert("The staff access list could not be read. Load the page again.") };
-    let row = |id: &str, name: &str, granted: bool| {
-        let (status, change) = if granted { ("Has access", "Remove access for") } else { ("No access", "Give access to") };
+    // `name` and `detail` are plain text.
+    let row = |id: &str, name: &str, detail: &str, granted: bool| {
+        let (status, change, to) = if granted { ("Has access", "Remove access", "for") } else { ("No access", "Give access", "to") };
         let form = if granted || active {
-            format!(
-                "<form method=\"post\" action=\"{PACKAGES}/{package}/access\"><input type=\"hidden\" name=\"staff\" value=\"{id}\">\
-                 <input type=\"hidden\" name=\"allow\" value=\"{}\"><p>{change_name}</p></form>",
-                !granted,
-                change_name = Button::soft(&format!("{change} {name}")).submit()
+            button_form(
+                &format!("{PACKAGES}/{package}/access"),
+                &format!("<input type=\"hidden\" name=\"staff\" value=\"{id}\"><input type=\"hidden\" name=\"allow\" value=\"{}\">", !granted),
+                Button::soft(change).named(format!("{change} {to} {name} {detail}").trim_end()),
             )
         } else {
             String::new()
         };
-        format!("<li>{} <span class=\"status\">{status}</span>{form}</li>", html_escape(name))
+        let below = if detail.is_empty() { String::new() } else { format!("<div>{}</div>", html_escape(detail)) };
+        vec![format!("{}{below}", html_escape(name)), state_label(status), form]
     };
-    let mut rows = String::new();
+    let mut rows = vec![];
     for member in members.unwrap_or_default().iter().filter(|member| valid_staff(&member.id)) {
         let granted = access.contains(&member.id);
         // A disabled member cannot use a plugin. Show the member only to remove access.
         if granted || member.active {
-            rows.push_str(&row(&member.id, &format!("{} ({})", member.display_name, member.email), granted));
+            rows.push(row(&member.id, &member.display_name, &member.email, granted));
         }
     }
     // A removed member can still have saved access.
     for id in access.iter().filter(|id| !members.unwrap_or_default().iter().any(|member| member.id == **id)) {
-        rows.push_str(&row(id, &format!("staff ID {id}"), true));
+        rows.push(row(id, &format!("staff ID {id}"), "", true));
     }
     let note = if members.is_none() { alert("The member list could not be read. Only staff IDs that have access are shown.") } else { String::new() };
-    let list = if rows.is_empty() { empty("No staff have access.") } else { format!("<ul>{rows}</ul>") };
+    let columns = [Column::Name("Person"), Column::State("Status"), Column::Actions("Actions")];
+    let list = if rows.is_empty() { empty("No staff have access.") } else { table("h-access", &columns, rows) };
     format!("{note}{list}")
+}
+
+/// The page of an installed plugin with synthetic data, for the catalog.
+#[cfg(any(test, feature = "catalog"))]
+pub(super) fn example() -> String {
+    let vectors: Value =
+        serde_json::from_str(include_str!("../../../../linchpin/contracts/firm-apps/fixtures/external-plugins/approval-vectors.json"))
+            .expect("the test vectors are JSON");
+    let manifest = Manifest::parse(vectors["manifests"]["existing_read"].as_str().expect("a manifest").as_bytes()).expect("a valid manifest");
+    let (package, label) = (manifest.id().to_owned(), manifest.label().to_owned());
+    let detail = Detail {
+        manifest: Shown::Plugin(manifest),
+        destination: Some("https://research.example.invalid".to_owned()),
+        state: InstallState::Ready,
+        approval_current: true,
+        uninstall_pending: false,
+    };
+    let keys: Vec<Key> = detail.secrets().iter().map(|secret| Key { id: secret.id.clone(), status: KeyStatus::Configured }).collect();
+    let member = |id: &str, name: &str, email: &str| Member {
+        id: id.repeat(32),
+        email: email.to_owned(),
+        display_name: name.to_owned(),
+        is_admin: false,
+        active: true,
+        created_at: 0,
+    };
+    let members =
+        [member("a", "Harper Bell", "harper@example.com"), member("b", "Alexandra Montgomery-Whitfield", "alexandra.montgomery@example.com")];
+    let body = package_body(&Package {
+        entry: &Entry { package, digest: "0".repeat(64), state: InstallState::Ready },
+        licence: Activation::Active,
+        detail: Some(&detail),
+        new_version: None,
+        pending: false,
+        active: true,
+        keys: Some(&keys),
+        access: Some(&["a".repeat(32)]),
+        members: Some(&members),
+    });
+    format!("{}{body}", page_head("Plugin", &label))
 }
 
 // ── package changes ──────────────────────────────────────────────────────────
@@ -1734,7 +2011,7 @@ async fn disable(State(s): State<AppState>, headers: HeaderMap, Path(package): P
     } else {
         "Disabled. Keys, approval and staff access are kept."
     };
-    Ok(done(&admin, &package, message))
+    Ok(done(&admin, &package, message).await)
 }
 
 /// The page between a request to delete something and the change itself.
@@ -1796,9 +2073,18 @@ async fn access(State(s): State<AppState>, headers: HeaderMap, Path(package): Pa
     if !valid_staff(&staff) {
         return Err(admin.stop(StatusCode::NOT_FOUND, "That staff member was not found."));
     }
+    admin.or_stop(set_access(&admin, &package, &staff, allow).await)?;
+    Ok(done(&admin, &package, if allow { "Access given." } else { "Access removed." }).await)
+}
+
+async fn set_access(admin: &Admin, package: &str, staff: &str, allow: bool) -> Result<(), Fail> {
     let body = json!({"allow": allow}).to_string().into_bytes();
-    admin.or_stop(admin.send(Op::Access, Method::Put, format!("{SERVICE}/{package}/access/{staff}"), body).await)?;
-    Ok(done(&admin, &package, if allow { "Access given." } else { "Access removed." }))
+    admin.send(Op::Access, Method::Put, format!("{SERVICE}/{package}/access/{staff}"), body).await.map(|_| ())
+}
+
+async fn save_key(admin: &Admin, package: &str, id: &str, key: &Secret) -> Result<(), Fail> {
+    let body = json!({"value": key.expose()}).to_string().into_bytes();
+    admin.send(Op::SaveKey, Method::Put, format!("{SERVICE}/{package}/keys/{id}"), body).await.map(|_| ())
 }
 
 /// `Secret` keeps the key out of debug output and clears it on drop.
@@ -1811,9 +2097,8 @@ async fn key_save(State(s): State<AppState>, headers: HeaderMap, Path((package, 
     let admin = Admin::open(&s, headers, "Plugin key", true).await?;
     admin.require(valid_id(&package) && valid_id(&secret))?;
     let key = admin.form(form)?.value;
-    let body = json!({"value": key.expose()}).to_string().into_bytes();
-    admin.or_stop(admin.send(Op::SaveKey, Method::Put, format!("{SERVICE}/{package}/keys/{secret}"), body).await)?;
-    Ok(done(&admin, &package, "Key saved. The next plugin call uses it. It is not shown again."))
+    admin.or_stop(save_key(&admin, &package, &secret, &key).await)?;
+    Ok(done(&admin, &package, "Key saved. The next plugin call uses it. It is not shown again.").await)
 }
 
 fn key_target(package: &str, secret: &str) -> String {
@@ -1844,7 +2129,7 @@ async fn key_delete(
     admin.require(valid_id(&package) && valid_id(&secret))?;
     admin.spend(admin.form(form)?.confirm.as_deref(), "plugin-key-delete", &key_target(&package, &secret))?;
     admin.or_stop(admin.send(Op::DeleteKey, Method::Delete, format!("{SERVICE}/{package}/keys/{secret}"), vec![]).await)?;
-    Ok(done(&admin, &package, "Key deleted."))
+    Ok(done(&admin, &package, "Key deleted.").await)
 }
 
 #[cfg(test)]

@@ -161,7 +161,7 @@ impl Office {
     async fn ready() -> Self {
         let office = Self::new(Some("1.0.0"));
         office.licence("draft", 1, 300);
-        office.approve_and_enable("1.0.0").await;
+        office.install("1.0.0").await;
         office.ok(&format!("{DRAFT}/access"), &format!("staff={ADA}&allow=true")).await;
         office
     }
@@ -190,11 +190,10 @@ impl Office {
     async fn plugins_shown(&self) -> bool {
         self.staff("/app/profile").await.body.contains(PLUGINS_LINK)
     }
-    async fn approve_and_enable(&self, version: &str) {
+    async fn install(&self, version: &str) {
         let page = version_page(version);
         let form = approve_form(&self.get(&page).await.body);
-        self.ok(&format!("{page}/approve"), &form).await;
-        self.ok(&format!("{page}/enable"), "").await;
+        self.ok(&format!("{page}/install"), &form).await;
     }
     async fn draft(&self) -> String {
         let seen = self.get(DRAFT).await;
@@ -234,7 +233,7 @@ async fn activate_review_approve_enable_give_access_disable_and_uninstall() {
     );
     let review = f.get(&version_page("1.0.0")).await;
     contains_all(main(&review), &["Draft is not activated.", "Not approved."]);
-    contains_none(main(&review), &["Approve this version"]);
+    contains_none(main(&review), &["Approve and install"]);
 
     let active = f.ok(&format!("{HOME}/draft/activate"), &format!("code={CODE}")).await;
     contains_all(
@@ -248,44 +247,42 @@ async fn activate_review_approve_enable_give_access_disable_and_uninstall() {
     let available = f.get(AVAILABLE).await;
     contains_all(
         main(&available),
-        &[&version_page("1.0.0"), "Draft &lt;i&gt;</a>", "version 1.0.0", "Needs approval", "No uploaded versions are waiting."],
+        &[&version_page("1.0.0"), "Draft &lt;i&gt;</a>", "<div>Version 1.0.0</div>", "Needs approval", "No uploaded versions are waiting."],
     );
     let review = f.get(&version_page("1.0.0")).await;
     contains_all(
         main(&review),
         &[
             "Draft &lt;i&gt;",
-            "Version: 1.0.0.",
+            "<dt>Version</dt><dd>1.0.0</dd>",
             &digest("1.0.0"),
             "made and signed by Linchpin",
             "Staff use Draft to prepare court documents in the browser.",
             "No staff have access by default.",
         ],
     );
-    contains_none(main(&review), &["<i>", "Destination", "<h3>Keys", "<h3>Actions", "hosts", "private upload"]);
+    contains_none(main(&review), &["<i>", "Destination", "<dt>Keys", "h-actions", "hosts", "private upload"]);
 
     let form = approve_form(&review.body);
-    let approve = format!("{}/approve", version_page("1.0.0"));
-    let approved = f.ok(&approve, &form).await;
-    contains_all(main(&approved), &["It is not enabled yet."]);
+    let install = format!("{}/install", version_page("1.0.0"));
+    contains_all(main(&f.ok(&install, &form).await), &["Draft &lt;i&gt; is installed.", "</svg>Ready</span></dd>"]);
     let sent = f.line.calls.lock().unwrap().iter().find(|(method, path, _)| *method == Method::Put && path.ends_with("/approval")).unwrap().2.clone();
     assert_eq!(
         serde_json::from_str::<Value>(&sent).unwrap(),
         json!({"schema": 1, "type": "app", "package_id": "linchpin.draft", "manifest_sha256": digest("1.0.0")})
     );
-    assert_eq!(f.post(&approve, &form).await.status, StatusCode::FORBIDDEN, "a confirmation works once");
-    contains_all(main(&f.ok(&format!("{}/enable", version_page("1.0.0")), "").await), &["Choose the staff who can use Draft"]);
+    assert_eq!(f.post(&install, &form).await.status, StatusCode::FORBIDDEN, "a confirmation works once");
 
     let page = f.draft().await;
-    contains_all(&page, &["<strong>Ready</strong>", "Give access to Ada &lt;b&gt;", "Disable", "Uninstall"]);
+    contains_all(&page, &["</svg>Ready</span></dd>", "Give access to Ada &lt;b&gt;", "Disable", "Uninstall"]);
     contains_none(&page, &["Remove access for", "h-keys", "Destination", "Status not available"]);
     f.ok(&format!("{DRAFT}/access"), &format!("staff={ADA}&allow=true")).await;
     contains_all(&f.draft().await, &["Remove access for Ada &lt;b&gt;", "Give access to Bo"]);
-    contains_all(main(&f.get(HOME).await), &["Draft &lt;i&gt;</a> (linchpin.draft), version 1.0.0", "<span class=\"status\">Ready</span>"]);
+    contains_all(main(&f.get(HOME).await), &["Draft &lt;i&gt;</a><div>Version 1.0.0</div>", "</svg>Ready</span></td>"]);
     contains_all(main(&f.get(AVAILABLE).await), &["Draft is installed.", "Open Draft"]);
 
     contains_all(main(&f.ok(&format!("{DRAFT}/disable"), "").await), &["Drafts, approval and staff access are kept."]);
-    contains_all(&f.draft().await, &["<strong>Disabled</strong>", "Enable this version", "Remove access for Ada"]);
+    contains_all(&f.draft().await, &["</svg>Disabled</span></dd>", "Enable this version", "Remove access for Ada"]);
     f.ok(&format!("{}/enable", version_page("1.0.0")), "").await;
 
     let question = f.ok(&format!("{DRAFT}/uninstall"), "").await;
@@ -364,7 +361,7 @@ async fn draft_replies_do_not_change_the_navigation_for_other_plugins() {
         f.post(&format!("{HOME}/upload"), &format!("manifest={}", encode(&manifest().to_string()))).await.status,
         StatusCode::SERVICE_UNAVAILABLE
     );
-    contains_all(&f.draft().await, &["<strong>Ready</strong>"]);
+    contains_all(&f.draft().await, &["</svg>Ready</span></dd>"]);
 }
 
 /// A receipt install without an inventory read after it, so only the install itself can change the navigation.
@@ -447,7 +444,7 @@ async fn after_expiry_admin_explains_the_limits_and_can_disable_remove_access_an
     contains_none(&f.draft().await, &["Remove access for Ada"]);
     f.ok(&format!("{DRAFT}/disable"), "").await;
     let page = f.draft().await;
-    contains_all(&page, &["The Draft licence has expired.", "<strong>Disabled</strong>"]);
+    contains_all(&page, &["The Draft licence has expired.", "</svg>Disabled</span></dd>"]);
     contains_none(&page, &["can still open", "Enable this version"]);
     // Renewal with a new code.
     *f.licensing.1.lock().unwrap() = Ok(receipt("draft", 2, 300));
@@ -479,10 +476,10 @@ async fn a_new_release_asks_for_approval_and_keeps_staff_access_also_after_expir
     let review = f.get(&version_page("1.1.0")).await;
     contains_none(main(&review), &["can still open"]);
     let form = approve_form(&review.body);
-    let approved = f.ok(&format!("{}/approve", version_page("1.1.0")), &form).await;
-    contains_all(main(&approved), &["Drafts and staff access are kept."]);
-    f.ok(&format!("{}/enable", version_page("1.1.0")), "").await;
-    contains_all(&f.draft().await, &["Version: 1.1.0.", "can still open", "Remove access for Ada"]);
+    contains_all(main(&review), &["Drafts and staff access are kept."]);
+    contains_none(main(&review), &["name=\"staff\""]);
+    f.ok(&format!("{}/install", version_page("1.1.0")), &form).await;
+    contains_all(&f.draft().await, &["<dt>Version</dt><dd>1.1.0</dd>", "can still open", "Remove access for Ada"]);
 }
 
 /// The service stopped during an uninstall. A new release must not offer its version before the uninstall is finished.
@@ -502,7 +499,7 @@ async fn an_unfinished_uninstall_is_shown_also_after_a_new_release() {
     let page = f.draft().await;
     contains_all(&page, &["Uninstall not finished", "Uninstall it again to finish."]);
     contains_none(&page, &["until you approve and enable", "Give access to"]);
-    contains_none(main(&f.get(&version_page("1.1.0")).await), &["Approve this version"]);
+    contains_none(main(&f.get(&version_page("1.1.0")).await), &["Approve and install"]);
 }
 
 /// A first approval needs a current licence. The page sends nothing.
@@ -512,7 +509,7 @@ async fn no_first_approval_without_a_current_licence() {
     f.licence("draft", 1, 300);
     let form = approve_form(&f.get(&version_page("1.0.0")).await.body);
     f.licence("draft", 1, -1);
-    let refused = f.post(&format!("{}/approve", version_page("1.0.0")), &form).await;
+    let refused = f.post(&format!("{}/install", version_page("1.0.0")), &form).await;
     assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
     contains_all(main(&refused), &["The Draft licence has expired."]);
     contains_none(main(&refused), &["can still open"]);
@@ -540,7 +537,8 @@ async fn an_older_service_or_a_firm_without_draft_has_no_draft_part() {
         }
         assert!(f.licensing.0.lock().unwrap().is_empty(), "no code is spent");
         // Ordinary plugins still work.
-        f.ok(&format!("{HOME}/upload"), &format!("manifest={}", encode(&manifest().to_string()))).await;
+        let uploaded = f.post(&format!("{HOME}/upload"), &format!("manifest={}", encode(&manifest().to_string()))).await;
+        assert_eq!(uploaded.status, StatusCode::SEE_OTHER, "{}", uploaded.body);
         contains_all(main(&f.get(AVAILABLE).await), &["firm.demo", "Needs approval"]);
         assert!(f.plugins_shown().await);
     }

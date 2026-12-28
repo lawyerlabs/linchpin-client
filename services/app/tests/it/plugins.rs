@@ -32,6 +32,17 @@ fn high() -> String {
 fn raw(name: &str) -> String {
     serde_json::from_str::<Value>(VECTORS).unwrap()["manifests"][name].as_str().unwrap().to_owned()
 }
+/// The words of the status on the page of a package.
+pub fn status_of(page: &str) -> &str {
+    let (_, rest) = page.split_once("<dt>Status</dt><dd><span class=\"state\"").expect("a status");
+    rest.split_once("</svg>").unwrap().1.split_once("</span></dd>").unwrap().0
+}
+
+/// The end of a status label in a list: an icon, and then exactly these words.
+pub fn label(words: &str) -> String {
+    format!("</svg>{words}</span></td>")
+}
+
 fn manifest() -> Value {
     serde_json::from_str(&raw("existing_read")).unwrap()
 }
@@ -293,7 +304,7 @@ fn every_route(package: &str, digest: &str, secret: &str) -> Vec<(&'static str, 
         post("/app/admin/plugins/catalogue/add".into(), format!("digest={}", low())),
         ("GET", base.clone(), String::new()),
         ("GET", format!("{base}/versions/{digest}"), String::new()),
-        post(format!("{base}/versions/{digest}/approve"), format!("confirm=x&destination={}", encode(DESTINATION))),
+        post(format!("{base}/versions/{digest}/install"), format!("confirm=x&destination={}", encode(DESTINATION))),
         post(format!("{base}/versions/{digest}/enable"), String::new()),
         post(format!("{base}/disable"), String::new()),
         post(format!("{base}/uninstall"), String::new()),
@@ -412,16 +423,16 @@ async fn review_shows_everything_before_approval_and_escapes_manifest_text() {
     let seen = get_page(&service, &version(&low())).await;
     for want in [
         "private upload. Not reviewed by Linchpin.",
-        "Package: firm.canlii. Version: 0.3.0.",
+        "<dt>Version</dt><dd>0.3.0</dd><dt>Package</dt><dd>firm.canlii</dd>",
         low().as_str(),
-        "Destination: https://canlii.internal.example/v1/action",
-        "research_case: reads data. Operation: canlii.research_case. Inputs: database_id, case_id.",
-        "<h3>Internet hosts</h3><p>None</p>",
-        "<h3>Link hosts</h3><ul><li>www.canlii.org</li></ul>",
+        "<dt>Destination</dt><dd>https://canlii.internal.example/v1/action</dd>",
+        "research_case<div>Operation: canlii.research_case</div><div>Inputs: database_id, case_id</div></th><td role=\"cell\" class=\"cell-fact\">Reads data</td>",
+        "<dt>Internet hosts</dt><dd>None</dd>",
+        "<dt>Link hosts</dt><dd><div>www.canlii.org</div></dd>",
         "Key &quot;&lt;b&gt; (api_key), required",
         "Label &lt;script&gt;",
         "Not installed. Not approved.",
-        "Approve this version",
+        "Approve and install",
     ] {
         assert!(seen.body.contains(want), "missing {want}: {}", seen.body);
     }
@@ -444,17 +455,110 @@ async fn approval_matches_the_contract_and_works_once() {
         });
         let page = get_page(&service, &version(&digest)).await.body;
         let form = format!("confirm={}&destination={}", encode(&hidden(&page, "confirm")), encode(&hidden(&page, "destination")));
-        let seen = submit(&service, &format!("{}/approve", version(&digest)), &form).await;
+        let seen = submit(&service, &format!("{}/install", version(&digest)), &form).await;
         assert_eq!(seen.status, StatusCode::OK, "{}", seen.body);
-        assert!(seen.body.contains(&format!("{}/enable", version(&digest))), "{}", seen.body);
         let changes = service.changes();
         assert_eq!((changes[0].0, changes[0].1.as_str()), (Method::Put, format!("/management/v1/packages/{PACKAGE}/{digest}/approval").as_str()));
         check_approval(raw.as_bytes(), changes[0].2.as_bytes(), Some(DESTINATION)).unwrap();
+        assert_eq!((changes[1].0, changes[1].1.as_str()), (Method::Post, format!("/management/v1/packages/{PACKAGE}/{digest}/enable").as_str()));
 
-        let seen = submit(&service, &format!("{}/approve", version(&digest)), &form).await;
+        let seen = submit(&service, &format!("{}/install", version(&digest)), &form).await;
         assert_eq!(seen.status, StatusCode::FORBIDDEN);
-        assert_eq!(service.changes().len(), 1);
+        assert_eq!(service.changes().len(), 2, "without a key or staff, nothing more is sent");
     }
+}
+
+fn install_form(page: &str, more: &str) -> String {
+    format!("confirm={}&destination={}{more}", encode(&hidden(page, "confirm")), encode(DESTINATION))
+}
+
+#[tokio::test]
+async fn an_install_sends_the_approval_the_keys_and_the_access_in_order() {
+    let service = Service::new(Fake { versions: vec![(low(), "uploaded")], approval_current: false, ..Fake::default() });
+    let page = get_page(&service, &version(&low())).await.body;
+    assert!(page.contains("name=\"key.api_key\" type=\"password\""), "{page}");
+    assert!(page.contains(&format!("name=\"staff\" value=\"{ADA}\"> Ada &lt;b&gt;")) && !page.contains("checked"), "{page}");
+    let form = install_form(&page, &format!("&key.api_key={KEY}&staff={ADA}&staff={BO}"));
+    let seen = submit(&service, &format!("{}/install", version(&low())), &form).await;
+    assert_eq!(seen.status, StatusCode::OK, "{}", seen.body);
+    assert!(!seen.body.contains(KEY) && !seen.headers.contains(KEY));
+    let sent: Vec<_> = service.changes().into_iter().map(|(_, path, _)| path.replace("/management/v1/packages/firm.canlii/", "")).collect();
+    assert_eq!(
+        sent,
+        [format!("{}/approval", low()), format!("{}/enable", low()), "keys/api_key".into(), format!("access/{ADA}"), format!("access/{BO}")]
+    );
+}
+
+#[tokio::test]
+async fn an_install_with_an_unknown_field_key_or_person_sends_nothing() {
+    let service = Service::new(Fake { versions: vec![(low(), "uploaded")], approval_current: false, ..Fake::default() });
+    let page = get_page(&service, &version(&low())).await.body;
+    for more in ["&key.other=x", "&key...=x", "&staff=..%2Fkeys", "&extra=1"] {
+        let seen = submit(&service, &format!("{}/install", version(&low())), &install_form(&page, more)).await;
+        assert_eq!(seen.status, StatusCode::BAD_REQUEST, "{more}");
+        assert!(service.changes().is_empty(), "{more}");
+    }
+}
+
+/// Refuses the change whose path ends with the text.
+struct RefuseAt(Arc<Service>, &'static str);
+impl PluginForward for RefuseAt {
+    fn forward(&self, request: Upstream) -> Result<Reply, ForwardError> {
+        let refuse = request.method != Method::Get && request.path.ends_with(self.1);
+        let reply = self.0.forward(request)?;
+        let body = br#"{"version":2,"error":{"code":"unavailable"}}"#.to_vec();
+        Ok(if refuse { Reply { status: 503, body } } else { reply })
+    }
+}
+
+#[tokio::test]
+async fn an_install_stops_at_the_first_refusal_and_says_what_is_done() {
+    for (at, sent, message) in [
+        ("/approval", 1, "The plugin service could not make this change."),
+        ("/enable", 2, "The approval was saved, but the install did not finish."),
+        ("/api_key", 3, "is installed, but the setup stopped at this step: save"),
+        (BO, 5, "give staff access, 1 of 2 done"),
+    ] {
+        let service =
+            Service::new(Fake { versions: vec![(low(), "disabled")], approval_current: false, key: "missing", access: vec![], ..Fake::default() });
+        let state = app(Arc::new(RefuseAt(service.clone(), at)));
+        let page = send(state.clone(), "GET", &version(&low()), "", None).await.body;
+        let form = install_form(&page, &format!("&key.api_key={KEY}&staff={ADA}&staff={BO}"));
+        let seen = send(state, "POST", &format!("{}/install", version(&low())), &form, Some(&format!("https://{HOST}"))).await;
+        assert_eq!(seen.status, StatusCode::SERVICE_UNAVAILABLE, "{at}");
+        assert!(seen.body.contains(message) && !seen.body.contains(KEY), "{at}: {}", seen.body);
+        assert_eq!(service.changes().len(), sent, "{at}");
+    }
+}
+
+/// Auth refuses the 33rd live administrator token, so an install for many staff must not take one for each request.
+#[tokio::test]
+async fn an_install_for_many_staff_takes_one_token() {
+    #[derive(Default)]
+    struct Counted(std::sync::atomic::AtomicUsize);
+    impl PluginExchange for Counted {
+        fn delegate(&self, session: Secret) -> AuthResult<Secret> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Exchange.delegate(session)
+        }
+    }
+    let service = Service::new(Fake { versions: vec![(low(), "uploaded")], approval_current: false, ..Fake::default() });
+    let page = get_page(&service, &version(&low())).await.body;
+    let staff: String = (0..200).map(|n| format!("&staff={n:032x}")).collect();
+    let counted = Arc::new(Counted::default());
+    let mut state = app(service.clone());
+    state.plugins = Some(Arc::new(PluginState {
+        catalogue: None,
+        not_activated: Default::default(),
+        exchange: counted.clone(),
+        staff: None,
+        forward: service.clone(),
+    }));
+    let form = install_form(&page, &staff);
+    let seen = send(state, "POST", &format!("{}/install", version(&low())), &form, Some(&format!("https://{HOST}"))).await;
+    assert_eq!(seen.status, StatusCode::OK, "{}", seen.body);
+    assert_eq!(service.changes().len(), 202);
+    assert_eq!(counted.0.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -476,7 +580,7 @@ async fn approval_is_refused_when_the_configuration_changes_after_the_review() {
         let page = get_page(&service, &version(&low())).await.body;
         let form = format!("confirm={}&destination={}", encode(&hidden(&page, "confirm")), encode(&hidden(&page, "destination")));
         change(&mut service.fake.lock().unwrap());
-        let seen = submit(&service, &format!("{}/approve", version(&low())), &form).await;
+        let seen = submit(&service, &format!("{}/install", version(&low())), &form).await;
         assert_eq!(seen.status, status, "{message}");
         assert!(seen.body.contains(message), "{message}: {}", seen.body);
         assert!(service.changes().is_empty(), "{message}");
@@ -485,7 +589,7 @@ async fn approval_is_refused_when_the_configuration_changes_after_the_review() {
     let service = Service::new(Fake { versions: vec![(low(), "uploaded"), (high(), "uploaded")], approval_current: false, ..Fake::default() });
     let page = get_page(&service, &version(&low())).await.body;
     let form = format!("confirm={}&destination={}", encode(&hidden(&page, "confirm")), encode(DESTINATION));
-    assert_eq!(submit(&service, &format!("{}/approve", version(&high())), &form).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(submit(&service, &format!("{}/install", version(&high())), &form).await.status, StatusCode::FORBIDDEN);
     assert!(service.changes().is_empty());
 }
 
@@ -503,7 +607,7 @@ async fn review_does_not_offer_what_cannot_work() {
         let seen = get_page(&Service::new(fake), &version(&low())).await;
         assert_eq!(seen.status, StatusCode::OK);
         assert!(seen.body.contains(reason), "{reason}: {}", seen.body);
-        assert!(!seen.body.contains("/approve\"") && !seen.body.contains("/enable\""), "{reason}");
+        assert!(!seen.body.contains("/install\"") && !seen.body.contains("/enable\""), "{reason}");
     }
 }
 
@@ -516,7 +620,7 @@ async fn an_unfinished_uninstall_blocks_approval_of_every_version() {
             let page = get_page(&service, &version(&digest)).await.body;
             assert!(page.contains("An uninstall of this package started and did not finish."), "{page}");
             assert!(page.contains(&format!("href=\"{BASE}\"")) && !page.contains("Installed and enabled"), "{page}");
-            assert!(!page.contains("/approve\"") && !page.contains("/enable\""), "{page}");
+            assert!(!page.contains("/install\"") && !page.contains("/enable\""), "{page}");
         }
     }
     // The uninstall can also start after the review page was opened.
@@ -524,7 +628,7 @@ async fn an_unfinished_uninstall_blocks_approval_of_every_version() {
     let page = get_page(&service, &version(&high())).await.body;
     let form = format!("confirm={}&destination={}", encode(&hidden(&page, "confirm")), encode(DESTINATION));
     service.fake.lock().unwrap().uninstall_pending = true;
-    assert_eq!(submit(&service, &format!("{}/approve", version(&high())), &form).await.status, StatusCode::CONFLICT);
+    assert_eq!(submit(&service, &format!("{}/install", version(&high())), &form).await.status, StatusCode::CONFLICT);
     assert!(service.changes().is_empty());
 }
 
@@ -535,11 +639,11 @@ async fn the_installed_version_is_used_in_either_digest_order() {
         versions.sort();
         let service = Service::new(Fake { versions, ..Fake::default() });
         let page = get_page(&service, BASE).await.body;
-        assert!(page.contains(&format!("Digest: <code>{installed}</code>")) && !page.contains(&next), "{page}");
-        // Enable names the exact version and says what it replaces.
+        assert!(page.contains(&format!("<dt>Digest</dt><dd><code>{installed}</code></dd>")) && !page.contains(&next), "{page}");
+        // The install names the exact version and says what it replaces.
         let review = get_page(&service, &version(&next)).await.body;
         assert!(review.contains(&format!("Another version is installed, digest <code>{installed}</code>. This version replaces it.")), "{review}");
-        assert!(review.contains(&format!("action=\"{}/enable\"", version(&next))));
+        assert!(review.contains(&format!("action=\"{}/install\"", version(&next))));
         assert_eq!(submit(&service, &format!("{}/enable", version(&next)), "").await.status, StatusCode::OK);
         assert_eq!(service.changes()[0].1, format!("/management/v1/packages/{PACKAGE}/{next}/enable"));
         // Available lists the other version only, and tells versions apart.
@@ -574,10 +678,10 @@ async fn installed_status_names_the_specific_problem() {
     ] {
         let service = Service::new(fake);
         let list = get_page(&service, "/app/admin/plugins").await.body;
-        assert!(list.contains(&format!("<span class=\"status\">{want}</span>")), "{want}: {list}");
-        assert!(list.contains(&low()), "{want}");
+        assert!(list.contains(&label(want)), "{want}: {list}");
+        assert!(list.contains(&format!("<a href=\"{BASE}\">")), "{want}");
         let page = get_page(&service, BASE).await.body;
-        assert!(page.contains(&format!("Status: <strong>{want}</strong>")), "{want}: {page}");
+        assert_eq!(status_of(&page), want);
     }
 }
 
@@ -588,7 +692,7 @@ async fn available_labels_each_state() {
     {
         let service = Service::new(Fake { versions: vec![(low(), state)], ..Fake::default() });
         let page = get_page(&service, "/app/admin/plugins/available").await.body;
-        assert!(page.contains(&format!("<span class=\"status\">{want}</span>")) && page.contains(&version(&low())), "{state}: {page}");
+        assert!(page.contains(&label(want)) && page.contains(&version(&low())), "{state}: {page}");
         assert!(get_page(&service, "/app/admin/plugins").await.body.contains("No plugins are installed."), "{state}");
         // The package page is for an installed package.
         let seen = get_page(&service, BASE).await;
@@ -672,13 +776,13 @@ async fn upload_keeps_the_digest_of_the_pasted_text() {
     let service = Service::new(Fake::default());
     let pretty = serde_json::to_string_pretty(&manifest()).unwrap();
     let seen = submit(&service, "/app/admin/plugins/upload", &format!("manifest={}", encode(&pretty.replace('\n', "\r\n")))).await;
-    assert_eq!(seen.status, StatusCode::OK, "{}", seen.body);
+    assert_eq!(seen.status, StatusCode::SEE_OTHER, "{}", seen.body);
     assert_eq!(service.changes()[0].2, pretty);
-    assert!(seen.body.contains(&version(&sha256_hex(pretty.as_bytes()))), "{}", seen.body);
+    assert!(seen.headers.contains(&version(&sha256_hex(pretty.as_bytes()))), "{}", seen.headers);
 
     // 32 KiB passes even when each character takes six form bytes. One more byte does not.
     let line_ends = |count: usize| format!("manifest={}", "%0D%0A".repeat(count));
-    assert_eq!(submit(&service, "/app/admin/plugins/upload", &line_ends(32 * 1024)).await.status, StatusCode::OK);
+    assert_eq!(submit(&service, "/app/admin/plugins/upload", &line_ends(32 * 1024)).await.status, StatusCode::SEE_OTHER);
     let before = service.calls();
     for (count, message) in [(32 * 1024 + 1, "larger than 32 KiB"), (40 * 1024, "The form is too large.")] {
         let seen = submit(&service, "/app/admin/plugins/upload", &line_ends(count)).await;
@@ -873,39 +977,43 @@ pub mod real {
             let asked = post(uri, "").await;
             post(&format!("{uri}/confirm"), &format!("confirm={}", encode(&hidden(&asked.body, "confirm")))).await
         };
-        let approve = async |digest: &str| {
+        let install = async |digest: &str, more: &str| {
             let review = page(&version(digest)).await.body;
-            let form = format!("confirm={}&destination={}", encode(&hidden(&review, "confirm")), encode(&hidden(&review, "destination")));
-            post(&format!("{}/approve", version(digest)), &form).await
+            let form = format!("confirm={}&destination={}{more}", encode(&hidden(&review, "confirm")), encode(&hidden(&review, "destination")));
+            post(&format!("{}/install", version(digest)), &form).await
         };
         let raw = raw("existing_read");
         let (first, second) = (sha256_hex(raw.as_bytes()), sha256_hex(format!("{raw} ").as_bytes()));
 
         for text in [raw.clone(), format!("{raw} ")] {
-            assert_eq!(post("/app/admin/plugins/upload", &format!("manifest={}", encode(&text))).await.status, StatusCode::OK);
+            assert_eq!(post("/app/admin/plugins/upload", &format!("manifest={}", encode(&text))).await.status, StatusCode::SEE_OTHER);
         }
         assert_eq!(post("/app/admin/plugins/upload", "manifest=%7B%7D").await.status, StatusCode::BAD_REQUEST);
         assert_eq!(post(&format!("{}/enable", version(&first)), "").await.status, StatusCode::NOT_FOUND);
-        assert_eq!(approve(&first).await.status, StatusCode::OK);
-        assert_eq!(post(&format!("{}/enable", version(&first)), "").await.status, StatusCode::OK);
-        assert!(page(BASE).await.body.contains("<strong>Key missing</strong>"));
+        // The service refuses the key after the install. The page shows what is there and what is not.
+        let seen = install(&first, &format!("&key.api_key=two+words&staff={BO}")).await;
+        assert_eq!(seen.status, StatusCode::BAD_REQUEST);
+        assert!(seen.body.contains("is installed, but the setup stopped at this step: save"), "{}", seen.body);
+        assert!(status_of(&seen.body) == "Key missing" && seen.body.contains("Give access to Bo"), "{}", seen.body);
         assert_eq!(post(&format!("{BASE}/keys/api_key"), "value=two+words").await.status, StatusCode::BAD_REQUEST);
         assert_eq!(post(&format!("{BASE}/keys/unknown"), &format!("value={KEY}")).await.status, StatusCode::NOT_FOUND);
         assert_eq!(post(&format!("{BASE}/keys/api_key"), &format!("value={KEY}")).await.status, StatusCode::OK);
         assert_eq!(post(&format!("{BASE}/access"), &format!("staff={BO}&allow=true")).await.status, StatusCode::OK);
         let seen = page(BASE).await.body;
-        assert!(seen.contains("<strong>Ready</strong>") && seen.contains("Remove access for Bo") && !seen.contains(KEY), "{seen}");
+        assert!(status_of(&seen) == "Ready" && seen.contains("Remove access for Bo") && !seen.contains(KEY), "{seen}");
 
         // Uploading the installed version again changes nothing and claims nothing.
-        let again = post("/app/admin/plugins/upload", &format!("manifest={}", encode(&raw))).await.body;
-        assert!(again.contains("Uploading does not approve or install a version."), "{again}");
-        assert!(page(BASE).await.body.contains("<strong>Ready</strong>"));
+        assert_eq!(post("/app/admin/plugins/upload", &format!("manifest={}", encode(&raw))).await.status, StatusCode::SEE_OTHER);
+        assert!(!page(&version(&first)).await.body.contains("/install\""));
+        assert_eq!(status_of(&page(BASE).await.body), "Ready");
 
         // The next version replaces the first and keeps the key and access.
-        assert_eq!(approve(&second).await.status, StatusCode::OK);
-        assert_eq!(post(&format!("{}/enable", version(&second)), "").await.status, StatusCode::OK);
+        let review = page(&version(&second)).await.body;
+        assert!(!review.contains("name=\"key.api_key\"") && !review.contains(&format!("value=\"{BO}\"")), "only what is new: {review}");
+        assert!(review.contains(&format!("value=\"{ADA}\"")), "{review}");
+        assert_eq!(install(&second, "").await.status, StatusCode::OK);
         let seen = page(BASE).await.body;
-        assert!(seen.contains(&second) && seen.contains("<strong>Ready</strong>") && seen.contains("Remove access for Bo"), "{seen}");
+        assert!(seen.contains(&second) && status_of(&seen) == "Ready" && seen.contains("Remove access for Bo"), "{seen}");
 
         // After expiry: only the changes that stop or remove something.
         active.store(false, SeqCst);
@@ -927,7 +1035,7 @@ pub mod real {
             assert_eq!(confirm(&format!("{BASE}/uninstall")).await.status, StatusCode::SERVICE_UNAVAILABLE);
             std::fs::set_permissions(&vault, std::fs::Permissions::from_mode(0o700)).unwrap();
             let seen = page(BASE).await.body;
-            assert!(seen.contains("<strong>Uninstall not finished</strong>") && seen.contains(&format!("{BASE}/uninstall\"")), "{seen}");
+            assert!(status_of(&seen) == "Uninstall not finished" && seen.contains(&format!("{BASE}/uninstall\"")), "{seen}");
             for absent in ["/keys/api_key", "/enable\"", "Give access to"] {
                 assert!(!seen.contains(absent), "{absent}: {seen}");
             }
@@ -939,13 +1047,19 @@ pub mod real {
         let logged = logged.lock().unwrap().clone();
         assert!(!logged.contains(KEY) && !logged.contains(DELEGATED));
 
-        // The approval of an uninstalled version stays, so it can be enabled again without its key.
+        // The approval of an uninstalled version stays, but its keys and access do not.
         active.store(true, SeqCst);
         let review = page(&version(&second)).await.body;
-        assert!(review.contains("Uninstalled. Approved for the destination on this page.") && review.contains("Enable this version"), "{review}");
-        assert_eq!(post(&format!("{}/enable", version(&second)), "").await.status, StatusCode::OK);
-        let seen = page(BASE).await.body;
-        assert!(seen.contains("<strong>Key missing</strong>") && !seen.contains("Remove access for Bo"), "{seen}");
+        assert!(review.contains("Uninstalled. Approved for the destination on this page."), "{review}");
+        let seen = install(&second, "&key.api_key=").await.body;
+        assert!(status_of(&seen) == "Key missing" && !seen.contains("Remove access for Bo"), "{seen}");
+        // One form does the full setup.
+        assert_eq!(confirm(&format!("{BASE}/uninstall")).await.status, StatusCode::OK);
+        let seen = install(&second, &format!("&key.api_key={KEY}&staff={ADA}&staff={BO}")).await;
+        assert_eq!(seen.status, StatusCode::OK, "{}", seen.body);
+        for want in ["is installed.", "</svg>Ready</span></dd>", "Remove access for Ada", "Remove access for Bo"] {
+            assert!(seen.body.contains(want), "{want}: {}", seen.body);
+        }
     }
 }
 
