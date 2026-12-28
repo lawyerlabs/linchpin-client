@@ -200,7 +200,8 @@ impl Controls<'_> {
     }
 
     fn lawyer(&self, prefix: &str, parts: &Parts) -> String {
-        PARTS.iter().zip(parts).map(|((part, key), entry)| self.input(&format!("{prefix}.{part}"), Some(key), entry)).collect()
+        let fields: String = PARTS.iter().zip(parts).map(|((part, key), entry)| self.input(&format!("{prefix}.{part}"), Some(key), entry)).collect();
+        format!("<div class=\"field-row\">{fields}</div>")
     }
 }
 

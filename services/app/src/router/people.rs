@@ -545,7 +545,7 @@ pub(super) fn add_form(mail_on: bool, from: From) -> String {
     };
     format!(
         "<details class=\"reveal\"{open}><summary class=\"quiet-button\">{plus}Add member</summary>\
-         <form method=\"post\" action=\"/app/admin/people/add\" data-guard>{from}{name}{email}\
+         <form method=\"post\" action=\"/app/admin/people/add\" data-guard>{from}<div class=\"field-row\">{name}{email}</div>\
          <fieldset><legend>Role</legend>\
          <p><label><input type=\"radio\" name=\"is_admin\" value=\"0\" checked> Staff</label></p>\
          <p><label><input type=\"radio\" name=\"is_admin\" value=\"1\"> Administrator</label></p>\

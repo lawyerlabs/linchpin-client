@@ -564,6 +564,8 @@ ol.setup-steps .setup-step > summary::before { counter-increment: step; content:
 .field > p { margin: 4px 0 0; }
 .field > .message { margin: 6px 0 0; }
 .field > button { margin-top: 8px; }
+/* Short fields that belong together. They go one below the other when the space is narrow. */
+.field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); column-gap: 16px; }
 .draft-list > p { margin: 4px 0; }
 .draft-list { margin: 0 0 16px; }
 .draft-list > h4 { margin: 0 0 4px; font-size: inherit; font-weight: 500; }

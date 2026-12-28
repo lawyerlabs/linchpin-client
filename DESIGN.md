@@ -85,6 +85,8 @@ that is not in the catalog, and for a look that is not approved.
 - A long text box is at most 640 px wide. On a phone, each field uses the full width.
 - On a touch screen, the text in a field is 16 px, because some phone browsers zoom in on smaller text.
 - Let the person choose from names. Do not ask for an internal ID.
+- Put short fields that belong together in one row, such as a name, a number and an email. When the space is narrow,
+  they go one below the other. A long field, such as an address, has its own line.
 - A form has one save for all of its fields. A normal save has no confirmation page.
 - A setup step opens in place, with its fields and one label: Done, Not set up or Needs attention.
 

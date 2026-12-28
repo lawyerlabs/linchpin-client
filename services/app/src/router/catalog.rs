@@ -63,7 +63,7 @@ fn messages() -> String {
 }
 
 fn fields() -> String {
-    [
+    let row = [
         field("c-name", "Firm name", "<input id=\"c-name\" value=\"Example Law\">", ""),
         field("c-lso", "LSO number", "<input id=\"c-lso\">", "<p class=\"muted\">For example: 12345A.</p>"),
         field(
@@ -72,6 +72,10 @@ fn fields() -> String {
             "<input id=\"c-bad\" type=\"email\" aria-invalid=\"true\" aria-describedby=\"c-bad-e\" value=\"harper\">",
             &Message::bad("Enter a full email address.").id("c-bad-e").to_string(),
         ),
+    ]
+    .concat();
+    [
+        format!("<div class=\"field-row\">{row}</div>"),
         field("c-order", "Signing order", "<select id=\"c-order\"><option>All at once (parallel)</option></select>", ""),
         field("c-note", "Message to recipients (optional)", "<textarea id=\"c-note\" rows=\"3\"></textarea>", ""),
         "<fieldset><legend>Role</legend><p><label><input type=\"radio\" name=\"c-role\" checked> Staff</label></p>\
@@ -179,7 +183,7 @@ fn parts() -> Vec<Part> {
         ),
         part("Messages", "About the page or the last action. An empty message takes no room.", &["message"], messages()),
         part("Empty list and help text", "An empty list says so in words.", &["empty", "muted"], empty("No lawyers yet.") + "<p class=\"muted\">Help text.</p>"),
-        part("Form fields", "The label is above the control. Help or an error is below it.", &["field", "error", "sign-error"], fields()),
+        part("Form fields", "The label is above the control. Help or an error is below it.", &["field", "field-row", "error", "sign-error"], fields()),
         part("Status labels", "An icon and a word. The colour only repeats them.", &["state"], states()),
         part(
             "Lists",
