@@ -70,6 +70,9 @@ pub struct Config {
     /// Draft in the browser (ADR 0026). Without it, the menu does not show Draft.
     #[serde(default)]
     pub draft: Option<DraftConfig>,
+    /// Convert PDF and Word files to text on this host (ADR 0020). Off by default.
+    #[serde(default)]
+    pub convert: bool,
 }
 
 impl Config {

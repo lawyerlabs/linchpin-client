@@ -348,6 +348,12 @@ the server. Without a `capture` block, staff do not see Record.
 - **Trial data:** startup refuses a `data_dir` with a `capture.sqlite` file from the trial, because it is
   not encrypted. Move it to a safe place first.
 
+## Convert (optional, not finished)
+
+`"convert": true` turns on the host part of Convert: it changes one typed PDF or Word file to text. There is
+no screen for it yet, so do not turn it on for staff. It keeps no file and needs no folder. Keep about 1.2 GB
+of memory free for it. A proxy in front of the app must accept a body of 32 MB and wait 60 seconds for an answer.
+
 ## Firm settings without Sign (optional)
 
 The firm name, address, lawyers and invitation text are in two files: `firm-settings.bin` and its key,

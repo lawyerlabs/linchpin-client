@@ -33,6 +33,7 @@
 //! | `GET /app/draft` | session | Draft list (ADR 0026) |
 //! | `POST /app/draft/*` | session | Draft pages for one item; IDs are in the form, never in the address |
 //! | `POST /app/draft/api/{call}` | session | Calls of the editor page script |
+//! | `POST /app/convert/api/files` | session | One file in, its text out; the host keeps nothing (ADR 0020) |
 //! | `GET /app/draft/{page.js,form.js,editor/*}` | — | Editor script and program files (404 when unconfigured) |
 
 use crate::firm_sign::{FirmError, FirmForward};
@@ -63,6 +64,7 @@ mod capture;
 #[cfg(any(test, feature = "catalog"))]
 pub mod catalog;
 mod confirm;
+mod convert;
 mod draft;
 pub(crate) mod firm_details;
 pub(crate) mod icons;
@@ -193,6 +195,8 @@ pub struct AppState {
     pub plugins: Option<Arc<PluginState>>,
     /// `None` when browser Draft is not configured.
     pub draft: Option<Arc<crate::draft::DraftState>>,
+    /// `None` when Convert is off.
+    pub convert: Option<Arc<crate::convert::Convert>>,
 }
 
 pub use plugins::PluginState;
@@ -350,6 +354,7 @@ pub fn routes(state: AppState) -> Router {
         .merge(plugins::routes())
         .merge(plugin_pages::routes())
         .merge(draft::routes())
+        .merge(convert::routes())
         .route("/app/{*path}", get(not_found))
         .layer(axum::middleware::from_fn_with_state(state.clone(), draft::menu))
         .with_state(state)

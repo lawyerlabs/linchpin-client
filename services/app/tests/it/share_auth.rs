@@ -157,6 +157,7 @@ fn world() -> World {
         capture: None,
         plugins: None,
         draft: None,
+        convert: None,
     };
     World { app: routes(state), share, store, clock, _dir: dir }
 }
