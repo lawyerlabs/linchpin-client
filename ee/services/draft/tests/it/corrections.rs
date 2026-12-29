@@ -135,7 +135,7 @@ fn a_create_that_failed_is_cleaned_on_next_open() {
     let slug = first_slug(&store);
     let doc = store.release().documents.iter().find(|d| d.template.slug == slug).unwrap().clone();
     store.set_fault(Some("after_content"));
-    assert!(store.create_draft(&pid(OWNER), &pid(PERSON), &proceeding, &slug, details_for(&doc), kept_for(&doc)).is_err());
+    assert!(store.create_draft(&pid(OWNER), &pid(PERSON), Some(&proceeding), &slug, details_for(&doc), kept_for(&doc)).is_err());
     store.set_fault(None);
     drop(store);
     let failed = snapshot(&state.join("contents"));
@@ -309,7 +309,8 @@ fn an_unconfirmed_create_returns_the_id() {
     };
     let slug = first_slug(&store);
     let doc = store.release().documents.iter().find(|d| d.template.slug == slug).unwrap().clone();
-    let Err(Error::Unconfirmed(id)) = store.create_draft(&pid(OWNER), &pid(PERSON), &proceeding, &slug, details_for(&doc), kept_for(&doc)) else {
+    let Err(Error::Unconfirmed(id)) = store.create_draft(&pid(OWNER), &pid(PERSON), Some(&proceeding), &slug, details_for(&doc), kept_for(&doc))
+    else {
         panic!("expected an unconfirmed draft")
     };
     store.set_fault(None);
@@ -618,7 +619,7 @@ fn a_damaged_audit_segment_protects_content_without_a_record() {
     let slug = first_slug(&store);
     let doc = store.release().documents.iter().find(|d| d.template.slug == slug).unwrap().clone();
     store.set_fault(Some("after_content"));
-    assert!(store.create_draft(&pid(OWNER), &pid(PERSON), &proceeding, &slug, details_for(&doc), kept_for(&doc)).is_err());
+    assert!(store.create_draft(&pid(OWNER), &pid(PERSON), Some(&proceeding), &slug, details_for(&doc), kept_for(&doc)).is_err());
     store.set_fault(None);
     drop(store);
     // The good events say that the create failed, but a lost event could say that the draft exists.

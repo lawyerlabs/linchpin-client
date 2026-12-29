@@ -28,8 +28,9 @@ use crate::docx::{check_docx, check_links};
 use crate::error::Error;
 use crate::ids::Id;
 use crate::records::{
-    Caption, ContentRef, ContentValues, DraftContent, DraftMeta, DraftSummary, ListOutcome, MAX_META_BYTES, MAX_VALUES_BYTES, ProceedingContent,
-    ProceedingMeta, ProceedingSummary, Source, VersionContent, VersionRef, linked_sources, meta_bytes, values_bytes,
+    Caption, ContentRef, ContentValues, DraftContent, DraftMeta, DraftSummary, LinkedProceeding, ListOutcome, MAX_META_BYTES, MAX_VALUES_BYTES,
+    ProceedingContent, ProceedingLink, ProceedingMeta, ProceedingSummary, Source, ValuesFrom, VersionContent, VersionRef, linked_sources, meta_bytes,
+    values_bytes,
 };
 
 pub const MAX_VERSIONS: usize = 20;
@@ -161,7 +162,7 @@ impl Store {
         write: bool,
         operation: impl FnOnce(&AuditEvent) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        self.audited_at(person, action, kind, record, None, write, operation)
+        self.audited_at(person, action, kind, record, (None, None), write, operation)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -171,11 +172,11 @@ impl Store {
         action: AuditAction,
         kind: AuditKind,
         record: &Id,
-        revision: Option<u64>,
+        (revision, proceeding): (Option<u64>, Option<Id>),
         write: bool,
         operation: impl FnOnce(&AuditEvent) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let event = |result| AuditEvent { person: *person, at: self.now(), action, kind, record_id: *record, result, revision };
+        let event = |result| AuditEvent { person: *person, at: self.now(), action, kind, record_id: *record, result, revision, proceeding };
         let started = event(AuditResult::Started);
         if write {
             self.audit.append(&started)?;
@@ -355,7 +356,21 @@ impl Store {
         let _ = std::fs::remove_file(self.contents_dir().join(file));
     }
 
-    fn summary(meta: &DraftMeta) -> DraftSummary {
+    /// The link of a draft to a proceeding that exists. One that is deleted, or that cannot be
+    /// read, gives none. A recovered proceeding gets its drafts back.
+    fn linked(&self, meta: &DraftMeta) -> Option<LinkedProceeding> {
+        let link = meta.proceeding?;
+        let proceeding = self.read_proc(&link.id).ok().filter(|p| p.deleted_at.is_none())?;
+        Some(LinkedProceeding { link, current: proceeding.revision })
+    }
+
+    /// A proceeding of this owner that a draft can use.
+    fn live_proceeding(&self, id: &Id, owner: &Id) -> Result<ProceedingMeta, Error> {
+        let proceeding = self.read_proc(id)?;
+        if proceeding.owner != *owner || proceeding.deleted_at.is_some() { Err(Error::NotFound) } else { Ok(proceeding) }
+    }
+
+    fn summary(&self, meta: &DraftMeta) -> DraftSummary {
         DraftSummary {
             id: meta.id,
             owner: meta.owner,
@@ -370,6 +385,8 @@ impl Store {
             saved: meta.versions.iter().map(|v| v.saved).collect(),
             caption: meta.caption.clone(),
             incomplete: meta.incomplete,
+            missing: meta.missing,
+            proceeding: self.linked(meta),
             deleted_at: meta.deleted_at,
         }
     }
@@ -474,23 +491,22 @@ impl Store {
         })
     }
 
+    /// A new draft with a copy of the values of its proceeding, or without a proceeding.
     pub fn create_draft(
         &mut self,
         owner: &Id,
         person: &Id,
-        proceeding_id: &Id,
+        proceeding_id: Option<&Id>,
         template_slug: &str,
         details: Values,
         kept: BTreeSet<String>,
     ) -> Result<Id, Error> {
         let id = Id::new()?;
-        self.audited(person, AuditAction::Create, AuditKind::Draft, &id, true, |_| {
-            let proceeding = self.read_proc(proceeding_id)?;
-            if proceeding.owner != *owner || proceeding.deleted_at.is_some() {
-                return Err(Error::NotFound);
-            }
+        self.audited_at(person, AuditAction::Create, AuditKind::Draft, &id, (None, proceeding_id.copied()), true, |_| {
+            let proceeding = proceeding_id.map(|id| self.live_proceeding(id, owner)).transpose()?;
+            let link = proceeding.as_ref().map(|p| ProceedingLink { id: p.id, revision: p.revision });
             let doc = self.release.offered().find(|d| d.template.slug == template_slug).ok_or_else(|| Error::refused("template"))?;
-            let values = ContentValues { proceeding: proceeding.values, details, kept, sources: Vec::new() };
+            let values = ContentValues { proceeding: proceeding.map(|p| p.values).unwrap_or_default(), details, kept, sources: Vec::new() };
             values_bytes(&values)?;
             let resolved = resolve(&self.contract, doc, &values)?;
             let docx = document::build(&Input { contract: &self.contract, document: doc, values: &resolved }).map_err(document_refused)?;
@@ -515,6 +531,8 @@ impl Store {
                 versions: Vec::new(),
                 caption: Caption::of(&values.proceeding),
                 incomplete: !resolved.missing.is_empty(),
+                missing: Some(resolved.missing.len()),
+                proceeding: link,
                 deleted_at: None,
                 unfinished: BTreeSet::new(),
             };
@@ -531,7 +549,7 @@ impl Store {
             }
             let (values, docx) = self.read_content(id, meta.revision, &meta.current)?;
             Ok(DraftContent {
-                summary: Self::summary(&meta),
+                summary: self.summary(&meta),
                 proceeding: values.proceeding,
                 details: values.details,
                 kept: values.kept,
@@ -546,7 +564,7 @@ impl Store {
             let mut out = ListOutcome { entries: Vec::new(), damaged: Vec::new(), unavailable: Vec::new() };
             for id in record_ids(&self.drafts_dir())? {
                 match self.read_meta(&id) {
-                    Ok(meta) if meta.owner == *owner => out.entries.push(Self::summary(&meta)),
+                    Ok(meta) if meta.owner == *owner => out.entries.push(self.summary(&meta)),
                     Ok(_) => {}
                     Err(Error::Damaged) => out.damaged.push(id),
                     Err(_) => out.unavailable.push(id),
@@ -580,7 +598,8 @@ impl Store {
             let (mut values, _) = self.read_content(id, meta.revision, &meta.current)?;
             values.sources = linked_sources(sources, values.sources, &links)?;
             let sources = values.sources.clone();
-            Ok((self.replace_content(started, meta, values, &docx, kind == SaveKind::Manual, false)?, sources))
+            let link = meta.proceeding;
+            Ok((self.replace_content(started, meta, (values, link), &docx, kind == SaveKind::Manual, false)?, sources))
         })
     }
 
@@ -617,7 +636,7 @@ impl Store {
         action: AuditAction,
         file: Result<Vec<u8>, Error>,
     ) -> Result<Vec<u8>, Error> {
-        self.audited_at(person, action, AuditKind::Draft, id, Some(revision), false, |_| {
+        self.audited_at(person, action, AuditKind::Draft, id, (Some(revision), None), false, |_| {
             self.exported(id, revision, version)?;
             file
         })
@@ -635,11 +654,12 @@ impl Store {
                 return Err(Error::NotFound);
             }
             let kept = from.versions.iter().filter(|v| v.revision >= base).min_by_key(|v| v.revision);
-            let (revision, content) = kept.map_or((from.revision, &from.current), |v| (v.revision, &v.content));
+            let (revision, content, link) = kept.map_or((from.revision, &from.current, from.proceeding), |v| (v.revision, &v.content, v.proceeding));
             let (mut values, _) = self.read_content(source, revision, content)?;
             values.sources = linked_sources(sources, values.sources, &links)?;
             let now = self.now();
             let content = self.write_content(&id, 1, Id::new()?, &values, &docx, true)?;
+            let missing = self.missing(&from.template_slug, from.template_version, &values);
             let meta = DraftMeta {
                 id,
                 last_person: *person,
@@ -649,7 +669,9 @@ impl Store {
                 current: content,
                 versions: Vec::new(),
                 caption: Caption::of(&values.proceeding),
-                incomplete: self.incomplete(&from.template_slug, from.template_version, &values),
+                incomplete: missing != Some(0),
+                missing,
+                proceeding: link,
                 deleted_at: None,
                 unfinished: BTreeSet::new(),
                 ..from
@@ -678,14 +700,16 @@ impl Store {
             check_revision(&meta, expected)?;
             let version = meta.versions.iter().find(|v| v.revision == revision).ok_or(Error::NotFound)?;
             let (values, docx) = self.read_content(id, version.revision, &version.content)?;
-            self.replace_content(started, meta, values, &docx, true, true)
+            // The link goes with the values, so the page can say that they are older than the proceeding.
+            let link = version.proceeding;
+            self.replace_content(started, meta, (values, link), &docx, true, true)
         })
     }
 
     /// First step of Apply: reads the inputs and records Started. [`crate::ApplyRunner::apply`] is
     /// the way to run a whole Apply; a caller that takes the steps alone must pass every job to
     /// [`Store::apply_finish`], because that records the final result.
-    pub fn apply_prepare(&self, person: &Id, id: &Id, expected: u64, values: ContentValues) -> Result<ApplyJob, Error> {
+    pub fn apply_prepare(&self, person: &Id, id: &Id, expected: u64, values: ContentValues, from: ValuesFrom) -> Result<ApplyJob, Error> {
         let started = AuditEvent {
             person: *person,
             at: self.now(),
@@ -694,36 +718,66 @@ impl Store {
             record_id: *id,
             result: AuditResult::Started,
             revision: None,
+            proceeding: from.link().map(|link| link.id),
         };
         self.audit.append(&started)?;
-        let job = self.read_apply_job(&started, expected, values);
+        let job = self.read_apply_job(&started, expected, values, from);
         if let Err(e) = &job {
             let _ = self.audit.append(&AuditEvent { at: self.now(), result: audit::audit_result(e), ..started });
         }
         job
     }
 
-    fn read_apply_job(&self, started: &AuditEvent, expected: u64, values: ContentValues) -> Result<ApplyJob, Error> {
+    fn read_apply_job(&self, started: &AuditEvent, expected: u64, mut values: ContentValues, from: ValuesFrom) -> Result<ApplyJob, Error> {
         let id = &started.record_id;
         let meta = self.read_meta(id)?;
         check_revision(&meta, expected)?;
-        values_bytes(&values)?;
         let (saved, docx) = self.read_content(id, meta.revision, &meta.current)?;
+        match from {
+            ValuesFrom::Request => {}
+            ValuesFrom::Draft => values.proceeding.clone_from(&saved.proceeding),
+            ValuesFrom::Proceeding(link) => values.proceeding = self.proceeding_at(&link, &meta.owner)?.values,
+        }
+        values_bytes(&values)?;
         let input = ApplyInput { template_slug: meta.template_slug, template_version: meta.template_version, layout: meta.layout, saved, values };
-        Ok(ApplyJob { started: started.clone(), expected, input, docx })
+        Ok(ApplyJob { started: started.clone(), expected, link: from.link(), input, docx })
+    }
+
+    /// The proceeding, if this is its present revision.
+    fn proceeding_at(&self, link: &ProceedingLink, owner: &Id) -> Result<ProceedingMeta, Error> {
+        let proceeding = self.live_proceeding(&link.id, owner)?;
+        if proceeding.revision == link.revision { Ok(proceeding) } else { Err(Error::Conflict) }
+    }
+
+    /// Staff saw a change of the proceeding and keep the values of the draft. This writes no
+    /// content, so the revision of the draft stays.
+    pub fn keep_values(&mut self, person: &Id, id: &Id, expected: u64, proceeding: &ProceedingLink) -> Result<(), Error> {
+        self.audited_at(person, AuditAction::Save, AuditKind::Draft, id, (None, Some(proceeding.id)), true, |_| {
+            let mut meta = self.read_meta(id)?;
+            check_revision(&meta, expected)?;
+            if meta.proceeding.is_none_or(|link| link.id != proceeding.id) {
+                return Err(Error::Conflict);
+            }
+            self.proceeding_at(proceeding, &meta.owner)?;
+            meta.proceeding = Some(*proceeding);
+            meta.last_person = *person;
+            meta.updated = self.now().max(meta.updated);
+            self.commit_meta(&meta, expected)
+        })
     }
 
     /// Last step of Apply: commits the rebuilt document if the draft is still the one that
     /// [`Store::apply_prepare`] read, and records the final result. The job keeps the Started
     /// event, because the name of the content file comes from it (see `failed_saves`).
     pub fn apply_finish(&mut self, job: ApplyJob, rebuilt: Result<Vec<u8>, Error>) -> Result<u64, Error> {
-        let ApplyJob { started, expected, input, .. } = job;
+        let ApplyJob { started, expected, link, input, .. } = job;
         let result = rebuilt.and_then(|docx| {
             let mut values = input.values;
             values.sources = linked_sources(Vec::new(), input.saved.sources, &check_links(&docx)?)?;
             let meta = self.read_meta(&started.record_id)?;
             check_revision(&meta, expected)?;
-            self.replace_content(&started, meta, values, &docx, true, true)
+            let link = link.or(meta.proceeding);
+            self.replace_content(&started, meta, (values, link), &docx, true, true)
         });
         let outcome = result.as_ref().map(|_| AuditResult::Ok).unwrap_or_else(audit::audit_result);
         // As in `audited`: a final append failure does not turn a durable save into a failed one.
@@ -731,17 +785,17 @@ impl Store {
         result
     }
 
-    /// Whether a required value is missing. A document that cannot be checked is not complete.
-    fn incomplete(&self, slug: &str, version: u32, values: &ContentValues) -> bool {
-        let resolved = self.release.document(slug, version).and_then(|doc| resolve(&self.contract, doc, values).ok());
-        resolved.is_none_or(|r| !r.missing.is_empty())
+    /// How many required values are missing. None: the document cannot be checked, so it is not complete.
+    fn missing(&self, slug: &str, version: u32, values: &ContentValues) -> Option<usize> {
+        let resolved = self.release.document(slug, version).and_then(|doc| resolve(&self.contract, doc, values).ok())?;
+        Some(resolved.missing.len())
     }
 
     fn replace_content(
         &self,
         started: &AuditEvent,
         mut meta: DraftMeta,
-        values: ContentValues,
+        (values, link): (ContentValues, Option<ProceedingLink>),
         docx: &[u8],
         manual: bool,
         keep_autosave: bool,
@@ -753,9 +807,10 @@ impl Store {
             return Err(Error::Unavailable);
         }
         let old = std::mem::replace(&mut meta.current, content);
+        let old_link = std::mem::replace(&mut meta.proceeding, link);
         let mut retire = Vec::new();
         if old.manual || keep_autosave {
-            meta.versions.insert(0, VersionRef { revision: meta.revision, saved: Some(meta.updated), content: old });
+            meta.versions.insert(0, VersionRef { revision: meta.revision, saved: Some(meta.updated), proceeding: old_link, content: old });
             while meta.versions.len() > MAX_VERSIONS {
                 if let Some(version) = meta.versions.pop() {
                     retire.push(version.content.file);
@@ -767,7 +822,8 @@ impl Store {
         let previous = std::mem::replace(&mut meta.revision, revision);
         meta.last_person = started.person;
         meta.caption = Caption::of(&values.proceeding);
-        meta.incomplete = self.incomplete(&meta.template_slug, meta.template_version, &values);
+        meta.missing = self.missing(&meta.template_slug, meta.template_version, &values);
+        meta.incomplete = meta.missing != Some(0);
         meta.updated = self.now().max(meta.updated);
         // Enforce all caps before metadata writes; old references remain durable
         // until commit_meta succeeds, including an ambiguous directory sync.
@@ -1048,6 +1104,7 @@ pub(crate) fn document_refused(r: document::Refused) -> Error {
 fn proceeding_summary(meta: &ProceedingMeta) -> ProceedingSummary {
     ProceedingSummary {
         caption: Caption::of(&meta.values),
+        proceeding_type: meta.values.get("proceeding_type").and_then(|v| v.as_str()).map(str::to_owned),
         id: meta.id,
         owner: meta.owner,
         last_person: meta.last_person,

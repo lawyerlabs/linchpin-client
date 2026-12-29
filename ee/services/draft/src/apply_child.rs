@@ -21,7 +21,7 @@ use crate::audit::AuditEvent;
 use crate::docx::{MAX_DOCX_BYTES, check_docx};
 use crate::error::Error;
 use crate::ids::Id;
-use crate::records::ContentValues;
+use crate::records::{ContentValues, ProceedingLink, ValuesFrom};
 use crate::store::{Store, document_refused, embedded_release, recorded_document, resolve};
 
 /// The private first argument. `main` calls [`child_main`] when it sees it, before anything else.
@@ -80,6 +80,7 @@ pub(crate) struct ApplyInput {
 pub struct ApplyJob {
     pub(crate) started: AuditEvent,
     pub(crate) expected: u64,
+    pub(crate) link: Option<ProceedingLink>,
     pub(crate) input: ApplyInput,
     pub(crate) docx: Vec<u8>,
 }
@@ -143,13 +144,14 @@ impl ApplyRunner {
         id: &Id,
         expected: u64,
         values: ContentValues,
+        from: ValuesFrom,
         permit: impl FnOnce() -> Result<T, E>,
         valid: impl FnOnce(&T) -> Result<(), E>,
     ) -> Result<(Applied, T), E> {
         // A panic is the same as a crash for the store: its files are safe at every step.
         let lock = || store.lock().unwrap_or_else(PoisonError::into_inner);
         let _slot = self.slot()?;
-        let mut job = lock().apply_prepare(person, id, expected, values)?;
+        let mut job = lock().apply_prepare(person, id, expected, values, from)?;
         let Rebuilt { docx, disconnected } = match self.rebuild(&mut job) {
             Ok(rebuilt) => rebuilt,
             Err(error) => return Err(lock().apply_finish(job, Err(error)).err().unwrap_or(Error::Unavailable).into()),

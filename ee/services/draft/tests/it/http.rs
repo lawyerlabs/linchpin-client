@@ -246,6 +246,7 @@ fn record_routes(site: &Site, proceeding: &str, draft: &str) -> Vec<(&'static st
             json!({"id": draft, "revision": 2, "proceeding": proceeding_fixture(), "details": details_for(doc), "kept": kept_for(doc)}),
             true,
         ),
+        ("documents/keep-values", json!({"id": draft, "revision": 2, "linked_proceeding": {"id": proceeding, "revision": 1}}), true),
         ("documents/delete", json!({"id": draft}), false),
         ("documents/recover", json!({"id": draft}), false),
         ("proceedings/read", json!({"id": proceeding}), false),
@@ -438,7 +439,7 @@ fn access_lost_at_effect_writes_nothing() {
         .collect();
     changes.push(("documents/recover", json!({"id": deleted_draft})));
     changes.push(("proceedings/recover", json!({"id": deleted_proceeding})));
-    assert_eq!(changes.len(), 8);
+    assert_eq!(changes.len(), 9);
     let records = changes.len();
     changes.extend(owner_routes(&site, OWNER, &proceeding).into_iter().filter(|(path, _)| path.ends_with("create")));
     for (n, (path, body)) in changes.iter().enumerate() {
@@ -1026,4 +1027,51 @@ fn a_source_goes_with_its_link() {
     let all: Vec<Value> = many.iter().map(|url| source(url)).collect();
     site.post(OWNER, "documents/save", save(5, &many, json!(all))).is(422, "refused");
     site.good(OWNER, "documents/save", save(5, &many[..100], json!(all[..100])));
+}
+
+#[test]
+fn a_document_starts_without_a_proceeding_and_gets_one_later() {
+    let site = Site::new();
+    let doc = &site.offered[0];
+    let create = |owner: &str| json!({"owner": owner, "proceeding": null, "template": doc.template.slug, "details": {}, "kept": []});
+    // Without a proceeding, only Auth's answer for the owner protects the create.
+    site.post(PERSON, "documents/create", create(OWNER)).is(403, "not_authorized");
+    let id = text(&site.good(OWNER, "documents/create", create(OWNER))["id"]);
+    let listed = |site: &Site| site.good(OWNER, "documents/list", json!({"owner": OWNER}))["documents"][0].clone();
+    assert_eq!(listed(&site)["linked_proceeding"], Value::Null);
+    assert!(listed(&site)["missing"].as_u64().unwrap() > 0);
+
+    let proceeding = site.proceeding(OWNER);
+    let link = json!({"id": proceeding, "revision": 1});
+    let mut apply = json!({"id": id, "revision": 1, "linked_proceeding": link, "details": {}, "kept": []});
+    // With neither the values nor a proceeding, the document keeps what it has.
+    let own = json!({"id": id, "revision": 1, "details": {}, "kept": []});
+    apply["revision"] = json!(site.good(OWNER, "documents/apply", own)["revision"]);
+    assert_eq!(listed(&site)["linked_proceeding"], Value::Null);
+    let mut both = apply.clone();
+    both["proceeding"] = json!(proceeding_fixture());
+    site.post(OWNER, "documents/apply", both).is(400, "invalid_input");
+    apply["revision"] = json!(site.good(OWNER, "documents/apply", apply.clone())["revision"]);
+    assert_eq!(listed(&site)["linked_proceeding"], json!({"id": proceeding, "revision": 1, "current": 1}));
+
+    site.good(OWNER, "proceedings/save", json!({"id": proceeding, "revision": 1, "values": proceeding_fixture()}));
+    assert_eq!(listed(&site)["linked_proceeding"]["current"], 2);
+    site.post(OWNER, "documents/apply", apply).is(409, "conflict");
+    site.good(OWNER, "documents/keep-values", json!({"id": id, "revision": 3, "linked_proceeding": {"id": proceeding, "revision": 2}}));
+    assert_eq!(listed(&site)["linked_proceeding"], json!({"id": proceeding, "revision": 2, "current": 2}));
+}
+
+#[test]
+fn a_linked_person_cannot_put_a_document_in_the_proceeding_of_another_owner() {
+    let site = Site::new();
+    let (_, draft) = site.draft(OWNER);
+    for owner in [OWNER, OWNER2] {
+        site.world().draft_links.insert((PERSON.to_owned(), owner.to_owned()));
+    }
+    let other = json!({"id": site.proceeding(OWNER2), "revision": 1});
+    let before = site.saved();
+    let apply = json!({"id": draft, "revision": 1, "linked_proceeding": other, "details": {}, "kept": []});
+    site.post(PERSON, "documents/apply", apply).is(404, "not_found");
+    site.post(PERSON, "documents/keep-values", json!({"id": draft, "revision": 1, "linked_proceeding": other})).is(404, "not_found");
+    assert_eq!(site.saved(), before);
 }

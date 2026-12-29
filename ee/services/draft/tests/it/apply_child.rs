@@ -42,12 +42,21 @@ impl Setup {
         ContentValues { proceeding, details: self.current.details.clone(), kept: self.current.kept.clone(), sources: vec![] }
     }
     fn apply(&self, runner: &ApplyRunner) -> Result<u64, Error> {
-        runner.apply(&self.store, &pid(PERSON), &self.id, self.current.summary.revision, self.changed(), || Ok(()), |()| Ok::<_, Error>(())).map(
-            |(applied, ())| {
+        runner
+            .apply(
+                &self.store,
+                &pid(PERSON),
+                &self.id,
+                self.current.summary.revision,
+                self.changed(),
+                ValuesFrom::Request,
+                || Ok(()),
+                |()| Ok::<_, Error>(()),
+            )
+            .map(|(applied, ())| {
                 assert_eq!(applied.disconnected, []);
                 applied.revision
-            },
-        )
+            })
     }
     fn apply_events(&self) -> Vec<AuditResult> {
         let log = self.store.lock().unwrap().audit_log().unwrap();
@@ -294,13 +303,21 @@ fn a_change_during_the_run_wins() {
 fn a_refusal_after_the_child_changes_nothing_and_ends_the_audit_record() {
     let s = Setup::new();
     let apply = |permit: Result<(), Error>, valid: Result<(), Error>| {
-        runner().apply(&s.store, &pid(PERSON), &s.id, s.current.summary.revision, s.changed(), || permit, |()| valid)
+        runner().apply(&s.store, &pid(PERSON), &s.id, s.current.summary.revision, s.changed(), ValuesFrom::Request, || permit, |()| valid)
     };
     assert_eq!(apply(Err(Error::NotFound), Ok(())), Err(Error::NotFound));
     s.assert_unharmed("permit");
     let s = Setup::new();
-    let refused =
-        runner().apply(&s.store, &pid(PERSON), &s.id, s.current.summary.revision, s.changed(), || Ok(()), |()| Err::<(), _>(Error::Conflict));
+    let refused = runner().apply(
+        &s.store,
+        &pid(PERSON),
+        &s.id,
+        s.current.summary.revision,
+        s.changed(),
+        ValuesFrom::Request,
+        || Ok(()),
+        |()| Err::<(), _>(Error::Conflict),
+    );
     assert_eq!(refused, Err(Error::Conflict));
     assert_eq!(s.apply_events(), [AuditResult::Started, AuditResult::Unavailable]);
     s.assert_unharmed("valid");

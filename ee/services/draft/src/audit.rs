@@ -61,7 +61,7 @@ pub enum AuditResult {
     Unconfirmed,
 }
 
-/// Only person, time, action, kind, record id, result and revision. No free text, no
+/// Only person, time, action, kind, record ids, result and revision. No free text, no
 /// names, no file names: the type makes them impossible to pass.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditEvent {
@@ -74,6 +74,9 @@ pub struct AuditEvent {
     /// The revision that an export or a hand-off to Share took.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
+    /// The proceeding that this event links a draft to, or whose change staff did not apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proceeding: Option<Id>,
 }
 
 /// The readable events, and the numbers of the segments that are damaged or unreadable.
