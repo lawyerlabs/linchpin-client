@@ -2,13 +2,13 @@
 
 **Date:** 2026-12-28. **For:** the OCR amendment of [ADR 0020](../../docs/adr/linchpin/0020-local-document-conversion.md#amendment-ocr-engine-2026-12-28).
 
-This is a first comparison on synthetic pages. It does not qualify an engine for release.
+This is a first comparison on synthetic pages, with a later test on [real scans](#real-scans). It does not qualify an engine for release.
 
 ## Method
 
 - Computer: AMD Ryzen 5 5500, 12 threads, Linux x86-64, no graphics card used. Other work ran at the same time, so all times are approximate.
 - Each engine ran without network access.
-- All pages are synthetic images in a PDF without a text layer. The page generators and outputs are not in this repository.
+- Except in [Real scans](#real-scans), all pages are synthetic images in a PDF without a text layer. The page generators and outputs are not in this repository.
 - A "fact" is a name, date, amount, court file number or phone number. It counts only if every character is correct. Spaces are ignored.
 
 | Engine | Parts |
@@ -65,6 +65,26 @@ Rows with every cell correct and in the correct column, engine C:
 - At fax quality, C read `2025-09-11` as `2025-09-1i`, with confidence 0.94. Some correct amounts had a lower confidence. Confidence does not find these errors.
 - A read most cell values, but it does not build tables. Values in one row can be in the wrong order.
 
+## Real scans
+
+Source: the 98 `old_scans` pages of [olmOCR-bench](https://huggingface.co/datasets/allenai/olmOCR-bench) (ODC-BY-1.0), from the Library of Congress. The text checks were verified by people. The scans are not in this repository.
+
+30 pages are typed or printed, 63 are handwritten, and 5 are mixed. We sorted them by eye. The table gives the character errors in the checked passages of the 30 pages: the edit distance to the best match in the output, divided by the length of the passage. Lost text counts as errors.
+
+| Pages | A | C |
+|---|---|---|
+| 18 images with one page | 28.6% | 7.9% |
+| 12 images with two pages | 40.6% | 18.6% |
+| The same 12, cut in half before OCR | Not run | 11.7% |
+
+- **Two pages in one image.** The pages can have different tilts. C then reads one page correctly and the other badly. On one letter, the cut reduced the errors from 67 characters to 1.
+- **Narrow columns.** On three newspaper images, C joined lines from adjacent columns. Most words were correct, but the order was wrong. 6% to 9% of the lines had a confidence below 0.8, so confidence does not show this fault. These three images caused most of the remaining errors of C.
+- **Handwriting.** C passed 0 of 185 `present` checks on the 63 handwritten pages. This is expected, because it does not support handwriting.
+- **Confidence.** On 7 handwritten pages, 75% to 100% of the lines had a confidence below 0.9. On 6 clean typed letters, 4% to 28% did.
+- **Wrong text with high confidence.** C read "be expected?" as "e expected?" with confidence 0.99.
+
+These are historic letters, booklets and newspapers. They do not show the result for modern office documents. Results of the `absent` checks are not given: they expect that page headers are removed, and C ran with `--keep-furniture`.
+
 ## Can `tract` run Indra Tiny?
 
 Not without changes to the models. `tract-onnx` 0.22.7 did not load the published files, which hold compact weights. After the weights were unpacked, one of six models loaded (`orient`). The others stopped at `Resize`, `Gelu` or `Clip`.
@@ -86,4 +106,4 @@ b8606c991c411b4f7c95dbe0b87d4de952bcb1fe418190ddfbc53a5080d17019  rec.onnx
 
 ## Not tested
 
-Real scans, handwriting, French documents, merged cells, tables that continue on a second page, Windows, ARM, and a Rust version of the Indra Tiny steps.
+Modern real scans, French documents, merged cells, tables that continue on a second page, Windows, ARM, and a Rust version of the Indra Tiny steps.
