@@ -78,6 +78,32 @@ fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
     }
 }
 
+fn build_licence(config: &Config) -> Result<Option<router::LicenceState>, String> {
+    use linchpin_app::licence::{HttpLicenceAuthority, load_credential};
+    let Some(lc) = &config.licence else { return Ok(None) };
+    if config.plan.as_ref().is_none_or(|p| p.admission.is_none()) && config.plugins.is_none() {
+        return Err("licence requires plan.admission or plugins to also be configured".to_owned());
+    }
+    if !lc.origin.starts_with("https://") {
+        return Err("licence.origin must be an https:// URL".to_owned());
+    }
+    let is_uuid = lc.deployment_id.len() == 36
+        && lc.deployment_id.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() });
+    if !is_uuid {
+        return Err("licence.deployment_id must be a UUID".to_owned());
+    }
+    let cred = load_credential(&lc.credential_file).map_err(|e| format!("licence credential: {e}"))?;
+    let fingerprint = cred.fingerprint.clone();
+    let authority = HttpLicenceAuthority::new(lc.origin.trim_end_matches('/').to_owned(), lc.deployment_id.clone(), cred);
+    Ok(Some(router::LicenceState { authority: Arc::new(authority), fingerprint }))
+}
+
+fn build_convert(config: &Config) -> Result<Option<linchpin_app::convert::Convert>, String> {
+    let Some(cc) = &config.convert else { return Ok(None) };
+    let module = linchpin_app::share::ModuleFiles::load(&cc.module_dir, "convert").map_err(|e| format!("convert.module_dir: {e}"))?;
+    Ok(Some(linchpin_app::convert::Convert::current(module)))
+}
+
 fn build_assistant(config: &Config) -> Result<Option<std::sync::Arc<linchpin_app::assistant::AssistantState>>, String> {
     let Some(a) = config.assistant.as_ref() else { return Ok(None) };
     if a.mock {
@@ -249,31 +275,11 @@ fn serve() -> ExitCode {
             Err(message) => return fail(&message),
         },
     };
-    let licence = match config.licence {
-        None => None,
-        Some(ref lc) => {
-            if config.plan.as_ref().is_none_or(|p| p.admission.is_none()) && config.plugins.is_none() {
-                return fail("licence requires plan.admission or plugins to also be configured");
-            }
-            if !lc.origin.starts_with("https://") {
-                return fail("licence.origin must be an https:// URL");
-            }
-            let is_uuid = lc.deployment_id.len() == 36
-                && lc.deployment_id.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() });
-            if !is_uuid {
-                return fail("licence.deployment_id must be a UUID");
-            }
-            use linchpin_app::licence::{HttpLicenceAuthority, load_credential};
-            let cred = match load_credential(&lc.credential_file) {
-                Ok(c) => c,
-                Err(e) => return fail(&format!("licence credential: {e}")),
-            };
-            let fingerprint = cred.fingerprint.clone();
-            checks.licence = Some(router::CredentialCheck { checked_at: router::now_secs() });
-            let authority = HttpLicenceAuthority::new(lc.origin.trim_end_matches('/').to_owned(), lc.deployment_id.clone(), cred);
-            Some(Arc::new(router::LicenceState { authority: Arc::new(authority), fingerprint }))
-        }
+    let licence = match build_licence(&config) {
+        Ok(licence) => licence.map(Arc::new),
+        Err(message) => return fail(&message),
     };
+    checks.licence = licence.as_ref().map(|_| router::CredentialCheck { checked_at: router::now_secs() });
     let sign_drafts = sign.as_ref().and_then(|sign| sign.drafts.clone());
     let (sign_firm, sign_mail) = sign
         .as_ref()
@@ -290,6 +296,10 @@ fn serve() -> ExitCode {
     let deployment_id = config.licence.as_ref().map(|l| l.deployment_id.clone());
     let sign_installation_id = config.sign.as_ref().and_then(|sc| sc.installation_id.clone());
     let auth_installation_id = config.auth_installation_id.clone();
+    let convert = match build_convert(&config) {
+        Ok(convert) => convert.map(Arc::new),
+        Err(message) => return fail(&message),
+    };
     let capture = match config.capture.map(linchpin_app::capture::Capture::open).transpose() {
         Ok(capture) => capture,
         Err(e) => return fail(&format!("capture configuration: {e}")),
@@ -322,7 +332,7 @@ fn serve() -> ExitCode {
         assistant,
         plugins,
         draft,
-        convert: config.convert.then(|| Arc::new(linchpin_app::convert::Convert::current())),
+        convert,
     };
 
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime").block_on(async move {

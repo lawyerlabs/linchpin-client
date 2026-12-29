@@ -2,6 +2,8 @@
 (function () {
   /* The same conditions as in shell.css. A phone on its side is low, not narrow. */
   var COMPACT_QUERY = '(max-width: 1100px)';
+  // Below this width, an item with a panel on each side has too little room between them.
+  var CROWDED_QUERY = '(max-width: 1400px)';
   var NARROW_QUERY = '(max-width: 700px), (max-width: 950px) and (max-height: 500px)';
   // Every button of this file. The class is one of the shared looks in shell.css; DESIGN.md says when to use each.
   function makeButton(look, words) {
@@ -15,7 +17,7 @@
   var net = document.getElementById('net');
   var say = function (t) { net.textContent = t; };
   var hasWork = function () {
-    return dirty.size > 0 || !!document.body.dataset.captureBusy || !!document.body.dataset.shareBusy || !!document.body.dataset.signBusy || !!document.body.dataset.busy;
+    return dirty.size > 0 || !!document.body.dataset.captureBusy || !!document.body.dataset.shareBusy || !!document.body.dataset.signBusy || !!document.body.dataset.convertBusy || !!document.body.dataset.busy;
   };
   function guardEdit(event) {
     var form = event.target.closest('form[data-guard]');
@@ -136,6 +138,8 @@
     Request: 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
     Document: 'M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6',
     Files: 'M8 3h8l4 4v12H8zM16 3v4h4M4 7v15h12',
+    Pages: 'M8 3h8l4 4v12H8zM16 3v4h4M4 7v15h12',
+    Text: 'M4 5h16M4 10h16M4 15h16M4 20h9',
     Image: 'M3 5h18v14H3zM3 16l5-5 5 5 3-3 5 5M13.7 9a1.3 1.3 0 1 0 2.6 0 1.3 1.3 0 1 0-2.6 0',
     Sound: 'M4 10v4h4l5 4V6L8 10zM16.5 9a4.5 4.5 0 0 1 0 6',
     Table: 'M4 4h16v16H4zM4 9.5h16M4 15h16M10 4v16',
@@ -265,6 +269,8 @@
       var setters = new Map();
       var preview = grid.querySelector(':scope > .product-preview');
       var bar = preview.querySelector(':scope > .product-taskbar, :scope > .task-head > .product-taskbar');
+      // Most tools wait until a person opens them. These are part of the item, and a narrow window shows them first.
+      var toolsFirst = !!grid.querySelector(':scope > .product-tools[data-starts-open]');
       grid.querySelectorAll(':scope > .product-panel').forEach(function (panel) {
         var heading = panel.querySelector('h2');
         var name = panel.dataset.panelName || heading.textContent;
@@ -361,7 +367,7 @@
         }
         setters.set(panel, setOpen);
         panelSetters.set(panel, setOpen);
-        setOpen(setup && !narrow.matches, false, true);
+        setOpen(setup ? !narrow.matches && !(toolsFirst && matchMedia(CROWDED_QUERY).matches) : toolsFirst, false, true);
         toggle.addEventListener('click', function () { setOpen(panel.hidden, true); });
         opener.addEventListener('click', function () { setOpen(true, true); });
       });
@@ -376,7 +382,7 @@
         if (!tools) { return; }
         // Keep reading and focus order in sync with the visual mobile layout.
         var active = document.activeElement;
-        if (narrow.matches) { grid.insertBefore(tools, preview); }
+        if (narrow.matches && !toolsFirst) { grid.insertBefore(tools, preview); }
         else { grid.insertBefore(tools, preview.nextSibling); }
         if (tools.contains(active) && document.activeElement !== active) { active.focus({preventScroll: true}); }
       }
@@ -563,9 +569,15 @@
       page.querySelector('[data-search-status]').textContent = 'Transcripts could not start. Reload the page to try again.';
     });
   }
+  // The arrow keys move through the pages of Convert. The app module makes the buttons.
+  function convertContext(root) {
+    var pages = root.querySelector('#convert-page-list');
+    if (pages) { previewNavigator(pages); }
+  }
   productTabs(document);
   productPanels(document);
   signContext(document);
+  convertContext(document);
   if (toolStrip) { toolStrip.showItemTools(document); }
   recordTool();
   transcripts(document);
@@ -754,7 +766,7 @@
   if (frame) {
     var session = frame.dataset.sessionTag;
     delete frame.dataset.sessionTag;
-    var paths = new Set(['/app/', '/app/search', '/app/share', '/app/share/sent', '/app/sign', '/app/sign/drafts', '/app/sign/records', '/app/capture', '/app/admin', '/app/settings', '/app/profile']);
+    var paths = new Set(['/app/', '/app/search', '/app/share', '/app/share/sent', '/app/sign', '/app/sign/drafts', '/app/sign/records', '/app/convert', '/app/capture', '/app/admin', '/app/settings', '/app/profile']);
     var retained = new Map();
     var current = location.pathname;
     var switching = false;
@@ -771,6 +783,9 @@
         var input = root.querySelector('#share-files');
         var chosen = input ? Array.from(input.files) : [];
         return !chosen.length ? 'Untitled share' : chosen[0].name + (chosen.length > 1 ? ' and ' + (chosen.length - 1) + ' more' : '');
+      }},
+      '/app/convert': {busy: 'convertBusy', kind: 'conversion', loss: 'Linchpin does not keep the text.', name: function (root) {
+        return root.querySelector('#convert-file-name').textContent || 'Untitled file';
       }}
     };
     // The unfinished item of one app, or null.
@@ -821,7 +836,7 @@
       title.after(section);
     }
     // An upload or a save can finish after the person has moved on.
-    new MutationObserver(showUnfinished).observe(document.body, {attributes: true, attributeFilter: ['data-sign-busy', 'data-share-busy']});
+    new MutationObserver(showUnfinished).observe(document.body, {attributes: true, attributeFilter: ['data-sign-busy', 'data-share-busy', 'data-convert-busy']});
     // New work needs a page load, which clears everything kept in this tab. Name what that is.
     function askBeforeNew(path, lost) {
       var mine = lost.find(function (item) { return item.path === path; });
@@ -861,13 +876,14 @@
       dirty.clear();
       delete document.body.dataset.shareBusy;
       delete document.body.dataset.signBusy;
+      delete document.body.dataset.convertBusy;
       delete document.body.dataset.busy;
       if (endRecording) { endRecording(); }
       main.replaceChildren();
       location.replace(path);
     }
     function editingNonWorkspaceForm() {
-      return current !== '/app/share' && current !== '/app/sign' && Array.from(dirty).some(function (form) { return main.contains(form); });
+      return !KEEPS[current] && Array.from(dirty).some(function (form) { return main.contains(form); });
     }
     function bootFailed(app) {
       var heading = document.createElement('h1');
@@ -909,17 +925,17 @@
         var nextRail = view.querySelector('.app-rail');
         if (!next || !nextRail) { throw new Error('unavailable'); }
         var saved = retained.get(path);
-        var app = {'/app/sign': 'Sign', '/app/share': 'Share'}[path];
+        var app = {'/app/sign': 'Sign', '/app/share': 'Share', '/app/convert': 'Convert'}[path];
         var boot = !saved && app && next.querySelector('script[src="' + path + '/boot.js"]');
         next.querySelectorAll('script').forEach(function (script) { script.remove(); });
-        if (current === '/app/share' || current === '/app/sign') { retained.set(current, main); }
+        if (KEEPS[current]) { retained.set(current, main); }
         else { main.querySelectorAll('form[data-guard]').forEach(function (form) { dirty.delete(form); }); }
         var replacement = saved || document.importNode(next, true);
         localTimes(replacement);
         main.replaceWith(replacement);
         main = replacement;
         retained.delete(path);
-        if (!saved) { productTabs(main); productPanels(main); signContext(main); shareFiles(main); }
+        if (!saved) { productTabs(main); productPanels(main); signContext(main); convertContext(main); shareFiles(main); }
         if (toolStrip) { toolStrip.showItemTools(main); }
         transcripts(main);
         swapped = true;

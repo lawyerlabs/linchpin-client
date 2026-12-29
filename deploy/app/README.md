@@ -348,11 +348,17 @@ the server. Without a `capture` block, staff do not see Record.
 - **Trial data:** startup refuses a `data_dir` with a `capture.sqlite` file from the trial, because it is
   not encrypted. Move it to a safe place first.
 
-## Convert (optional, not finished)
+## Convert (optional)
 
-`"convert": true` turns on the host part of Convert: it changes one typed PDF or Word file to text. There is
-no screen for it yet, so do not turn it on for staff. It keeps no file and needs no folder. Keep about 1.2 GB
-of memory free for it. A proxy in front of the app must accept a body of 32 MB and wait 60 seconds for an answer.
+The `convert` block turns on Convert: a signed-in person changes one typed PDF or Word file to text on this host,
+and sees the text beside the original page. It does not read scans. Without the block, the menu does not show it.
+
+- `module_dir`: `convert.js` and `convert_bg.wasm` from `scripts/build-web-convert-module.sh`. A missing file stops
+  the start.
+
+Convert keeps no file and needs no other folder. Keep about 1.2 GB of memory free for it. The host must be Linux. A
+proxy in front of the app must accept a body of 32 MB, must not write the body to disk, and must wait 60 seconds for
+an answer. The proxy of `deploy/compose` does not do this yet, so do not turn Convert on there.
 
 ## Firm settings without Sign (optional)
 

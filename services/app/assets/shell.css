@@ -173,7 +173,7 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
 .staff-shell:has(.product-grid) { flex-wrap: nowrap; align-content: stretch; }
 .staff-shell main.product-main:has(.product-grid) { padding: 0; }
 /* The taskbar title is the page h1 while the workspace shows; display:none also removes the outer h1 from the accessibility tree. */
-.product-main:has(#share-compose:not([hidden])) > h1, .product-main:has(#sign-workspace:not([hidden])) > h1 { display: none; }
+.product-main:has(:is(#share-compose, #sign-workspace, #convert-app):not([hidden])) > h1 { display: none; }
 .product-panel { background: var(--surface-panel); border: 0; border-radius: var(--radius-panel); padding: 12px 20px; }
 .product-workspace { display: flex; flex-direction: column; }
 .product-panel-heading h2 { margin: 0; font-size: var(--type-body-size); font-weight: 600; }
@@ -599,3 +599,26 @@ ol.setup-steps .setup-step > summary::before { counter-increment: step; content:
   #draft-canvas { min-height: 75dvh; }
 }
 #sign-lifecycle { white-space: pre-line; }
+
+/* Convert (ADR 0020). The text panel is wider than the others: people read a page of text in it. */
+#convert-pdf > .product-grid:has(> .product-tools:not([hidden])) { --tools-width: minmax(16rem, min(25rem, 32vw)); }
+/* The rows of the list are short, so the original page gets the room. */
+#convert-pdf > .product-grid:has(> .product-workspace:not([hidden])) { --workspace-width: 14rem; }
+#convert-start .product-preview-content { max-width: 48rem; }
+#convert-start .sign-drop-zone { min-height: 14rem; }
+#convert-start progress { width: 100%; margin-block: 16px; accent-color: var(--accent-strong); }
+/* With a file chosen, the zone shrinks to a strip so the file can still be replaced. */
+#convert-choose:has(#convert-file:not([hidden])) .sign-drop-zone { min-height: 0; padding: 8px; }
+#convert-start h2:focus, #convert-problem:focus { outline: none; }
+/* The text of a document, as the file has it. It is never run as HTML. */
+.document-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+#convert-word-text { max-width: 80ch; padding: 24px 32px; border-radius: var(--radius-surface); background: var(--surface-page); }
+#convert-original { overflow-x: auto; }
+#convert-show-original { display: none; }
+#convert-text { margin-top: 12px; }
+/* On a phone the text comes first, below the header. The original page takes its place when the person closes the text. */
+@media (max-width: 700px), (max-width: 950px) and (max-height: 500px) {
+  #convert-show-original { display: inline-flex; }
+  #convert-pdf:has(.product-tools:not([hidden])) :is(#convert-original, #convert-no-picture, #convert-zoom, #convert-smaller, #convert-larger) { display: none; }
+  #convert-pdf:has(.product-tools:not([hidden])) .product-preview { flex: none; min-height: 0; }
+}

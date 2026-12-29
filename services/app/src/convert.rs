@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::process::{ExitCode, Stdio};
 use std::time::Duration;
 
+use crate::share::ModuleFiles;
 use axum::body::Bytes;
 use doc_convert::{Conversion, ConvertError, Kind, Options};
 use rustix::process::{DumpableBehavior, Resource, Rlimit, set_dumpable_behavior, setrlimit};
@@ -128,6 +129,8 @@ pub struct Converted {
 
 /// Runs the children. The service has one, because it counts them.
 pub struct Convert {
+    /// The browser module of the workspace.
+    pub module: ModuleFiles,
     program: PathBuf,
     limits: Limits,
     files: Semaphore,
@@ -142,14 +145,14 @@ pub struct Place<'a> {
 impl Convert {
     /// This binary with the fixed limits. The link names the running program, also after an update
     /// replaced its file.
-    pub fn current() -> Self {
-        Self::new("/proc/self/exe".into(), Limits::default())
+    pub fn current(module: ModuleFiles) -> Self {
+        Self::new("/proc/self/exe".into(), Limits::default(), module)
     }
 
     /// `program` is an absolute path.
-    pub fn new(program: PathBuf, limits: Limits) -> Self {
+    pub fn new(program: PathBuf, limits: Limits, module: ModuleFiles) -> Self {
         let (files, children) = (Semaphore::new(limits.files), Semaphore::new(limits.children));
-        Self { program, limits, files, children }
+        Self { module, program, limits, files, children }
     }
 
     /// Take a place before the upload is read, so that waiting uploads use no memory.

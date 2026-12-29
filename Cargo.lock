@@ -4836,6 +4836,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "linchpin-app-convert-module"
+version = "0.21.0"
+dependencies = [
+ "js-sys",
+ "linchpin-pdf-pages",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "linchpin-app-share-module"
 version = "0.21.0"
 dependencies = [
@@ -4855,8 +4868,8 @@ name = "linchpin-app-sign-module"
 version = "0.21.0"
 dependencies = [
  "base64 0.23.1",
- "craft-pdf",
  "js-sys",
+ "linchpin-pdf-pages",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -5087,6 +5100,17 @@ dependencies = [
  "linchpin-mcp-client",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "linchpin-pdf-pages"
+version = "0.21.0"
+dependencies = [
+ "craft-pdf",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

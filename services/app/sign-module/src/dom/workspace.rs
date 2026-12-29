@@ -1,5 +1,5 @@
 //! Same-origin draft and deliberate-send workflow. All document data stays in memory here.
-use super::{Open, Page, Recipient, SigningOrder, by, listen, listen_key, worker_open, worker_reset};
+use super::{MAX_PDF_BYTES, Open, Page, Recipient, SigningOrder, WORKER, by, listen, listen_key};
 use crate::flow::Flow;
 use crate::package::{PackageDraft, Recipient as PackageRecipient, SigningOrder as PackageOrder};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -222,7 +222,7 @@ impl Workspace {
         self.default_message.borrow_mut().clear();
         self.page.signed_out.set(true);
         self.page.render_gen.set(self.page.render_gen.get().wrapping_add(1));
-        worker_reset();
+        WORKER.reset();
         self.page.workspace.set_hidden(true);
         self.page.viewer.set_hidden(true);
         self.page.clear_thumbnail();
@@ -479,7 +479,7 @@ impl Workspace {
         // Any default fetch started before this clear must not fill the replaced form.
         self.draft_gen.set(self.draft_gen.get().wrapping_add(1));
         self.page.render_gen.set(self.page.render_gen.get().wrapping_add(1));
-        worker_reset();
+        WORKER.reset();
         *self.page.open.borrow_mut() = None;
         *self.page.kept.borrow_mut() = None;
         *self.page.state.borrow_mut() = super::State::new();
@@ -561,7 +561,7 @@ impl Workspace {
         let bytes = std::sync::Arc::new(bytes);
         let open_generation = self.page.render_gen.get().wrapping_add(1);
         self.page.render_gen.set(open_generation);
-        let opened = worker_open(js_sys::Uint8Array::from(bytes.as_slice())).await;
+        let opened = WORKER.open(js_sys::Uint8Array::from(bytes.as_slice()), MAX_PDF_BYTES).await;
         if self.page.render_gen.get() != open_generation {
             self.busy(false);
             return;
@@ -570,14 +570,14 @@ impl Workspace {
             return self.open_failed("The saved PDF could not be opened.");
         };
         let Ok(draft) = PackageDraft::from_json(stored.package, &bytes, pages) else {
-            worker_reset();
+            WORKER.reset();
             return self.open_failed("The saved package does not match its PDF or is invalid.");
         };
         let Ok(saved_package) = draft
             .snapshot(&bytes, pages)
             .and_then(|snapshot| serde_json::to_value(snapshot).map_err(|_| crate::package::PackageError::InvalidStoredPackage))
         else {
-            worker_reset();
+            WORKER.reset();
             return self.open_failed("The saved package could not be read.");
         };
         *self.saved_package.borrow_mut() = Some(saved_package);

@@ -1,0 +1,26 @@
+[package]
+name = "linchpin-app-convert-module"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Linchpin Convert browser module: one file to text, beside its original pages"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3.106"
+linchpin-pdf-pages = { path = "../../../crates/pdf-pages" }
+wasm-bindgen = "0.2.129"
+wasm-bindgen-futures = "0.4.79"
+web-sys = { version = "0.3.106", features = ["AbortController", "AbortSignal", "Blob", "BlobPropertyBag", "Clipboard", "CssStyleDeclaration", "DataTransfer", "Document", "DocumentFragment", "DomRect", "DomStringMap", "DomTokenList", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "Headers", "HtmlAnchorElement", "HtmlButtonElement", "HtmlCanvasElement", "HtmlDialogElement", "HtmlElement", "HtmlInputElement", "HtmlTemplateElement", "Navigator", "Node", "NodeList", "Request", "RequestCache", "RequestCredentials", "RequestInit", "RequestRedirect", "Response", "Url", "Window"] }
+
+[lints]
+workspace = true
