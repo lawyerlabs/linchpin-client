@@ -3,6 +3,7 @@ name: Staff pilot
 # Builds the pilot staff image for Intel/AMD and ARM, and the download that a law firm unzips.
 # Every run installs the download in real containers. A pull request or a merge to dev stops there.
 # The run on dev finds code changes elsewhere in the repository that break this image.
+# While a release pull request from dev is open, its run tests the same commit. The run on dev then stops.
 #
 # Publishing needs a `staff-v*-pilot.*` tag on main, the repository variable STAFF_PILOT_RELEASES set to
 # `enabled`, and approval in the `staff-pilot` environment. The GitHub release stays a draft.
@@ -25,7 +26,37 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  once:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      duplicate: ${{ steps.find.outputs.duplicate }}
+    steps:
+      - name: Look for the run of a release pull request on this commit
+        id: find
+        # A tag and a pull request never stop here. Without a clear answer, this run continues.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # GitHub starts the two runs some seconds apart.
+          for _ in 1 2 3 4 5 6; do
+            sleep 10
+            url="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/staff-pilot.yml/runs?event=pull_request&head_sha=$GITHUB_SHA" \
+              --jq "[.workflow_runs[] | select(.head_repository.full_name == \"$GITHUB_REPOSITORY\" and .head_branch == \"dev\"
+                and .conclusion != \"cancelled\")][0].html_url // \"\"")" || url=""
+            if [[ "$url" == https://* ]]; then
+              echo "The release pull request tests this commit: $url" | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "duplicate=true" >> "$GITHUB_OUTPUT"
+              break
+            fi
+          done
+
   editor:
+    needs: once
+    if: needs.once.outputs.duplicate != 'true'
     # The Draft editor, from the commit in deploy/compose/draft-editor.rev. The same files serve both images.
     runs-on: ubuntu-24.04
     timeout-minutes: 90
