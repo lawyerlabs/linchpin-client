@@ -217,10 +217,14 @@ async fn selecting_a_sample_replaces_scope_and_authorizes_only_the_visible_excer
         ("share-v2-note", "/draft", "revised schedule"),
         ("sign-v1-p1", "/redact", "8 October"),
     ];
+    let mut previous_sample = "agreement-v1-p2";
     for (i, (id, command, marker)) in scopes.into_iter().enumerate() {
         let select = fields(&page, "new", "").replace("agreement-v1-p2", id);
         let old = fields(&page, "send", "old");
+        let old_source = fields(&page, "view-1", "").replace("agreement-v1-p2", previous_sample);
         page = ask(&app, PANEL, &select, 200).await;
+        ask(&app, HOME, &old_source, 410).await;
+        previous_sample = id;
         assert!(page.contains(marker));
         assert!(!page.contains("30 days [1]"));
         ask(&app, SEND, &old.replace("agreement-v1-p2", id), 410).await;
@@ -228,6 +232,13 @@ async fn selecting_a_sample_replaces_scope_and_authorizes_only_the_visible_excer
         ask(&app, SEND, &send.replace(id, "unapproved"), 400).await;
         ask(&app, SEND, &send, 200).await;
         page = wait(&app, "Answer ready").await;
+        let passage = if matches!(command, "/compare" | "/research") { "view-2" } else { "view-1" };
+        let source = fields(&page, passage, "").replace("agreement-v1-p2", id);
+        let preview = ask(&app, HOME, &source, 200).await;
+        assert!(preview.contains(marker) && !preview.contains("name=\"question\""), "{id}");
+        let denied = ask(&app, HOME, &source.replace(id, "unapproved"), 400).await;
+        assert!(!denied.contains(marker), "{id}");
+        ask(&app, HOME, &source.replace(passage, "view-3"), 400).await;
         if command == "/compare" {
             assert!(page.contains("#passage-2"));
             let table = page.split_once("Compare original wording").unwrap().1.split_once("</table>").unwrap().0;
