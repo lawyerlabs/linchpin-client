@@ -146,12 +146,11 @@
     Fields: 'm4 20 2-6L17 3l4 4L10 18zM14 6l4 4',
     Plugins: 'M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3',
     Review: 'M9 5h9v16H6V5h3m0-2h6v4H9zM9 14l2 2 4-4',
-    'Shared details': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
-    Details: 'M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6',
+    Case: 'M3 6h6l2 2.5h10V19H3z',
+    'To finish': 'M10 6h11M10 12h11M10 18h11M3 6l1.5 1.5L7 5M3 12l1.5 1.5L7 11M3 18h3',
     Versions: 'M12 7v5l3 2M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5',
     Outline: 'M4 6h16M8 12h12M12 18h8',
     Research: 'M10 4a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM14.5 14.5 20 20',
-    'Ask Assistant': 'M4 4h16v12H10l-6 5z',
     'Share setup': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1'
   };
   function drawIcon(glyph) {

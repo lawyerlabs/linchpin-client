@@ -20,7 +20,8 @@ let failed = false;      // the editor cannot run
 let dirty = false;       // the editor has changes that it did not give to this page
 let pending = null;      // text from the editor that the server did not confirm
 let unsure = false;      // the server can have the pending text
-let unapplied = false;   // the side panels have changes that are not in the document
+let unapplied = false;   // the fields of the document have changes that are not in it
+let caseEdited = false;  // the Case tab has changes that are not saved
 let conflict = false;
 let locked = false;
 let working = '';           // the words for the work in progress
@@ -47,15 +48,24 @@ function show() {
   else if (unsaved()) { words = problem ? 'Not saved. ' + problem : 'Not saved'; }
   else if (savedAt) { words = 'Saved ' + savedAt.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}); }
   if (words && !readOnly) { setText(byId('draft-state'), words); }
-  byId('draft-unapplied').hidden = !unapplied || readOnly;
+  // Save case also puts the other fields in, so only one of these shows.
+  if (!readOnly) {
+    byId('draft-case-unsaved').hidden = !caseEdited;
+    byId('draft-unapplied').hidden = !unapplied || caseEdited;
+  }
+  byId('draft-changed').hidden = caseEdited || readOnly || !byId('draft-changed').firstElementChild;
+  // A new case always has its buttons.
+  root.querySelectorAll('[data-draft-case-save]').forEach((place) => { place.hidden = !caseEdited && fields.elements.case_id.value !== ''; });
   byId('draft-conflict').hidden = !conflict;
   const stop = busy || conflict || locked;
-  for (const [name, off] of [['draft-save', stop || !opened], ['draft-apply', stop || !(opened || failed)], ['draft-discard', stop], ['draft-copy', busy], ['draft-newer', busy]]) {
+  for (const [name, off] of [['draft-save', stop || !opened], ['draft-apply', stop || !(opened || failed)], ['draft-copy', busy], ['draft-newer', busy]]) {
     if (byId(name)) { byId(name).disabled = off; }
   }
-  root.querySelectorAll('[data-draft-restore], [data-draft-export]').forEach((button) => { button.disabled = stop; });
+  root.querySelectorAll('[data-draft-restore], [data-draft-export], [data-draft-discard]').forEach((button) => { button.disabled = stop; });
+  // These change the document, so they need the text of the editor first.
+  root.querySelectorAll('[data-draft-case]').forEach((button) => { button.disabled = stop || (['save', 'use', 'keep'].includes(button.dataset.draftCase) && !(opened || failed)); });
   // shell.js asks before the page closes or updates while this is set.
-  if (!readOnly && (unsaved() || unapplied || conflict || busy)) { document.body.dataset.busy = 'draft'; } else { delete document.body.dataset.busy; }
+  if (!readOnly && (unsaved() || unapplied || caseEdited || conflict || busy)) { document.body.dataset.busy = 'draft'; } else { delete document.body.dataset.busy; }
 }
 
 function setText(node, words) { if (node.textContent !== words) { node.textContent = words; } }
@@ -105,7 +115,7 @@ function lock() {
 // A different person signed in, so this tab must not show or keep the document.
 function leave() {
   pending = null;
-  dirty = unapplied = conflict = false;
+  dirty = unapplied = caseEdited = conflict = false;
   delete document.body.dataset.busy;
   root.remove();
   location.replace('/app/');
@@ -369,25 +379,46 @@ async function insertCitation(button) {
 
 // ── documents ────────────────────────────────────────────────────────────────
 
+// The server draws the panels again. Each group stays open or closed as the person left it.
+function setPart(place, html) {
+  const open = new Map(Array.from(place.querySelectorAll('.setup-step'), (step) => [step.id, step.open]));
+  place.innerHTML = html;
+  place.querySelectorAll('.setup-step').forEach((step) => {
+    if (open.has(step.id) && !step.querySelector('[aria-invalid], [autofocus]')) { step.open = open.get(step.id); }
+  });
+  localTimes(place);
+}
+
 function setPanels(reply) {
-  byId('draft-shared').innerHTML = reply.shared;
-  byId('draft-details').innerHTML = reply.details;
-  const focus = fields.querySelector('[autofocus]');
+  if (reply.case !== undefined) { setPart(byId('draft-case'), reply.case); }
+  if (reply.case_fields && byId('draft-case-fields')) { setPart(byId('draft-case-fields'), reply.case_fields); }
+  if (reply.changed !== undefined) { byId('draft-changed').innerHTML = reply.changed; localTimes(byId('draft-changed')); }
+  if (reply.details !== undefined) { setPart(byId('draft-details'), reply.details); }
+  const focus = fields.querySelector('#draft-case [autofocus], #draft-details [autofocus]');
   if (focus) { focus.focus(); }
+  show();
+}
+
+// The same words as shell.js gives the times that come with the page.
+function localTimes(place) {
+  place.querySelectorAll('time[data-local]').forEach((time) => {
+    time.textContent = new Date(time.dateTime).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'});
+    time.removeAttribute('data-local');
+  });
 }
 
 // Shows the newest saved revision. The caller saves first: this replaces the open text.
 async function openDocument() {
   const reply = await call('open', {id, version, read_only: readOnly});
+  unapplied = caseEdited = false;
   setPanels(reply);
   setSources(reply.sources);
   setVersions(reply.versions);
-  root.querySelector('.product-taskbar h1').textContent = reply.title;
-  byId('draft-incomplete').hidden = !reply.incomplete;
+  setText(byId('draft-case-name'), reply.case_name);
+  setCase(reply.proceeding);
   setRevision(reply.revision);
   fileName = reply.name;
   savedAt = new Date(reply.updated);
-  unapplied = false;
   if (ready) {
     const bytes = decode(reply.docx);
     canvas.dispatchEvent(new CustomEvent('wordcraft:open', {detail: {name: fileName + '.docx', bytes: bytes.buffer}}));
@@ -402,6 +433,17 @@ function setVersions(list) {
   if (!list || list === versionList) { return; }
   versionList = list;
   byId('draft-versions').innerHTML = list;
+  localTimes(byId('draft-versions'));
+}
+
+// A new document from this page goes in the same case.
+function setCase(id) {
+  fields.elements.linked.value = id ? 'yes' : '';
+  const form = byId('draft-new');
+  let field = form.elements.proceeding;
+  if (!id) { if (field) { field.remove(); } return; }
+  if (!field) { field = document.createElement('input'); field.type = 'hidden'; field.name = 'proceeding'; form.append(field); }
+  field.value = id;
 }
 
 function setSources(html) { if (byId('draft-sources').innerHTML !== html) { byId('draft-sources').innerHTML = html; } }
@@ -456,8 +498,14 @@ function fieldValues(step) {
 
 // The open text and the panels wait while the server changes the document.
 function hold(on) {
-  ['draft-shared', 'draft-details', 'draft-canvas'].forEach((name) => { byId(name).inert = on; });
+  ['draft-case', 'draft-details', 'draft-canvas'].forEach((name) => { byId(name).inert = on; });
   if (on && document.activeElement) { document.activeElement.blur(); }
+}
+
+// Shows the cases whose name or number has these words.
+function findCase(text) {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  byId('draft-cases').querySelectorAll('li').forEach((row) => { row.hidden = !words.every((word) => row.textContent.toLowerCase().includes(word)); });
 }
 
 // Opens the revision that the server made. Text that a person typed during that time stays here.
@@ -466,25 +514,67 @@ async function openChanged() {
   await openDocument();
 }
 
-async function apply() {
+// Puts the fields into the saved document: its own fields (`apply`), and also a case (`use_case` with
+// the ID and the revision, or `save_case`).
+async function change(name, extra) {
   await save('manual');
-  // Changes that a person makes in a panel during Apply would be lost, so the panels wait.
+  // Changes that a person makes in a panel during this would be lost, so the panels wait.
   const values = fieldValues('refresh');
+  for (const [key, value] of Object.entries(extra || {})) { values.set(key, value); }
   hold(true);
   try {
-    const {check} = await call('apply', values);
+    const {check} = await call(name, values);
     // The server changed the document, so the warning stays if the editor cannot open it now.
     addChecks(check);
     await openChanged();
     message('');
   } catch (fault) {
     if (fault.code === 'conflict') { conflict = true; }
-    if (fault.code === 'values') { showProblem(fault.reply); }
+    if (fault.code === 'case_conflict' && name === 'use_case') { await readCase(); }
+    if (fault.code === 'values') { showProblem(fault.reply); } else if (fault.reply && fault.reply.case_fields) { setPanels(fault.reply); }
     throw fault;
   } finally {
     hold(false);
     if (!byId('draft-check').hidden) { byId('draft-check').focus(); }
   }
+}
+
+// The buttons of the Case tab and of the messages about the case.
+function caseClick(button) {
+  const {draftCase: action, id: chosen, revision: at} = button.dataset;
+  if (action === 'save') { caseEdited = true; run('Saving the case…', () => change('save_case')); }
+  else if (action === 'use') { run('Applying…', () => change('use_case', {use_id: chosen, use_revision: at})); }
+  else if (action === 'cancel') { run('Updating…', discard); }
+  else if (action === 'keep') {
+    run('Updating…', async () => {
+      await save('manual');
+      await call('keep', {id, revision, linked_proceeding: {id: chosen, revision: Number(at)}});
+      byId('draft-changed').replaceChildren();
+      canvas.focus();
+    });
+  } else {
+    run('Updating…', async () => {
+      caseEdited = false;
+      setPanels(await call('case', fieldValues(action)));
+      const first = byId('draft-case').querySelector('input:not([type=hidden]), .workspace-item, button');
+      if (first) { first.focus(); }
+    });
+  }
+}
+
+// Shows the case as it is now. The other fields stay as the person left them.
+async function readCase() {
+  const reply = await call('open', {id, version: null, read_only: false});
+  if (reply.revision !== revision) { conflict = true; return; }
+  setPanels({case: reply.case, changed: reply.changed});
+}
+
+// Shows the saved values again. The text in the editor stays.
+async function discard() {
+  const reply = await call('open', {id, version: null, read_only: false});
+  if (reply.revision !== revision) { conflict = true; throw new Fault('conflict'); }
+  unapplied = caseEdited = false;
+  setPanels(reply);
 }
 
 // The paragraphs that kept an old value. A later Apply does not find them again, so they stay on the
@@ -502,19 +592,32 @@ function addChecks(html) {
 // Opens the panel with the wrong value and goes to the field.
 function showProblem(reply) {
   setPanels(reply);
-  const group = fields.querySelector('[data-product-tabs="' + reply.panel + '"]');
+  goToField(reply.panel, reply.field);
+}
+
+function goToField(panel, name) {
+  const group = fields.querySelector('[data-product-tabs="' + panel + '"]');
+  const side = panel === 'draft-tools' ? '.tool-strip' : '.product-strip';
   if (group.hidden) {
-    const opener = fields.querySelector('.product-panel-open[aria-controls="' + reply.panel + '-body"]');
+    const opener = [fields.querySelector('.product-panel-open[aria-controls="' + panel + '-body"]'),
+      root.ownerDocument.querySelector(side + ' .strip-button[aria-controls="' + panel + '-body"]')].find((node) => node && node.getClientRects().length);
     if (opener) { opener.click(); }
   }
-  const tab = byId(reply.panel + '-view-0-tab');
+  const tab = byId(panel + '-view-0-tab');
   if (tab) { tab.click(); }
-  const field = byId(reply.field);
-  if (field) { field.focus(); }
+  let field = byId(name);
+  // Without a case, the first thing to do is to choose one.
+  if (!field && panel === 'draft-workspace') { field = byId('draft-case'); }
+  if (!field) { return; }
+  const step = field.closest('.setup-step');
+  if (step) { step.open = true; }
+  if (!field.matches('input, select, textarea')) { field = field.querySelector('input:not([type=hidden]), select, textarea, button') || field; }
+  field.focus();
+  field.scrollIntoView({block: 'nearest'});
 }
 
 async function restore(number) {
-  if (unapplied) { throw new Fault('unapplied', 'Apply or undo the changes to the details first. Then restore the version.'); }
+  if (unapplied || caseEdited) { throw new Fault('unapplied', 'Apply or discard your changes in the panels first. Then restore the version.'); }
   await save('manual');
   hold(true);
   try {
@@ -603,21 +706,15 @@ function exportClick(format) {
 
 function on(name, job) { if (byId(name)) { byId(name).addEventListener('click', job); } }
 on('draft-save', () => run('Saving…', () => save('manual')));
-on('draft-apply', () => run('Applying…', apply));
+on('draft-apply', () => run('Applying…', () => change('apply')));
 on('draft-unlock', unlock);
 on('draft-checked', () => {
   byId('draft-check-list').replaceChildren();
   byId('draft-check').hidden = true;
   showText('.product-preview');
 });
-on('draft-discard', () => run('Updating…', async () => {
-  const reply = await call('open', {id, version: null, read_only: false});
-  if (reply.revision !== revision) { conflict = true; throw new Fault('conflict'); }
-  setPanels(reply);
-  unapplied = false;
-}));
 on('draft-newer', () => {
-  dirty = unapplied = conflict = false;
+  dirty = unapplied = caseEdited = conflict = false;
   pending = null;
   show();
   byId('draft-reopen').submit();
@@ -626,7 +723,7 @@ on('draft-copy', () => run('Saving…', async () => {
   if (dirty) { pending = await editorFile('file.save', '.docx'); }
   if (pending === null) { throw new Fault('empty', 'There is no changed text to save. Open the newer version.'); }
   const reply = await call('copy', {id, revision, docx: await encode(pending), sources});
-  dirty = unapplied = conflict = false;
+  dirty = unapplied = caseEdited = conflict = false;
   pending = null;
   working = '';
   show();
@@ -652,11 +749,21 @@ if (byId('draft-research')) {
 }
 
 root.addEventListener('click', (event) => {
-  const button = event.target.closest('[data-draft-export], [data-draft-restore]');
+  const button = event.target.closest('[data-draft-export], [data-draft-restore], [data-draft-case], [data-draft-discard], [data-draft-go], [form="draft-other"], [form="draft-new"]');
   if (!button) { return; }
+  if (button.hasAttribute('form') && !button.dataset.draftExport) {
+    // Another document. The text of this one is saved first.
+    if (!unsaved() || conflict || readOnly) { return; }
+    event.preventDefault();
+    run('Saving…', () => save('manual')).then(() => { if (!unsaved()) { byId(button.getAttribute('form')).requestSubmit(button); } });
+    return;
+  }
   // Without the editor script, this button sends the plain download form.
   event.preventDefault();
-  if (button.dataset.draftRestore) { run('Restoring…', () => restore(Number(button.dataset.draftRestore))); }
+  if (button.dataset.draftCase) { caseClick(button); }
+  else if (button.dataset.draftGo) { goToField(button.dataset.draftGo.startsWith('f-p.') ? 'draft-workspace' : 'draft-tools', button.dataset.draftGo); }
+  else if (button.hasAttribute('data-draft-discard')) { run('Updating…', discard); }
+  else if (button.dataset.draftRestore) { run('Restoring…', () => restore(Number(button.dataset.draftRestore))); }
   else {
     button.closest('details').open = false;
     exportClick(button.dataset.draftExport);
@@ -664,24 +771,34 @@ root.addEventListener('click', (event) => {
 });
 
 if (!readOnly) {
-  const changed = () => { unapplied = true; show(); };
-  fields.addEventListener('input', (event) => { if (!inEditor(event) && !inResearch(event)) { changed(); } });
-  const update = (step, focus) => {
-    changed();
+  // The search and the lawyer from Settings are not values of the case.
+  const changed = (target) => {
+    if (target.closest('#draft-case')) { if (target.matches('[name^="p."], [name="do"]')) { caseEdited = true; } } else { unapplied = true; }
+    show();
+  };
+  fields.addEventListener('input', (event) => {
+    if (inEditor(event) || inResearch(event)) { return; }
+    if (event.target.id === 'draft-case-find') { findCase(event.target.value); return; }
+    changed(event.target);
+  });
+  const update = (step, focus, target) => {
+    changed(target);
     run('Updating…', async () => {
       const body = fieldValues(step);
       body.set('focus', focus);
-      setPanels(await call('panels', body));
+      const reply = await call('panels', body);
+      setPanels(reply);
+      if (reply.message) { message(reply.message); }
     });
   };
   fields.addEventListener('change', (event) => {
-    if (event.target.matches('[data-refresh]')) { update('refresh', event.target.name); }
+    if (event.target.matches('[data-refresh]')) { update('refresh', event.target.name, event.target); }
   });
   fields.addEventListener('submit', (event) => {
     event.preventDefault();
     const button = event.submitter;
     // Enter in a field uses the first button of the form. It must not move the focus.
-    if (button && button.name === 'do' && !button.classList.contains('visually-hidden')) { update(button.value, ''); }
+    if (button && button.name === 'do' && !button.classList.contains('visually-hidden')) { update(button.value, '', button); }
   });
   setInterval(() => {
     if (unsaved() && !conflict && !locked && !working) { run('Saving…', () => save('autosave')); }
