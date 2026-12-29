@@ -93,7 +93,7 @@ async fn record_is_a_tool_on_the_right_of_every_page() {
         let (_, tools) = page.split_once("</main>").unwrap();
         assert!(tools.contains("data-consent") && tools.contains("data-record"));
         assert!(tools.contains("class=\"tool-strip\""));
-        assert!(tools.contains("aria-label=\"Open tools\""), "the control has only an icon, so it needs a name");
+        assert_eq!(tools.split_once("class=\"tool-strip\"").unwrap().1.matches("<button").count(), 1, "one tool has one control");
     }
     assert!(!disabled.contains("data-record"), "Record shows only where it works");
     let (main, _) = capture.split_once("</main>").unwrap();

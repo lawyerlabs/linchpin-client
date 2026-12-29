@@ -77,13 +77,24 @@ textarea { width: 100%; min-height: 6rem; }
 .staff-shell :is(input, select, canvas, img, fieldset, .sign-overlay) { min-width: 0; max-width: 100%; }
 /* The rail is open (names, and the active app's places) or closed (icons with short names). */
 .app-rail { flex: 0 0 var(--size-rail-width); display: flex; flex-direction: column; gap: 8px; padding: 8px 4px; background: var(--surface-canvas); position: sticky; top: 0; align-self: flex-start; height: 100dvh; overflow-y: auto; }
-.app-rail[data-rail="open"] { flex-basis: 15rem; padding: 8px; }
+.app-rail[data-rail="open"] { flex-basis: var(--rail-edge); padding: 8px; }
 .rail-head { display: flex; align-items: center; gap: 8px; min-height: var(--size-button); }
 .app-rail .brand { display: block; flex: none; width: var(--size-rail-button); height: var(--size-rail-button); }
 .app-rail ul { display: flex; flex-direction: column; flex-wrap: nowrap; gap: 4px; }
 .app-rail :is(a, .rail-toggle) { display: flex; align-items: center; gap: 12px; width: 100%; min-height: var(--size-button); padding: 4px 8px; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--text-muted); text-align: start; }
-/* The control is an icon beside the logo. Only the phone bar shows its name. */
+/* The control is a handle halfway down the edge of the rail, so that nobody takes it for the control of a panel. It lies
+   mostly outside the rail, off the names. It is fixed, so the rail can scroll without it. Only the phone bar shows its name. */
 .app-rail .rail-toggle { flex: none; justify-content: center; width: var(--size-button); margin-inline-start: auto; padding: 0; }
+.app-rail { --rail-edge: var(--size-rail-width); z-index: 3; }
+.app-rail[data-rail="open"] { --rail-edge: 15rem; }
+@media not ((max-width: 700px) or ((max-width: 950px) and (max-height: 500px))) {
+ .app-rail .rail-head .rail-toggle { position: fixed; top: calc(50dvh - 24px); inset-inline-start: calc(var(--rail-edge) - 2px); width: 16px; height: 48px; min-height: 0; padding: 0; justify-content: center; border-color: var(--line-control-edge); border-radius: 8px; background: var(--surface-page); }
+ .app-rail .rail-head .rail-toggle:hover { background: var(--state-hover); }
+ .app-rail .rail-head .rail-toggle svg { width: 14px; height: 14px; stroke-width: 2.2; }
+ /* The place to press is wider than the handle: 24 px, or 44 px for a finger. */
+ .app-rail .rail-toggle::after { content: ""; position: absolute; inset: 0 -5px; }
+}
+@media (pointer: coarse) { .app-rail .rail-toggle::after { inset-inline: -20px -8px; } }
 .app-rail .rail-toggle .rail-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .app-rail :is(a, .rail-toggle):hover { background: var(--state-hover); }
 .app-rail a[aria-current="page"] { background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
@@ -104,8 +115,8 @@ textarea { width: 100%; min-height: 6rem; }
 .app-rail[data-rail="closed"] li nav ul a { min-height: 1.75rem; }
 @media (max-width: 700px), (max-width: 950px) and (max-height: 500px) { .app-rail[data-rail="closed"] li nav { display: none; } }
 .app-rail[data-rail="closed"] .rail-head { flex-direction: column; }
-.app-rail[data-rail="closed"] .rail-toggle { margin-inline-start: 0; }
 .app-rail[data-rail="closed"] :is(a, .rail-toggle) { flex-direction: column; justify-content: center; gap: 2px; padding: 4px 0; font-size: var(--type-caption-size); text-align: center; }
+.app-rail[data-rail="closed"] .rail-toggle { margin-inline-start: 0; }
 .app-rail[data-rail="closed"] .rail-active { background: var(--state-selected); color: var(--text-on-selected); }
 /* The firm name is too long for the closed rail. It stays in the accessibility tree. */
 .app-rail[data-rail="closed"] .firm-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -224,8 +235,6 @@ html:has(.product-taskbar) { scroll-padding-top: 7.5rem; }
 /* The icon strips. A closed left panel leaves one in its place; the right strip is always there. */
 .product-strip, .tool-strip { display: flex; flex-direction: column; gap: 4px; padding: 8px 4px; background: var(--surface-canvas); position: sticky; top: 0; height: 100dvh; overflow-y: auto; }
 .tool-strip { flex: 0 0 var(--size-rail-width); align-self: flex-start; }
-/* The open panel has the close control. The space stays, so that the icons do not move. */
-.strip-toggle-off { visibility: hidden; }
 .tool-strip ul { display: contents; }
 .tool-strip li { list-style: none; }
 .strip-item-tools { display: flex; flex-direction: column; gap: 4px; }
@@ -242,7 +251,7 @@ html:has(.product-taskbar) { scroll-padding-top: 7.5rem; }
 /* Only a phone has these buttons: elsewhere a closed panel leaves its icon strip. */
 .product-taskbar .product-panel-open, .product-taskbar-panels, .short-name { display: none; }
 @media (max-width: 700px), (max-width: 950px) and (max-height: 500px) {
- .product-strip, .tool-strip :is(.strip-toggle, .strip-item-tools) { display: none; }
+ .product-strip, .tool-strip .strip-item-tools { display: none; }
  /* The app-wide tools are the last place in the bottom bar. */
  .tool-strip { position: fixed; z-index: 5; inset: auto 20vw 0 auto; width: 20vw; height: auto; padding: 4px; border: 0; background: none; }
  .tool-strip:not(:has(li)) { display: none; }

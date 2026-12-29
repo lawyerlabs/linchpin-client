@@ -11,9 +11,10 @@ use super::{AppState, Shell, exact_origin, gate, html_escape, missing, navigatio
 use crate::plugins::{PluginExchange, Upstream};
 use crate::share::{ForwardError, Method, Reply};
 use axum::{
-    Form, Router,
+    Form, Json, Router,
     extract::{DefaultBodyLimit, Path, RawQuery, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
+    response::IntoResponse,
     routing::get,
 };
 use linchpin_plugin_contract::{
@@ -23,7 +24,10 @@ use linchpin_plugin_contract::{
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 const HOME: &str = "/app/plugins";
 const SERVICE: &str = "/staff/v1/plugins";
@@ -37,7 +41,10 @@ pub(super) const MAX_TEXT: usize = 4096;
 const FORM_LIMIT: usize = 256 * 1024;
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route(HOME, get(list)).route("/app/plugins/{package}", get(open).post(submit).layer(DefaultBodyLimit::max(FORM_LIMIT)))
+    Router::new()
+        .route(HOME, get(list))
+        .route("/app/plugins/api/apps", get(apps))
+        .route("/app/plugins/{package}", get(open).post(submit).layer(DefaultBodyLimit::max(FORM_LIMIT)))
 }
 
 // ── request guard ────────────────────────────────────────────────────────────
@@ -200,17 +207,27 @@ pub(super) struct View {
 
 /// The Tools section of Sign or Share that opens the plugins of that app. It is empty if there are no
 /// staff plugin pages. The app does not ask the plugin service here, so a plugin fault cannot delay or
-/// break Sign or Share. `noreferrer` keeps the open page's address from the plugin page, and the new
+/// break Sign or Share. The section stays hidden until the shell script learns from [`apps`] that this person
+/// has a plugin for `app`. `noreferrer` keeps the open page's address from the plugin page, and the new
 /// tab keeps unfinished work.
 pub(super) fn tools_entry(shell: &Shell, app: &str, name: &str) -> String {
     if !shell.plugins {
         return String::new();
     }
     format!(
-        "<details data-product-tab><summary>Plugins</summary>\
+        "<details data-product-tab data-plugin-app=\"{app}\"><summary>Plugins</summary>\
          <p><a href=\"{HOME}?app={app}\" target=\"_blank\" rel=\"noopener noreferrer\">Plugins for {name} (opens in a new tab)</a></p>\
          <p>Linchpin sends nothing from this page to a plugin.</p></details>"
     )
+}
+
+/// The apps that the plugins of this person declare. The shell script asks after the page opens. Any fault is a
+/// refusal, and then Sign and Share show no plugins; the Plugins page says why.
+async fn apps(State(s): State<AppState>, headers: HeaderMap) -> Page {
+    let staff = Staff::open(&s, headers, false).await?;
+    let usable = staff.client.usable().await.map_err(|why| staff.unread(why))?;
+    let apps: BTreeSet<String> = usable.into_iter().flat_map(|entry| entry.apps).collect();
+    Ok(([(header::CACHE_CONTROL, "no-store"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")], Json(apps)).into_response())
 }
 
 /// Lists the plugins that this person can use. `?app=sign` and `?app=share` keep only the plugins whose
@@ -230,7 +247,13 @@ async fn list(State(s): State<AppState>, RawQuery(query): RawQuery, headers: Hea
         .collect::<String>();
     let place = app.map_or(String::new(), |(_, name)| format!(" for {name}"));
     let mut body = if rows.is_empty() {
-        let next = if staff.admin { "Give yourself access in Manage plugins." } else { "Ask your administrator for access." };
+        let next = if let (Some((_, name)), false) = (app, usable.is_empty()) {
+            &format!("The plugins that you can use do not work in {name}.")
+        } else if staff.admin {
+            "Give yourself access in Manage plugins."
+        } else {
+            "Ask your administrator for access."
+        };
         empty(&format!("You cannot use any plugins{place} yet. {next}"))
     } else {
         format!("<ul class=\"settings-list\">{rows}</ul>")

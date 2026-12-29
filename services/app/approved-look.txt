@@ -9,11 +9,11 @@ b36cde9a9dd886b8 Draft
 12473c343bf54231 Home, search and recordings
 98b5540c75fd5631 Lists
 db43827642ef73c1 Messages
-b8dfc08cf59ff3fd Page frame
+339eaaeca098c5f1 Page frame
 d96a946325b499d0 Plain elements
 b352d6da06996152 Plugin values
 a7831801213a1e1f Question dialog
 e1f3e984ad0299e9 Rows in a panel
 64c33db0955f217f Status labels
-2bd5a3989bed59ea Tool strip
-588a009388c858ab Workspace panels
+9fc3a75fb4688296 Tool strip
+a28b871f785c552a Workspace panels
