@@ -35,8 +35,9 @@ COPY --from=rust-build /out/staff-share-module/ /opt/linchpin/staff-share-module
 COPY --from=rust-build /out/staff-sign-module/ /opt/linchpin/staff-sign-module/
 COPY --from=rust-build /out/staff-convert-module/ /opt/linchpin/staff-convert-module/
 COPY --from=draft-editor / /opt/linchpin/draft-editor/
-# The guided setup and its earlier backups use these two names.
-RUN ln -s staff-share-module /opt/linchpin/share && ln -s staff-sign-module /opt/linchpin/sign
+# The guided setup and its earlier backups use these names.
+RUN ln -s staff-share-module /opt/linchpin/share && ln -s staff-sign-module /opt/linchpin/sign \
+    && ln -s staff-convert-module /opt/linchpin/convert
 USER 10001:10001
 ENTRYPOINT ["/opt/linchpin/bin/linchpin-app"]
 

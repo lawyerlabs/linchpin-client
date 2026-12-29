@@ -145,6 +145,21 @@ and it shows no message. Add the Share device first.
 5. Give the deployment ID to Linchpin. Linchpin adds the firm to the signing
    service. Until then, `/app/sign` opens but cannot send.
 
+## Use Convert
+
+Convert changes one typed PDF or Word file to text. It is in the menu for each person who can sign in. It does not
+read scans or pictures. The file and the text stay on this computer and in the browser, and Linchpin does not keep them.
+
+Keep about 1.2 GB of memory free for it.
+
+To turn it off:
+
+1. In `data/app-config/app.json`, change the value of `convert` to `null`.
+2. Start the app again: `docker compose restart app`.
+
+A later setup or update keeps this choice. To turn it on again, remove `convert` from the file, run
+`docker compose run --rm init`, then restart the app.
+
 ## Use External Plugins and Draft
 
 The plugin service and Draft run in the stack, but nobody can use them until an

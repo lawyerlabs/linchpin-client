@@ -289,6 +289,18 @@ class EmailSettingTests(unittest.TestCase):
         self.configure()
         self.assertEqual(json.loads(app_config.read_text()), custom)
 
+    def test_convert_is_on_in_new_and_earlier_stacks_and_stays_off_when_turned_off(self):
+        app_config = desktop_setup.APP / "app.json"
+        self.configure(email="disabled")
+        created = json.loads(app_config.read_text())
+        self.assertEqual(created["convert"], {"module_dir": "/opt/linchpin/convert"})
+        app_config.write_text(json.dumps({key: value for key, value in created.items() if key != "convert"}))
+        self.configure()
+        self.assertEqual(json.loads(app_config.read_text()), created)
+        app_config.write_text(json.dumps({**created, "convert": None}))
+        self.configure()
+        self.assertIsNone(json.loads(app_config.read_text())["convert"])
+
 
 class EnrolTests(unittest.TestCase):
     def test_the_request_does_not_use_the_name_of_python_that_cloudflare_refuses(self):
