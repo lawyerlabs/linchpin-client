@@ -13,5 +13,5 @@ Without a `finance` part in the settings, nothing changes for a firm.
 
 ## Not done
 
-- The `finance` image in the signed release, the setup of a firm and the backup.
+- The signed package of Finance, its installation at a firm and the backup. Finance is a separate download and not a part of the signed release.
 - A Finance licence. The licensing service must first know the module.

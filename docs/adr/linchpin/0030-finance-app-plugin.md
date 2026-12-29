@@ -54,5 +54,7 @@ connection: sign-in, access, licence and the way to the pages.
 ## Consequences
 
 - The staff application trusts the Finance service to make safe pages at the same
-  address as the other pages. Only the signed release of Linchpin has that service.
-- The signed firm release needs a `finance` image. That is a separate change.
+  address as the other pages. Only a package that Linchpin signs can supply that
+  service.
+- Finance is a separate signed download. The signed firm release has no `finance`
+  image. The package format and its installer are separate changes.
