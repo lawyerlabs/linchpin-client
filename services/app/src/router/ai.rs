@@ -1,0 +1,106 @@
+use super::{AppState, HeaderMap, Response, Secret, Shell, State, StatusCode, admin_gate, html_escape, navigation, page, session_tag};
+use crate::assistant::{AssistantMode, chat_grant};
+
+use super::{
+    exact_origin, single_header_is,
+    ui::{Button, Message},
+};
+use crate::assistant::TestResult;
+use axum::{
+    body::Bytes,
+    http::{Uri, header},
+};
+
+pub(super) async fn settings(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    render(s, headers, false).await
+}
+
+pub(super) async fn test(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> Response {
+    if !exact_origin(&headers, &s.expected_hostname) {
+        return super::admin_only();
+    }
+    if !single_header_is(&headers, header::CONTENT_TYPE, "application/x-www-form-urlencoded") || !body.is_empty() || uri.query().is_some() {
+        return super::bare(StatusCode::BAD_REQUEST, "AI", "<h1>Invalid model test request</h1>");
+    }
+    render(s, headers, true).await
+}
+
+async fn render(s: AppState, headers: HeaderMap, run: bool) -> Response {
+    let (token, user) = match admin_gate(&s, &headers).await {
+        Ok(identity) => identity,
+        Err(response) => return *response,
+    };
+    let mut notice = String::new();
+    let mut code = StatusCode::OK;
+    let status = match s.assistant.as_ref().map(|a| &a.mode) {
+        None | Some(AssistantMode::Disabled) => "<p>No AI model is configured on this server.</p>".to_owned(),
+        Some(AssistantMode::Mock) => "<p>Test mode. Answers are samples. No model is used.</p>".to_owned(),
+        Some(AssistantMode::Loopback { model, .. }) => match chat_grant(&s, Secret::from_string(token.clone())).await {
+            None => "<p>Linchpin cannot check your plan now. Try again later.</p>".to_owned(),
+            Some(false) => "<p>Your plan does not include the Assistant.</p>".to_owned(),
+            Some(true) => {
+                let name = html_escape(model);
+                let mut details = format!("<p>{name}</p><p>Local model configured.</p>");
+                if let Some(state) = s.assistant.clone().filter(|a| a.test.is_some()) {
+                    if run {
+                        let session = Secret::from_string(token.clone());
+                        let outcome = state.test_model(session, user.clone()).await;
+                        let (current, actor) = match admin_gate(&s, &headers).await {
+                            Ok(identity) => identity,
+                            Err(response) => return *response,
+                        };
+                        if actor != user || current != token {
+                            return super::admin_only();
+                        }
+                        match chat_grant(&s, Secret::from_string(current)).await {
+                            Some(true) => {}
+                            Some(false) => return super::admin_only(),
+                            None => {
+                                return super::bare(
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    "AI",
+                                    "<h1>AI unavailable</h1><p>Cannot check your plan. Try again later.</p>",
+                                );
+                            }
+                        }
+                        let (result, message) = feedback(outcome);
+                        code = result;
+                        notice = message.focused().to_string();
+                    } else {
+                        details.push_str("<p>Not tested on this page</p>");
+                    }
+                    let button = Button::main(&format!("Test model {name}")).submit();
+                    details.push_str(&format!(
+                        r#"<form method="post" action="/app/admin/ai/test">{button}</form><p>The test checks permission and sends fixed text. It does not measure answer quality.</p>"#
+                    ));
+                } else {
+                    details.push_str("<p>Not tested on this page</p><p>The AI management credential is not configured.</p>");
+                }
+                details
+            }
+        },
+    };
+    if run && notice.is_empty() {
+        code = StatusCode::FORBIDDEN;
+        notice = Message::bad("Test not allowed.").focused().to_string();
+    }
+    let main = format!(
+        "<h1>AI</h1>{notice}<h2>Local model</h2>{status}<p>Cloud AI connections are not available in this app. No AI activity record is available.</p>"
+    );
+    let shell = Shell::read(&s).await.signed_in(&token);
+    navigation(page(code, "AI", "/app/admin/ai", &shell, &main), &headers, &session_tag(&token))
+}
+
+fn feedback(result: TestResult) -> (StatusCode, Message) {
+    use TestResult::*;
+    match result {
+        Answered => (StatusCode::OK, Message::good("The model answered.")),
+        Busy => (StatusCode::CONFLICT, Message::warn("A test is already running.")),
+        Denied => (StatusCode::FORBIDDEN, Message::bad("Test not allowed.")),
+        Retry => (StatusCode::SERVICE_UNAVAILABLE, Message::bad("Cannot authorize the test. Try again in 5 minutes.")),
+        Unreachable => (StatusCode::BAD_GATEWAY, Message::bad("The model is not reachable.")),
+        Timeout => (StatusCode::GATEWAY_TIMEOUT, Message::bad("The model did not answer in time.")),
+        Invalid => (StatusCode::BAD_GATEWAY, Message::bad("The answer was not valid.")),
+        TooLarge => (StatusCode::BAD_GATEWAY, Message::bad("The answer was too large.")),
+    }
+}

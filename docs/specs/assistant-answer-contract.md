@@ -57,7 +57,7 @@ through a PR that the frontend owner reviews.
   "workflow_version": 1,
   "preflight_token": "opaque, single purpose",
   "policy_revision": "p12",
-  "model_label": "glimmer-multi (firm server)",
+  "model_label": "sample-model",
   "processing_host_label": "Firm processing host",
   "limits": {"max_sources": 10, "max_question_chars": 8000},
   "sources": [

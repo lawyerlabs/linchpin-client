@@ -13,3 +13,5 @@ pub mod request;
 pub use answer::{Answer, Answerer, Citation, RunError, Support};
 pub use provider::{ChatProvider, ProviderError, ProviderErrorKind, ProviderMessage};
 pub use request::{AnswerRequest, MAX_QUESTION_CHARS, MAX_SOURCES, Source};
+mod skill;
+pub use skill::Skill;

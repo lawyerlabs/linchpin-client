@@ -277,8 +277,12 @@ fn shell() -> Shell {
     shell
 }
 
-const SCREENS: [(&str, &str); 9] = [
+mod chat;
+
+const SCREENS: [(&str, &str); 11] = [
     ("parts", "All parts"),
+    ("chat", "Chat walkthrough"),
+    ("chat-draft", "Assistant in Draft"),
     ("sign", "Sign workspace"),
     ("share", "Share workspace"),
     ("convert", "Convert: choose a file"),
@@ -310,6 +314,9 @@ fn screen(name: &str) -> Option<Response> {
         "sign" => ("sign", SIGN_WORKSPACE.replace("id=\"sign-workspace\" hidden", "id=\"sign-workspace\"")),
         "share" => ("share", share_compose("https://share.example.invalid", "").replace("id=\"share-compose\" hidden", "id=\"share-compose\"")),
         "convert" | "convert-waiting" | "convert-problem" | "convert-pdf" | "convert-word" => ("convert", super::convert::example(name)),
+        "chat" | "chat-first" | "chat-cited" | "chat-draft" | "chat-wait" | "chat-stop" | "chat-blocked" | "chat-preview" => {
+            ("chat", chat::example(name))
+        }
         "plugin" => ("/app/admin/plugins", super::plugins::example()),
         _ => return None,
     };
