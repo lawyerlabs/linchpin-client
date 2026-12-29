@@ -14,3 +14,6 @@ python3 make_fixtures.py
 - `scan.png` — a flat 64×64 grey PNG. It has no text layer, so it exercises
   the image-input paths: unsupported without `--ocr`, and the missing-model
   reason with `--ocr` and no model files configured.
+- `ledger.png` — a synthetic scan of a rent ledger, for the test that needs the
+  OCR files. It is `page_ledger.png` of `doc-convert` in
+  `lawyerlabs/linchpin-libs`, made by `make_indra_fixtures.py` there.
