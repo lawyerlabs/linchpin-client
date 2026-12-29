@@ -386,6 +386,21 @@ class ShareAndSignTests(unittest.TestCase):
         self.plugins()
         self.assertEqual({path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}, files)
 
+    def test_setup_installs_the_draft_package_of_the_image(self):
+        shipped, installed = (Path(self._tmp.name) / name for name in ("shipped", "installed"))
+        shipped.mkdir()
+        installed.mkdir()
+        self.patch("SHIPPED_PACKAGE", shipped)
+        self.patch("DRAFT_PACKAGE", installed)
+        (installed / "manifest.json").write_text("by hand")
+        self.plugins()
+        self.assertEqual((installed / "manifest.json").read_text(), "by hand")
+        for name in ("manifest.json", "manifest.sig"):
+            (shipped / name).write_text(f"new {name}")
+        self.plugins()
+        self.assertEqual({path.name: path.read_text() for path in installed.iterdir()},
+                         {"manifest.json": "new manifest.json", "manifest.sig": "new manifest.sig"})
+
     def test_the_vault_key_is_apart_from_the_plugin_data(self):
         self.assertTrue(self.plugins()["vault_key_file"].startswith("/instance/vault-key/"))
 

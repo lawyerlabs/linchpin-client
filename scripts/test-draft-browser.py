@@ -8,7 +8,7 @@ Chromium and openssl. Build the programs first:
     cargo test -p linchpin-app -p linchpin-draft-service --test it --no-run
     cargo build -p linchpin-draft-service
 
---app-tests is the "it" test program of linchpin-app. --editor-dir is the bundle of linchpinDocs
+--app-tests is the "it" test program of linchpin-app. --editor-dir is the bundle of linchpin-draft
 (docs/operations/dev-images.md). This is browser automation, not a check by a person.
 
 Each part has its own app, browser and document, so one run shows every part that fails. --only
@@ -543,7 +543,7 @@ def looks(desk, size):
         editor_ready(page)
         page.wait_for_timeout(1500)
         desk.fits(page, f"editor {name}")
-        opener = page.get_by_role("button", name="Document details" if size[0] < 700 else "Versions", exact=True)
+        opener = page.get_by_role("button", name="Details" if size[0] < 700 else "Versions", exact=True)
         expect(opener).to_be_visible()
         box = page.locator("#wordcraft_canvas").bounding_box()
         assert box["width"] >= 300 and box["height"] >= 300, f"editor {name}: the document area is {box}"
@@ -1072,7 +1072,8 @@ def locks(desk):
         page.keyboard.press("Control+a")
         page.keyboard.type(new)
         page.wait_for_timeout(500)
-        page.mouse.click(box["x"] + 722, box["y"] + 498)  # Replace All
+        # Replace All. The dialog is in the middle of the canvas.
+        page.mouse.click(box["x"] + box["width"] / 2 + 142, box["y"] + box["height"] / 2 + 46)
         page.wait_for_timeout(1500)
         desk.shot(page, f"replace-{old.lower()}")
         page.keyboard.press("Escape")
