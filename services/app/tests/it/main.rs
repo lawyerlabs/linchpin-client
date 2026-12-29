@@ -1504,7 +1504,7 @@ async fn share_page_composes_ids_only_when_configured() {
     assert!(!body.contains(">Add files</button>"));
     assert!(at("share-copy-link") < at("share-qr") && at("share-qr") < at("share-password-row"));
     assert!(body.contains("<option value=\"3600\">1 hour</option><option value=\"86400\">1 day</option><option value=\"604800\" selected>7 days</option><option value=\"2592000\">30 days</option>"));
-    assert!(body.contains("<meta name=\"theme-color\" content=\"#f3f5f8\">"));
+    assert!(body.contains("<meta name=\"theme-color\" content=\"#f4f6f8\">"));
     assert!(body.contains("<meta name=\"theme-color\" content=\"#14181d\" media=\"(prefers-color-scheme: dark)\">"));
     assert!(body.contains("You haven't copied the link. It can't be shown again. Leave anyway?"));
     assert!(at("share-leave") < at("share-leave-yes") && at("share-leave-yes") < at("share-leave-no"));

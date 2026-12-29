@@ -26,6 +26,16 @@ values, and a test keeps them equal. Auth, the Share recipient page and the AI c
 a colour value in a page, a style rule or a script. The paper of a document and the fields on it are the exception:
 they stay light in dark mode, because the document is light.
 
+The brand colours are those of the logo and the Linchpin website. The owner chose them for all surfaces on 2026-12-28.
+
+| Brand colour | Value | Use in the app |
+| --- | --- | --- |
+| Navy | `#1a3a5c` | The main action, the selected tab, and the text of a selected row |
+| Blue | `#0e5a96` | Links, icons, information and the focus ring |
+| Orange | `#e08a1e` | The logo only. It is too light for text on white (2.7:1) |
+
+On a dark ground, navy and blue do not show. There, both become the lighter blue `#8dbfe8`.
+
 | Role | Tokens | Use |
 | --- | --- | --- |
 | Ground | `--surface-canvas` | The rail, the tool strip, and the area behind a document |
