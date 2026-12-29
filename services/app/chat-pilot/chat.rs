@@ -82,6 +82,7 @@ type Key = (String, String);
 struct Store {
     threads: Arc<Mutex<HashMap<Key, Thread>>>,
     archive: Option<Archive>,
+    archive_slot: Arc<tokio::sync::Semaphore>,
     models: Arc<Vec<Arc<AssistantState>>>,
 }
 impl Store {
@@ -218,7 +219,12 @@ pub(super) fn routes(state: &AppState) -> Router<AppState> {
             local_models(default, &config)
         })
         .unwrap_or_default();
-    let store = Store { threads: Arc::default(), archive: Archive::configured(), models: Arc::new(models) };
+    let store = Store {
+        threads: Arc::default(),
+        archive: Archive::configured(),
+        archive_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+        models: Arc::new(models),
+    };
     Router::new()
         .route(HOME, get(open_home).post(change))
         .route(PANEL, get(open).post(change))
@@ -348,12 +354,15 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, form: Option<Send
         }
         let thread = all.get_mut(&key).ok_or(Code::GONE)?;
         let before = thread.id.clone();
-        if let Some(input) = &form
-            && (matches!(input.action.as_str(), "save" | "copies") || Action::is_management(&input.action))
-            && store.archive.is_none()
-        {
-            return Err(Code::FORBIDDEN);
-        }
+        // Reserve before changing the thread. A dropped HTTP request cannot reorder database writes.
+        let slot = if form.as_ref().is_some_and(|input| matches!(input.action.as_str(), "save" | "copies") || Action::is_management(&input.action)) {
+            if store.archive.is_none() {
+                return Err(Code::FORBIDDEN);
+            }
+            Some(store.archive_slot.clone().try_acquire_owned().map_err(|_| Code::TOO_MANY_REQUESTS)?)
+        } else {
+            None
+        };
         let mut private = None;
         let work = if let Some(input) = form { thread.apply(input, &mut private, &store.models)? } else { None };
         if private.is_some() {
@@ -365,7 +374,7 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, form: Option<Send
             if private.is_none() { thread.render(&store.models, store.archive.as_ref(), "") } else { String::new() },
             work,
             reset,
-            private.map(|op| {
+            private.zip(slot).map(|op| {
                 (op, thread.nonce.clone(), format!(r#"{}<input type="hidden" name="source" value="{}">"#, thread.controls(), thread.sample.id))
             }),
         ))
@@ -393,11 +402,15 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, form: Option<Send
             );
         }
     };
-    if let Some((op, nonce, controls)) = private {
+    if let Some(((op, permit), nonce, controls)) = private {
         let Some(db) = store.archive.clone() else { return Code::FORBIDDEN.into_response() };
         let firm = s.auth_installation_id.clone();
         let owner = key.1.clone();
-        let result = tokio::task::spawn_blocking(move || db.perform(&firm, &owner, op, &controls)).await;
+        let result = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            db.perform(&firm, &owner, op, &controls)
+        })
+        .await;
         if authorize(&s, &headers).await.as_ref() != Ok(&key) {
             store.discard(&key, &id);
             return Code::FORBIDDEN.into_response();
