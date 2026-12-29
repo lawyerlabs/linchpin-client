@@ -215,7 +215,23 @@ fn config(port: u16, tls: SmtpTls, password: Option<&Path>) -> SmtpConfig {
 fn password_file(dir: &tempfile::TempDir, content: &str) -> PathBuf {
     let path = dir.path().join("smtp-password");
     std::fs::write(&path, content).unwrap();
+    #[cfg(unix)]
+    set_mode(&path, 0o600);
+    #[cfg(windows)]
+    restrict(&path);
     path
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(windows)]
+fn restrict(path: &Path) {
+    use craft_platform::owner_only;
+    owner_only::restrict_to_owner(path, &owner_only::current_user_sid().unwrap()).unwrap();
 }
 
 fn send(stub: &Stub, tls: SmtpTls, password: Option<&Path>, message: &str) -> (Result<(), MailError>, Received) {
@@ -389,6 +405,33 @@ fn password_file_must_exist_and_hold_a_value() {
     }
 }
 
+/// A file that another account can use, or that stands in for another file,
+/// is refused before any credential is read.
+#[cfg(unix)]
+#[test]
+fn password_file_that_is_not_private_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let pw = password_file(&dir, "s3cret\n");
+    let refused = |path: &Path| {
+        let err = MailDelivery::Smtp(config(587, SmtpTls::Starttls, Some(path))).transport(SHORT).err();
+        assert_eq!(err, Some(MailConfigError::PasswordFile), "{path:?}");
+    };
+    for mode in [0o640, 0o604, 0o620, 0o602] {
+        set_mode(&pw, mode);
+        refused(&pw);
+    }
+    set_mode(&pw, 0o400);
+    assert!(MailDelivery::Smtp(config(587, SmtpTls::Starttls, Some(&pw))).transport(SHORT).is_ok());
+
+    let link = dir.path().join("symlink");
+    std::os::unix::fs::symlink(&pw, &link).unwrap();
+    refused(&link);
+    let hard = dir.path().join("hardlink");
+    std::fs::hard_link(&pw, &hard).unwrap();
+    refused(&hard);
+    refused(dir.path());
+}
+
 #[test]
 fn settings_refuse_unsafe_shapes() {
     let base = config(587, SmtpTls::Starttls, None);
@@ -416,4 +459,92 @@ fn secrets_stay_out_of_debug_and_errors() {
     // An inline password field is not part of the schema.
     let inline = r#"{"smtp":{"host":"h","port":1,"tls":"starttls","from":"a@b.c","password":"x"}}"#;
     assert!(serde_json::from_str::<MailDelivery>(inline).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn each_message_uses_the_setting_as_it_is_then() {
+    use crate::{FirmMail, MailSource};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mail.json");
+    let write = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        set_mode(&path, 0o600);
+    };
+    let server = |stub: &Stub, password: &str| {
+        let file = dir.path().join(password);
+        std::fs::write(&file, password).unwrap();
+        set_mode(&file, 0o600);
+        serde_json::json!({ "smtp": { "host": "127.0.0.1", "port": stub.port, "tls": "plain", "from": FROM, "username": "sign", "password_file": file } })
+            .to_string()
+    };
+    let plain = || stub(Script { tls: SmtpTls::Plain, offer_starttls: false, ..Script::default() });
+    let (first, second) = (plain(), plain());
+    let mail = FirmMail::auth(MailSource::File(path.clone()));
+
+    write("\"disabled\"");
+    assert!(!mail.is_on());
+    assert_eq!(mail.deliver(TO, MESSAGE), Err(MailError::Failed));
+
+    let wait = Duration::from_secs(10);
+    write(&server(&first, "earlier"));
+    assert!(mail.is_on());
+    assert_eq!(mail.deliver(TO, MESSAGE), Ok(()));
+    let earlier = first.done.recv_timeout(wait).unwrap();
+    write(&server(&second, "changed"));
+    assert_eq!(mail.deliver(TO, MESSAGE), Ok(()));
+    let changed = second.done.recv_timeout(wait).unwrap();
+    assert!(earlier.complete && changed.complete);
+    assert_ne!(earlier.auth, changed.auth);
+
+    // An unsafe setting stops mail. The last good server is not used.
+    let last = plain();
+    write(&server(&last, "last"));
+    set_mode(&path, 0o644);
+    assert!(!mail.is_on());
+    assert_eq!(mail.deliver(TO, MESSAGE), Err(MailError::Failed));
+    set_mode(&path, 0o600);
+    set_mode(&dir.path().join("last"), 0o644);
+    assert!(!mail.is_on());
+    assert_eq!(mail.deliver(TO, MESSAGE), Err(MailError::Failed));
+    assert!(last.done.try_recv().is_err(), "no connection was made");
+}
+
+#[test]
+fn a_server_from_the_browser_is_never_this_host_or_its_link() {
+    for refused in [
+        "127.0.0.1",
+        "127.9.9.9",
+        "0.0.0.0",
+        "0.1.2.3",
+        "169.254.169.254",
+        "224.0.0.1",
+        "255.255.255.255",
+        "::",
+        "::1",
+        "::127.0.0.1",
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.169.254",
+        "fe80::1",
+        "ff02::1",
+    ] {
+        assert!(!reachable_from_the_browser(refused.parse().unwrap()), "{refused}");
+    }
+    for accepted in ["10.0.0.5", "172.16.0.5", "192.168.1.5", "203.0.113.5", "fd00::5", "2001:db8::5", "::ffff:10.0.0.5"] {
+        assert!(reachable_from_the_browser(accepted.parse().unwrap()), "{accepted}");
+    }
+}
+
+#[test]
+fn a_refused_address_gets_no_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // The name and the address of this host, as a person can enter them.
+    for host in ["localhost", "127.0.0.1"] {
+        let entered = SmtpConfig { host: host.into(), port, tls: SmtpTls::Implicit, username: None, password_file: None, from: FROM.into() };
+        let transport = SmtpTransport::entered(&entered, None, SHORT, crate::MAX_MESSAGE_BYTES).unwrap();
+        assert_eq!(transport.deliver(TO, "Subject: x\n\nx\n"), Err(MailError::Failed));
+    }
+    assert_eq!(listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
 }

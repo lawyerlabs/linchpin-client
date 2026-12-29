@@ -1,7 +1,7 @@
-"""Guided Docker Desktop setup. Run it with `docker compose run --rm init`.
+"""Guided setup. Run it with `docker compose run --rm init`.
 
 It connects the Tailscale devices, asks for the settings, prepares the
-Docker-owned volumes, reuses the offline Auth bootstrap, sets up Share and
+data folders, reuses the offline Auth bootstrap, sets up Share and
 prints the first administrator's link. A repeated run continues, adds Share or
 Sign, or adds or changes the mail settings.
 """
@@ -24,13 +24,25 @@ import urllib.request
 import uuid
 
 AUTH = Path("/instance/config")
+# The mail setting of the firm. Auth and the app read the same files at the same path.
+MAIL = Path("/instance/mail")
 APP = Path("/instance/app")
 APP_STATE = Path("/instance/app-state")
 STATE = Path("/instance/state")
 SETUP = Path("/instance/setup")
 SHARE = Path("/instance/share")
 SHARE_STATE = Path("/instance/share-state")
-UID = 10001
+PLUGINS = Path("/instance/plugins")
+PLUGINS_STATE = Path("/instance/plugins-state")
+DRAFT = Path("/instance/draft")
+# A plugin backend reads the folder with its name, and its proxy the folder with "-tls". Both are parts of the
+# plugin configuration, so a backup has them. LegalX is optional: compose.legalx.yaml adds it to the stack.
+CANLII, LEGALX = "canlii", "legalx"
+# The services write to these. Setup only makes them private.
+SERVICE_FOLDERS = tuple(Path("/instance") / name for name in ("plugins-vault-key", "draft-state", "draft-package"))
+# The signed Draft package of this image, and the folder where the plugin service reads it.
+SHIPPED_PACKAGE, DRAFT_PACKAGE = Path("/opt/linchpin/draft-package"), Path("/instance/draft-package")
+UID, GID = (int(os.environ.get(name, 10001)) for name in ("RUN_UID", "RUN_GID"))
 TAILNET_SOCKET = "/run/linchpin-tailscale/tailscaled.sock"
 SHARE_TAILNET_SOCKET = "/run/linchpin-share-tailscale/tailscaled.sock"
 AUTH_SERVER = "/opt/linchpin/bin/auth-server"
@@ -38,6 +50,8 @@ SHARE_SERVER = "/opt/linchpin/bin/share-server"
 # Tailscale passes connections for any port of the staff device to 127.0.0.1. Nothing may
 # listen there, so that Tailscale Serve, which names the device, is the only way in.
 LOOPBACK = "127.0.0.2"
+# Seconds between two "Still waiting" messages.
+WAIT_NOTICE = 30
 AUTH_ORIGIN = f"https://{LOOPBACK}:8443"
 
 
@@ -55,11 +69,11 @@ def openssl(directory, *arguments):
     subprocess.run(["openssl", *arguments], cwd=directory, check=True, stderr=subprocess.PIPE)
 
 
-def sign_certificate(directory, name, days):
-    """Make NAME-key.pem and NAME-cert.pem for a loopback listener, from the CA in this directory."""
+def sign_certificate(directory, name, days, host=None):
+    """Make NAME-key.pem and NAME-cert.pem for a loopback listener or a host, from the CA in this directory."""
     openssl(directory, "req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN=linchpin-{name}",
             "-keyout", f"{name}-key.pem", "-out", f"{name}.csr")
-    (directory / f"{name}.ext").write_text(f"subjectAltName=IP:{LOOPBACK}\n")
+    (directory / f"{name}.ext").write_text(f"subjectAltName={f'DNS:{host}' if host else f'IP:{LOOPBACK}'}\n")
     openssl(directory, "x509", "-req", "-in", f"{name}.csr", "-CA", "ca.pem", "-CAkey", "ca-key.pem",
             "-CAcreateserial", "-days", days, "-extfile", f"{name}.ext", "-out", f"{name}-cert.pem")
 
@@ -89,10 +103,10 @@ def prepare_tls():
         write(APP / "ca.pem", (paths / "ca.pem").read_bytes())
 
 
-def renew_certificate(directory, name):
+def renew_certificate(directory, name, host=None):
     """Replace a listener's certificate that is absent, for another address, or near its end."""
     in_90_days = str(int(time.time()) + 90 * 24 * 3600)
-    if subprocess.run(["openssl", "verify", "-CAfile", str(AUTH / "ca.pem"), "-verify_ip", LOOPBACK,
+    if subprocess.run(["openssl", "verify", "-CAfile", str(AUTH / "ca.pem"), *(["-verify_hostname", host] if host else ["-verify_ip", LOOPBACK]),
                        "-attime", in_90_days, str(directory / f"{name}-cert.pem")],
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
         return
@@ -100,7 +114,7 @@ def renew_certificate(directory, name):
         paths = Path(temporary)
         (paths / "ca.pem").write_bytes((AUTH / "ca.pem").read_bytes())
         (paths / "ca-key.pem").write_bytes((SETUP / "ca-key.pem").read_bytes())
-        sign_certificate(paths, name, "825")
+        sign_certificate(paths, name, "825", host)
         for file in ("ca.pem", f"{name}-key.pem", f"{name}-cert.pem"):
             write(directory / file, (paths / file).read_bytes())
 
@@ -113,14 +127,36 @@ def move_listener(current, key):
         current[key] = earlier[key].replace("127.0.0.1", LOOPBACK)
 
 
+def own_folders():
+    """If the stack started before setup, Docker made these folders for root. Give each empty one to the user of the stack."""
+    inner = {name for backend in (CANLII, LEGALX) for name in (backend, f"{backend}-tls")}
+    for directory in (AUTH, MAIL, APP, APP_STATE, STATE, SETUP, SHARE, SHARE_STATE, PLUGINS, PLUGINS_STATE, DRAFT, *SERVICE_FOLDERS):
+        known = inner if directory == PLUGINS else ()
+        if directory.stat().st_uid == 0 and all(path.name in known for path in directory.iterdir()):
+            directory.chmod(0o700)
+            os.chown(directory, UID, GID)
+    # Setup has no right to open a private folder of another user, also as root. Thus open the inner folders as that user.
+    os.seteuid(UID)
+    try:
+        folders = [os.open(PLUGINS / name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW) for name in inner if (PLUGINS / name).is_dir()]
+    finally:
+        os.seteuid(0)
+    for folder in folders:
+        if os.fstat(folder).st_uid == 0 and not os.listdir(folder):
+            os.fchmod(folder, 0o700)
+            os.fchown(folder, UID, GID)
+        os.close(folder)
+
+
 def main():
     os.umask(0o077)
-    for directory in (AUTH, APP, APP_STATE, STATE, SETUP, SHARE, SHARE_STATE):
-        if directory.stat().st_uid == 0 and not any(directory.iterdir()):
-            directory.chmod(0o700)
-            os.chown(directory, UID, UID)
+    owner = Path(__file__).stat().st_uid
+    if UID == 0 or owner not in (0, UID):
+        # Only its owner can manage the stack folder, and linchpin-stack reads the settings in it.
+        sys.exit(f"In .env, set RUN_UID and RUN_GID to the user that owns this folder{f': {owner}' if owner else ', not to root'}.")
+    own_folders()
     os.setgroups([])
-    os.setgid(UID)
+    os.setgid(GID)
     os.setuid(UID)
 
     if not sys.stdin.isatty():
@@ -131,13 +167,22 @@ def main():
         except BlockingIOError:
             sys.exit("Another Linchpin setup is running.")
         if (SETUP / ".restore-incomplete").exists():
-            sys.exit("A restore did not finish. Run it again: docker compose run --rm restore")
+            sys.exit("A restore or a move of data did not finish. Run that command again.")
         try:
             guide()
         except (KeyboardInterrupt, EOFError):
             sys.exit("\nSetup stopped. Run the same command to continue.")
         except subprocess.CalledProcessError:
             sys.exit("Setup did not finish. Read the message above, then run the same command again.")
+
+
+def begin(step, title, new):
+    """Show the start of a step. A repeated run does not do each step, so it shows no numbers."""
+    print(f"\nStep {step} of 4: {title}" if new else f"\n{title[0].upper()}{title[1:]}", flush=True)
+
+
+def done():
+    print("Done.", flush=True)
 
 
 def tailnet_status(device):
@@ -155,38 +200,43 @@ def tailnet_status(device):
 
 def wait_for_tailnet(device=TAILNET_SOCKET, name="Linchpin", public=False):
     """Show what the person must do in Tailscale, and return the device's DNS name."""
-    shown = None
+    shown, last = None, time.monotonic()
     while True:
         status = tailnet_status(device) or {}
-        message = None
+        message = link = None
         if status.get("BackendState") == "Running":
             if not status.get("CertDomains"):
-                message = ("HTTPS is off in your tailnet. Turn on MagicDNS and HTTPS certificates here:\n"
-                           "  https://login.tailscale.com/admin/dns")
+                message = "HTTPS is off in your tailnet. Turn on MagicDNS and HTTPS certificates here:"
+                link = "https://login.tailscale.com/admin/dns"
             elif public and "funnel" not in ((status.get("Self") or {}).get("CapMap") or {}):
                 message = ("Your tailnet does not permit a public address (Tailscale Funnel).\n"
                            "A Tailscale administrator must open this page, expand Funnel, and select\n"
-                           "\"Add Funnel to policy\":\n"
-                           "  https://console.tailscale.com/admin/acls")
+                           "\"Add Funnel to policy\":")
+                link = "https://console.tailscale.com/admin/acls"
             else:
                 return status["CertDomains"][0]
         elif status.get("AuthURL"):
-            message = f"Open this page and add the {name} device to your firm's tailnet:\n  {status['AuthURL']}"
+            message = ("This is a second, different link.\n" if public else "") + \
+                f"Open this page and add the {name} device to your firm's tailnet:"
+            link = status["AuthURL"]
         elif status.get("BackendState") == "NeedsMachineAuth":
-            message = (f"A Tailscale administrator must approve the {name} device here:\n"
-                       "  https://login.tailscale.com/admin/machines")
-        if message and message != shown:
-            print(f"\n{message}\nSetup continues when this is done.", flush=True)
-            shown = message
+            message = f"A Tailscale administrator must approve the {name} device here:"
+            link = "https://login.tailscale.com/admin/machines"
+        if link and (message, link) != shown:
+            print(f"\n{message}\n  {link}\nSetup continues when this is done.", flush=True)
+            shown, last = (message, link), time.monotonic()
+        elif time.monotonic() - last >= WAIT_NOTICE:
+            print(f"Still waiting. Open this page:\n  {link}" if link else "Still waiting for Tailscale.", flush=True)
+            last = time.monotonic()
         time.sleep(2)
 
 
 def wait_for_share():
     """Return the public device's DNS name, or None if the person leaves Share for later."""
-    print("\nDevice 2 of 2: the public device for Share. The people who receive files from your firm\n"
-          "open them at its address on the internet, without Tailscale. It serves only those pages.\n"
-          "To set up Share later, press Ctrl+C now.", flush=True)
     try:
+        print("The people who receive files from your firm open them at the address of this device\n"
+              "on the internet, without Tailscale. It serves only those pages.\n"
+              "To set up Share later, press Ctrl+C now.", flush=True)
         return wait_for_tailnet(SHARE_TAILNET_SOCKET, "Linchpin Share", public=True)
     except KeyboardInterrupt:
         print("\nShare is not set up. To set it up, run this command again.")
@@ -228,34 +278,61 @@ def ask_relay():
     return {"smtp": smtp}
 
 
+def confirm_new():
+    """An earlier stack has its data in Docker volumes. Setup cannot see them, and must not start again."""
+    if (AUTH / "auth.json").is_file() or any(STATE.iterdir()):
+        return
+    print("This folder has no Linchpin data yet.\nIf you already use Linchpin on this computer, do not continue. "
+          "First move its data. See\n\"Move the data of an earlier setup\" in the instructions.")
+    if input("Is this a new installation? [y/N]: ").strip().lower() not in ("y", "yes"):
+        sys.exit("Nothing was changed.")
+
+
 def guide():
-    print("Connecting to Tailscale.\nDevice 1 of 2: the staff device. Only your firm's tailnet can open it.", flush=True)
+    licence_keys()  # A wrong value stops setup here, before anything changes.
+    confirm_new()
+    auth_config = AUTH / "auth.json"
+    configured = auth_config.is_file()
+    begin(1, "staff device", not configured)
+    print("Only your firm's tailnet can open this device.", flush=True)
     settings = {"hostname": wait_for_tailnet()}
-    print(f"\nLinchpin's address is https://{settings['hostname']}", flush=True)
+    print(f"\nLinchpin's address is https://{settings['hostname']}")
+    done()
+    begin(2, "public Share device", not configured)
     share_host = wait_for_share()
     if share_host:
         print(f"\nShare's public address is https://{share_host}")
-    auth_config = AUTH / "auth.json"
-    configured = auth_config.is_file()
+        done()
+    begin(3, "email" if configured else "administrator and email", not configured)
     if not (APP / "auth-installation-id").is_file():
-        settings["admin_name"] = ask("\nFirst administrator's name")
+        settings["admin_name"] = ask("First administrator's name")
         settings["admin_email"] = ask("First administrator's email")
-    mail = json.loads(auth_config.read_text())["email_delivery"] if configured else "disabled"
+    settings["earlier_mail"] = earlier_mail() if configured else None
+    mail = settings["earlier_mail"][0] if settings["earlier_mail"] else mail_setting()
     settings.update(ask_mail() if mail == "disabled" else ask_new_mail(mail["smtp"]))
-    print()
+    done()
+    begin(4, "save settings", not configured)
     configure(settings)
+    configure_plugins()
     if share_host:
         configure_share(share_host)
-        configure_sign()
+    configure_hosted(sign=bool(share_host))
+    publish_app_settings()
+    done()
 
-    print("\nSetup is complete. Start Linchpin with this command:\n  docker compose up -d")
+    # setup.sh starts Linchpin after this program ends.
+    script = os.environ.get("LINCHPIN_SETUP_SCRIPT") == "on"
+    print("\nSetup is complete. "
+          + ("Linchpin starts now." if script else "Start Linchpin with this command:\n  docker compose up -d"))
     if configured:
         print("If Linchpin was already running, load the new settings:\n"
-              "  docker compose restart auth app share share-manage")
+              "  docker compose restart auth app share share-manage plugins draft canlii canlii-proxy"
+              + (" legalx legalx-proxy" if has_legalx() else ""))
     link = subprocess.run([AUTH_SERVER, "bootstrap-link", "--config", str(auth_config)],
                           capture_output=True, text=True)
     if link.returncode == 0:
-        print(f"\nThen open this link to make your passkey and sign in:\n\n  {link.stdout.strip()}\n\n"
+        when = "Wait until Linchpin is started. Then" if script else "Then"
+        print(f"\n{when} open this link to make your passkey and sign in:\n\n  {link.stdout.strip()}\n\n"
               "It works once, for 15 minutes. Do not share it.\n"
               "For a new link: docker compose run --rm admin-link")
     else:
@@ -263,8 +340,70 @@ def guide():
         print(link.stderr.strip().removeprefix("error: "))
 
 
+def mail_setting():
+    """The mail setting in use. An installation that is not complete has none."""
+    path = MAIL / "mail.json"
+    return json.loads(path.read_text()) if path.is_file() else "disabled"
+
+
+def read_password(mail, directory):
+    """The password of a mail setting, or None if it has none or its file is absent."""
+    name = password_name(mail)
+    return (directory / name).read_text() if name and (directory / name).is_file() else None
+
+
+def earlier_mail():
+    """The mail setting of a stack from before mail.json, with the folder of its password.
+
+    Auth and Sign each had a setting. If they are different, the person selects one.
+    """
+    ours = json.loads((AUTH / "auth.json").read_text()).get("email_delivery")
+    if ours is None:
+        return None
+    app = app_settings()
+    theirs = json.loads(app.read_text()).get("sign", {}).get("mail") if app.is_file() else None
+
+    def content(mail, directory):
+        return mail if mail == "disabled" else {**mail["smtp"], "password_file": read_password(mail, directory)}
+
+    if theirs is None or content(ours, AUTH) == content(theirs, APP):
+        return ours, AUTH
+    print("\nLinchpin now has one mail setting. Your stack has two, and they are different:")
+    for number, use, mail in ((1, "Sign-in emails", ours), (2, "Sign emails", theirs)):
+        place = "off" if mail == "disabled" else f"from {mail['smtp']['from']} through {mail['smtp']['host']}, port {mail['smtp']['port']}"
+        print(f"  {number}. {use}: {place}")
+    while (answer := input("Which one do you want to use for all emails? [1/2]: ").strip()) not in ("1", "2"):
+        pass
+    return (ours, AUTH) if answer == "1" else (theirs, APP)
+
+
+def save_password(password):
+    """A new name for each password: the settings in use keep theirs until the new ones replace them."""
+    path = MAIL / f"smtp-password-{uuid.uuid4().hex}"
+    write(path, password.encode())
+    return str(path)
+
+
+def move_mail(mail, directory):
+    """Copy an earlier mail setting. Its own files stay until no service uses them."""
+    if not password_name(mail):
+        return mail
+    password = read_password(mail, directory)
+    if password is None:
+        sys.exit("The file with the mail password is absent. Run this command again, and enter the mail settings again.")
+    return {"smtp": {**mail["smtp"], "password_file": save_password(password)}}
+
+
+def save_mail(mail, auth):
+    """Put a mail setting in use in one operation, if Auth accepts it."""
+    candidate = MAIL / "mail.json.candidate"
+    write_json(candidate, mail)
+    check({**auth, "mail_file": str(candidate)}).unlink()
+    candidate.replace(MAIL / "mail.json")
+
+
 def email_setting(settings):
-    """The Auth mail setting: an SMTP relay, or mail explicitly off."""
+    """The mail setting that the person entered: an SMTP relay, or mail explicitly off."""
     if settings.get("email") == "disabled":
         return "disabled"
     if "smtp" not in settings:
@@ -276,10 +415,7 @@ def email_setting(settings):
         password = settings["smtp"].get("password")
         if not password:
             sys.exit("An SMTP password is required with an SMTP username.")
-        # A new name for each password: the settings in use keep theirs until the new ones replace them.
-        name = f"smtp-password-{uuid.uuid4().hex}"
-        write(AUTH / name, password.encode())
-        smtp.update(username=settings["smtp"]["username"], password_file=f"/instance/config/{name}")
+        smtp.update(username=settings["smtp"]["username"], password_file=save_password(password))
     return {"smtp": smtp}
 
 
@@ -295,13 +431,6 @@ def remove_old_passwords(directory, mail):
             path.unlink()
 
 
-def give_mail_to_sign(sign, mail):
-    """Give the app Auth's mail setting, with its own copy of the password."""
-    if (name := password_name(mail)) and (AUTH / name).is_file():
-        write(APP / name, (AUTH / name).read_bytes())
-    sign["mail"] = mail
-
-
 def check(value):
     """Write a candidate Auth configuration, and stop if Auth refuses it."""
     candidate = AUTH / "auth.json.candidate"
@@ -311,9 +440,21 @@ def check(value):
     return candidate
 
 
+def app_settings():
+    """The app's settings. During a new installation, they are in a pending file until setup is complete."""
+    pending = APP / "app.json.pending"
+    return pending if pending.is_file() else APP / "app.json"
+
+
+def publish_app_settings():
+    """An app that already runs reads its settings once. It must not see them before Share is in them."""
+    if (settings := app_settings()).suffix == ".pending":
+        settings.replace(APP / "app.json")
+
+
 def configure(settings):
     auth_config = AUTH / "auth.json"
-    app_config = APP / "app.json"
+    app_config = app_settings()
     host = settings["hostname"]
     if not re.fullmatch(r"[a-z0-9-]+\.[a-z0-9-]+\.ts\.net", host):
         sys.exit("Expected the enrolled node's .ts.net DNS name.")
@@ -323,25 +464,28 @@ def configure(settings):
         current = json.loads(auth_config.read_text())
         if current["server_address"] != origin:
             sys.exit("Auth belongs to another hostname. Preserve the existing volumes.")
-        wanted = {**current, "staff_proxy": "tailscale_serve"}
+        wanted = {**current, "staff_proxy": "tailscale_serve", "mail_file": str(MAIL / "mail.json")}
+        earlier = wanted.pop("email_delivery", None)
         renew_certificate(AUTH, "auth")
         for key in ("bind_address", "staff_bind_address"):
             move_listener(wanted, key)
         try:
             # A repeated run never turns email off: that could lock people out.
-            if "smtp" in settings:
-                wanted["email_delivery"] = email_setting(settings)
+            # Without its file, Auth does not start, so the answer is used then too.
+            if "smtp" in settings or (earlier is None and not (MAIL / "mail.json").is_file()):
+                save_mail(email_setting(settings), wanted)
+            elif earlier is not None:
+                save_mail(move_mail(*settings["earlier_mail"]), wanted)
             if wanted != current:
                 check(wanted).replace(auth_config)
-                current = wanted
         finally:
             # After a refusal, this keeps the password in use and removes the new one.
-            remove_old_passwords(AUTH, current["email_delivery"])
+            remove_old_passwords(MAIL, mail_setting())
     else:
         email = email_setting(settings)
         prepare_tls()
         renew_certificate(AUTH, "auth")
-        candidate = check({
+        wanted = {
             "server_address": origin,
             "rp_id": host.split(".", 1)[1],
             "allowed_origins": [origin],
@@ -355,8 +499,10 @@ def configure(settings):
             "staff_bind_address": f"{LOOPBACK}:8080",
             "staff_proxy": "tailscale_serve",
             "data_directory": "/instance/state",
-            "email_delivery": email,
-        })
+            "mail_file": str(MAIL / "mail.json"),
+        }
+        save_mail(email, wanted)
+        candidate = check(wanted)
 
     subprocess.run(
         ["/bin/sh", "/instance/bootstrap.sh"],
@@ -368,26 +514,23 @@ def configure(settings):
     # it finds its configuration, and it must not open the store before this point.
     if candidate:
         candidate.replace(auth_config)
-        remove_old_passwords(AUTH, email)
+        remove_old_passwords(MAIL, email)
     # Firm details need a private writable directory. Without the hosted Sign
     # settings, this block turns nothing else on, and the app does not read module_dir.
     sign = {"module_dir": "/opt/linchpin/sign", "state_dir": str(APP_STATE)}
+    # Convert keeps no data and needs no other service. A value of null turns it off, and setup keeps that.
+    convert = {"module_dir": "/opt/linchpin/convert"}
     if app_config.exists():
-        # A stack from an earlier release has no firm details. Keep every other setting.
+        # A stack from an earlier release has no firm details and no Convert. Keep every other setting.
         current = json.loads(app_config.read_text())
-        wanted = {"sign": sign, **current}
+        wanted = {"sign": sign, "convert": convert, **current, "mail_file": str(MAIL / "mail.json")}
+        wanted["sign"] = {key: value for key, value in wanted["sign"].items() if key != "mail"}
         for key in ("listen", "auth_origin"):
             move_listener(wanted, key)
-        if "smtp" in settings and "mail" in wanted["sign"]:
-            wanted["sign"] = dict(wanted["sign"])
-            mail = json.loads(auth_config.read_text())["email_delivery"]
-            give_mail_to_sign(wanted["sign"], mail)
         if wanted != current:
             write_json(app_config, wanted)
-        if "mail" in wanted["sign"]:
-            remove_old_passwords(APP, wanted["sign"]["mail"])
     else:
-        write_json(app_config, {
+        write_json(APP / "app.json.pending", {
             "listen": f"{LOOPBACK}:7000",
             "auth_origin": AUTH_ORIGIN,
             "auth_ca_file": "/instance/config/ca.pem",
@@ -395,13 +538,18 @@ def configure(settings):
             "audience": "linchpin:app:session",
             "service_credential_file": "/instance/config/app.credential",
             "expected_hostname": host,
+            "mail_file": str(MAIL / "mail.json"),
             "sign": sign,
+            "convert": convert,
         })
+    # The passwords of an earlier stack. No service uses them now.
+    for directory in (AUTH, APP):
+        remove_old_passwords(directory, "disabled")
 
 
 def update_app(**blocks):
     """Add these blocks to the app's configuration. Keep every setting that it already has."""
-    path = APP / "app.json"
+    path = app_settings()
     current = json.loads(path.read_text())
     wanted = {**blocks, **current}
     if wanted != current:
@@ -411,11 +559,13 @@ def update_app(**blocks):
 def identifiers():
     """This deployment's own identifiers. They never change after the first setup."""
     path = SETUP / "deployment.json"
-    if not path.is_file():
-        write_json(path, {"deployment_id": str(uuid.uuid4()),
-                          "share_installation_id": f"lps_{uuid.uuid4().hex}",
-                          "sign_installation_id": f"lps_{uuid.uuid4().hex}"})
-    return json.loads(path.read_text())
+    current = json.loads(path.read_text()) if path.is_file() else {}
+    products = {f"{name}_installation_id": f"lps_{uuid.uuid4().hex}" for name in ("share", "sign", "plugins", "draft")}
+    # A stack from an earlier release does not have each product.
+    wanted = {"deployment_id": str(uuid.uuid4()), **products, **current}
+    if wanted != current:
+        write_json(path, wanted)
+    return wanted
 
 
 def credential(path, audience, installation):
@@ -435,6 +585,19 @@ def credential(path, audience, installation):
 def configure_share(host):
     if not re.fullmatch(r"[a-z0-9-]+\.[a-z0-9-]+\.ts\.net", host):
         sys.exit("Expected the Share device's .ts.net DNS name.")
+    # Share takes LP2 and LM1 receipts, and the key ID names the type, so it gets every key.
+    new = licence_keys()
+    plan_path = SHARE / "plan.json"
+    saved = {}
+    if plan_path.is_file():
+        try:
+            saved = json.loads(plan_path.read_bytes())["keys"]
+        except (ValueError, KeyError, TypeError):
+            saved = None
+        if not isinstance(saved, dict):
+            sys.exit("Share's plan.json is damaged, and setup did not change it. Restore it from a backup, "
+                     "or ask Linchpin.")
+    keys = {**saved, **new}
     origin = f"https://{host}"
     public_url = SHARE / "public-url"
     if public_url.is_file() and public_url.read_text() != origin:
@@ -451,7 +614,7 @@ def configure_share(host):
     manage, staff = "linchpin:share:management", "linchpin:share:staff"
     binding = {"auth_origin": AUTH_ORIGIN, "auth_installation_id": auth, "product_installation_id": share}
     manage_file = credential(SHARE / "manage.credential", manage, share)
-    write_json(SHARE / "plan.json", {"deployment_id": ids["deployment_id"], "keys": {}})
+    write_json(plan_path, {"deployment_id": ids["deployment_id"], "keys": keys})
     write_json(SHARE / "plan-management.json",
                {**binding, "listen": f"{LOOPBACK}:8097", "service_credential_file": manage_file})
     write_json(SHARE / "senders.json", {**binding, "listen": f"{LOOPBACK}:8098", "binding_firm_id": "firm",
@@ -479,31 +642,176 @@ def configure_share(host):
     write(public_url, origin.encode())
 
 
+def public_keys(name, decode):
+    """Linchpin's public keys from .env, as ID:KEY with a comma between them. They are not secret."""
+    keys = {}
+    for entry in filter(None, os.environ.get(name, "").strip().split(",")):
+        identity, _, key = entry.strip().partition(":")
+        try:
+            valid = identity and len(decode(key)) == 32
+        except ValueError:
+            valid = False
+        if not valid:
+            sys.exit(f"{name} in .env is not correct. Copy it again from Linchpin. Nothing was changed.")
+        keys[identity] = key
+    return keys
+
+
+def decode_receipt_key(key):
+    """Base64url without padding, as strict as the services: they refuse any other spelling of the same bytes."""
+    raw = base64.urlsafe_b64decode(key + "=")
+    if base64.urlsafe_b64encode(raw).rstrip(b"=").decode() != key:
+        raise ValueError("not base64url without padding")
+    return raw
+
+
+def licence_keys():
+    """The public keys of licence receipts."""
+    return public_keys("LINCHPIN_LICENCE_KEYS", decode_receipt_key)
+
+
+def has_legalx():
+    return os.environ.get("LINCHPIN_LEGALX") == "on"
+
+
+def prepare_backend(name):
+    """Make the token and the proxy certificate of a plugin backend. Return its entry in plugins.json."""
+    for folder in (name, f"{name}-tls"):
+        (PLUGINS / folder).mkdir(exist_ok=True)
+    token = PLUGINS / name / "token"
+    if not token.is_file():
+        write(token, os.urandom(32).hex().encode())
+    renew_certificate(PLUGINS / f"{name}-tls", name, f"{name}-proxy")
+    return {"destination": f"https://{name}-proxy:8443/v2/action",
+            "credential_file": f"/instance/config/{name}/{token.name}",
+            "ca_file": "/instance/config/ca.pem"}
+
+
+def configure_legalx(wanted):
+    """Add the LegalX backend, or remove it after compose.legalx.yaml is gone. Keep the entry of an operator."""
+    package, mount = "firm.legalx", "/instance/legalx-key"
+    backends, mounts = dict(wanted["backends"]), dict(wanted.get("key_mounts", {}))
+    if has_legalx():
+        entry = prepare_backend(LEGALX)
+        if package not in backends:
+            backends[package], mounts[package] = entry, mount
+    elif mounts.get(package) == mount:
+        # The plugin service does not start if this folder is not in the stack.
+        del mounts[package]
+        backends.pop(package, None)
+    if (backends, mounts) != (wanted["backends"], wanted.get("key_mounts", {})):
+        wanted["backends"], wanted["key_mounts"] = backends, mounts
+
+
+def configure_plugins():
+    """Set up External Plugins and Draft. They do nothing until an administrator activates them."""
+    keys = licence_keys()
+    ids = identifiers()
+    plugins, draft = ids["plugins_installation_id"], ids["draft_installation_id"]
+    auth = (APP / "auth-installation-id").read_text().strip()
+    for folder in (PLUGINS, DRAFT):
+        write(folder / "ca.pem", (APP / "ca.pem").read_bytes())
+    for name in ("receipt", "draft-receipt"):
+        (PLUGINS_STATE / name).mkdir(exist_ok=True)
+    # The plugin service checks the signature. An image without the package leaves the folder unchanged.
+    for name in ("manifest.json", "manifest.sig"):
+        if (SHIPPED_PACKAGE / name).is_file():
+            write(DRAFT_PACKAGE / name, (SHIPPED_PACKAGE / name).read_bytes())
+    # Only these two services know this credential. Auth does not.
+    access = PLUGINS / "draft-access.credential"
+    if not access.is_file():
+        write(access, os.urandom(32).hex().encode())
+    write(DRAFT / access.name, access.read_bytes())
+    connection = {"auth_origin": AUTH_ORIGIN, "auth_ca_file": "/instance/config/ca.pem", "auth_installation_id": auth}
+    management, staff, draft_staff = "linchpin:plugins:management", "linchpin:plugins:staff", "linchpin:draft:staff"
+    canlii = prepare_backend(CANLII)
+    plugins_origin, draft_origin = f"http://{LOOPBACK}:8784", f"http://{LOOPBACK}:8785"
+    path = PLUGINS / "plugins.json"
+    # An operator can add a plugin backend here. Keep every setting that the file already has.
+    current = json.loads(path.read_text()) if path.is_file() else {}
+    wanted = {
+        **connection,
+        "listen": f"{LOOPBACK}:8784",
+        "database": "/instance/state/plugins.db",
+        "product_installation_id": plugins,
+        "management_credential_file": credential(PLUGINS / "management.credential", management, plugins),
+        "staff_credential_file": credential(PLUGINS / "staff.credential", staff, plugins),
+        "deployment_id": ids["deployment_id"],
+        "receipt_file": "/instance/state/receipt/module.lm1",
+        "receipt_keys": {},
+        "backends": {},
+        "vault_key_file": "/instance/vault-key/plugin-vault.key",
+        "draft": {"receipt_file": "/instance/state/draft-receipt/module.lm1",
+                  "manifest_file": "/instance/draft-package/manifest.json",
+                  "signature_file": "/instance/draft-package/manifest.sig",
+                  "access_credential_file": f"/instance/config/{access.name}"},
+        **current,
+    }
+    if keys:
+        wanted["receipt_keys"] = keys
+    if "firm.canlii" not in wanted["backends"]:
+        wanted["backends"] = {**wanted["backends"], "firm.canlii": canlii}
+        wanted["canlii_key_mount"] = "/instance/canlii-key"
+    configure_legalx(wanted)
+    draft_path = DRAFT / "draft.json"
+    current_draft = json.loads(draft_path.read_text()) if draft_path.is_file() else {}
+    wanted_draft = {
+        **connection,
+        "listen": f"{LOOPBACK}:8785",
+        "state_dir": "/instance/state",
+        "product_installation_id": draft,
+        "auth_credential_file": credential(DRAFT / "staff.credential", draft_staff, draft),
+        "plugins_origin": plugins_origin,
+        "plugins_credential_file": f"/instance/config/{access.name}",
+        **current_draft,
+    }
+    # The app asks Auth about its own installation, not about the product.
+    update_app(
+        plugins={"origin": plugins_origin,
+                 "credential_file": credential(APP / "plugins-management.credential", management, auth),
+                 "staff_credential_file": credential(APP / "plugins-staff.credential", staff, auth)},
+        draft={"origin": draft_origin,
+               "credential_file": credential(APP / "draft-staff.credential", draft_staff, auth),
+               "editor_dir": "/opt/linchpin/draft-editor"},
+    )
+    # Publish these last. The services restart until they find them.
+    if wanted != current:
+        write_json(path, wanted)
+    if wanted_draft != current_draft:
+        write_json(draft_path, wanted_draft)
+
+
 def enrol(origin, deployment_id, secret):
     """Bind this deployment's credential at the licensing service. A repeat is accepted."""
     request = urllib.request.Request(
-        f"{origin}/v1/firm/enrol", method="POST", headers={"Content-Type": "application/json"},
+        f"{origin}/v1/firm/enrol", method="POST",
+        # Cloudflare refuses Python's own name with 403 before the service gets the request.
+        headers={"Content-Type": "application/json", "User-Agent": "linchpin-setup"},
         data=json.dumps({"deployment": deployment_id, "credential": secret}).encode())
     with urllib.request.urlopen(request, timeout=30):
         pass
 
 
-def configure_sign():
-    """Connect Sign to Linchpin's hosted services, if .env names them."""
+def configure_hosted(sign=True):
+    """Connect to Linchpin's hosted services, if .env names them: licensing for the plugins, and Sign."""
     licence_origin, sign_origin = (os.environ.get(name, "").strip().rstrip("/")
                                    for name in ("LINCHPIN_LICENCE_ORIGIN", "LINCHPIN_SIGN_ORIGIN"))
-    path = APP / "app.json"
+    path = app_settings()
     current = json.loads(path.read_text())
     if not licence_origin and not sign_origin:
-        if "firm_origin" not in current["sign"]:
-            print("\nSign is not set up. It needs the addresses of Linchpin's hosted services. See DESKTOP.md.")
+        if "licence" not in current:
+            print("\nSign is not set up, and nobody can activate External Plugins or Draft.\n"
+                  "They need the addresses of Linchpin's hosted services. See\n"
+                  "https://github.com/lawyerlabs/linchpin-client/blob/main/deploy/compose/DESKTOP.md")
         return
-    if not all(re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?", origin) for origin in (licence_origin, sign_origin)):
-        sys.exit("Set both LINCHPIN_LICENCE_ORIGIN and LINCHPIN_SIGN_ORIGIN in .env. Each is https:// and a host name.")
+    if not all(re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?", origin) for origin in (licence_origin, sign_origin or licence_origin)):
+        sys.exit("LINCHPIN_LICENCE_ORIGIN and LINCHPIN_SIGN_ORIGIN in .env are https:// and a host name.\n"
+                 "Sign needs both. External Plugins and Draft need only the first.")
+    catalogue_keys = public_keys("LINCHPIN_CATALOGUE_KEYS", lambda key: base64.b64decode(key, validate=True))
     saved = (current.get("licence", {}).get("origin"), current["sign"].get("firm_origin"))
     if any(old and old != new for old, new in zip(saved, (licence_origin, sign_origin))):
         # A request that Linchpin's services already hold stays with them. Send nothing to another address.
-        sys.exit("Sign already uses other hosted addresses. Put the earlier values back in .env, or ask Linchpin.\n"
+        sys.exit("Linchpin already uses other hosted addresses. Put the earlier values back in .env, or ask Linchpin.\n"
                  "Nothing was changed.")
     ids = identifiers()
     secret_file = APP / "licence.credential"
@@ -513,25 +821,28 @@ def configure_sign():
         enrol(licence_origin, ids["deployment_id"], secret_file.read_text())
     except (OSError, http.client.HTTPException) as error:
         reason = f"HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else "no connection"
-        print(f"\nSign is not set up: the licensing service did not accept this deployment ({reason}).\n"
+        print(f"\nThe licensing service did not accept this deployment ({reason}).\n"
+              "Sign is not set up, and nobody can activate External Plugins or Draft.\n"
               "The other parts work. To try again, run this command again.")
         return
     update_app(licence={"origin": licence_origin, "deployment_id": ids["deployment_id"],
                         "credential_file": "/instance/config/licence.credential"})
     current = json.loads(path.read_text())
+    if catalogue_keys:
+        current["plugins"]["catalogue"] = {"url": f"{licence_origin}/v1/plugins/catalogue", "keys": catalogue_keys}
+        write_json(path, current)
+    if not sign_origin or not sign:
+        return
     sign = {
         "firm_origin": sign_origin,
         "credential_file": credential(APP / "sign-staff.credential", "linchpin:sign:staff", ids["sign_installation_id"]),
         "installation_id": ids["sign_installation_id"],
         **current["sign"],
     }
-    mail = json.loads((AUTH / "auth.json").read_text())["email_delivery"]
-    if mail != "disabled" and "mail" not in sign:
-        give_mail_to_sign(sign, mail)
     write_json(path, {**current, "sign": sign})
     print(f"\nSign is connected. Linchpin must add your firm before you can send. Give Linchpin this\n"
           f"deployment ID. It is not a secret:\n  {ids['deployment_id']}")
-    if "mail" not in sign:
+    if mail_setting() == "disabled":
         print("Sign cannot send invitations until you set up email. Run this command again to add it.")
 
 

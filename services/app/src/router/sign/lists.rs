@@ -1,7 +1,10 @@
 //! Server-rendered lists of a person's saved drafts and filed records. They work without
 //! JavaScript. The filter text can hold a client name, so it travels in a form body, never a URL.
-use super::super::{AppState, Shell, exact_origin, gate, html_escape, navigation, page, session_tag, signed_out, utc};
-use super::{Access, Fault, check_id, delete_filed, draft_state, failure, record_error, record_store, store_error};
+use super::super::icons::{Icon, Tone, counted_heading, icon, state_html};
+use super::super::ui::{Button, Column, Message, action_label, empty, table};
+use super::super::{AppState, Shell, exact_origin, gate, html_escape, navigation, page, session_tag, signed_out, time_html};
+use super::{Access, Fault, check_id, delete_filed, failure, record_error, record_store, store_error};
+use crate::sign_drafts::SubmissionStatus;
 use axum::{
     Form,
     extract::{Path, State},
@@ -22,12 +25,12 @@ pub(in crate::router) struct Filter {
     sort: String,
 }
 
-/// One list row. `cells` is finished HTML for every column after the title.
+/// One list row. `cells` is finished HTML, one for each of `List::columns`.
 pub(in crate::router) struct Row {
     title: String,
     href: Option<String>,
     at: Option<DateTime<Utc>>,
-    cells: String,
+    cells: Vec<String>,
 }
 
 pub(in crate::router) struct List {
@@ -36,17 +39,26 @@ pub(in crate::router) struct List {
     /// The items in plain words, such as "drafts".
     items: &'static str,
     empty: &'static str,
-    columns: &'static [&'static str],
+    /// The columns that `Row::cells` fills. The title comes before them and the date after them.
+    columns: &'static [Column],
+    date: &'static str,
 }
 
-pub(in crate::router) const DRAFT_LIST: List =
-    List { path: DRAFTS, heading: "Drafts", items: "drafts", empty: "No saved drafts yet.", columns: &["Title", "State", "Saved"] };
+pub(in crate::router) const DRAFT_LIST: List = List {
+    path: DRAFTS,
+    heading: "Drafts",
+    items: "drafts",
+    empty: "No saved drafts yet. A request is here after you select Save draft in Sign.",
+    columns: &[Column::State("State")],
+    date: "Saved",
+};
 pub(in crate::router) const RECORD_LIST: List = List {
     path: RECORDS,
     heading: "Filed records",
     items: "filed records",
-    empty: "No filed records yet.",
-    columns: &["Title", "Filed", "Document", "Delete"],
+    empty: "No filed records yet. A request is here after all its recipients sign.",
+    columns: &[Column::Actions("Actions")],
+    date: "Filed",
 };
 
 pub(in crate::router) async fn drafts(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -107,7 +119,7 @@ pub(in crate::router) fn problem(response: &Response, heading: &str) -> Option<(
         StatusCode::NOT_FOUND => "This was not found, or it is not set up on this server.",
         _ => "This page is unavailable. Reconnect and try again.",
     };
-    Some((status, format!("<h1>{heading}</h1><p role=\"alert\">{message}</p>")))
+    Some((status, format!("<h1>{heading}</h1>{message_2}", message_2 = Message::warn(message))))
 }
 
 /// The person's own drafts, after the same admission and disclosure checks as the JSON list.
@@ -119,18 +131,23 @@ pub(in crate::router) fn draft_rows(a: &Access) -> Result<Vec<Row>, Fault> {
     Ok(drafts
         .into_iter()
         .map(|d| {
-            let state = match draft_state(d.submission.as_ref()) {
-                "send_accepted" => "Sent",
-                "outcome_unknown" => "Not confirmed",
-                "rejected" => "Rejected",
-                "not_sent" => "Not sent",
-                _ => "Draft",
+            let (words, which, tone) = match d.submission.as_ref().map(|s| s.status) {
+                None => ("Draft", Icon::Draft, Tone::Plain),
+                Some(SubmissionStatus::Accepted | SubmissionStatus::InProgress) => ("Sent", Icon::Clock, Tone::Info),
+                Some(SubmissionStatus::OutcomeUnknown) => ("Not confirmed", Icon::Warn, Tone::Warn),
+                Some(SubmissionStatus::Rejected) => ("Rejected", Icon::Cross, Tone::Bad),
+                Some(SubmissionStatus::NotSent) => ("Not sent", Icon::Warn, Tone::Warn),
+                Some(SubmissionStatus::Completed) => ("Signed; not yet filed", Icon::Check, Tone::Good),
+                Some(SubmissionStatus::Filed) => ("Filed", Icon::Folder, Tone::Good),
+                Some(SubmissionStatus::Declined) => ("Declined", Icon::Cross, Tone::Bad),
+                Some(SubmissionStatus::Expired) => ("Expired", Icon::Calendar, Tone::Bad),
+                Some(SubmissionStatus::Cancelled) => ("Cancelled", Icon::Cross, Tone::Plain),
             };
             Row {
                 href: Some(format!("/app/sign?draft={}", d.id)),
                 title: d.title.unwrap_or_else(|| "Untitled request".to_owned()),
                 at: Some(d.saved_at),
-                cells: format!("<td>{state}</td><td>{}</td>", utc(d.saved_at.timestamp())),
+                cells: vec![state_html(words, which, tone)],
             }
         })
         .collect())
@@ -148,13 +165,14 @@ pub(in crate::router) fn record_rows(a: &Access) -> Result<Vec<Row>, Fault> {
         .map(|m| {
             let at = DateTime::parse_from_rfc3339(&m.filed_at).ok().map(|at| at.with_timezone(&Utc));
             let title = html_escape(&m.title);
-            let filed = at.map_or_else(|| "unavailable".to_owned(), |at| utc(at.timestamp()));
             Row {
-                cells: format!(
-                    "<td>{filed}</td><td><a href=\"/app/sign/api/records/{0}/signed\" download aria-label=\"Download {title}\">Download</a></td>\
-                     <td><a href=\"{RECORDS}/{0}/delete\" aria-label=\"Delete {title}\">Delete</a></td>",
-                    m.id
-                ),
+                cells: vec![format!(
+                    "<a href=\"/app/sign/api/records/{0}/signed\" download class=\"row-action\" aria-label=\"Download {title}\">{1}</a>\
+                     <a href=\"{RECORDS}/{0}/delete\" class=\"row-action\" data-delete aria-label=\"Delete {title}\">{2}</a>",
+                    m.id,
+                    action_label(Icon::Save, "Download"),
+                    action_label(Icon::Bin, "Delete"),
+                )],
                 title: m.title,
                 href: None,
                 at,
@@ -173,26 +191,23 @@ pub(in crate::router) fn matching(rows: &mut Vec<Row>, query: &str) {
     rows.sort_by_key(|row| std::cmp::Reverse(row.at));
 }
 
-/// The table, in a scroll region that the element with ID `label` names.
+/// The list that the element with ID `label` names. A narrow list has the date below the title.
 pub(in crate::router) fn table_html(list: &List, rows: &[Row], label: &str) -> String {
-    let head: String = list.columns.iter().map(|column| format!("<th scope=\"col\">{column}</th>")).collect();
-    let body: String = rows
-        .iter()
-        .map(|row| {
-            let title = html_escape(&row.title);
-            let name = row.href.as_ref().map_or_else(|| title.clone(), |href| format!("<a href=\"{href}\">{title}</a>"));
-            format!("<tr><th scope=\"row\">{name}</th>{}</tr>", row.cells)
-        })
-        .collect();
-    format!(
-        "<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"{label}\" tabindex=\"0\"><table class=\"list-table\"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>"
-    )
+    let columns: Vec<Column> =
+        std::iter::once(Column::Name("Title")).chain(list.columns.iter().copied()).chain([Column::Detail(list.date)]).collect();
+    let cells = rows.iter().map(|row| {
+        let title = html_escape(&row.title);
+        let name = row.href.as_ref().map_or_else(|| title.clone(), |href| format!("<a href=\"{href}\">{title}</a>"));
+        let at = row.at.map_or_else(|| "unavailable".to_owned(), |at| time_html(at.timestamp()));
+        std::iter::once(name).chain(row.cells.iter().cloned()).chain([at]).collect()
+    });
+    table(label, &columns, cells)
 }
 
 fn list_html(list: &List, mut rows: Vec<Row>, filter: &Filter) -> String {
     let total = rows.len();
     if total == 0 {
-        return format!("<h1>{}</h1><p>{}</p>", list.heading, list.empty);
+        return format!("<h1>{}</h1>{}", list.heading, empty(list.empty));
     }
     let query = filter.q.trim();
     matching(&mut rows, query);
@@ -201,20 +216,26 @@ fn list_html(list: &List, mut rows: Vec<Row>, filter: &Filter) -> String {
         rows.sort_by_cached_key(|row| (row.title.to_lowercase(), std::cmp::Reverse(row.at)));
     }
     let items = list.items;
-    let count = if query.is_empty() { format!("Number of {items}: {total}.") } else { format!("{} of {total} {items} match.", rows.len()) };
+    let (shown, spoken) = if query.is_empty() {
+        (total.to_string(), format!("Number of {items}: {total}."))
+    } else {
+        (format!("{} of {total}", rows.len()), format!("{} of {total} {items} match.", rows.len()))
+    };
     let selected = if by_title { " selected" } else { "" };
     format!(
-        "<h1 id=\"list-h\">{heading}</h1>\
+        "{head}\
          <form method=\"post\" action=\"{path}\" class=\"list-filter\" role=\"search\" aria-label=\"Find {items}\">\
-         <p><label for=\"list-q\">Find by title</label> <input type=\"search\" id=\"list-q\" name=\"q\" maxlength=\"255\" autocomplete=\"off\" value=\"{value}\"></p>\
-         <p><label for=\"list-sort\">Sort by</label> <select id=\"list-sort\" name=\"sort\"><option value=\"newest\">Newest first</option><option value=\"title\"{selected}>Title</option></select></p>\
-         <p><button type=\"submit\">Apply</button></p></form>\
-         <p role=\"status\">{count}</p>\
+         <label for=\"list-q\" class=\"visually-hidden\">Find by title</label>\
+         <span class=\"search-box\">{find}<input type=\"search\" id=\"list-q\" name=\"q\" maxlength=\"255\" autocomplete=\"off\" placeholder=\"Find by title\" value=\"{value}\"></span>\
+         {find_2}\
+         <p class=\"list-sort\"><label for=\"list-sort\">Sort by</label> <select id=\"list-sort\" name=\"sort\"><option value=\"newest\">Newest first</option><option value=\"title\"{selected}>Title</option></select></p></form>\
          {table}",
-        heading = list.heading,
+        head = counted_heading(list.heading, &shown, &spoken),
+        find = icon(Icon::Find),
         path = list.path,
         value = html_escape(query),
         table = table_html(list, &rows, "list-h"),
+        find_2 = Button::soft("Find").submit()
     )
 }
 
@@ -240,8 +261,9 @@ pub(in crate::router) async fn delete_confirm(State(s): State<AppState>, Path(id
             StatusCode::OK,
             format!(
                 "<h1>Delete filed record</h1><p>Delete <strong>{}</strong>? This cannot be undone.</p>\
-                 <form method=\"post\" action=\"{RECORDS}/{id}/delete\"><p><button type=\"submit\">Delete record</button> <a href=\"{RECORDS}\">Keep record</a></p></form>",
-                html_escape(&title)
+                 <form method=\"post\" action=\"{RECORDS}/{id}/delete\"><p>{delete_record} <a href=\"{RECORDS}\">Keep record</a></p></form>",
+                html_escape(&title),
+                delete_record = Button::main("Delete record").submit()
             ),
         ),
         Err(r) => match problem(&r, "Delete filed record") {

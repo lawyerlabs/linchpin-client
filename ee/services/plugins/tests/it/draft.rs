@@ -310,6 +310,14 @@ fn operator_app_plugin_key_id_matches_public_key() {
     assert!(linchpin_plugin_contract::app::AppManifest::verify(&raw, &[7u8; 64], &key).is_err());
 }
 
+#[test]
+fn the_shipped_manifest_verifies_with_the_operator_key() {
+    let raw = include_bytes!("../../draft-package/manifest.json");
+    let signature: [u8; 64] = URL_SAFE_NO_PAD.decode(include_str!("../../draft-package/manifest.sig")).unwrap().try_into().unwrap();
+    let (_, key) = linchpin_plugins_service::APP_PLUGIN_KEYS[0];
+    assert!(linchpin_plugin_contract::app::AppManifest::verify(raw, &signature, &key).is_ok());
+}
+
 #[tokio::test]
 async fn missing_receipt_blocks_first_install_but_allows_upgrade() {
     let f = draft_fixture();
@@ -571,6 +579,26 @@ impl Boundary for RuntimeDraft {
     fn draft_access_credential(&self) -> Option<[u8; 32]> {
         self.0.draft_access_credential()
     }
+}
+
+/// A new stack has no public licence key. Its services start, and nothing can be activated.
+#[test]
+fn without_a_licence_key_the_service_starts_and_refuses_each_receipt() {
+    use linchpin_plugins_service::runtime::{Config, Runtime};
+    let d = tempfile::tempdir().unwrap();
+    let p = |n: &str| d.path().join(n).to_str().unwrap().to_owned();
+    let receipt = lm1_token(&Ed25519KeyPair::from_seed_unchecked(&[73; 32]).unwrap(), "external_plugins");
+    for (name, value) in [("m", "a".repeat(64)), ("s", "b".repeat(64)), ("r", receipt.clone())] {
+        std::fs::write(p(name), value).unwrap();
+    }
+    let config = json!({"listen":"127.0.0.2:8784","database":p("db"),"auth_origin":"https://auth.example.test",
+      "auth_installation_id":format!("lpa_{}","0".repeat(32)),"product_installation_id":format!("lps_{}","0".repeat(32)),
+      "management_credential_file":p("m"),"staff_credential_file":p("s"),"deployment_id":"33333333-3333-4333-8333-333333333333",
+      "receipt_file":p("r"),"receipt_keys":{},"backends":{}});
+    std::fs::write(p("config"), config.to_string()).unwrap();
+    let runtime = Config::read(&PathBuf::from(p("config"))).and_then(Runtime::new).unwrap();
+    assert!(runtime.require_active_module(ModuleId::ExternalPlugins).is_err());
+    assert!(runtime.install_receipt(ModuleId::ExternalPlugins, &receipt).is_err());
 }
 
 #[tokio::test]

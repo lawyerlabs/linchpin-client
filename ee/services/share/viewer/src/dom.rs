@@ -407,7 +407,7 @@ fn show_message(page: &Page, manifest: &Manifest, downloads: &[(String, u64, Vec
         anchor.set_href(&url);
         urls.0.push(url);
         anchor.set_download(name);
-        anchor.set_text_content(Some(&format!("Download {name} ({})", flow::size_label(*size))));
+        anchor.set_text_content(Some(&format!("Download {name} ({})", wire::size_label(*size))));
         item.append_child(&anchor).map_err(js_failure)?;
         fragment.append_child(&item).map_err(js_failure)?;
     }

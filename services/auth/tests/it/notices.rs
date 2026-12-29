@@ -369,7 +369,7 @@ fn oversized_message_is_refused_before_spawn() {
 }
 
 /// Completes `n` sign-ins for one user and leaves `n` notices queued. Sign-ins
-/// are spaced just over a tenth of a day apart so neither the hourly (3) nor the
+/// are spaced just over a tenth of a day apart so neither the hourly (6) nor the
 /// daily (10) per-email issuance limit binds.
 fn queue_notices(h: &mut NoticeHarness, n: u32) {
     h.store.bootstrap("ada@example.invalid", "Ada").unwrap();

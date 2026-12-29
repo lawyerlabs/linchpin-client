@@ -1,11 +1,12 @@
 //! Builds the Word file of a court document, and applies changed field values to a file that staff
 //! edited (ADR 0026 decisions 7 and 8). `linchpin/contracts/draft/README.md` has the rules.
 //!
-//! Both functions work on bytes in memory. They do not read files, log or contact anything. The
-//! caller limits the size of a file before it calls [`apply`].
+//! [`without_prompts`] prepares a file that leaves Draft. The functions work on bytes in memory. They do not read files, log or contact anything. The
+//! caller limits the size of a file before it calls [`apply`] or [`without_prompts`].
 
 mod apply;
 mod build;
+mod export;
 mod layout;
 
 use std::collections::BTreeSet;
@@ -13,8 +14,9 @@ use std::fmt;
 
 use linchpin_draft_contract::{Contract, Document, Include, Resolved};
 
-pub use apply::apply;
+pub use apply::{Applied, Disconnected, apply};
 pub use build::build;
+pub use export::without_prompts;
 
 /// Everything that decides the text Draft writes. Staff text is only in the Word file.
 #[derive(Clone, Copy, Debug)]

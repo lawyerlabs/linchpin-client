@@ -2,22 +2,25 @@
 @font-face { font-family: Geist; font-weight: 500; font-display: swap; src: url(/app/fonts/Geist-Medium.woff2) format('woff2'); }
 @font-face { font-family: Geist; font-weight: 600; font-display: swap; src: url(/app/fonts/Geist-SemiBold.woff2) format('woff2'); }
 * { box-sizing: border-box; }
+/* The ground is --surface-canvas. Paper (--surface-page) lies on it: panels, lists and documents. Tone separates
+   regions; a line separates only table rows. --soft is the fill of a quiet button on any surface. */
+:root { --soft: color-mix(in srgb, var(--text-normal) 9%, transparent); --soft-hover: color-mix(in srgb, var(--text-normal) 16%, transparent); --paper-shadow: 0 1px 3px #10203033, 0 0 1px #10203040; }
 body { margin: 0; font: var(--type-body-size)/1.5 var(--type-family); color: var(--text-normal); background: var(--surface-background); }
 a { color: var(--accent-text); }
 :focus-visible { outline: 3px solid var(--line-focus); outline-offset: 2px; }
 .skip { position: absolute; left: -999px; }
 .skip:focus { left: 8px; top: 8px; background: var(--surface-page); padding: 8px; z-index: 2; }
 nav ul { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
-nav a { display: flex; align-items: center; min-height: var(--size-control-md); padding: 8px 12px; border-radius: var(--radius-control); text-decoration: none; }
-nav a[aria-current="page"] { background: var(--text-normal); color: var(--surface-background); }
+#main nav a[aria-current="page"] { background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
+nav a { display: flex; align-items: center; min-height: var(--size-button); padding: 6px 12px; border-radius: var(--radius-control); text-decoration: none; }
 main { margin: 0 auto; padding: 16px; }
-#net:empty { margin: 0; }
-#update, #net:not(:empty) { margin: 0; padding: 8px 16px; background: var(--status-warn-bg); border-bottom: 1px solid var(--line-border); }
-.card { border: 1px solid var(--line-border); border-radius: var(--radius-surface); padding: 12px 16px; margin: 0 0 16px; }
+/* A group of settings: space and a heading, no box. */
+.card { margin: 0 0 32px; }
+.card > :is(h2, h3):first-child { margin-top: 0; }
 .error { color: var(--status-bad-fg); font-weight: 600; }
+.empty { color: var(--text-muted); }
 button, textarea { font: inherit; }
 textarea { width: 100%; min-height: 6rem; }
-button { min-height: var(--size-control-md); padding: 8px 12px; }
 
 /* Sign: the page raster is drawn at device pixels; show it at the viewer width. */
 .sign-page { display: block; width: 100%; height: auto; border: 1px solid var(--line-border); }
@@ -25,10 +28,6 @@ button { min-height: var(--size-control-md); padding: 8px 12px; }
 /* Sign: overlay wrapper positions field buttons absolutely over the canvas. */
 .sign-overlay { position: relative; display: inline-block; }
 
-/* Sign panel forms: one control per row, full panel width. */
-.sign-form-group { margin: 0 0 12px; }
-.sign-form-group > label { display: block; margin-bottom: 4px; }
-.sign-form-group > :is(input, select, textarea, button) { width: 100%; }
 /* Sign drop zone fills the empty preview; dashed border and weight mark drag, not colour alone. */
 .sign-drop-zone { display: flex; align-items: center; justify-content: center; min-height: calc(100dvh - 140px); padding: 24px; border: 2px dashed var(--line-control-edge); border-radius: var(--radius-surface); text-align: center; cursor: pointer; }
 .sign-drop-zone.is-dragging { border: 3px solid var(--accent-strong); background: var(--state-selected); }
@@ -37,37 +36,39 @@ button { min-height: var(--size-control-md); padding: 8px 12px; }
 .ask-dialog { max-width: min(32rem, calc(100vw - 32px)); padding: 16px 24px; border: 1px solid var(--line-border); border-radius: var(--radius-surface); background: var(--surface-panel); color: var(--text-normal); overflow-wrap: anywhere; }
 .sign-drop-link { text-decoration: underline; }
 /* With a PDF showing, the zone shrinks to a strip so the file can still be replaced. */
-.product-preview-content:has(#sign-viewer:not([hidden])) .sign-drop-zone { min-height: 0; padding: 8px; margin-bottom: 12px; }
+:is(.product-preview-content:has(#sign-viewer:not([hidden])), #share-draft:has(#share-file-view:not([hidden]))) .sign-drop-zone { min-height: 0; padding: 8px; margin-bottom: 12px; }
 /* Sign error line under the recipient form. */
 .sign-error { color: var(--status-bad-fg); font-weight: 700; }
 
 /* Sign field buttons: absolute over canvas, labelled by kind text, bordered.
-   Colour is not the only signal: selected state also uses a dashed border and bold text. */
+   Colour is not the only signal: selected state also uses a dashed border and bold text.
+   The page is white in the dark scheme too, so these colours are fixed. */
 .sign-field {
     position: absolute;
     cursor: pointer;
-    background: var(--surface-page);
-    border: 2px solid var(--accent-border);
+    background: #e6effa;
+    border: 2px solid #2f6fb0;
     border-radius: var(--radius-control);
-    color: var(--accent-text);
+    color: #1d4e80;
     font: inherit;
     font-size: var(--type-caption-size);
     overflow: hidden;
-    padding: 0 4px;
+    padding: 0 1px;
     text-align: center;
-    /* Small boxes show one line; the full label stays in the accessible name. */
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    /* The label wraps to fill the box. The tooltip and the accessible name have all of it. */
+    line-height: 1.1;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 /* Sign overlay boxes are sized over the page raster; keep them out of the 44px control floor. */
 .sign-field { min-height: 0; touch-action: none; }
-.sign-field:focus-visible { outline-color: var(--line-focus); }
+.sign-field:focus-visible { outline-color: #2f6fb0; }
 .sign-field--selected {
-    background: var(--state-selected);
-    border: 3px dashed var(--accent-border);
-    color: var(--text-on-selected);
+    background: #d6e6f8;
+    border: 3px dashed #2f6fb0;
+    color: #143c66;
     font-weight: 700;
-    outline: 3px solid var(--line-focus);
+    outline: 3px solid #2f6fb0;
     outline-offset: 2px;
 }
 
@@ -75,29 +76,48 @@ button { min-height: var(--size-control-md); padding: 8px 12px; }
 .staff-shell { display: flex; min-height: 100dvh; align-items: stretch; }
 .staff-shell :is(input, select, canvas, img, fieldset, .sign-overlay) { min-width: 0; max-width: 100%; }
 /* The rail is open (names, and the active app's places) or closed (icons with short names). */
-.app-rail { flex: 0 0 4.5rem; display: flex; flex-direction: column; gap: 8px; padding: 8px 4px; background: var(--surface-panel); border-right: 1px solid var(--line-border); position: sticky; top: 0; align-self: flex-start; height: 100dvh; overflow-y: auto; }
-.app-rail[data-rail="open"] { flex-basis: 15rem; padding: 8px; }
-.rail-head { display: flex; align-items: center; gap: 8px; min-height: var(--size-control-md); }
+.app-rail { flex: 0 0 var(--size-rail-width); display: flex; flex-direction: column; gap: 8px; padding: 8px 4px; background: var(--surface-canvas); position: sticky; top: 0; align-self: flex-start; height: 100dvh; overflow-y: auto; }
+.app-rail[data-rail="open"] { flex-basis: var(--rail-edge); padding: 8px; }
+.rail-head { display: flex; align-items: center; gap: 8px; min-height: var(--size-button); }
 .app-rail .brand { display: block; flex: none; width: var(--size-rail-button); height: var(--size-rail-button); }
 .app-rail ul { display: flex; flex-direction: column; flex-wrap: nowrap; gap: 4px; }
-.app-rail :is(a, .rail-toggle) { display: flex; align-items: center; gap: 12px; width: 100%; min-height: var(--size-control-md); padding: 4px 8px; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--accent-strong); text-align: start; }
-.app-rail .rail-toggle[hidden] { display: none; }
+.app-rail :is(a, .rail-toggle) { display: flex; align-items: center; gap: 12px; width: 100%; min-height: var(--size-button); padding: 4px 8px; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--text-muted); text-align: start; }
+/* The control is a handle halfway down the edge of the rail, so that nobody takes it for the control of a panel. It lies
+   mostly outside the rail, off the names. It is fixed, so the rail can scroll without it. Only the phone bar shows its name. */
+.app-rail .rail-toggle { flex: none; justify-content: center; width: var(--size-button); margin-inline-start: auto; padding: 0; }
+.app-rail { --rail-edge: var(--size-rail-width); z-index: 3; }
+.app-rail[data-rail="open"] { --rail-edge: 15rem; }
+@media not ((max-width: 700px) or ((max-width: 950px) and (max-height: 500px))) {
+ .app-rail .rail-head .rail-toggle { position: fixed; top: calc(50dvh - 24px); inset-inline-start: calc(var(--rail-edge) - 2px); width: 16px; height: 48px; min-height: 0; padding: 0; justify-content: center; border-color: var(--line-control-edge); border-radius: 8px; background: var(--surface-page); }
+ .app-rail .rail-head .rail-toggle:hover { background: var(--state-hover); }
+ .app-rail .rail-head .rail-toggle svg { width: 14px; height: 14px; stroke-width: 2.2; }
+ /* The place to press is wider than the handle: 24 px, or 44 px for a finger. */
+ .app-rail .rail-toggle::after { content: ""; position: absolute; inset: 0 -5px; }
+}
+@media (pointer: coarse) { .app-rail .rail-toggle::after { inset-inline: -20px -8px; } }
+.app-rail .rail-toggle .rail-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .app-rail :is(a, .rail-toggle):hover { background: var(--state-hover); }
-.app-rail a[aria-current="page"] { border-color: var(--accent-strong); background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
+.app-rail a[aria-current="page"] { background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
 /* Unfinished work that is out of view; the link title says the same. */
 .app-rail a[data-unfinished] { position: relative; }
-.app-rail a[data-unfinished]::after { content: ""; position: absolute; inset-block-start: 6px; inset-inline-start: 26px; width: 10px; height: 10px; border: 2px solid var(--surface-panel); border-radius: 50%; background: var(--accent-strong); }
+.app-rail a[data-unfinished]::after { content: ""; position: absolute; inset-block-start: 6px; inset-inline-start: 26px; width: 10px; height: 10px; border: 2px solid var(--surface-canvas); border-radius: 50%; background: var(--accent-strong); }
 .app-rail[data-rail="closed"] a[data-unfinished]::after { inset-inline-start: calc(50% + 8px); }
-.app-rail .rail-active { font-weight: 600; }
+.app-rail .rail-active { color: var(--text-normal); font-weight: 600; }
 .app-rail svg { flex: none; width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .app-rail .rail-account { margin-top: auto; }
 .app-rail .firm-name { margin: 0; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
-.app-rail li nav ul { gap: 0; margin: 4px 0 4px 1.1rem; padding-inline-start: 8px; border-inline-start: 1px solid var(--line-border); }
-.app-rail li nav ul a { min-height: 2.25rem; }
-.app-rail[data-rail="closed"] li nav { display: none; }
-.app-rail[data-rail="closed"] .rail-head { justify-content: center; }
+.app-rail li nav ul { gap: 0; margin: 2px 0 4px 1.5rem; }
+.app-rail .rail-group { margin: 8px 0 0 2rem; color: var(--text-muted); font-size: var(--type-caption-size); font-weight: 600; }
+.app-rail li nav ul a { min-height: max(2rem, calc(var(--size-button) - .25rem)); }
+/* The closed rail keeps the open app's places one click away. The Settings page lists its own. The phone bar has no room. */
+.app-rail[data-rail="closed"] li nav[aria-label="Admin sections"] { display: none; }
+.app-rail[data-rail="closed"] li nav ul { margin: 2px 0; }
+.app-rail[data-rail="closed"] li nav ul a { min-height: 1.75rem; }
+@media (max-width: 700px), (max-width: 950px) and (max-height: 500px) { .app-rail[data-rail="closed"] li nav { display: none; } }
+.app-rail[data-rail="closed"] .rail-head { flex-direction: column; }
 .app-rail[data-rail="closed"] :is(a, .rail-toggle) { flex-direction: column; justify-content: center; gap: 2px; padding: 4px 0; font-size: var(--type-caption-size); text-align: center; }
-.app-rail[data-rail="closed"] .rail-active { border-color: var(--accent-strong); background: var(--state-selected); color: var(--text-on-selected); }
+.app-rail[data-rail="closed"] .rail-toggle { margin-inline-start: 0; }
+.app-rail[data-rail="closed"] .rail-active { background: var(--state-selected); color: var(--text-on-selected); }
 /* The firm name is too long for the closed rail. It stays in the accessibility tree. */
 .app-rail[data-rail="closed"] .firm-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .staff-shell main { flex: 1 1 0; min-width: 0; width: 100%; overflow-wrap: anywhere; }
@@ -106,12 +126,13 @@ button { min-height: var(--size-control-md); padding: 8px 12px; }
 .product-grid { overflow-wrap: normal; --workspace-width: minmax(14rem, var(--size-dock-column)); --tools-width: minmax(14rem, var(--size-dock-column)); display: grid; grid-template-columns: var(--workspace-width) minmax(16rem, 1fr) var(--tools-width); gap: 0; align-items: stretch; min-height: 100dvh; }
 .product-grid:not(:has(> .product-workspace:not([hidden]))) { --workspace-width: 0px; }
 .product-grid:not(:has(> .product-tools:not([hidden]))) { --tools-width: 0px; }
-.product-grid > .product-workspace { grid-area: 1 / 1; }
+.product-grid:has(> .product-strip:not([hidden])) { --workspace-width: var(--size-rail-width); }
+.product-grid > :is(.product-workspace, .product-strip) { grid-area: 1 / 1; }
 .product-grid > .product-preview { grid-area: 1 / 2; }
 .product-grid > .product-tools { grid-area: 1 / 3; }
 .product-panel[hidden] { display: none !important; }
 .product-panel-heading { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 4px; }
-.product-rail-icon { display: grid; place-items: center; min-width: var(--size-control-md); min-height: var(--size-control-md); padding: 0; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--accent-strong); }
+.product-rail-icon { display: grid; place-items: center; min-width: var(--size-button); min-height: var(--size-button); padding: 0; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--text-muted); }
 .product-rail-icon:hover { background: var(--state-hover); }
 .product-rail-icon svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .product-grid > * { min-width: 0; }
@@ -122,27 +143,38 @@ button { min-height: var(--size-control-md); padding: 8px 12px; }
 .product-panel fieldset { margin: 0 0 16px; }
 .product-panel :is(input:not([type=checkbox]), select) { max-width: 100%; }
 .product-tablist { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--line-border); margin: 0 0 12px; padding-bottom: 4px; }
-.product-tablist button { min-height: var(--size-control-md); padding: 4px 8px; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--accent-strong); }
-#share-file-preview { display: block; width: auto; max-width: 100%; max-height: 55vh; margin: 0 auto; object-fit: contain; }
+.product-tablist button { min-height: var(--size-button); padding: 4px 8px; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--accent-strong); }
+#share-file-preview { display: block; width: auto; max-width: 100%; max-height: 65vh; margin: 0 auto 16px; object-fit: contain; background: #fff; box-shadow: var(--paper-shadow); }
 #share-file-preview[hidden] { display: none; }
-#share-file-list { padding-inline-start: 0; list-style: none; }
-#share-file-list button { display: flex; align-items: center; gap: 8px; max-width: 100%; overflow-wrap: anywhere; text-align: start; }
-#share-file-list button > span:last-child { min-width: 0; }
-#share-file-list button small { display: block; font-weight: normal; }
-#share-file-description { overflow-wrap: anywhere; }
-#share-file-list .share-file-icon { display: grid; place-items: end center; flex: none; width: 2.2rem; height: 2.7rem; padding-bottom: 4px; border: 1px solid currentColor; border-radius: var(--radius-surface); font-size: .6rem; font-weight: 700; }
-.preview-navigator button[aria-pressed="true"] { border: 2px solid var(--accent-strong); font-weight: 600; }
+#share-file-description { margin: 24px 0; text-align: center; }
+#share-file-description:empty { margin: 0; }
+#share-preview-heading { margin: 0; overflow-wrap: anywhere; font-size: var(--type-label-size); font-weight: 500; }
+.preview-navigator button[aria-pressed="true"] { background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
 #sign-page-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-block: 8px; }
-#sign-page-list button { max-width: 100%; width: 100%; }
-.sign-recip-card { border: 1px solid var(--line-control-edge); border-radius: var(--radius-surface); padding: 8px; background: var(--surface-page); list-style: none; }
-.sign-recip-card strong, .sign-recip-meta { display: block; overflow-wrap: anywhere; }
-.sign-recip-meta { color: var(--text-muted); font-size: var(--type-caption-size); }
-#sign-page-numbers button[aria-pressed="true"] { border: 2px solid var(--accent-strong); font-weight: 600; }
-#sign-recip-list { display: flex; flex-direction: column; gap: 8px; padding-inline-start: 0; }
+.page-tile { display: grid; gap: 4px; max-width: 100%; width: 100%; }
+/* A person: initials, name and email. The buttons go below when the panel has no room beside the name. */
+.avatar { display: grid; place-items: center; flex: none; width: 1.75rem; height: 1.75rem; border-radius: 50%; background: var(--soft); color: var(--text-normal); font-size: .6875rem; font-weight: 600; }
+.sign-recip-row { flex-wrap: wrap; gap: 0 10px; }
+.sign-recip-row > .grow { flex-basis: 7rem; }
+.sign-recip-row strong { display: block; font-weight: 500; }
+.row-actions { display: flex; margin-inline-start: auto; }
+.section-head { display: flex; align-items: center; justify-content: space-between; margin-top: 16px; }
+.product-panel .section-head > .section-name { margin: 0; }
+#sign-field-editor { padding-top: 12px; }
+.page-number { background: transparent; }
+.page-number[aria-pressed="true"] { background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
+#sign-recip-form { margin-top: 8px; }
+#sign-recip-open { margin-inline-start: -8px; padding-inline: 8px; }
+#sign-recip-open + * + .field { margin-top: 16px; }
+:is(.sign-pager, .pager) { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px; margin: 0 0 8px; }
+/* The pressed number shows the page, and the task bar says it in words. A phone has only the words. */
+#sign-page-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-#sign-page-list canvas { display: block; max-width: 100%; max-height: 160px; width: auto; height: auto; margin: auto; }
-#sign-page-list small { display: block; font-weight: normal; }
-@media (max-width: 700px) {
+/* Each tile has the same size, with or without its picture. */
+.page-tile canvas { width: 100%; height: auto; aspect-ratio: 17 / 22; object-fit: contain; border: 1px solid var(--line-border); background: var(--surface-page); }
+.page-tile small:empty { display: none; }
+.page-tile small { font-weight: normal; }
+@media (max-width: 700px), (max-width: 950px) and (max-height: 500px) {
  .product-grid { display: flex; flex-direction: column; }
  .product-grid > * { width: 100%; }
 }
@@ -152,11 +184,11 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
 .staff-shell:has(.product-grid) { flex-wrap: nowrap; align-content: stretch; }
 .staff-shell main.product-main:has(.product-grid) { padding: 0; }
 /* The taskbar title is the page h1 while the workspace shows; display:none also removes the outer h1 from the accessibility tree. */
-.product-main:has(#share-compose:not([hidden])) > h1, .product-main:has(#sign-workspace:not([hidden])) > h1 { display: none; }
-.product-panel { background: var(--surface-panel); border: 0; border-radius: var(--radius-panel); padding: 12px 16px; }
-.product-workspace { border-right: 1px solid var(--line-border); display: flex; flex-direction: column; }
-.product-tools { border-left: 1px solid var(--line-border); }
-.product-panel-heading h2 { margin: 0; font-size: var(--type-heading-size); }
+.product-main:has(:is(#share-compose, #sign-workspace, #convert-app):not([hidden])) > h1 { display: none; }
+.product-panel { background: var(--surface-panel); border: 0; border-radius: var(--radius-panel); padding: 12px 20px; }
+.product-workspace { display: flex; flex-direction: column; }
+.product-panel-heading h2 { margin: 0; font-size: var(--type-body-size); font-weight: 600; }
+.product-panel-heading h2:focus { outline: none; }
 .product-workspace > .product-panel-heading { margin-bottom: 12px; }
 .workspace-items { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
 [data-continue-list] { margin-bottom: 24px; }
@@ -166,23 +198,70 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
 .product-panel p { margin: 12px 0; }
 .product-panel details { border: 0; }
 .product-preview { border: 0; border-radius: var(--radius-panel); background: var(--surface-canvas); padding: 0; min-height: 100dvh; }
-.product-preview-content { padding: 16px; }
+.product-preview-content { padding: 16px 20px; }
+/* A list, a form or a settings page is paper itself. The canvas shows only around an open item. */
+.page-grid > .product-preview, .page-grid .product-taskbar { background: var(--surface-page); }
+.page-grid .product-preview-content { padding: 24px 32px; }
+.page-grid h1 { margin: 0 0 20px; font-size: 1.5rem; font-weight: 600; line-height: 1.3; }
+.page-grid h2 { margin-top: 24px; font-size: var(--type-body-size); font-weight: 600; }
+/* Beside a page of paper, a tool lies on the ground. */
+.staff-shell:has(.page-grid) .tool-panel, .staff-shell:has(.page-grid) .tool-panel .product-panel-heading { background: var(--surface-canvas); }
 .capture-playback { max-width: 100%; }
-[data-capture] input[type="search"] { max-width: 100%; }
-[data-capture] li { overflow-wrap: anywhere; }
-.product-tablist { flex-wrap: nowrap; gap: 0; margin: 12px -16px 0; padding: 0 16px; }
-.product-tablist button { flex: 1; border: 0; border-bottom: 2px solid transparent; border-radius: var(--radius-panel); }
-.product-tablist button[aria-selected="true"] { border: 0; border-bottom: 2px solid var(--accent-strong); background: transparent; }
+[data-transcripts] :is(li, [data-transcript] p) { overflow-wrap: anywhere; }
+[data-transcripts] [hidden] { display: none; }
+[data-transcripts] .row-actions, [data-recordings] .product-actions { justify-content: flex-end; }
+[data-recordings] td > p { margin: 4px 0; text-align: end; }
+[data-transcript] .product-preview-content { max-width: 80ch; }
+.search-hits { margin: 0; padding: 0; list-style: none; }
+.search-hits li { padding: 8px 12px; border-bottom: 1px solid var(--line-border); }
+.search-hits p { margin: 0; color: var(--text-muted); }
+/* A long recording has one time for each minute. */
+[data-transcript] ol { display: flex; flex-wrap: wrap; gap: 4px; margin: 12px 0; padding: 0; list-style: none; }
+[data-transcript] ol button { background: transparent; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+[data-transcript] ol button:hover { background: var(--soft); }
+[data-transcript] ol button[aria-current="true"] { background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
+.product-tablist { flex-wrap: nowrap; gap: 0; margin: 4px 0 16px; padding: 0; }
+.product-tablist button { flex: 1; border: 0; border-bottom: 2px solid transparent; border-radius: var(--radius-control) var(--radius-control) 0 0; color: var(--text-muted); }
+.product-tablist button[aria-selected="true"] { border: 0; border-bottom: 2px solid var(--accent-strong); background: transparent; color: var(--accent-text); font-weight: 600; }
+.product-tablist[hidden] { display: none; }
 .product-signed-in { margin-top: auto; font-size: var(--type-caption-size); color: var(--text-muted); }
-.product-taskbar { min-height: var(--size-panel-header); padding: 8px 24px; background: var(--surface-page); border-bottom: 1px solid var(--line-border); display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.product-taskbar { min-height: var(--size-panel-header); padding: 10px 20px; background: var(--surface-canvas); display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px 12px; position: sticky; top: 0; z-index: 2; }
+/* The header can have two rows, and a focused control must not stay behind it. */
+html:has(.product-taskbar) { scroll-padding-top: 7.5rem; }
 .product-taskbar h1, .product-taskbar h2 { margin: 0; font-size: var(--type-title-size); line-height: var(--type-title-line); }
-.product-taskbar > div:first-of-type { flex: 1; min-width: 0; }
+/* The title keeps a readable width. When the buttons do not fit beside it, they go below. */
+.product-taskbar > div:first-of-type { flex: 1 1 16rem; min-width: 0; }
 .product-taskbar .product-panel-open[hidden], .product-taskbar-panels[hidden] { display: none; }
+/* The icon strips. A closed left panel leaves one in its place; the right strip is always there. */
+.product-strip, .tool-strip { display: flex; flex-direction: column; gap: 4px; padding: 8px 4px; background: var(--surface-canvas); position: sticky; top: 0; height: 100dvh; overflow-y: auto; }
+.tool-strip { flex: 0 0 var(--size-rail-width); align-self: flex-start; }
+.tool-strip ul { display: contents; }
+.tool-strip li { list-style: none; }
+.strip-item-tools { display: flex; flex-direction: column; gap: 4px; }
+.strip-item-tools:empty { display: none; }
+:is(.strip-app-tools:has(li) + .strip-item-tools) { margin-top: 12px; }
+:is(.product-strip, .tool-strip) button { width: 100%; }
+.strip-button { gap: 2px; padding: 4px 0; font: var(--type-caption-size)/1.3 var(--type-family); cursor: pointer; }
+.strip-button[aria-expanded="true"] { background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
+.strip-button[data-recording] { border-color: var(--status-bad-fg); color: var(--status-bad-fg); font-weight: 600; }
+:is(.product-strip, .tool-strip)[hidden], .tool-panel[hidden] { display: none; }
+.tool-panel { flex: 0 0 min(var(--size-dock-column), 40vw); align-self: flex-start; position: sticky; top: 0; height: 100dvh; overflow-y: auto; padding: 12px 20px; background: var(--surface-panel); }
+.tool-panel [data-firm-notice] { white-space: pre-line; overflow-wrap: anywhere; }
+.tool-panel [data-elapsed] { align-self: center; font-variant-numeric: tabular-nums; }
+/* Only a phone has these buttons: elsewhere a closed panel leaves its icon strip. */
+.product-taskbar .product-panel-open, .product-taskbar-panels, .short-name { display: none; }
+@media (max-width: 700px), (max-width: 950px) and (max-height: 500px) {
+ .product-strip, .tool-strip .strip-item-tools { display: none; }
+ /* The app-wide tools are the last place in the bottom bar. */
+ .tool-strip { position: fixed; z-index: 5; inset: auto 20vw 0 auto; width: 20vw; height: auto; padding: 4px; border: 0; background: none; }
+ .tool-strip:not(:has(li)) { display: none; }
+ .staff-shell:has(.tool-strip:not([hidden]) li) .app-rail[data-rail="closed"] .rail-toggle { flex: 0 0 calc(20vw - 4px); margin-inline-start: 20vw; }
+ .staff-shell:has(.app-rail[data-rail="open"][data-rail-ready]) .tool-strip { display: none; }
+ .tool-strip [data-recording] svg { display: none; }
+ .tool-panel { position: fixed; z-index: 3; inset: 0 0 4rem; height: auto; align-self: stretch; border: 0; }
+}
 .product-taskbar-panels { justify-content: flex-end; }
 .product-taskbar p { margin: 0; color: var(--text-muted); font-size: var(--type-caption-size); }
-.product-taskbar button, #share-empty-add { border: 1px solid var(--line-control-edge); border-radius: var(--radius-control); background: var(--surface-page); color: var(--accent-strong); font: inherit; cursor: pointer; }
-.product-taskbar :is(#share-review, #share-publish, #sign-save, #sign-review, #sign-send, [data-record], [data-stop]) { background: var(--accent-strong); color: var(--text-on-strong); border-color: var(--accent-strong); font-weight: 600; }
-.share-preview-content h2 { font-size: var(--type-title-size); }
 .share-preview-content p { color: var(--text-muted); }
 /* Panels pin to the viewport and scroll inside, so their headings and collapse buttons stay reachable in short or zoomed windows (#405). Stacked layouts keep natural height. */
 .product-panel { position: sticky; top: 0; height: 100dvh; overflow-y: auto; overscroll-behavior: contain; }
@@ -190,40 +269,114 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
 @media (max-width: 1100px) {
  .product-grid { --workspace-width: minmax(11rem, 15rem); --tools-width: minmax(11rem, 15rem); }
 }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-width: 950px) and (max-height: 500px) {
  .product-panel { position: static; height: auto; overflow: visible; }
  .product-panel-heading { position: static; top: auto; margin-top: 0; padding-top: 0; }
  .product-grid { display: flex; min-height: 100dvh; }
  .product-grid > * { width: 100%; }
- .product-panel { border: 0; border-bottom: 1px solid var(--line-border); }
  .product-preview { min-height: 60vh; flex: 1; }
- .product-taskbar { flex-wrap: wrap; padding: 8px 16px; }
- .product-taskbar > div { flex-basis: 100%; }
- /* The rail becomes a bottom bar. Menu opens the full rail over the page. */
- .app-rail, .app-rail[data-rail="open"] { position: fixed; z-index: 4; inset: auto 0 0; height: auto; max-height: 100dvh; border-right: 0; border-top: 1px solid var(--line-border); }
+ html:has(.product-taskbar) { scroll-padding-top: 0; }
+ .product-taskbar { position: static; justify-content: flex-start; gap: 8px; padding: 8px 16px; }
+ .task-head { display: contents; }
+ #sign-status:not(:empty, .visually-hidden) { position: sticky; top: 0; z-index: 3; padding-inline: 16px; }
+ .long-name { display: none; }
+ .short-name { display: inline; }
+ /* The title has its own row; the buttons share the next one. */
+ .product-taskbar > div:first-of-type { order: -1; flex-basis: 100%; }
+ .product-taskbar .product-panel-open:not([hidden]) { display: inline-flex; align-items: center; padding-inline: 8px; background: transparent; color: var(--accent-text); }
+ .product-taskbar .product-panel-open:first-child { margin-inline-start: -8px; }
+ .product-taskbar :is(.product-actions, .draft-actions) { order: 1; margin-inline-start: auto; }
+ .product-taskbar-panels:not([hidden]) { display: flex; justify-content: flex-start; }
+ .product-preview-content, .page-grid .product-preview-content { padding: 12px 16px; }
+ /* Previous, Next and the page list in Request setup reach every page. */
+ #sign-page-numbers { display: none; }
+ #sign-page-label { position: static; width: auto; height: auto; overflow: visible; clip-path: none; white-space: normal; }
+ /* The rail becomes a bottom bar. More opens the full rail over the page. */
+ .app-rail, .app-rail[data-rail="open"] { position: fixed; z-index: 4; inset: auto 0 0; height: auto; max-height: 100dvh; border-top: 1px solid var(--line-border); }
  .app-rail[data-rail="open"][data-rail-ready] { inset: 0; height: 100dvh; }
  .app-rail[data-rail="closed"] { flex-direction: row; justify-content: space-around; gap: 0; padding: 4px; }
  .app-rail[data-rail="closed"] ul { display: contents; }
  .app-rail[data-rail="closed"] li { flex: 1 1 0; min-width: 0; }
+ .app-rail[data-rail="closed"] .rail-head { display: contents; }
+ .app-rail[data-rail="closed"] :is(.brand, .firm-name) { display: none; }
  .app-rail[data-rail="closed"] .rail-toggle { flex: 1 1 0; order: 1; }
- .app-rail[data-rail="closed"] .rail-head, .app-rail[data-rail="closed"][data-rail-ready] .rail-extra { display: none; }
+ .app-rail[data-rail="closed"] .rail-toggle .rail-label { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
+ /* Large text grows in the page. In the bar it stops where the names still fit side by side. */
+ .app-rail[data-rail="closed"] :is(a, .rail-toggle), .tool-strip .strip-button { min-width: 0; min-height: min(var(--size-button), 60px); font-size: min(var(--type-caption-size), 14px, 3.5vw); line-height: 1.3; }
+ .app-rail[data-rail="closed"] svg, .tool-strip svg { width: min(1.25rem, 24px); height: min(1.25rem, 24px); }
+ .app-rail[data-rail="closed"][data-rail-ready] .rail-extra { display: none; }
  .staff-shell main.product-main { padding-bottom: 4.5rem; }
- .share-preview-content { margin: 12px; padding: 16px; }
+ .share-preview-content { padding: 12px 16px; }
 }
 
 /* Share drop zone: drag state uses border weight and style, not colour alone. No motion. */
-[data-share-drop] { padding: 8px 12px; border: 2px dashed var(--line-control-edge); border-radius: var(--radius-surface); }
-[data-share-drop].is-dragging { border: 3px solid var(--accent-strong); outline: 3px solid var(--line-focus); outline-offset: 2px; background: var(--state-selected); }
+[data-share-drop].is-dragging .sign-drop-zone { border: 3px solid var(--accent-strong); outline: 3px solid var(--line-focus); outline-offset: 2px; background: var(--state-selected); }
 
 /* Control layer. Zero-specificity (:where) so every existing class or id rule still wins.
-   Borders have three roles: --line-border divides regions, --line-control-edge outlines controls, --accent-strong marks selection. */
+   A button has a fill and no line; its transparent border shows in forced colours. A field has a line. One main button
+   for each screen names the main step. Tone, weight and a state attribute mark a selection.
+   The shared looks are main, soft, quiet, danger and icon. A soft button is the plain one. */
 :where(button, input, select, textarea) { font: inherit; }
-:where(button) { min-height: var(--size-control-md); padding: 8px 12px; border: 1px solid var(--line-control-edge); border-radius: var(--radius-control); background: var(--surface-page); color: var(--accent-strong); cursor: pointer; }
-:where(button:hover:not(:disabled)) { background: var(--state-hover); }
+:where(button) { min-height: var(--size-button); padding: 6px 12px; border: 1px solid transparent; border-radius: var(--radius-button); background: var(--soft); color: var(--text-normal); font-weight: 500; cursor: pointer; }
+button[hidden] { display: none !important; }
+:where(button:hover:not(:disabled)) { background: var(--soft-hover); }
 :where(button:disabled) { cursor: not-allowed; opacity: .6; }
-button[type="submit"], #share-publish, #sign-send { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--text-on-strong); font-weight: 600; }
-button[type="submit"]:hover:not(:disabled), #share-publish:hover:not(:disabled), #sign-send:hover:not(:disabled) { background: var(--accent-strong); filter: brightness(1.15); }
-:where(input:not([type="checkbox"], [type="radio"], [type="file"], [type="hidden"]), select, textarea) { min-height: var(--size-control-md); padding: 8px 12px; border: 1px solid var(--line-control-edge); border-radius: var(--radius-control); background-color: var(--surface-page); color: var(--text-normal); max-width: 100%; }
+/* An icon can stand before the words. */
+:is(.main-button, .soft-button, .quiet-button, .danger-button) { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.main-button { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--text-on-strong); font-weight: 600; }
+.main-button:hover:not(:disabled) { background: var(--accent-strong); filter: brightness(1.15); }
+/* No fill until the pointer is on it. */
+:is(.quiet-button, .danger-button) { background: transparent; }
+.quiet-button { color: var(--accent-text); }
+.danger-button { color: var(--status-bad-fg); }
+/* A button that opens something and reads as a link, as the names in the other lists do. */
+.link-button { min-height: var(--size-button); padding: 0; background: transparent; color: var(--accent-text); text-align: start; }
+.link-button:hover { background: transparent; text-decoration: underline; }
+/* A button with only an icon has a name and a tooltip. */
+.icon-button { display: inline-grid; place-items: center; min-width: var(--size-button); padding: 0; background: transparent; color: var(--text-muted); }
+:is(.quiet-button, .danger-button, .icon-button):hover:not(:disabled) { background: var(--soft); }
+.icon-button:hover:not(:disabled) { color: var(--text-normal); }
+/* Icons are our own line drawings on a 24 by 24 grid. Text always says the same. */
+.icon { flex: none; width: 1.125rem; height: 1.125rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+/* A row for an item in a panel: the whole row is the button. */
+.rows { margin: 0 -8px; padding: 0; list-style: none; }
+.rows small { display: block; color: var(--text-muted); font-size: var(--type-caption-size); font-weight: 400; }
+.row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 2.75rem; padding: 4px 8px; background: transparent; text-align: start; }
+.row > .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.row > .icon:first-child { color: var(--accent-text); }
+.row > .icon:last-child { color: var(--text-muted); }
+button.row:hover:not(:disabled, [aria-pressed="true"]) { background: var(--state-hover); }
+button.row[aria-pressed="true"] { background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
+/* A label that opens a file picker looks and acts like a button. The input in it keeps the focus. */
+.file-button { position: relative; width: fit-content; min-height: var(--size-button); margin-inline-start: -8px; padding: 6px 8px; border-radius: var(--radius-button); font-weight: 500; cursor: pointer; }
+.file-button:hover { background: var(--soft); }
+.file-button:focus-within { outline: 3px solid var(--line-focus); outline-offset: 2px; }
+:disabled .file-button { cursor: not-allowed; opacity: .6; }
+.link-settings input[type="checkbox"] { width: 1.25rem; height: 1.25rem; }
+.product-panel .section-name { margin: 24px 0 6px; color: var(--text-muted); font-size: .8125rem; font-weight: 600; }
+/* A status has an icon and words. The tint only repeats them. */
+.state { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px 2px 6px; border-radius: 4px; background: var(--soft); font-size: var(--type-caption-size); font-weight: 600; line-height: 1.5; white-space: normal; }
+.state .icon { width: .875rem; height: .875rem; stroke-width: 2; }
+.state[data-tone] { background: color-mix(in srgb, var(--tone) 12%, var(--surface-page)); color: var(--tone); }
+[data-tone="info"], .message { --tone: var(--status-info-fg); }
+[data-tone="good"] { --tone: var(--status-good-fg); }
+[data-tone="warn"] { --tone: var(--status-warn-fg); }
+[data-tone="bad"] { --tone: var(--status-bad-fg); }
+/* A message is about the page or the last action. An empty one takes no room. */
+.message { margin: 0; }
+.message:not(:empty) { display: flex; align-items: flex-start; gap: 10px; margin: 12px 0; padding: 10px 14px; border-radius: var(--radius-control); background: color-mix(in srgb, var(--tone) 10%, var(--surface-page)); overflow-wrap: anywhere; }
+.message[hidden] { display: none !important; }
+.message:has(> p, > ul) { display: block; }
+.message > .icon { margin-top: .15rem; color: var(--tone); }
+.message > div { flex: 1; min-width: 0; }
+.message :is(p, ul) { margin-block: 0 8px; }
+.message :is(p, ul):last-child { margin-bottom: 0; }
+body > .message:not(:empty) { align-items: center; margin: 0; border-radius: 0; }
+.product-preview > .message:not(:empty) { margin: 12px 20px 0; }
+.search-box { position: relative; display: flex; align-items: center; flex: 1 1 14rem; max-width: 22rem; }
+.search-box .icon { position: absolute; inset-inline-start: 10px; color: var(--text-muted); pointer-events: none; }
+.search-box input { width: 100%; padding-inline-start: 36px; }
+:where(input:not([type="checkbox"], [type="radio"], [type="file"], [type="hidden"]), select, textarea) { min-height: var(--size-button); padding: 6px 12px; border: 1px solid var(--line-control-edge); border-radius: var(--radius-control); background-color: var(--surface-page); color: var(--text-normal); max-width: 100%; }
 :where(textarea) { min-height: 6rem; resize: vertical; }
 :where(input:disabled, select:disabled, textarea:disabled) { opacity: .6; cursor: not-allowed; }
 :where(input[aria-invalid="true"], input:user-invalid, textarea:user-invalid) { border-color: var(--status-bad-fg); }
@@ -235,13 +388,13 @@ button[type="submit"]:hover:not(:disabled), #share-publish:hover:not(:disabled),
 :where(input[type="checkbox"]:checked)::after { content: ""; width: .35rem; height: .65rem; margin-top: -2px; border: solid var(--text-on-strong); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 :where(input[type="radio"]:checked)::after { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: var(--text-on-strong); }
 :where(input[type="file"]) { max-width: 100%; color: var(--text-normal); font-size: var(--type-label-size); }
-input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-end: 8px; padding: 4px 8px; border: 1px solid var(--line-control-edge); border-radius: var(--radius-control); background: var(--surface-page); color: var(--accent-strong); font: inherit; cursor: pointer; }
+input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-end: 8px; padding: 4px 12px; border: 1px solid transparent; border-radius: var(--radius-button); background: var(--soft); color: var(--text-normal); font: inherit; font-weight: 500; cursor: pointer; }
 :where(fieldset) { min-width: 0; margin: 0; padding: 0; border: 0; }
 :where(legend) { padding: 0; margin-bottom: 8px; font-weight: 600; }
-.product-panel summary { display: flex; align-items: center; gap: .5rem; min-height: var(--size-control-md); list-style: none; cursor: pointer; }
+.product-panel summary { display: flex; align-items: center; gap: .5rem; min-height: var(--size-button); list-style: none; cursor: pointer; }
 .product-panel summary::-webkit-details-marker { display: none; }
-.product-panel summary::before { content: ""; flex: none; width: .45rem; height: .45rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
-.product-panel details[open] > summary::before { transform: rotate(45deg); }
+.product-panel :not(.setup-step) > summary::before { content: ""; flex: none; width: .45rem; height: .45rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.product-panel details[open]:not(.setup-step) > summary::before { transform: rotate(45deg); }
 @media (forced-colors: active) {
   :where(input[type="checkbox"], input[type="radio"]) { appearance: auto; }
   :where(select) { appearance: auto; }
@@ -251,18 +404,123 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 /* A wide table scrolls by itself, so the page fits a phone. */
 .table-scroll { overflow-x: auto; }
 /* Lists of work: readable names first, and a filter that wraps on narrow screens. */
-.list-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
-.list-filter p { margin: 0; }
+.list-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.list-filter p { margin: 0; min-width: 0; max-width: 100%; }
+.list-filter select { max-width: 100%; }
 .list-filter label { display: block; margin-bottom: 4px; }
-.list-table { width: 100%; background: var(--surface-page); }
+.list-filter .list-sort { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; }
+.list-sort label { margin: 0; color: var(--text-muted); }
+/* The count stands beside the title. */
+.list-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; margin-bottom: 12px; }
+.list-head > * { margin: 0; }
+.page-grid .list-head h1 { margin: 0; }
+.list-head > button { align-self: center; margin-inline-start: auto; }
+.list-head p { color: var(--text-muted); font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+.list-table { width: 100%; margin-top: 12px; background: var(--surface-page); }
+.list-table thead th { color: var(--text-muted); font-size: var(--type-caption-size); font-weight: 600; }
 .list-table tbody th { font-weight: 500; overflow-wrap: anywhere; min-width: 10rem; }
+.list-table tbody th > a { text-decoration: none; }
+.list-table tbody th > a:hover { text-decoration: underline; }
+.list-table tbody tr:has(> th :is(a, .link-button)) { cursor: pointer; }
+.list-table tbody tr:has(> th :is(a, .link-button)):hover { background: var(--state-hover); }
 .list-table td { white-space: nowrap; }
-@media (max-width: 700px) {
-  .list-table :is(th, td) { padding-inline: 6px; }
-  .list-table tbody th { min-width: 6rem; }
+.list-table td.cell-detail { color: var(--text-muted); }
+.list-table .narrow { display: none; }
+/* A list changes with its own width, not the window's: an open rail or panel also takes room.
+   Below 50rem the details go under the name. Below 30rem each item is a block: the name, its facts, then its state,
+   with the actions at the end as icons. */
+.table-scroll { container-type: inline-size; }
+.list-table .cell-actions { width: 1%; text-align: end; }
+.list-table td.cell-actions { white-space: nowrap; }
+/* The state of each item stands at the right edge, so that there is one place to look. */
+.list-table .cell-state { text-align: end; }
+.list-table .cell-state .state { text-align: start; }
+/* "Edit" opens the fields of the item in the row below. */
+.row-edit { display: inline-block; }
+.row-edit > summary { cursor: pointer; list-style: none; }
+.row-edit > summary::-webkit-details-marker { display: none; }
+.row-edit[open] > summary { background: var(--soft); color: var(--text-normal); }
+.list-table tbody .row-editor { display: none; }
+.list-table tbody tr:has(.row-edit[open]) + .row-editor { display: table-row; }
+.list-table .row-editor > td { padding-bottom: 20px; white-space: normal; }
+.cell-actions form { display: inline-block; margin: 4px 0 4px 8px; }
+/* Short facts about one item share a line. */
+.narrow > div { display: inline; }
+.narrow > div::before { content: " · "; }
+@container (max-width: 50rem) {
+  .list-table .cell-detail { display: none; }
+  .list-table .narrow { display: block; }
   .list-table td { white-space: normal; }
 }
+@container (max-width: 30rem) {
+  .list-table, .list-table tbody { display: block; }
+  .list-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .list-table tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line-border); }
+  .list-table tbody tr:has(.row-edit[open]) + .row-editor { display: block; }
+  .list-table tbody :is(th, td) { grid-column: 1; min-width: 0; padding: 0; border: 0; }
+  .list-table tbody td:empty { display: none; }
+  .list-table :is(.narrow, .cell-fact, .cell-name > div) { font-size: var(--type-caption-size); }
+  .list-table .cell-fact { color: var(--text-muted); }
+  .list-table .row-editor > td { display: block; padding: 0 0 16px; }
+  .list-table tbody .cell-state { grid-area: 1 / 2; }
+  .list-table tbody .cell-actions { grid-area: 1 / 2 / span 4; width: auto; }
+  .list-table tr:has(> .cell-actions:not(:empty)) .cell-state { grid-area: auto / 1; }
+  /* A question about the item needs the full width. */
+  .list-table tbody .cell-actions:has(> p) { grid-area: auto / 1 / auto / -1; }
+  .list-table .action-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .list-table .row-action:has(.action-label) { min-width: var(--size-button); justify-content: center; }
+}
+/* Facts: a name and its value, one below the other. */
+dl { display: grid; grid-template-columns: minmax(8rem, max-content) minmax(0, 1fr); gap: 6px 24px; margin: 12px 0; }
+dt { max-width: 18rem; color: var(--text-muted); overflow-wrap: anywhere; }
+dd { margin: 0; overflow-wrap: anywhere; }
+/* An action in a row stays quiet until the pointer or the focus is on it. */
+.row-action { display: inline-flex; align-items: center; gap: 6px; min-height: var(--size-button); padding: 0 8px; border-radius: var(--radius-button); color: var(--text-muted); text-decoration: none; }
+.row-action:hover { background: var(--soft); color: var(--text-normal); }
+.row-action[data-delete]:hover { color: var(--status-bad-fg); }
+/* Settings: one plain row for each page, with its status at the end. The whole row opens the page. */
+.settings-list { margin: 0; padding: 0; list-style: none; }
+.settings-list li { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; min-height: 2.75rem; padding: 6px 8px; border-bottom: 1px solid var(--line-border); }
+.settings-list li a { font-weight: 500; text-decoration: none; }
+.settings-list li a::after { content: ""; position: absolute; inset: 0; }
+.settings-list li:hover { background: var(--state-hover); }
+.settings-list .status { margin-inline-start: auto; color: var(--text-muted); }
+/* Get started: each step opens in place. Its number, name and status are on one line. */
+.setup-steps { margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.setup-steps > li { border-bottom: 1px solid var(--line-border); }
+.setup-step > summary { display: flex; align-items: center; gap: 2px 12px; min-height: 2.75rem; padding: 6px 8px; font-weight: 500; cursor: pointer; list-style: none; }
+.setup-step > summary::-webkit-details-marker { display: none; }
+.setup-step > summary:hover { background: var(--state-hover); }
+ol.setup-steps .setup-step > summary::before { counter-increment: step; content: counter(step) "."; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.setup-step > summary::after, .reveal > summary:not(.quiet-button)::after { content: ""; flex: none; display: inline-block; width: .45rem; height: .45rem; margin: 0 6px 2px 10px; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.setup-step > summary > .grow { flex: 1; }
+.setup-step[open] > summary::after, .reveal[open] > summary:not(.quiet-button)::after { transform: rotate(45deg); }
+.setup-step-body { padding: 4px 8px 20px; }
+.setup-step > summary small { display: block; color: var(--text-muted); font-size: var(--type-caption-size); font-weight: 400; }
+.step-fact { flex: none; color: var(--text-muted); font-size: var(--type-caption-size); font-weight: 400; }
+/* In a panel the steps line up with the text around them. */
+.product-panel .setup-step { padding: 0; }
+.product-panel .setup-steps { margin: 0 -8px; }
+.product-panel .setup-steps + p, .product-panel .setup-steps + div { margin-top: 16px; }
+/* A form for an extra step stays closed until a person asks for it. */
+.reveal > summary { width: fit-content; min-height: var(--size-button); margin-inline-start: -12px; padding: 6px 12px; border-radius: var(--radius-button); font-weight: 500; cursor: pointer; list-style: none; }
+.reveal > summary::-webkit-details-marker { display: none; }
+.reveal > summary:hover { background: var(--soft); }
+.reveal[open] > summary { margin-bottom: 8px; }
+@media (max-width: 700px), (max-width: 950px) and (max-height: 500px) {
+  dl { grid-template-columns: 1fr; gap: 0; }
+  dd { margin-bottom: 8px; }
+  .list-filter .list-sort { margin-inline-start: 0; }
+}
 :where(th, td) { padding: 8px 12px; text-align: start; border-bottom: 1px solid var(--line-border); }
+
+/* A phone enlarges the page when a field with smaller text takes the focus. A field there also uses the full width. */
+@media (pointer: coarse) {
+  :is(input:not([type="checkbox"], [type="radio"], [type="file"]), select, textarea) { font-size: max(1em, 16px); }
+}
+@media (max-width: 700px), (max-width: 950px) and (max-height: 500px) {
+  :is(main, .tool-panel) :is(input:not([type="checkbox"], [type="radio"], [type="file"]), textarea) { width: 100%; }
+}
 
 /* Reduced motion: remove nonessential transitions, animations and smooth scroll. */
 @media (prefers-reduced-motion: reduce) {
@@ -279,32 +537,22 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 
 /* One step at a time in the Share workspace. A published share has no setup left to change. */
 .product-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.product-preview > [role="status"]:not(:empty) { margin: 12px 24px 0; }
-#share-compose[data-step="result"] :is(.product-workspace, .product-panel-open, #share-task-meta) { display: none; }
-.product-panel h3 { margin: 16px 0 0; font-size: var(--type-label-size); }
+#share-compose[data-step="result"] :is(.product-workspace, .product-strip, .product-panel-open[aria-controls="share-workspace-body"], #share-task-meta) { display: none; }
+#draft-fields .product-panel h3 { margin: 16px 0 0; font-size: var(--type-label-size); }
 .list-table th > div { font-weight: 400; color: var(--text-muted); }
-.product-actions button[hidden], [data-sign-drop]:has(#sign-file[hidden]) { display: none; }
+[data-sign-drop]:has(#sign-file[hidden]) { display: none; }
 #sign-reviewed { max-width: 70ch; margin-bottom: 16px; }
 #sign-reviewed p { overflow-wrap: anywhere; }
-/* Results of an action stay in view while a long document scrolls. */
-#sign-status:not(:empty) { position: sticky; bottom: 0; z-index: 3; margin: 0; padding: 8px 24px; background: var(--surface-page); border-top: 1px solid var(--line-border); }
-@media (min-width: 701px) {
-  .product-taskbar { position: sticky; top: 0; z-index: 2; }
-  html:has(.product-taskbar) { scroll-padding-top: 4.5rem; }
-}
-@media (max-width: 700px) {
-  #sign-status:not(:empty) { bottom: 4.5rem; }
-}
+/* The message about the last action stands below the header and stays in view while a long document scrolls. */
+.task-head { position: sticky; top: 0; z-index: 2; }
+#sign-status:not(:empty, .visually-hidden) { margin: 0; padding-inline: 20px; border-radius: 0; }
 /* T5b: share layout; prose stays readable up to 70ch. */
 .product-preview:has(> .share-preview-content) { display: flex; flex-direction: column; }
-.share-preview-content { flex: 1; max-width: none; margin: 12px; padding: 24px; background: none; }
+.share-preview-content { flex: 1; max-width: none; padding: 8px 20px 24px; background: none; }
 .share-preview-content > :is(p, h2, ul) { max-width: 70ch; }
 .product-tools p:has(> input[type="checkbox"]) { display: flex; align-items: flex-start; gap: .5rem; }
 .product-tools p:has(> input[type="checkbox"]) > label { flex: 1; min-width: 0; }
 .product-tools p:has(> input[type="checkbox"]) > input { margin-top: 4px; }
-.product-tablist .rail-label { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
-.product-tablist button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
-.product-tablist .product-rail-icon { width: 1rem; height: 1rem; }
 /* T6: recipient-link QR. The SVG carries its own white quiet zone, so it scans in any theme. */
 #share-qr { margin: 0 0 1rem; }
 #share-qr-svg svg { display: block; width: 200px; max-width: 100%; height: auto; }
@@ -313,6 +561,111 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 /* Offline page (SH-05): the wheel mark and a restrained column, reusing shell tokens.
    The mark is inlined so it renders with no network and no service-worker cache entry. */
 .offline { max-width: 32rem; margin: 0 auto; padding: 48px 24px; }
-.offline .brand { display: block; width: var(--size-rail-width); height: var(--size-rail-width); margin-bottom: 16px; }
+.offline .brand { display: block; width: 3rem; height: 3rem; margin-bottom: 16px; }
 .plugin-value { white-space: pre-wrap; overflow-wrap: anywhere; }
 .plugin-result { overflow-wrap: anywhere; }
+
+/* Draft (ADR 0026). */
+.muted { color: var(--text-muted); }
+.draft-actions, .draft-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#draft-fields .product-panel h3 { margin: 16px 0 8px; font-size: var(--type-body-size); font-weight: 600; }
+.list-new { margin-inline-start: auto; }
+.list-find { flex: 1 1 20rem; }
+.list-filter .list-find { max-width: 40rem; }
+.list-find input { width: 100%; }
+/* Each case is a group, so its list does not repeat the names of the columns. */
+.draft-list-groups thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.draft-list-groups { margin-top: 16px; }
+.draft-list-groups .list-table { margin-top: 0; table-layout: fixed; }
+.draft-list-groups .cell-state { width: 9rem; }
+.draft-list-groups .cell-detail { width: 14rem; }
+.draft-list-groups .list-table .cell-actions { width: 6rem; }
+.draft-list-groups .draft-buttons { margin-top: 12px; }
+.draft-kinds { max-width: 40rem; }
+.draft-kinds .link-button::after { content: ""; position: absolute; inset: 0; }
+.draft-case { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin: 4px 0 12px; }
+.draft-case strong { font-weight: 600; overflow-wrap: anywhere; }
+.draft-case span { display: block; margin-top: 4px; color: var(--text-muted); font-size: var(--type-caption-size); }
+.draft-case button { flex: none; margin-top: -8px; }
+button.workspace-item { width: 100%; border: 0; background: none; font: inherit; text-align: start; cursor: pointer; }
+button.workspace-item:hover { background: var(--state-hover); }
+.workspace-item[aria-current] { background: var(--state-selected); }
+.draft-missing { margin: 0 0 16px; padding: 0; list-style: none; }
+.draft-changes { margin: 0; padding-inline-start: 20px; white-space: pre-line; }
+.draft-changes ins { text-decoration: none; font-weight: 500; }
+#draft-fields .product-preview > .message:not(:empty) { flex-wrap: wrap; align-items: center; }
+#draft-fields .product-preview > .message:not(:empty) { margin-bottom: 12px; }
+#draft-fields .message > div { flex: 1 1 20rem; }
+#draft-fields .message > .draft-actions { flex: none; }
+#draft-changed summary { width: fit-content; min-height: var(--size-button); padding: 6px 0; cursor: pointer; }
+/* One pattern for every form: the label, 6px, the control, then help or an error. */
+.field { max-width: 40rem; margin: 0 0 16px; }
+.field > label { display: block; margin-bottom: 6px; font-weight: 500; }
+.field > :is(input, select, textarea) { width: 100%; }
+.field > p { margin: 4px 0 0; }
+.field > .message { margin: 6px 0 0; }
+.field > button { margin-top: 8px; }
+/* Short fields that belong together. They go one below the other when the space is narrow. */
+.field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); column-gap: 16px; }
+.draft-list > p { margin: 4px 0; }
+.draft-list { margin: 0 0 16px; }
+.draft-list > h4 { margin: 0 0 4px; font-size: inherit; font-weight: 500; }
+.draft-row { padding: 0 0 8px 12px; margin: 0 0 12px; border-inline-start: 2px solid var(--line-border); }
+.draft-row > p { margin: 0; }
+.draft-list:not(:has(> h4)) > .draft-row { padding-inline-start: 0; border: 0; }
+.draft-row .field { margin-bottom: 8px; }
+.draft-paragraphs, .draft-versions, .draft-outline { margin: 0; padding: 0; list-style: none; }
+.draft-paragraphs li { display: flex; align-items: flex-start; margin: 0 0 12px; }
+.draft-paragraphs small { display: block; color: var(--text-muted); font-size: var(--type-caption-size); }
+.draft-paragraphs input { flex: none; }
+.draft-outline button { display: block; width: 100%; margin: 0 0 4px; text-align: start; overflow-wrap: anywhere; }
+.draft-outline [data-level="2"] { padding-inline-start: 12px; }
+.draft-outline [data-level="3"] { padding-inline-start: 24px; }
+.draft-versions li { padding: 8px 0; border-bottom: 1px solid var(--line-border); }
+.draft-research { overflow-wrap: anywhere; }
+[data-read-only="true"] [data-research-insert] { display: none; }
+.draft-research + .draft-research { border-top: 1px solid var(--line-border); }
+/* Always there for a screen reader, and on the page when a keyboard comes to these buttons. */
+.product-taskbar:not(:has(:focus-visible)) .draft-keys { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.draft-menu { position: relative; }
+.draft-menu > summary { display: flex; align-items: center; min-height: var(--size-button); padding: 6px 12px; border: 1px solid transparent; border-radius: var(--radius-button); background: var(--soft); color: var(--text-normal); font-weight: 500; cursor: pointer; }
+.draft-menu > div { position: absolute; inset-inline-end: 0; z-index: 3; display: grid; gap: 4px; min-width: 14rem; margin-top: 4px; padding: 8px; border: 1px solid transparent; border-radius: var(--radius-surface); background: var(--surface-page); box-shadow: var(--elevation-shadow); }
+#draft-fields[hidden] { display: none; }
+#draft-fields .product-preview { display: flex; flex-direction: column; height: 100dvh; min-height: 0; }
+/* The text field of the editor follows the cursor, also below the window. */
+#draft-canvas { position: relative; overflow: clip; flex: 1; min-height: 20rem; }
+#draft-canvas[hidden] { display: none; }
+#draft-loading { position: absolute; inset: 40% 16px auto; margin: 0; text-align: center; pointer-events: none; }
+#wordcraft_canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; max-width: none; }
+@media (max-width: 700px), (max-width: 950px) and (max-height: 500px) {
+  .draft-menu > div { inset-inline: 0 auto; }
+  .draft-list-groups .cell-state { width: auto; text-align: start; }
+  .draft-kinds li { flex-direction: column; align-items: flex-start; }
+  .draft-kinds .status { margin-inline-start: 12px; }
+  #draft-fields .product-preview { height: auto; min-height: 100dvh; }
+  #draft-canvas { min-height: 75dvh; }
+}
+#sign-lifecycle { white-space: pre-line; }
+
+/* Convert (ADR 0020). The text panel is wider than the others: people read a page of text in it. */
+#convert-pdf > .product-grid:has(> .product-tools:not([hidden])) { --tools-width: minmax(16rem, min(25rem, 32vw)); }
+/* The rows of the list are short, so the original page gets the room. */
+#convert-pdf > .product-grid:has(> .product-workspace:not([hidden])) { --workspace-width: 14rem; }
+#convert-start .product-preview-content { max-width: 48rem; }
+#convert-start .sign-drop-zone { min-height: 14rem; }
+#convert-start progress { width: 100%; margin-block: 16px; accent-color: var(--accent-strong); }
+/* With a file chosen, the zone shrinks to a strip so the file can still be replaced. */
+#convert-choose:has(#convert-file:not([hidden])) .sign-drop-zone { min-height: 0; padding: 8px; }
+#convert-start h2:focus, #convert-problem:focus { outline: none; }
+/* The text of a document, as the file has it. It is never run as HTML. */
+.document-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+#convert-word-text { max-width: 80ch; padding: 24px 32px; border-radius: var(--radius-surface); background: var(--surface-page); }
+#convert-original { overflow-x: auto; }
+#convert-show-original { display: none; }
+#convert-text { margin-top: 12px; }
+/* On a phone the text comes first, below the header. The original page takes its place when the person closes the text. */
+@media (max-width: 700px), (max-width: 950px) and (max-height: 500px) {
+  #convert-show-original { display: inline-flex; }
+  #convert-pdf:has(.product-tools:not([hidden])) :is(#convert-original, #convert-no-picture, #convert-zoom, #convert-smaller, #convert-larger) { display: none; }
+  #convert-pdf:has(.product-tools:not([hidden])) .product-preview { flex: none; min-height: 0; }
+}

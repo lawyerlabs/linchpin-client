@@ -909,6 +909,57 @@ fn mime_part_verification_checks_actual_attachment_name() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+fn score_mime_name(dir: &std::path::Path, content: &str, text: &str, path: Vec<usize>) -> linchpin_graph_eval::Counts {
+    use sha2::{Digest, Sha256};
+    std::fs::write(dir.join("1-root.eml"), content).unwrap();
+    let hash: String = Sha256::digest(content.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let mut gold = adv_gold();
+    gold.entities = vec![linchpin_graph_eval::GoldEntity { r#type: "document".into(), key: text.into(), evidence: text.into() }];
+    let mut g = Graph::new();
+    let src = g.add_source(Source::new(SourceKind::Email, "1-root.eml", &hash)).unwrap();
+    insert_entity(
+        &mut g,
+        "doc",
+        "document",
+        text,
+        vec![Mention { source: src, locator: Locator::MimePart { path }, text: text.into(), provenance: Provenance::Header, confidence: None }],
+    );
+    score_with_root(&gold, &g, &[], Some(dir)).counts
+}
+
+#[test]
+fn mime_part_root_attachment_name_is_verified() {
+    let dir = adv_dir("mime-root");
+    let valid = "Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"note.txt\"\r\n\r\nhello";
+    let counts = score_mime_name(&dir, valid, "note.txt", vec![]);
+    assert_eq!(counts.assessed_facts, 1, "{counts:?}");
+    assert_eq!(counts.unverified_facts, 0);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn ambiguous_attachment_names_are_unverified() {
+    let dir = adv_dir("mime-ambiguous-name");
+    // Duplicate/conflicting filename metadata is ambiguous: unverified, not supported.
+    for headers in [
+        "Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=a; filename=b",
+        "Content-Type: application/octet-stream; name=b\r\nContent-Disposition: attachment; filename=a",
+        "Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename*=UTF-8''note.txt",
+    ] {
+        let content = format!(
+            "Content-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nbody\r\n--x\r\n{headers}\r\n\r\nhello\r\n--x--\r\n"
+        );
+        // Match the name the old lenient enumerator would have trusted.
+        let attachment = linchpin_graph::email::attachments(content.as_bytes()).into_iter().next().unwrap();
+        let name = attachment.name.unwrap();
+        let counts = score_mime_name(&dir, &content, &name, attachment.part);
+        assert_eq!(counts.assessed_facts, 0, "{counts:?}");
+        assert_eq!(counts.unverified_facts, 1, "{counts:?}");
+        assert_eq!(counts.unsupported_facts, 0, "{counts:?}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn mime_text_support_requires_exact_quote_in_hash_checked_part() {
     let dir = adv_dir("mime-text");

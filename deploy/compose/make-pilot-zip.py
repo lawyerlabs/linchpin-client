@@ -8,8 +8,8 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-FILES = [HERE / name for name in ("compose.yaml", "compose.desktop.yaml", "serve.json", "share-serve.json",
-                                  "share-manage.conf", "bootstrap.sh", "desktop-setup.py")]
+FILES = [HERE / name for name in ("compose.yaml", "compose.desktop.yaml", "compose.move.yaml", "compose.legalx.yaml", "serve.json", "share-serve.json",
+                                  "share-manage.conf", "canlii-proxy.conf", "legalx-proxy.conf", "bootstrap.sh", "desktop-setup.py", "setup.sh")]
 FILES += [ROOT / name for name in ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE")]
 
 
@@ -29,13 +29,14 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     # A new top folder for each version, so that an unzip never mixes two versions.
-    folder = f"linchpin-staff-{args.version}"
+    folder = f"linchpin-client-{args.version}"
     with zipfile.ZipFile(args.output, "x", zipfile.ZIP_DEFLATED) as archive:
         for file in FILES:
             archive.write(file, f"{folder}/{file.name}")
         archive.writestr(f"{folder}/.env", environment(args.image))
         # The person who unzips the download owns this folder. Docker would make it for root.
-        archive.writestr(f"{folder}/backups/", "")
+        for name in ("backups", "data"):
+            archive.writestr(f"{folder}/{name}/", "")
         # Windows opens this file with a double click, so it is plain text.
         archive.writestr(f"{folder}/START-HERE.txt",
                          (HERE / "pilot-start-here.txt").read_text().replace("@VERSION@", args.version))

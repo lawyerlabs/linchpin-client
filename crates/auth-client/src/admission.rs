@@ -263,6 +263,23 @@ struct Decision {
     decided_at: i64,
 }
 
+impl Decision {
+    /// True when this is a well-formed reply from `issuer` to exactly this request. It does not say what was decided.
+    fn answers(&self, request: &AuthCheck<'_>, issuer: &str) -> bool {
+        self.version == 1
+            // Accept policy versions 1 to 5; v5 adds the Draft staff audience.
+            && matches!(self.policy_version, 1..=5)
+            && self.decided_at > 0
+            && self.auth_installation_id == issuer
+            && self.request_id == request.request_id
+            && self.audience == request.audience
+            && self.product_installation_id == request.product_installation_id
+            && self.operation == request.operation
+            && self.phase == request.phase
+            && &self.target == request.target
+    }
+}
+
 fn present_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -351,18 +368,7 @@ impl PlanAdmission {
     }
 
     fn validate(&self, response: Decision, request: &AuthCheck<'_>) -> Result<(String, String), AdmissionError> {
-        // Accept policy versions 1 to 5; v5 adds the Draft staff audience.
-        if response.version != 1
-            || !matches!(response.policy_version, 1..=5)
-            || response.decided_at <= 0
-            || response.auth_installation_id != self.issuer
-            || response.request_id != request.request_id
-            || response.audience != request.audience
-            || response.product_installation_id != request.product_installation_id
-            || response.operation != request.operation
-            || response.phase != request.phase
-            || &response.target != request.target
-        {
+        if !response.answers(request, &self.issuer) {
             return Err(AdmissionError::Unavailable);
         }
         match (response.decision.as_str(), response.deny_reason, response.firm_id, response.user_id, response.device_id) {
@@ -447,17 +453,7 @@ impl StaffAdmission {
         owner: Option<&str>,
         deadline: Instant,
     ) -> Result<OwnedGrant, AdmissionError> {
-        if response.version != 1
-            || !matches!(response.policy_version, 1..=5)
-            || response.decided_at <= 0
-            || response.auth_installation_id != self.issuer
-            || response.request_id != request.request_id
-            || response.audience != request.audience
-            || response.product_installation_id != request.product_installation_id
-            || response.operation != request.operation
-            || response.phase != request.phase
-            || &response.target != request.target
-        {
+        if !response.answers(request, &self.issuer) {
             return Err(AdmissionError::Unavailable);
         }
         match (response.decision.as_str(), response.deny_reason, response.firm_id, response.user_id, response.device_id) {
@@ -638,19 +634,7 @@ impl PluginAdmission {
         };
         let started = Instant::now();
         let response: Decision = self.transport.plan_check(credential, &request, BUDGET).map_err(|_| AdmissionError::Unavailable)?;
-        if started.elapsed() >= BUDGET
-            || response.version != 1
-            || !matches!(response.policy_version, 1..=5)
-            || response.decided_at <= 0
-            || response.auth_installation_id != self.issuer
-            || response.request_id != request.request_id
-            || response.audience != request.audience
-            || response.product_installation_id != request.product_installation_id
-            || response.operation != request.operation
-            || response.phase != request.phase
-            || &response.target != request.target
-            || response.owner_user_id.is_some()
-        {
+        if started.elapsed() >= BUDGET || !response.answers(&request, &self.issuer) || response.owner_user_id.is_some() {
             return Err(AdmissionError::Unavailable);
         }
         match (response.decision.as_str(), response.deny_reason, response.firm_id, response.user_id, response.device_id) {

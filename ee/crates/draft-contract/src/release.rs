@@ -52,7 +52,14 @@ pub struct Release {
     pub documents: Vec<Document>,
 }
 
+include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
+
 impl Release {
+    /// The release that this program was built with. The Draft service and the pages use the same one.
+    pub fn embedded(contract: &Contract) -> Result<Release, Refused> {
+        Release::read(contract, RELEASE_JSON, |path| EMBEDDED.iter().find(|(key, _)| *key == path).map(|(_, bytes)| bytes.to_vec()))
+    }
+
     /// The path of a content file, below `release/`.
     pub fn path(slug: &str, version: u32) -> String {
         format!("templates/{slug}.v{version}.json")

@@ -1,5 +1,7 @@
 # Linchpin shared workspace design standard
 
+> **Historical (2026-12-26).** This record refers to native apps, which are removed ([ADR 0028](../../../docs/adr/linchpin/0028-browser-only-staff-app.md)). Staff use Linchpin in a browser.
+
 ## Current visual precedence
 
 The owner-approved [Geist workspace](../prototypes/current/linchpin-workspace-geist.html) is authoritative for the next shared workspace appearance and composition: three regions with local headers, centre-scoped document actions, bottom-left settings/account access and icon-only destinations on both supporting panes. The [older studies](../prototypes/archive/README.md), including both Sign prototypes, are historical visual evidence. Their toolbar, app-rail and font treatments do not override the current reference. Product-specific journey, authorization, privacy, review, persistence and recovery requirements below remain in force. The approved desktop concept does not settle native constrained-window behavior or qualify rendering.
@@ -98,7 +100,7 @@ These requirements, including recipient routing, notifications, cancellation, de
 
 ## Other adaptations and non-goals
 
-- **Word drafting:** preserve native editor chrome and document windows; apply the [Word panel/icon adaptation](../../docs/workspace/panel-and-icon-standard.md) and its [grouped docking follow-up](../../docs/workspace/grouped-native-docking-follow-up.md). Documents/Outline is independently deliverable; Package, Fields and deferred Assistant do not become prerequisites. Do not replace Word's pinned reference or tab-strip decisions merely because Sign is the first approved shared-standard example.
+- **Word drafting:** preserve native editor chrome and document windows; apply the [Word panel/icon adaptation](../../docs/workspace/panel-and-icon-standard.md) and its grouped docking follow-up (not in this repository). Documents/Outline is independently deliverable; Package, Fields and deferred Assistant do not become prerequisites. Do not replace Word's pinned reference or tab-strip decisions merely because Sign is the first approved shared-standard example.
 - **PDF and other future workspaces:** map supported navigation and inspectors to the shared region roles in their own design review. This standard does not add a signing panel, request workflow, Print integration, editing feature or approval to a product that lacks it.
 - **Settings and short tasks:** retain a simpler directory-and-content or single-surface design when sufficient. Do not manufacture a third pane.
 - **AI:** borrowing an AI panel's collapsible mechanics does not authorize adding an assistant, network access or model calls.

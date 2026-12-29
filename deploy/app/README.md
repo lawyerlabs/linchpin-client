@@ -40,8 +40,11 @@ tailscale serve (on the firm server)
   tailnet peers, enforce and verify an explicit deny for `/internal/` on the
   browser-facing path. The supplied Tailscale script does not provide this
   restriction; do not treat this setup as qualified until it is enforced.
-- Separately provision a TLS proxy bound only to loopback for linchpin-app's Auth
-  calls. Its certificate must match `auth_origin` (including an IP SAN when
+- linchpin-app calls Auth over HTTPS. If Auth uses `"tls": "private_firm"` (the
+  Linux installer does), Auth serves TLS on loopback itself. Point `auth_origin`
+  and `auth_ca_file` at it. No separate proxy is necessary.
+- With `"tls": "reverse_proxy"`, provision a TLS proxy bound only to loopback for
+  linchpin-app's Auth calls. Its certificate must match `auth_origin` (including an IP SAN when
   using `127.0.0.1`); protect its private key and do not expose this endpoint
   publicly. Configure `auth_ca_file` with its PEM CA bundle. This replaces,
   rather than extends, platform roots for Auth only. Omit the field to use
@@ -73,6 +76,11 @@ auth-server admission credential \
 1. Copy `example-config.json` to `/etc/linchpin/linchpin-app.json` and fill in
    the real values.  `expected_hostname` must be the exact tailnet hostname
    the firm will use (e.g. `firm-server.tailXXXX.ts.net`).
+
+   The `draft` block is for the Draft plugin. Remove it if the firm does not run
+   the Draft service. `credential_file` is an Auth service credential for
+   `linchpin:draft:staff`. `editor_dir` is the folder of the editor files. If the
+   editor files are missing, staff can still change details and download Word files.
 
 2. Start `linchpin-app`:
 
@@ -223,8 +231,8 @@ the licensing authority (`POST /v1/firm/enrol`) before the first purchase and
 provision that exact file before linchpin-app starts. An absent, unreadable or
 invalid file refuses startup; the service never generates a replacement. After
 enrolment, the authority refuses a licence code sent with any other credential,
-and the code stays unused. Firm mail uses the same file
-(`LINCHPIN_FIRM_CREDENTIAL_FILE`). The Auth product credentials used by
+and the code stays unused. The app's mail does not use this file; it uses
+`mail_file`. The Auth product credentials used by
 `plan.admission` remain separate and are not the firm licence credential.
 
 ## Browser Share (optional)
@@ -285,11 +293,21 @@ firm details. The guided Compose setup uses it for that purpose.
     local relay). The server certificate is always verified against the system
     trust store. `password_file` is an absolute path to a file that holds only
     the password or API key; it is read at start-up, and a missing, unreadable
-    or empty file refuses the start. Omit `username` and `password_file`
-    together for a relay without authentication. `from` is the envelope sender
-    and the `From` header. AUTH uses PLAIN, or LOGIN when PLAIN is not
+    or empty file refuses the start. The file must be private. On Linux and
+    macOS it is a regular file, not a link, owned by the service user or root,
+    with no group or other access (mode 0600 or 0400). On Windows only the
+    service user and SYSTEM can access it. Docker secrets with the default mode
+    0444 are refused. Set the secret owner to the service user and the mode to
+    0400. For a file-based Compose secret, set them on the host file. Omit `username` and `password_file` together for a relay
+    without authentication. `from` is the envelope sender and the `From`
+    header. AUTH uses PLAIN, or LOGIN when PLAIN is not
     offered; OAuth2 is not supported. A message with non-ASCII text is sent
     only to a server that offers 8BITMIME, and is refused otherwise.
+
+  To use the mail setting of Auth, set the top-level field `mail_file` instead of
+  `mail`. It is the absolute path of a private file that holds one of these two
+  forms, or `"disabled"`. The file has the same access rules as `password_file`.
+  The service does not start with both fields, or if it cannot read the file.
 
   With SMTP, a message counts as accepted only after the server replies to the
   end of the message. A refusal at any step is a failure. No reply after the
@@ -300,9 +318,47 @@ acceptance means the local mail server or SMTP server accepted the message, not 
 recipient received it. After loss of a response, use **Check status**; do not
 create a fresh request to work around an unknown result. For an accepted Send,
 **Send pending invitations** attempts only invitations not started previously.
-Never resend an uncertain invitation without reconciliation. Multiple sequential
-signers and completion emails are unavailable pending verified provider
-contracts. These settings are not installed-Windows qualification evidence.
+Never resend an uncertain invitation without reconciliation. Signers can sign in
+any order. Signing in sequence needs a paid Sign plan. The app emails completed
+copies to each signer and the owner. Live delivery is not qualified. These settings are not installed-Windows qualification evidence.
+
+## Record (optional)
+
+Record saves staff recordings on this server and makes transcripts here. No audio or text leaves
+the server. Without a `capture` block, staff do not see Record.
+
+```json
+"capture": {
+  "data_dir": "/var/lib/linchpin/linchpin-app-capture",
+  "model_dir": "/opt/linchpin/whisper"
+}
+```
+
+- `data_dir`: a private, writable, persistent directory for this process only. It holds encrypted
+  recordings and `capture.key`. Keep them together: without the key, the recordings cannot be read.
+- `model_dir`: a read-only directory with `config.json`, `tokenizer.json` and `model.safetensors` of a
+  multilingual [OpenAI Whisper](https://huggingface.co/openai) model. The English-only `.en` models do
+  not work. Linchpin does not download or include a model. Compare the SHA-256 of `model.safetensors`
+  with the value that the publisher shows. The app does not start if a file is missing.
+- Staff need HTTPS and a current Chrome or Edge.
+- **Backup:** the firm backup must not include `data_dir`. If its disk is lost, the recordings are lost.
+- **Space:** about 15 MB for each hour, until the audio expires. Transcripts stay until staff delete
+  them.
+- **Notice:** set the firm's own text in Settings, under Recording.
+- **Trial data:** startup refuses a `data_dir` with a `capture.sqlite` file from the trial, because it is
+  not encrypted. Move it to a safe place first.
+
+## Convert (optional)
+
+The `convert` block turns on Convert: a signed-in person changes one typed PDF or Word file to text on this host,
+and sees the text beside the original page. It does not read scans. Without the block, the menu does not show it.
+
+- `module_dir`: `convert.js` and `convert_bg.wasm` from `scripts/build-web-convert-module.sh`. A missing file stops
+  the start.
+
+Convert keeps no file and needs no other folder. Keep about 1.2 GB of memory free for it. The host must be Linux. A
+proxy in front of the app must accept a body of 32 MB, must not write the body to disk, and must wait 60 seconds for
+an answer. The proxy of `deploy/compose` does not do this yet, so do not turn Convert on there.
 
 ## Firm settings without Sign (optional)
 
@@ -315,4 +371,5 @@ The firm name, address, lawyers and invitation text are in two files: `firm-sett
 - If you add the block to a deployment that has settings in `sign.state_dir`, stop linchpin-app and
   move both files first. Otherwise startup refuses, so that the firm never sees empty settings.
 
-The firm backup must include both files and must not include Sign drafts or `draft.key`.
+The firm backup must include both files and must not include Sign drafts. It must include the filed
+Sign records, `sign.state_dir/records/`, with the key that encrypts them, `sign.state_dir/draft.key`.

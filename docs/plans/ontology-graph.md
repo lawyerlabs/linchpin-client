@@ -1,5 +1,8 @@
 # Plan: ontology graph and matter timeline
 
+**Note (2026-12-26):** Code from this plan is merged ([PR #90](https://github.com/lawyerlabs/linchpin-client/pull/90),
+`ee/crates/graph`). It is not qualified. PR #72, named below, was closed without merge.
+
 Status: draft for operator review. No code is written against this plan until it is approved.
 Crate: `ee/crates/graph` (`linchpin-graph`). Branch: `feat/ontology-graph` (PR #72).
 

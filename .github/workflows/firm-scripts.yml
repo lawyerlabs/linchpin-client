@@ -1,0 +1,48 @@
+name: Firm scripts
+
+# Runs the Python tests of the firm deployment tools. Each file is a separate program.
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - "deploy/firm/**"
+      - "deploy/firm-stack/**"
+      - "deploy/linux/**"
+      - "linchpin/contracts/firm-apps/fixtures/**"
+      - ".github/workflows/firm-scripts.yml"
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - "deploy/firm/**"
+      - "deploy/firm-stack/**"
+      - "deploy/linux/**"
+      - "linchpin/contracts/firm-apps/fixtures/**"
+      - ".github/workflows/firm-scripts.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firm-scripts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run each test file
+        run: |
+          mapfile -t files < <(git ls-files 'deploy/firm/*test_*.py' 'deploy/firm-stack/*test_*.py' 'deploy/linux/*test_*.py')
+          if [ "${#files[@]}" = 0 ]; then echo "::error::Found no test files"; exit 1; fi
+          failed=0
+          for file in "${files[@]}"; do
+            echo "::group::$file"
+            python3 "$file" || { failed=1; echo "::error file=$file::Failed"; }
+            echo "::endgroup::"
+          done
+          exit "$failed"

@@ -31,6 +31,18 @@ class DevSetupTests(unittest.TestCase):
         self.assertIn(receipts["first"].split(".")[1], plugins["receipt_keys"])
         self.assertEqual(plugins["backends"]["firm.canlii"]["destination"], "https://a.b.ts.net:8444/v2/action")
 
+    def test_draft_app_and_plugin_service_agree(self):
+        receipts = json.loads(dev_setup.FIXTURE.read_text())
+        plugins = dev_setup.plugins_config("a.b.ts.net", "lpa_x", "lps_x", receipts)
+        app = dev_setup.app_config("a.b.ts.net:8460", "lpa_x")
+        draft = dev_setup.draft_config("lpa_x", "lps_y")
+        self.assertEqual(app["draft"]["origin"], f"http://{draft['listen']}")
+        self.assertEqual(draft["plugins_origin"], f"http://{plugins['listen']}")
+        # The plugin service refuses one receipt file for both modules.
+        self.assertNotEqual(plugins["receipt_file"], plugins["draft"]["receipt_file"])
+        overlay = (SCRIPT.parent / "compose.dev.yaml").read_text()
+        self.assertIn(f"</dev/tcp/127.0.0.1/{draft['listen'].rsplit(':', 1)[1]}", overlay)
+
     def test_an_existing_folder_is_not_changed(self):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "keep").write_text("mine")

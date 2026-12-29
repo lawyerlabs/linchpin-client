@@ -51,11 +51,11 @@ impl LicenceAuthority for FullAuthority {
     fn fetch(&self) -> Result<Receipt, LicenceError> {
         panic!("bundle route called")
     }
-    fn activate_external_plugins(&self, code: &str) -> Result<Receipt, LicenceError> {
+    fn activate_module(&self, _: Module, code: &str) -> Result<Receipt, LicenceError> {
         assert_eq!(code, CODE);
         Ok(Receipt { receipt: self.receipts.lock().unwrap().remove(0), revision: 1, expires_at: 1924992000 })
     }
-    fn fetch_external_plugins(&self) -> Result<Receipt, LicenceError> {
+    fn fetch_module(&self, _: Module) -> Result<Receipt, LicenceError> {
         panic!("not part of this run")
     }
 }
@@ -272,14 +272,14 @@ impl FullRun {
     }
     async fn install_canlii(&self) {
         let version = format!("{ADMIN}/versions/{}", sha256_hex(MANIFEST.as_bytes()));
-        assert_eq!(self.admin("/app/admin/plugins/upload", &format!("manifest={}", encode(MANIFEST))).await.status, StatusCode::OK);
+        assert_eq!(self.admin("/app/admin/plugins/upload", &format!("manifest={}", encode(MANIFEST))).await.status, StatusCode::SEE_OTHER);
         let review = self.admin_get(&version).await.body;
         for shown in [
             sha256_hex(MANIFEST.as_bytes()).as_str(),
             DESTINATION,
-            "research_case: reads data. Operation: canlii.research_case. Inputs: database_id, case_id.",
-            "graph_case: reads data. Operation: canlii.graph_case. Inputs: database_id, case_id.",
-            "research_statute: reads data. Operation: canlii.research_statute. Inputs: database_id, statute_id.",
+            "research_case<div>Operation: canlii.research_case</div><div>Inputs: database_id, case_id</div></th><td role=\"cell\" class=\"cell-fact\">Reads data</td>",
+            "graph_case<div>Operation: canlii.graph_case</div><div>Inputs: database_id, case_id</div></th><td role=\"cell\" class=\"cell-fact\">Reads data</td>",
+            "research_statute<div>Operation: canlii.research_statute</div><div>Inputs: database_id, statute_id</div></th><td role=\"cell\" class=\"cell-fact\">Reads data</td>",
             "www.canlii.org",
             "canlii.ca",
             "CanLII API key (api_key), required",
@@ -289,8 +289,7 @@ impl FullRun {
         }
         assert_ne!(self.admin(&format!("{version}/enable"), "").await.status, StatusCode::OK, "enabled without an approval");
         let form = format!("confirm={}&destination={}", encode(&hidden(&review, "confirm")), encode(DESTINATION));
-        assert_eq!(self.admin(&format!("{version}/approve"), &form).await.status, StatusCode::OK);
-        assert_eq!(self.admin(&format!("{version}/enable"), "").await.status, StatusCode::OK);
+        assert_eq!(self.admin(&format!("{version}/install"), &form).await.status, StatusCode::OK);
     }
     async fn submit(&self, fields: &[(&str, &str)]) -> Seen {
         let revision = hidden(&self.staff_get(PAGE).await.body, "revision");

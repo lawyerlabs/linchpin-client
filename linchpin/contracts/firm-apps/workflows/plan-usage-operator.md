@@ -48,6 +48,10 @@ integration candidates.
    and refresh its status after an interrupted activation. A lost response
    does not imply either activation or failure.
 
+   **Note (2026-12-26):** Native Admin is removed
+   ([ADR 0028](../../../../docs/adr/linchpin/0028-browser-only-staff-app.md)). Read status
+   and activate receipts in the browser application.
+
 The private product routes use staff delegation from Auth. Service
 credentials stay between each product and Auth. The product's transactional
 store or state lease owns activation and accounting. Preserve the accepted

@@ -1,31 +1,22 @@
-<div class="product-grid" data-workspace-name="Capture" data-capture>
-  <section class="product-panel product-workspace" data-panel-name="Recording setup" aria-label="Workspace" data-product-tabs="capture-workspace"><h2>Workspace</h2>
-  <details open data-product-tab><summary>Recording setup</summary>
-    <p><label><input type="checkbox" data-consent> I have permission to record this conversation.</label></p>
-    <p>You confirm this again for each recording.</p>
-    <p>Settings controls how long the audio is kept. <a href="/app/settings">Open Settings</a></p>
-  </details>
-  </section>
-  <section class="product-preview" aria-label="Capture">
-    <header class="product-taskbar"><div><h1>New recording</h1></div>
-      <div class="product-actions">
-        <span data-elapsed aria-label="Elapsed recording time" hidden></span>
-        <button type="button" data-record disabled>Record</button>
-        <button type="button" data-stop disabled hidden>Stop</button>
+<div class="product-grid page-grid" data-transcripts>
+  <section class="product-preview" aria-label="Recordings">
+    <div class="product-preview-content" data-list-view>
+      <div class="list-head"><h1>Recordings</h1><p data-count></p>
+        <button type="button" class="soft-button" data-open-tool="record"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"></path></svg>New recording</button>
       </div>
-    </header>
-    <div class="product-preview-content">
-      <p data-consent-hint>To record, first confirm in Recording setup that you have permission.</p>
-      <p role="status" data-status></p>
-      <button type="button" data-open hidden>Open transcript</button>
-      <h2>Find a transcript</h2>
-      <form data-search role="search" aria-label="Search transcripts">
-        <label>Search transcripts <input type="search" name="phrase" required></label>
-        <button type="submit">Search</button>
+      <form class="list-filter" data-search role="search" aria-label="Search transcripts">
+        <span class="search-box"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4.5 11a6.5 6.5 0 1 0 13 0 6.5 6.5 0 1 0-13 0M16 16l4.5 4.5"></path></svg>
+          <input type="search" name="phrase" aria-label="Search transcripts" placeholder="Search transcripts"></span>
+        <button type="submit" class="soft-button">Search</button>
       </form>
       <p role="status" data-search-status></p>
-      <ul data-results></ul>
-      <section data-transcript aria-label="Transcript"></section>
+      <ul class="search-hits" data-results></ul>
+      <p role="status" tabindex="-1" data-list-status>Loading…</p>
+      <div class="table-scroll" role="region" aria-label="Your recordings" tabindex="0" hidden><table class="list-table" role="table" data-recordings aria-label="Your recordings">
+        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader" class="cell-name">Recorded</th><th scope="col" role="columnheader" class="cell-detail">Length</th><th scope="col" role="columnheader" class="cell-state">State</th><th scope="col" role="columnheader" class="cell-actions">Actions</th></tr></thead>
+        <tbody role="rowgroup"></tbody>
+      </table></div>
     </div>
+    <section data-transcript aria-label="Transcript" hidden></section>
   </section>
 </div>

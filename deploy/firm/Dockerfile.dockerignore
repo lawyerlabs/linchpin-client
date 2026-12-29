@@ -5,6 +5,10 @@
 !LICENSE-MIT
 !LICENSE-APACHE
 !NOTICE
+!deploy/
+!deploy/firm/
+!deploy/firm/backup/
+!deploy/firm/backup/**
 !apps/
 !apps/**
 !crates/

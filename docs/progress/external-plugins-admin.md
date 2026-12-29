@@ -6,12 +6,12 @@ Issue: lawyerlabs/linchpin-ops#71, part 1. Staff plugin pages and results are in
 
 The pages are in `services/app/src/router/plugins.rs`, below `/app/admin/plugins`. They are server-rendered and work without JavaScript.
 Each route needs an administrator session. Each change also needs exactly one same-origin `Origin` header.
-The plugin service decides every change. The app shows its state and sends one request for each action.
+The plugin service decides every change. The app shows its state and sends one request for each change.
 
-- **Installed:** version, digest and one specific status for each package. The activation code form activates or renews the module. Get the current receipt recovers a lost answer without adding time.
+- **Installed:** version and one specific status for each package. The digest is on the page of the package, under "Technical details". The activation code form activates or renews the module. Get the current receipt recovers a lost answer without adding time.
 - **Available:** uploaded versions that are not installed. There is no Linchpin catalogue yet.
 - **Upload:** a manifest of up to 32 KiB. The app changes CRLF to LF, because browsers change the line ends in a text area and that would change the digest.
-- **Review:** everything that an approval binds. The approval uses a single-use token for that package, digest and destination.
+- **Review:** everything that an approval binds, the keys and the staff access, in [one form](2026-12-28-plugin-install-one-form.md). The approval uses a single-use token for that package, digest and destination.
 - **Package:** enable, disable, uninstall, keys and staff access. Uninstall and key deletion need a single-use confirmation.
 - **Audit list:** a JSON download of the latest 500 events. It also works without an active module.
 - **Other integrations:** the rows from spec section 9. The app does not check their status.

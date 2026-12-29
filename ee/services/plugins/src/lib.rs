@@ -9,6 +9,7 @@ mod vault;
 
 pub use http::routes;
 use vault::FileKeyVault;
+pub use vault::KeyMount;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use linchpin_auth_client::{
@@ -19,6 +20,7 @@ use linchpin_plugin_contract::{
     Effect, Manifest, ManifestError,
     app::{AppManifest, AppPlugin, check_app_approval},
     approval::check_approval,
+    manifest::App,
     sha256_hex,
     wire::{Response, incomplete_outcome, parse_request, parse_response},
 };
@@ -106,19 +108,19 @@ impl Service {
     }
 
     pub fn open_with_app_keys(database: &Path, boundary: impl Boundary, app_keys: Vec<[u8; 32]>) -> Outcome<Self> {
-        Self::open_inner(database, boundary, None, None, app_keys)
+        Self::open_inner(database, boundary, &[], None, app_keys)
     }
 
     pub fn open_with_mount(database: &Path, boundary: impl Boundary, mount: &Path) -> Outcome<Self> {
-        Self::open_with_folders(database, boundary, Some(mount), None)
+        Self::open_with_folders(database, boundary, &[KeyMount::canlii(mount)], None)
     }
 
     /// `key_file` is the vault key. Without it, the key is beside the database.
-    pub fn open_with_folders(database: &Path, boundary: impl Boundary, mount: Option<&Path>, key_file: Option<&Path>) -> Outcome<Self> {
-        Self::open_inner(database, boundary, mount, key_file, APP_PLUGIN_KEYS.iter().map(|(_, k)| *k).collect())
+    pub fn open_with_folders(database: &Path, boundary: impl Boundary, mounts: &[KeyMount], key_file: Option<&Path>) -> Outcome<Self> {
+        Self::open_inner(database, boundary, mounts, key_file, APP_PLUGIN_KEYS.iter().map(|(_, k)| *k).collect())
     }
 
-    fn open_vault(database: &Path, mount: Option<&Path>, key_file: Option<&Path>) -> Outcome<FileKeyVault> {
+    fn open_vault(database: &Path, mounts: &[KeyMount], key_file: Option<&Path>) -> Outcome<FileKeyVault> {
         let root = vault::root_for(database)?;
         let key_file = key_file.map_or_else(|| vault::default_key_file(database), Path::to_path_buf);
         let real = |folder: &Path| {
@@ -126,22 +128,28 @@ impl Service {
             std::fs::canonicalize(folder).map_err(|_| Failure::Unavailable)
         };
         let (root, database_folder, key_folder) = (real(&root)?, real(vault::parent_of(database))?, real(vault::parent_of(&key_file))?);
-        let mount = mount.map(real).transpose()?;
+        let mounts = mounts.iter().map(|mount| Ok(KeyMount { folder: real(&mount.folder)?, ..mount.clone() })).collect::<Outcome<Vec<KeyMount>>>()?;
         // A copy of the vault must not hold its key.
         if key_folder.starts_with(&root) {
             return Err(Failure::Invalid);
         }
-        // The mounted folder must not expose the vault, its key or the database.
-        if let Some(mount) = &mount
-            && (mount.starts_with(&root) || [&root, &database_folder, &key_folder].iter().any(|folder| folder.starts_with(mount)))
-        {
-            return Err(Failure::Invalid);
+        for (index, mount) in mounts.iter().enumerate() {
+            let folder = &mount.folder;
+            // The mounted folder must not expose the vault, its key or the database.
+            let exposes = folder.starts_with(&root) || [&root, &database_folder, &key_folder].iter().any(|private| private.starts_with(folder));
+            // One plugin must not see the key of another plugin.
+            let shared = mounts[..index]
+                .iter()
+                .any(|other| other.package == mount.package || other.folder.starts_with(folder) || folder.starts_with(&other.folder));
+            if exposes || shared {
+                return Err(Failure::Invalid);
+            }
         }
-        FileKeyVault::open(root, mount, &key_file)
+        FileKeyVault::open(root, mounts, &key_file)
     }
 
-    fn open_inner(database: &Path, boundary: impl Boundary, mount: Option<&Path>, key_file: Option<&Path>, app_keys: Vec<[u8; 32]>) -> Outcome<Self> {
-        let vault = Self::open_vault(database, mount, key_file)?;
+    fn open_inner(database: &Path, boundary: impl Boundary, mounts: &[KeyMount], key_file: Option<&Path>, app_keys: Vec<[u8; 32]>) -> Outcome<Self> {
+        let vault = Self::open_vault(database, mounts, key_file)?;
         let store = Store::open(database)?;
         vault.cleanup_tmp()?;
         // A power loss can restore a deleted file; the install state decides.
@@ -149,10 +157,12 @@ impl Service {
             vault.delete_package(&package)?;
         }
         vault.check_records()?;
-        if store.installed(vault::CANLII_PACKAGE)? && !store.key_changing(vault::CANLII_PACKAGE, vault::CANLII_SECRET)? {
-            vault.project_existing()?;
-        } else {
-            vault.unproject()?;
+        for package in vault.mounted_packages() {
+            if store.installed(package)? && !store.key_changing(package, vault::MOUNT_SECRET)? {
+                vault.project_existing(package)?;
+            } else {
+                vault.unproject(package)?;
+            }
         }
         let service = Self { store, boundary: Box::new(boundary), vault, key_lock: std::sync::Mutex::new(()), app_keys };
         if let Some((_, raw, digest)) = service.verified_draft_manifest() {
@@ -544,11 +554,11 @@ impl Service {
         // One read checks all plugins again, so none can change while another is checked.
         let current = self.staff_list(&actor)?;
         shown.retain(|entry| current.contains(entry));
-        Ok(shown.into_iter().map(|(package, _, label)| json!({"package": package, "label": label})).collect())
+        Ok(shown.into_iter().map(|(package, _, label, apps)| json!({"package": package, "label": label, "apps": apps})).collect())
     }
 
-    /// The package, installed epoch and label of each plugin that this person can use now.
-    fn staff_list(&self, actor: &str) -> Outcome<Vec<(String, i64, String)>> {
+    /// The package, installed epoch, label and declared apps of each plugin that this person can use now.
+    fn staff_list(&self, actor: &str) -> Outcome<Vec<(String, i64, String, Vec<&'static str>)>> {
         self.boundary.require_active_module(ModuleId::ExternalPlugins)?;
         let installs = self.store.staff_installs(actor)?;
         Ok(installs
@@ -559,7 +569,8 @@ impl Service {
                 }
                 let manifest = self.approved(&package, &install.manifest, &install.approval).ok()?;
                 let label = manifest.label().to_owned();
-                Some((package, install.epoch, label))
+                let apps = manifest.apps().iter().copied().map(app_name).collect();
+                Some((package, install.epoch, label, apps))
             })
             .collect())
     }
@@ -759,4 +770,14 @@ struct Dispatch<'a> {
     actor: &'a str,
     install: &'a ActiveInstall,
     manifest: &'a Manifest,
+}
+
+/// The manifest's spelling of an app.
+fn app_name(app: App) -> &'static str {
+    match app {
+        App::Plugins => "plugins",
+        App::Sign => "sign",
+        App::Share => "share",
+        App::Draft => "draft",
+    }
 }

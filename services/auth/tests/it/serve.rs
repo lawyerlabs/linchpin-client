@@ -1,5 +1,5 @@
 use super::*;
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -66,6 +66,43 @@ fn serve_refuses_invalid_config_and_unbootstrapped_state() {
         assert!(!invoke(&config, false).status.success());
     }
     assert_eq!(Store::open(&data, Arc::new(ManualClock::new(T0))).unwrap().counts().unwrap(), before);
+}
+
+#[test]
+fn a_missing_or_unsafe_shared_mail_setting_refuses_the_start() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = temp_root();
+    bootstrap(&root.path().join("data"));
+    let config = configuration(root.path(), "127.0.0.1:0");
+    let mail = root.path().join("mail.json");
+    let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    value.as_object_mut().unwrap().remove("email_delivery");
+    value["mail_file"] = mail.to_str().unwrap().into();
+    std::fs::write(&config, value.to_string()).unwrap();
+    let refused = || {
+        let output = invoke(&config, false);
+        assert!(!output.status.success());
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("mail_file is missing, unreadable, not private"), "{error}");
+        assert!(!error.contains(mail.to_str().unwrap()), "the path stays out of the error");
+    };
+    refused();
+    std::fs::write(&mail, "\"disabled\"").unwrap();
+    std::fs::set_permissions(&mail, std::fs::Permissions::from_mode(0o644)).unwrap();
+    refused();
+
+    std::fs::set_permissions(&mail, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_auth-server"))
+        .args(["serve", "--config"])
+        .arg(&config)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut warning = String::new();
+    BufReader::new(child.stderr.take().unwrap()).read_line(&mut warning).unwrap();
+    let _server = Serving(child);
+    assert!(warning.contains("email is off"), "{warning}");
 }
 
 #[test]

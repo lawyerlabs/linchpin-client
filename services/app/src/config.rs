@@ -2,6 +2,8 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use linchpin_sendmail::{FirmMail, MailSetting, MailSource};
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -23,6 +25,11 @@ pub struct Config {
     /// with any other host are rejected 421 (Misdirected Request) so the
     /// service never acts for the wrong firm.
     pub expected_hostname: String,
+
+    /// Absolute path to the firm mail setting that Auth also reads (ADR 0023).
+    /// It replaces `sign.mail`; both together refuse the start.
+    #[serde(default)]
+    pub mail_file: Option<PathBuf>,
 
     /// Plan management configuration for Sign and Share.  Optional; plan
     /// routes show "not yet available" when absent (ADR 0014).
@@ -60,6 +67,47 @@ pub struct Config {
     /// External Plugins management. Without it, the pages say that it is not configured.
     #[serde(default)]
     pub plugins: Option<PluginsConfig>,
+    /// Draft in the browser (ADR 0026). Without it, the menu does not show Draft.
+    #[serde(default)]
+    pub draft: Option<DraftConfig>,
+    /// Convert PDF and Word files to text on this host (ADR 0020). Without it, the menu does not show Convert.
+    #[serde(default)]
+    pub convert: Option<ConvertConfig>,
+}
+
+impl Config {
+    /// The firm mail, or `None` without a setting. Reads `mail_file` now, so a
+    /// missing or unsafe setting refuses the start; later each message reads it.
+    pub fn mail(&self) -> Result<Option<FirmMail>, &'static str> {
+        match (&self.mail_file, self.sign.as_ref().and_then(|sign| sign.mail.as_ref())) {
+            (Some(_), Some(_)) => Err("set mail_file or sign.mail, not both"),
+            (Some(path), None) => {
+                let mail = FirmMail::sign(MailSource::File(path.clone()));
+                mail.setting().map(|_| Some(mail)).map_err(|error| error.reason())
+            }
+            (None, mail) => Ok(mail.map(|delivery| FirmMail::sign(MailSource::Fixed(MailSetting::Delivery(delivery.clone()))))),
+        }
+    }
+}
+
+/// Convert: the browser module. The host part needs no setting.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConvertConfig {
+    /// The folder with `convert.js` and `convert_bg.wasm`.
+    pub module_dir: PathBuf,
+}
+
+/// Browser Draft: the Draft service's loopback listener, its credential and the editor files.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftConfig {
+    /// The Draft service, e.g. `http://127.0.0.1:8098`.
+    pub origin: String,
+    /// Path to the service credential for `linchpin:draft:staff`.
+    pub credential_file: PathBuf,
+    /// The editor bundle: the folder with `assets.json`.
+    pub editor_dir: PathBuf,
 }
 
 /// Connection to the plugin service's loopback listener.
@@ -135,7 +183,8 @@ pub struct SignConfig {
     pub credential_file: Option<PathBuf>,
     /// Auth product installation receiving Sign staff decisions.
     pub installation_id: Option<String>,
-    /// Without mail delivery, staff can save drafts but cannot Send.
+    /// The earlier place of the mail setting; see [`Config::mail_file`]. Without
+    /// mail delivery, staff can save drafts but cannot Send.
     pub mail: Option<SignMailConfig>,
 }
 
@@ -200,4 +249,46 @@ pub struct AdmissionConfig {
 pub struct CaptureConfig {
     pub data_dir: PathBuf,
     pub model_dir: PathBuf,
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn config(extra: serde_json::Value) -> Config {
+        let mut value = serde_json::json!({
+            "listen": "127.0.0.1:0", "auth_origin": "https://auth.example.invalid", "auth_installation_id": "lpa_test",
+            "audience": "linchpin:app:session", "service_credential_file": "/c", "expected_hostname": "firm.example.invalid"
+        });
+        value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn mail_comes_from_exactly_one_private_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mail.json");
+        let with_file = || config(serde_json::json!({ "mail_file": path }));
+        let write = |text: &str, mode| {
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        assert!(with_file().mail().unwrap_err().starts_with("mail_file is missing"));
+
+        write(r#"{"executable":"/usr/sbin/sendmail"}"#, 0o600);
+        let mail = with_file().mail().unwrap().unwrap();
+        let delivery = || mail.setting().unwrap().into_delivery();
+        assert!(matches!(delivery(), Some(SignMailConfig::Executable(path)) if path == "/usr/sbin/sendmail"));
+        write(r#""disabled""#, 0o600);
+        assert!(with_file().mail().is_ok(), "mail that is off does not refuse the start");
+        assert!(delivery().is_none(), "the same value follows the file");
+        write(r#""disabled""#, 0o644);
+        assert!(with_file().mail().is_err(), "a setting that others can read is refused");
+
+        let sign = serde_json::json!({ "module_dir": "/m", "state_dir": "/s", "mail": { "executable": "/usr/sbin/sendmail" } });
+        assert!(matches!(config(serde_json::json!({ "sign": sign })).mail(), Ok(Some(_))), "the earlier form still works");
+        let both = config(serde_json::json!({ "sign": sign, "mail_file": path }));
+        assert_eq!(both.mail().unwrap_err(), "set mail_file or sign.mail, not both");
+    }
 }

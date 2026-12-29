@@ -28,9 +28,13 @@ struct Server {
 
 impl Server {
     fn start() -> Self {
+        Self::start_with(Limits::default())
+    }
+
+    fn start_with(limits: Limits) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let clock = Arc::new(ManualClock::new(T0));
-        let store = Store::open_in_memory(&dir.path().join("blobs"), clock.clone(), Limits::default())
+        let store = Store::open_in_memory(&dir.path().join("blobs"), clock.clone(), limits)
             .unwrap()
             .with_plan_authority("3f2504e0-4f89-41d3-9a0c-0305e82c3301".to_owned(), Default::default())
             .unwrap();

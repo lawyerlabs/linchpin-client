@@ -1,0 +1,38 @@
+# Moves the data of an earlier stack from Docker volumes to the folder data/. See DESKTOP.md.
+#   docker compose -f compose.yaml -f compose.desktop.yaml -f compose.move.yaml run --rm move
+# The volumes stay, read-only here, so the earlier stack is not lost if this fails.
+services:
+  move:
+    extends: {file: compose.desktop.yaml, service: backup}
+    command: [move]
+    volumes: !override
+      - ./compose.yaml:/stack.yaml:ro
+      - setup-data:/earlier/setup-data:ro
+      - auth-state:/earlier/auth-state:ro
+      - auth-config:/earlier/auth-config:ro
+      - app-config:/earlier/app-config:ro
+      - app-state:/earlier/app-state:ro
+      - share-config:/earlier/share-config:ro
+      - share-state:/earlier/share-state:ro
+      - tailnet-state:/earlier/tailnet-state:ro
+      - share-tailnet-state:/earlier/share-tailnet-state:ro
+      - ./data:/data
+      - staff-socket:/run/linchpin-tailscale:ro
+      - share-socket:/run/linchpin-share-tailscale:ro
+      # These show if a device of the earlier stack still runs.
+      - tailnet-socket:/run/earlier-tailscale:ro
+      - share-tailnet-socket:/run/earlier-share-tailscale:ro
+
+# If one is absent, there is nothing to move. Docker must not make an empty one.
+volumes:
+  setup-data: {external: true, name: "${COMPOSE_PROJECT_NAME}_setup-data"}
+  auth-state: {external: true, name: "${COMPOSE_PROJECT_NAME}_auth-state"}
+  auth-config: {external: true, name: "${COMPOSE_PROJECT_NAME}_auth-config"}
+  app-config: {external: true, name: "${COMPOSE_PROJECT_NAME}_app-config"}
+  app-state: {external: true, name: "${COMPOSE_PROJECT_NAME}_app-state"}
+  share-config: {external: true, name: "${COMPOSE_PROJECT_NAME}_share-config"}
+  share-state: {external: true, name: "${COMPOSE_PROJECT_NAME}_share-state"}
+  tailnet-state: {external: true, name: "${COMPOSE_PROJECT_NAME}_tailnet-state"}
+  share-tailnet-state: {external: true, name: "${COMPOSE_PROJECT_NAME}_share-tailnet-state"}
+  tailnet-socket: {external: true, name: "${COMPOSE_PROJECT_NAME}_tailnet-socket"}
+  share-tailnet-socket: {external: true, name: "${COMPOSE_PROJECT_NAME}_share-tailnet-socket"}

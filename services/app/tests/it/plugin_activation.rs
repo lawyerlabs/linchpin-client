@@ -41,11 +41,11 @@ impl LicenceAuthority for Authority {
     fn fetch(&self) -> Result<Receipt, LicenceError> {
         panic!("bundle route called")
     }
-    fn activate_external_plugins(&self, code: &str) -> Result<Receipt, LicenceError> {
+    fn activate_module(&self, _: Module, code: &str) -> Result<Receipt, LicenceError> {
         assert_eq!(code, CODE);
         self.answer()
     }
-    fn fetch_external_plugins(&self) -> Result<Receipt, LicenceError> {
+    fn fetch_module(&self, _: Module) -> Result<Receipt, LicenceError> {
         self.answer()
     }
 }
@@ -150,7 +150,7 @@ async fn expiry_then_renewal_keeps_keys_approvals_and_staff_access() {
     assert_eq!(f.activate().await.status, StatusCode::OK);
     assert_eq!(keys(), saved_keys);
     let package = send(f.state.clone(), "GET", ADMIN, "", None).await;
-    assert!(package.body.contains("<strong>Ready</strong>") && package.body.contains("Remove access for Ada"));
+    assert!(package.body.contains("</svg>Ready</span></dd>") && package.body.contains("Remove access for Ada"));
     assert!(f.staff(PAGE).await.body.contains("Find result"));
     assert_eq!(f.desk.submit(&FIND).await.status, StatusCode::OK);
     assert_eq!(f.desk.backend.requests().len(), 1);
@@ -385,7 +385,7 @@ async fn form_validation_and_configuration_precede_the_management_read() {
     state.licence = None;
     let seen = send(state, "POST", &format!("{HOME}/activate"), "code=", Some(&format!("https://{HOST}"))).await;
     assert_eq!(seen.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(seen.body.contains("deployment operator must configure licence delivery"));
+    assert!(seen.body.contains("The person who installed Linchpin must connect the licence"));
     assert_eq!(f.authority.calls.load(SeqCst), 0);
     assert!(f.desk.wire.calls.lock().unwrap().is_empty());
 }
@@ -513,15 +513,20 @@ fn http_authority(status: u16, response: String) -> (HttpLicenceAuthority, std::
 #[test]
 fn module_http_request_bodies_use_the_credential_not_its_hash() {
     let logged = logs();
-    for activate in [true, false] {
+    for (activate, module, name) in [
+        (true, Module::ExternalPlugins, "external_plugins"),
+        (false, Module::ExternalPlugins, "external_plugins"),
+        (true, Module::Draft, "draft"),
+        (false, Module::Draft, "draft"),
+    ] {
         let response = json!({"receipt": RECEIPT, "revision": 1, "expires_at": 1924992000}).to_string();
         let (client, handle, dir) = http_authority(200, response);
         let raw = std::fs::read_to_string(dir.path().join("credential")).unwrap();
-        let receipt = if activate { client.activate_external_plugins(CODE) } else { client.fetch_external_plugins() }.unwrap();
+        let receipt = if activate { client.activate_module(module, CODE) } else { client.fetch_module(module) }.unwrap();
         assert_eq!(receipt.receipt, RECEIPT);
         let (request, body) = handle.join().unwrap();
         let action = if activate { "activate" } else { "receipt" };
-        assert_eq!(request, format!("POST /v1/module/external_plugins/{action} HTTP/1.1"));
+        assert_eq!(request, format!("POST /v1/module/{name}/{action} HTTP/1.1"));
         let mut expected = json!({"deployment": vectors()["deployment"], "credential": raw});
         if activate {
             expected["code"] = json!(CODE);
@@ -547,7 +552,8 @@ fn module_http_failures_are_redacted_and_map_the_authority_statuses() {
             let logged = logs();
             let (client, handle, dir) = http_authority(status, format!("{CODE} {CREDENTIAL} {RECEIPT}"));
             let raw = std::fs::read_to_string(dir.path().join("credential")).unwrap();
-            let error = if activate { client.activate_external_plugins(CODE) } else { client.fetch_external_plugins() }.unwrap_err();
+            let module = Module::Draft;
+            let error = if activate { client.activate_module(module, CODE) } else { client.fetch_module(module) }.unwrap_err();
             handle.join().unwrap();
             assert_eq!(error, expected);
             let error = format!("{error:?}");

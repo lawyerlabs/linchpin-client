@@ -6,13 +6,15 @@
 
 **Amended:** 2026-12-23 — [first administrator link](#amendment-first-administrator-link-2026-12-23)
 
-**Proposed amendment:** 2026-12-24 — [sign-in limit for each device](#amendment-sign-in-limit-for-each-device-2026-12-24)
+**Amended:** 2026-12-24 — [sign-in limit for each device](#amendment-sign-in-limit-for-each-device-2026-12-24)
 
 **Issues:** Parent #117 (internal). Records the design for #165 (internal), which blocks #119 (internal). Send allowance policy from #79 (internal).
 
 [ADR 0014](0014-staff-browser-access.md) adds the shared browser session and PWA. [ADR 0015](0015-firm-container-stack.md) selects the firm-stack network, separate Share recipient hostname and hosted signing relay. [ADR 0016](0016-annual-licensing.md) governs the Free allowance and Paid terms.
 
 **Amended (2026-12-24):** [ADR 0028](0028-browser-only-staff-app.md) retires decision 2 (desktop flow).
+
+**Amended (2026-12-26):** [ADR 0023](0023-single-admin-console.md#amendment-one-mail-setting-for-each-firm-2026-12-26) adds mail settings in the browser.
 
 ## Context
 
@@ -35,10 +37,14 @@ These facts constrain the choice:
    - A signed-in user may register a passkey. Later sign-ins may use it instead of an emailed code.
    - After either method succeeds, the server checks that the user exists in the firm and is active. Neither method alone grants access.
    - Both methods end in the same device credential and the same sessions. Nothing after sign-in depends on the method used.
+
+   **Note (2026-12-26):** [ADR 0028](0028-browser-only-staff-app.md) removed the desktop
+   sign-in. Sign-in now ends in a browser session.
+
    - An admin can remove a user's passkeys.
    - A firm setting can require that, after a user has a passkey, a new device signs in with a passkey or after an admin reset, not with an emailed code alone. Without it, a person with access to the mailbox gets past every passkey.
    - The user gets a "new device signed in" notice for each new device, whichever method was used.
-2. **Desktop flow.** The desktop app opens the firm's sign-in page in the system browser. The browser runs the emailed-code or passkey step. The server returns a one-time code to a loopback address (`127.0.0.1:<port>`) on the device. The app exchanges that code for its device credential. A PKCE-style verifier binds the exchange to the app instance that started it. This is one flow, not a general OAuth or RFC 8628 server. The flow must also have:
+2. **Desktop flow.** (Retired on 2026-12-24 by [ADR 0028](0028-browser-only-staff-app.md).) The desktop app opens the firm's sign-in page in the system browser. The browser runs the emailed-code or passkey step. The server returns a one-time code to a loopback address (`127.0.0.1:<port>`) on the device. The app exchanges that code for its device credential. A PKCE-style verifier binds the exchange to the app instance that started it. This is one flow, not a general OAuth or RFC 8628 server. The flow must also have:
    - a random `state` value, checked on return, to stop login injection;
    - a loopback one-time code that is single-use and expires in about 120 seconds;
    - a server that returns codes only to `127.0.0.1` or `[::1]`, on any port (RFC 8252 §7.3), and to no other address. Without this rule, an attacker who starts a sign-in with their own verifier can send the code to their own server and take over the account. PKCE alone does not stop that;
@@ -68,6 +74,9 @@ These facts constrain the choice:
 
 - HTTPS is always present, so passkeys are always available. No "emailed code only, because no HTTPS" mode is needed.
 - Every firm device must join the private network before sign-in works. The desktop client must show three separate errors: the server cannot be reached (check the private-network connection), sign-in was refused, and the account is disabled.
+
+  **Note (2026-12-26):** [ADR 0028](0028-browser-only-staff-app.md) removed the desktop client.
+
 - Renaming the private-network domain invalidates every passkey. Users then recover with an emailed code, unless the firm setting requires a passkey for new devices; under that setting, an admin must reset the user's new-device requirement before recovery. The admin documentation must warn about this before a rename.
 - The certificate for the private hostname goes into public Certificate Transparency logs. Do not put the firm's name in the machine or network name.
 - The sign-in page needs a small amount of JavaScript to call `navigator.credentials`. Rule 11 applies to apps; this page belongs to the server. Record this departure in the implementing PR.
@@ -118,7 +127,7 @@ Mail settings in the app, links for other staff, and sign-in from network identi
 
 ## Amendment: sign-in limit for each device (2026-12-24)
 
-**Status:** Proposed. The owner accepts it by approving the merge.
+**Status:** Accepted by merge to `dev`. Built.
 
 ### Context
 

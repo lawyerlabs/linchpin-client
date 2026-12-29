@@ -1,9 +1,7 @@
 //! One-shot firm invitation delivery. Signing links are transient secrets: this
 //! module never returns them, stores them durably, or includes them in errors.
 
-use std::sync::Arc;
-
-use linchpin_sendmail::{MAX_LARGE_MESSAGE_BYTES, MailConfigError, MailDelivery, MailError, MailTransport, SIGN_MAIL_TIMEOUT};
+use linchpin_sendmail::{FirmMail, MAX_LARGE_MESSAGE_BYTES, MailConfigError, MailError, MailTransport};
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
@@ -19,10 +17,10 @@ pub enum DeliveryOutcome {
     Uncertain,
 }
 
-/// Builds the configured transport with the Sign deadline and message cap.
+/// Checks at the start that the setting can be used; mail that is off passes.
 /// The error is a fixed phrase naming the `sign.mail` setting.
-pub fn transport(config: &MailDelivery) -> Result<Arc<dyn MailTransport>, String> {
-    config.transport_with_limits(SIGN_MAIL_TIMEOUT, MAX_LARGE_MESSAGE_BYTES).map(Arc::from).map_err(|e| match e {
+pub fn check(mail: &FirmMail) -> Result<(), String> {
+    mail.open().map(drop).map_err(|e| match e {
         MailConfigError::RelativeExecutable => "sign.mail.executable must be an absolute path".to_owned(),
         other => format!("sign.{}", other.reason()),
     })
@@ -110,7 +108,7 @@ fn clean_text(text: &str) -> String {
     out
 }
 
-fn deliver_plain(
+pub(crate) fn deliver_plain(
     transport: &dyn MailTransport,
     to_mailbox: &str,
     reply_to_mailbox: &str,
@@ -161,23 +159,26 @@ pub struct CompletedCopy<'a> {
     pub to_mailbox: &'a str,
     pub reply_to_mailbox: &'a str,
     pub title: &'a str,
+    /// Empty: the message has no firm line.
     pub firm_name: &'a str,
     pub owner_name: &'a str,
-    pub completed_at: chrono::DateTime<chrono::Utc>,
+    /// The last signer's signing time; `None` when unknown, and the message then has no time line.
+    pub last_signed_at: Option<chrono::DateTime<chrono::Utc>>,
     pub signed_pdf_bytes: Option<&'a [u8]>,
 }
 
 pub fn send_completed_copy(transport: &dyn MailTransport, copy: &CompletedCopy<'_>) -> DeliveryOutcome {
-    let CompletedCopy { to_name, to_mailbox, reply_to_mailbox, title, firm_name, owner_name, completed_at, signed_pdf_bytes } = copy;
-    if [*to_name, *title, *firm_name, *owner_name].iter().any(|v| v.trim().is_empty() || v.chars().any(char::is_control)) {
+    let CompletedCopy { to_name, to_mailbox, reply_to_mailbox, title, firm_name, owner_name, last_signed_at, signed_pdf_bytes } = copy;
+    if [*to_name, *title, *owner_name].iter().any(|v| v.trim().is_empty())
+        || [*to_name, *title, *firm_name, *owner_name].iter().any(|v| v.chars().any(char::is_control))
+    {
         return DeliveryOutcome::Failed;
     }
+    let firm_line = if firm_name.trim().is_empty() { String::new() } else { format!("Firm: {firm_name}\r\n") };
     let subject = format!("Signing complete: {title}");
     let fits = signed_pdf_bytes.is_some_and(|pdf| pdf.len().saturating_mul(4) / 3 + 4096 <= MAX_LARGE_MESSAGE_BYTES);
-    let mut body = format!(
-        "{title} has been signed by all signers.\r\n\r\nCompleted: {}\r\nFirm: {firm_name}\r\nOwner: {owner_name}\r\n",
-        completed_at.to_rfc3339()
-    );
+    let time_line = last_signed_at.map_or_else(String::new, |t| format!("Last signature: {}\r\n", t.to_rfc3339()));
+    let mut body = format!("{title} has been signed by all signers.\r\n\r\n{time_line}{firm_line}Owner: {owner_name}\r\n");
     if signed_pdf_bytes.is_some() && !fits {
         body.push_str("\r\nThe signed document is available from the owner.\r\n");
     }
@@ -254,6 +255,8 @@ fn valid_link(link: &str) -> bool {
 mod tests {
     use super::*;
     use linchpin_sendmail::{FakeSink, MailError};
+    use linchpin_sendmail::{MailSetting, MailSource};
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const OWNER: &str = "Synthetic Owner";
@@ -266,7 +269,8 @@ mod tests {
     fn mail(json: &str) -> Result<crate::config::SignConfig, String> {
         let sign: crate::config::SignConfig =
             serde_json::from_str(&format!(r#"{{"module_dir":"/m","state_dir":"/s","mail":{json}}}"#)).map_err(|_| "malformed".to_owned())?;
-        transport(sign.mail.as_ref().ok_or("absent")?).map(|_| sign)
+        let setting = MailSetting::Delivery(sign.mail.clone().ok_or("absent")?);
+        check(&FirmMail::sign(MailSource::Fixed(setting))).map(|()| sign)
     }
 
     #[test]
@@ -274,6 +278,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pw = dir.path().join("pw");
         std::fs::write(&pw, "synthetic\n").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&pw, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         let smtp = |path: &str| {
             format!(
                 r#"{{"smtp":{{"host":"smtp.example.invalid","port":465,"tls":"implicit","username":"sign","password_file":"{path}","from":"sign@example.invalid"}}}}"#
@@ -402,12 +408,18 @@ mod tests {
             title: "Agreement",
             firm_name: "Firm",
             owner_name: OWNER,
-            completed_at: at,
+            last_signed_at: Some(at),
             signed_pdf_bytes: Some(b"%PDF-synthetic"),
         };
         assert_eq!(send_completed_copy(mail.as_ref(), &copy), DeliveryOutcome::Accepted);
         let body = mail.deliveries()[0].1.clone();
         assert!(body.contains("signed-document.pdf") && body.contains("Signing complete: Agreement") && !body.contains("/sign/"));
+        assert!(body.contains(&format!("\r\nFirm: Firm\r\nOwner: {OWNER}\r\n")));
+
+        // A firm with no saved name still gets its copies, without the line.
+        assert_eq!(send_completed_copy(mail.as_ref(), &CompletedCopy { firm_name: "", ..copy }), DeliveryOutcome::Accepted);
+        let body = mail.deliveries()[1].1.clone();
+        assert!(!body.contains("Firm:") && body.contains(&format!("\r\nOwner: {OWNER}\r\n")));
     }
 
     #[test]
@@ -422,7 +434,7 @@ mod tests {
             title: "Agreement",
             firm_name: "Firm",
             owner_name: OWNER,
-            completed_at: at,
+            last_signed_at: Some(at),
             signed_pdf_bytes: Some(&big),
         };
         assert_eq!(send_completed_copy(mail.as_ref(), &copy), DeliveryOutcome::Accepted);

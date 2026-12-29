@@ -5,24 +5,29 @@
 //! and destination, and then uses the plugin service's single-use confirmation
 //! for exactly those request bytes. Plugin text is always shown as plain text.
 
-use super::plugins::{Page, Stop, Submitted, Undelivered, alert, deliver, valid_digest, valid_id};
+use super::plugins::{Page, Stop, Submitted, Undelivered, alert, deliver, is_draft, valid_digest, valid_id};
+use super::ui::{Button, Message, empty, field};
 use super::{AppState, Shell, exact_origin, gate, html_escape, missing, navigation, page, session_tag};
-use crate::plugins::{PluginExchange, PluginForward, Upstream};
+use crate::plugins::{PluginExchange, Upstream};
 use crate::share::{ForwardError, Method, Reply};
 use axum::{
-    Form, Router,
-    extract::{DefaultBodyLimit, Path, State},
-    http::{HeaderMap, StatusCode},
+    Form, Json, Router,
+    extract::{DefaultBodyLimit, Path, RawQuery, State},
+    http::{HeaderMap, StatusCode, header},
+    response::IntoResponse,
     routing::get,
 };
 use linchpin_plugin_contract::{
     Effect, Manifest,
     manifest::{Action, ChoiceOption, Control, RowField},
-    wire::{Response as WireResponse, WireError, WireResult, parse_request, parse_response},
+    wire::{Item, Response as WireResponse, Section, WireError, WireResult, parse_request, parse_response},
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 const HOME: &str = "/app/plugins";
 const SERVICE: &str = "/staff/v1/plugins";
@@ -31,49 +36,62 @@ const REVISION: &str = "linchpin-plugin-revision";
 const CHANGED: &str = "The plugin or its destination changed after you opened this page. Nothing was sent. Open the plugin again, check the page, and then start again.";
 const PAUSED: &str = "Plugins are paused. Contact your administrator.";
 /// The wire limit for one text value.
-const MAX_TEXT: usize = 4096;
+pub(super) const MAX_TEXT: usize = 4096;
 /// A 64 KiB request can take three form bytes for each byte. The rest is for field names.
 const FORM_LIMIT: usize = 256 * 1024;
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route(HOME, get(list)).route("/app/plugins/{package}", get(open).post(submit).layer(DefaultBodyLimit::max(FORM_LIMIT)))
+    Router::new()
+        .route(HOME, get(list))
+        .route("/app/plugins/api/apps", get(apps))
+        .route("/app/plugins/{package}", get(open).post(submit).layer(DefaultBodyLimit::max(FORM_LIMIT)))
 }
 
 // ── request guard ────────────────────────────────────────────────────────────
 
+/// The plugin service, for one signed-in person.
+pub(super) struct Client {
+    session: String,
+    exchange: Arc<dyn PluginExchange>,
+    plugins: Arc<super::plugins::PluginState>,
+}
+
 /// An admitted staff request, with everything a page needs.
 struct Staff {
     headers: HeaderMap,
-    session: String,
     shell: Shell,
-    exchange: Arc<dyn PluginExchange>,
-    forward: Arc<dyn PluginForward>,
-    plugins: Arc<super::plugins::PluginState>,
+    client: Client,
+    admin: bool,
+}
+
+/// Why a list or a manifest cannot be shown.
+pub(super) enum Unread {
+    /// The firm does not have External Plugins.
+    NotActivated,
+    Problem(StatusCode, &'static str),
 }
 
 impl Staff {
     /// Checks in order: session, origin (for a submitted form), configuration.
     async fn open(s: &AppState, headers: HeaderMap, change: bool) -> Result<Self, Stop> {
-        let (session, _) = gate(s, &headers).await.map_err(Stop)?;
+        let (session, admin) = gate(s, &headers).await.map_err(Stop)?;
         let shell = Shell::read(s).await.signed_in(&session);
         if change && !exact_origin(&headers, &s.expected_hostname) {
             let body = format!("<h1>Plugins</h1>{}", alert("Request refused. Cross-origin requests are not accepted."));
             return Err(Stop(Box::new(page(StatusCode::FORBIDDEN, "Plugins", "plugins", &shell, &body))));
         }
-        let Some(plugins) = s.plugins.clone() else { return Err(Stop(Box::new(missing(&shell)))) };
-        let Some(exchange) = plugins.staff.clone() else { return Err(Stop(Box::new(missing(&shell)))) };
-        let forward = plugins.forward.clone();
-        Ok(Self { headers, session, shell, exchange, forward, plugins })
+        let Some(client) = Client::new(s, session) else { return Err(Stop(Box::new(missing(&shell)))) };
+        Ok(Self { headers, shell, client, admin })
     }
 
     fn respond(&self, status: StatusCode, heading: &str, body: &str) -> axum::response::Response {
         let main = format!("<h1>{}</h1>{body}", html_escape(heading));
-        navigation(page(status, "Plugins", "plugins", &self.current_shell(), &main), &self.headers, &session_tag(&self.session))
+        navigation(page(status, "Plugins", "plugins", &self.current_shell(), &main), &self.headers, &session_tag(&self.client.session))
     }
 
     fn current_shell(&self) -> Shell {
         let mut shell = self.shell.clone();
-        shell.plugins = self.plugins.staff_visible();
+        shell.plugins = self.client.plugins.staff_visible();
         shell
     }
 
@@ -82,40 +100,81 @@ impl Staff {
         Stop(Box::new(self.respond(status, "Plugins", &back)))
     }
 
+    fn unread(&self, why: Unread) -> Stop {
+        match why {
+            Unread::NotActivated => Stop(Box::new(missing(&self.current_shell()))),
+            Unread::Problem(status, message) => self.stop(status, message),
+        }
+    }
+
+    async fn view(&self, package: &str) -> Result<View, Stop> {
+        self.client.view(package).await.map_err(|why| self.unread(why))
+    }
+}
+
+const UNEXPECTED: Unread = Unread::Problem(StatusCode::BAD_GATEWAY, "The plugin service returned an unexpected response.");
+
+#[derive(Deserialize)]
+struct Usable {
+    packages: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Entry {
+    pub package: String,
+    pub label: String,
+    /// An older service does not send this. Then the plugin is in no app.
+    #[serde(default)]
+    apps: Vec<String>,
+}
+
+impl Client {
+    /// `None` if this server has no staff plugins.
+    pub(super) fn new(s: &AppState, session: String) -> Option<Self> {
+        let plugins = s.plugins.clone()?;
+        Some(Self { session, exchange: plugins.staff.clone()?, plugins })
+    }
+
     async fn send(&self, method: Method, path: String, body: String, headers: Vec<(&'static str, String)>) -> Result<Reply, Undelivered> {
         let request = Upstream { method, path: path.clone(), content_type: "application/json", bearer: String::new(), headers, body: body.into() };
         let installs = self.plugins.not_activated.installs();
-        let reply = deliver(&self.exchange, &self.forward, &self.session, request).await?;
+        let reply = deliver(&self.exchange, &self.plugins.forward, &self.session, request).await?;
         self.plugins.observe(installs, &path, &reply);
         Ok(reply)
     }
 
     /// Reads a list or a manifest. This never reaches a plugin backend.
-    async fn read<T: DeserializeOwned>(&self, path: String) -> Result<T, Stop> {
+    async fn read<T: DeserializeOwned>(&self, path: String) -> Result<T, Unread> {
         let unavailable = StatusCode::SERVICE_UNAVAILABLE;
-        let unexpected = || self.stop(StatusCode::BAD_GATEWAY, "The plugin service returned an unexpected response.");
         let reply = self.send(Method::Get, path, String::new(), vec![]).await.map_err(|error| match error {
-            Undelivered::SessionRefused => self.stop(StatusCode::FORBIDDEN, "Auth refused this session. Sign in again."),
-            Undelivered::AuthUnreachable => self.stop(unavailable, "Auth cannot be reached. Try again later."),
-            Undelivered::Forward(ForwardError::TooLarge) => unexpected(),
-            Undelivered::Forward(_) => self.stop(unavailable, "The plugin service cannot be reached. Try again later."),
+            Undelivered::SessionRefused => Unread::Problem(StatusCode::FORBIDDEN, "Auth refused this session. Sign in again."),
+            Undelivered::AuthUnreachable => Unread::Problem(unavailable, "Auth cannot be reached. Try again later."),
+            Undelivered::Forward(ForwardError::TooLarge) => UNEXPECTED,
+            Undelivered::Forward(_) => Unread::Problem(unavailable, "The plugin service cannot be reached. Try again later."),
         })?;
         if reply.status == 200 {
-            return serde_json::from_slice(&reply.body).map_err(|_| unexpected());
+            return serde_json::from_slice(&reply.body).map_err(|_| UNEXPECTED);
         }
         Err(match error_code(&reply) {
-            Some("module_not_activated") => Stop(Box::new(missing(&self.current_shell()))),
+            Some("module_not_activated") => Unread::NotActivated,
             // The service answers `unavailable` when it cannot verify the activation.
-            Some("module_inactive" | "unavailable") => self.stop(unavailable, PAUSED),
+            Some("module_inactive" | "unavailable") => Unread::Problem(unavailable, PAUSED),
             // The same answer for an unknown plugin and for one without access.
             Some("not_authorized" | "not_found" | "operation_unavailable") => {
-                self.stop(StatusCode::FORBIDDEN, "You cannot use this plugin. Ask your administrator for access.")
+                Unread::Problem(StatusCode::FORBIDDEN, "You cannot use this plugin. Ask your administrator for access.")
             }
-            _ => unexpected(),
+            _ => UNEXPECTED,
         })
     }
 
-    async fn view(&self, package: &str) -> Result<View, Stop> {
+    /// The plugins that this person can use.
+    pub(super) async fn usable(&self) -> Result<Vec<Entry>, Unread> {
+        let mut usable: Usable = self.read(SERVICE.to_owned()).await?;
+        usable.packages.retain(|entry| valid_id(&entry.package) && !is_draft(&entry.package));
+        Ok(usable.packages)
+    }
+
+    pub(super) async fn view(&self, package: &str) -> Result<View, Unread> {
         #[derive(Deserialize)]
         struct Wire {
             manifest: Value,
@@ -123,60 +182,97 @@ impl Staff {
             setup_required: bool,
             revision: String,
         }
-        if !valid_id(package) {
-            return Err(self.stop(StatusCode::NOT_FOUND, "That plugin was not found."));
+        // Draft has its own pages. It is not a plugin that staff run here.
+        if !valid_id(package) || is_draft(package) {
+            return Err(Unread::Problem(StatusCode::NOT_FOUND, "That plugin was not found."));
         }
         let wire: Wire = self.read(format!("{SERVICE}/{package}")).await?;
         let manifest = Manifest::parse(wire.manifest.to_string().as_bytes())
             .ok()
             .filter(|manifest| manifest.id() == package && valid_digest(&wire.revision))
-            .ok_or_else(|| self.stop(StatusCode::BAD_GATEWAY, "The plugin service returned an unexpected response."))?;
+            .ok_or(UNEXPECTED)?;
         Ok(View { manifest, destination: wire.destination, setup_required: wire.setup_required, revision: wire.revision })
     }
 }
 
-struct View {
-    manifest: Manifest,
-    destination: String,
-    setup_required: bool,
+pub(super) struct View {
+    pub manifest: Manifest,
+    pub destination: String,
+    pub setup_required: bool,
     /// The service's ID for the manifest and destination that the page shows. Each action names it.
-    revision: String,
+    pub revision: String,
 }
 
 // ── list ─────────────────────────────────────────────────────────────────────
 
-async fn list(State(s): State<AppState>, headers: HeaderMap) -> Page {
-    #[derive(Deserialize)]
-    struct Usable {
-        packages: Vec<Entry>,
+/// The Tools section of Sign or Share that opens the plugins of that app. It is empty if there are no
+/// staff plugin pages. The app does not ask the plugin service here, so a plugin fault cannot delay or
+/// break Sign or Share. The section stays hidden until the shell script learns from [`apps`] that this person
+/// has a plugin for `app`. `noreferrer` keeps the open page's address from the plugin page, and the new
+/// tab keeps unfinished work.
+pub(super) fn tools_entry(shell: &Shell, app: &str, name: &str) -> String {
+    if !shell.plugins {
+        return String::new();
     }
-    #[derive(Deserialize)]
-    struct Entry {
-        package: String,
-        label: String,
-    }
+    format!(
+        "<details data-product-tab data-plugin-app=\"{app}\"><summary>Plugins</summary>\
+         <p><a href=\"{HOME}?app={app}\" target=\"_blank\" rel=\"noopener noreferrer\">Plugins for {name} (opens in a new tab)</a></p>\
+         <p>Linchpin sends nothing from this page to a plugin.</p></details>"
+    )
+}
+
+/// The apps that the plugins of this person declare. The shell script asks after the page opens. Any fault is a
+/// refusal, and then Sign and Share show no plugins; the Plugins page says why.
+async fn apps(State(s): State<AppState>, headers: HeaderMap) -> Page {
     let staff = Staff::open(&s, headers, false).await?;
-    let usable: Usable = staff.read(SERVICE.to_owned()).await?;
-    let rows = usable
-        .packages
-        .iter()
-        .filter(|entry| valid_id(&entry.package))
-        .map(|entry| format!("<li><a href=\"{HOME}/{}\">{}</a> ({})</li>", entry.package, html_escape(&entry.label), entry.package))
-        .collect::<String>();
-    let body = if rows.is_empty() {
-        "<p>You cannot use any plugins yet. Ask your administrator for access.</p>".to_owned()
-    } else {
-        format!("<ul>{rows}</ul>")
+    let usable = staff.client.usable().await.map_err(|why| staff.unread(why))?;
+    let apps: BTreeSet<String> = usable.into_iter().flat_map(|entry| entry.apps).collect();
+    Ok(([(header::CACHE_CONTROL, "no-store"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")], Json(apps)).into_response())
+}
+
+/// Lists the plugins that this person can use. `?app=sign` and `?app=share` keep only the plugins whose
+/// approved manifest declares that app.
+async fn list(State(s): State<AppState>, RawQuery(query): RawQuery, headers: HeaderMap) -> Page {
+    let app = match query.as_deref() {
+        Some("app=sign") => Some(("sign", "Sign")),
+        Some("app=share") => Some(("share", "Share")),
+        _ => None,
     };
-    Ok(staff.respond(StatusCode::OK, "Plugins", &body))
+    let staff = Staff::open(&s, headers, false).await?;
+    let usable = staff.client.usable().await.map_err(|why| staff.unread(why))?;
+    let rows = usable
+        .iter()
+        .filter(|entry| app.is_none_or(|(id, _)| entry.apps.iter().any(|declared| declared == id)))
+        .map(|entry| format!("<li><a href=\"{HOME}/{}\">{}</a></li>", entry.package, html_escape(&entry.label)))
+        .collect::<String>();
+    let place = app.map_or(String::new(), |(_, name)| format!(" for {name}"));
+    let mut body = if rows.is_empty() {
+        let next = if let (Some((_, name)), false) = (app, usable.is_empty()) {
+            &format!("The plugins that you can use do not work in {name}.")
+        } else if staff.admin {
+            "Give yourself access in Manage plugins."
+        } else {
+            "Ask your administrator for access."
+        };
+        empty(&format!("You cannot use any plugins{place} yet. {next}"))
+    } else {
+        format!("<ul class=\"settings-list\">{rows}</ul>")
+    };
+    if app.is_some() {
+        body.push_str(&format!("<p><a href=\"{HOME}\">All plugins</a></p>"));
+    }
+    if staff.admin {
+        body.push_str("<p><a href=\"/app/admin/plugins\">Manage plugins</a></p>");
+    }
+    Ok(staff.respond(StatusCode::OK, &format!("Plugins{place}"), &body))
 }
 
 // ── form values ──────────────────────────────────────────────────────────────
 
 /// Submitted form fields by name. `:` is not allowed in an ID, so names cannot collide.
-type Values = BTreeMap<String, String>;
+pub(super) type Values = BTreeMap<String, String>;
 
-fn field_name(id: &str) -> String {
+pub(super) fn field_name(id: &str) -> String {
     format!("f:{id}")
 }
 
@@ -244,7 +340,7 @@ fn row_field(field: &RowField) -> (&str, &str) {
 
 /// Builds the exact request bytes for an action. The same values always give the same bytes,
 /// so a changed value no longer matches the service's confirmation. The error is safe to show.
-fn build_request(manifest: &Manifest, action: &Action, values: &Values) -> Result<String, String> {
+pub(super) fn build_request(manifest: &Manifest, action: &Action, values: &Values) -> Result<String, String> {
     let mut inputs = Map::new();
     for control in manifest.pane() {
         let (id, input) = match control {
@@ -270,14 +366,14 @@ fn build_request(manifest: &Manifest, action: &Action, values: &Values) -> Resul
 // ── plugin page ──────────────────────────────────────────────────────────────
 
 /// What the page says about the last submitted action.
-struct Notice {
-    status: StatusCode,
+pub(super) struct Notice {
+    pub status: StatusCode,
     /// Trusted HTML. Plugin text in it is already escaped.
-    html: String,
+    pub html: String,
 }
 
 impl Notice {
-    fn problem(status: StatusCode, message: &str) -> Self {
+    pub(super) fn problem(status: StatusCode, message: &str) -> Self {
         Self { status, html: alert(message) }
     }
 }
@@ -290,7 +386,7 @@ struct PageState<'a> {
     added: Option<&'a str>,
 }
 
-fn options_html(options: &[ChoiceOption], chosen: &str) -> String {
+pub(super) fn options_html(options: &[ChoiceOption], chosen: &str) -> String {
     let rest = options
         .iter()
         .map(|option| {
@@ -310,7 +406,7 @@ fn input_html(name: &str, label: &str, options: Option<&[ChoiceOption]>, values:
             html_escape(value(values, name))
         ),
     };
-    format!("<p><label for=\"{name_html}\">{label}</label> {control}</p>")
+    field(&name_html, &label, &control, "")
 }
 
 fn rows_html(id: &str, label: &str, max_rows: u8, fields: &[RowField], values: &Values, added: bool) -> String {
@@ -333,11 +429,7 @@ fn rows_html(id: &str, label: &str, max_rows: u8, fields: &[RowField], values: &
         })
         .collect::<String>();
     let more = if count < usize::from(max_rows) {
-        format!(
-            "<p><button type=\"submit\" name=\"add\" value=\"{}\">Add a row to {}</button> Empty rows are not sent. Maximum {max_rows} rows.</p>",
-            html_escape(id),
-            html_escape(label)
-        )
+        format!("<p>{} Empty rows are not sent. Maximum {max_rows} rows.</p>", Button::quiet(&format!("Add a row to {label}")).sends("add", id))
     } else {
         format!("<p>Empty rows are not sent. This is the maximum of {max_rows} rows.</p>")
     };
@@ -350,6 +442,8 @@ fn plugin_page(staff: &Staff, view: &View, state: PageState<'_>) -> axum::respon
     let status = state.notice.as_ref().map_or(StatusCode::OK, |(_, notice)| notice.status);
     let mut notice = state.notice;
     let mut pane = String::new();
+    // A page has one main button: the first action.
+    let mut look: fn(&str) -> Button = Button::main;
     for (at, control) in manifest.pane().iter().enumerate() {
         pane.push_str(&match control {
             Control::Text { id, label } => input_html(&field_name(id), label, None, state.values, false),
@@ -360,12 +454,13 @@ fn plugin_page(staff: &Staff, view: &View, state: PageState<'_>) -> axum::respon
                     Some(Effect::Read) => "This action reads data. It sends the values to",
                     _ => "This action changes data. You confirm the values before they are sent to",
                 };
-                let disabled = if view.setup_required { " disabled" } else { "" };
                 format!(
-                    "<p><button type=\"submit\" name=\"run\" value=\"{}\" aria-describedby=\"to-{at}\"{disabled}>{}</button> \
+                    "<p>{} \
                      <span id=\"to-{at}\">{effect} <code>{destination}</code>.</span></p>",
-                    html_escape(action),
-                    html_escape(label)
+                    std::mem::replace(&mut look, Button::soft)(label)
+                        .sends("run", action)
+                        .attr("aria-describedby", &format!("to-{at}"))
+                        .disabled(view.setup_required)
                 )
             }
             Control::Status { label, action } => {
@@ -382,15 +477,15 @@ fn plugin_page(staff: &Staff, view: &View, state: PageState<'_>) -> axum::respon
         format!("<section class=\"card\" aria-labelledby=\"result\"><h2 id=\"result\">Result</h2>{}</section>", return_focus(&notice.html))
     });
     let setup = if view.setup_required {
-        "<p role=\"status\"><strong>Key missing.</strong> A required key is missing, or a key change is not finished. Contact your administrator.</p>"
+        Message::info("<strong>Key missing.</strong> A required key is missing, or a key change is not finished. Contact your administrator.")
+            .to_string()
     } else {
-        ""
+        String::new()
     };
     let body = format!(
-        "<p>{} version {}. Nothing is sent to the plugin until you press an action button.</p>{setup}{result}\
+        "<p>This is version {}. Nothing is sent to the plugin until you press an action button.</p>{setup}{result}\
          <form method=\"post\" action=\"{HOME}/{}\" data-guard><input type=\"hidden\" name=\"revision\" value=\"{}\">{pane}</form>\
          <p><a href=\"{HOME}\">Back to Plugins</a></p>",
-        html_escape(manifest.id()),
         html_escape(manifest.version()),
         manifest.id(),
         view.revision,
@@ -452,13 +547,13 @@ async fn submit(State(s): State<AppState>, headers: HeaderMap, Path(package): Pa
         Err(problem) => return show(Some((action.id(), Notice::problem(StatusCode::BAD_REQUEST, &format!("{problem} Nothing was sent.")))), None),
     };
     let notice = match (step, action.effect()) {
-        ("run", Effect::Read) => staff.run(&view, action, request, None).await,
-        ("run", Effect::Write) => match staff.ask(&view, action, &request).await {
+        ("run", Effect::Read) => staff.client.run(&view, action, request, None).await,
+        ("run", Effect::Write) => match staff.client.ask(&view, action, &request).await {
             Ok(token) => return Ok(confirm_page(&staff, &view, action, &values, &token)),
             Err(notice) => notice,
         },
         (_, Effect::Write) => match token.filter(|token| valid_confirmation(token)) {
-            Some(token) => staff.run(&view, action, request, Some(token)).await,
+            Some(token) => staff.client.run(&view, action, request, Some(token)).await,
             None => Notice::problem(StatusCode::CONFLICT, "The confirmation is not valid. Nothing was sent. Start the action again."),
         },
         (_, Effect::Read) => return Err(refused()),
@@ -472,7 +567,7 @@ fn valid_confirmation(token: &str) -> bool {
     token.len() == 43 && token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-impl Staff {
+impl Client {
     /// Gets the service's confirmation for exactly these request bytes. Nothing reaches the backend.
     async fn ask(&self, view: &View, action: &Action, request: &str) -> Result<String, Notice> {
         #[derive(Deserialize)]
@@ -504,22 +599,30 @@ impl Staff {
     }
 
     async fn run(&self, view: &View, action: &Action, request: String, confirmation: Option<String>) -> Notice {
+        match self.result(view, action, request, confirmation).await {
+            Ok(result) => {
+                Notice { status: StatusCode::OK, html: format!("<div role=\"status\">{}</div>", result_html(&result, |_, _| String::new())) }
+            }
+            Err(notice) => notice,
+        }
+    }
+
+    /// Runs an action. This is the only call that sends values to a plugin.
+    pub(super) async fn result(&self, view: &View, action: &Action, request: String, confirmation: Option<String>) -> Result<WireResult, Notice> {
         let path = format!("{SERVICE}/{}/actions/{}", view.manifest.id(), action.id());
         let mut headers = vec![(REVISION, view.revision.clone())];
         headers.extend(confirmation.map(|token| (CONFIRMATION, token)));
         let reply = match self.send(Method::Post, path, request, headers).await {
             Ok(reply) => reply,
-            Err(error) => return undelivered(action.effect(), &error),
+            Err(error) => return Err(undelivered(action.effect(), &error)),
         };
         if reply.status != 200 {
-            return error_code(&reply).map_or_else(|| incomplete(action.effect()), |code| refusal(action.effect(), code));
+            return Err(error_code(&reply).map_or_else(|| incomplete(action.effect()), |code| refusal(action.effect(), code)));
         }
         // Checks the result again here: links, source and time do not depend on the service alone.
         match parse_response(200, &reply.body, action.result(), action.operation(), view.manifest.link_hosts()) {
-            Ok(WireResponse::Success(result)) => {
-                Notice { status: StatusCode::OK, html: format!("<div role=\"status\">{}</div>", result_html(&result)) }
-            }
-            _ => incomplete(action.effect()),
+            Ok(WireResponse::Success(result)) => Ok(result),
+            _ => Err(incomplete(action.effect())),
         }
     }
 }
@@ -607,8 +710,9 @@ fn refusal(effect: Effect, code: &str) -> Notice {
     Notice::problem(status, message)
 }
 
-/// Shows a result. Every value is plain text. `parse_response` already removed each link that is not approved.
-fn result_html(result: &WireResult) -> String {
+/// Shows a result. Every value is plain text. `parse_response` already removed each link that is not
+/// approved. `beside` gives trusted HTML for each item of a section.
+pub(super) fn result_html(result: &WireResult, beside: impl Fn(&Section, &Item) -> String) -> String {
     let (title, fields, sections, source) = match result {
         WireResult::Status { .. } => return "<p>The plugin accepted the action.</p>".to_owned(),
         WireResult::Card { title, fields, sections, source } => (title, fields, sections, source),
@@ -626,12 +730,13 @@ fn result_html(result: &WireResult) -> String {
                     Some(url) => {
                         let text = if item.text.trim().is_empty() { url } else { &item.text };
                         format!(
-                            "<li><a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{} (opens in a new tab)</a></li>",
+                            "<li><a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{} (opens in a new tab)</a>{}</li>",
                             html_escape(url),
-                            html_escape(text)
+                            html_escape(text),
+                            beside(section, item)
                         )
                     }
-                    None => format!("<li>{}</li>", html_escape(&item.text)),
+                    None => format!("<li>{}{}</li>", html_escape(&item.text), beside(section, item)),
                 })
                 .collect::<String>();
             let items = if items.is_empty() { "<p>None</p>".to_owned() } else { format!("<ul>{items}</ul>") };
@@ -707,15 +812,18 @@ fn confirm_page(staff: &Staff, view: &View, action: &Action, values: &Values, to
         "<section class=\"card\" aria-labelledby=\"h-confirm\"><h2 id=\"h-confirm\" tabindex=\"-1\" autofocus>Confirm: {label}</h2>\
          <p>This action changes data. Nothing was sent yet. Check the exact values and the destination.</p>{}\
          <form method=\"post\" action=\"{HOME}/{}\">{hidden}<p id=\"to\">Destination: <code>{}</code></p>\
-         <p><button type=\"submit\" name=\"confirm\" value=\"{}\" aria-describedby=\"to\">Confirm and send: {label}</button> \
-         <button type=\"submit\" name=\"change\" value=\"1\">Change the values</button></p></form>\
+         <p>{} \
+         {change_the_values}</p></form>\
          <p>The confirmation works one time and expires after five minutes.</p></section>\
          <p><a href=\"{HOME}/{}\">Cancel</a></p>",
         exact_values(manifest, action, values),
         manifest.id(),
         html_escape(&view.destination),
-        html_escape(action.id()),
+        Button::main(&format!("Confirm and send: {}", button_label(manifest, action.id())))
+            .sends("confirm", action.id())
+            .attr("aria-describedby", "to"),
         manifest.id(),
+        change_the_values = Button::soft("Change the values").sends("change", "1")
     );
     staff.respond(StatusCode::OK, manifest.label(), &body)
 }

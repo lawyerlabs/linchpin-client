@@ -34,6 +34,7 @@ const MIGRATIONS: &[&str] = &[
 
 /// The email-code challenge, verification and session core (#183).
 pub mod challenge;
+pub mod mail_change;
 
 /// The new-device notice queue and its delivery worker (#183, plan D6).
 pub mod notice;
@@ -579,7 +580,8 @@ fn check_sidecar_meta(meta: &std::fs::Metadata) -> Result<(), AuthError> {
     if !meta.is_file() {
         return Err(AuthError::DataDirectory("a database sidecar file must be a regular file"));
     }
-    if meta.nlink() != 1 {
+    // The count is 0 while a concurrent SQLite commit removes the file.
+    if meta.nlink() > 1 {
         return Err(AuthError::DataDirectory("a database sidecar file must not be hard-linked"));
     }
     if meta.uid() != rustix::process::geteuid().as_raw() {
@@ -785,5 +787,22 @@ mod drop_lock {
         drop(store);
         assert!(Store::open(&data, clock).is_ok(), "the lock is released the moment the Store drops");
         drop(shared);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_sidecar_meta;
+
+    #[test]
+    fn a_sidecar_can_vanish_during_the_check_but_not_have_a_second_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, other) = (dir.path().join("auth.db-journal"), dir.path().join("other"));
+        let file = std::fs::File::create(&path).unwrap();
+        std::fs::hard_link(&path, &other).unwrap();
+        assert!(check_sidecar_meta(&file.metadata().unwrap()).is_err());
+        std::fs::remove_file(&other).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(check_sidecar_meta(&file.metadata().unwrap()).is_ok());
     }
 }

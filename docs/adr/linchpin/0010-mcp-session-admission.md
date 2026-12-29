@@ -1,6 +1,7 @@
 # ADR 0010: MCP session admission for Linchpin products
 
-**Status:** Proposed repository record of owner decisions for epic #139. The [session admission contract](../../../linchpin/contracts/shared/mcp/session-admission/README.md) is an approved draft (v1) tracked in #140. Not implemented. Requires PR review before merge.
+**Status:** Proposed repository record of owner decisions for epic #139. The [session admission contract](../../../linchpin/contracts/shared/mcp/session-admission/README.md) is an approved draft (v1) tracked in #140. The decision logic is built (`crates/mcp-admission`). No verifier
+exists, so all sessions are refused. Requires PR review before merge.
 
 **Date:** 2026-12-13
 

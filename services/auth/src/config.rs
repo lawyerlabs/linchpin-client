@@ -27,6 +27,10 @@
 //! Sign-in codes and notices are then off. It is never a default: an omitted
 //! field is still an error.
 //!
+//! `"mail_file": "/var/lib/linchpin/mail/mail.json"` replaces `email_delivery`.
+//! That private file holds the same value, and the application reads it too, so
+//! the firm has one mail setting (ADR 0023). A document with both is refused.
+//!
 //! Two concrete choices, per the draft and plan D4/D7:
 //!
 //! - `tls: "reverse_proxy"` preserves the legacy proxy-terminated setup.
@@ -139,24 +143,9 @@ pub struct PrivateTls {
     pub key: String,
 }
 
-/// Email transport: the local sendmail-compatible executable or SMTP
-/// submission. One shape shared with linchpin-app `sign.mail`.
-pub use linchpin_sendmail::MailDelivery as EmailDelivery;
-
-/// The mail setting: a transport, or the explicit word `"disabled"`.
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub enum EmailSetting {
-    Off(EmailOff),
-    Delivery(EmailDelivery),
-}
-
-/// The only accepted word in place of a transport.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EmailOff {
-    Disabled,
-}
+/// The mail setting: the local sendmail-compatible executable, SMTP submission,
+/// or the explicit word `"disabled"`. One shape shared with linchpin-app.
+pub use linchpin_sendmail::MailSetting as EmailSetting;
 
 /// The deployment-owned startup configuration. Field names and validation
 /// order follow the draft's Configuration section.
@@ -186,7 +175,12 @@ pub struct Config {
     /// Absolute path to the private service state directory.
     pub data_directory: String,
     /// The mail transport, or mail explicitly off; see [`EmailSetting`].
-    pub email_delivery: EmailSetting,
+    /// Exactly one of this and `mail_file` is required.
+    #[serde(default, deserialize_with = "optional_email")]
+    pub email_delivery: Option<EmailSetting>,
+    /// Absolute path to the firm mail setting that the application also reads.
+    #[serde(default, deserialize_with = "optional_address")]
+    pub mail_file: Option<String>,
 }
 
 /// A configuration that passed validation, ready for the parent to open the
@@ -215,7 +209,7 @@ impl Config {
 
     /// Validates the configuration in the draft's field order: server address,
     /// RP ID, allowed origins, TLS, bind address, data directory, email
-    /// delivery. Private TLS additionally requires a split loopback listener
+    /// delivery. It reads no file. Private TLS additionally requires a split loopback listener
     /// and both absolute PEM paths.
     pub fn validate(self, public_bind_override: bool) -> Result<ValidatedConfig, ConfigError> {
         let (server_origin, server_host) =
@@ -281,7 +275,12 @@ impl Config {
         if !Path::new(&self.data_directory).is_absolute() {
             return Err(ConfigError::Invalid("data_directory must be an absolute path"));
         }
-        if let EmailSetting::Delivery(delivery) = &self.email_delivery {
+        match (&self.email_delivery, &self.mail_file) {
+            (None, None) => return Err(ConfigError::Malformed(serde::de::Error::missing_field("email_delivery"))),
+            (Some(_), Some(_)) => return Err(ConfigError::Invalid("set email_delivery or mail_file, not both")),
+            _ => {}
+        }
+        if let Some(EmailSetting::Delivery(delivery)) = &self.email_delivery {
             delivery.validate().map_err(|error| match error {
                 linchpin_sendmail::MailConfigError::RelativeExecutable => ConfigError::Invalid("email_delivery.executable must be an absolute path"),
                 error => ConfigError::Invalid(error.reason()),
@@ -304,6 +303,11 @@ fn optional_private_tls<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Re
 // An omitted field disables the listener; explicit null is not an opt-in.
 fn optional_address<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
     String::deserialize(deserializer).map(Some)
+}
+
+// Explicit null is not a mail setting.
+fn optional_email<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<EmailSetting>, D::Error> {
+    EmailSetting::deserialize(deserializer).map(Some)
 }
 
 /// Returns the canonical HTTPS origin (`https://host[:port]`, default port

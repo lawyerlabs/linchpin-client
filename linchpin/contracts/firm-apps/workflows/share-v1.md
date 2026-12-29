@@ -164,8 +164,8 @@ Body: `{"error": "<code>"}`. `wrong_proof` adds `"attempts_remaining": <integer>
 | `not_found` | 404 | Unknown route |
 | `not_available` | 404 | Share missing, expired, consumed or locked, or wrong `link_proof` |
 | `conflict` | 409 | Share ID taken or tombstoned, idempotency mismatch, part already written, PUT after commit |
-| `too_large` | 413 | A size, count or quota limit |
-| `rate_limited` | 429 | Too many requests |
+| `too_large` | 413 | A size, count or quota limit, except the two limits on unfinished uploads |
+| `rate_limited` | 429 | Too many requests, or the device reached a limit on unfinished uploads (their number on create, their bytes on a part) |
 | `service_unavailable` | 503 | Storage or another dependency failed. Nothing changed. |
 
 ## 5. Share states

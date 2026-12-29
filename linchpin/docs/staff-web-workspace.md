@@ -18,7 +18,8 @@ each item.
   usage and firm administration are Settings sections, with access determined
   by the responsible service.
 - The open rail shows the active app's areas and views below its name, such as
-  Drafts and Filed records in Sign. The closed rail shows apps only.
+  Drafts and Filed records in Sign. The closed rail shows the apps, and
+  the places of the open app. The phone bar shows apps only.
 - The open rail shows the firm name. A workspace selector needs actual choices.
   A single firm is shown as text.
 - A list view uses the full workspace without side panels. Comparable items use
@@ -26,12 +27,14 @@ each item.
 - Sign orders its tabs **Request**, then **Document**. Request contains the
   Recipients disclosure, message and optional local destination note. Document
   contains page thumbnails.
-- Share orders its tabs **Share setup**, then **Files**. Share setup contains
-  the Recipients disclosure, message and Link settings. It shows the current
-  expiry, access and password choices, which apply to the whole share
-  regardless of the selected preview. A link audience is presented as a
-  link audience. Files contains file thumbnails or file-type icons, and
-  **Add files** appends to the selection.
+- Share has one left panel without tabs (owner decision, 2026-12-26). From top to
+  bottom it contains the files, the message and **Link settings**. A file row has
+  a file-type icon or a thumbnail. **Add files** appends to the selection. Link
+  settings show the current expiry, access and password choices, which apply to
+  the whole share regardless of the selected preview. A link audience is
+  presented as a link audience.
+- Capture shows a transcript in the centre in place of the recordings.
+  **Recordings** goes back to the list and returns focus to the same row.
 - New request, New share and the tasks on Home start new work. If unfinished work
   is in the tab, ask first and name everything that a new start clears. An app's
   own rail link and Continue on Home return to the work.
@@ -55,7 +58,8 @@ each item.
   final send or publish action is in the centre header. Changing what will be
   sent or shared invalidates the prior review.
 - **Ask Assistant** is the last Tools tab in each app that supports it. Do not
-  show the tab before it works. Once enabled, switching apps, tabs or panels
+  show the tab before it works. Draft is the one exception (operator decision,
+  2026-12-26): its tab says that Ask Assistant is not available yet. Once enabled, switching apps, tabs or panels
   preserves the conversation and draft within the signed-in session. Indicate what the
   Assistant follows and what is attached as separate states. Persistent
   conversation history requires its own product and data decision.
@@ -64,9 +68,9 @@ each item.
 
 - Expanded panels use matching headers, context areas and horizontal tab rows
   with visible names. The collapse buttons sit in the panel headers.
-- A collapsed panel leaves no icon strip. A named button in the workspace header
-  opens it again and restores its last eligible tab. Collapse moves focus to
-  that button. Hidden controls leave the focus order. Switching apps restores
+- A collapsed panel leaves an icon strip. Each icon has a name and opens its tab.
+  Collapse moves focus to the strip. On the right, app-wide tools are above a
+  separator and tools for the open task or document are below it. Hidden controls leave the focus order. Switching apps restores
   that app's panel and draft state in the active session.
 - Wide layouts can dock both columns. Intermediate layouts show one docked
   panel when the centre would otherwise be cramped. On a phone, the rail

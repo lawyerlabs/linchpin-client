@@ -21,6 +21,45 @@ fn run_build(input: &PathBuf, output: &PathBuf) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_graph-build")).arg(input).arg(output).output().expect("run graph-build")
 }
 
+#[cfg(unix)]
+#[test]
+fn input_links_do_not_read_outside_the_selected_folder() {
+    use std::os::unix::fs::symlink;
+
+    let root = scratch("linked-input");
+    let input = root.join("matter");
+    let outside = root.join("outside");
+    let output = root.join("out");
+    std::fs::create_dir_all(&input).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("1-root.eml"), fixture("1-root.eml")).unwrap();
+    symlink(&outside, input.join("linked-folder")).unwrap();
+    symlink(outside.join("1-root.eml"), input.join("linked.eml")).unwrap();
+    symlink(&input, input.join("loop")).unwrap();
+
+    let run = run_build(&input, &output);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "unprocessed links must make the build incomplete: {stderr}");
+    assert!(stderr.contains("3 input(s) skipped"), "{stderr}");
+    let graph = Graph::from_json(&std::fs::read_to_string(output.join("graph.json")).unwrap()).unwrap();
+    assert!(graph.sources().is_empty(), "no source outside the selected folder is ingested");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn deeply_nested_input_stops_at_the_traversal_limit() {
+    let root = scratch("deep");
+    let input = root.join("matter");
+    let mut deepest = input.clone();
+    deepest.extend(std::iter::repeat_n("d", 130));
+    std::fs::create_dir_all(&deepest).unwrap();
+
+    let run = run_build(&input, &root.join("out"));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success() && stderr.contains("depth limit"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn skipped_inputs_make_the_build_incomplete_but_keep_partial_outputs() {
     let root = scratch("unsupported");

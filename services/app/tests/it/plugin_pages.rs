@@ -16,14 +16,14 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 const PACKAGE: &str = "firm.demo";
-const PAGE: &str = "/app/plugins/firm.demo";
-const ADMIN: &str = "/app/admin/plugins/packages/firm.demo";
-const DESTINATION: &str = "https://demo.internal.example/v1/action";
+pub(super) const PAGE: &str = "/app/plugins/firm.demo";
+pub(super) const ADMIN: &str = "/app/admin/plugins/packages/firm.demo";
+pub(super) const DESTINATION: &str = "https://demo.internal.example/v1/action";
 /// The staff token is not the management token, so a mix-up fails.
 const STAFF: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
 const PRIVATE: &str = "synthetic-private-input";
 
-fn manifest() -> Value {
+pub(super) fn manifest() -> Value {
     let court = json!([{"id": "onca", "label": "Court <i>of Appeal</i>"}, {"id": "onsc", "label": "Superior Court"}]);
     json!({
         "schema": 2, "id": PACKAGE, "version": "1.0.0", "label": "Demo <b>plugin</b>", "apps": ["plugins"], "service": "firm-demo",
@@ -66,7 +66,7 @@ fn accepted() -> Value {
     json!({"version": 2, "result": {"type": "status/v1", "status": "accepted"}})
 }
 
-struct Backend {
+pub(super) struct Backend {
     /// Auth accepts the administrator for changes, not only for reads.
     manage: AtomicBool,
     active: AtomicBool,
@@ -77,10 +77,10 @@ struct Backend {
 }
 
 impl Backend {
-    fn answer(&self, status: u16, body: &Value) {
+    pub(super) fn answer(&self, status: u16, body: &Value) {
         *self.reply.lock().unwrap() = Some((status, body.to_string()));
     }
-    fn requests(&self) -> Vec<String> {
+    pub(super) fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
     }
 }
@@ -128,7 +128,7 @@ impl PluginExchange for StaffExchange {
 type Tamper = fn(Reply) -> Result<Reply, ForwardError>;
 
 /// Records the app's requests to the service, and can change a reply to a POST below `/actions/`.
-struct Wire {
+pub(super) struct Wire {
     service: InProcess,
     calls: Mutex<Vec<(Method, String)>>,
     tamper: Mutex<Option<Tamper>>,
@@ -150,17 +150,21 @@ impl PluginForward for Wire {
     }
 }
 
-struct Desk {
+pub(super) struct Desk {
     _dir: tempfile::TempDir,
-    backend: Arc<Backend>,
-    wire: Arc<Wire>,
+    pub(super) backend: Arc<Backend>,
+    pub(super) wire: Arc<Wire>,
 }
 
 impl Desk {
     /// A firm with the demo plugin installed by its administrator, a saved key and access for the staff member.
     async fn ready() -> Self {
+        Self::ready_with(&manifest()).await
+    }
+
+    pub(super) async fn ready_with(manifest: &Value) -> Self {
         let desk = Self::empty();
-        desk.install(&manifest()).await;
+        desk.install(manifest).await;
         assert_eq!(desk.admin(&format!("{ADMIN}/keys/api_key"), &format!("value={KEY}")).await.status, StatusCode::OK);
         assert_eq!(desk.admin(&format!("{ADMIN}/access"), &format!("staff={ADA}&allow=true")).await.status, StatusCode::OK);
         desk
@@ -180,7 +184,7 @@ impl Desk {
         Self { _dir: dir, backend, wire: Arc::new(Wire { service, calls: Mutex::default(), tamper: Mutex::default(), old_view: Mutex::default() }) }
     }
 
-    fn state(&self, mut state: AppState) -> AppState {
+    pub(super) fn state(&self, mut state: AppState) -> AppState {
         state.plugins = Some(Arc::new(PluginState {
             catalogue: None,
             not_activated: Default::default(),
@@ -195,14 +199,13 @@ impl Desk {
     async fn install(&self, manifest: &Value) {
         let raw = manifest.to_string();
         let version = format!("{ADMIN}/versions/{}", sha256_hex(raw.as_bytes()));
-        assert_eq!(self.admin("/app/admin/plugins/upload", &format!("manifest={}", encode(&raw))).await.status, StatusCode::OK);
+        assert_eq!(self.admin("/app/admin/plugins/upload", &format!("manifest={}", encode(&raw))).await.status, StatusCode::SEE_OTHER);
         let review = send(self.state(make_state(true)), "GET", &version, "", None).await.body;
         let form = format!("confirm={}&destination={}", encode(&hidden(&review, "confirm")), encode(DESTINATION));
-        assert_eq!(self.admin(&format!("{version}/approve"), &form).await.status, StatusCode::OK);
-        assert_eq!(self.admin(&format!("{version}/enable"), "").await.status, StatusCode::OK);
+        assert_eq!(self.admin(&format!("{version}/install"), &form).await.status, StatusCode::OK);
     }
 
-    async fn admin(&self, uri: &str, body: &str) -> Seen {
+    pub(super) async fn admin(&self, uri: &str, body: &str) -> Seen {
         send(self.state(make_state(true)), "POST", uri, body, Some(&format!("https://{HOST}"))).await
     }
 
@@ -279,8 +282,15 @@ async fn opening_and_typing_send_nothing_to_the_backend() {
     for absent in [" oninput", " onchange", " onkey", " formaction", "http-equiv", "<iframe", "style=\""] {
         assert!(!page.body.contains(absent), "{absent}");
     }
-    let main = page.body.split_once("<main").unwrap().1;
-    assert_eq!(main.matches("<button").count(), main.matches("<button type=\"submit\" name=\"").count());
+    let (_, rest) = page.body.split_once("<main").unwrap();
+    let (main, tools) = rest.split_once("</main>").unwrap();
+    for button in main.split("<button ").skip(1) {
+        let start = button.split('>').next().unwrap();
+        assert!(start.starts_with("type=\"submit\"") && start.contains(" name=\""), "{start}");
+    }
+    // The shell's tools after the page cannot send a form.
+    assert_eq!(tools.matches("<button").count(), tools.matches("<button type=\"button\"").count());
+    assert!(!tools.contains("<form") && !tools.contains(" form=\""));
     // The destination is next to both action buttons.
     assert_eq!(main.matches(&format!("<code>{DESTINATION}</code>")).count(), 2);
     assert!(main.contains("No result on this page."));
@@ -490,7 +500,7 @@ async fn each_backend_error_has_its_own_message() {
         desk.backend.answer(status, &json!({"version": 2, "error": {"code": code}}));
         let seen = desk.submit(&FIND).await;
         assert_eq!(seen.status.as_u16(), status, "{code}");
-        assert!(seen.body.contains(&format!("<p role=\"alert\">{message}")), "{code}: {}", seen.body);
+        assert!(crate::message(&seen.body, "bad", message), "{code}: {}", seen.body);
         assert!(!seen.headers.contains(PRIVATE));
     }
     log::info!("log capture works");
@@ -634,7 +644,7 @@ async fn staff_see_the_specific_state() {
     assert_eq!(page.matches(" disabled>").count(), 2);
     let seen = desk.submit(&FIND).await;
     assert_eq!(seen.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(seen.body.contains("<p role=\"alert\">Key missing."));
+    assert!(crate::message(&seen.body, "bad", "Key missing."));
 
     desk.backend.active.store(false, SeqCst);
     for path in ["/app/plugins", PAGE] {
@@ -689,8 +699,214 @@ async fn navigation_shows_plugins_only_when_staff_pages_are_configured() {
     assert!(desk.get("/app/plugins").await.body.contains("href=\"/app/plugins\" aria-current=\"page\""));
 }
 
+#[tokio::test]
+async fn only_an_administrator_gets_the_link_to_manage_plugins() {
+    let desk = Desk::ready().await;
+    for (state, shown) in [(make_state(true), true), (make_staff_state(), false)] {
+        let seen = send(desk.state(state), "GET", "/app/plugins", "", None).await;
+        assert_eq!(seen.status, StatusCode::OK);
+        assert_eq!(seen.body.contains("<a href=\"/app/admin/plugins\">Manage plugins</a>"), shown);
+    }
+}
+
+// ── entries in Sign and Share (criterion 23) ─────────────────────────────────
+
+const PLACES: [(&str, &str, &str); 2] = [("/app/sign", "/app/plugins?app=sign", "Sign"), ("/app/share", "/app/plugins?app=share", "Share")];
+
+fn declaring(apps: &[&str]) -> Value {
+    let mut manifest = manifest();
+    manifest["apps"] = json!(apps);
+    manifest
+}
+
+/// A staff member's server with Sign and Share.
+fn workspaces() -> AppState {
+    let mut state = sign_relay::state(Err(linchpin_app::firm_sign::FirmError::Unknown)).0;
+    state.share = share_state(None, Err(ForwardError::NotSent), true).0.share;
+    state.bridge = make_staff_state().bridge;
+    state
+}
+
+/// The Plugins section of a Sign or Share page.
+const APPS: &str = "/app/plugins/api/apps";
+
+fn entry(body: &str) -> Option<&str> {
+    let (_, tools) = body.split_once("product-tools\"")?;
+    let (_, section) = tools.split_once("<details data-product-tab data-plugin-app=\"")?;
+    let (_, section) = section.split_once("\"><summary>Plugins</summary>")?;
+    section.split_once("</details>").map(|(section, _)| section)
+}
+
+/// Records everything that the app sends to the plugin service.
+struct Record(Arc<Wire>, Mutex<Vec<String>>);
+impl PluginForward for Record {
+    fn forward(&self, request: Upstream) -> Result<Reply, ForwardError> {
+        let body = String::from_utf8_lossy(&request.body).into_owned();
+        self.1.lock().unwrap().push(format!("{:?} {} {:?} {body}", request.method, request.path, request.headers));
+        self.0.forward(request)
+    }
+}
+
+/// The plugin service cannot be reached.
+struct Down;
+impl PluginForward for Down {
+    fn forward(&self, _: Upstream) -> Result<Reply, ForwardError> {
+        Err(ForwardError::NotSent)
+    }
+}
+
+fn with_forward(forward: Arc<dyn PluginForward>) -> AppState {
+    let mut state = workspaces();
+    state.plugins = Some(Arc::new(PluginState {
+        catalogue: None,
+        not_activated: Default::default(),
+        exchange: Arc::new(Exchange),
+        staff: Some(Arc::new(StaffExchange)),
+        forward,
+    }));
+    state
+}
+
+#[tokio::test]
+async fn an_app_lists_only_the_plugins_that_declare_it() {
+    for (apps, sign, share) in [
+        (&["plugins"][..], false, false),
+        (&["sign"], true, false),
+        (&["share"], false, true),
+        (&["plugins", "sign", "share"], true, true),
+        (&["draft"], false, false),
+    ] {
+        let desk = Desk::ready_with(&declaring(apps)).await;
+        for ((page, list, name), declared) in PLACES.into_iter().zip([sign, share]) {
+            let opened = send(desk.state(workspaces()), "GET", page, "", None).await;
+            assert_eq!(opened.status, StatusCode::OK);
+            assert!(entry(&opened.body).unwrap().contains(&format!("href=\"{list}\"")), "{page}");
+            let seen = desk.get(list).await;
+            assert_eq!(seen.status, StatusCode::OK);
+            assert!(seen.body.contains(&format!("<h1>Plugins for {name}</h1>")));
+            // The entry opens the same plugin page as the Plugins place.
+            assert_eq!(seen.body.contains(&format!("<a href=\"{PAGE}\">")), declared, "{apps:?} {name}");
+            assert_eq!(seen.body.contains(&format!("You cannot use any plugins for {name} yet.")), !declared, "{apps:?} {name}");
+        }
+        // The shell script shows the entry only for these apps.
+        let mut declared: Vec<_> = apps.to_vec();
+        declared.sort_unstable();
+        assert_eq!(serde_json::from_str::<Vec<String>>(&desk.get(APPS).await.body).unwrap(), declared);
+        assert!(desk.get("/app/plugins").await.body.contains(&format!("<a href=\"{PAGE}\">")), "{apps:?}");
+        assert!(desk.backend.requests().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn staff_without_access_do_not_see_the_plugin_in_an_app() {
+    let desk = Desk::empty();
+    desk.install(&declaring(&["sign", "share"])).await;
+    for (page, list, name) in PLACES {
+        for path in [page, list] {
+            let seen = send(desk.state(workspaces()), "GET", path, "", None).await;
+            assert_eq!(seen.status, StatusCode::OK);
+            assert!(!seen.body.contains(PACKAGE) && !seen.body.contains("Demo &lt;b&gt;"), "{path}");
+        }
+        assert!(desk.get(list).await.body.contains(&format!("You cannot use any plugins for {name} yet.")));
+    }
+    assert_eq!(desk.get(APPS).await.body, "[]");
+    // A fault is not an empty list.
+    assert_eq!(send(with_forward(Arc::new(Down)), "GET", APPS, "", None).await.status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn an_inactive_module_does_not_change_sign_or_share() {
+    let desk = Desk::ready_with(&declaring(&["sign", "share"])).await;
+    desk.backend.active.store(false, SeqCst);
+    for (page, list, _) in PLACES {
+        let state = desk.state(workspaces());
+        let seen = send(state.clone(), "GET", list, "", None).await;
+        assert_eq!(seen.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(seen.body.contains("Plugins are paused.") && !seen.body.contains(PACKAGE));
+        assert_eq!(send(state, "GET", page, "", None).await.status, StatusCode::OK);
+    }
+}
+
+/// The module was never activated: after the first reply that says so, the entry goes away.
+#[tokio::test]
+async fn a_module_that_is_not_activated_removes_the_entry() {
+    struct NotActivated;
+    impl PluginForward for NotActivated {
+        fn forward(&self, _: Upstream) -> Result<Reply, ForwardError> {
+            Ok(Reply { status: 503, body: br#"{"version":2,"error":{"code":"module_not_activated"}}"#.to_vec() })
+        }
+    }
+    for (page, list, _) in PLACES {
+        let state = with_forward(Arc::new(NotActivated));
+        assert_eq!(send(state.clone(), "GET", list, "", None).await.status, StatusCode::NOT_FOUND);
+        let seen = send(state, "GET", page, "", None).await;
+        assert_eq!(seen.status, StatusCode::OK);
+        assert!(entry(&seen.body).is_none(), "{page}");
+        // Without plugin pages there is no entry either.
+        assert!(entry(&send(workspaces(), "GET", page, "", None).await.body).is_none(), "{page}");
+    }
+}
+
+#[tokio::test]
+async fn sign_and_share_do_not_wait_for_the_plugin_service() {
+    let desk = Desk::ready_with(&declaring(&["sign", "share"])).await;
+    let before = desk.wire.calls.lock().unwrap().len();
+    for (page, list, _) in PLACES {
+        let up = send(desk.state(workspaces()), "GET", page, "", None).await;
+        let down = send(with_forward(Arc::new(Down)), "GET", page, "", None).await;
+        assert_eq!((up.status, down.status), (StatusCode::OK, StatusCode::OK));
+        assert_eq!(up.body, down.body, "{page}");
+        let seen = send(with_forward(Arc::new(Down)), "GET", list, "", None).await;
+        assert_eq!(seen.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(seen.body.contains("The plugin service cannot be reached. Try again later."));
+    }
+    // To open Sign or Share makes no call to the plugin service, so a slow one cannot delay them.
+    assert_eq!(desk.wire.calls.lock().unwrap().len(), before);
+}
+
+/// The browser half (no Referer, no opener) is also in `scripts/test-workspace-browser.py`.
+#[tokio::test]
+async fn an_entry_sends_nothing_about_the_open_document() {
+    const DOCUMENT: &str = "synthetic-document-id";
+    let desk = Desk::ready_with(&declaring(&["sign", "share"])).await;
+    let record = Arc::new(Record(desk.wire.clone(), Mutex::default()));
+    let state = with_forward(record.clone());
+    for (page, list, name) in PLACES {
+        let body = send(state.clone(), "GET", page, "", None).await.body;
+        // One fixed link: no form, no script and no value from the page. The browser sends no Referer for it.
+        assert_eq!(
+            entry(&body).unwrap(),
+            format!(
+                "<p><a href=\"{list}\" target=\"_blank\" rel=\"noopener noreferrer\">Plugins for {name} (opens in a new tab)</a></p>\
+                 <p>Linchpin sends nothing from this page to a plugin.</p>"
+            )
+        );
+        // Even if a client sends the address of the open document, the app does not show it or pass it on.
+        for path in [list, PAGE] {
+            let request = Request::builder()
+                .uri(path)
+                .header(header::HOST, HOST)
+                .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+                .header(header::REFERER, format!("https://{HOST}{page}?draft={DOCUMENT}"));
+            let (status, body) = super::send(state.clone(), request.body(Body::empty()).unwrap()).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(!body.contains(DOCUMENT), "{path}");
+        }
+    }
+    let list = "Get /staff/v1/plugins [] ";
+    let view = "Get /staff/v1/plugins/firm.demo [] ";
+    assert_eq!(*record.1.lock().unwrap(), [list, view, list, view]);
+    // An action sends only what the staff member typed.
+    assert!(desk.backend.requests().is_empty());
+    assert_eq!(desk.submit(&FIND).await.status, StatusCode::OK);
+    assert_eq!(desk.backend.requests(), [json!({"version": 2, "operation": "demo.find", "inputs": {"query": PRIVATE}}).to_string()]);
+}
+
 #[path = "plugin_activation.rs"]
 mod activation;
+
+#[path = "plugin_draft.rs"]
+mod draft;
 
 #[path = "plugin_full_run.rs"]
 mod full_run;

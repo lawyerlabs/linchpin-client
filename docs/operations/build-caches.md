@@ -6,11 +6,11 @@
 | --- | --- | --- |
 | Local Rust builds | `${XDG_CACHE_HOME:-$HOME/.cache}/linchpin-apps/target` | Use `scripts/cargo-local.sh`; shared across local worktrees. An explicit `CARGO_TARGET_DIR` wins. Cargo serializes concurrent builds. No automatic deletion. |
 | Share viewer build | Same local target, or the supplied `CARGO_TARGET_DIR` | `scripts/build-share-viewer.sh` sources the same cache setting. Generated viewer assets remain in the requested output directory. |
-| Linux app and AI CI | `<runner.tool_cache>/linchpin-apps/<repository-id>/native` | One cache per runner/repository, maintained by `prepare-apps`. Never point multiple runner processes at the same tool cache. |
+| Linux app CI | `.cargo-target` in the checkout | GitHub-hosted `ubuntu-latest` runners. `prepare-apps` restores and saves it with Actions cache, keyed by job, OS, architecture, pinned Rust version and `Cargo.lock`. Only a run that checks all apps saves it. The version is in `.github/actions/ensure-rust/action.yml`. |
 | Manual Windows/macOS CI | Checkout `target` plus registry/git downloads | Existing Actions restore/save keys include platform, architecture, compiler, product and lockfile. Keep platform outputs separate. |
 | Cargo downloads | `${CARGO_HOME:-$HOME/.cargo}/{registry,git}` | Dependency source/download caches, separate from compiled output. Do not delete to clean a target directory. |
 | Rust toolchains | `${RUSTUP_HOME:-$HOME/.rustup}` | Compiler installations, not app build output. |
-| Go | `go env GOCACHE GOMODCACHE` | Normal per-user build/module caches; CI's three runners use the same service user. Temporary compiler work is distinct from retained caches. |
+| Go | `go env GOCACHE GOMODCACHE` | Normal per-user build/module caches. Temporary compiler work is distinct from retained caches. |
 
 The launcher changes only the target environment of the Cargo process it starts.
 Bare `cargo`, explicit `--target-dir`, environment overrides and historical scripts

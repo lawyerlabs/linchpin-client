@@ -139,7 +139,7 @@ actions, and must bound the response size and the two record counts.
   model history or usage from provider lifecycle events.
 - Use the exact Go module versions and temporary synthetic state.
   From `ee/services/ai-workflows` and then `ee/services/ai-workflows/adminui`,
-  run `go test -race ./...`. The nested module pins Go 1.26.10.
+  run `go test -race ./...`. The nested module pins Go 1.26.12.
   Keep Go's module cache separate from service state. The activity test starts a
   temporary TLS listener, exercises the authorization boundary with synthetic
   identities, and reopens the same temporary installation to verify persistence.
@@ -169,6 +169,9 @@ and active membership. Disabling a member revokes the member's devices and
 pending native codes in the same Auth transaction. This candidate is outside
 the combined branch. Its `/native/session` response identifies the user and
 device. It supplies neither an AI audience nor an operation-specific grant.
+
+**Note (2026-12-26):** [ADR 0028](../../../docs/adr/linchpin/0028-browser-only-staff-app.md)
+removed the native sign-in. The paragraph above is history.
 
 Before composing the services, Auth and AI owners need to agree on three
 points:

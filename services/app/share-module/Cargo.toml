@@ -16,7 +16,6 @@ linchpin-share-workflow = { path = "../../../crates/share-workflow" }
 qrcode = { version = "0.15", default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
-zeroize = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3.106"

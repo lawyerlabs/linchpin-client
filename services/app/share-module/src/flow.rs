@@ -23,6 +23,7 @@ pub struct Reply {
 pub trait Transport {
     fn post_json(&self, path: &str, body: &[u8]) -> impl Future<Output = Result<Reply, ()>>;
     fn put_part(&self, path: &str, bytes: &[u8]) -> impl Future<Output = Result<Reply, ()>>;
+    fn delete(&self, path: &str) -> impl Future<Output = Result<Reply, ()>>;
 }
 
 /// Why publishing stopped. Only `retryable()` says whether the user may press Retry.
@@ -32,12 +33,13 @@ pub enum Stop {
     SignedOut,
     Refused,
     TooLarge,
+    RateLimited,
     Retry,
 }
 
 impl Stop {
     pub fn retryable(self) -> bool {
-        matches!(self, Stop::Allowance | Stop::Retry)
+        matches!(self, Stop::Allowance | Stop::RateLimited | Stop::Retry)
     }
 
     /// The plain-English status for this stop.
@@ -47,6 +49,9 @@ impl Stop {
             Stop::SignedOut => "Your session ended. Sign in again, then start over.",
             Stop::Refused => "Share refused this request. Ask an administrator to check your Share access.",
             Stop::TooLarge => "These files are over the size Share accepts.",
+            Stop::RateLimited => {
+                "Share is busy, or too many uploads are unfinished. Wait a minute, then press Retry. If it stops again, open Sent in a new tab and delete an upload that says Still uploading."
+            }
             Stop::Retry => "The upload did not finish. Press Retry; nothing will be sent twice.",
         }
     }
@@ -61,7 +66,16 @@ pub struct Published {
 /// Encrypts and publishes the reviewed share in `workflow`, or repeats a failed publish. On a
 /// stop the workflow keeps its plan (`Failed`, or `Reviewed` before any upload), so Retry repeats
 /// it exactly. `origin` is the recipient site origin, such as `https://share.example.com`.
-pub async fn publish<T: Transport>(workflow: &mut Workflow, transport: &T, origin: &str, rng: RandomSource<'_>) -> Result<Published, Stop> {
+///
+/// `commit_open` belongs to the workflow and starts `false`. It becomes `true` when a commit is
+/// sent, because the share may then be published even if no reply says so.
+pub async fn publish<T: Transport>(
+    workflow: &mut Workflow,
+    transport: &T,
+    origin: &str,
+    rng: RandomSource<'_>,
+    commit_open: &mut bool,
+) -> Result<Published, Stop> {
     let retry = matches!(workflow.stage(), Stage::Failed(_));
     match workflow.stage() {
         Stage::Reviewed(_) => workflow.prepare_upload(rng).map(drop).map_err(|_| Stop::Retry)?,
@@ -69,7 +83,7 @@ pub async fn publish<T: Transport>(workflow: &mut Workflow, transport: &T, origi
         _ => return Err(Stop::Retry),
     };
     let uploaded = match workflow.stage() {
-        Stage::Uploading(plan) => put_share(plan, transport, retry).await,
+        Stage::Uploading(plan) => put_share(plan, transport, retry, commit_open).await,
         _ => Err(Stop::Retry),
     };
     match uploaded {
@@ -84,8 +98,26 @@ pub async fn publish<T: Transport>(workflow: &mut Workflow, transport: &T, origi
     }
 }
 
+const MAY_BE_PUBLISHED: &str = "This share may already be published, so it was not deleted. Check Sent.";
+const NOT_CANCELLED: &str = "The upload may not be cancelled. Open Sent and delete the one that says Still uploading.";
+
+/// Cancels a failed publish before the page drops its plan, so it does not hold a place among
+/// the unfinished uploads. Call it only when Retry is given up. A share whose commit was sent is
+/// never deleted here. Returns what to tell the sender, if anything.
+pub async fn abandon<T: Transport>(workflow: &Workflow, commit_open: bool, transport: &T) -> Option<&'static str> {
+    let Stage::Failed(plan) = workflow.stage() else { return None };
+    if commit_open {
+        return Some(MAY_BE_PUBLISHED);
+    }
+    match transport.delete(&format!("{SHARES}/{}", plan.id.encode())).await {
+        // `404`: the create never stored it.
+        Ok(Reply { status: 204 | 404, .. }) => None,
+        _ => Some(NOT_CANCELLED),
+    }
+}
+
 /// Creates the share, uploads every part and commits it, as `share-client` does.
-async fn put_share<T: Transport>(plan: &UploadPlan, transport: &T, retry: bool) -> Result<(), Stop> {
+async fn put_share<T: Transport>(plan: &UploadPlan, transport: &T, retry: bool, commit_open: &mut bool) -> Result<(), Stop> {
     let id = plan.id.encode();
     let create = serde_json::to_vec(&plan.create_request()).map_err(|_| Stop::Retry)?;
     let created: CreateShareResponse = decode(transport.post_json(SHARES, &create).await, &[200, 201])?;
@@ -114,7 +146,14 @@ async fn put_share<T: Transport>(plan: &UploadPlan, transport: &T, retry: bool) 
         _ => return Err(Stop::Retry),
     }
     let commit = serde_json::to_vec(&CommitRequest { idempotency_key: plan.idempotency_key_text() }).map_err(|_| Stop::Retry)?;
-    let committed: CommitResponse = decode(transport.post_json(&format!("{SHARES}/{id}/commit"), &commit).await, &[200])?;
+    *commit_open = true;
+    let reply = transport.post_json(&format!("{SHARES}/{id}/commit"), &commit).await;
+    let committed: CommitResponse = decode(reply, &[200]).inspect_err(|stop| {
+        // Only the allowance refusal proves that nothing was published.
+        if *stop == Stop::Allowance {
+            *commit_open = false;
+        }
+    })?;
     committed.validate().map_err(|_| Stop::Retry)?;
     if committed.share_id != id || committed.state != ShareState::Ready {
         return Err(Stop::Retry);
@@ -146,6 +185,7 @@ fn stop_for(reply: Result<Reply, ()>) -> Stop {
         Some("signed_out") => Stop::SignedOut,
         Some("forbidden" | "forbidden_origin" | "not_available") if reply.status == 403 || reply.status == 404 => Stop::Refused,
         Some("too_large") if reply.status == 413 => Stop::TooLarge,
+        Some("rate_limited") if reply.status == 429 => Stop::RateLimited,
         _ => Stop::Retry,
     }
 }
@@ -197,11 +237,18 @@ mod tests {
     struct Fake {
         posts: RefCell<Vec<String>>,
         puts: RefCell<Vec<String>>,
+        deletes: RefCell<Vec<String>>,
+        delete_replies: RefCell<Vec<Result<Reply, ()>>>,
         post_replies: RefCell<Vec<Result<Reply, ()>>>,
         put_replies: RefCell<Vec<Result<Reply, ()>>>,
     }
 
     impl Transport for Fake {
+        async fn delete(&self, path: &str) -> Result<Reply, ()> {
+            self.deletes.borrow_mut().push(path.to_owned());
+            let mut replies = self.delete_replies.borrow_mut();
+            if replies.is_empty() { Ok(Reply { status: 204, body: Vec::new() }) } else { replies.remove(0) }
+        }
         async fn post_json(&self, path: &str, _body: &[u8]) -> Result<Reply, ()> {
             self.posts.borrow_mut().push(path.to_owned());
             self.post_replies.borrow_mut().remove(0)
@@ -252,7 +299,7 @@ mod tests {
         let mut w = reviewed(10)?;
         let fake = Fake { post_replies: RefCell::new(vec![created(&id, "uploading"), committed(&id)]), ..Fake::default() };
         let mut rng = seeded(1);
-        let published = block_on(publish(&mut w, &fake, "https://share.example.com", &mut rng)).map_err(|s| format!("{s:?}"))?;
+        let published = block_on(publish(&mut w, &fake, "https://share.example.com", &mut rng, &mut false)).map_err(|s| format!("{s:?}"))?;
         assert!(published.link.starts_with(&format!("https://share.example.com/s/{id}#1.")), "origin, id, then the key fragment");
         assert!(published.link.len() > format!("https://share.example.com/s/{id}#1.").len(), "the key is present");
         assert_eq!(fake.posts.borrow().as_slice(), [SHARES.to_owned(), format!("{SHARES}/{id}/commit")]);
@@ -267,7 +314,7 @@ mod tests {
         let fake =
             Fake { post_replies: RefCell::new(vec![created(&id, "uploading"), reply(429, r#"{"error":"allowance_exceeded"}"#)]), ..Fake::default() };
         let mut rng = seeded(1);
-        let stop = block_on(publish(&mut w, &fake, "https://share.example.com", &mut rng)).err().ok_or("published")?;
+        let stop = block_on(publish(&mut w, &fake, "https://share.example.com", &mut rng, &mut false)).err().ok_or("published")?;
         assert_eq!(stop, Stop::Allowance);
         assert!(stop.retryable());
         assert!(matches!(w.stage(), Stage::Failed(_)), "the plan stays for Retry");
@@ -280,9 +327,9 @@ mod tests {
         let mut w = reviewed(10)?;
         let mut rng = seeded(1);
         let first = Fake { post_replies: RefCell::new(vec![created(&id, "uploading"), Err(())]), ..Fake::default() };
-        assert_eq!(block_on(publish(&mut w, &first, "https://share.example.com", &mut rng)).err(), Some(Stop::Retry));
+        assert_eq!(block_on(publish(&mut w, &first, "https://share.example.com", &mut rng, &mut false)).err(), Some(Stop::Retry));
         let second = Fake { post_replies: RefCell::new(vec![created(&id, "ready"), committed(&id)]), ..Fake::default() };
-        let published = block_on(publish(&mut w, &second, "https://share.example.com", &mut rng)).map_err(|s| format!("{s:?}"))?;
+        let published = block_on(publish(&mut w, &second, "https://share.example.com", &mut rng, &mut false)).map_err(|s| format!("{s:?}"))?;
         assert!(published.link.contains(&format!("/s/{id}#")));
         assert!(second.puts.borrow().is_empty(), "no part is sent once the service is Ready");
         assert_eq!(second.posts.borrow().len(), 2, "create then commit");
@@ -299,20 +346,20 @@ mod tests {
         let mut rng = seeded(1);
         let strict =
             Fake { post_replies: RefCell::new(vec![created(&id, "uploading")]), put_replies: RefCell::new(vec![conflict()]), ..Fake::default() };
-        assert_eq!(block_on(publish(&mut w, &strict, "https://share.example.com", &mut rng)).err(), Some(Stop::Retry));
+        assert_eq!(block_on(publish(&mut w, &strict, "https://share.example.com", &mut rng, &mut false)).err(), Some(Stop::Retry));
 
         // Interrupted part, then Retry: the same conflict is now accepted and the share commits.
         let mut w = reviewed(10)?;
         let mut rng = seeded(1);
         let interrupted =
             Fake { post_replies: RefCell::new(vec![created(&id, "uploading")]), put_replies: RefCell::new(vec![Err(())]), ..Fake::default() };
-        assert!(block_on(publish(&mut w, &interrupted, "https://share.example.com", &mut rng)).is_err());
+        assert!(block_on(publish(&mut w, &interrupted, "https://share.example.com", &mut rng, &mut false)).is_err());
         let retry = Fake {
             post_replies: RefCell::new(vec![created(&id, "uploading"), committed(&id)]),
             put_replies: RefCell::new(vec![conflict()]),
             ..Fake::default()
         };
-        block_on(publish(&mut w, &retry, "https://share.example.com", &mut rng)).map_err(|s| format!("{s:?}"))?;
+        block_on(publish(&mut w, &retry, "https://share.example.com", &mut rng, &mut false)).map_err(|s| format!("{s:?}"))?;
         Ok(())
     }
 
@@ -321,9 +368,91 @@ mod tests {
         let mut w = reviewed(10)?;
         let mut rng = seeded(1);
         let fake = Fake { post_replies: RefCell::new(vec![reply(401, r#"{"error":"signed_out"}"#)]), ..Fake::default() };
-        let stop = block_on(publish(&mut w, &fake, "https://share.example.com", &mut rng)).err().ok_or("published")?;
+        let stop = block_on(publish(&mut w, &fake, "https://share.example.com", &mut rng, &mut false)).err().ok_or("published")?;
         assert_eq!(stop, Stop::SignedOut);
         assert!(!stop.retryable());
+        Ok(())
+    }
+
+    #[test]
+    fn rate_limited_names_both_causes_and_can_be_retried() -> Test {
+        let mut w = reviewed(10)?;
+        let mut rng = seeded(1);
+        let fake = Fake { post_replies: RefCell::new(vec![reply(429, r#"{"error":"rate_limited"}"#)]), ..Fake::default() };
+        let stop = block_on(publish(&mut w, &fake, "https://share.example.com", &mut rng, &mut false)).err().ok_or("published")?;
+        assert_eq!(stop, Stop::RateLimited);
+        assert!(stop.retryable());
+        let text = stop.message();
+        assert!(text.contains("busy") && text.contains("unfinished") && text.contains("Sent in a new tab"), "{text}");
+        Ok(())
+    }
+
+    #[test]
+    fn dropping_a_failed_publish_cancels_it_and_nothing_else() -> Test {
+        let id = id_for(10, 1)?;
+        let fake = Fake { post_replies: RefCell::new(vec![created(&id, "uploading")]), put_replies: RefCell::new(vec![Err(())]), ..Fake::default() };
+        // A review that was never published has nothing to cancel.
+        let mut w = reviewed(10)?;
+        assert_eq!(block_on(abandon(&w, false, &fake)), None);
+        assert!(fake.deletes.borrow().is_empty());
+        let (mut rng, mut commit_open) = (seeded(1), false);
+        assert!(block_on(publish(&mut w, &fake, "https://share.example.com", &mut rng, &mut commit_open)).is_err());
+        assert_eq!(block_on(abandon(&w, commit_open, &fake)), None);
+        assert_eq!(fake.deletes.borrow().as_slice(), [format!("{SHARES}/{id}")]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_commit_with_no_reply_is_never_deleted() -> Test {
+        let id = id_for(10, 1)?;
+        let mut w = reviewed(10)?;
+        let (mut rng, mut commit_open) = (seeded(1), false);
+        let lost = Fake { post_replies: RefCell::new(vec![created(&id, "uploading"), Err(())]), ..Fake::default() };
+        assert!(block_on(publish(&mut w, &lost, "https://share.example.com", &mut rng, &mut commit_open)).is_err());
+        // A Retry that stops before its commit does not change that.
+        let refused = Fake { post_replies: RefCell::new(vec![reply(429, r#"{"error":"rate_limited"}"#)]), ..Fake::default() };
+        assert!(block_on(publish(&mut w, &refused, "https://share.example.com", &mut rng, &mut commit_open)).is_err());
+        let text = block_on(abandon(&w, commit_open, &refused)).ok_or("no message")?;
+        assert!(refused.deletes.borrow().is_empty());
+        assert!(text.contains("may already be published") && text.contains("Sent"), "{text}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_commit_the_allowance_refused_is_cancelled() -> Test {
+        let id = id_for(10, 1)?;
+        let mut w = reviewed(10)?;
+        let (mut rng, mut commit_open) = (seeded(1), false);
+        let fake =
+            Fake { post_replies: RefCell::new(vec![created(&id, "uploading"), reply(429, r#"{"error":"allowance_exceeded"}"#)]), ..Fake::default() };
+        assert!(block_on(publish(&mut w, &fake, "https://share.example.com", &mut rng, &mut commit_open)).is_err());
+        assert_eq!(block_on(abandon(&w, commit_open, &fake)), None);
+        assert_eq!(fake.deletes.borrow().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_cancel_that_fails_names_sent() -> Test {
+        let id = id_for(10, 1)?;
+        for (answer, told) in [
+            (Err(()), true),
+            (reply(503, r#"{"error":"disconnected"}"#), true),
+            // The create was refused, so there is nothing to delete.
+            (reply(404, r#"{"error":"not_available"}"#), false),
+        ] {
+            let mut w = reviewed(10)?;
+            let mut rng = seeded(1);
+            let fake = Fake {
+                post_replies: RefCell::new(vec![created(&id, "uploading")]),
+                put_replies: RefCell::new(vec![Err(())]),
+                delete_replies: RefCell::new(vec![answer]),
+                ..Fake::default()
+            };
+            assert!(block_on(publish(&mut w, &fake, "https://share.example.com", &mut rng, &mut false)).is_err());
+            let text = block_on(abandon(&w, false, &fake));
+            assert_eq!(text.is_some(), told);
+            assert!(text.is_none_or(|t| t.contains("Sent")));
+        }
         Ok(())
     }
 
@@ -335,7 +464,7 @@ mod tests {
         let mut w = reviewed(nine_mib)?;
         let mut rng = seeded(1);
         let fake = Fake { post_replies: RefCell::new(vec![created(&id, "uploading"), committed(&id)]), ..Fake::default() };
-        block_on(publish(&mut w, &fake, "https://share.example.com", &mut rng)).map_err(|s| format!("{s:?}"))?;
+        block_on(publish(&mut w, &fake, "https://share.example.com", &mut rng, &mut false)).map_err(|s| format!("{s:?}"))?;
         assert_eq!(fake.puts.borrow().len(), 3);
         Ok(())
     }

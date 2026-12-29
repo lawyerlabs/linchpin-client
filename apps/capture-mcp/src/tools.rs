@@ -1,4 +1,7 @@
 //! The three read-only tools, on the shared MCP server.
+//!
+//! They read the plain database of the trial. The recordings that Linchpin Web makes are encrypted
+//! (ADR 0022, 2026-12-24 amendment), and these tools cannot open them.
 
 use craft_mcp_server::{Effect, Info, Server, Tools, object, string, text_result, tool};
 use rusqlite::{Connection, OptionalExtension, params};

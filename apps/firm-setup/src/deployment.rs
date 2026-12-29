@@ -141,11 +141,12 @@ fn propose(images: &[ImageInput<'_>], roles: &[&'static str], data: &str, backup
         ("init", 3, Network::None, Health::Unavailable),
         ("backup", 4, Network::None, Health::Unavailable),
     ];
-    // Schema 4 only. The plugin service gets its own data folder and no container engine access.
-    let plugins = roles.iter().position(|role| *role == "plugins");
-    if let Some(index) = plugins {
-        specs.push(("plugins", index, Network::StaffNamespace, Health::Unavailable));
-    }
+    // Schema 4 only. Each of these services gets its own data folder and no container engine access.
+    let added: Vec<_> = [("plugins", "/var/lib/linchpin/plugins"), ("draft", "/var/lib/linchpin/draft")]
+        .into_iter()
+        .filter_map(|(name, folder)| Some((name, roles.iter().position(|role| *role == name)?, folder)))
+        .collect();
+    specs.extend(added.iter().map(|&(name, index, _)| (name, index, Network::StaffNamespace, Health::Unavailable)));
     let services = specs
         .into_iter()
         .map(|(name, index, network, health)| Service { name, role: roles[index], image: images[index].reference.clone(), network, health })
@@ -159,9 +160,7 @@ fn propose(images: &[ImageInput<'_>], roles: &[&'static str], data: &str, backup
         ("init", "", "/var/lib/linchpin", false),
         ("backup", "", "/source", true),
     ];
-    if plugins.is_some() {
-        mount_specs.push(("plugins", "plugins", "/var/lib/linchpin/plugins", false));
-    }
+    mount_specs.extend(added.iter().map(|&(name, _, folder)| (name, name, folder, false)));
     let mounts = mount_specs
         .into_iter()
         .map(|(service, suffix, container, read_only)| Mount {

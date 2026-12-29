@@ -964,10 +964,12 @@ mod session_bridge {
     fn delegations_per_browser_session_and_audience_are_bounded_at_32() {
         let mut w = world();
         let session = browser_session(&mut w.store, "ada@example.invalid");
-        for _ in 0..32 {
-            w.store.session_delegate(&session, SHARE_AUDIENCE).unwrap();
+        for audience in [SHARE_AUDIENCE, PLUGINS_AUDIENCE] {
+            for _ in 0..32 {
+                w.store.session_delegate(&session, audience).unwrap();
+            }
+            assert!(matches!(w.store.session_delegate(&session, audience), Err(linchpin_auth_server::error::AuthError::RateLimited)), "{audience}");
         }
-        assert!(matches!(w.store.session_delegate(&session, SHARE_AUDIENCE), Err(linchpin_auth_server::error::AuthError::RateLimited)));
     }
 
     #[test]
@@ -991,6 +993,40 @@ mod session_bridge {
         // Sign-out still ends the session at once.
         raw(&w.data).execute("UPDATE sessions SET revoked = 1", []).unwrap();
         assert!(w.store.session_delegate(&session, LINCHPIN_APP_SESSION_AUDIENCE).is_err());
+    }
+
+    #[test]
+    fn quick_staff_requests_end_the_oldest_token_of_that_session_only() {
+        for (audience, operation, kind, target) in [
+            (SHARE_STAFF_AUDIENCE, "share.own.publish", "share", "synthetic-target"),
+            (SIGN_STAFF_AUDIENCE, "sign.submission.send", "sign_submission", "synthetic-target"),
+            (PLUGINS_STAFF_AUDIENCE, "plugins.run", "plan_installation", PRODUCT),
+        ] {
+            let mut w = world();
+            let user = user_id(&w, "ada@example.invalid");
+            let owner = (audience == SIGN_STAFF_AUDIENCE).then_some(user.as_str());
+            let session = browser_session(&mut w.store, "ada@example.invalid");
+            let other = browser_session(&mut w.store, "ada@example.invalid");
+            let others = w.store.session_delegate(&other, audience).unwrap().delegated.token;
+            let first = w.store.session_delegate(&session, audience).unwrap().delegated.token;
+            let svc = service(&mut w, audience);
+            let check = |w: &mut W, token: &str| {
+                let mut request = req(token, operation, Phase::Effect, kind, target, owner);
+                request.audience = audience.into();
+                decide(w, &svc, &request)
+            };
+            for _ in 0..31 {
+                w.store.session_delegate(&session, audience).unwrap();
+            }
+            assert_eq!(check(&mut w, &first).decision, "allow", "{audience}");
+            w.store.session_delegate(&session, audience).unwrap();
+            denied(&check(&mut w, &first), DenyReason::NotAuthenticated);
+            assert_eq!(check(&mut w, &others).decision, "allow", "{audience}");
+            let live: i64 = raw(&w.data).query_row("SELECT COUNT(*) FROM delegated_tokens", [], |r| r.get(0)).unwrap();
+            assert_eq!(live, 33, "32 for the busy session and 1 for the other");
+            raw(&w.data).execute("UPDATE sessions SET revoked = 1", []).unwrap();
+            assert!(w.store.session_delegate(&session, audience).is_err(), "{audience}: a revoked session gets no token");
+        }
     }
 
     #[tokio::test]
@@ -1447,7 +1483,7 @@ mod member_links {
     #[test]
     fn a_link_is_one_way_and_not_transitive() {
         let mut w = world();
-        // One admin login: Ada's email budget is 3 per hour.
+        // One admin login: Ada's email budget is 6 per hour.
         let (tok, csrf) = admin_session(&mut w);
         let ids: Vec<String> = ["bob", "carol", "dave"]
             .iter()

@@ -1,12 +1,15 @@
 //! App-wide search. Each app searches its own data after its own access checks; there is no shared
 //! index. The search text can hold a client name, so it travels in a form body and is not kept.
+use super::ui::{Button, Message};
 use super::{
-    ADMIN_PLACES, AppState, SHARE_PLACES, Shell, capture, exact_origin, html_escape, identity, navigation, page, session_tag,
+    ADMIN_PLACES, AppState, SHARE_PLACES, Shell, exact_origin, html_escape,
+    icons::{Icon, icon},
+    identity, navigation, page, session_tag,
     sign::{
         Access, Fault, failure,
         lists::{self, DRAFT_LIST, List, RECORD_LIST, Row},
     },
-    signed_out, utc,
+    signed_out, time_html,
 };
 use axum::{
     Form,
@@ -46,7 +49,7 @@ pub(super) async fn results(State(s): State<AppState>, headers: HeaderMap, Form(
     let q = query.q.trim();
     let mut main = form_html(&shell, q);
     if q.is_empty() {
-        main.push_str("<p role=\"status\">Type the words that you want to find.</p>");
+        main.push_str(&Message::info("Type the words that you want to find.").to_string());
     } else {
         let (drafts, records, transcripts) = tokio::join!(
             sign_group(&s, &headers, shell.drafts, &DRAFT_LIST, lists::draft_rows, q),
@@ -59,9 +62,9 @@ pub(super) async fn results(State(s): State<AppState>, headers: HeaderMap, Form(
         let found: usize = groups.iter().map(|group| group.found).sum();
         let failed = groups.iter().any(|group| group.failed);
         main.push_str(&match (found, failed) {
-            (0, false) => "<p role=\"status\">Nothing matches.</p>".to_owned(),
-            (0, true) => "<p role=\"status\">Nothing matches in the parts that were searched.</p>".to_owned(),
-            (found, _) => format!("<p role=\"status\">Results: {found}.</p>"),
+            (0, false) => Message::info("Nothing matches.").to_string(),
+            (0, true) => Message::info("Nothing matches in the parts that were searched.").to_string(),
+            (found, _) => Message::info(&format!("Results: {found}.")).to_string(),
         });
         main.extend(groups.into_iter().map(|group| group.html));
     }
@@ -83,13 +86,12 @@ impl Group {
     }
 
     fn failed(message: &str) -> Self {
-        Self { found: 0, failed: true, html: format!("<p role=\"alert\">{message}</p>") }
+        Self { found: 0, failed: true, html: Message::warn(message).to_string() }
     }
 }
 
 fn searches_transcripts(shell: &Shell) -> bool {
-    // Without the recording page there is nowhere to open a transcript.
-    shell.capture && capture::BROWSER_RECORDING
+    shell.capture
 }
 
 fn form_html(shell: &Shell, q: &str) -> String {
@@ -108,12 +110,22 @@ fn form_html(shell: &Shell, q: &str) -> String {
     let share = if shell.share { " It cannot search Share: file names and messages are encrypted." } else { "" };
     format!(
         "<h1>Search</h1>\
-         <form method=\"post\" action=\"/app/search\" class=\"list-filter\" role=\"search\" aria-label=\"Search Linchpin\">\
-         <p><label for=\"search-q\">Search your work</label> <input type=\"search\" id=\"search-q\" name=\"q\" maxlength=\"255\" autocomplete=\"off\" aria-describedby=\"search-scope\" value=\"{}\"></p>\
-         <p><button type=\"submit\">Search</button></p></form>\
-         <p id=\"search-scope\" class=\"muted\">Search looks in {}.{share}</p>",
+         {}\
+         <p id=\"search-scope\" class=\"muted\">Search looks in {scope}.{share}</p>",
+        search_box(q, " aria-describedby=\"search-scope\""),
+    )
+}
+
+/// The search form of the Search page and of Home.
+pub(super) fn search_box(q: &str, described: &str) -> String {
+    format!(
+        "<form method=\"post\" action=\"/app/search\" class=\"list-filter\" role=\"search\" aria-label=\"Search Linchpin\">\
+         <label for=\"search-q\" class=\"visually-hidden\">Search your work</label>\
+         <span class=\"search-box\">{find}<input type=\"search\" id=\"search-q\" name=\"q\" maxlength=\"255\" autocomplete=\"off\"{described} placeholder=\"Search your work\" value=\"{}\"></span>\
+         {search}</form>",
         html_escape(q),
-        scope,
+        find = icon(Icon::Find),
+        search = Button::soft("Search").submit()
     )
 }
 
@@ -127,14 +139,14 @@ fn pages(shell: &Shell, is_admin: bool, q: &str) -> Group {
         places.extend(SHARE_PLACES.map(|(href, label)| ("Share", href, label)));
     }
     if shell.capture {
-        places.push(("Capture", "/app/capture", "Capture"));
+        places.push(("Recordings", "/app/capture", "Recordings"));
         places.push(("Settings", "/app/settings#recordings", "My recordings"));
     }
     if shell.plugins {
         places.push(("Plugins", "/app/plugins", "Plugins"));
     }
     if is_admin {
-        places.extend(ADMIN_PLACES.map(|(href, label)| ("Settings", href, label)));
+        places.extend(ADMIN_PLACES.iter().flat_map(|(_, places)| places.iter()).map(|(href, label)| ("Settings", *href, *label)));
     } else {
         places.push(("Settings", "/app/settings", "Settings"));
     }
@@ -183,12 +195,12 @@ async fn transcripts(s: &AppState, user_id: String, set_up: bool, q: &str) -> Op
     let store = s.capture.clone().filter(|_| set_up)?;
     let phrase = q.to_owned();
     let found = tokio::task::spawn_blocking(move || store.session(&user_id)?.find(&phrase)).await;
-    let Ok(Ok(hits)) = found else { return Some(Group::failed("Capture: Transcripts could not be searched. Try again later.")) };
+    let Ok(Ok(hits)) = found else { return Some(Group::failed("Recordings: Transcripts could not be searched. Try again later.")) };
     let items: String = hits
         .iter()
         .take(SHOWN)
         .map(|hit| {
-            let at = chrono::DateTime::parse_from_rfc3339(&hit.started_at).map_or_else(|_| "unknown time".to_owned(), |at| utc(at.timestamp()));
+            let at = chrono::DateTime::parse_from_rfc3339(&hit.started_at).map_or_else(|_| "unknown time".to_owned(), |at| time_html(at.timestamp()));
             format!(
                 "<li><a href=\"/app/capture?session={}\">Recording of {at}</a><br>{}</li>",
                 html_escape(&hit.session_id),
@@ -196,5 +208,5 @@ async fn transcripts(s: &AppState, user_id: String, set_up: bool, q: &str) -> Op
             )
         })
         .collect();
-    Some(Group::found("transcripts", "Capture: Transcripts", hits.len(), &format!("<ul>{items}</ul>")))
+    Some(Group::found("transcripts", "Recordings: Transcripts", hits.len(), &format!("<ul>{items}</ul>")))
 }

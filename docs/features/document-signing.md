@@ -1,6 +1,6 @@
 # Document signing
 
-Status: In development. Last updated 2026-12-21.
+Status: In development. Last updated 2026-12-26.
 
 ## What a customer can do
 
@@ -41,18 +41,20 @@ Status: In development. Last updated 2026-12-21.
 - **Sequential signing needs a paid Sign plan.** A sequential request with
   more than one signer is refused on other plans, and refused when the plan
   cannot be confirmed. Signers in any order are not limited this way.
-- **The browser preview is metadata only.** It shows "Preview metadata only —
-  PDF rendering is not available in this build".
+- **The browser shows the PDF pages.** Staff place fields on them.
 - **Placement is not yet verified as page-accurate.** Check field positions
   before sending.
 - **Browser sending is tested, not qualified.** Browser tests used synthetic
   documents, a test mail server and a stand-in for the signing service. They
   do not prove live delivery, signing or filing. The hosted signing service
-  still has to meet the lifecycle contract, and a staging run has not yet
+  still has to meet the lifecycle contract. Some checks ran on staging and
+  found faults ([notice name](../progress/sign-notice-name.md),
+  [token limit](../progress/sign-token-limit.md)). No staging run has
   qualified the full path.
-- **Filed records are not backed up yet.** The firm backup is not qualified,
-  so a filed record lives only on the firm's server until then. The provider
-  copy must not be deleted.
+- **Backup of filed records is not qualified.** The backup of the
+  [guided setup](../../deploy/compose/DESKTOP.md#back-up-and-restore) includes
+  filed records. It is manual and has no off-site copy. Other deployments have
+  no backup of filed records. The provider copy must not be deleted.
 - **Provider credentials stay on the server.** The firm's server relays the
   request. The browser never holds the signing provider's credentials.
 

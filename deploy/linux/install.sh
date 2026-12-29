@@ -19,6 +19,8 @@
 #   SMTP_PASS_FILE  absolute path to a private file holding only the password
 #   SENDMAIL        absolute path to a sendmail-compatible executable (instead
 #                   of SMTP)
+#   MAIL_SETTING    auth or sign: the mail setting to keep, if an earlier
+#                   installation has two different ones
 #   SKIP_SERVE=1    leave Tailscale Serve configuration alone
 #
 # The layout is fixed: PREFIX=/opt/linchpin, DATA=/var/lib/linchpin,
@@ -124,6 +126,7 @@ if ! id "$SERVICE_USER" >/dev/null 2>&1; then
 fi
 sudo install -d -m 0755 -o root -g root "$BIN" "$DATA" "$CONF" "$TLS_DIR"
 sudo install -d -m 0700 -o "$SERVICE_USER" "$DATA/auth"
+sudo install -d -m 0700 -o "$SERVICE_USER" "$DATA/mail"
 sudo install -m 0755 "$CARGO_TARGET_DIR/release/auth-server" "$BIN/auth-server"
 sudo install -m 0755 "$CARGO_TARGET_DIR/release/linchpin-app" "$BIN/linchpin-app"
 stage="$(mktemp -d)"
@@ -135,7 +138,8 @@ trap 'rm -rf -- "$stage"' EXIT
 tls_present=0; tls_complete=1
 for tls_file in ca.pem ca-key.pem auth-cert.pem auth-key.pem; do
   if sudo test -e "$TLS_DIR/$tls_file"; then tls_present=1; fi
-  sudo test -s "$TLS_DIR/$tls_file" && sudo test -r "$TLS_DIR/$tls_file" || tls_complete=0
+  # Read a byte: `test -r` of the Ubuntu 26.04 coreutils refuses root the key of Auth.
+  [ -n "$(sudo head -c 1 "$TLS_DIR/$tls_file" 2>/dev/null)" ] || tls_complete=0
 done
 if [ "$tls_present" = 1 ] && [ "$tls_complete" != 1 ]; then
   die "partial or unreadable TLS state in $TLS_DIR: expected non-empty readable ca.pem, ca-key.pem, auth-cert.pem and auth-key.pem. The existing CA was left untouched; restore or remove the partial files manually and re-run."
@@ -195,21 +199,22 @@ write_config() {
   sudo mv -T "$CONF/$1.tmp" "$CONF/$1"
 }
 
+# Auth and the app read one mail setting, in a folder that only the service user can open.
+mail_setting() { # mail_setting ACTION [OPTION...]
+  sudo python3 "$ROOT/deploy/linux/mail-setting.py" "$1" "$CONF" "$DATA/mail" "$SERVICE_USER" "$BIN/auth-server" "${@:2}"
+}
+
 if ! sudo test -f "$CONF/auth.json"; then
   if [ -z "${SENDMAIL:-}" ] && [ -n "${SMTP_USER:-}" ]; then
     [[ "$SMTP_PASS_FILE" = /* ]] && sudo test -f "$SMTP_PASS_FILE" ||
       die "SMTP_PASS_FILE must be an absolute path to a regular file"
-    sudo install -m 0600 -o "$SERVICE_USER" "$SMTP_PASS_FILE" "$CONF/smtp-password.tmp"
-    sudo mv -T "$CONF/smtp-password.tmp" "$CONF/smtp-password"
-    SMTP_PASS_FILE="$CONF/smtp-password"
   fi
-  python3 - "$FIRM_HOST" "$RP_ID" "$TLS_DIR" "$DATA/auth" "$AUTH_PORT" "$STAFF_PORT" \
-    "${SENDMAIL:-}" "${SMTP_HOST:-}" "${SMTP_PORT:-587}" "${SMTP_FROM:-}" \
-    "${SMTP_USER:-}" "${SMTP_PASS_FILE:-}" > "$stage/auth.json" <<'PYCONFIG'
+  python3 - "${SENDMAIL:-}" "${SMTP_HOST:-}" "${SMTP_PORT:-587}" "${SMTP_FROM:-}" \
+    "${SMTP_USER:-}" "${SMTP_PASS_FILE:-}" > "$stage/mail.json" <<'PYMAIL'
 import json
 import sys
 
-host, rp_id, tls, data, auth_port, staff_port, sendmail, relay, port, sender, user, password_file = sys.argv[1:]
+sendmail, relay, port, sender, user, password_file = sys.argv[1:]
 if sendmail:
     delivery = {"executable": sendmail}
 else:
@@ -217,7 +222,14 @@ else:
     if user:
         smtp.update(username=user, password_file=password_file)
     delivery = {"smtp": smtp}
+print(json.dumps(delivery))
+PYMAIL
+  mail_setting new < "$stage/mail.json"
+  python3 - "$FIRM_HOST" "$RP_ID" "$TLS_DIR" "$DATA" "$AUTH_PORT" "$STAFF_PORT" > "$stage/auth.json" <<'PYCONFIG'
+import json
+import sys
 
+host, rp_id, tls, data, auth_port, staff_port = sys.argv[1:]
 print(json.dumps({
     "server_address": f"https://{host}",
     "rp_id": rp_id,
@@ -230,8 +242,8 @@ print(json.dumps({
     },
     "bind_address": f"127.0.0.1:{auth_port}",
     "staff_bind_address": f"127.0.0.1:{staff_port}",
-    "data_directory": data,
-    "email_delivery": delivery,
+    "data_directory": f"{data}/auth",
+    "mail_file": f"{data}/mail/mail.json",
 }, indent=2))
 PYCONFIG
   write_config auth.json
@@ -245,11 +257,13 @@ if ! sudo test -f "$CONF/linchpin-app.json"; then
   "auth_installation_id": "$AUTH_ID",
   "audience": "linchpin:app:session",
   "service_credential_file": "$CRED_FILE",
-  "expected_hostname": "$FIRM_HOST"
+  "expected_hostname": "$FIRM_HOST",
+  "mail_file": "$DATA/mail/mail.json"
 }
 EOF
   write_config linchpin-app.json
 fi
+mail_setting move ${MAIL_SETTING:+--use "$MAIL_SETTING"}
 run_as "$BIN/auth-server" check-config --config "$CONF/auth.json"
 
 # --- services ---------------------------------------------------------------

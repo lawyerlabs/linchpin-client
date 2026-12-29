@@ -28,5 +28,10 @@
   },
   "firm_settings": {
     "state_dir": "/var/lib/linchpin/linchpin-app-firm-settings"
+  },
+  "draft": {
+    "origin": "http://127.0.0.1:8098",
+    "credential_file": "/etc/linchpin/linchpin-app-draft-staff-credential.hex",
+    "editor_dir": "/opt/linchpin/draft-editor"
   }
 }

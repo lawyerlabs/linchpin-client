@@ -9,6 +9,7 @@
 
 use linchpin_app::{
     config::Config,
+    firm_sign::lower_hex,
     people::{Members, ShareManagement, ShareManagementClient},
     router,
 };
@@ -77,6 +78,32 @@ fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
     }
 }
 
+fn build_licence(config: &Config) -> Result<Option<router::LicenceState>, String> {
+    use linchpin_app::licence::{HttpLicenceAuthority, load_credential};
+    let Some(lc) = &config.licence else { return Ok(None) };
+    if config.plan.as_ref().is_none_or(|p| p.admission.is_none()) && config.plugins.is_none() {
+        return Err("licence requires plan.admission or plugins to also be configured".to_owned());
+    }
+    if !lc.origin.starts_with("https://") {
+        return Err("licence.origin must be an https:// URL".to_owned());
+    }
+    let is_uuid = lc.deployment_id.len() == 36
+        && lc.deployment_id.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() });
+    if !is_uuid {
+        return Err("licence.deployment_id must be a UUID".to_owned());
+    }
+    let cred = load_credential(&lc.credential_file).map_err(|e| format!("licence credential: {e}"))?;
+    let fingerprint = cred.fingerprint.clone();
+    let authority = HttpLicenceAuthority::new(lc.origin.trim_end_matches('/').to_owned(), lc.deployment_id.clone(), cred);
+    Ok(Some(router::LicenceState { authority: Arc::new(authority), fingerprint }))
+}
+
+fn build_convert(config: &Config) -> Result<Option<linchpin_app::convert::Convert>, String> {
+    let Some(cc) = &config.convert else { return Ok(None) };
+    let module = linchpin_app::share::ModuleFiles::load(&cc.module_dir, "convert").map_err(|e| format!("convert.module_dir: {e}"))?;
+    Ok(Some(linchpin_app::convert::Convert::current(module)))
+}
+
 fn build_assistant(config: &Config) -> Result<Option<std::sync::Arc<linchpin_app::assistant::AssistantState>>, String> {
     let Some(a) = config.assistant.as_ref() else { return Ok(None) };
     if a.mock {
@@ -91,6 +118,14 @@ fn build_assistant(config: &Config) -> Result<Option<std::sync::Arc<linchpin_app
 }
 
 fn main() -> ExitCode {
+    // A Convert child sets its limits before anything else runs.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == linchpin_app::convert::CHILD_ARG) {
+        return linchpin_app::convert::child_main();
+    }
+    serve()
+}
+
+fn serve() -> ExitCode {
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(log::LevelFilter::Info);
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
@@ -132,7 +167,7 @@ fn main() -> ExitCode {
         Ok(s) => s.trim().to_owned(),
         Err(_) => return fail("service credential file is not valid UTF-8"),
     };
-    if !is_hex64(&cred_str) {
+    if !lower_hex(&cred_str, 64) {
         return fail("service credential must be 64 lowercase hex characters");
     }
     let credential = Secret::from_string(cred_str.clone());
@@ -224,9 +259,13 @@ fn main() -> ExitCode {
             Err(msg) => return fail(&msg),
         }),
     };
+    let mail = match config.mail() {
+        Ok(mail) => mail.map(Arc::new),
+        Err(message) => return fail(message),
+    };
     let sign = match config.sign {
         None => None,
-        Some(ref sc) => match build_sign(sc, config.licence.as_ref(), &server, &config.auth_installation_id, &auth_trust) {
+        Some(ref sc) => match build_sign(sc, mail.clone(), config.licence.as_ref(), &server, &config.auth_installation_id, &auth_trust) {
             Ok(sign) => {
                 if sign.is_some() {
                     checks.sign = Some(router::CredentialCheck { checked_at: router::now_secs() });
@@ -236,31 +275,11 @@ fn main() -> ExitCode {
             Err(message) => return fail(&message),
         },
     };
-    let licence = match config.licence {
-        None => None,
-        Some(ref lc) => {
-            if config.plan.as_ref().is_none_or(|p| p.admission.is_none()) && config.plugins.is_none() {
-                return fail("licence requires plan.admission or plugins to also be configured");
-            }
-            if !lc.origin.starts_with("https://") {
-                return fail("licence.origin must be an https:// URL");
-            }
-            let is_uuid = lc.deployment_id.len() == 36
-                && lc.deployment_id.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() });
-            if !is_uuid {
-                return fail("licence.deployment_id must be a UUID");
-            }
-            use linchpin_app::licence::{HttpLicenceAuthority, load_credential};
-            let cred = match load_credential(&lc.credential_file) {
-                Ok(c) => c,
-                Err(e) => return fail(&format!("licence credential: {e}")),
-            };
-            let fingerprint = cred.fingerprint.clone();
-            checks.licence = Some(router::CredentialCheck { checked_at: router::now_secs() });
-            let authority = HttpLicenceAuthority::new(lc.origin.trim_end_matches('/').to_owned(), lc.deployment_id.clone(), cred);
-            Some(Arc::new(router::LicenceState { authority: Arc::new(authority), fingerprint }))
-        }
+    let licence = match build_licence(&config) {
+        Ok(licence) => licence.map(Arc::new),
+        Err(message) => return fail(&message),
     };
+    checks.licence = licence.as_ref().map(|_| router::CredentialCheck { checked_at: router::now_secs() });
     let sign_drafts = sign.as_ref().and_then(|sign| sign.drafts.clone());
     let (sign_firm, sign_mail) = sign
         .as_ref()
@@ -277,12 +296,20 @@ fn main() -> ExitCode {
     let deployment_id = config.licence.as_ref().map(|l| l.deployment_id.clone());
     let sign_installation_id = config.sign.as_ref().and_then(|sc| sc.installation_id.clone());
     let auth_installation_id = config.auth_installation_id.clone();
+    let convert = match build_convert(&config) {
+        Ok(convert) => convert.map(Arc::new),
+        Err(message) => return fail(&message),
+    };
     let capture = match config.capture.map(linchpin_app::capture::Capture::open).transpose() {
         Ok(capture) => capture,
         Err(e) => return fail(&format!("capture configuration: {e}")),
     };
     let plugins = match config.plugins.as_ref().map(|pc| build_plugins(pc, &server, &config.auth_installation_id, &auth_trust)).transpose() {
         Ok(plugins) => plugins,
+        Err(e) => return fail(&e),
+    };
+    let draft = match config.draft.as_ref().map(|dc| build_draft(dc, &server, &config.auth_installation_id, &auth_trust)).transpose() {
+        Ok(draft) => draft,
         Err(e) => return fail(&e),
     };
     let state = router::AppState {
@@ -292,6 +319,7 @@ fn main() -> ExitCode {
         plan,
         share,
         sign,
+        mail,
         licence,
         firm_settings,
         firm_reviews: std::sync::Arc::new(router::FirmNameReviews::default()),
@@ -303,6 +331,8 @@ fn main() -> ExitCode {
         share_management,
         assistant,
         plugins,
+        draft,
+        convert,
     };
 
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime").block_on(async move {
@@ -395,6 +425,33 @@ fn build_plugins(
     }))
 }
 
+/// Validates the `draft` block. A missing or changed editor does not stop the application: staff must
+/// always be able to get their documents, so Draft starts without its editor and says so.
+fn build_draft(
+    dc: &linchpin_app::config::DraftConfig,
+    server: &Server,
+    installation: &str,
+    trust: &Trust,
+) -> Result<Arc<linchpin_app::draft::DraftState>, String> {
+    use linchpin_app::{draft, share};
+    use linchpin_auth_client::session_bridge::SessionBridge;
+    if !share::is_loopback_origin(&dc.origin) {
+        return Err("draft.origin must be an http:// loopback IP address and port".to_owned());
+    }
+    let cred = read_cred(&dc.credential_file).map_err(|e| format!("cannot read draft.credential_file: {e}"))?;
+    let bridge =
+        SessionBridge::new(server.clone(), trust, cred, draft::AUDIENCE, installation).map_err(|_| "cannot build draft session bridge".to_owned())?;
+    let editor = match draft::EditorFiles::load(&dc.editor_dir) {
+        Ok(files) => Some(files),
+        Err(e) => {
+            log::error!("the Draft editor is off: draft.editor_dir: {e}");
+            None
+        }
+    };
+    let forward = share::HttpForward::with_limit(&dc.origin, draft::MAX_REPLY);
+    draft::DraftState::new(Arc::new(bridge), Arc::new(forward), editor).map(Arc::new)
+}
+
 /// Validates the `share` block and loads its files. Errors name the field, never a secret.
 fn build_share(sc: &linchpin_app::config::ShareConfig, server: &Server, installation: &str, trust: &Trust) -> Result<router::ShareState, String> {
     use linchpin_app::share;
@@ -414,6 +471,7 @@ fn build_share(sc: &linchpin_app::config::ShareConfig, server: &Server, installa
 /// Build the Sign boundary from server-owned configuration, never browser headers.
 fn build_sign(
     sc: &linchpin_app::config::SignConfig,
+    mail: Option<Arc<linchpin_sendmail::FirmMail>>,
     licence: Option<&linchpin_app::config::LicenceConfig>,
     server: &Server,
     issuer: &str,
@@ -446,7 +504,9 @@ fn build_sign(
     let drafts = Arc::new(linchpin_app::sign_drafts::DraftStore::open(&sc.state_dir).map_err(|e| format!("sign.state_dir: {e}"))?);
     let records = Arc::new(linchpin_app::sign_records::RecordStore::new(drafts.records_dir(), Arc::clone(&drafts)));
     // Reads the SMTP password file now, so a missing secret refuses the start.
-    let mail = sc.mail.as_ref().map(linchpin_app::sign_mail::transport).transpose()?;
+    if let Some(mail) = &mail {
+        linchpin_app::sign_mail::check(mail)?;
+    }
     Ok(Some(router::SignState {
         exchange: Arc::new(exchange),
         admission: Arc::new(admission),
@@ -454,7 +514,7 @@ fn build_sign(
         files: Arc::new(files),
         installation_id: installation_id.clone(),
         drafts: Some(drafts),
-        mail,
+        mail: mail.map(|mail| mail as Arc<dyn linchpin_sendmail::MailTransport>),
         records: Some(records),
     }))
 }
@@ -490,7 +550,7 @@ fn load_auth_trust(path: Option<&std::path::Path>) -> std::io::Result<Trust> {
 fn read_cred(path: &std::path::Path) -> std::io::Result<Secret> {
     let bytes = read_bounded(path, 256)?;
     let s = std::str::from_utf8(&bytes).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "not valid UTF-8"))?.trim().to_owned();
-    if !is_hex64(&s) {
+    if !lower_hex(&s, 64) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "must be 64 lowercase hex characters"));
     }
     Ok(Secret::from_string(s))
@@ -510,10 +570,6 @@ fn read_bounded(path: &std::path::Path, limit: u64) -> std::io::Result<Vec<u8>> 
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "file too large"));
     }
     Ok(buf)
-}
-
-fn is_hex64(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[cfg(test)]
@@ -572,7 +628,7 @@ mod tests {
     fn legacy_sign_config_leaves_the_other_workspaces_available() {
         let config = serde_json::from_str(r#"{"module_dir":"unopened-module", "state_dir":"unopened-state"}"#).unwrap();
         let server = Server::parse("https://auth.example.invalid").unwrap();
-        assert!(build_sign(&config, None, &server, "unused", &Trust::Platform).unwrap().is_none());
+        assert!(build_sign(&config, None, None, &server, "unused", &Trust::Platform).unwrap().is_none());
     }
 
     #[test]

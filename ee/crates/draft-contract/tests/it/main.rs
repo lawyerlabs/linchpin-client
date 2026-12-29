@@ -101,7 +101,7 @@ impl Case {
 fn the_code_and_the_contract_name_no_document() {
     let crates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut code = fs::read_to_string(dir().join("contract-v1.json")).unwrap();
-    for name in ["draft-contract/src", "draft-document/src"] {
+    for name in ["draft-contract/src", "draft-document/src", "../services/draft/src"] {
         for file in fs::read_dir(crates.join(name)).unwrap() {
             code += &fs::read_to_string(file.unwrap().path()).unwrap();
         }
@@ -525,7 +525,7 @@ fn an_earlier_version_stays_readable_but_only_one_is_offered() {
 /// The content that ships.
 #[test]
 fn the_shipped_release_is_complete_and_has_no_synthetic_content() {
-    let root = dir().join("release");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("release");
     let release = Release::read(&Contract::load().unwrap(), &fs::read(root.join("release.json")).unwrap(), |p| fs::read(root.join(p)).ok()).unwrap();
     let listed: BTreeSet<String> = release.documents.iter().map(|d| Release::path(&d.template.slug, d.template.version)).collect();
     assert!(listed.iter().all(|p| !p.contains("synthetic")));

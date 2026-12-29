@@ -71,7 +71,7 @@ def attest(ids, archives, sandbox):
     env = dict(os.environ, LINCHPIN_REHEARSAL_ENVELOPE=str(envelope))
     result = capture(str(ROOT / 'scripts/cargo-local.sh'), 'test', '-p', 'linchpin-firm-setup', '--features',
                      'compose-rehearsal', '--offline', '--locked', 'verify_supplied_local_rehearsal_envelope',
-                     '--', '--nocapture', cwd=ROOT, env=env)
+                     '--', '--ignored', '--nocapture', cwd=ROOT, env=env)
     verify_output(result.stdout.decode(), measured)
     # Check every exact local ID again before allowing any container operations.
     if any(selected_manifest(ids[role]) != manifest for role, manifest in verified.items()):

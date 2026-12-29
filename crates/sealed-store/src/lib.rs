@@ -146,6 +146,14 @@ pub struct StateLock {
     _file: File,
 }
 
+impl Drop for StateLock {
+    fn drop(&mut self) {
+        // Closing is not enough: a process that another thread starts at this moment holds a
+        // copy of the open file, and so the lock, until its exec.
+        let _ = self._file.unlock();
+    }
+}
+
 /// Acquires exclusive advisory lock on `<state_dir>/lock` (non-blocking).
 pub fn acquire_state_lock(state_dir: &Path) -> Result<StateLock, StoreError> {
     let lock_path = state_dir.join(LOCK_FILE);
@@ -327,4 +335,20 @@ pub fn sync_dir(dir: &Path) -> Result<(), StoreError> {
 #[cfg(not(unix))]
 pub fn sync_dir(_dir: &Path) -> Result<(), StoreError> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::acquire_state_lock;
+
+    #[test]
+    fn dropping_the_lock_releases_it_while_a_copy_of_the_file_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = acquire_state_lock(dir.path()).unwrap();
+        let copy = lock._file.try_clone().unwrap();
+        assert!(acquire_state_lock(dir.path()).is_err());
+        drop(lock);
+        assert!(acquire_state_lock(dir.path()).is_ok());
+        drop(copy);
+    }
 }

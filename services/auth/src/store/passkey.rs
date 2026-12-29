@@ -49,7 +49,7 @@ pub struct PasskeyRecord {
 }
 
 /// Ceremony state lifetime (plan: five minutes).
-const CEREMONY_TTL: i64 = 300;
+pub(crate) const CEREMONY_TTL: i64 = 300;
 
 /// Administrator recovery authorization lifetime (plan D2/D6).
 pub(crate) const RECOVERY_TTL: i64 = 900;

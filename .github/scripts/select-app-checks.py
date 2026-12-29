@@ -8,15 +8,19 @@ import subprocess
 
 GROUPS = {
     "share": ["linchpin-share-workflow", "linchpin-share-server", "linchpin-share-client", "linchpin-share-cli", "linchpin-share-viewer"],
-    "linchpin-web": ["linchpin-web", "linchpin-web-share-module", "linchpin-auth-client", "linchpin-app-sign-module", "linchpin-sealed-store"],
+    "linchpin-web": ["linchpin-web", "linchpin-web-share-module", "linchpin-auth-client", "linchpin-app-sign-module", "linchpin-app-convert-module", "linchpin-pdf-pages", "linchpin-sealed-store"],
     "mcp": ["linchpin-mcp-http-transport", "linchpin-mcp-admission", "linchpin-canlii-plugin", "capture-mcp"],
     "plugins": ["linchpin-plugins-service"],
+    "draft": ["linchpin-draft-service"],
+    "firm-setup": ["linchpin-firm-setup", "linchpin-sendmail", "linchpin-theme"],
+    "convert-cli": ["linchpin-convert-cli"],
 }
 
 EE_CRATES_GROUP = "ee-crates"
 
 # Files outside a crate that only the tests of that crate check.
 DATA_DIRECTORIES = {
+    "deploy/firm/backup/rehearsal": "apps/firm-setup",
     "linchpin/contracts/draft": "ee/crates/draft-contract",
     "linchpin/contracts/shared/mcp/session-admission": "apps/capture-mcp",
 }
@@ -143,6 +147,7 @@ if __name__ == "__main__":
     packages = list(dict.fromkeys(package for group in groups for package in resolved[group]))
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write("packages=" + " ".join(packages) + "\n")
+        output.write(f"all={'true' if groups == select(metadata, root, None) else 'false'}\n")
         for group in GROUPS:
             output.write(f"{group}={'true' if group in groups else 'false'}\n")
         output.write(f"{EE_CRATES_GROUP}={'true' if EE_CRATES_GROUP in groups else 'false'}\n")

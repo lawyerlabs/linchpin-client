@@ -1,5 +1,5 @@
 //! Same-origin draft and deliberate-send workflow. All document data stays in memory here.
-use super::{Open, Page, Recipient, SigningOrder, by, listen, listen_key, worker_open, worker_reset};
+use super::{MAX_PDF_BYTES, Open, Page, Recipient, SigningOrder, WORKER, by, listen, listen_key};
 use crate::flow::Flow;
 use crate::package::{PackageDraft, Recipient as PackageRecipient, SigningOrder as PackageOrder};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -57,6 +57,7 @@ struct Workspace {
     invitations: HtmlButtonElement,
     lifecycle: HtmlElement,
     copy_resend: HtmlButtonElement,
+    invite_again: HtmlButtonElement,
     mail_label: HtmlElement,
     /// Shown in place of the request when the requested draft does not open.
     unopened: HtmlElement,
@@ -100,6 +101,7 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
         invitations: by(doc, "sign-invitations").ok_or_else(missing)?,
         lifecycle: by(doc, "sign-lifecycle").ok_or_else(missing)?,
         copy_resend: by(doc, "sign-copy-resend").ok_or_else(missing)?,
+        invite_again: by(doc, "sign-invite-again").ok_or_else(missing)?,
         mail_label: by(doc, "sign-mail-state").ok_or_else(missing)?,
         unopened: by(doc, "sign-unopened").ok_or_else(missing)?,
         unopened_reason: by(doc, "sign-unopened-reason").ok_or_else(missing)?,
@@ -135,7 +137,7 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
         let p = w.clone();
         listen(editor.as_ref(), "click", move |e| {
             let Some(target) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
-            if target.closest("#sign-recip-add, #sign-recip-list button, #sign-field-add, #sign-field-delete").ok().flatten().is_some() {
+            if target.closest("#sign-recip-add, #sign-recip-list button, #sign-field-add button, #sign-field-delete").ok().flatten().is_some() {
                 p.changed();
             }
         })?;
@@ -151,9 +153,14 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
         }
     })?;
     let p = w.clone();
-    listen(w.save.as_ref(), "click", move |_| spawn_local(p.clone().save()))?;
+    listen(w.save.as_ref(), "click", move |_| {
+        let p = p.clone();
+        spawn_local(async move {
+            p.save().await;
+        });
+    })?;
     let p = w.clone();
-    listen(w.review.as_ref(), "click", move |_| spawn_local(p.clone().review()))?;
+    listen(w.review.as_ref(), "click", move |_| spawn_local(p.clone().save_and_review()))?;
     let p = w.clone();
     listen(w.delete.as_ref(), "click", move |_| spawn_local(p.clone().delete()))?;
     let p = w.clone();
@@ -164,6 +171,8 @@ pub(super) fn start(page: Rc<Page>) -> Result<(), JsValue> {
     listen(w.invitations.as_ref(), "click", move |_| spawn_local(p.clone().invitations()))?;
     let p = w.clone();
     listen(w.copy_resend.as_ref(), "click", move |_| spawn_local(p.clone().resend_copy()))?;
+    let p = w.clone();
+    listen(w.invite_again.as_ref(), "click", move |_| spawn_local(p.clone().invite_again()))?;
     let p = w.clone();
     listen(w.reopen.as_ref(), "click", move |_| {
         if let Some(id) = requested_draft() {
@@ -213,7 +222,7 @@ impl Workspace {
         self.default_message.borrow_mut().clear();
         self.page.signed_out.set(true);
         self.page.render_gen.set(self.page.render_gen.get().wrapping_add(1));
-        worker_reset();
+        WORKER.reset();
         self.page.workspace.set_hidden(true);
         self.page.viewer.set_hidden(true);
         self.page.clear_thumbnail();
@@ -228,11 +237,9 @@ impl Workspace {
         self.page.file.set_value("");
         self.title.set_value("");
         self.message.set_value("");
-        self.page.recip_name.set_value("");
-        self.page.recip_email.set_value("");
+        self.page.close_recip_form();
         self.page.rebuild_recip_list();
         self.page.rebuild_field_recip_options();
-        self.page.clear_recip_errors();
         self.summary.set_text_content(None);
         self.technical.set_text_content(None);
         self.destination_label.set_text_content(None);
@@ -269,12 +276,16 @@ impl Workspace {
             self.page.next.set_disabled(true);
         }
         self.save.set_disabled(!f.editable() || reviewing || self.save_uncertain.get());
-        self.review.set_disabled(!f.reviewable() || reviewing || self.save_uncertain.get());
+        let ready = f.saved.is_some() && !f.dirty;
+        self.review.set_disabled(!(if ready { f.reviewable() } else { f.editable() }) || reviewing || self.save_uncertain.get());
+        // The button also has a short name, which a phone shows.
+        if let Ok(Some(name)) = self.review.query_selector(".long-name") {
+            name.set_text_content(Some(if ready { "Review request" } else { "Save and review" }));
+        }
         self.delete.set_disabled(!f.editable() || f.saved.is_none() || reviewing || self.save_uncertain.get());
         // The header shows the actions for the current step, with one main action.
-        let ready = f.saved.is_some() && !f.dirty;
         self.save.set_hidden(reviewing || ready || f.unopened);
-        self.review.set_hidden(reviewing || !f.saved_is_sendable() || f.dirty);
+        self.review.set_hidden(reviewing || !f.review_is_next());
         self.delete.set_hidden(reviewing || f.saved.is_none());
         self.edit.set_hidden(!reviewing);
         self.send.set_hidden(!reviewing);
@@ -284,7 +295,10 @@ impl Workspace {
         self.check.set_hidden(f.saved.is_none());
         let accepted = f.saved.as_ref().is_some_and(|s| s.status == "send_accepted");
         self.invitations.set_hidden(!accepted || self.mail.borrow().as_deref() != Some("pending"));
-        self.copy_resend.set_hidden(true); // shown by check_status when a record is filed
+        self.copy_resend.set_hidden(!f.copy_available());
+        self.copy_resend.set_disabled(f.busy);
+        self.invite_again.set_hidden(f.refused_invitations().is_empty());
+        self.invite_again.set_disabled(f.busy);
         self.invitations.set_disabled(f.signed_out || f.busy);
         if let Some(body) = self.page.doc.body() {
             if f.busy || f.dirty || reviewing {
@@ -369,32 +383,54 @@ impl Workspace {
             self.open(id).await;
         }
     }
-    async fn save(self: Rc<Self>) {
+    /// Saves a new or changed request first, because only a saved revision can be sent.
+    async fn save_and_review(self: Rc<Self>) {
+        let ready = {
+            let f = self.flow.borrow();
+            f.saved.is_some() && !f.dirty
+        };
+        if ready || self.clone().save().await {
+            self.review().await;
+        }
+    }
+    /// Returns whether the request was saved.
+    async fn save(self: Rc<Self>) -> bool {
         if !self.flow.borrow().editable() || self.reviewing.get() || self.save_uncertain.get() {
-            return;
+            return false;
         }
         if self.flow.borrow().saved.as_ref().is_some_and(|s| matches!(s.status.as_str(), "rejected" | "allowance_exhausted"))
             && !self.flow.borrow().dirty
         {
-            return self.page.say("Edit the request before saving a fresh revision.");
+            self.page.say("Edit the request before saving a fresh revision.");
+            return false;
         }
         let (draft, bytes, pages) = match self.snapshot() {
             Ok(x) => x,
-            Err(e) => return self.page.say(e),
+            Err(e) => {
+                self.page.say(e);
+                return false;
+            }
         };
         let snap = match draft.snapshot(&bytes, pages) {
             Ok(x) => x,
-            Err(e) => return self.page.say(&format!("Cannot save draft: {e}")),
+            Err(e) => {
+                self.page.say(&format!("Cannot save draft: {e}"));
+                return false;
+            }
         };
         let package = match serde_json::to_value(&snap) {
             Ok(x) => x,
-            Err(_) => return self.page.say("Cannot prepare draft."),
+            Err(_) => {
+                self.page.say("Cannot prepare draft.");
+                return false;
+            }
         };
         let current = self.flow.borrow().saved.clone();
         if current.as_ref().is_some_and(|s| matches!(s.status.as_str(), "rejected" | "allowance_exhausted"))
             && self.saved_package.borrow().as_ref() == Some(&package)
         {
-            return self.page.say("Change the request before saving a fresh revision.");
+            self.page.say("Change the request before saving a fresh revision.");
+            return false;
         }
         let (method, path, body) = if let Some(s) = &current {
             (
@@ -425,6 +461,10 @@ impl Workspace {
                 }
                 _ => self.page.say("Save outcome is unknown. Check Drafts before trying again."),
             },
+            Ok((507, _)) => {
+                self.save_uncertain.set(false);
+                self.page.say("Draft not saved. Your storage for drafts is full. Delete drafts that you do not need, then save again.");
+            }
             _ => self.page.say("Draft was not confirmed saved. Check Drafts before trying again."),
         }
         self.busy(false);
@@ -432,13 +472,14 @@ impl Workspace {
             // Save leaves the header now; keep keyboard focus on the next action.
             let _ = self.review.focus();
         }
+        just_saved
     }
     /// Accepted requests are status-only; release any previously displayed document.
     fn clear_accepted_document(&self) {
         // Any default fetch started before this clear must not fill the replaced form.
         self.draft_gen.set(self.draft_gen.get().wrapping_add(1));
         self.page.render_gen.set(self.page.render_gen.get().wrapping_add(1));
-        worker_reset();
+        WORKER.reset();
         *self.page.open.borrow_mut() = None;
         *self.page.kept.borrow_mut() = None;
         *self.page.state.borrow_mut() = super::State::new();
@@ -453,11 +494,9 @@ impl Workspace {
         self.page.file.set_value("");
         self.title.set_value("");
         self.message.set_value(&self.default_message.borrow());
-        self.page.recip_name.set_value("");
-        self.page.recip_email.set_value("");
+        self.page.close_recip_form();
         self.page.rebuild_recip_list();
         self.page.rebuild_field_recip_options();
-        self.page.clear_recip_errors();
         self.summary.set_text_content(None);
         self.technical.set_text_content(None);
         self.reviewing.set(false);
@@ -469,6 +508,8 @@ impl Workspace {
         self.clear_accepted_document();
         *self.flow.borrow_mut() = Flow::default();
         self.set_mail(None);
+        // A fault of the earlier request must not stay beside the next one.
+        self.lifecycle.set_text_content(None);
         self.editor.set_hidden(false);
         self.unopened.set_hidden(true);
     }
@@ -520,7 +561,7 @@ impl Workspace {
         let bytes = std::sync::Arc::new(bytes);
         let open_generation = self.page.render_gen.get().wrapping_add(1);
         self.page.render_gen.set(open_generation);
-        let opened = worker_open(js_sys::Uint8Array::from(bytes.as_slice())).await;
+        let opened = WORKER.open(js_sys::Uint8Array::from(bytes.as_slice()), MAX_PDF_BYTES).await;
         if self.page.render_gen.get() != open_generation {
             self.busy(false);
             return;
@@ -529,14 +570,14 @@ impl Workspace {
             return self.open_failed("The saved PDF could not be opened.");
         };
         let Ok(draft) = PackageDraft::from_json(stored.package, &bytes, pages) else {
-            worker_reset();
+            WORKER.reset();
             return self.open_failed("The saved package does not match its PDF or is invalid.");
         };
         let Ok(saved_package) = draft
             .snapshot(&bytes, pages)
             .and_then(|snapshot| serde_json::to_value(snapshot).map_err(|_| crate::package::PackageError::InvalidStoredPackage))
         else {
-            worker_reset();
+            WORKER.reset();
             return self.open_failed("The saved package could not be read.");
         };
         *self.saved_package.borrow_mut() = Some(saved_package);
@@ -545,8 +586,7 @@ impl Workspace {
         self.title.set_value(&draft.title);
         self.message.set_value(&draft.message);
         self.page.pkg_order.set_value(if draft.order == PackageOrder::Parallel { "parallel" } else { "sequential" });
-        self.page.recip_name.set_value("");
-        self.page.recip_email.set_value("");
+        self.page.close_recip_form();
         {
             let mut st = self.page.state.borrow_mut();
             st.recipients = draft.recipients.into_iter().map(|r| Recipient { name: r.name, email: r.email }).collect();
@@ -557,7 +597,7 @@ impl Workspace {
         }
         self.page.clear_thumbnail();
         *self.page.open.borrow_mut() = Some(Open { index: 0, page_count: pages, bytes });
-        self.page.field_delete.set_disabled(true);
+        self.page.sync_selected();
         self.page.rebuild_recip_list();
         self.page.rebuild_field_recip_options();
         self.page.rebuild_overlay();
@@ -690,24 +730,26 @@ impl Workspace {
         let result = self.request("GET", &format!("{ROOT}/drafts/{}/status", saved.id), None).await;
         let code = result.as_ref().ok().and_then(|(http, value)| crate::flow::status_code(*http, value)).map(str::to_owned);
         let mail = result.as_ref().ok().and_then(|(http, value)| crate::flow::mail_state(*http, value));
-        if let Some((_, value)) = result.as_ref().ok() {
+        if let Ok((_, value)) = &result {
+            self.flow.borrow_mut().observed_invitations(value);
             if let Some(text) = crate::flow::lifecycle_text(value) {
                 self.lifecycle.set_text_content(Some(&text));
             }
-            let filed = value.get("lifecycle").and_then(|l| l.get("state")).and_then(Value::as_str) == Some("filed");
-            self.copy_resend.set_hidden(!filed);
         }
         // An unavailable or unrecognized status is not proof that no send occurred.
         let accepted = self.flow.borrow().saved.as_ref().is_some_and(|s| s.status == "send_accepted");
         if code.is_some() || !accepted {
             self.flow.borrow_mut().observed(code.as_deref().unwrap_or("outcome_unknown"));
         }
-        if code.as_deref() == Some("send_accepted") {
+        if self.flow.borrow().saved.as_ref().is_some_and(|s| s.status == "send_accepted") && code.is_some() {
             self.clear_accepted_document();
         }
         self.set_mail(mail);
+        if mail.is_none() && code.as_deref().is_some_and(|c| c != "send_accepted") {
+            self.mail_label.set_text_content(None); // the lifecycle text shows each invitation
+        }
         self.busy(false);
-        if accepted && code.as_deref() != Some("send_accepted") {
+        if accepted && code.is_none() {
             self.page.say("Signing was previously accepted; the current status could not be confirmed. Check status again.");
         } else {
             self.page.say(status_message(code.as_deref().unwrap_or("outcome_unknown")));
@@ -718,7 +760,7 @@ impl Workspace {
         let text = match state {
             Some("pending") => "Invitations: some have not been attempted. You may choose Send pending invitations.",
             Some("accepted") => "Invitations: the firm's mail service accepted all messages. Delivery is not confirmed.",
-            Some("failed") => "Invitations: at least one message was refused by the firm's mail service. Check with your firm.",
+            Some("failed") => "Invitations: at least one message was refused by the firm's mail service. The app tries again up to 3 times.",
             Some("uncertain") => "Invitations: the mail outcome is uncertain. Check status; do not retry blindly.",
             _ if self.flow.borrow().saved.as_ref().is_some_and(|s| s.status == "send_accepted") => {
                 "Invitation status is not available. Check status for a confirmed signing request."
@@ -745,6 +787,33 @@ impl Workspace {
         }
         let _ = self.check.focus();
     }
+    async fn invite_again(self: Rc<Self>) {
+        let Some(saved) = self.flow.borrow().saved.clone() else { return };
+        if self.flow.borrow().busy {
+            return;
+        }
+        let slots = self.flow.borrow().refused_invitations().to_vec();
+        self.busy(true);
+        for slot in slots {
+            let body = json!({"kind": "invitation", "slot": slot});
+            if self.request("POST", &format!("{ROOT}/drafts/{}/invitations", saved.id), Some(body)).await.is_err() {
+                break;
+            }
+        }
+        self.busy(false);
+        // The status reply, not the POST reply, says what happened to each invitation.
+        self.clone().check_status().await;
+        if self.flow.borrow().signed_out {
+            return;
+        }
+        if self.flow.borrow().refused_invitations().is_empty() {
+            self.page.say("The refused invitations were tried again. The status of each invitation is shown separately.");
+            let _ = self.check.focus();
+        } else {
+            self.page.say("At least one invitation was not sent. Ask your administrator to check the firm's email, then try again.");
+            let _ = self.invite_again.focus();
+        }
+    }
     async fn resend_copy(self: Rc<Self>) {
         let Some(saved) = self.flow.borrow().saved.clone() else { return };
         if self.flow.borrow().busy
@@ -766,6 +835,7 @@ impl Workspace {
         } else {
             self.page.say("The completed copy was not confirmed. Check status before retrying.");
         }
+        let _ = self.copy_resend.focus();
     }
     async fn delete(self: Rc<Self>) {
         let Some(saved) = self.flow.borrow().saved.clone() else { return };
@@ -806,8 +876,15 @@ fn status_message(code: &str) -> &'static str {
     match code {
         "draft" | "not_sent" => "Not sent. Review the saved request before a deliberate Send.",
         "send_accepted" => "Send accepted by the service. This does not confirm delivery or signing.",
+        "in_progress" => "Sent. Waiting for signatures.",
+        "completed" => "Signed by all signers. Not yet filed. Check status again in a few minutes.",
+        "filed" => "Signed by all signers and filed. Open Filed records to download the document.",
+        "declined" => "A signer declined. This request is closed.",
+        "expired" => "The signing link expired. This request is closed.",
+        "cancelled" => "The signing request was cancelled. This request is closed.",
         "rejected" | "allowance_exhausted" => "Sending was rejected. Edit and save a fresh revision before reviewing again.",
         "sequential_unavailable" => "Sequential sending for multiple recipients is unavailable. Edit the request and save before review.",
+        "plan_check_unavailable" => "The plan check did not finish. Nothing was sent. Review the request and try again.",
         _ => "Send outcome is unknown. Do not send again; use Check status.",
     }
 }

@@ -106,8 +106,23 @@ Remaining gaps, deliberately out of scope here:
 
 The production backup must name `firm-settings/firm-settings.bin` and `firm-settings/firm.key`. The
 caller stages them from `firm_settings.state_dir`, or from `sign.state_dir` if that block is absent.
-Sign drafts and `draft.key` stay out (ADR 0017 decision 1); `firm.key` does not open them. No
-production caller exists yet, so **no backup includes these files today**.
+Sign drafts stay out (ADR 0017 decision 1). The backup must include the filed Sign records,
+`records/` in `sign.state_dir`, and `draft.key`, which encrypts them. No
+production caller of this library exists yet. The guided setup's `stackbackup/` command does
+include these files.
+
+## Draft entries
+
+ADR 0026 requires that a firm backup includes documents, versions, proceedings and the key. The
+production backup must name every file in `state_dir` of the Draft service: `key`, `drafts/`,
+`contents/`, `proceedings/`, `audit/` and `state/`. Stop the service first. A copy without `key`
+cannot be opened, so the service refuses to start on it.
+
+To restore, put the whole folder back while the service is stopped, then start the service. A test
+in `ee/services/draft` does this with synthetic documents.
+
+The library in this folder holds at most 16 MiB in memory, and one document can be 10 MB. Thus
+Draft needs the streamed method of `stackbackup/`. That program copies the whole `state_dir`.
 
 ## Executable fixture experiment
 

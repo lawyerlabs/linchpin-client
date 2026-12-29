@@ -15,18 +15,26 @@ path = "src/lib.rs"
 name = "linchpin-app"
 path = "src/main.rs"
 
+# The live catalog of the shared parts. Only `scripts/catalog.sh` turns it on, so no release has it.
 [features]
-capture-webm-trial = ["linchpin-stt/webm"]
+catalog = []
+
+[[example]]
+name = "catalog"
+required-features = ["catalog"]
 
 [dependencies]
-linchpin-stt = { workspace = true, features = ["candle"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+linchpin-stt = { workspace = true, features = ["candle", "webm"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 linchpin-auth-client = { path = "../../crates/auth-client" }
 linchpin-sendmail = { path = "../../crates/sendmail" }
 linchpin-share-workflow = { path = "../../crates/share-workflow" }
 linchpin-assistant = { path = "../../ee/crates/assistant" }
 linchpin-draft-contract = { path = "../../ee/crates/draft-contract" }
 linchpin-guard = { workspace = true }
+# Without its `ocr` feature: Convert does not read scans yet (ADR 0020).
+doc-convert = { workspace = true }
+rustix = { version = "1.1.6", features = ["process"] }
 linchpin-sealed-store = { workspace = true }
 # The one manifest parser: the review page reads a manifest with the rules the plugin service uses.
 linchpin-plugin-contract = { workspace = true }
@@ -40,9 +48,10 @@ log = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true }
+flate2 = "1"
 base64 = { workspace = true }
 getrandom = { workspace = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "process", "io-util", "sync", "time"] }
 ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier"] }
 zeroize = { workspace = true }
 
@@ -54,7 +63,11 @@ tempfile = "3"
 ring = "0.17"
 # The admin pages run against the real plugin service in one test.
 linchpin-plugins-service = { path = "../../ee/services/plugins" }
+# The Draft pages run against the real Draft service.
+linchpin-draft-service = { path = "../../ee/services/draft" }
 linchpin-canlii-plugin = { path = "../../crates/canlii-plugin" }
+# The Share proxy runs against the real Auth handler and store.
+linchpin-auth-server = { path = "../auth" }
 
 [[test]]
 name = "it"

@@ -1,6 +1,6 @@
-//! The browser half: wires the `/app/sign` page to [`crate::render`] and [`crate::placement`].
+//! The browser half: wires the `/app/sign` page to the page drawing and to [`crate::placement`].
 //!
-//! A dedicated worker keeps the parsed document open between page flips (`PageCache`)
+//! A dedicated worker (`linchpin-pdf-pages`) keeps the parsed document open between page flips (`PageCache`)
 //! and stores up to 4 rendered pages in an LRU cache. The page only paints returned pixels.
 //!
 //! Fields are DOM overlay elements in `sign-overlay`, each with a `data-field-id` attribute
@@ -16,27 +16,22 @@ mod workspace;
 
 use crate::placement::{FieldKind, PlacedField, STEP_NORMAL, STEP_SHIFT, pointer_delta_percent};
 use crate::recipient::{self, MAX_RECIPIENTS, RecipError};
-use crate::render::{self, RenderError};
+use linchpin_pdf_pages::client::{self, Worker};
+use linchpin_pdf_pages::render::RenderError;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
-use wasm_bindgen::{Clamped, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     CanvasRenderingContext2d, Document, Element, Event, EventTarget, HtmlButtonElement, HtmlCanvasElement, HtmlElement, HtmlInputElement,
-    HtmlSelectElement, ImageData, KeyboardEvent, MouseEvent, PointerEvent,
+    HtmlSelectElement, KeyboardEvent, MouseEvent, PointerEvent,
 };
 
-#[wasm_bindgen(js_namespace = signWorker)]
-extern "C" {
-    #[wasm_bindgen(js_name = open)]
-    fn worker_open_request(bytes: &js_sys::Uint8Array) -> js_sys::Promise;
-    #[wasm_bindgen(js_name = render)]
-    fn worker_render_request(index: usize, width_px: u32) -> js_sys::Promise;
-    #[wasm_bindgen(js_name = reset)]
-    fn worker_reset_request();
-}
+/// Draws the pages of the open PDF. `module-boot.js` makes this global.
+pub(super) const WORKER: Worker = Worker::named("signWorker");
+/// Signing refuses larger PDFs (`maxPDFBytes`), so the page refuses them before it opens them.
+pub(super) const MAX_PDF_BYTES: u32 = 10 * 1024 * 1024;
 
 // ── Recipients ────────────────────────────────────────────────────────────────
 
@@ -98,21 +93,24 @@ struct Page {
     thumbnails: HtmlElement,
     page_list: HtmlElement,
     thumb_label: HtmlElement,
-    thumb_prev: HtmlButtonElement,
-    thumb_next: HtmlButtonElement,
     status: HtmlElement,
     // Package metadata (title and message are read on package export, not during placement).
     pkg_order: HtmlSelectElement,
     // Recipients.
     recip_name: HtmlInputElement,
     recip_email: HtmlInputElement,
+    recip_open: HtmlButtonElement,
+    recip_form: HtmlElement,
     recip_add: HtmlButtonElement,
+    recip_cancel: HtmlButtonElement,
     recip_list: HtmlElement,
     recip_error: HtmlElement,
-    // Field controls.
-    field_kind: HtmlSelectElement,
+    // Field controls: `field_recip` and `field_add` make new fields; the rest change the selected one.
     field_recip: HtmlSelectElement,
-    field_add: HtmlButtonElement,
+    field_add: HtmlElement,
+    selected: HtmlElement,
+    field_kind: HtmlSelectElement,
+    selected_recip: HtmlSelectElement,
     field_delete: HtmlButtonElement,
     doc: Document,
     open: RefCell<Option<Open>>,
@@ -152,6 +150,12 @@ fn listen(target: &EventTarget, event: &str, f: impl FnMut(Event) + 'static) -> 
     Ok(())
 }
 
+/// The page index of the page button that a delegated click hit.
+fn clicked_page(event: &Event) -> Option<usize> {
+    let target = event.target()?.dyn_into::<Element>().ok()?;
+    target.closest("button[data-page]").ok()??.get_attribute("data-page")?.parse().ok()
+}
+
 fn listen_key(target: &EventTarget, event: &str, f: impl FnMut(KeyboardEvent) + 'static) -> Result<(), JsValue> {
     let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(f);
     target.add_event_listener_with_callback(event, cb.as_ref().unchecked_ref())?;
@@ -175,65 +179,6 @@ fn listen_mouse(target: &EventTarget, event: &str, f: impl FnMut(MouseEvent) + '
 
 async fn yield_once() {
     let _ = JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED)).await;
-}
-
-fn worker_error(value: &JsValue) -> RenderError {
-    match js_sys::Reflect::get(value, &JsValue::from_str("error")).ok().and_then(|value| value.as_string()).as_deref() {
-        Some("Encrypted") => RenderError::Encrypted,
-        Some("TooLarge") => RenderError::TooLarge,
-        Some("NoPages") => RenderError::NoPages,
-        Some("InvalidPage") => RenderError::InvalidPage,
-        Some("PageOutOfRange") => RenderError::PageOutOfRange,
-        Some("PageTooLarge") => RenderError::PageTooLarge,
-        Some("Backend") => RenderError::Backend,
-        _ => RenderError::Unreadable,
-    }
-}
-
-fn worker_number(value: &JsValue, name: &str) -> Result<f64, RenderError> {
-    js_sys::Reflect::get(value, &JsValue::from_str(name)).ok().and_then(|value| value.as_f64()).ok_or(RenderError::Backend)
-}
-
-pub(super) async fn worker_open(bytes: js_sys::Uint8Array) -> Result<usize, RenderError> {
-    let value = JsFuture::from(worker_open_request(&bytes)).await.map_err(|_| RenderError::Backend)?;
-    if js_sys::Reflect::get(&value, &JsValue::from_str("ok")).ok().and_then(|value| value.as_bool()) != Some(true) {
-        return Err(worker_error(&value));
-    }
-    let page_count = worker_number(&value, "page_count")?;
-    if !page_count.is_finite() || page_count < 1.0 || page_count > usize::MAX as f64 {
-        return Err(RenderError::Backend);
-    }
-    Ok(page_count as usize)
-}
-
-pub(super) fn worker_reset() {
-    worker_reset_request();
-}
-
-async fn worker_render(index: usize, width_px: u32) -> Result<render::Page, RenderError> {
-    let value = JsFuture::from(worker_render_request(index, width_px)).await.map_err(|_| RenderError::Backend)?;
-    if js_sys::Reflect::get(&value, &JsValue::from_str("ok")).ok().and_then(|value| value.as_bool()) != Some(true) {
-        return Err(worker_error(&value));
-    }
-    let rgba = js_sys::Reflect::get(&value, &JsValue::from_str("rgba"))
-        .ok()
-        .map(|value| js_sys::Uint8Array::new(&value).to_vec())
-        .ok_or(RenderError::Backend)?;
-    let width = worker_number(&value, "width")?;
-    let height = worker_number(&value, "height")?;
-    let width_pt = worker_number(&value, "width_pt")?;
-    let height_pt = worker_number(&value, "height_pt")?;
-    if !width.is_finite()
-        || !height.is_finite()
-        || width < 1.0
-        || height < 1.0
-        || width > u32::MAX as f64
-        || height > u32::MAX as f64
-        || rgba.len() != width as usize * height as usize * 4
-    {
-        return Err(RenderError::Backend);
-    }
-    Ok(render::Page { width: width as u32, height: height as u32, rgba, width_pt: width_pt as f32, height_pt: height_pt as f32 })
 }
 
 /// Set an element's position/size via CSSOM (not `setAttribute("style",…)`) so the
@@ -264,18 +209,8 @@ pub fn start() -> Result<(), JsValue> {
     let p = page.clone();
     listen(&page.next, "click", move |_| p.step(1))?;
     let p = page.clone();
-    listen(&page.thumb_prev, "click", move |_| p.step(-1))?;
-    let p = page.clone();
-    listen(&page.thumb_next, "click", move |_| p.step(1))?;
-    let p = page.clone();
     listen(&page.page_list, "click", move |event| {
-        let index = event
-            .target()
-            .and_then(|t| t.dyn_into::<Element>().ok())
-            .and_then(|e| e.closest("button[data-page]").ok().flatten())
-            .and_then(|e| e.get_attribute("data-page"))
-            .and_then(|s| s.parse::<usize>().ok());
-        if let Some(index) = index {
+        if let Some(index) = clicked_page(&event) {
             p.select_page(index);
         }
     })?;
@@ -283,13 +218,7 @@ pub fn start() -> Result<(), JsValue> {
     // Page-number buttons in the viewer toolbar (delegated).
     let p = page.clone();
     listen(&page.page_numbers, "click", move |event| {
-        let index = event
-            .target()
-            .and_then(|t| t.dyn_into::<Element>().ok())
-            .and_then(|e| e.closest("button[data-page]").ok().flatten())
-            .and_then(|e| e.get_attribute("data-page"))
-            .and_then(|s| s.parse::<usize>().ok());
-        if let Some(index) = index {
+        if let Some(index) = clicked_page(&event) {
             p.select_page(index);
         }
     })?;
@@ -299,6 +228,8 @@ pub fn start() -> Result<(), JsValue> {
     listen(&page.pkg_order, "change", move |_| {
         let v = p.pkg_order.value();
         p.state.borrow_mut().signing_order = if v == "sequential" { SigningOrder::Sequential } else { SigningOrder::Parallel };
+        // The buttons that change the order show only when the order matters.
+        p.rebuild_recip_list();
     })?;
 
     // Recipients: single delegated listener on the list.  Each button carries
@@ -306,7 +237,22 @@ pub fn start() -> Result<(), JsValue> {
     // No closure is created per rebuild.
     {
         let p = page.clone();
+        listen(&page.recip_open, "click", move |_| p.open_recip_form())?;
+        let p = page.clone();
         listen(&page.recip_add, "click", move |_| p.add_recipient())?;
+        let p = page.clone();
+        listen_key(&page.recip_form, "keydown", move |e| {
+            let in_field = e.target().is_some_and(|t| t.has_type::<HtmlInputElement>());
+            if e.key() == "Enter" && in_field {
+                e.prevent_default();
+                p.add_recipient();
+            }
+        })?;
+        let p = page.clone();
+        listen(&page.recip_cancel, "click", move |_| {
+            p.close_recip_form();
+            let _ = p.recip_open.focus();
+        })?;
     }
     {
         let p = page.clone();
@@ -326,9 +272,14 @@ pub fn start() -> Result<(), JsValue> {
         })?;
     }
 
-    // Add field (keyboard / button path).
+    // Add field (keyboard / button path): one button for each kind.
     let p = page.clone();
-    listen(&page.field_add, "click", move |_| p.add_field_at_centre())?;
+    listen(&page.field_add, "click", move |e| {
+        let button = e.target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|el| el.closest("button[data-kind]").ok()).flatten();
+        let Some(kind) = button.and_then(|b| b.get_attribute("data-kind")) else { return };
+        p.state.borrow_mut().next_kind = FieldKind::from_value(&kind);
+        p.place_field(50.0, 50.0);
+    })?;
 
     // Delete selected field.
     let p = page.clone();
@@ -375,53 +326,23 @@ pub fn start() -> Result<(), JsValue> {
         }
     })?;
 
-    // Field-kind selector: update the selected field's kind if one is selected,
-    // else set the default for the next field placed.
+    // The kind and the recipient of the selected field.
     let p = page.clone();
     listen(&page.field_kind, "change", move |_| {
-        let v = p.field_kind.value();
-        let kind = match v.as_str() {
-            "initials" => FieldKind::Initials,
-            "date" => FieldKind::Date,
-            _ => FieldKind::Signature,
-        };
-        let selected = p.state.borrow().selected;
-        if let Some(field_id) = selected {
-            {
-                let mut st = p.state.borrow_mut();
-                if let Some(f) = st.fields.get_mut(field_id) {
-                    f.kind = kind.clone();
-                }
-                st.next_kind = kind;
-            }
-            p.sync_field_element(field_id);
-            let announce = p.field_announce(field_id);
-            p.say(&announce);
-        } else {
-            p.state.borrow_mut().next_kind = kind;
-        }
+        let kind = FieldKind::from_value(&p.field_kind.value());
+        p.change_selected(|f| f.kind = kind);
+    })?;
+    let p = page.clone();
+    listen(&page.selected_recip, "change", move |_| {
+        let Ok(i) = p.selected_recip.value().parse::<usize>() else { return };
+        p.change_selected(|f| f.recipient = i);
+        p.rebuild_recip_list();
     })?;
 
-    // Field-recipient selector: update the selected field's recipient if one is selected,
-    // else set the default for the next field placed.
+    // The recipient of new fields.
     let p = page.clone();
     listen(&page.field_recip, "change", move |_| {
-        let v = p.field_recip.value();
-        let Ok(i) = v.parse::<usize>() else { return };
-        let selected = p.state.borrow().selected;
-        if let Some(field_id) = selected {
-            {
-                let mut st = p.state.borrow_mut();
-                if let Some(f) = st.fields.get_mut(field_id) {
-                    f.recipient = i;
-                }
-                st.next_recipient = i;
-            }
-            p.sync_field_element(field_id);
-            p.rebuild_recip_list();
-            let announce = p.field_announce(field_id);
-            p.say(&announce);
-        } else {
+        if let Ok(i) = p.field_recip.value().parse::<usize>() {
             p.state.borrow_mut().next_recipient = i;
         }
     })?;
@@ -446,18 +367,21 @@ impl Page {
             thumbnails: by(&doc, "sign-thumbnails")?,
             page_list: by(&doc, "sign-page-list")?,
             thumb_label: by(&doc, "sign-thumb-label")?,
-            thumb_prev: by(&doc, "sign-thumb-prev")?,
-            thumb_next: by(&doc, "sign-thumb-next")?,
             status: by(&doc, "sign-status")?,
             pkg_order: by(&doc, "sign-pkg-order")?,
             recip_name: by(&doc, "sign-recip-name")?,
             recip_email: by(&doc, "sign-recip-email")?,
+            recip_open: by(&doc, "sign-recip-open")?,
+            recip_form: by(&doc, "sign-recip-form")?,
             recip_add: by(&doc, "sign-recip-add")?,
+            recip_cancel: by(&doc, "sign-recip-cancel")?,
             recip_list: by(&doc, "sign-recip-list")?,
             recip_error: by(&doc, "sign-recip-error")?,
             field_kind: by(&doc, "sign-field-kind")?,
             field_recip: by(&doc, "sign-field-recip")?,
             field_add: by(&doc, "sign-field-add")?,
+            selected: by(&doc, "sign-selected")?,
+            selected_recip: by(&doc, "sign-selected-recip")?,
             field_delete: by(&doc, "sign-field-delete")?,
             open: RefCell::new(None),
             kept: RefCell::new(None),
@@ -485,8 +409,8 @@ impl Page {
     /// PDF and go with it, so ask first. In every other case the open PDF stays.
     fn accept_choice(&self) -> Option<web_sys::File> {
         let file = self.file.files().and_then(|f| f.get(0))?;
-        if file.size() > render::MAX_PDF_BYTES as f64 {
-            self.not_replaced(&RenderError::TooLarge.to_string());
+        if file.size() > f64::from(MAX_PDF_BYTES) {
+            self.not_replaced("This PDF is over 10 MiB, the largest file Sign can send.");
             return None;
         }
         let question = match self.state.borrow().fields.len() {
@@ -528,7 +452,7 @@ impl Page {
         self.viewer.set_hidden(true);
         let _ = self.viewer.remove_attribute("data-outcome");
         self.clear_thumbnail();
-        self.field_delete.set_disabled(true);
+        self.sync_selected();
         self.say("Opening the PDF\u{2026}");
         let read = JsFuture::from(file.array_buffer()).await;
         // A newer choose() (or file change) started while reading: discard this result.
@@ -541,7 +465,7 @@ impl Page {
         if self.render_gen.get() != token {
             return;
         }
-        let opened = worker_open(js_sys::Uint8Array::new(&buffer)).await;
+        let opened = WORKER.open(js_sys::Uint8Array::new(&buffer), MAX_PDF_BYTES).await;
         if self.render_gen.get() != token {
             return;
         }
@@ -561,7 +485,7 @@ impl Page {
         let token = self.render_gen.get();
         let kept = self.kept.borrow().as_ref().map(|(open, _)| open.bytes.clone());
         if let Some(bytes) = kept {
-            let reopened = worker_open(js_sys::Uint8Array::from(bytes.as_slice())).await;
+            let reopened = WORKER.open(js_sys::Uint8Array::from(bytes.as_slice()), MAX_PDF_BYTES).await;
             if self.render_gen.get() != token {
                 return;
             }
@@ -621,7 +545,7 @@ impl Page {
         }
         self.render_gen.set(self.render_gen.get().wrapping_add(1));
         self.state.borrow_mut().selected = None;
-        self.field_delete.set_disabled(true);
+        self.sync_selected();
         self.rebuild_overlay();
         let p = self.clone();
         spawn_local(async move { p.show().await });
@@ -649,7 +573,7 @@ impl Page {
             let css_w = self.viewer.client_width().max(320) as f64;
             (o.index, o.page_count, (css_w * ratio) as u32)
         };
-        let result = worker_render(index, width_px).await;
+        let result = WORKER.render(index, width_px).await;
         if self.render_gen.get() != token {
             return;
         }
@@ -659,7 +583,7 @@ impl Page {
                 if self.render_gen.get() != token {
                     return;
                 }
-                let painted = self.paint(&page);
+                let painted = client::paint(&self.canvas, &page);
                 if painted.is_err() {
                     return self.page_failed(index, page_count, "This page could not be shown.");
                 }
@@ -681,12 +605,6 @@ impl Page {
                     Some("sign-next") if index + 1 == page_count && page_count > 1 => {
                         let _ = self.prev.focus();
                     }
-                    Some("sign-thumb-prev") if index == 0 && page_count > 1 && !self.thumbnails.hidden() => {
-                        let _ = self.thumb_next.focus();
-                    }
-                    Some("sign-thumb-next") if index + 1 == page_count && page_count > 1 && !self.thumbnails.hidden() => {
-                        let _ = self.thumb_prev.focus();
-                    }
                     _ => {}
                 }
                 self.say(&text);
@@ -703,11 +621,8 @@ impl Page {
         self.page_label.set_text_content(None);
         let _ = self.canvas.remove_attribute("aria-label");
         self.update_thumbnail(index, page_count, false);
-        // Hidden or disabled controls cannot retain focus. Never steal unrelated focus.
-        let focused_id = focus.as_ref().map(|e| e.id());
-        if (in_viewer
-            || (focused_id.as_deref() == Some("sign-thumb-prev") && index == 0)
-            || (focused_id.as_deref() == Some("sign-thumb-next") && index + 1 == page_count))
+        // Hidden controls cannot retain focus. Never steal unrelated focus.
+        if in_viewer
             && let Ok(Some(button)) = self.page_list.query_selector(&format!("button[data-page=\"{index}\"]"))
             && let Ok(button) = button.dyn_into::<HtmlElement>()
         {
@@ -738,7 +653,7 @@ impl Page {
         for page in start..end {
             let pressed = if page == index { "true" } else { "false" };
             html.push_str(&format!(
-                "<button type=\"button\" data-page=\"{page}\" aria-pressed=\"{pressed}\"><span class=\"visually-hidden\">Page </span>{}</button>",
+                "<button type=\"button\" class=\"page-number\" data-page=\"{page}\" aria-pressed=\"{pressed}\"><span class=\"visually-hidden\">Page </span>{}</button>",
                 page + 1
             ));
         }
@@ -758,7 +673,7 @@ impl Page {
             let focused = self.doc.active_element().filter(|e| self.page_list.contains(Some(e))).and_then(|e| e.get_attribute("data-page"));
             let mut html = String::new();
             for page in start..end {
-                html.push_str(&format!("<button type=\"button\" data-page=\"{page}\" aria-pressed=\"false\"><canvas aria-hidden=\"true\" width=\"0\" height=\"0\"></canvas>Page {}<small>Select page to show thumbnail</small></button>", page + 1));
+                html.push_str(&format!("<button type=\"button\" class=\"page-tile\" data-page=\"{page}\" aria-pressed=\"false\"><canvas aria-hidden=\"true\" width=\"0\" height=\"0\"></canvas>Page {}<small></small></button>", page + 1));
             }
             self.page_list.set_inner_html(&html);
             let _ = self.page_list.set_attribute("data-window", &key);
@@ -782,10 +697,6 @@ impl Page {
             }
         }
         self.thumb_label.set_text_content(Some(&format!("Page {} of {}", index + 1, page_count)));
-        self.thumb_prev.set_text_content(Some(&format!("Page {}", index)));
-        self.thumb_prev.set_disabled(index == 0);
-        self.thumb_next.set_text_content(Some(&format!("Page {}", index + 2)));
-        self.thumb_next.set_disabled(index + 1 >= page_count);
         self.thumbnails.set_hidden(false);
         // Copy the already-painted current page at thumbnail resolution.
         if painted && let Some(canvas) = by::<HtmlCanvasElement>(&self.doc, "sign-thumbnail") {
@@ -810,7 +721,7 @@ impl Page {
         if let Ok(Some(button)) = self.page_list.query_selector(&format!("button[data-page=\"{index}\"]")) {
             let _ = button.set_attribute("data-rendered", if ok { "yes" } else { "failed" });
             if let Ok(Some(label)) = button.query_selector("small") {
-                label.set_text_content(Some(if ok { "Thumbnail" } else { "Thumbnail unavailable" }));
+                label.set_text_content(Some(if ok { "" } else { "Picture unavailable" }));
             }
             if !ok
                 && let Ok(Some(canvas)) = button.query_selector("canvas")
@@ -820,14 +731,6 @@ impl Page {
                 canvas.set_height(0);
             }
         }
-    }
-
-    fn paint(&self, page: &render::Page) -> Result<(), JsValue> {
-        self.canvas.set_width(page.width);
-        self.canvas.set_height(page.height);
-        let ctx: CanvasRenderingContext2d = self.canvas.get_context("2d")?.ok_or(JsValue::NULL)?.dyn_into()?;
-        let data = ImageData::new_with_u8_clamped_array_and_sh(Clamped(&page.rgba), page.width, page.height)?;
-        ctx.put_image_data(&data, 0.0, 0.0)
     }
 
     // ── Recipients ────────────────────────────────────────────────────────────
@@ -855,6 +758,21 @@ impl Page {
         self.recip_error.set_hidden(true);
     }
 
+    fn open_recip_form(&self) {
+        self.recip_form.set_hidden(false);
+        self.recip_open.set_hidden(true);
+        let _ = self.recip_name.focus();
+    }
+
+    /// Clears the form and puts **Add recipient** back in its place.
+    fn close_recip_form(&self) {
+        self.recip_name.set_value("");
+        self.recip_email.set_value("");
+        self.clear_recip_errors();
+        self.recip_form.set_hidden(true);
+        self.recip_open.set_hidden(false);
+    }
+
     fn add_recipient(&self) {
         if self.state.borrow().recipients.len() >= MAX_RECIPIENTS {
             self.say(&format!("Maximum {MAX_RECIPIENTS} recipients."));
@@ -870,10 +788,9 @@ impl Page {
             self.set_recip_error(&e);
             return;
         }
-        self.clear_recip_errors();
         self.state.borrow_mut().recipients.push(Recipient { name: name.clone(), email: email.clone() });
-        self.recip_name.set_value("");
-        self.recip_email.set_value("");
+        self.close_recip_form();
+        let _ = self.recip_open.focus();
         self.rebuild_recip_list();
         self.rebuild_field_recip_options();
         self.say(&format!("Added recipient: {name} \u{2039}{email}\u{203a}"));
@@ -914,10 +831,9 @@ impl Page {
         self.rebuild_overlay();
         self.rebuild_recip_list();
         self.rebuild_field_recip_options();
-        self.field_delete.set_disabled(true);
+        self.sync_selected();
         self.say(&format!("Removed recipient: {removed_name}"));
-        // Focus: next recipient's remove button, else the name input.
-        self.focus_recip_button_or_name(idx, "remove");
+        self.focus_remaining_recip(idx);
     }
 
     fn move_recipient_up(&self, idx: usize) {
@@ -989,110 +905,93 @@ impl Page {
         }
     }
 
-    /// After removing recipient at `idx`, focus next recipient's `action` button, else name input.
-    fn focus_recip_button_or_name(&self, idx: usize, action: &str) {
+    /// After removing the recipient at `idx`, focus the next one's remove button, else **Add recipient**.
+    fn focus_remaining_recip(&self, idx: usize) {
         let n = self.state.borrow().recipients.len();
-        // Try the same index (the recipient that shifted up), then the previous, then name.
+        // Try the same index (the recipient that shifted up), then the previous.
         for try_idx in [idx, idx.wrapping_sub(1)] {
             if try_idx < n {
-                let sel = format!("button[data-action=\"{action}\"][data-idx=\"{try_idx}\"]");
+                let sel = format!("button[data-action=\"remove\"][data-idx=\"{try_idx}\"]");
                 if let Some(el) = self.recip_list.query_selector(&sel).ok().flatten().and_then(|el| el.dyn_into::<HtmlElement>().ok()) {
                     let _ = el.focus();
                     return;
                 }
             }
         }
-        let _ = self.recip_name.focus();
+        let _ = self.recip_open.focus();
     }
 
     /// Rebuild `#sign-recip-list` without creating closures.
     ///
     /// Each button carries `data-action` and `data-idx`; a single delegated listener
-    /// registered in `start()` handles all clicks. Text is "Move up: <name>" etc.
-    /// so the accessible name starts with the visible text (rule 21).
+    /// registered in `start()` handles all clicks. A button is an icon, so its name and its
+    /// tooltip say "Move up: <name>" etc.
     fn rebuild_recip_list(&self) {
         self.recip_list.set_inner_html("");
-        let n = self.state.borrow().recipients.len();
-        for i in 0..n {
-            let (name, email) = {
-                let st = self.state.borrow();
-                match st.recipients.get(i) {
-                    Some(r) => (r.name.clone(), r.email.clone()),
-                    None => continue,
-                }
-            };
-            let assigned = self.state.borrow().fields.iter().filter(|f| f.recipient == i).count();
-            let Ok(li) = self.doc.create_element("li") else { continue };
-            let _ = li.set_attribute("class", "sign-recip-card");
-            if let Ok(strong) = self.doc.create_element("strong") {
-                strong.set_text_content(Some(&format!("{}. {}", i + 1, name)));
-                let _ = li.append_child(&strong);
-            }
-            if let Ok(line) = self.doc.create_element("span") {
-                let fields = if assigned == 1 { "1 field assigned".to_owned() } else { format!("{assigned} fields assigned") };
-                line.set_text_content(Some(&format!("{email} \u{b7} {fields}")));
-                let _ = line.set_attribute("class", "sign-recip-meta");
-                let _ = li.append_child(&line);
-            }
-
-            // "Move up: name" button.
-            if i > 0
-                && let Ok(btn) = self.doc.create_element("button")
-                && let Ok(btn) = btn.dyn_into::<HtmlButtonElement>()
-            {
-                let _ = btn.set_attribute("type", "button");
-                let _ = btn.set_attribute("data-action", "up");
-                let _ = btn.set_attribute("data-idx", &i.to_string());
-                let label = format!("Move up: {name}");
-                let _ = btn.set_attribute("aria-label", &label);
-                btn.set_text_content(Some("\u{25b2} Move up"));
-                let _ = li.append_child(&btn);
-            }
-
-            // "Move down: name" button.
-            if i + 1 < n
-                && let Ok(btn) = self.doc.create_element("button")
-                && let Ok(btn) = btn.dyn_into::<HtmlButtonElement>()
-            {
-                let _ = btn.set_attribute("type", "button");
-                let _ = btn.set_attribute("data-action", "down");
-                let _ = btn.set_attribute("data-idx", &i.to_string());
-                let label = format!("Move down: {name}");
-                let _ = btn.set_attribute("aria-label", &label);
-                btn.set_text_content(Some("\u{25bc} Move down"));
-                let _ = li.append_child(&btn);
-            }
-
-            // "Remove: name" button.
-            if let Ok(btn) = self.doc.create_element("button")
-                && let Ok(btn) = btn.dyn_into::<HtmlButtonElement>()
-            {
-                let _ = btn.set_attribute("type", "button");
-                let _ = btn.set_attribute("data-action", "remove");
-                let _ = btn.set_attribute("data-idx", &i.to_string());
-                let label = format!("Remove: {name}");
-                let _ = btn.set_attribute("aria-label", &label);
-                btn.set_text_content(Some("Remove"));
-                let _ = li.append_child(&btn);
-            }
-
-            let _ = self.recip_list.append_child(&li);
+        let st = self.state.borrow();
+        let last = st.recipients.len().saturating_sub(1);
+        let ordered = matches!(st.signing_order, SigningOrder::Sequential);
+        for (i, r) in st.recipients.iter().enumerate() {
+            let assigned = st.fields.iter().filter(|f| f.recipient == i).count();
+            let fields = if assigned == 1 { "1 field assigned".to_owned() } else { format!("{assigned} fields assigned") };
+            let _ = self.recip_row(i, r, &fields, ordered && i > 0, ordered && i < last).and_then(|li| self.recip_list.append_child(&li).map(|_| ()));
         }
     }
 
-    /// Rebuild the `<select id="sign-field-recip">` options to match the current recipient list.
-    fn rebuild_field_recip_options(&self) {
-        self.field_recip.set_inner_html("");
-        let st = self.state.borrow();
-        let selected_recipient = st.selected.and_then(|field_id| st.fields.get(field_id).map(|field| field.recipient));
-        for (i, r) in st.recipients.iter().enumerate() {
-            let Ok(opt) = self.doc.create_element("option") else { continue };
-            let _ = opt.set_attribute("value", &i.to_string());
-            opt.set_text_content(Some(&format!("{}. {}", i + 1, r.name)));
-            if i == selected_recipient.unwrap_or(st.next_recipient) {
-                let _ = opt.set_attribute("selected", "");
+    fn recip_row(&self, i: usize, r: &Recipient, fields: &str, up: bool, down: bool) -> Result<Element, JsValue> {
+        let add = |parent: &Element, tag: &str, class: &str, text: &str| -> Result<Element, JsValue> {
+            let el = self.doc.create_element(tag)?;
+            el.set_attribute("class", class)?;
+            el.set_text_content(Some(text));
+            parent.append_child(&el)?;
+            Ok(el)
+        };
+        let li = self.doc.create_element("li")?;
+        li.set_attribute("class", "row sign-recip-row")?;
+        add(&li, "span", "avatar", &recipient::initials(&r.name))?.set_attribute("aria-hidden", "true")?;
+        let text = add(&li, "span", "grow", "")?;
+        add(&text, "strong", "", &r.name)?;
+        add(&text, "small", "", &r.email)?;
+        add(&text, "small", "", fields)?;
+        let actions = add(&li, "span", "row-actions", "")?;
+        for (show, action, label, path) in [
+            (up, "up", "Move up", "M12 20V5M5.5 11.5 12 5l6.5 6.5"),
+            (down, "down", "Move down", "M12 4v15M5.5 12.5 12 19l6.5-6.5"),
+            (true, "remove", "Remove", "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"),
+        ] {
+            if !show {
+                continue;
             }
-            let _ = self.field_recip.append_child(&opt);
+            let button = add(&actions, "button", "icon-button", "")?;
+            let name = format!("{label}: {}", r.name);
+            for (attribute, value) in
+                [("type", "button"), ("data-action", action), ("data-idx", i.to_string().as_str()), ("aria-label", &name), ("title", &name)]
+            {
+                button.set_attribute(attribute, value)?;
+            }
+            // Fixed text from this program only.
+            button.set_inner_html(&format!("<svg class=\"icon\" aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"{path}\"></path></svg>"));
+        }
+        Ok(li)
+    }
+
+    /// Rebuild the options of both recipient selectors to match the current recipient list.
+    fn rebuild_field_recip_options(&self) {
+        let st = self.state.borrow();
+        let selected = st.selected.and_then(|field_id| st.fields.get(field_id)).map_or(st.next_recipient, |field| field.recipient);
+        for (select, current) in [(&self.field_recip, st.next_recipient), (&self.selected_recip, selected)] {
+            select.set_inner_html("");
+            for (i, r) in st.recipients.iter().enumerate() {
+                let Ok(opt) = self.doc.create_element("option") else { continue };
+                let _ = opt.set_attribute("value", &i.to_string());
+                // Two people can have the same name. An email address is unique in a request.
+                let twice = st.recipients.iter().filter(|other| other.name == r.name).count() > 1;
+                opt.set_text_content(Some(&if twice { format!("{} ({})", r.name, r.email) } else { r.name.clone() }));
+                if i == current {
+                    let _ = opt.set_attribute("selected", "");
+                }
+                let _ = select.append_child(&opt);
+            }
         }
     }
 
@@ -1156,10 +1055,6 @@ impl Page {
         }
     }
 
-    fn add_field_at_centre(&self) {
-        self.place_field(50.0, 50.0);
-    }
-
     fn place_field(&self, cx: f64, cy: f64) {
         {
             let o = self.open.borrow();
@@ -1217,6 +1112,7 @@ impl Page {
         let _ = el.set_attribute("aria-pressed", "false");
         let (text, label) = Self::field_labels(&st, f);
         let _ = el.set_attribute("aria-label", &label);
+        let _ = el.set_attribute("title", &text);
         let (x, y, w, h) = f.canonical();
         set_field_style(&el, x, y, w, h);
         el.set_text_content(Some(&text));
@@ -1236,10 +1132,7 @@ impl Page {
         self.state.borrow_mut().selected = Some(field_id);
         if let Some((kind, recipient)) = field_data {
             self.field_kind.set_value(kind.as_str());
-            self.field_recip.set_value(&recipient.to_string());
-            let mut state = self.state.borrow_mut();
-            state.next_kind = kind;
-            state.next_recipient = recipient;
+            self.selected_recip.set_value(&recipient.to_string());
         }
         if let Some(el) = self.doc.get_element_by_id(&Self::field_elem_id(field_id)) {
             let _ = el.set_attribute("aria-pressed", "true");
@@ -1248,7 +1141,21 @@ impl Page {
                 let _ = el.focus();
             }
         }
-        self.field_delete.set_disabled(false);
+        self.sync_selected();
+    }
+
+    /// The **Selected field** area shows only while a field is selected.
+    fn sync_selected(&self) {
+        self.selected.set_hidden(self.state.borrow().selected.is_none());
+    }
+
+    fn change_selected(&self, change: impl FnOnce(&mut PlacedField)) {
+        let Some(field_id) = self.state.borrow().selected else { return };
+        if let Some(f) = self.state.borrow_mut().fields.get_mut(field_id) {
+            change(f);
+        }
+        self.sync_field_element(field_id);
+        self.say(&self.field_announce(field_id));
     }
 
     fn field_announce(&self, field_id: usize) -> String {
@@ -1290,8 +1197,8 @@ impl Page {
                 self.render_field_element(i);
             }
         }
-        self.field_delete.set_disabled(true);
-        // Focus: next surviving field on this page, else the previous, else #sign-field-add.
+        self.sync_selected();
+        // Focus: next surviving field on this page, else the previous, else the first button that adds one.
         let next_field = {
             let st = self.state.borrow();
             // Fields on this page, sorted by index.
@@ -1303,7 +1210,9 @@ impl Page {
             self.select_field(fid);
             self.say(&format!("Field deleted. {}", self.field_announce(fid)));
         } else {
-            let _ = self.field_add.focus();
+            if let Some(add) = self.field_add.query_selector("button").ok().flatten().and_then(|el| el.dyn_into::<HtmlElement>().ok()) {
+                let _ = add.focus();
+            }
             self.say("Field deleted.");
         }
     }
@@ -1415,6 +1324,7 @@ impl Page {
         if let Ok(el) = el.dyn_into::<HtmlElement>() {
             set_field_style(&el, x, y, w, h);
             let _ = el.set_attribute("aria-label", &label);
+            let _ = el.set_attribute("title", &kind);
             el.set_text_content(Some(&kind));
         }
     }

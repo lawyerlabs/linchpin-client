@@ -1,6 +1,6 @@
 module github.com/lawyerlabs/linchpin-client/ee/services/ai-workflows/adminui
 
-go 1.26.10
+go 1.26.12
 
 require (
 	github.com/OpenRouterTeam/go-sdk v0.9.198

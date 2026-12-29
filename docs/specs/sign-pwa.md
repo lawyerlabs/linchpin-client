@@ -14,6 +14,10 @@ Builds on [ADR 0015](../adr/linchpin/0015-firm-container-stack.md) and depends o
 
 ## Problem statement
 
+**Note (2026-12-26):** This states the problem before the work. The desktop Sign app is
+removed ([ADR 0028](../adr/linchpin/0028-browser-only-staff-app.md)). Staff use Sign in
+the browser.
+
 Staff open `/app/sign` in the PWA and see "Sign is not available yet in the
 browser". To send a document for signature they need the desktop Sign app.
 Support staff cannot prepare or send for the lawyers they work for.
@@ -145,6 +149,8 @@ draft or submission owner as the target's `auth_user_id`.
   accepted Send remove the PDF; nothing recovers it.
 - Each draft records its owner and the last actor. Limits: 10 MiB PDF,
   16 MiB JSON, the canonical package rules Signing already enforces.
+- One owner's live drafts can use 500 MiB. At that size a new draft is
+  refused, but a stored draft can still be saved.
 
 ### Send and recovery
 
@@ -166,23 +172,24 @@ draft or submission owner as the target's `auth_user_id`.
 
 ### Sign email (firm mail server)
 
-- Config `sign.mail.executable`: an absolute path to a sendmail-compatible
-  executable with Auth's `email_delivery` contract. Without it, `/app/sign`
-  says Sign needs mail and offers no Send.
-- An administrator action sends a test message to the administrator.
-- Messages: invitation, next-signer invitation, reminder (staff action),
-  completed copy with the signed PDF attached, and owner notices for
-  rejection and expiry. `Reply-To` is the owner's address from Auth. The
+- Config `mail_file`: the one firm mail setting, with the form of Auth's
+  `email_delivery` (SMTP, executable or `"disabled"`). The earlier `sign.mail`
+  still works without `mail_file`. Without mail, `/app/sign` offers no Send.
+- A change of mail server in the browser sends a code through the new server
+  ([ADR 0023 amendment](../adr/linchpin/0023-single-admin-console.md#amendment-one-mail-setting-for-each-firm-2026-12-26)).
+- Messages: invitation, next-signer invitation, completed copy with the signed
+  PDF attached, and owner notices to the owner for rejection, expiry and
+  cancellation. There are no reminders. `Reply-To` is the owner's address from Auth. The
   subject and text name the firm and the owner. Templates are English, in
   the translation system.
 - The outbox in the state directory keeps one record per message: request
   ID, recipient ID, kind, time, attempts, result and the mail server's
   message ID. It keeps no link and no message body.
 - After an accepted dispatch, `linchpin-app` queues the invitations from the
-  reply, sends them and records each result. It retries a failed message
-  with backoff and shows "Email not sent" with a "Send again" action.
+  reply, sends them and records each result. It retries a refused invitation
+  after 5, 15 and 60 minutes and shows "Email not sent" with a "Send again" action.
 - `linchpin-app` polls the Linchpin API for open requests (default every
-  2 minutes, with backoff on failure). When a sequential signer finishes,
+  90 to 150 seconds, with no backoff on failure). When a sequential signer finishes,
   it asks for the next signer's link and sends it. When the request
   completes, it downloads the signed PDF, signing certificate and audit log
   through the Linchpin API, verifies their hashes and stores them encrypted

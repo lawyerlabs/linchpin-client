@@ -1,8 +1,11 @@
-//! People pages: member list, record, role, state, recovery, sign links (#385, phase A).
+//! People pages: member list, record, role, state, recovery, sign links, Draft access (#385, phase A).
 //! No translation system; English only.
 
 use super::confirm::{confirm_form, mint_confirm, spend_confirm};
-use super::{AppState, Shell, admin_gate, html_escape, origin_ok, page};
+use super::firm_details::From;
+use super::icons::{Icon, Tone, icon, state_html};
+use super::ui::{Button, Column, Message, empty, field, table};
+use super::{AppState, Shell, admin_gate, exact_origin, html_escape, page};
 use axum::{
     Form, Router,
     extract::{DefaultBodyLimit, Path, Query, State},
@@ -17,12 +20,10 @@ use linchpin_auth_client::{
 use serde::Deserialize;
 use std::sync::Arc;
 
+use crate::firm_settings::MemberInvite;
+use crate::firm_sign::valid_hex32 as valid_id;
+use crate::member_invite::MemberInvitation;
 use crate::people::{Members, ShareAdd, ShareDevice, ShareManagement, ShareManagementError, ShareSender};
-
-/// 32 lowercase hex chars (Auth user id).
-fn valid_id(s: &str) -> bool {
-    s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
 
 fn valid_share_id(s: &str, prefix: &str) -> bool {
     s.strip_prefix(prefix)
@@ -48,6 +49,83 @@ async fn admin_shell(s: &AppState) -> Shell {
     Shell::read(s).await
 }
 
+/// The checks every People POST starts with: a signed-in administrator, then a same-origin request. Returns the session token.
+async fn admin_post(s: &AppState, headers: &HeaderMap) -> Result<String, Box<Response>> {
+    admin_post_by(s, headers).await.map(|(token, _)| token)
+}
+
+/// As `admin_post`, also returning the ID of the administrator.
+async fn admin_post_by(s: &AppState, headers: &HeaderMap) -> Result<(String, String), Box<Response>> {
+    let admin = admin_gate(s, headers).await?;
+    if !exact_origin(headers, &s.expected_hostname) {
+        return Err(Box::new((StatusCode::FORBIDDEN, "cross-origin request refused").into_response()));
+    }
+    Ok(admin)
+}
+
+/// Runs one blocking Auth call. A call that panics counts as unavailable.
+async fn auth_call<T: Send + 'static>(call: impl FnOnce() -> Result<T, AuthError> + Send + 'static) -> Result<T, AuthError> {
+    tokio::task::spawn_blocking(call).await.unwrap_or(Err(AuthError::Unavailable))
+}
+
+/// Runs one blocking Share management call. A call that panics counts as unavailable.
+async fn share_call<T: Send + 'static>(call: impl FnOnce() -> Result<T, ShareManagementError> + Send + 'static) -> Result<T, ShareManagementError> {
+    tokio::task::spawn_blocking(call).await.unwrap_or(Err(ShareManagementError::Unavailable))
+}
+
+/// Reads something about one member from Auth.
+async fn read_member<T: Send + 'static>(
+    members: &Arc<dyn Members>,
+    token: &str,
+    user_id: &str,
+    read: impl FnOnce(&dyn Members, &Secret, &str) -> Result<T, AuthError> + Send + 'static,
+) -> Result<T, AuthError> {
+    let members = members.clone();
+    let session = Secret::from_string(token.to_owned());
+    let user_id = user_id.to_owned();
+    auth_call(move || read(&*members, &session, &user_id)).await
+}
+
+/// The answer to a member change: back to the member page with the `done` message, or the error page.
+fn changed(result: Result<(), AuthError>, user_id: &str, done: &str, shell: &Shell) -> Response {
+    match result {
+        Ok(()) => redirect(&member_done(user_id, done)),
+        Err(error) => members_error(error, shell),
+    }
+}
+
+fn member_done(user_id: &str, done: &str) -> String {
+    format!("/app/admin/people/{}?done={done}", html_escape(user_id))
+}
+
+/// A page that shows a one-time code. It is never a redirect, and never cached or logged.
+fn one_time_code_page(title: &str, code: &str, back: &str) -> Response {
+    let body = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <title>{title} — Linchpin</title><link rel=\"stylesheet\" href=\"/app/shell.css\"></head>\
+         <body><main>\
+         <h1>{title}</h1>\
+         {message}\
+         <p><code>{}</code></p>\
+         <p><a href=\"{back}\">Back to People</a></p>\
+         </main></body></html>",
+        html_escape(code),
+        message = Message::info("Show this code to the member once. It cannot be retrieved later.")
+    );
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_SECURITY_POLICY, super::CSP),
+            (super::NOSNIFF, "nosniff"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 /// Returns the `Members` client, or a 503 response when People is not configured.
 fn members_or_503(s: &AppState, shell: &Shell) -> Result<Arc<dyn Members>, Box<Response>> {
     s.members.clone().ok_or_else(|| Box::new(unavailable_page(shell)))
@@ -55,40 +133,69 @@ fn members_or_503(s: &AppState, shell: &Shell) -> Result<Arc<dyn Members>, Box<R
 
 async fn load_member(s: &AppState, shell: &Shell, token: &str, user_id: &str) -> Result<Member, Box<Response>> {
     let members = members_or_503(s, shell)?;
-    let session = token.to_owned();
-    let user_id = user_id.to_owned();
-    match tokio::task::spawn_blocking(move || {
-        members.list(&Secret::from_string(session)).map(|members| members.into_iter().find(|member| member.id == user_id))
-    })
-    .await
-    {
-        Ok(Ok(Some(member))) => Ok(member),
-        Ok(Ok(None)) => Err(Box::new(missing_member(shell))),
-        Ok(Err(error)) => Err(Box::new(members_error(error, shell))),
-        Err(_) => Err(Box::new(members_error(AuthError::Unavailable, shell))),
+    match read_member(&members, token, user_id, |m, session, id| m.list(session).map(|all| all.into_iter().find(|member| member.id == id))).await {
+        Ok(Some(member)) => Ok(member),
+        Ok(None) => Err(Box::new(missing_member(shell))),
+        Err(error) => Err(Box::new(members_error(error, shell))),
     }
 }
 
-async fn find_passkey(members: Arc<dyn Members>, token: &str, user_id: &str, passkey_id: &str) -> Result<Option<MemberPasskey>, AuthError> {
-    let session = token.to_owned();
-    let user_id = user_id.to_owned();
-    let passkey_id = passkey_id.to_owned();
-    tokio::task::spawn_blocking(move || {
-        members.passkeys(&Secret::from_string(session), &user_id).map(|passkeys| passkeys.into_iter().find(|passkey| passkey.id == passkey_id))
-    })
-    .await
-    .unwrap_or(Err(AuthError::Unavailable))
+async fn find_passkey(members: &Arc<dyn Members>, token: &str, user_id: &str, passkey_id: &str) -> Result<Option<MemberPasskey>, AuthError> {
+    let passkeys = read_member(members, token, user_id, |m, session, id| m.passkeys(session, id)).await?;
+    Ok(passkeys.into_iter().find(|passkey| passkey.id == passkey_id))
 }
 
-async fn find_link(members: Arc<dyn Members>, token: &str, owner_id: &str, caller_id: &str) -> Result<Option<MemberLink>, AuthError> {
-    let session = token.to_owned();
-    let owner_id = owner_id.to_owned();
-    let caller_id = caller_id.to_owned();
-    tokio::task::spawn_blocking(move || {
-        members.links(&Secret::from_string(session), &owner_id).map(|links| links.into_iter().find(|link| link.caller_id == caller_id))
-    })
-    .await
-    .unwrap_or(Err(AuthError::Unavailable))
+/// The two kinds of member link. Each has its own store in Auth and its own confirm tokens.
+#[derive(Clone, Copy)]
+enum LinkKind {
+    Sign,
+    Draft,
+}
+
+impl LinkKind {
+    fn list(self, members: &dyn Members, session: &Secret, owner_id: &str) -> Result<Vec<MemberLink>, AuthError> {
+        match self {
+            Self::Sign => members.links(session, owner_id),
+            Self::Draft => members.draft_links(session, owner_id),
+        }
+    }
+
+    fn revoke(self, members: &dyn Members, session: &Secret, caller_id: &str, owner_id: &str) -> Result<(), AuthError> {
+        match self {
+            Self::Sign => members.revoke_link(session, caller_id, owner_id),
+            Self::Draft => members.revoke_draft_link(session, caller_id, owner_id),
+        }
+    }
+
+    /// Confirm-token action for a revoke.
+    fn revoke_action(self) -> &'static str {
+        match self {
+            Self::Sign => "link",
+            Self::Draft => "draft_link_revoke",
+        }
+    }
+
+    /// Path segment under `/app/admin/people/{user_id}/`.
+    fn path(self) -> &'static str {
+        match self {
+            Self::Sign => "links",
+            Self::Draft => "draft-links",
+        }
+    }
+}
+
+/// Confirm-token action for a Draft grant.
+const DRAFT_GRANT: &str = "draft_link_grant";
+
+async fn find_link(
+    kind: LinkKind,
+    members: &Arc<dyn Members>,
+    token: &str,
+    owner_id: &str,
+    caller_id: &str,
+) -> Result<Option<MemberLink>, AuthError> {
+    let links = read_member(members, token, owner_id, move |m, session, id| kind.list(m, session, id)).await?;
+    Ok(links.into_iter().find(|link| link.caller_id == caller_id))
 }
 
 async fn owned_sender(
@@ -100,7 +207,7 @@ async fn owned_sender(
     let session = token.to_owned();
     let user_id = user_id.to_owned();
     let sender_id = sender_id.map(str::to_owned);
-    tokio::task::spawn_blocking(move || {
+    share_call(move || {
         share.senders(Secret::from_string(session)).map(|senders| {
             senders
                 .into_iter()
@@ -108,7 +215,6 @@ async fn owned_sender(
         })
     })
     .await
-    .unwrap_or(Err(ShareManagementError::Unavailable))
 }
 
 async fn owned_share_device(
@@ -120,7 +226,7 @@ async fn owned_share_device(
     let session = token.to_owned();
     let user_id = user_id.to_owned();
     let device_id = device_id.to_owned();
-    tokio::task::spawn_blocking(move || {
+    share_call(move || {
         let sender = share
             .senders(Secret::from_string(session.clone()))?
             .into_iter()
@@ -129,7 +235,6 @@ async fn owned_share_device(
         share.devices(Secret::from_string(session), &sender.sender_id).map(|devices| devices.into_iter().find(|device| device.device_id == device_id))
     })
     .await
-    .unwrap_or(Err(ShareManagementError::Unavailable))
 }
 
 fn share_error(error: ShareManagementError, shell: &Shell) -> Response {
@@ -146,7 +251,7 @@ fn share_error(error: ShareManagementError, shell: &Shell) -> Response {
         "People",
         "admin",
         shell,
-        &format!("<h1>People</h1><p role=\"alert\">{message}</p><p><a href=\"/app/admin/people\">Back to People</a></p>"),
+        &format!("<h1>People</h1>{message_2}<p><a href=\"/app/admin/people\">Back to People</a></p>", message_2 = Message::warn(message)),
     )
 }
 
@@ -156,7 +261,7 @@ fn unavailable_page(shell: &Shell) -> Response {
         "People",
         "admin",
         shell,
-        "<h1>People</h1><p role=\"status\">Member management is not available. Auth is not configured.</p>",
+        &format!("<h1>People</h1>{message}", message = Message::info("Member management is not available. Auth is not configured.")),
     )
 }
 
@@ -166,15 +271,35 @@ fn done_message(key: &str) -> Option<&'static str> {
     match key {
         "role_saved" => Some("Role saved."),
         "member_added" => Some("Member added."),
+        "member_invited" => Some("Member added and invited."),
+        "invite_sent" => Some("Invitation sent."),
         "state_saved" => Some("Member state updated."),
         "passkey_removed" => Some("Passkey removed."),
         "policy_saved" => Some("New-device policy saved."),
         "link_granted" => Some("Sign link granted."),
         "link_revoked" => Some("Sign link revoked."),
+        "draft_link_granted" => Some("Draft access granted."),
+        "draft_link_revoked" => Some("Draft access revoked."),
         "share_sender_saved" => Some("Share sender updated."),
         "share_device_revoked" => Some("Share device revoked."),
         _ => None,
     }
+}
+
+/// The result of an added member or an invitation. An invitation that failed is a warning.
+pub(super) fn added_message(key: &str) -> Option<Message> {
+    match key {
+        "member_invite_failed" => {
+            Some(Message::warn("Member added, but the invitation was not sent. Check email, then open the member and send it again."))
+        }
+        "invite_failed" => Some(Message::warn("The invitation was not sent. Check email, then send it again.")),
+        "member_added" | "member_invited" | "invite_sent" => done_message(key).map(Message::good),
+        _ => None,
+    }
+}
+
+fn done_html(key: Option<&str>) -> String {
+    key.and_then(|key| added_message(key).or_else(|| done_message(key).map(Message::good))).map(|m| m.to_string()).unwrap_or_default()
 }
 
 fn conflict_message(reason: &str) -> &'static str {
@@ -198,10 +323,12 @@ fn members_error(e: AuthError, shell: &Shell) -> Response {
             "People",
             "admin",
             shell,
-            "<h1>Cannot change last administrator</h1>\
-             <p role=\"alert\">You cannot remove or disable the last active administrator. \
-             Make another member an administrator first.</p>\
+            &format!(
+                "<h1>Cannot change last administrator</h1>\
+             {message}\
              <p><a href=\"/app/admin/people\">Back to People</a></p>",
+                message = Message::warn("You cannot remove or disable the last active administrator. Make another member an administrator first.")
+            ),
         ),
         AuthError::NotFound => page(
             StatusCode::NOT_FOUND,
@@ -217,9 +344,9 @@ fn members_error(e: AuthError, shell: &Shell) -> Response {
             "admin",
             shell,
             &format!(
-                "<h1>Conflict</h1><p role=\"alert\">{}</p>\
+                "<h1>Conflict</h1>{}\
                       <p><a href=\"/app/admin/people\">Back to People</a></p>",
-                conflict_message(r)
+                Message::bad(conflict_message(r))
             ),
         ),
         AuthError::Denied => page(
@@ -236,14 +363,14 @@ fn members_error(e: AuthError, shell: &Shell) -> Response {
             "People",
             "admin",
             shell,
-            "<h1>People</h1><p role=\"status\">Auth is not reachable. Try again later.</p>",
+            &format!("<h1>People</h1>{message}", message = Message::info("Auth is not reachable. Try again later.")),
         ),
         _ => page(
             StatusCode::SERVICE_UNAVAILABLE,
             "People",
             "admin",
             shell,
-            "<h1>People</h1><p role=\"status\">An unexpected error occurred. Try again later.</p>",
+            &format!("<h1>People</h1>{message}", message = Message::info("An unexpected error occurred. Try again later.")),
         ),
     }
 }
@@ -260,7 +387,7 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
         Ok((t, _)) => t,
         Err(r) => return *r,
     };
-    let shell = admin_shell(&s).await;
+    let shell = admin_shell(&s).await.signed_in(&token);
     let m = match members_or_503(&s, &shell) {
         Ok(m) => m,
         Err(r) => return *r,
@@ -268,79 +395,37 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
     let policy_session = Secret::from_string(token.clone());
     let session = Secret::from_string(token);
     let policy_m = m.clone();
-    let (members_res, policy_res) = tokio::join!(
-        tokio::task::spawn_blocking(move || m.list(&session)),
-        tokio::task::spawn_blocking(move || policy_m.strict_new_device(&policy_session)),
-    );
+    let (members_res, policy_res) =
+        tokio::join!(auth_call(move || m.list(&session)), auth_call(move || policy_m.strict_new_device(&policy_session)),);
     let members = match members_res {
-        Ok(Ok(list)) => list,
-        Ok(Err(e)) => return members_error(e, &shell),
-        Err(_) => return members_error(AuthError::Unavailable, &shell),
+        Ok(list) => list,
+        Err(e) => return members_error(e, &shell),
     };
     let strict = match policy_res {
-        Ok(Ok(v)) => v,
-        Ok(Err(e)) => return members_error(e, &shell),
-        Err(_) => return members_error(AuthError::Unavailable, &shell),
+        Ok(v) => v,
+        Err(e) => return members_error(e, &shell),
     };
     let (policy_state, policy_action, policy_next) = if strict { ("On", "Turn off", "0") } else { ("Off", "Turn on", "1") };
 
-    let status_msg = q.done.as_deref().and_then(done_message).map(|msg| format!("<p role=\"status\">{}</p>", html_escape(msg))).unwrap_or_default();
+    let status_msg = done_html(q.done.as_deref());
 
-    let email_warning = super::sign_in_email_warning(&s).await;
+    let email_warning = super::sign_in_email_warning(super::read_mail_status(&s).await.as_ref());
 
-    let mut rows = String::new();
-    for m in &members {
-        let name_e = html_escape(&m.display_name);
-        let email_e = html_escape(&m.email);
-        let role = if m.is_admin { "Administrator" } else { "Staff" };
-        let state = if m.active { "Active" } else { "Disabled" };
-        let id_e = html_escape(&m.id);
-        rows.push_str(&format!(
-            "<tr>\
-             <td><a href=\"/app/admin/people/{id_e}\">{name_e}</a></td>\
-             <td>{email_e}</td>\
-             <td>{role}</td>\
-             <td>{state}</td>\
-             <td><a href=\"/app/admin/people/{id_e}\">Open {name_e}</a></td>\
-             </tr>"
-        ));
-    }
+    let members = member_table("h-people", &members, &invites(&s).await);
 
     let body = format!(
-        "<h1>People</h1>\
+        "<h1 id=\"h-people\">People</h1>\
          {status_msg}{email_warning}\
-         <section class=\"card\" aria-labelledby=\"h-members\">\
-         <h2 id=\"h-members\">Members</h2>\
-         <div class=\"table-scroll\" role=\"region\" aria-labelledby=\"h-members\" tabindex=\"0\"><table>\
-         <thead><tr>\
-         <th scope=\"col\">Name</th>\
-         <th scope=\"col\">Email</th>\
-         <th scope=\"col\">Role</th>\
-         <th scope=\"col\">State</th>\
-         <th scope=\"col\">Actions</th>\
-         </tr></thead>\
-         <tbody>{rows}</tbody>\
-         </table></div>\
+         <section class=\"card\">\
+         {members}\
          </section>\
+         <div class=\"card\">{add}</div>\
          <section class=\"card\" aria-labelledby=\"h-policy\">\
          <h2 id=\"h-policy\">New-device policy</h2>\
          <p>Strict new-device policy: <strong>{policy_state}</strong>.</p>\
          <p><a href=\"/app/admin/people/policy/confirm?enabled={policy_next}\">{policy_action} strict new-device policy</a></p>\
-         </section>\
-         <section class=\"card\" aria-labelledby=\"h-add\">\
-         <h2 id=\"h-add\">Add member</h2>\
-         <form method=\"post\" action=\"/app/admin/people/add\">\
-         <p><label for=\"add-name\">Name</label><br>\
-         <input id=\"add-name\" name=\"display_name\" type=\"text\" required maxlength=\"128\" autocomplete=\"off\"></p>\
-         <p><label for=\"add-email\">Email</label><br>\
-         <input id=\"add-email\" name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"off\"></p>\
-         <fieldset><legend>Role</legend>\
-         <p><label><input type=\"radio\" name=\"is_admin\" value=\"0\" checked> Staff</label></p>\
-         <p><label><input type=\"radio\" name=\"is_admin\" value=\"1\"> Administrator</label></p>\
-         </fieldset>\
-         <p><button type=\"submit\">Add member</button></p>\
-         </form>\
-         </section>"
+         </section>",
+        add = add_form(s.mail_on(), From::Page)
     );
     page(StatusCode::OK, "People", "/app/admin/people", &shell, &body)
 }
@@ -375,9 +460,10 @@ pub async fn policy_confirm(State(s): State<AppState>, headers: HeaderMap, Query
          <p>{effect}</p>\
          <form method=\"post\" action=\"/app/admin/people/policy\">\
          <input type=\"hidden\" name=\"enabled\" value=\"{enabled}\">\
-         <p><button type=\"submit\">{heading}</button> \
+         <p>{heading_2} \
          <a href=\"/app/admin/people\">Cancel</a></p>\
-         </form>"
+         </form>",
+        heading_2 = Button::main(heading).submit()
     );
     let shell = admin_shell(&s).await;
     page(StatusCode::OK, "Confirm", "/app/admin/people", &shell, &body)
@@ -389,13 +475,10 @@ pub struct PolicyForm {
 }
 
 pub async fn set_policy(State(s): State<AppState>, headers: HeaderMap, Form(form): Form<PolicyForm>) -> Response {
-    let token = match admin_gate(&s, &headers).await {
-        Ok((t, _)) => t,
-        Err(r) => return *r,
+    let token = match admin_post(&s, &headers).await {
+        Ok(token) => token,
+        Err(response) => return *response,
     };
-    if !origin_ok(&headers, &s.expected_hostname) {
-        return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
-    }
     let enabled = match form.enabled.as_str() {
         "1" => true,
         "0" => false,
@@ -407,44 +490,202 @@ pub async fn set_policy(State(s): State<AppState>, headers: HeaderMap, Form(form
         Err(r) => return *r,
     };
     let session = Secret::from_string(token);
-    match tokio::task::spawn_blocking(move || m.set_strict_new_device(&session, enabled)).await {
-        Ok(Ok(())) => redirect("/app/admin/people?done=policy_saved"),
-        Ok(Err(e)) => members_error(e, &shell),
-        Err(_) => members_error(AuthError::Unavailable, &shell),
+    match auth_call(move || m.set_strict_new_device(&session, enabled)).await {
+        Ok(()) => redirect("/app/admin/people?done=policy_saved"),
+        Err(e) => members_error(e, &shell),
     }
 }
 
-// ── POST /app/admin/people/add ────────────────────────────────────────────────
+// ── Add a member, and the invitation ─────────────────────────────────────────
+
+/// The members, or `None` when Auth does not answer or is not configured.
+pub(super) async fn members(s: &AppState, token: &str) -> Option<Vec<Member>> {
+    let (m, session) = (s.members.clone()?, Secret::from_string(token.to_owned()));
+    auth_call(move || m.list(&session)).await.ok()
+}
+
+async fn invites(s: &AppState) -> Vec<MemberInvite> {
+    let Some(store) = s.firm_settings.clone() else { return Vec::new() };
+    tokio::task::spawn_blocking(move || store.read()).await.ok().and_then(Result::ok).map(|settings| settings.member_invites).unwrap_or_default()
+}
+
+fn member_state(member: &Member, invites: &[MemberInvite]) -> String {
+    match invites.iter().find(|invite| invite.user_id == member.id) {
+        _ if !member.active => state_html("Disabled", Icon::Cross, Tone::Plain),
+        Some(invite) if invite.sent => state_html("Invited", Icon::Clock, Tone::Info),
+        Some(_) => state_html("Invite failed", Icon::Warn, Tone::Warn),
+        None => state_html("Active", Icon::Check, Tone::Good),
+    }
+}
+
+fn member_table(label: &str, members: &[Member], invites: &[MemberInvite]) -> String {
+    let rows = members.iter().map(|m| {
+        vec![
+            format!("<a href=\"/app/admin/people/{}\">{}</a>", html_escape(&m.id), html_escape(&m.display_name)),
+            html_escape(&m.email),
+            if m.is_admin { "Administrator" } else { "Staff" }.to_owned(),
+            member_state(m, invites),
+        ]
+    });
+    table(label, &[Column::Name("Name"), Column::Detail("Email"), Column::Fact("Role"), Column::State("State")], rows)
+}
+
+/// The members, for Get started.
+pub(super) async fn summary(s: &AppState, members: &[Member]) -> String {
+    format!("<h3 id=\"h-team\">People in Linchpin</h3>{}", member_table("h-team", members, &invites(s).await))
+}
+
+pub(super) fn add_form(mail_on: bool, from: From) -> String {
+    let invite = if mail_on {
+        "<p><label><input type=\"checkbox\" name=\"invite\" value=\"1\" checked> Send an email invitation</label></p>\
+         <p class=\"muted\">The person must already be on your Tailscale network. The email tells them how to sign in.</p>"
+            .to_owned()
+    } else {
+        Message::info("Email is not set up. The person cannot sign in until it is, and Linchpin cannot send an invitation.").to_string()
+    };
+    format!(
+        "<details class=\"reveal\"{open}><summary class=\"quiet-button\">{plus}Add member</summary>\
+         <form method=\"post\" action=\"/app/admin/people/add\" data-guard>{from}<div class=\"field-row\">{name}{email}</div>\
+         <fieldset><legend>Role</legend>\
+         <p><label><input type=\"radio\" name=\"is_admin\" value=\"0\" checked> Staff</label></p>\
+         <p><label><input type=\"radio\" name=\"is_admin\" value=\"1\"> Administrator</label></p>\
+         </fieldset>{invite}<p>{add_member}</p></form></details>",
+        open = if from == From::Onboarding { " open" } else { "" },
+        plus = icon(Icon::Plus),
+        from = from.field(),
+        name = field(
+            "add-name",
+            "Name",
+            "<input id=\"add-name\" name=\"display_name\" type=\"text\" required maxlength=\"128\" autocomplete=\"off\">",
+            ""
+        ),
+        email =
+            field("add-email", "Email", "<input id=\"add-email\" name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"off\">", ""),
+        add_member = Button::soft("Add member").submit()
+    )
+}
 
 #[derive(Deserialize)]
 pub struct AddForm {
     email: String,
     display_name: String,
     is_admin: String, // "0" or "1" from radio
+    invite: Option<String>,
+    from: Option<String>,
 }
 
 pub async fn add(State(s): State<AppState>, headers: HeaderMap, Form(form): Form<AddForm>) -> Response {
-    let token = match admin_gate(&s, &headers).await {
-        Ok((t, _)) => t,
-        Err(r) => return *r,
+    let (token, admin) = match admin_post_by(&s, &headers).await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
     };
-    if !origin_ok(&headers, &s.expected_hostname) {
-        return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
-    }
     let shell = admin_shell(&s).await;
     let m = match members_or_503(&s, &shell) {
         Ok(m) => m,
         Err(r) => return *r,
     };
     let is_admin = form.is_admin == "1";
-    let session = Secret::from_string(token);
-    let email = form.email.clone();
-    let name = form.display_name.clone();
-    match tokio::task::spawn_blocking(move || m.add(&session, &email, &name, is_admin)).await {
-        Ok(Ok(_)) => redirect("/app/admin/people?done=member_added"),
-        Ok(Err(e)) => members_error(e, &shell),
-        Err(_) => members_error(AuthError::Unavailable, &shell),
+    let session = Secret::from_string(token.clone());
+    let (email, name) = (form.email, form.display_name);
+    let user_id = match auth_call(move || m.add(&session, &email, &name, is_admin)).await {
+        Ok(user_id) => user_id,
+        Err(e) => return members_error(e, &shell),
+    };
+    let done = if form.invite.as_deref() != Some("1") {
+        "member_added"
+    } else if invite(&s, &token, &admin, &user_id).await {
+        "member_invited"
+    } else {
+        "member_invite_failed"
+    };
+    redirect(&match From::read(form.from.as_deref()) {
+        From::Page => format!("/app/admin/people?done={done}"),
+        From::Onboarding => format!("/app/admin/onboarding?done={done}"),
+    })
+}
+
+/// The invitation to `user_id` from the administrator `admin`. `None` when a name or address cannot be read.
+async fn invitation(s: &AppState, token: &str, admin: &str, user_id: &str) -> Option<MemberInvitation> {
+    let members = members(s, token).await?;
+    let find = |id: &str| members.iter().find(|member| member.id == id && member.active);
+    let (member, admin) = (find(user_id)?, find(admin)?);
+    let firm_name = match super::read_firm_name(s).await {
+        super::FirmName::Set(name) => Some(name),
+        _ => None,
+    };
+    Some(MemberInvitation {
+        firm_name,
+        hostname: s.expected_hostname.to_string(),
+        name: member.display_name.clone(),
+        email: member.email.clone(),
+        administrator: admin.display_name.clone(),
+        administrator_email: admin.email.clone(),
+    })
+}
+
+/// Sends one invitation and records the result. The log has neither the name nor the address.
+async fn invite(s: &AppState, token: &str, admin: &str, user_id: &str) -> bool {
+    let (invitation, mail, store) = (invitation(s, token, admin, user_id).await, s.mail.clone(), s.firm_settings.clone());
+    let id = user_id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let sent = invitation.zip(mail).is_some_and(|(invitation, mail)| invitation.send(mail.as_ref()));
+        if let Some(Err(error)) = store.map(|store| store.record_invite(&id, sent)) {
+            log::warn!("the result of an invitation is not saved: {error}");
+        }
+        sent
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// `POST /app/admin/people/{user_id}/invite`
+pub async fn send_invite(State(s): State<AppState>, Path(user_id): Path<String>, headers: HeaderMap) -> Response {
+    if !valid_id(&user_id) {
+        return missing_member(&Shell::guest());
     }
+    let (token, admin) = match admin_post_by(&s, &headers).await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let shell = admin_shell(&s).await;
+    if let Err(response) = load_member(&s, &shell, &token, &user_id).await {
+        return *response;
+    }
+    let done = if invite(&s, &token, &admin, &user_id).await { "invite_sent" } else { "invite_failed" };
+    redirect(&format!("/app/admin/people/{user_id}?done={done}"))
+}
+
+/// The invitation of one member: its state, a button to send it, and the text for a person who sends it another way.
+async fn invite_section(s: &AppState, token: &str, admin: &str, member: &Member, id_e: &str) -> String {
+    if !member.active {
+        return String::new();
+    }
+    let invites = invites(s).await;
+    let waits = invites.iter().any(|invite| invite.user_id == member.id);
+    let state = if waits { format!("<p>{}</p>", member_state(member, &invites)) } else { String::new() };
+    let send = if s.mail_on() {
+        let label = if waits { "Send again" } else { "Send invitation" };
+        format!("<form method=\"post\" action=\"/app/admin/people/{id_e}/invite\"><p>{}</p></form>", Button::soft(label).submit())
+    } else {
+        "<p>Email is not set up, so Linchpin cannot send an invitation. <a href=\"/app/admin/email\">Open Email</a></p>".to_owned()
+    };
+    let copy = match invitation(s, token, admin, &member.id).await {
+        Some(invitation) => format!(
+            "<details class=\"reveal\"><summary>Show the text</summary>{}</details>",
+            field(
+                "invite-text",
+                "Invitation",
+                &format!("<textarea id=\"invite-text\" readonly rows=\"11\">\n{}</textarea>", html_escape(&invitation.text())),
+                "<p class=\"muted\">Copy this text to send it yourself. It has no secret.</p>"
+            )
+        ),
+        None => String::new(),
+    };
+    format!(
+        "<section class=\"card\" aria-labelledby=\"h-invite\"><h2 id=\"h-invite\">Invitation</h2>{state}\
+         <p>The email tells {} how to sign in.</p>{send}{copy}</section>",
+        html_escape(&member.display_name)
+    )
 }
 
 fn redirect(location: &str) -> Response {
@@ -457,113 +698,104 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
     if !valid_id(&user_id) {
         return missing_member(&Shell::guest());
     }
-    let token = match admin_gate(&s, &headers).await {
-        Ok((t, _)) => t,
+    let (token, admin) = match admin_gate(&s, &headers).await {
+        Ok(admin) => admin,
         Err(r) => return *r,
     };
-    let shell = admin_shell(&s).await;
+    let shell = admin_shell(&s).await.signed_in(&token);
     let m = match members_or_503(&s, &shell) {
         Ok(m) => m,
         Err(r) => return *r,
     };
-    // Fetch the member list, links and passkeys in one blocking task.
-    let uid = user_id.clone();
-    let session = token.clone();
-    let m3 = m.clone();
-    let uid3 = uid.clone();
-    let session3 = session.clone();
-    let m4 = m.clone();
-    let uid4 = uid.clone();
-    let session4 = session.clone();
-
-    let (member_res, links_res, passkeys_res) = tokio::join!(
-        tokio::task::spawn_blocking(move || {
-            let s = Secret::from_string(session);
-            m.list(&s).map(|v| v.into_iter().find(|x| x.id == uid))
-        }),
-        tokio::task::spawn_blocking(move || {
-            let s = Secret::from_string(session3);
-            m3.links(&s, &uid3)
-        }),
-        tokio::task::spawn_blocking(move || {
-            let s = Secret::from_string(session4);
-            m4.passkeys(&s, &uid4)
-        }),
+    let (member, links, passkeys, draft_links, draft_enabled) = tokio::join!(
+        load_member(&s, &shell, &token, &user_id),
+        read_member(&m, &token, &user_id, |m, session, id| m.links(session, id)),
+        read_member(&m, &token, &user_id, |m, session, id| m.passkeys(session, id)),
+        read_member(&m, &token, &user_id, |m, session, id| m.draft_links(session, id)),
+        super::plugins::draft_enabled(&s, &token),
     );
-
-    let member: Member = match member_res {
-        Ok(Ok(Some(m))) => m,
-        Ok(Ok(None)) => {
-            return page(
-                StatusCode::NOT_FOUND,
-                "People",
-                "admin",
-                &shell,
-                "<h1>Not found</h1><p>That member does not exist.</p>\
-             <p><a href=\"/app/admin/people\">Back to People</a></p>",
-            );
-        }
-        Ok(Err(e)) => return members_error(e, &shell),
-        Err(_) => return members_error(AuthError::Unavailable, &shell),
+    let member = match member {
+        Ok(member) => member,
+        Err(response) => return *response,
     };
-    let links = match links_res {
-        Ok(Ok(l)) => l,
-        Ok(Err(e)) => return members_error(e, &shell),
-        Err(_) => return members_error(AuthError::Unavailable, &shell),
+    let links = match links {
+        Ok(links) => links,
+        Err(e) => return members_error(e, &shell),
     };
-    let passkeys = match passkeys_res {
-        Ok(Ok(p)) => p,
-        Ok(Err(e)) => return members_error(e, &shell),
-        Err(_) => return members_error(AuthError::Unavailable, &shell),
+    let passkeys = match passkeys {
+        Ok(passkeys) => passkeys,
+        Err(e) => return members_error(e, &shell),
     };
 
-    let status_msg = q.done.as_deref().and_then(done_message).map(|msg| format!("<p role=\"status\">{}</p>", html_escape(msg))).unwrap_or_default();
+    let status_msg = done_html(q.done.as_deref());
 
     let id_e = html_escape(&user_id);
     let name_e = html_escape(&member.display_name);
     let email_e = html_escape(&member.email);
 
-    let share_section = match s.share_management.clone() {
-        None => "<section class=\"card\" aria-labelledby=\"h-share\"><h2 id=\"h-share\">Share</h2><p role=\"status\">Share sender management is not configured.</p></section>".to_owned(),
-        Some(share) => {
-            let uid = user_id.clone();
-            let session = Secret::from_string(token.clone());
-            match tokio::task::spawn_blocking(move || share.senders(session)).await {
-                Ok(Ok(senders)) => match senders.into_iter().find(|sender| sender.auth_user_id.as_deref() == Some(&uid)) {
-                    None => format!("<section class=\"card\" aria-labelledby=\"h-share\"><h2 id=\"h-share\">Share</h2><p>This member is not a Share sender.</p><p><a href=\"/app/admin/people/{id_e}/share/sender/confirm?action=add\">Add Share sender</a></p></section>"),
-                    Some(sender) if sender.disabled_at.is_some() => format!("<section class=\"card\" aria-labelledby=\"h-share\"><h2 id=\"h-share\">Share</h2><p>Share sender is <strong>Disabled</strong>.</p><p><a href=\"/app/admin/people/{id_e}/share/sender/confirm?action=enable&amp;sender_id={}\">Enable Share sender</a></p></section>", html_escape(&sender.sender_id)),
-                    Some(sender) => {
-                        let sender_id = html_escape(&sender.sender_id);
-                        let devices = match s.share_management.clone() {
-                            Some(share) => {
-                                let session = Secret::from_string(token.clone());
-                                match tokio::task::spawn_blocking(move || share.devices(session, &sender.sender_id)).await {
-                                Ok(Ok(devices)) => {
-                                    let rows = devices.into_iter().map(|device| {
-                                        let name = html_escape(&device.name);
-                                        if device.revoked_at.is_some() {
-                                            format!("<tr><td>{name}</td><td>Revoked</td><td></td></tr>")
-                                        } else {
-                                            format!("<tr><td>{name}</td><td>Active</td><td><a aria-label=\"Revoke active Share device {name}\" href=\"/app/admin/people/{id_e}/share/devices/{}/confirm\">Revoke</a></td></tr>", html_escape(&device.device_id))
-                                        }
-                                    }).collect::<String>();
-                                    if rows.is_empty() { "<p>No Share devices.</p>".to_owned() } else { format!("<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"h-share\" tabindex=\"0\"><table><thead><tr><th scope=\"col\">Device</th><th scope=\"col\">State</th><th scope=\"col\">Actions</th></tr></thead><tbody>{rows}</tbody></table></div>") }
-                                }
-                                _ => "<p role=\"status\">Share devices are unavailable.</p>".to_owned(),
-                                }
-                            }
-                            None => String::new(),
-                        };
-                        format!("<section class=\"card\" aria-labelledby=\"h-share\"><h2 id=\"h-share\">Share</h2><p>Share sender is <strong>Enabled</strong>.</p><p><a href=\"/app/admin/people/{id_e}/share/sender/confirm?action=disable&amp;sender_id={sender_id}\">Disable Share sender</a></p><p><a href=\"/app/admin/people/{id_e}/share/code/confirm?sender_id={sender_id}\">Issue enrolment code</a></p><h3>Share devices</h3>{devices}</section>")
-                    }
-                },
-                _ => "<section class=\"card\" aria-labelledby=\"h-share\"><h2 id=\"h-share\">Share</h2><p role=\"status\">Share sender management is unavailable. Auth member data remains available.</p></section>".to_owned(),
-            }
-        }
-    };
+    let share_section = share_section(s.share_management.clone(), &token, &user_id, &id_e).await;
 
-    // Role section. Removing admin goes through a confirm page; promoting stays direct.
-    let role_section = if member.is_admin {
+    let role_section = role_section(member.is_admin, &id_e, &name_e);
+    let invite_section = invite_section(&s, &token, &admin, &member, &id_e).await;
+
+    // State section.
+    let (state_label, state_action, state_confirm) =
+        if member.active { ("Active", "Disable member", "action=disable") } else { ("Disabled", "Re-enable member", "action=enable") };
+    let state_section = format!(
+        "<section class=\"card\" aria-labelledby=\"h-state\">\
+         <h2 id=\"h-state\">State</h2>\
+         <p>Current state: <strong>{state_label}</strong></p>\
+         <p><a href=\"/app/admin/people/{id_e}/state/confirm?{state_confirm}\">{state_action}</a></p>\
+         </section>"
+    );
+
+    let passkeys_section = passkeys_section(&passkeys, &id_e);
+
+    // Recovery section.
+    let recovery_section = format!(
+        "<section class=\"card\" aria-labelledby=\"h-recovery\">\
+         <h2 id=\"h-recovery\">Recovery</h2>\
+         <p>Issue a one-time recovery code for this member. Show the code to them once; it cannot be retrieved later.</p>\
+         <form method=\"post\" action=\"/app/admin/people/{id_e}/recovery\">\
+         <p>{issue_recovery_code}</p>\
+         </form>\
+         </section>",
+        issue_recovery_code = Button::soft("Issue recovery code").submit()
+    );
+
+    // Sign links section. Build a list of all members for the grant form.
+    // shortcut: we don't load the full member list here; grant uses a free-text ID field for now,
+    //   when it is acceptable to add a member select once member list is available on this page.
+    let links_section = format!(
+        "<section class=\"card\" aria-labelledby=\"h-links\">\
+         <h2 id=\"h-links\">Sign links</h2>\
+         <p>Members who may act for {name_e}.</p>\
+         {link_list}\
+         <form method=\"post\" action=\"/app/admin/people/{id_e}/links/grant\">\
+         {caller}\
+         <p>{grant_sign_link}</p>\
+         </form>\
+         </section>",
+        link_list = if links.is_empty() { empty("No sign links.") } else { link_table(LinkKind::Sign, &id_e, &links) },
+        caller = caller_field("grant-caller"),
+        grant_sign_link = Button::soft("Grant sign link").submit()
+    );
+
+    let draft_section = draft_section(draft_links, draft_enabled, &id_e, &name_e);
+
+    let body = format!(
+        "<h1>People: {name_e}</h1>\
+         <p class=\"muted\">{email_e}</p>\
+         {status_msg}\
+         <p><a href=\"/app/admin/people\">Back to People</a></p>\
+          {invite_section}{role_section}{state_section}{passkeys_section}{recovery_section}{links_section}{draft_section}{share_section}"
+    );
+    page(StatusCode::OK, &format!("People: {name_e}"), "/app/admin/people", &shell, &body)
+}
+
+/// Removing admin goes through a confirm page; promoting stays direct.
+fn role_section(is_admin: bool, id_e: &str, name_e: &str) -> String {
+    if is_admin {
         format!(
             "<section class=\"card\" aria-labelledby=\"h-role\">\
              <h2 id=\"h-role\">Role</h2>\
@@ -578,116 +810,132 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
              <form method=\"post\" action=\"/app/admin/people/{id_e}/role\">\
              <p>{name_e} is <strong>Staff</strong>.</p>\
              <input type=\"hidden\" name=\"is_admin\" value=\"1\">\
-             <p><button type=\"submit\">Make administrator</button></p>\
+             <p>{make_administrator}</p>\
              </form>\
-             </section>"
+             </section>",
+            make_administrator = Button::soft("Make administrator").submit()
         )
+    }
+}
+
+/// Removal goes through a confirm page.
+fn passkeys_section(passkeys: &[MemberPasskey], id_e: &str) -> String {
+    let list = if passkeys.is_empty() {
+        empty("No passkeys.")
+    } else {
+        let rows = passkeys.iter().map(|p| {
+            let rp_e = html_escape(&p.rp_id);
+            let pid_e = html_escape(&p.id);
+            let remove = format!(
+                "<a href=\"/app/admin/people/{id_e}/passkeys/{pid_e}/confirm\" class=\"row-action\" aria-label=\"Remove the passkey for {rp_e}\">Remove</a>"
+            );
+            vec![rp_e, remove]
+        });
+        table("h-passkeys", &[Column::Name("Relying party"), Column::Actions("Actions")], rows)
     };
+    format!("<section class=\"card\" aria-labelledby=\"h-passkeys\"><h2 id=\"h-passkeys\">Passkeys</h2>{list}</section>")
+}
 
-    // State section.
-    let (state_label, state_action, state_confirm) =
-        if member.active { ("Active", "disable", "action=disable") } else { ("Disabled", "re-enable", "action=enable") };
-    let state_section = format!(
-        "<section class=\"card\" aria-labelledby=\"h-state\">\
-         <h2 id=\"h-state\">State</h2>\
-         <p>Current state: <strong>{state_label}</strong></p>\
-         <p><a href=\"/app/admin/people/{id_e}/state/confirm?{state_confirm}\">Change to {state_action}</a></p>\
-         </section>"
-    );
+/// A failed Share read must not hide the rest of the member page.
+async fn share_section(share: Option<Arc<dyn ShareManagement>>, token: &str, user_id: &str, id_e: &str) -> String {
+    let content = match share {
+        None => Message::info("Share sender management is not configured.").to_string(),
+        Some(share) => match owned_sender(share.clone(), token, user_id, None).await {
+            Err(_) => Message::info("Share sender management is unavailable. Auth member data remains available.").to_string(),
+            Ok(None) => format!(
+                "<p>This member is not a Share sender.</p><p><a href=\"/app/admin/people/{id_e}/share/sender/confirm?action=add\">Add Share sender</a></p>"
+            ),
+            Ok(Some(sender)) if sender.disabled_at.is_some() => format!(
+                "<p>Share sender is <strong>Disabled</strong>.</p><p><a href=\"/app/admin/people/{id_e}/share/sender/confirm?action=enable&amp;sender_id={}\">Enable Share sender</a></p>",
+                html_escape(&sender.sender_id)
+            ),
+            Ok(Some(sender)) => {
+                let sender_id = html_escape(&sender.sender_id);
+                let session = Secret::from_string(token.to_owned());
+                let devices = match share_call(move || share.devices(session, &sender.sender_id)).await {
+                    Ok(devices) => share_device_table(&devices, id_e),
+                    Err(_) => Message::info("Share devices are unavailable.").to_string(),
+                };
+                format!(
+                    "<p>Share sender is <strong>Enabled</strong>.</p>\
+                     <p><a href=\"/app/admin/people/{id_e}/share/sender/confirm?action=disable&amp;sender_id={sender_id}\">Disable Share sender</a></p>\
+                     <p><a href=\"/app/admin/people/{id_e}/share/code/confirm?sender_id={sender_id}\">Issue enrolment code</a></p>\
+                     <h3>Share devices</h3>{devices}"
+                )
+            }
+        },
+    };
+    format!("<section class=\"card\" aria-labelledby=\"h-share\"><h2 id=\"h-share\">Share</h2>{content}</section>")
+}
 
-    // Passkeys section. Removal goes through a confirm page.
-    let mut passkey_rows = String::new();
-    for p in &passkeys {
-        let pid_e = html_escape(&p.id);
-        let rp_e = html_escape(&p.rp_id);
-        passkey_rows.push_str(&format!(
-            "<tr>\
-             <td>{rp_e}</td>\
-             <td><a href=\"/app/admin/people/{id_e}/passkeys/{pid_e}/confirm\">Remove</a></td>\
-             </tr>"
-        ));
+fn share_device_table(devices: &[ShareDevice], id_e: &str) -> String {
+    if devices.is_empty() {
+        return empty("No Share devices.");
     }
-    let passkeys_section = format!(
-        "<section class=\"card\" aria-labelledby=\"h-passkeys\">\
-         <h2 id=\"h-passkeys\">Passkeys</h2>\
-         {}\
-         </section>",
-        if passkeys.is_empty() {
-            "<p>No passkeys.</p>".to_owned()
+    let rows = devices.iter().map(|device| {
+        let name = html_escape(&device.name);
+        let (state, action) = if device.revoked_at.is_some() {
+            (state_html("Revoked", Icon::Cross, Tone::Plain), String::new())
         } else {
-            format!(
-                "<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"h-passkeys\" tabindex=\"0\"><table>\
-                 <thead><tr><th scope=\"col\">Relying party</th><th scope=\"col\">Actions</th></tr></thead>\
-                 <tbody>{passkey_rows}</tbody>\
-                 </table></div>"
-            )
+            let revoke = format!(
+                "<a aria-label=\"Revoke active Share device {name}\" class=\"row-action\" href=\"/app/admin/people/{id_e}/share/devices/{}/confirm\">Revoke</a>",
+                html_escape(&device.device_id)
+            );
+            (state_html("Active", Icon::Check, Tone::Good), revoke)
+        };
+        vec![name, state, action]
+    });
+    table("h-share", &[Column::Name("Device"), Column::State("State"), Column::Actions("Actions")], rows)
+}
+
+/// Empty when Draft is not enabled and there is no link to revoke. A failed read must not hide the rest of the member page.
+fn draft_section(links: Result<Vec<MemberLink>, AuthError>, draft_enabled: Option<bool>, id_e: &str, name_e: &str) -> String {
+    let content = match links {
+        Err(_) => Message::info("Draft access cannot be read. Try again later.").to_string(),
+        Ok(links) if links.is_empty() && draft_enabled == Some(false) => return String::new(),
+        Ok(links) => {
+            let list = if links.is_empty() { empty("No Draft access.") } else { link_table(LinkKind::Draft, id_e, &links) };
+            // The grant form opens the warning page; it changes nothing.
+            let grant = if draft_enabled == Some(true) {
+                format!(
+                    "<p>They must also have access to the Draft plugin.</p>\
+                     <form method=\"get\" action=\"/app/admin/people/{id_e}/draft-links/grant/confirm\">\
+                     {caller}\
+                     <p>{review_draft_access}</p>\
+                     </form>",
+                    caller = caller_field("draft-caller"),
+                    review_draft_access = Button::soft("Review Draft access").submit()
+                )
+            } else {
+                "<p>Draft is not enabled, or its status cannot be read. You can revoke access. You cannot grant new access here.</p>".to_owned()
+            };
+            format!("<p>Members who may open all of {name_e}’s client files in Draft.</p>{list}{grant}")
         }
-    );
+    };
+    format!("<section class=\"card\" aria-labelledby=\"h-draft-links\"><h2 id=\"h-draft-links\">Draft access</h2>{content}</section>")
+}
 
-    // Recovery section.
-    let recovery_section = format!(
-        "<section class=\"card\" aria-labelledby=\"h-recovery\">\
-         <h2 id=\"h-recovery\">Recovery</h2>\
-         <p>Issue a one-time recovery code for this member. Show the code to them once; it cannot be retrieved later.</p>\
-         <form method=\"post\" action=\"/app/admin/people/{id_e}/recovery\">\
-         <p><button type=\"submit\">Issue recovery code</button></p>\
-         </form>\
-         </section>"
-    );
+/// The ID of the member who gets the access.
+fn caller_field(id: &str) -> String {
+    field(
+        id,
+        "Caller member ID (32 hex chars)",
+        &format!("<input id=\"{id}\" name=\"caller_id\" type=\"text\" required maxlength=\"32\" pattern=\"[0-9a-f]{{32}}\" autocomplete=\"off\">"),
+        "",
+    )
+}
 
-    // Sign links section. Build a list of all members for the grant form.
-    // shortcut: we don't load the full member list here; grant uses a free-text ID field for now,
-    //   when it is acceptable to add a member select once member list is available on this page.
-    let mut link_rows = String::new();
-    for l in &links {
-        let caller_e = html_escape(&l.caller_id);
-        let lname_e = html_escape(&l.display_name);
-        let lemail_e = html_escape(&l.email);
-        link_rows.push_str(&format!(
-            "<tr>\
-             <td>{lname_e}</td>\
-             <td>{lemail_e}</td>\
-             <td>\
-             <a href=\"/app/admin/people/{id_e}/links/confirm?caller_id={caller_e}\">Revoke</a>\
-             </td>\
-             </tr>"
-        ));
-    }
-    let links_section = format!(
-        "<section class=\"card\" aria-labelledby=\"h-links\">\
-         <h2 id=\"h-links\">Sign links</h2>\
-         <p>Members who may act for {name_e}.</p>\
-         {link_list}\
-         <form method=\"post\" action=\"/app/admin/people/{id_e}/links/grant\">\
-         <p><label for=\"grant-caller\">Caller member ID (32 hex chars)</label><br>\
-         <input id=\"grant-caller\" name=\"caller_id\" type=\"text\" required maxlength=\"32\" pattern=\"[0-9a-f]{{32}}\" autocomplete=\"off\"></p>\
-         <p><button type=\"submit\">Grant sign link</button></p>\
-         </form>\
-         </section>",
-        link_list = if links.is_empty() {
-            "<p>No sign links.</p>".to_owned()
-        } else {
-            format!(
-                "<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"h-links\" tabindex=\"0\"><table>\
-                 <thead><tr>\
-                 <th scope=\"col\">Member</th>\
-                 <th scope=\"col\">Email</th>\
-                 <th scope=\"col\">Actions</th>\
-                 </tr></thead>\
-                 <tbody>{link_rows}</tbody>\
-                 </table></div>"
-            )
-        }
-    );
-
-    let body = format!(
-        "<h1>People: {name_e}</h1>\
-         <p class=\"muted\">{email_e}</p>\
-         {status_msg}\
-         <p><a href=\"/app/admin/people\">Back to People</a></p>\
-          {role_section}{state_section}{passkeys_section}{recovery_section}{links_section}{share_section}"
-    );
-    page(StatusCode::OK, &format!("People: {name_e}"), "/app/admin/people", &shell, &body)
+fn link_table(kind: LinkKind, id_e: &str, links: &[MemberLink]) -> String {
+    let path = kind.path();
+    let rows = links.iter().map(|l| {
+        let name = html_escape(&l.display_name);
+        let revoke = format!(
+            "<a href=\"/app/admin/people/{id_e}/{path}/confirm?caller_id={}\" class=\"row-action\" aria-label=\"Revoke the access of {name}\">Revoke</a>",
+            html_escape(&l.caller_id)
+        );
+        vec![name, html_escape(&l.email), revoke]
+    });
+    table(&format!("h-{path}"), &[Column::Name("Member"), Column::Detail("Email"), Column::Actions("Actions")], rows)
 }
 
 // ── Confirm pages (destructive actions) ──────────────────────────────────────
@@ -777,13 +1025,30 @@ pub async fn link_confirm(
     headers: HeaderMap,
     Query(q): Query<LinkConfirmQuery>,
 ) -> Response {
+    link_revoke_page(LinkKind::Sign, s, owner_id, headers, q).await
+}
+
+pub async fn draft_link_confirm(
+    State(s): State<AppState>,
+    Path(owner_id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<LinkConfirmQuery>,
+) -> Response {
+    link_revoke_page(LinkKind::Draft, s, owner_id, headers, q).await
+}
+
+async fn link_revoke_page(kind: LinkKind, s: AppState, owner_id: String, headers: HeaderMap, q: LinkConfirmQuery) -> Response {
+    let noun = match kind {
+        LinkKind::Sign => "sign link",
+        LinkKind::Draft => "Draft access",
+    };
     if !valid_id(&owner_id) || !valid_id(&q.caller_id) {
         return page(
             StatusCode::NOT_FOUND,
             "People",
             "admin",
             &Shell::guest(),
-            "<h1>Not found</h1><p>That sign link does not exist.</p><p><a href=\"/app/admin/people\">Back to People</a></p>",
+            &format!("<h1>Not found</h1><p>That {noun} does not exist.</p><p><a href=\"/app/admin/people\">Back to People</a></p>"),
         );
     }
     let token = match admin_gate(&s, &headers).await {
@@ -799,27 +1064,100 @@ pub async fn link_confirm(
         Ok(members) => members,
         Err(response) => return *response,
     };
-    let caller = match find_link(members, &token, &owner_id, &q.caller_id).await {
+    let caller = match find_link(kind, &members, &token, &owner_id, &q.caller_id).await {
         Ok(Some(link)) => link,
         Ok(None) => return members_error(AuthError::NotFound, &shell),
         Err(error) => return members_error(error, &shell),
     };
-    let Some(confirm) = mint_confirm("link", &owner_id, &q.caller_id, &token) else {
+    let Some(confirm) = mint_confirm(kind.revoke_action(), &owner_id, &q.caller_id, &token) else {
         return members_error(AuthError::Unavailable, &shell);
     };
     let owner_e = html_escape(&owner.display_name);
     let id_e = html_escape(&owner_id);
     let caller_e = html_escape(&q.caller_id);
     let fields = format!("<input type=\"hidden\" name=\"caller_id\" value=\"{caller_e}\">");
-    let form =
-        confirm_form(&format!("/app/admin/people/{id_e}/links/revoke"), &fields, &confirm, "Revoke sign link", &format!("/app/admin/people/{id_e}"));
+    let form = confirm_form(
+        &format!("/app/admin/people/{id_e}/{}/revoke", kind.path()),
+        &fields,
+        &confirm,
+        &format!("Revoke {noun}"),
+        &format!("/app/admin/people/{id_e}"),
+    );
+    let effect = match kind {
+        LinkKind::Sign => format!("This member can no longer act for {owner_e}."),
+        LinkKind::Draft => format!("This member can no longer open {owner_e}’s client files in Draft."),
+    };
     let body = format!(
-        "<h1>Confirm revoke sign link</h1>{}<p>Caller: <strong>{}</strong> ({})</p><p>State: <strong>Active → Revoked</strong></p><p>This member can no longer act for {owner_e}.</p>{form}",
+        "<h1>Confirm revoke {noun}</h1>{}<p>Caller: <strong>{}</strong> ({})</p><p>State: <strong>Active → Revoked</strong></p><p>{effect}</p>{form}",
         member_identity("Owner", &owner),
         html_escape(&caller.display_name),
         html_escape(&caller.email)
     );
     page(StatusCode::OK, "Confirm", "/app/admin/people", &shell, &body)
+}
+
+/// The all-client-files warning. It changes nothing; only its form can grant Draft access.
+pub async fn draft_grant_confirm(
+    State(s): State<AppState>,
+    Path(owner_id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<LinkConfirmQuery>,
+) -> Response {
+    if !valid_id(&owner_id) || !valid_id(&q.caller_id) {
+        return missing_member(&Shell::guest());
+    }
+    let token = match admin_gate(&s, &headers).await {
+        Ok((token, _)) => token,
+        Err(response) => return *response,
+    };
+    let shell = admin_shell(&s).await;
+    let owner = match load_member(&s, &shell, &token, &owner_id).await {
+        Ok(member) => member,
+        Err(response) => return *response,
+    };
+    let caller = match load_member(&s, &shell, &token, &q.caller_id).await {
+        Ok(member) => member,
+        Err(response) => return *response,
+    };
+    let id_e = html_escape(&owner_id);
+    let refusal = if owner_id == q.caller_id {
+        Some("You cannot give members Draft access to themselves.")
+    } else if !owner.active || !caller.active {
+        Some("Both members must be active.")
+    } else {
+        None
+    };
+    if let Some(refusal) = refusal {
+        let body = format!(
+            "<h1>Cannot grant Draft access</h1>{message}<p><a href=\"/app/admin/people/{id_e}\">Back to {}</a></p>",
+            html_escape(&owner.display_name),
+            message = Message::warn(refusal)
+        );
+        return page(StatusCode::BAD_REQUEST, "People", "admin", &shell, &body);
+    }
+    let Some(confirm) = mint_confirm(DRAFT_GRANT, &owner_id, &q.caller_id, &token) else {
+        return members_error(AuthError::Unavailable, &shell);
+    };
+    let owner_e = html_escape(&owner.display_name);
+    let caller_e = html_escape(&caller.display_name);
+    let fields = format!("<input type=\"hidden\" name=\"caller_id\" value=\"{}\">", html_escape(&q.caller_id));
+    let form = confirm_form(
+        &format!("/app/admin/people/{id_e}/draft-links/grant"),
+        &fields,
+        &confirm,
+        "Grant Draft access",
+        &format!("/app/admin/people/{id_e}"),
+    );
+    let body = format!(
+        "<h1>Confirm Draft access</h1>{}{}\
+         <p><strong>If you confirm, {caller_e} can open, change and delete all of {owner_e}’s client files in Draft, now and later.</strong></p>\
+         <p>{caller_e} must also have access to the Draft plugin.</p>\
+         <p>This includes files that {owner_e} adds in the future. You cannot limit this access to one client or one matter.</p>\
+         <p>Access continues until you revoke it. It stops while either member is disabled, and returns when that member is enabled again.</p>{form}",
+        member_identity("Owner", &owner),
+        member_identity("Caller", &caller)
+    );
+    page(StatusCode::OK, "Confirm", "admin", &shell, &body)
 }
 
 // ── POST /app/admin/people/{id}/role ─────────────────────────────────────────
@@ -834,13 +1172,10 @@ pub async fn set_role(State(s): State<AppState>, Path(user_id): Path<String>, he
     if !valid_id(&user_id) {
         return missing_member(&Shell::guest());
     }
-    let token = match admin_gate(&s, &headers).await {
-        Ok((token, _)) => token,
+    let token = match admin_post(&s, &headers).await {
+        Ok(token) => token,
         Err(response) => return *response,
     };
-    if !origin_ok(&headers, &s.expected_hostname) {
-        return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
-    }
     let shell = admin_shell(&s).await;
     let is_admin = match form.is_admin.as_str() {
         "1" => true,
@@ -863,11 +1198,7 @@ pub async fn set_role(State(s): State<AppState>, Path(user_id): Path<String>, he
     };
     let session = Secret::from_string(token);
     let uid = user_id.clone();
-    match tokio::task::spawn_blocking(move || members.set_admin(&session, &uid, is_admin)).await {
-        Ok(Ok(())) => redirect(&format!("/app/admin/people/{}?done=role_saved", html_escape(&user_id))),
-        Ok(Err(error)) => members_error(error, &shell),
-        Err(_) => members_error(AuthError::Unavailable, &shell),
-    }
+    changed(auth_call(move || members.set_admin(&session, &uid, is_admin)).await, &user_id, "role_saved", &shell)
 }
 
 // ── POST /app/admin/people/{id}/state ────────────────────────────────────────
@@ -882,13 +1213,10 @@ pub async fn set_state(State(s): State<AppState>, Path(user_id): Path<String>, h
     if !valid_id(&user_id) {
         return missing_member(&Shell::guest());
     }
-    let token = match admin_gate(&s, &headers).await {
-        Ok((token, _)) => token,
+    let token = match admin_post(&s, &headers).await {
+        Ok(token) => token,
         Err(response) => return *response,
     };
-    if !origin_ok(&headers, &s.expected_hostname) {
-        return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
-    }
     let shell = admin_shell(&s).await;
     let active = match form.action.as_str() {
         "enable" => true,
@@ -909,11 +1237,7 @@ pub async fn set_state(State(s): State<AppState>, Path(user_id): Path<String>, h
     };
     let session = Secret::from_string(token);
     let uid = user_id.clone();
-    match tokio::task::spawn_blocking(move || members.set_active(&session, &uid, active)).await {
-        Ok(Ok(())) => redirect(&format!("/app/admin/people/{}?done=state_saved", html_escape(&user_id))),
-        Ok(Err(error)) => members_error(error, &shell),
-        Err(_) => members_error(AuthError::Unavailable, &shell),
-    }
+    changed(auth_call(move || members.set_active(&session, &uid, active)).await, &user_id, "state_saved", &shell)
 }
 
 #[derive(Deserialize)]
@@ -940,7 +1264,7 @@ pub async fn passkey_confirm(State(s): State<AppState>, Path((user_id, passkey_i
         Ok(members) => members,
         Err(response) => return *response,
     };
-    let passkey = match find_passkey(members, &token, &user_id, &passkey_id).await {
+    let passkey = match find_passkey(&members, &token, &user_id, &passkey_id).await {
         Ok(Some(passkey)) => passkey,
         Ok(None) => return members_error(AuthError::NotFound, &shell),
         Err(error) => return members_error(error, &shell),
@@ -974,13 +1298,10 @@ pub async fn remove_passkey(
     if !valid_id(&user_id) || !valid_id(&passkey_id) {
         return missing_member(&Shell::guest());
     }
-    let token = match admin_gate(&s, &headers).await {
-        Ok((token, _)) => token,
+    let token = match admin_post(&s, &headers).await {
+        Ok(token) => token,
         Err(response) => return *response,
     };
-    if !origin_ok(&headers, &s.expected_hostname) {
-        return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
-    }
     let shell = admin_shell(&s).await;
     if !form.confirm.as_deref().is_some_and(|confirm| spend_confirm(confirm, "passkey", &user_id, &passkey_id, &token)) {
         return confirm_refused(&shell);
@@ -989,76 +1310,36 @@ pub async fn remove_passkey(
         Ok(members) => members,
         Err(response) => return *response,
     };
-    match find_passkey(members.clone(), &token, &user_id, &passkey_id).await {
+    match find_passkey(&members, &token, &user_id, &passkey_id).await {
         Ok(Some(_)) => {}
         Ok(None) => return confirm_refused(&shell),
         Err(error) => return members_error(error, &shell),
     }
     let session = Secret::from_string(token);
     let uid = user_id.clone();
-    match tokio::task::spawn_blocking(move || members.remove_passkey(&session, &passkey_id)).await {
-        Ok(Ok(())) => redirect(&format!("/app/admin/people/{}?done=passkey_removed", html_escape(&uid))),
-        Ok(Err(error)) => members_error(error, &shell),
-        Err(_) => members_error(AuthError::Unavailable, &shell),
-    }
+    changed(auth_call(move || members.remove_passkey(&session, &passkey_id)).await, &uid, "passkey_removed", &shell)
 }
 
 // ── POST /app/admin/people/{id}/recovery ────────────────────────────────────
 
 pub async fn recovery(State(s): State<AppState>, Path(user_id): Path<String>, headers: HeaderMap) -> Response {
     if !valid_id(&user_id) {
-        return page(
-            StatusCode::NOT_FOUND,
-            "People",
-            "admin",
-            &Shell::guest(),
-            "<h1>Not found</h1><p>That member does not exist.</p>\
-             <p><a href=\"/app/admin/people\">Back to People</a></p>",
-        );
+        return missing_member(&Shell::guest());
     }
-    let token = match admin_gate(&s, &headers).await {
-        Ok((t, _)) => t,
-        Err(r) => return *r,
+    let token = match admin_post(&s, &headers).await {
+        Ok(token) => token,
+        Err(response) => return *response,
     };
-    if !origin_ok(&headers, &s.expected_hostname) {
-        return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
-    }
     let shell = admin_shell(&s).await;
     let m = match members_or_503(&s, &shell) {
         Ok(m) => m,
         Err(r) => return *r,
     };
     let session = Secret::from_string(token);
-    let result = tokio::task::spawn_blocking(move || m.recovery(&session, &user_id)).await;
-    let code = match result {
-        Ok(Ok(c)) => c,
-        Ok(Err(e)) => return members_error(e, &shell),
-        Err(_) => return members_error(AuthError::Unavailable, &shell),
-    };
-    // 200, never redirect: code must be shown ONCE and never logged or cached.
-    let code_e = html_escape(code.expose());
-    let body = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>Recovery code — Linchpin</title><link rel=\"stylesheet\" href=\"/app/shell.css\"></head>\
-         <body><main>\
-         <h1>Recovery code</h1>\
-         <p role=\"status\">Show this code to the member once. It cannot be retrieved later.</p>\
-         <p><code>{code_e}</code></p>\
-         <p><a href=\"/app/admin/people\">Back to People</a></p>\
-         </main></body></html>"
-    );
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-store"),
-            (header::CONTENT_SECURITY_POLICY, super::CSP),
-            (super::NOSNIFF, "nosniff"),
-        ],
-        body,
-    )
-        .into_response()
+    match auth_call(move || m.recovery(&session, &user_id)).await {
+        Ok(code) => one_time_code_page("Recovery code", code.expose(), "/app/admin/people"),
+        Err(e) => members_error(e, &shell),
+    }
 }
 
 #[derive(Deserialize)]
@@ -1072,13 +1353,10 @@ pub async fn share_sender(State(s): State<AppState>, Path(user_id): Path<String>
     if !valid_id(&user_id) {
         return missing_member(&Shell::guest());
     }
-    let token = match admin_gate(&s, &headers).await {
-        Ok((token, _)) => token,
+    let token = match admin_post(&s, &headers).await {
+        Ok(token) => token,
         Err(response) => return *response,
     };
-    if !origin_ok(&headers, &s.expected_hostname) {
-        return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
-    }
     let shell = admin_shell(&s).await;
     let Some(share) = s.share_management.clone() else { return share_error(ShareManagementError::Unavailable, &shell) };
     let member = match load_member(&s, &shell, &token, &user_id).await {
@@ -1119,7 +1397,7 @@ pub async fn share_sender(State(s): State<AppState>, Path(user_id): Path<String>
     };
     let share_user_id = user_id.clone();
     let name = member.display_name;
-    let result = tokio::task::spawn_blocking(move || match current {
+    let result = share_call(move || match current {
         "add_absent" | "add_disabled" => match share.add_sender(Secret::from_string(token.clone()), &share_user_id, &name) {
             Ok(ShareAdd::Created) => Ok(()),
             Ok(ShareAdd::Disabled(sender_id)) => share.enable_sender(Secret::from_string(token), &sender_id),
@@ -1128,10 +1406,9 @@ pub async fn share_sender(State(s): State<AppState>, Path(user_id): Path<String>
         "enable" => share.enable_sender(Secret::from_string(token), &target),
         _ => share.disable_sender(Secret::from_string(token), &target),
     })
-    .await
-    .unwrap_or(Err(ShareManagementError::Unavailable));
+    .await;
     match result {
-        Ok(()) => redirect(&format!("/app/admin/people/{}?done=share_sender_saved", html_escape(&user_id))),
+        Ok(()) => redirect(&member_done(&user_id, "share_sender_saved")),
         Err(error) => share_error(error, &shell),
     }
 }
@@ -1243,8 +1520,9 @@ pub async fn share_code_confirm(
         "admin",
         &shell,
         &format!(
-            "<h1>Confirm Share enrolment code</h1><p>This issues a new code. Show it to the member once; it cannot be retrieved later.</p><form method=\"post\" action=\"/app/admin/people/{user_e}/share/code\"><input type=\"hidden\" name=\"sender_id\" value=\"{sender_e}\"><input type=\"hidden\" name=\"confirm\" value=\"{}\"><p><button type=\"submit\">Issue enrolment code</button> <a href=\"/app/admin/people/{user_e}\">Cancel</a></p></form>",
-            html_escape(&confirm)
+            "<h1>Confirm Share enrolment code</h1><p>This issues a new code. Show it to the member once; it cannot be retrieved later.</p><form method=\"post\" action=\"/app/admin/people/{user_e}/share/code\"><input type=\"hidden\" name=\"sender_id\" value=\"{sender_e}\"><input type=\"hidden\" name=\"confirm\" value=\"{}\"><p>{issue_enrolment_code} <a href=\"/app/admin/people/{user_e}\">Cancel</a></p></form>",
+            html_escape(&confirm),
+            issue_enrolment_code = Button::main("Issue enrolment code").submit()
         ),
     )
 }
@@ -1253,57 +1531,25 @@ pub async fn share_code(State(s): State<AppState>, Path(user_id): Path<String>, 
     if !valid_id(&user_id) || !valid_share_id(&form.sender_id, "snd_") {
         return missing_member(&Shell::guest());
     }
-    let token = match admin_gate(&s, &headers).await {
-        Ok((token, _)) => token,
+    let token = match admin_post(&s, &headers).await {
+        Ok(token) => token,
         Err(response) => return *response,
     };
-    if !origin_ok(&headers, &s.expected_hostname) {
-        return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
-    }
     let shell = admin_shell(&s).await;
     let Some(share) = s.share_management.clone() else { return share_error(ShareManagementError::Unavailable, &shell) };
-    let sender_id = form.sender_id.clone();
-    let check_user = user_id.clone();
-    let check_share = share.clone();
-    let check_token = token.clone();
-    match tokio::task::spawn_blocking(move || {
-        check_share
-            .senders(Secret::from_string(check_token))
-            .map(|senders| senders.into_iter().any(|sender| sender.sender_id == sender_id && sender.auth_user_id.as_deref() == Some(&check_user)))
-    })
-    .await
-    {
-        Ok(Ok(true)) => {}
-        Ok(Ok(false)) => return share_error(ShareManagementError::NotFound, &shell),
-        Ok(Err(error)) => return share_error(error, &shell),
-        Err(_) => return share_error(ShareManagementError::Unavailable, &shell),
+    match owned_sender(share.clone(), &token, &user_id, Some(&form.sender_id)).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return share_error(ShareManagementError::NotFound, &shell),
+        Err(error) => return share_error(error, &shell),
     }
     if !form.confirm.as_deref().is_some_and(|c| spend_confirm(c, "code", &user_id, &form.sender_id, &token)) {
         return confirm_refused(&shell);
     }
     let sender = form.sender_id;
-    let result = tokio::task::spawn_blocking(move || share.enrolment_code(Secret::from_string(token), &sender)).await;
-    let code = match result {
-        Ok(Ok(code)) => code,
-        Ok(Err(error)) => return share_error(error, &shell),
-        Err(_) => return share_error(ShareManagementError::Unavailable, &shell),
-    };
-    let body = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Share enrolment code — Linchpin</title><link rel=\"stylesheet\" href=\"/app/shell.css\"></head><body><main><h1>Share enrolment code</h1><p role=\"status\">Show this code to the member once. It cannot be retrieved later.</p><p><code>{}</code></p><p><a href=\"/app/admin/people/{}\">Back to People</a></p></main></body></html>",
-        html_escape(&code.code),
-        html_escape(&user_id)
-    );
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-store"),
-            (header::CONTENT_SECURITY_POLICY, super::CSP),
-            (super::NOSNIFF, "nosniff"),
-        ],
-        body,
-    )
-        .into_response()
+    match share_call(move || share.enrolment_code(Secret::from_string(token), &sender)).await {
+        Ok(code) => one_time_code_page("Share enrolment code", &code.code, &format!("/app/admin/people/{}", html_escape(&user_id))),
+        Err(error) => share_error(error, &shell),
+    }
 }
 
 #[derive(Deserialize)]
@@ -1360,13 +1606,10 @@ pub async fn revoke_share_device(
     if !valid_id(&user_id) || !valid_share_id(&device_id, "dev_") {
         return missing_member(&Shell::guest());
     }
-    let token = match admin_gate(&s, &headers).await {
-        Ok((token, _)) => token,
+    let token = match admin_post(&s, &headers).await {
+        Ok(token) => token,
         Err(response) => return *response,
     };
-    if !origin_ok(&headers, &s.expected_hostname) {
-        return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
-    }
     let shell = admin_shell(&s).await;
     let Some(share) = s.share_management.clone() else {
         return share_error(ShareManagementError::Unavailable, &shell);
@@ -1382,10 +1625,9 @@ pub async fn revoke_share_device(
     if device.revoked_at.is_some() {
         return confirm_refused(&shell);
     }
-    match tokio::task::spawn_blocking(move || share.revoke_device(Secret::from_string(token), &device_id)).await {
-        Ok(Ok(())) => redirect(&format!("/app/admin/people/{}?done=share_device_revoked", html_escape(&user_id))),
-        Ok(Err(error)) => share_error(error, &shell),
-        Err(_) => share_error(ShareManagementError::Unavailable, &shell),
+    match share_call(move || share.revoke_device(Secret::from_string(token), &device_id)).await {
+        Ok(()) => redirect(&member_done(&user_id, "share_device_revoked")),
+        Err(error) => share_error(error, &shell),
     }
 }
 
@@ -1408,22 +1650,12 @@ pub struct GrantForm {
 
 pub async fn grant_link(State(s): State<AppState>, Path(owner_id): Path<String>, headers: HeaderMap, Form(form): Form<GrantForm>) -> Response {
     if !valid_id(&owner_id) || !valid_id(&form.caller_id) {
-        return page(
-            StatusCode::NOT_FOUND,
-            "People",
-            "admin",
-            &Shell::guest(),
-            "<h1>Not found</h1><p>That member does not exist.</p>\
-             <p><a href=\"/app/admin/people\">Back to People</a></p>",
-        );
+        return missing_member(&Shell::guest());
     }
-    let token = match admin_gate(&s, &headers).await {
-        Ok((t, _)) => t,
-        Err(r) => return *r,
+    let token = match admin_post(&s, &headers).await {
+        Ok(token) => token,
+        Err(response) => return *response,
     };
-    if !origin_ok(&headers, &s.expected_hostname) {
-        return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
-    }
     let shell = admin_shell(&s).await;
     let m = match members_or_503(&s, &shell) {
         Ok(m) => m,
@@ -1432,14 +1664,45 @@ pub async fn grant_link(State(s): State<AppState>, Path(owner_id): Path<String>,
     let session = Secret::from_string(token);
     let caller = form.caller_id.clone();
     let oid = owner_id.clone();
-    match tokio::task::spawn_blocking(move || m.grant_link(&session, &caller, &oid)).await {
-        Ok(Ok(())) => redirect(&format!("/app/admin/people/{}?done=link_granted", html_escape(&owner_id))),
-        Ok(Err(e)) => members_error(e, &shell),
-        Err(_) => members_error(AuthError::Unavailable, &shell),
-    }
+    changed(auth_call(move || m.grant_link(&session, &caller, &oid)).await, &owner_id, "link_granted", &shell)
 }
 
-// ── POST /app/admin/people/{id}/links/revoke ─────────────────────────────────
+// ── POST /app/admin/people/{id}/draft-links/grant ────────────────────────────
+
+#[derive(Deserialize)]
+pub struct DraftGrantForm {
+    caller_id: String,
+    confirm: Option<String>,
+}
+
+/// Grants only with the token of the warning page, because the Auth call sends the acknowledgement.
+pub async fn grant_draft_link(
+    State(s): State<AppState>,
+    Path(owner_id): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<DraftGrantForm>,
+) -> Response {
+    if !valid_id(&owner_id) || !valid_id(&form.caller_id) {
+        return missing_member(&Shell::guest());
+    }
+    let token = match admin_post(&s, &headers).await {
+        Ok(token) => token,
+        Err(response) => return *response,
+    };
+    let shell = admin_shell(&s).await;
+    if !form.confirm.as_deref().is_some_and(|confirm| spend_confirm(confirm, DRAFT_GRANT, &owner_id, &form.caller_id, &token)) {
+        return confirm_refused(&shell);
+    }
+    let members = match members_or_503(&s, &shell) {
+        Ok(members) => members,
+        Err(response) => return *response,
+    };
+    let session = Secret::from_string(token);
+    let oid = owner_id.clone();
+    changed(auth_call(move || members.grant_draft_link(&session, &form.caller_id, &oid)).await, &owner_id, "draft_link_granted", &shell)
+}
+
+// ── POST /app/admin/people/{id}/links/revoke and draft-links/revoke ──────────
 
 #[derive(Deserialize)]
 pub struct RevokeLinkForm {
@@ -1448,25 +1711,35 @@ pub struct RevokeLinkForm {
 }
 
 pub async fn revoke_link(State(s): State<AppState>, Path(owner_id): Path<String>, headers: HeaderMap, Form(form): Form<RevokeLinkForm>) -> Response {
+    revoke_kind(LinkKind::Sign, s, owner_id, headers, form).await
+}
+
+pub async fn revoke_draft_link(
+    State(s): State<AppState>,
+    Path(owner_id): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<RevokeLinkForm>,
+) -> Response {
+    revoke_kind(LinkKind::Draft, s, owner_id, headers, form).await
+}
+
+async fn revoke_kind(kind: LinkKind, s: AppState, owner_id: String, headers: HeaderMap, form: RevokeLinkForm) -> Response {
     if !valid_id(&owner_id) || !valid_id(&form.caller_id) {
         return missing_member(&Shell::guest());
     }
-    let token = match admin_gate(&s, &headers).await {
-        Ok((token, _)) => token,
+    let token = match admin_post(&s, &headers).await {
+        Ok(token) => token,
         Err(response) => return *response,
     };
-    if !origin_ok(&headers, &s.expected_hostname) {
-        return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
-    }
     let shell = admin_shell(&s).await;
-    if !form.confirm.as_deref().is_some_and(|confirm| spend_confirm(confirm, "link", &owner_id, &form.caller_id, &token)) {
+    if !form.confirm.as_deref().is_some_and(|confirm| spend_confirm(confirm, kind.revoke_action(), &owner_id, &form.caller_id, &token)) {
         return confirm_refused(&shell);
     }
     let members = match members_or_503(&s, &shell) {
         Ok(members) => members,
         Err(response) => return *response,
     };
-    match find_link(members.clone(), &token, &owner_id, &form.caller_id).await {
+    match find_link(kind, &members, &token, &owner_id, &form.caller_id).await {
         Ok(Some(_)) => {}
         Ok(None) => return confirm_refused(&shell),
         Err(error) => return members_error(error, &shell),
@@ -1474,17 +1747,18 @@ pub async fn revoke_link(State(s): State<AppState>, Path(owner_id): Path<String>
     let session = Secret::from_string(token);
     let caller = form.caller_id.clone();
     let oid = owner_id.clone();
-    match tokio::task::spawn_blocking(move || members.revoke_link(&session, &caller, &oid)).await {
-        Ok(Ok(())) => redirect(&format!("/app/admin/people/{}?done=link_revoked", html_escape(&owner_id))),
-        Ok(Err(error)) => members_error(error, &shell),
-        Err(_) => members_error(AuthError::Unavailable, &shell),
-    }
+    let done = match kind {
+        LinkKind::Sign => "link_revoked",
+        LinkKind::Draft => "draft_link_revoked",
+    };
+    changed(auth_call(move || kind.revoke(&*members, &session, &caller, &oid)).await, &owner_id, done, &shell)
 }
 
 /// Attach all People routes. Called from `router::routes`.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/app/admin/people", get(list))
+        .route("/app/admin/people/{user_id}/invite", post(send_invite).layer(DefaultBodyLimit::max(1024)))
         .route("/app/admin/people/add", post(add).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/people/policy/confirm", get(policy_confirm))
         .route("/app/admin/people/policy", post(set_policy).layer(DefaultBodyLimit::max(4096)))
@@ -1495,7 +1769,7 @@ pub fn routes() -> Router<AppState> {
         .route("/app/admin/people/{user_id}/role/confirm", get(role_confirm))
         .route("/app/admin/people/{user_id}/links/confirm", get(link_confirm))
         .route("/app/admin/people/{user_id}/passkeys/{passkey_id}/confirm", get(passkey_confirm))
-        .route("/app/admin/people/{user_id}/passkeys/{passkey_id}/remove", post(remove_passkey))
+        .route("/app/admin/people/{user_id}/passkeys/{passkey_id}/remove", post(remove_passkey).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/people/{user_id}/recovery", post(recovery))
         .route("/app/admin/people/{user_id}/share/sender", post(share_sender).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/people/{user_id}/share/sender/confirm", get(share_sender_confirm))
@@ -1505,6 +1779,10 @@ pub fn routes() -> Router<AppState> {
         .route("/app/admin/people/{user_id}/share/devices/{device_id}/revoke", post(revoke_share_device).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/people/{user_id}/links/grant", post(grant_link).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/people/{user_id}/links/revoke", post(revoke_link).layer(DefaultBodyLimit::max(4096)))
+        .route("/app/admin/people/{user_id}/draft-links/confirm", get(draft_link_confirm))
+        .route("/app/admin/people/{user_id}/draft-links/grant/confirm", get(draft_grant_confirm))
+        .route("/app/admin/people/{user_id}/draft-links/grant", post(grant_draft_link).layer(DefaultBodyLimit::max(4096)))
+        .route("/app/admin/people/{user_id}/draft-links/revoke", post(revoke_draft_link).layer(DefaultBodyLimit::max(4096)))
 }
 
 #[cfg(test)]

@@ -10,27 +10,31 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use linchpin_auth_server::{mail::FakeSink, router, store::passkey::StartedCeremony};
+use linchpin_auth_server::{
+    mail::{FakeSink, FirmMail, MailSource, MailTransport},
+    router,
+    store::{notice::NoticeWorker, passkey::StartedCeremony},
+};
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, SocketAddr};
 use std::process::Command;
 use tower::ServiceExt;
 use webauthn_rs::prelude::{Url, Webauthn, WebauthnBuilder};
 
-const ORIGIN: &str = "https://auth.example.invalid";
-const RP_ID: &str = "example.invalid";
-const PEER: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(10, 9, 0, 1));
+pub(super) const ORIGIN: &str = "https://auth.example.invalid";
+pub(super) const RP_ID: &str = "example.invalid";
+pub(super) const PEER: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(10, 9, 0, 1));
 const LINK_LIFETIME: i64 = 900;
 
-struct Setup {
+pub(super) struct Setup {
     _dir: tempfile::TempDir,
-    data: PathBuf,
-    clock: Arc<ManualClock>,
-    store: Store,
-    admin: String,
+    pub(super) data: PathBuf,
+    pub(super) clock: Arc<ManualClock>,
+    pub(super) store: Store,
+    pub(super) admin: String,
 }
 
-fn setup() -> Setup {
+pub(super) fn setup() -> Setup {
     let dir = temp_root();
     let data = dir.path().join("data");
     let clock = Arc::new(ManualClock::new(T0));
@@ -39,19 +43,26 @@ fn setup() -> Setup {
     Setup { _dir: dir, data, clock, store, admin }
 }
 
-fn webauthn() -> Webauthn {
+pub(super) fn webauthn() -> Webauthn {
     WebauthnBuilder::new(RP_ID, &Url::parse(ORIGIN).unwrap()).unwrap().build().unwrap()
 }
 
-fn count(data: &Path, sql: &str) -> i64 {
+pub(super) fn count(data: &Path, sql: &str) -> i64 {
     rusqlite::Connection::open(data.join("auth.db")).unwrap().query_row(sql, [], |row| row.get(0)).unwrap()
 }
 
 /// What a browser returns from `navigator.credentials.create` for `options`.
 fn credential(options: &serde_json::Value, id: u8) -> String {
+    let unhex = |text: &str| (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect::<Vec<_>>();
+    let x = unhex("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296");
+    let y = unhex("4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5");
+    credential_for(options, id, &x, &y)
+}
+
+/// The same for the public key at `x` and `y`.
+pub(super) fn credential_for(options: &serde_json::Value, id: u8, x: &[u8], y: &[u8]) -> String {
     let challenge = options["publicKey"]["challenge"].as_str().unwrap();
     let client = serde_json::json!({ "type": "webauthn.create", "challenge": challenge, "origin": ORIGIN, "crossOrigin": false }).to_string();
-    let unhex = |text: &str| (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect::<Vec<_>>();
     let credential_id = [id; 16];
     let mut auth_data = Sha256::digest(RP_ID.as_bytes()).to_vec();
     auth_data.push(0x45); // user present, user verified, attested credential data
@@ -60,9 +71,9 @@ fn credential(options: &serde_json::Value, id: u8) -> String {
     auth_data.extend(credential_id);
     // COSE_Key: EC2, ES256, P-256, x, y.
     auth_data.extend([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20]);
-    auth_data.extend(unhex("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"));
+    auth_data.extend(x);
     auth_data.extend([0x22, 0x58, 0x20]);
-    auth_data.extend(unhex("4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"));
+    auth_data.extend(y);
     // {"fmt": "none", "attStmt": {}, "authData": bytes}
     let mut attestation = b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData\x58".to_vec();
     attestation.push(u8::try_from(auth_data.len()).unwrap());
@@ -262,18 +273,22 @@ fn app(email_off: bool) -> (Router, Router, Arc<FakeSink>, String, Setup) {
     let token = s.store.create_bootstrap_link().unwrap().to_string();
     let served = Store::open(&s.data, s.clock.clone()).unwrap();
     let sink = Arc::new(FakeSink::new());
-    let browser = router::Browser::new(served, ORIGIN.into(), RP_ID.into(), sink.clone()).unwrap().with_email_off(email_off);
+    let off = || Arc::new(FirmMail::auth(MailSource::Fixed(serde_json::from_str("\"disabled\"").unwrap())));
+    let transport: Arc<dyn MailTransport> = if email_off { off() } else { sink.clone() };
+    let browser = router::Browser::new(served, ORIGIN.into(), RP_ID.into(), transport).unwrap();
     (router::staff_routes(browser.clone()), router::routes(browser), sink, token, s)
 }
 
-struct Reply {
-    status: StatusCode,
-    cookies: Vec<String>,
-    csrf: Option<String>,
-    body: String,
+pub(super) struct Reply {
+    pub(super) status: StatusCode,
+    pub(super) cookies: Vec<String>,
+    pub(super) csrf: Option<String>,
+    /// The header that tells the application page about a notice that did not go out.
+    pub(super) notice_failed: bool,
+    pub(super) body: String,
 }
 
-async fn send(router: &Router, method: &str, path: &str, headers: &[(&str, &str)], body: String) -> Reply {
+pub(super) async fn send(router: &Router, method: &str, path: &str, headers: &[(&str, &str)], body: String) -> Reply {
     let mut request = Request::builder().method(method).uri(path).header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
     for (name, value) in headers {
         request = request.header(*name, *value);
@@ -285,13 +300,15 @@ async fn send(router: &Router, method: &str, path: &str, headers: &[(&str, &str)
         response.headers().get_all(header::SET_COOKIE).iter().map(|value| value.to_str().unwrap().split(';').next().unwrap().to_owned()).collect();
     let csrf = response.headers().get("x-csrf-token").map(|value| value.to_str().unwrap().to_owned());
     let status = response.status();
+    let notice_failed = response.headers().get("x-linchpin-notice").is_some_and(|value| value == "failed");
     let body = String::from_utf8(to_bytes(response.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
-    Reply { status, cookies, csrf, body }
+    Reply { status, cookies, csrf, notice_failed, body }
 }
 
 /// Opens the page: the pre-auth cookie and the form proof bound to it.
 async fn open(router: &Router) -> (String, String, String) {
     let page = send(router, "GET", "/bootstrap", &[], String::new()).await;
+    assert!(page.body.contains("data-redirect=\"/app/admin/onboarding\""), "the first administrator starts at the setup checklist");
     assert_eq!(page.status, StatusCode::OK);
     let proof = page.body.split("data-csrf=\"").nth(1).unwrap().split('"').next().unwrap().to_owned();
     (page.cookies[0].clone(), proof, page.body)
@@ -368,6 +385,41 @@ async fn email_off_refuses_codes_for_every_address_without_issuing_one() {
     assert_eq!(member.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(count(&s.data, "SELECT COUNT(*) FROM login_transactions"), 0);
     assert!(sink.deliveries().is_empty());
+}
+
+/// One running service follows the shared file: codes and queued notices start
+/// when mail is turned on, and stop when the file is unsafe.
+#[tokio::test]
+async fn a_changed_mail_file_needs_no_restart() {
+    let mut s = setup();
+    let path = s.data.parent().unwrap().join("mail.json");
+    let write = |text: &str, mode| {
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    write("\"disabled\"", 0o600);
+    let mail = Arc::new(FirmMail::auth(MailSource::File(path.clone())));
+    let started = s.store.start_login("ada@example.invalid", PEER).unwrap();
+    s.store.verify_code(&started.transaction_id, &started.csrf_token, &started.code.unwrap()).unwrap();
+    let mut worker = NoticeWorker::new(Store::open(&s.data, s.clock.clone()).unwrap(), mail.clone());
+    let browser = router::Browser::new(Store::open(&s.data, s.clock.clone()).unwrap(), ORIGIN.into(), RP_ID.into(), mail).unwrap();
+    let staff = router::staff_routes(browser);
+    let offers_codes = async || send(&staff, "GET", "/login", &[], String::new()).await.body.contains("action=\"/login\"");
+    let attempts = || count(&s.data, "SELECT COALESCE(SUM(attempts), 0) FROM notices");
+
+    assert!(!offers_codes().await);
+    assert_eq!(worker.run_due().unwrap(), Default::default());
+    assert_eq!(attempts(), 0, "a notice waits while mail is off");
+
+    // The executable refuses every message, so the attempt shows that it was used.
+    let refuses = r#"{"executable":"/bin/false"}"#;
+    write(refuses, 0o644);
+    assert!(!offers_codes().await);
+    assert_eq!(worker.run_due().unwrap(), Default::default());
+    write(refuses, 0o600);
+    assert!(offers_codes().await);
+    assert_eq!(worker.run_due().unwrap().failed, 1);
+    assert_eq!(attempts(), 1);
 }
 
 // ---- command ----

@@ -3,14 +3,14 @@
 This contract says which fields all documents share, which layout parts use them, and which LegalX
 content a release can hold. [ADR 0026](../../../docs/adr/linchpin/0026-draft-app-plugin.md) gives the reasons.
 
-**State:** `release/release.json` lists the shipped documents. No lawyer has approved their wording yet.
+**State:** `ee/crates/draft-contract/release/release.json` lists the shipped documents. No lawyer has approved their wording yet.
 The fixtures are synthetic. A lawyer approved the shared field list on 2026-12-23 (lawyerlabs/linchpin-ops#82).
 
 | File | Purpose |
 |---|---|
 | `contract-v1.json` | The only list of shared fields and layout parts |
-| `release/release.json` | The content in this Linchpin release |
-| `release/templates/` | Exact copies of LegalX files |
+| `ee/crates/draft-contract/release/release.json` | The content in this Linchpin release. `ee/LICENSE` applies |
+| `ee/crates/draft-contract/release/templates/` | Exact copies of LegalX files. `ee/LICENSE` applies |
 | `fixtures/` | Synthetic content, one proceeding, and values that must be refused |
 | `ee/crates/draft-contract` | Reads these files and applies every rule below |
 
@@ -131,6 +131,9 @@ Apply changes only what Draft wrote:
   Apply refuses the file with `field_not_used`.
 - If staff select a block again and its formatted paragraph is still there, Apply does not add a second one.
 - It refuses to remove a block with a comment or a tracked change.
+- If an unlocked block has its text but lost the control of a field, Apply keeps the old value and
+  continues. If that value changed, Apply returns the slug of the block and the key of the field, and the
+  page shows a warning.
 - It refuses locked wording with `block_changed` if its text or its field controls changed.
 
 ## LegalX rules
@@ -170,7 +173,7 @@ content. An entry can have `approval` only if its file is approved.
 
 To add content:
 
-1. Copy the LegalX file to `release/templates/<slug>.v<version>.json`. Do not format it again.
+1. Copy the LegalX file to `ee/crates/draft-contract/release/templates/<slug>.v<version>.json`. Do not format it again.
 2. Build one finished example with synthetic values and examine it. If a lawyer approves that exact
    file, record the approval.
 3. Add the entry. Set `offered` to `false` on the earlier version, and keep its file.

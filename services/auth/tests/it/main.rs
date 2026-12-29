@@ -985,3 +985,4 @@ mod cli {
 
 mod bootstrap_link;
 mod browser;
+mod mail_change;

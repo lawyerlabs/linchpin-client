@@ -206,14 +206,26 @@ fn v3_envelope(raw: &str) -> String {
 fn v4_value() -> serde_json::Value {
     let mut value = v3_value();
     value["schema"] = 4.into();
+    value.as_object_mut().unwrap().remove("payloads");
     let mut images = value["images"].as_array().unwrap().clone();
-    images.push(serde_json::json!({"role": "plugins", "reference": format!("ghcr.io/lawyerlabs/linchpin/plugins@sha256:{}", "a".repeat(64))}));
+    for role in ["plugins", "draft", "canlii"] {
+        images.push(serde_json::json!({"role": role, "reference": format!("ghcr.io/lawyerlabs/linchpin/{role}@sha256:{}", "a".repeat(64))}));
+    }
     value["images"] = images.into();
     value
 }
 
 fn v4_envelope(raw: &str) -> String {
     signed_with_context(raw, &test_signer(), b"linchpin-release-v4\0")
+}
+
+/// Each revision has its own image digest.
+pub(crate) fn synthetic_v4_release(revision: u64, release_id: &str) -> Vec<u8> {
+    let mut value = v4_value();
+    value["revision"] = revision.into();
+    value["release_id"] = release_id.into();
+    let raw = value.to_string().replace(&"a".repeat(64), &format!("{revision:064x}"));
+    v4_envelope(&raw).into_bytes()
 }
 
 pub(crate) fn synthetic_v4(state: &str) -> Vec<u8> {
@@ -227,16 +239,6 @@ pub(crate) fn synthetic_v4(state: &str) -> Vec<u8> {
 pub(crate) fn verify_configured_test(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {
     let raw = std::str::from_utf8(raw).map_err(|_| VerifyError::Envelope)?;
     super::require_configured(verify(raw)?, super::CHANNEL)
-}
-
-/// A verified schema-3 release whose three payload digests are supplied, so a
-/// test can stage content and match (or deliberately mismatch) a signed digest.
-pub(crate) fn synthetic_v3_payloads(digests: [&str; 3]) -> VerifiedRelease {
-    let mut value = v3_value();
-    for (payload, digest) in value["payloads"].as_array_mut().unwrap().iter_mut().zip(digests) {
-        payload["sha256"] = digest.into();
-    }
-    verify_configured_test(v3_envelope(&value.to_string()).as_bytes()).unwrap()
 }
 
 #[test]
@@ -334,9 +336,10 @@ fn local_rehearsal_verifier_rejects_untrusted_envelopes() {
 /// Explicit opt-in test seam; emits only verified ordered rows when a path is supplied.
 #[cfg(feature = "compose-rehearsal")]
 #[test]
+#[ignore = "deploy/firm/rehearsal/rehearse_signed_local.py starts this"]
 fn verify_supplied_local_rehearsal_envelope() {
     use std::io::Read as _;
-    let Some(path) = std::env::var_os("LINCHPIN_REHEARSAL_ENVELOPE") else { return };
+    let path = std::env::var_os("LINCHPIN_REHEARSAL_ENVELOPE").expect("set LINCHPIN_REHEARSAL_ENVELOPE");
     let mut raw = Vec::new();
     std::fs::File::open(path).unwrap().take((super::MAX_ENVELOPE_BYTES + 1) as u64).read_to_end(&mut raw).unwrap();
     let refs = verified_local_rehearsal_refs(&raw).expect("untrusted rehearsal envelope");
@@ -479,25 +482,26 @@ fn trusted_key_ids_carry_their_public_key_fingerprint() {
 }
 
 #[test]
-fn v4_fixture_verifies_and_proposes_plugins() {
+fn v4_fixture_verifies_and_proposes_plugins_and_draft() {
     use crate::deployment;
     let raw = include_str!("../../../../linchpin/contracts/firm-apps/fixtures/release-v4-envelope.json");
     let release = verify(raw).unwrap();
     assert_eq!(release.manifest().release_id, "synthetic-stack-interop-v4");
-    assert_eq!(release.image_roles().len(), 7);
+    assert_eq!(release.image_roles().len(), 9);
+    assert!(release.manifest().payloads.is_empty());
     let artifact = deployment::propose_verified(&release, r"C:\FirmData", r"D:\FirmBackup").unwrap();
-    let plugins = artifact.services().iter().find(|s| s.name() == "plugins").unwrap();
-    assert_eq!(plugins.role(), "plugins");
-    assert!(
-        artifact.mounts().iter().any(|m| m.service() == "plugins"
-            && m.host() == r"C:\FirmData\plugins"
-            && m.container() == "/var/lib/linchpin/plugins"
-            && !m.read_only())
-    );
+    for name in ["plugins", "draft"] {
+        let service = artifact.services().iter().find(|s| s.name() == name).unwrap();
+        assert_eq!(service.role(), name);
+        assert!(artifact.mounts().iter().any(|m| m.service() == name
+            && m.host() == format!(r"C:\FirmData\{name}")
+            && m.container() == format!("/var/lib/linchpin/{name}")
+            && !m.read_only()));
+    }
 }
 
 #[test]
-fn v4_requires_exact_seven_ordered_roles() {
+fn v4_requires_exact_nine_ordered_roles() {
     let base = v4_value();
     let ok = v4_envelope(&base.to_string());
     assert!(verify_configured_test(ok.as_bytes()).is_ok());
@@ -520,6 +524,12 @@ fn v4_requires_exact_seven_ordered_roles() {
     let mut v = base.clone();
     v["images"][6]["role"] = "plugin".into();
     invalid.push(v); // renamed
+    let mut v = base.clone();
+    v["images"].as_array_mut().unwrap().swap(6, 7);
+    invalid.push(v); // draft before plugins
+    let mut v = base.clone();
+    v["images"].as_array_mut().unwrap().swap(7, 8);
+    invalid.push(v); // canlii before draft
     for v in invalid {
         assert!(verify_configured_test(v4_envelope(&v.to_string()).as_bytes()).is_err(), "{v}");
     }
@@ -536,16 +546,20 @@ fn v4_requires_exact_seven_ordered_roles() {
 }
 
 #[test]
-fn v4_uses_v3_channel_and_payload_rules() {
+fn v4_requires_the_channel_and_refuses_payloads() {
     let mut beta = v4_value();
     beta["channel"] = "beta".into();
     assert!(matches!(verify_configured_test(v4_envelope(&beta.to_string()).as_bytes()), Err(VerifyError::Channel)));
     let mut v = v4_value();
-    v["payloads"].as_array_mut().unwrap().pop();
-    assert!(verify_configured_test(v4_envelope(&v.to_string()).as_bytes()).is_err());
-    let mut v = v4_value();
-    v["payloads"].as_array_mut().unwrap().swap(0, 1);
-    assert!(verify_configured_test(v4_envelope(&v.to_string()).as_bytes()).is_err());
+    v.as_object_mut().unwrap().remove("channel");
+    assert!(matches!(verify_configured_test(v4_envelope(&v.to_string()).as_bytes()), Err(VerifyError::Manifest)));
+    // The complete schema 3 list, and one payload.
+    let all = v3_value()["payloads"].clone();
+    for payloads in [all.clone(), serde_json::json!([all[0]])] {
+        let mut v = v4_value();
+        v["payloads"] = payloads;
+        assert!(matches!(verify_configured_test(v4_envelope(&v.to_string()).as_bytes()), Err(VerifyError::Manifest)), "{v}");
+    }
     assert!(verify_configured_test(&synthetic_v4("published")).is_ok());
     assert!(verify_configured_test(&synthetic_v3("published")).is_ok());
 }

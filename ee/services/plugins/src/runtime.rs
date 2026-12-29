@@ -1,5 +1,5 @@
 //! Production Auth, LM1 and HTTPS backend boundaries.
-use crate::{Boundary, Failure, Outcome, WIRE_LIMIT};
+use crate::{Boundary, Failure, Outcome, WIRE_LIMIT, vault::KeyMount};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use linchpin_auth_client::{
     Secret, Server, Trust,
@@ -15,6 +15,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+use ureq::tls::{PemItem, RootCerts, TlsConfig, parse_pem};
 use url::Url;
 
 #[derive(Deserialize)]
@@ -30,13 +31,18 @@ pub struct Config {
     staff_credential_file: PathBuf,
     deployment_id: String,
     receipt_file: PathBuf,
+    /// Without a key, the service starts and refuses each receipt.
     receipt_keys: BTreeMap<String, String>,
     backends: BTreeMap<String, BackendConfig>,
     /// Operator-owned directory bind-mounted read-only into only the
     /// operator-started CanLII container. The plugin service projects
-    /// `firm.canlii`/`api_key` there; nothing else is projected.
+    /// `firm.canlii`/`api_key` there, in the file `canlii`; nothing else is projected.
     #[serde(default)]
-    pub canlii_key_mount: Option<PathBuf>,
+    canlii_key_mount: Option<PathBuf>,
+    /// The same for other packages: package ID to folder. The file is `api_key`.
+    /// Each folder is for one package only.
+    #[serde(default)]
+    key_mounts: BTreeMap<String, PathBuf>,
     /// The key that encrypts saved plugin keys. The service makes it on the first start.
     /// Without this value, it is `plugin-vault.key` beside the database.
     #[serde(default)]
@@ -59,6 +65,9 @@ pub struct DraftConfig {
 struct BackendConfig {
     destination: String,
     credential_file: PathBuf,
+    /// The CA of a backend in the same stack. Without it, only public CAs are trusted.
+    #[serde(default)]
+    ca_file: Option<PathBuf>,
 }
 
 pub struct Runtime {
@@ -68,7 +77,12 @@ pub struct Runtime {
     draft_shipped: Option<(Vec<u8>, [u8; 64])>,
     draft_credential: Option<[u8; 32]>,
     draft_available: bool,
-    backends: BTreeMap<String, BackendConfig>,
+    backends: BTreeMap<String, Backend>,
+}
+
+struct Backend {
+    destination: String,
+    credential_file: PathBuf,
     http: ureq::Agent,
 }
 
@@ -76,12 +90,12 @@ pub struct Runtime {
 /// opening the service: startup copies a key, and a second process could copy an old one.
 /// The locks are in the vault, mount and vault-key folders, so every path to them finds the same lock.
 /// They end when the returned files close.
-pub fn lock_state(database: &Path, mount: Option<&Path>, key_file: Option<&Path>) -> Outcome<Vec<File>> {
+pub fn lock_state(database: &Path, mounts: &[KeyMount], key_file: Option<&Path>) -> Outcome<Vec<File>> {
     let vault = crate::vault::root_for(database)?;
     let key_folder = crate::vault::parent_of(key_file.unwrap_or(database));
-    [Some(vault.as_path()), mount, Some(key_folder)]
+    [vault.as_path(), key_folder]
         .into_iter()
-        .flatten()
+        .chain(mounts.iter().map(|mount| mount.folder.as_path()))
         .map(|folder| {
             crate::vault::create_dir(folder)?;
             let file =
@@ -96,14 +110,21 @@ impl Config {
     pub fn read(path: &Path) -> Outcome<Self> {
         serde_json::from_str(&read_text(path, WIRE_LIMIT)?).map_err(|_| Failure::Invalid)
     }
+
+    /// The folders that receive a plain-text key.
+    pub fn key_mounts(&self) -> Vec<KeyMount> {
+        let canlii = self.canlii_key_mount.iter().map(KeyMount::canlii);
+        canlii.chain(self.key_mounts.iter().map(|(package, folder)| KeyMount::new(package, folder))).collect()
+    }
 }
 
 impl Runtime {
     pub fn new(config: Config) -> Outcome<Self> {
         if !config.listen.ip().is_loopback()
             || !valid_installation_id(&config.deployment_id)
-            || config.receipt_keys.is_empty()
             || !config.backends.values().all(|backend| approved_url(&backend.destination).is_some())
+            // A wrong package ID would leave the backend without a key.
+            || !config.key_mounts.keys().all(|package| config.backends.contains_key(package))
         {
             return Err(Failure::Invalid);
         }
@@ -133,14 +154,14 @@ impl Runtime {
                 Ok((id, key.try_into().map_err(|_| Failure::Invalid)?))
             })
             .collect::<Outcome<BTreeMap<String, [u8; 32]>>>()?;
-        let http = ureq::Agent::config_builder()
-            .proxy(None)
-            .max_redirects(0)
-            .https_only(true)
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(10)))
-            .build()
-            .into();
+        let backends = config
+            .backends
+            .into_iter()
+            .map(|(package, backend)| {
+                let http = agent(backend.ca_file.as_deref())?;
+                Ok((package, Backend { destination: backend.destination, credential_file: backend.credential_file, http }))
+            })
+            .collect::<Outcome<_>>()?;
         let draft_receipt = match draft_loaded {
             Some(l) => {
                 Some(crate::receipt::ReceiptFile::with_module(l.receipt_file, config.deployment_id.clone(), receipt_keys.clone(), ModuleId::Draft))
@@ -154,12 +175,11 @@ impl Runtime {
             draft_shipped,
             draft_credential,
             draft_available,
-            backends: config.backends,
-            http,
+            backends,
         })
     }
 
-    fn backend(&self, package: &str) -> Outcome<&BackendConfig> {
+    fn backend(&self, package: &str) -> Outcome<&Backend> {
         self.backends.get(package).ok_or(Failure::NotReady)
     }
 }
@@ -212,14 +232,14 @@ impl Boundary for Runtime {
         url.set_path("/healthz");
         let token = credential(&backend.credential_file)?;
         let result =
-            self.http.get(url.as_str()).header("authorization", format!("Bearer {}", token.expose())).call().map_err(|_| Failure::Unavailable)?;
+            backend.http.get(url.as_str()).header("authorization", format!("Bearer {}", token.expose())).call().map_err(|_| Failure::Unavailable)?;
         if result.status().as_u16() == 204 { Ok(()) } else { Err(Failure::NotReady) }
     }
 
     fn post(&self, package: &str, raw: &[u8]) -> Outcome<(u16, Vec<u8>)> {
         let backend = self.backend(package)?;
         let token = credential(&backend.credential_file)?;
-        let mut reply = self
+        let mut reply = backend
             .http
             .post(&backend.destination)
             .config()
@@ -244,6 +264,32 @@ impl Boundary for Runtime {
         }
         Ok((status, body))
     }
+}
+
+/// With a CA file, the agent trusts only the CAs in it.
+fn agent(ca_file: Option<&Path>) -> Outcome<ureq::Agent> {
+    let mut tls = TlsConfig::builder();
+    if let Some(path) = ca_file {
+        let certificates = parse_pem(read_text(path, WIRE_LIMIT)?.as_bytes())
+            .map(|item| match item {
+                Ok(PemItem::Certificate(certificate)) => Ok(certificate),
+                _ => Err(Failure::Invalid),
+            })
+            .collect::<Outcome<Vec<_>>>()?;
+        if certificates.is_empty() {
+            return Err(Failure::Invalid);
+        }
+        tls = tls.root_certs(RootCerts::new_with_certs(&certificates));
+    }
+    Ok(ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .https_only(true)
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(10)))
+        .tls_config(tls.build())
+        .build()
+        .into())
 }
 
 fn approved_url(raw: &str) -> Option<Url> {

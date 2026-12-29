@@ -61,7 +61,10 @@ Status: <status value>. Last updated <YYYY-MM-DD>.
 | Feature | Status |
 |---|---|
 | [Document conversion](document-conversion.md) | Built, not released |
-| [AI surface](ai-surface.md) | Proposed |
+| [AI surface](ai-surface.md) | In development |
 | [Secure file sharing](secure-file-sharing.md) | Built, not released |
 | [Document signing](document-signing.md) | In development |
 | [Firm setup](firm-setup.md) | In development |
+| [Capture](capture.md) | Built, not released |
+| [Draft](draft.md) | Built, not released |
+| [External Plugins](external-plugins.md) | Built, not released |

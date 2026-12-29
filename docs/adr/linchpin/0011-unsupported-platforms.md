@@ -26,6 +26,9 @@ The upstream line in `AGENTS.md` ("macOS, Windows, Linux, BSD") also made BSD lo
 
 Linux stays a build and CI platform: the CI gate runs on the Linux `local-ci` runner pool. This ADR does not decide whether Linchpin ships Linux desktop builds.
 
+**Note (2026-12-26):** `nix.yml`, `freebsd.yml`, `sonarcloud.yml`, `release.yml` and the `local-ci` runner
+pool are not in this repository. CI uses GitHub-hosted runners.
+
 ## Consequences
 
 - A `startup_failure` or a failure in these three workflows is not a reason to block, change or retry a Linchpin PR.

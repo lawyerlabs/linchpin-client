@@ -155,10 +155,10 @@ fn at_most_three_codes_per_transaction() {
 }
 
 #[test]
-fn email_limit_is_three_codes_per_hour() {
+fn email_limit_is_six_codes_per_hour() {
     let mut h = challenge_harness();
     h.store.bootstrap("ada@example.invalid", "Ada").unwrap();
-    for _ in 0..3 {
+    for _ in 0..6 {
         h.store.start_login("ada@example.invalid", peer(1)).unwrap();
     }
     assert!(matches!(h.store.start_login("ada@example.invalid", peer(1)), Err(AuthError::RateLimited)));
@@ -227,15 +227,16 @@ fn unknown_and_disabled_addresses_get_no_code_and_the_same_limits() {
     let conn = raw(&h.data);
     conn.execute("UPDATE users SET active = 0 WHERE email = 'ada@example.invalid'", []).unwrap();
     drop(conn);
-    // Three starts each, no code ever returned, identical budgets drawn down.
-    for email in ["ada@example.invalid", "ghost@example.invalid"] {
-        for _ in 0..3 {
-            let started = h.store.start_login(email, peer(1)).unwrap();
+    // Six starts each, no code ever returned, identical budgets drawn down.
+    // Each address has its own peer, so the peer limit of ten does not bind first.
+    for (email, client) in [("ada@example.invalid", peer(1)), ("ghost@example.invalid", peer(2))] {
+        for _ in 0..6 {
+            let started = h.store.start_login(email, client).unwrap();
             assert_eq!(started.code, None);
             assert!(!started.transaction_id.is_empty());
             assert!(!started.csrf_token.is_empty());
         }
-        assert!(matches!(h.store.start_login(email, peer(1)), Err(AuthError::RateLimited)));
+        assert!(matches!(h.store.start_login(email, client), Err(AuthError::RateLimited)));
     }
 }
 
@@ -642,7 +643,10 @@ fn challenge_outcomes_are_audited_without_credentials() {
     h.clock.advance(60);
     let latest = h.store.resend_code(&started.transaction_id, &started.csrf_token, peer(1)).unwrap().unwrap();
     let session = h.store.verify_code(&started.transaction_id, &started.csrf_token, &latest).unwrap();
-    h.store.start_login("ada@example.invalid", peer(1)).unwrap();
+    // Two codes are used above. Four more reach the hourly limit of the address.
+    for _ in 0..4 {
+        h.store.start_login("ada@example.invalid", peer(1)).unwrap();
+    }
     let conn = raw(&h.data);
     let before = count(&conn, "SELECT COUNT(*) FROM issuance_events");
     assert!(matches!(h.store.start_login("ada@example.invalid", peer(1)), Err(AuthError::RateLimited)));
@@ -689,4 +693,52 @@ fn challenge_audit_failure_rolls_back_issuance_and_failed_guess() {
     assert!(h.store.verify_code(&started.transaction_id, &started.csrf_token, &code).is_err());
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM sessions"), 0);
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM login_transactions WHERE consumed = 1"), 0);
+}
+
+#[test]
+fn a_verify_that_spends_no_attempt_leaves_no_audit_row() {
+    let mut h = challenge_harness();
+    h.store.bootstrap("ada@example.invalid", "Ada").unwrap();
+    let started = h.store.start_login("ada@example.invalid", peer(1)).unwrap();
+    let code = started.code.clone().unwrap();
+    let conn = raw(&h.data);
+    let audits = || count(&conn, "SELECT COUNT(*) FROM audit_events");
+    let before = audits();
+    for _ in 0..20 {
+        assert!(matches!(h.store.verify_code("unknown", "0", &code), Err(AuthError::ChallengeRejected)));
+        assert!(matches!(h.store.verify_code(&started.transaction_id, "0", &code), Err(AuthError::ChallengeRejected)));
+    }
+    assert_eq!(audits(), before);
+    h.store.verify_code(&started.transaction_id, &started.csrf_token, &code).unwrap();
+    let before = audits();
+    for _ in 0..20 {
+        assert!(matches!(h.store.verify_code(&started.transaction_id, &started.csrf_token, &code), Err(AuthError::ChallengeRejected)));
+    }
+    assert_eq!(audits(), before);
+    // Every guess against an open sign-in is still recorded, up to the limit.
+    let second = h.store.start_login("ada@example.invalid", peer(1)).unwrap();
+    let wrong = different_code(second.code.as_ref().unwrap());
+    let before = count(&conn, "SELECT COUNT(*) FROM audit_events WHERE event = 'code_verified' AND outcome = 'rejected'");
+    for _ in 0..20 {
+        assert!(h.store.verify_code(&second.transaction_id, &second.csrf_token, &wrong).is_err());
+    }
+    assert_eq!(count(&conn, "SELECT COUNT(*) FROM audit_events WHERE event = 'code_verified' AND outcome = 'rejected'"), before + 5);
+}
+
+#[test]
+fn repeated_rate_limits_add_one_audit_row_for_each_window() {
+    let mut h = challenge_harness();
+    h.store.bootstrap("ada@example.invalid", "Ada").unwrap();
+    let conn = raw(&h.data);
+    let limited = || count(&conn, "SELECT COUNT(*) FROM audit_events WHERE event = 'code_rate_limited' AND outcome = 'rejected'");
+    let refuse = |h: &mut ChallengeHarness| {
+        let refused = (0..40).filter(|_| matches!(h.store.start_login("ada@example.invalid", peer(1)), Err(AuthError::RateLimited))).count();
+        assert!(refused >= 20, "{refused}");
+    };
+    refuse(&mut h);
+    assert_eq!(limited(), 1);
+    // A later window is recorded again.
+    h.clock.advance(24 * 60 * 60 + 1);
+    refuse(&mut h);
+    assert_eq!(limited(), 2);
 }

@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net"
 	"os"
@@ -22,6 +23,9 @@ import (
 
 const host = "linchpin-test"
 
+// record is the folder of one filed Sign record.
+const record = "app-state/records/0123456789abcdef0123456789abcdef/"
+
 // newStack makes an installation with empty volumes, as Docker does.
 func newStack(t *testing.T, backups string) (*stack, *bytes.Buffer) {
 	t.Helper()
@@ -32,7 +36,7 @@ func newStack(t *testing.T, backups string) (*stack, *bytes.Buffer) {
 		}
 	}
 	out := &bytes.Buffer{}
-	s := &stack{data: data, backups: backups, hostname: host, image: "image:1", out: out,
+	s := &stack{data: data, owner: owner{os.Getuid(), os.Getgid()}, backups: backups, hostname: host, image: "image:1", out: out,
 		in: bufio.NewReader(strings.NewReader("yes\n")), now: func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) }}
 	// The person enters the key that the program showed.
 	s.secret = func(string) (string, error) {
@@ -54,13 +58,24 @@ func put(t *testing.T, s *stack, name, content string, mode fs.FileMode) {
 
 func useStack(t *testing.T, s *stack) {
 	t.Helper()
+	put(t, s, "mail-config/mail.json", `"disabled"`, 0o600)
 	put(t, s, "auth-config/auth.json", "{}", 0o600)
 	put(t, s, "auth-state/auth.db", "people", 0o600)
 	put(t, s, "app-state/firm-settings.bin", "firm", 0o600)
 	put(t, s, "app-state/firm.key", "firm key", 0o600)
 	put(t, s, "app-state/draft.key", "draft key", 0o600)
 	put(t, s, "app-state/drafts/one.bin", "draft", 0o600)
+	put(t, s, "app-state/lock", "", 0o600)
+	for _, name := range []string{"meta.bin", "signed.bin", "certificate.bin", "audit-log.bin"} {
+		put(t, s, record+name, "sealed "+name, 0o600)
+	}
+	put(t, s, "app-state/records/audit.log", "delete record=1\n", 0o644)
 	put(t, s, "share-state/blobs/ab/file", strings.Repeat("blob", 100_000), 0o640)
+	put(t, s, "plugins-state/plugin-keys/one", "sealed plugin key", 0o600)
+	put(t, s, "draft-state/key", "document key", 0o600)
+	for _, name := range []string{"drafts/one.meta", "contents/one", "proceedings/one.meta", "state/purge", "audit/1"} {
+		put(t, s, "draft-state/"+name, "sealed "+name, 0o600)
+	}
 	put(t, s, "tailnet-state/tailscaled.state", "device key", 0o600)
 	put(t, s, "setup-data/.install.lock", "", 0o600)
 	if err := os.Mkdir(filepath.Join(s.data, "share-state/empty"), 0o750); err != nil {
@@ -152,7 +167,7 @@ func TestRestoreGivesTheSameStackWithoutSignDrafts(t *testing.T) {
 		t.Fatal(err)
 	}
 	want, got := tree(t, source.data), tree(t, target.data)
-	for _, name := range []string{"app-state/draft.key", "app-state/drafts", "app-state/drafts/one.bin", "setup-data/.install.lock"} {
+	for _, name := range []string{"app-state/drafts", "app-state/drafts/one.bin", "app-state/lock", "setup-data/.install.lock"} {
 		if _, ok := want[name]; !ok {
 			t.Fatalf("the source has no %s", name)
 		}
@@ -164,8 +179,78 @@ func TestRestoreGivesTheSameStackWithoutSignDrafts(t *testing.T) {
 		}
 		delete(got, name)
 	}
+	if !strings.HasPrefix(got[vaultKey], "drwx------") {
+		t.Error("the plugin service cannot make its key")
+	}
+	delete(got, vaultKey)
 	for name := range got {
 		t.Errorf("the restore added %s", name)
+	}
+}
+
+// An archive of version 1 has no folders of External Plugins and Draft. Version 2 must have them.
+func TestReadsTheEarlierVersion(t *testing.T) {
+	identity, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, made := range []struct {
+		version int
+		volumes []string
+		want    string
+	}{{1, firstVolumes, ""}, {2, secondVolumes, ""}, {2, firstVolumes, "plugins-state is missing"},
+		{3, volumes, ""}, {3, secondVolumes, "mail-config is missing"}, {4, volumes, ""}, {5, volumes, "another version"}} {
+		sealed := &bytes.Buffer{}
+		encrypted, err := age.Encrypt(sealed, identity.Recipient())
+		if err != nil {
+			t.Fatal(err)
+		}
+		archive := tar.NewWriter(encrypted)
+		head, _ := json.Marshal(manifest{Format: format, Version: made.version})
+		if err = archive.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: manifestName, Mode: 0o600, Size: int64(len(head))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = archive.Write(head); err != nil {
+			t.Fatal(err)
+		}
+		for _, volume := range made.volumes {
+			if err = archive.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: volume + "/", Mode: 0o700}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err = errors.Join(archive.Close(), encrypted.Close()); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = readArchive(sealed, identity, nil, owner{})
+		if made.want == "" && err != nil {
+			t.Error(err)
+		} else if made.want != "" {
+			fails(t, err, made.want)
+		}
+	}
+}
+
+func TestRefusesAVaultKeyInTheBackup(t *testing.T) {
+	s, _ := newStack(t, t.TempDir())
+	useStack(t, s)
+	config := "plugins-config/plugins.json"
+	for _, place := range []string{`{}`, `{"vault_key_file": "/instance/state/plugin-vault.key"}`, `{"vault_key_file": "/instance/config/vault-key/a"}`,
+		`{"vault_key_file": "/instance/vault-key/../state/a"}`} {
+		put(t, s, config, place, 0o600)
+		fails(t, s.run([]string{"create"}), "vault_key_file must name a file")
+	}
+	if files, err := os.ReadDir(s.backups); err != nil || len(files) != 0 {
+		t.Fatalf("a refused backup left files: %v %v", files, err)
+	}
+	put(t, s, config, `{"vault_key_file": "/instance/vault-key/plugin-vault.key"}`, 0o600)
+	// The service left this key when its configuration named no other place.
+	put(t, s, "plugins-state/plugin-vault.key", "old key", 0o600)
+	fails(t, s.run([]string{"create"}), "plugins-state/plugin-vault.key")
+	if err := os.Remove(filepath.Join(s.data, "plugins-state/plugin-vault.key")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.run([]string{"create"}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -350,6 +435,53 @@ func TestFailedBackupLeavesNoFile(t *testing.T) {
 	}
 }
 
+func TestBackupFailsWithoutReadableRecords(t *testing.T) {
+	for name, c := range map[string]struct {
+		damage func(t *testing.T, s *stack)
+		want   string
+	}{
+		"no key": {func(t *testing.T, s *stack) {
+			if err := os.Remove(filepath.Join(s.data, "app-state/draft.key")); err != nil {
+				t.Fatal(err)
+			}
+		}, "app-state/draft.key is missing"},
+		"unreadable record": {func(t *testing.T, s *stack) {
+			if os.Geteuid() == 0 {
+				t.Skip("root can read each file")
+			}
+			if err := os.Chmod(filepath.Join(s.data, record+"signed.bin"), 0); err != nil {
+				t.Fatal(err)
+			}
+		}, "signed.bin"},
+		"unreadable folder": {func(t *testing.T, s *stack) {
+			if os.Geteuid() == 0 {
+				t.Skip("root can read each folder")
+			}
+			folder := filepath.Join(s.data, record)
+			if err := os.Chmod(folder, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+		}, "permission denied"},
+		"records are a link": {func(t *testing.T, s *stack) {
+			records := filepath.Join(s.data, "app-state/records")
+			if err := errors.Join(os.Rename(records, records+"-elsewhere"), os.Symlink("records-elsewhere", records)); err != nil {
+				t.Fatal(err)
+			}
+		}, "not a file or a folder"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			source, _ := backedUp(t)
+			source.backups = t.TempDir()
+			c.damage(t, source)
+			fails(t, source.run([]string{"create"}), c.want)
+			if left, err := os.ReadDir(source.backups); err != nil || len(left) != 0 {
+				t.Errorf("the failed backup left a file: %v %v", left, err)
+			}
+		})
+	}
+}
+
 // Anyone who has the public key can make an archive that decrypts.
 func TestRefusesHostileArchives(t *testing.T) {
 	identity, err := age.GenerateX25519Identity()
@@ -364,7 +496,7 @@ func TestRefusesHostileArchives(t *testing.T) {
 		"link":           {Typeflag: tar.TypeSymlink, Name: "auth-state/link", Linkname: "/etc", Mode: 0o600},
 		"setuid":         {Typeflag: tar.TypeReg, Name: "auth-state/tool", Mode: 0o4755},
 		"twice":          folder,
-		"sign draft":     {Typeflag: tar.TypeReg, Name: "app-state/draft.key", Mode: 0o600},
+		"sign draft":     {Typeflag: tar.TypeDir, Name: "app-state/drafts/", Mode: 0o700},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var sealed bytes.Buffer
@@ -397,7 +529,7 @@ func TestRefusesHostileArchives(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer root.Close()
-			_, _, err = readArchive(&sealed, identity, root)
+			_, _, err = readArchive(&sealed, identity, root, owner{})
 			fails(t, err, "not permitted")
 		})
 	}

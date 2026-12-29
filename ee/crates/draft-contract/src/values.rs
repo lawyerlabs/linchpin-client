@@ -12,8 +12,8 @@ pub type Values = Map<String, Value>;
 
 /// The fields [`Contract::resolve`] works out, in the order the contract lists them.
 pub(crate) const DERIVED: [&str; 2] = ["first_role", "second_role"];
-/// The party lists that the derived roles name.
-const SIDES: [(&str, &str); 2] = [("first", "first_parties"), ("second", "second_parties")];
+/// Each side of a party value, and the field with the names on that side.
+pub const SIDES: [(&str, &str); 2] = [("first", "first_parties"), ("second", "second_parties")];
 
 /// What an optional field of the content shows without a value, to complete by hand.
 pub const BLANK_LINE: &str = "____________________";
@@ -144,6 +144,15 @@ impl Contract {
         Ok(out)
     }
 
+    /// The proceeding fields that apply before staff choose a document. A template can fix an answer,
+    /// so a page with a template adds [`crate::Shared::fixed`] to the values first.
+    pub fn proceeding_shown(&self, proceeding: &Values) -> BTreeSet<&str> {
+        let met = |f: &Field| {
+            f.applies_when.iter().all(|(key, ids)| proceeding.get(key).and_then(Value::as_str).is_some_and(|id| ids.iter().any(|i| i == id)))
+        };
+        self.proceeding_fields().filter(|f| met(f)).map(|f| f.key.as_str()).collect()
+    }
+
     /// Check the values of a saved proceeding. It can be incomplete.
     pub fn check_proceeding(&self, proceeding: &Values) -> Result<(), Vec<Problem>> {
         let mut problems = unknown(proceeding, self.proceeding_fields());
@@ -219,6 +228,12 @@ fn party<'a>(value: &Value, kind: &str, names: impl Fn(&str) -> &'a [Value]) -> 
         Some(_) => String::new(),
         None => role(list.len() > 1).into(),
     }
+}
+
+/// What one party of this list is called, such as "Plaintiff". `None` if the type of proceeding is not known.
+pub fn party_word(kind: &str, list: &str) -> Option<&'static str> {
+    let at = SIDES.iter().position(|(_, key)| *key == list)?;
+    Some(role_name(kind, DERIVED[at], false)).filter(|word| !word.is_empty())
 }
 
 fn role_name(kind: &str, role: &str, many: bool) -> &'static str {

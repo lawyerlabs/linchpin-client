@@ -2,6 +2,7 @@
 //! Tokens are random, held only in memory, bound to one action, target and
 //! admin session, and removed on every spend attempt.
 
+use super::ui::Button;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 use std::{
@@ -35,7 +36,8 @@ fn confirm_binding(action: &str, user_id: &str, target: &str, session: &str) -> 
     hash.finalize().into()
 }
 
-/// Mints a token for a confirm form. `None` when randomness is unavailable or the store is full.
+/// Mints a token for a confirm form. `None` when randomness is unavailable. A full store drops its
+/// oldest token, so one person cannot stop another from confirming.
 pub(super) fn mint_confirm(action: &str, user_id: &str, target: &str, session: &str) -> Option<String> {
     let mut raw = [0u8; 32];
     getrandom::fill(&mut raw).ok()?;
@@ -45,8 +47,10 @@ pub(super) fn mint_confirm(action: &str, user_id: &str, target: &str, session: &
     let mut store = confirms().lock().unwrap_or_else(|e| e.into_inner());
     if store.len() >= MAX_PENDING_CONFIRMS {
         store.retain(|_, p| p.expires > now);
-        if store.len() >= MAX_PENDING_CONFIRMS {
-            return None;
+        if store.len() >= MAX_PENDING_CONFIRMS
+            && let Some(oldest) = store.iter().min_by_key(|(_, p)| p.expires).map(|(token, _)| token.clone())
+        {
+            store.remove(&oldest);
         }
     }
     store.insert(token.clone(), pending);
@@ -63,7 +67,23 @@ pub(super) fn spend_confirm(token: &str, action: &str, user_id: &str, target: &s
 
 pub(super) fn confirm_form(action: &str, fields: &str, token: &str, button: &str, cancel: &str) -> String {
     format!(
-        "<form method=\"post\" action=\"{action}\" data-guard>{fields}<input type=\"hidden\" name=\"confirm\" value=\"{}\"><p><button type=\"submit\">{button}</button> <a href=\"{cancel}\">Cancel</a></p></form>",
-        crate::router::html_escape(token)
+        "<form method=\"post\" action=\"{action}\" data-guard>{fields}<input type=\"hidden\" name=\"confirm\" value=\"{}\"><p>{button_2} <a href=\"{cancel}\">Cancel</a></p></form>",
+        crate::router::html_escape(token),
+        button_2 = Button::main(button).submit()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_store_still_mints_for_another_person() {
+        for _ in 0..MAX_PENDING_CONFIRMS {
+            mint_confirm("draft-delete", "member", "doc", "session-a").unwrap();
+        }
+        let token = mint_confirm("state", "member", "disable", "session-b").unwrap();
+        assert!(confirms().lock().unwrap().len() <= MAX_PENDING_CONFIRMS);
+        assert!(spend_confirm(&token, "state", "member", "disable", "session-b"));
+    }
 }

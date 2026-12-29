@@ -99,13 +99,46 @@ share-server admin --db /state/share.sqlite <command>
 |---|---|---|
 | List senders | `sender list [--after SENDER_ID]` | JSON page of sender IDs, display names and disable times. Pass the returned `next_after` as `--after` until it is null. Times are Unix seconds. |
 | Add a sender | `sender add --name NAME --email EMAIL` | Prints the sender ID |
-| Enrol a device | `enrol --sender SENDER_ID` | Prints a **single-use** code (128-bit grouped base32), valid **15 minutes**. Give it to the sender over a trusted channel; redeemed at `POST /api/v1/devices/enrol`. |
+| Enrol a device | `enrol --sender SENDER_ID --secret-fd FD` | Writes a **single-use** code (128-bit grouped base32), valid **15 minutes**, only to the pipe at descriptor `FD`. See [Get an enrolment code](#51-get-an-enrolment-code). |
 | List devices | `devices [--sender SENDER_ID]` | One JSON object per line, including `revoked_at` and `revoke_reason` |
 | Revoke one device | `revoke-device DEVICE_ID` | **Permanent.** Device must enrol again. |
 | Stop a sender | `sender disable SENDER_ID` | Disables every device of that sender at once |
+| Enable a sender | `sender enable SENDER_ID` | Revokes the old devices and pending codes. The sender must enrol again. |
 | Export the audit | `events [--since TIME] [--sender SENDER_ID] [--format jsonl\|csv]` | Streams to stdout. `TIME` like `2026-12-13T10:00:00Z` |
 | Audit retention | `retention show` / `retention set DAYS` | Default 365 days; 1–36 500 allowed |
 | Limits | `limits show` / `limits set NAME VALUE` | Applies within a minute (sweeper reloads limits each pass) |
+
+### 5.1 Get an enrolment code
+
+`share-cli` needs an enrolment code. Staff who publish in the browser do not. `enrol` needs
+`--secret-fd`, and the descriptor must be a pipe (3 or greater, Linux only).
+
+**Warning:** The code is a credential. The command below shows it on your screen. Do not run it
+through an agent or a tool that keeps the output.
+
+For the Compose deployment, replace `SENDER_ID` and run:
+
+```sh
+docker compose --env-file /absolute/runtime/runtime.env -f deploy/share/compose.yaml exec -T server \
+  sh -c '/opt/share/bin/share-server admin --db /state/share.sqlite enrol --sender SENDER_ID --secret-fd 3 3>&1 1>&2 | cat'
+```
+
+The code goes to standard output. The sender ID and expiry time go to standard error. Give the
+code to the sender over a trusted channel. `share-cli` redeems it at `POST /api/v1/devices/enrol`.
+The redirection was tested on a host with a synthetic database, not inside the container.
+
+### 5.2 Set up a plan before the first publication
+
+Share refuses to complete a publication without a plan. The guided setup in
+[DESKTOP.md](../../deploy/compose/DESKTOP.md) does these steps. For the deployment in this runbook:
+
+1. Make a lowercase UUID for this deployment, for example with `cat /proc/sys/kernel/random/uuid`.
+2. As UID 10001, save `{"deployment_id":"UUID","keys":{}}` as `plan.json` in the state directory.
+3. Set `SHARE_PLAN_CONFIG=/state/plan.json` in the runtime env file.
+4. Run `plan provision UUID`. It starts the Free plan.
+5. Recreate the server with `up -d --force-recreate server`.
+
+`plan provision` refuses a database that already has publications.
 
 **Settable limits and ranges** (`ee/services/share/src/store/limits.rs`):
 
@@ -120,16 +153,17 @@ Limits not in this table (`max_uncommitted_shares`, `max_uncommitted_bytes`) are
 
 **Token-reuse revocations are automatic.** A used refresh token that returns after the 30-second grace window or after its successor was already used revokes the whole device and records a `token_reuse` audit event. Investigate the audit before re-enrolling.
 
-**Offboarding.** Share has no link to the firm's staff directory. When a person leaves the firm or loses the right to send, the operator must act in Share on the same day:
+**Offboarding.** A sender can be linked to an Auth user (sender management, `--sender-management-config`).
+Disabling the person in Auth does not disable the Share sender. When a person leaves the firm or loses the right to send, the operator must act in Share on the same day:
 
 1. Find the sender with `sender list`.
-2. Run `sender disable SENDER_ID`. This refuses every device of that sender at once. There is no command to enable the sender again.
+2. Run `sender disable SENDER_ID`. This refuses every device of that sender at once. With sender management, an administrator can do this from **People** in the browser.
 3. Confirm with `sender list` that the sender shows `disabled_at`. The devices keep `revoked_at` empty; the sender's state refuses them.
 4. Export `events --sender SENDER_ID` if the firm keeps an offboarding record.
 
 For a lost or replaced device only, use `revoke-device DEVICE_ID` and enrol the new device. Shares the person already sent stay open to recipients until they expire; there is no admin purge command (§11).
 
-**Audit event kinds:** `enrolled`, `refreshed`, `device_revoked`, `token_reuse`, `share_created`, `share_committed`, `share_claimed`, `share_completed`, `share_deleted`, `share_expired`, `share_locked`.
+**Audit event kinds:** `enrolled`, `refreshed`, `device_revoked`, `token_reuse`, `share_created`, `share_committed`, `share_claimed`, `share_completed`, `share_deleted`, `share_expired`, `share_locked`, `enrolment_code_issued`, `sender_disabled`, `sender_enabled`.
 
 ## 6. The sweeper and retention
 
@@ -214,9 +248,9 @@ The service binary and viewer are mounted read-only at `/opt/share` via `${SHARE
    ```sh
    docker compose --env-file /absolute/runtime/runtime.env -f deploy/share/compose.yaml up -d --force-recreate server
    ```
-3. Verify: start-up log reaches `listening on <addr>` with no `database version … newer` error; viewer page loads over HTTPS; a synthetic sender round trip passes.
+3. Verify: start-up log reaches `listening on <addr>` with no `database version … newer` error; viewer page loads over HTTPS; a synthetic sender round trip passes. A round trip needs a [plan](#52-set-up-a-plan-before-the-first-publication).
 
-**Schema and rollback.** Database schema version is in `PRAGMA user_version` (currently 4: schema 1 = core tables, schema 2 = recipient claims and firm settings, schema 3 = local plan activation state, schema 4 = publication usage). Migrations only move forward:
+**Schema and rollback.** Database schema version is in `PRAGMA user_version` (currently 8: 1 = core tables; 2 = recipient claims and firm settings; 3 = Share installation, sender Auth links and code invalidation; 4 = plan; 5 = publication usage; 6 = Auth device behind a staff publish; 7 = synthetic verification identities; 8 = per-module licence grants). Migrations only move forward:
 
 - A build that finds a database newer than it supports logs `database version N is newer than this service` and refuses to start (admin commands too). Rollback against a migrated database fails safe — service down, never corruption.
 - **Rollback is supported only for a build/schema pair that was rehearsed.** If the rollback target predates the current schema version, use the offline restore of §8 on the pre-upgrade backup.
@@ -241,6 +275,8 @@ Record per rehearsal: date, script/command that produced the fixtures, repositor
 Reserve host/container UIDs 10001 (server) and 10002 (proxy). Create the state directory owned by 10001:10001 with mode 0700; the server entrypoint uses umask 077. Create proxy `data` and `config` directories owned by 10002:10002 with mode 0700. Keep runtime environment files mode 0600. Back up proxy TLS state separately as sensitive key material.
 
 Use immutable versioned bundle directories. Copy `example.env` outside Git, set absolute paths and an unused private subnet, and validate with `docker compose --env-file /absolute/runtime/runtime.env -f deploy/share/compose.yaml config --quiet`. Production requires an owned hostname, correct public DNS and explicit host ports 80/443 with `Caddyfile`. The loopback 18080/18443 mappings are for QA; `https://share.test` resolves inside the disposable QA network only. Monitor TLS and availability with controlled probes because proxy request/error logging is discarded.
+
+**Warning:** The rehearsal script is out of date. It calls `enrol` without `--secret-fd`, and it uses schema 6 as a future schema. Expect it to fail. This was found by reading the code; the script was not run.
 
 Run the isolated rehearsal from the checkout:
 

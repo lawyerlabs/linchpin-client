@@ -33,8 +33,8 @@ async fn sent_shows_dates_size_state_and_opens_without_the_address() {
         "2026-12-17 10:00 UTC",
         "2.5 MB",
         "Opened by the recipient",
-        "Expires 2026-12-24",
-        "Opened 2026-12-17 11:30 UTC · completed",
+        "Expires <time datetime=\"2026-12-24T10:00:00Z\"",
+        "Opened <time datetime=\"2026-12-17T11:30:00Z\" data-local>2026-12-17 11:30 UTC</time> · completed",
         "2 older shares not shown.",
     ] {
         assert!(body.contains(text), "missing {text}");
@@ -54,6 +54,13 @@ async fn sent_names_its_empty_and_failed_states() {
         let (status, body) = send(state, call("GET", SENT, None)).await;
         assert!(status.is_server_error() && body.contains("role=\"alert\"") && !body.contains("private") && !body.contains("No sent shares"));
     }
+    // A person who has not published yet has no sender in Share.
+    let (state, _) = share_state(None, Ok(Reply { status: 404, body: br#"{"error":"not_available"}"#.to_vec() }), true);
+    let (status, body) = send(state, call("GET", SENT, None)).await;
+    assert!(status == StatusCode::OK && body.contains("No sent shares yet.") && !body.contains("role=\"alert\""));
+    let (state, _) = share_state(None, Ok(Reply { status: 404, body: vec![] }), true);
+    let (status, body) = send(state, call("GET", SENT, None)).await;
+    assert!(status == StatusCode::NOT_FOUND && !body.contains("No sent shares"));
     let (state, _) = share_state(None, listing(), false);
     assert_eq!(send(state, call("GET", SENT, None)).await.0, StatusCode::NOT_FOUND);
     let (state, _) = share_state(None, listing(), true);

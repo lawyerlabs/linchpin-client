@@ -6,7 +6,7 @@ mod private_tls;
 
 use linchpin_auth_server::clock::SystemClock;
 use linchpin_auth_server::config::{Config, EmailSetting, Tls, ValidatedConfig};
-use linchpin_auth_server::mail::{MailOff, MailTransport, SENDMAIL_TIMEOUT};
+use linchpin_auth_server::mail::{FirmMail, MailChange, MailSource};
 use linchpin_auth_server::router;
 use linchpin_auth_server::store::Store;
 use linchpin_auth_server::store::notice::NoticeWorker;
@@ -302,7 +302,10 @@ fn check_config(args: &[std::ffi::OsString]) -> ExitCode {
 
 fn load_http_config(path: &Path, public_bind_override: bool) -> Result<(ValidatedConfig, Option<tokio_rustls::TlsAcceptor>), String> {
     let text = std::fs::read_to_string(path).map_err(|_| "cannot read the configuration file")?;
-    let validated = Config::from_json(&text).and_then(|config| config.validate(public_bind_override)).map_err(|error| error.to_string())?;
+    let mut validated = Config::from_json(&text).and_then(|config| config.validate(public_bind_override)).map_err(|error| error.to_string())?;
+    if let Some(path) = &validated.config.mail_file {
+        validated.config.email_delivery = Some(EmailSetting::load(Path::new(path)).map_err(|error| error.reason())?);
+    }
     let tls = validated.config.private_tls.as_ref().map(|paths| private_tls::load(paths, validated.bind.ip())).transpose()?;
     Ok((validated, tls))
 }
@@ -363,19 +366,21 @@ fn serve(args: &[std::ffi::OsString]) -> ExitCode {
         Ok(store) => store,
         Err(error) => return failure(&error.to_string()),
     };
-    // Reads the SMTP password file now, so a missing secret refuses the start.
-    let transport: Option<Arc<dyn MailTransport>> = match &validated.config.email_delivery {
-        EmailSetting::Off(_) => None,
-        EmailSetting::Delivery(delivery) => match delivery.transport(SENDMAIL_TIMEOUT) {
-            Ok(transport) => Some(Arc::from(transport)),
-            Err(error) => return failure(error.reason()),
-        },
+    let source = match (validated.config.mail_file, validated.config.email_delivery) {
+        (Some(path), _) => MailSource::File(path.into()),
+        (None, Some(setting)) => MailSource::Fixed(setting),
+        (None, None) => return failure("the mail setting is missing"),
     };
-    if transport.is_none() {
-        let _ = writeln!(std::io::stderr(), "warning: email is off; sign-in codes and notices are not sent, and new staff cannot sign in");
+    let transport = Arc::new(FirmMail::auth(source));
+    // Reads the SMTP password file now, so a missing secret refuses the start.
+    match transport.open() {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            let _ = writeln!(std::io::stderr(), "warning: email is off; sign-in codes and notices are not sent, and new staff cannot sign in");
+        }
+        Err(error) => return failure(error.reason()),
     }
-    let browser_transport = transport.clone().unwrap_or_else(|| Arc::new(MailOff));
-    let browser = match router::Browser::new(store, validated.config.server_address.clone(), validated.config.rp_id.clone(), browser_transport) {
+    let browser = match router::Browser::new(store, validated.config.server_address.clone(), validated.config.rp_id.clone(), transport.clone()) {
         Ok(browser) => browser,
         Err(_) => return failure("cannot start the browser service"),
     };
@@ -383,9 +388,9 @@ fn serve(args: &[std::ffi::OsString]) -> ExitCode {
         return failure("admission needs an installation identity; run `installation init` first");
     }
     let browser = browser
+        .with_mail_change(transport.clone(), MailChange::transport)
         .with_admission(admission)
         .with_private_tls(validated.config.tls == Tls::PrivateFirm)
-        .with_email_off(transport.is_none())
         .with_staff_proxy(validated.config.staff_proxy);
     let listener = match std::net::TcpListener::bind(validated.bind) {
         Ok(listener) => listener,
@@ -411,12 +416,6 @@ fn serve(args: &[std::ffi::OsString]) -> ExitCode {
         return failure("cannot start HTTP listener");
     }
     let notice_worker = std::thread::spawn(move || {
-        // Notices stay queued while mail is off and go out once it is configured.
-        let Some(transport) = transport else {
-            loop {
-                std::thread::park();
-            }
-        };
         let mut worker = NoticeWorker::new(worker_store, transport);
         loop {
             if worker.run_due().is_err() {

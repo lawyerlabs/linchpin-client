@@ -2,8 +2,10 @@
 //! receives file names or messages, so a row has only dates, size and state. No share id, link or
 //! key is ever part of a label.
 
+use super::icons::{Icon, Tone, counted_heading, state_html};
 use super::sign::lists::problem;
-use super::{AppState, Shell, gate, html_escape, navigation, page, session_tag, share_delete, share_list, signed_out};
+use super::ui::{Button, Column, action_label, empty, table};
+use super::{AppState, Shell, gate, html_escape, navigation, page, session_tag, share_delete, share_list, signed_out, time_html};
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
@@ -12,7 +14,7 @@ use axum::{
 use linchpin_share_workflow::strict_json;
 use linchpin_share_workflow::wire::{MAX_SHARE_LIST_BYTES, ShareList, ShareState, ShareSummary, size_label};
 
-/// One Sent row: every string is ready to show. The flags are text, so the page never relies on
+/// One Sent row: every string is HTML that is ready to show. The flags are text, so the page never relies on
 /// colour.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Row {
@@ -20,7 +22,8 @@ struct Row {
     /// When the share was made. It names the share.
     shared: String,
     size: String,
-    state: &'static str,
+    /// The finished status label.
+    state: String,
     expires: String,
     flags: Vec<&'static str>,
     opens: Vec<String>,
@@ -56,41 +59,31 @@ fn row(s: &ShareSummary) -> Row {
     }
     Row {
         id: s.share_id.clone(),
-        shared: date_time(&s.created_at.to_string()),
+        shared: time(&s.created_at.to_string()),
         size: size_label(s.total_size),
-        state: state_words(s.state),
-        expires: format!("Expires {}", date(&s.expires_at.to_string())),
+        state: state_label(s.state),
+        expires: format!("Expires {}", time(&s.expires_at.to_string())),
         flags,
-        opens: s
-            .opens
-            .iter()
-            .map(|o| format!("{} · {}", date_time(&o.at.to_string()), if o.completed { "completed" } else { "not completed" }))
-            .collect(),
+        opens: s.opens.iter().map(|o| format!("{} · {}", time(&o.at.to_string()), if o.completed { "completed" } else { "not completed" })).collect(),
     }
 }
 
 /// The state in plain words. `Uploading` is not yet available to the recipient.
-fn state_words(state: ShareState) -> &'static str {
-    match state {
-        ShareState::Uploading => "Still uploading",
-        ShareState::Ready => "Ready to open",
-        ShareState::Claimed => "Opened by the recipient",
-        ShareState::Consumed => "Opened and used up",
-        ShareState::Locked => "Locked",
-        ShareState::Expired => "Expired",
-    }
+fn state_label(state: ShareState) -> String {
+    let (words, which, tone) = match state {
+        ShareState::Uploading => ("Still uploading", Icon::Clock, Tone::Plain),
+        ShareState::Ready => ("Ready to open", Icon::Check, Tone::Good),
+        ShareState::Claimed => ("Opened by the recipient", Icon::Check, Tone::Info),
+        ShareState::Consumed => ("Opened and used up", Icon::Check, Tone::Info),
+        ShareState::Locked => ("Locked", Icon::Cross, Tone::Bad),
+        ShareState::Expired => ("Expired", Icon::Calendar, Tone::Bad),
+    };
+    state_html(words, which, tone)
 }
 
-/// `2026-12-17` from the wire form `2026-12-17T10:00:00Z`.
-fn date(wire: &str) -> &str {
-    wire.split('T').next().unwrap_or(wire)
-}
-
-/// `2026-12-17 10:00 UTC` from the wire form.
-fn date_time(wire: &str) -> String {
-    let (day, rest) = wire.split_once('T').unwrap_or((wire, ""));
-    let time: String = rest.chars().take(5).collect();
-    format!("{day} {time} UTC")
+/// The `<time>` element for the wire form `2026-12-17T10:00:00Z`.
+fn time(wire: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(wire).map_or_else(|_| "unavailable".to_owned(), |at| time_html(at.timestamp()))
 }
 
 const SENT: &str = "/app/share/sent";
@@ -98,11 +91,18 @@ const SENT: &str = "/app/share/sent";
 /// The person's own shares, through the same proxy route the browser module's API uses.
 async fn own_shares(s: &AppState, headers: &HeaderMap) -> Result<List, Box<Response>> {
     let reply = share_list(State(s.clone()), headers.clone()).await;
-    if reply.status() != StatusCode::OK {
+    let status = reply.status();
+    if status != StatusCode::OK && status != StatusCode::NOT_FOUND {
         return Err(Box::new(reply));
     }
     let unreadable = || Box::new(StatusCode::BAD_GATEWAY.into_response());
     let body = axum::body::to_bytes(reply.into_body(), MAX_SHARE_LIST_BYTES).await.map_err(|_| unreadable())?;
+    if status == StatusCode::NOT_FOUND {
+        // Share makes a person's sender at their first publication. Until then its list answers `not_available`.
+        let code = serde_json::from_slice::<serde_json::Value>(&body).ok();
+        let never_published = code.is_some_and(|code| code["error"] == "not_available");
+        return if never_published { Ok(List { rows: vec![], omitted: 0 }) } else { Err(Box::new(status.into_response())) };
+    }
     parse(&body).ok_or_else(unreadable)
 }
 
@@ -123,38 +123,30 @@ pub(super) async fn list(State(s): State<AppState>, headers: HeaderMap) -> Respo
 }
 
 fn list_html(list: &List) -> String {
-    let mut out = "<h1 id=\"list-h\">Sent</h1><p>Linchpin cannot read the file names or messages in a share, so this list shows dates and sizes.</p>"
-        .to_owned();
+    const PRIVATE: &str = "<p>Linchpin cannot read the file names or messages in a share, so this list shows dates and sizes.</p>";
     if list.rows.is_empty() && list.omitted == 0 {
-        out.push_str("<p>No sent shares yet.</p>");
-        return out;
+        return format!("<h1>Sent</h1>{PRIVATE}{}", empty("No sent shares yet. A share is here after you publish it."));
     }
-    out.push_str(&format!("<p role=\"status\">Number of shares: {}.</p>", list.rows.len()));
+    let total = list.rows.len();
+    let mut out = counted_heading("Sent", &total.to_string(), &format!("Number of shares: {total}."));
+    out.push_str(PRIVATE);
     if list.omitted > 0 {
         out.push_str(&format!("<p>{}</p>", omitted_note(list.omitted)));
     }
-    let lines = |lines: &mut dyn Iterator<Item = String>| lines.map(|line| format!("<div>{}</div>", html_escape(&line))).collect::<String>();
-    let rows: String = list
-        .rows
-        .iter()
-        .map(|row| {
+    let lines = |lines: &mut dyn Iterator<Item = String>| lines.map(|line| format!("<div>{line}</div>")).collect::<String>();
+    let rows = list.rows.iter().enumerate().map(|(n, row)| {
+        vec![
+            format!("<span id=\"share-{n}\">{}</span><div>{}</div>", row.shared, html_escape(&row.size)),
+            format!("{}{}", row.state, lines(&mut row.opens.iter().map(|open| format!("Opened {open}")))),
+            format!("{}{}", row.expires, lines(&mut row.flags.iter().map(|flag| (*flag).to_owned()))),
             format!(
-                "<tr><th scope=\"row\">{shared}<div>{size}</div></th><td>{state}{opens}</td><td>{expires}{flags}</td>\
-                 <td><a href=\"{SENT}/{id}/delete\" aria-label=\"Delete the share from {shared}\">Delete</a></td></tr>",
-                shared = html_escape(&row.shared),
-                size = html_escape(&row.size),
-                state = row.state,
-                opens = lines(&mut row.opens.iter().map(|open| format!("Opened {open}"))),
-                expires = html_escape(&row.expires),
-                flags = lines(&mut row.flags.iter().map(|flag| (*flag).to_owned())),
-                id = html_escape(&row.id),
-            )
-        })
-        .collect();
-    out.push_str(&format!(
-        "<div class=\"table-scroll\" role=\"region\" aria-labelledby=\"list-h\" tabindex=\"0\"><table class=\"list-table\"><thead><tr>\
-         <th scope=\"col\">Shared</th><th scope=\"col\">State</th><th scope=\"col\">Link</th><th scope=\"col\">Delete</th></tr></thead><tbody>{rows}</tbody></table></div>"
-    ));
+                "<a href=\"{SENT}/{}/delete\" id=\"delete-{n}\" class=\"row-action\" data-delete aria-labelledby=\"delete-{n} share-{n}\">{}</a>",
+                html_escape(&row.id),
+                action_label(Icon::Bin, "Delete"),
+            ),
+        ]
+    });
+    out.push_str(&table("list-h", &[Column::Name("Shared"), Column::State("State"), Column::Detail("Link"), Column::Actions("Actions")], rows));
     out
 }
 
@@ -173,10 +165,11 @@ pub(super) async fn delete_confirm(State(s): State<AppState>, Path(id): Path<Str
             StatusCode::OK,
             format!(
                 "<h1>Delete share</h1><p>Delete the share from <strong>{}</strong> ({})? The link will stop working.</p>\
-                 <form method=\"post\" action=\"{SENT}/{}/delete\"><p><button type=\"submit\">Delete share</button> <a href=\"{SENT}\">Keep share</a></p></form>",
-                html_escape(&row.shared),
+                 <form method=\"post\" action=\"{SENT}/{}/delete\"><p>{delete_share} <a href=\"{SENT}\">Keep share</a></p></form>",
+                row.shared,
                 html_escape(&row.size),
                 html_escape(&row.id),
+                delete_share = Button::main("Delete share").submit()
             ),
         ),
         Err(r) => match problem(&r, "Delete share") {
@@ -213,10 +206,16 @@ mod tests {
         )
     }
 
+    /// The words of a status label, which come after its icon.
+    fn words(label: &str) -> &str {
+        label.strip_suffix("</span>").and_then(|label| label.rsplit('>').next()).unwrap_or_default()
+    }
+
     #[test]
     fn state_words_cover_every_state_and_none_is_a_debug_string() {
         for s in [ShareState::Uploading, ShareState::Ready, ShareState::Claimed, ShareState::Consumed, ShareState::Locked, ShareState::Expired] {
-            let w = state_words(s);
+            let label = state_label(s);
+            let w = words(&label);
             assert!(!w.is_empty() && !w.contains('_') && w.chars().next().is_some_and(char::is_uppercase), "{w}");
         }
     }
@@ -225,9 +224,10 @@ mod tests {
     fn a_row_has_a_human_label_and_no_raw_id() -> Result<(), &'static str> {
         let list = parse(body("ready", "").as_bytes()).ok_or("valid list")?;
         let row = &list.rows[0];
-        assert_eq!((row.shared.as_str(), row.size.as_str()), ("2026-12-17 10:00 UTC", "3 KB"));
+        assert_eq!(row.shared, "<time datetime=\"2026-12-17T10:00:00Z\" data-local>2026-12-17 10:00 UTC</time>");
+        assert_eq!(row.size, "3 KB");
         assert_eq!(row.id, ID);
-        assert_eq!(row.state, "Ready to open");
+        assert_eq!(words(&row.state), "Ready to open");
         assert!(row.expires.contains("2026-12-24"));
         assert_eq!(row.flags, ["Password", "Opens once"]);
         Ok(())
@@ -237,7 +237,7 @@ mod tests {
     fn opens_show_time_and_completion_without_ip() -> Result<(), &'static str> {
         let opens = r#"{"at":"2026-12-17T11:30:00Z","ip":"203.0.113.9","completed":false}"#;
         let list = parse(body("claimed", opens).as_bytes()).ok_or("valid list")?;
-        assert_eq!(list.rows[0].opens, ["2026-12-17 11:30 UTC · not completed"]);
+        assert_eq!(list.rows[0].opens, ["<time datetime=\"2026-12-17T11:30:00Z\" data-local>2026-12-17 11:30 UTC</time> · not completed"]);
         assert!(!list.rows[0].opens.iter().any(|o| o.contains("203.0.113.9")));
         Ok(())
     }

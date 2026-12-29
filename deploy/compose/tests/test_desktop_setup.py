@@ -1,7 +1,10 @@
+import http.server
 import importlib.util
 import json
+import os
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -84,7 +87,7 @@ class EmailSettingTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         root = Path(self._tmp.name)
-        for name in ("AUTH", "APP", "SETUP"):
+        for name in ("AUTH", "MAIL", "APP", "SETUP"):
             directory = root / name
             directory.mkdir()
             patch = mock.patch.object(desktop_setup, name, directory)
@@ -103,15 +106,21 @@ class EmailSettingTests(unittest.TestCase):
             self.configured_at_bootstrap = (desktop_setup.AUTH / "auth.json").exists()
 
     def configure(self, **settings):
-        desktop_setup.configure({"hostname": self.HOST, **settings})
-        return json.loads((desktop_setup.AUTH / "auth.json").read_text())["email_delivery"]
+        earlier = desktop_setup.earlier_mail() if (desktop_setup.AUTH / "auth.json").exists() else None
+        desktop_setup.configure({"hostname": self.HOST, "earlier_mail": earlier, **settings})
+        desktop_setup.publish_app_settings()
+        # Auth and the app read one file.
+        mail_file = str(desktop_setup.MAIL / "mail.json")
+        for path in (desktop_setup.AUTH / "auth.json", desktop_setup.APP / "app.json"):
+            self.assertEqual(json.loads(path.read_text())["mail_file"], mail_file)
+        return desktop_setup.mail_setting()
 
     def test_missing_relay_is_refused_unless_email_is_off(self):
         with self.assertRaises(SystemExit):
             self.configure()
         self.assertEqual(self.configure(email="disabled"), "disabled")
 
-    def passwords(self, name="AUTH"):
+    def passwords(self, name="MAIL"):
         return {path.name: path.read_text() for path in getattr(desktop_setup, name).glob("smtp-password*")}
 
     def test_a_relay_can_be_added_and_changed_but_not_turned_off(self):
@@ -123,27 +132,95 @@ class EmailSettingTests(unittest.TestCase):
         self.assertEqual(self.configure(), {"smtp": other})
         self.assertEqual(self.configure(email="disabled"), {"smtp": other})
 
-    def test_a_changed_password_replaces_the_old_one_for_auth_and_sign(self):
-        first = self.configure(smtp={**self.SMTP, "username": "u", "password": "wrong"})
-        # An earlier stack uses this name. The app has its own copy.
-        for directory in (desktop_setup.AUTH, desktop_setup.APP):
-            (directory / "smtp-password").write_text("wrong")
-        first["smtp"]["password_file"] = "/instance/config/smtp-password"
-        for path, change in ((desktop_setup.AUTH / "auth.json", {"email_delivery": first}),
-                             (desktop_setup.APP / "app.json", {"sign": {"firm_origin": "x", "mail": first}})):
-            path.write_text(json.dumps({**json.loads(path.read_text()), **change}))
-        self.configure()
-        self.assertEqual(self.passwords(), {"smtp-password": "wrong"})
-
+    def test_a_changed_password_replaces_the_old_one(self):
+        self.configure(smtp={**self.SMTP, "username": "u", "password": "wrong"})
         changed = self.configure(smtp={**self.SMTP, "username": "u", "password": "right"})
-        name = Path(changed["smtp"]["password_file"]).name
-        self.assertEqual(self.passwords(), {name: "right"})
-        self.assertEqual(self.passwords("APP"), {name: "right"})
-        sign = json.loads((desktop_setup.APP / "app.json").read_text())["sign"]
-        self.assertEqual(sign, {"firm_origin": "x", "mail": changed})
-
+        self.assertEqual(changed["smtp"]["password_file"], str(desktop_setup.MAIL / Path(changed["smtp"]["password_file"]).name))
+        self.assertEqual(self.passwords(), {Path(changed["smtp"]["password_file"]).name: "right"})
         self.configure(smtp=self.SMTP)
-        self.assertEqual((self.passwords(), self.passwords("APP")), ({}, {}))
+        self.assertEqual(self.passwords(), {})
+
+    def earlier_stack(self, auth, sign=None):
+        """Each of the two services has its own setting and its own copy of the password."""
+        self.configure(email="disabled")
+        (desktop_setup.MAIL / "mail.json").unlink()
+        for path, change in ((desktop_setup.AUTH / "auth.json", {"email_delivery": auth}),
+                             (desktop_setup.APP / "app.json", {"sign": {"firm_origin": "x", **({"mail": sign} if sign else {})}})):
+            value = {**json.loads(path.read_text()), **change}
+            del value["mail_file"]
+            path.write_text(json.dumps(value))
+            (path.parent / "smtp-password").write_text("secret")
+
+    WITH_PASSWORD = {"smtp": {**SMTP, "username": "u", "password_file": "/instance/config/smtp-password"}}
+
+    def assert_moved(self, mail):
+        self.assertEqual({**mail["smtp"], "password_file": "/instance/config/smtp-password"}, self.WITH_PASSWORD["smtp"])
+        self.assertEqual(self.passwords(), {Path(mail["smtp"]["password_file"]).name: "secret"})
+        self.assertEqual((self.passwords("AUTH"), self.passwords("APP")), ({}, {}))
+        self.assertNotIn("email_delivery", json.loads((desktop_setup.AUTH / "auth.json").read_text()))
+        self.assertEqual(json.loads((desktop_setup.APP / "app.json").read_text())["sign"], {"firm_origin": "x"})
+
+    def test_an_earlier_stack_keeps_its_mail_setting(self):
+        self.earlier_stack(self.WITH_PASSWORD, self.WITH_PASSWORD)
+        mail = self.configure()
+        self.assert_moved(mail)
+        self.assertEqual(self.configure(), mail)
+        self.earlier_stack("disabled")
+        self.assertEqual(self.configure(), "disabled")
+
+    def test_a_person_selects_one_of_two_different_mail_settings(self):
+        other = {"smtp": {**self.SMTP, "host": "sign.invalid"}}
+        for answer, host in (("1", "smtp.example.invalid"), ("2", "sign.invalid")):
+            self.earlier_stack(self.WITH_PASSWORD, other)
+            with mock.patch("builtins.input", side_effect=["", answer]), mock.patch("builtins.print") as shown:
+                self.assertEqual(self.configure()["smtp"]["host"], host)
+            self.assertIn("sign.invalid", str(shown.mock_calls))
+            self.assertNotIn("secret", str(shown.mock_calls))
+
+    def test_an_absent_earlier_password_stops_before_a_change(self):
+        self.earlier_stack(self.WITH_PASSWORD, self.WITH_PASSWORD)
+        (desktop_setup.AUTH / "smtp-password").unlink()
+        before = (desktop_setup.AUTH / "auth.json").read_text()
+        with mock.patch("builtins.input", return_value="1"), mock.patch("builtins.print"), self.assertRaises(SystemExit):
+            self.configure()
+        self.assertEqual((desktop_setup.AUTH / "auth.json").read_text(), before)
+        self.assertFalse((desktop_setup.MAIL / "mail.json").exists())
+
+    def usable(self, path, earlier):
+        """The mail setting that a service reads if it starts now. Its password file must exist."""
+        value = json.loads(path.read_text())
+        if "mail_file" in value:
+            mail, folder = json.loads(Path(value["mail_file"]).read_text()), desktop_setup.MAIL
+            self.assertIsNone(earlier(value))
+        else:
+            mail, folder = earlier(value), path.parent
+        self.assertEqual((folder / Path(mail["smtp"]["password_file"]).name).read_text(), "secret")
+
+    def test_an_interrupted_move_leaves_each_service_with_a_setting_that_works(self):
+        complete, stops = False, 0
+        while not complete:
+            self.earlier_stack(self.WITH_PASSWORD, self.WITH_PASSWORD)
+            calls = 0
+
+            def stop(original):
+                def change(*arguments, **options):
+                    nonlocal calls
+                    calls += 1
+                    if calls > stops:
+                        raise KeyboardInterrupt
+                    return original(*arguments, **options)
+                return change
+
+            with mock.patch.object(Path, "replace", stop(Path.replace)), mock.patch.object(Path, "unlink", stop(Path.unlink)):
+                try:
+                    self.configure()
+                    complete = True
+                except KeyboardInterrupt:
+                    stops += 1
+            self.usable(desktop_setup.AUTH / "auth.json", lambda value: value.get("email_delivery"))
+            self.usable(desktop_setup.APP / "app.json", lambda value: value["sign"].get("mail"))
+            self.assert_moved(self.configure())
+        self.assertGreater(stops, 6)
 
     def test_refused_mail_settings_leave_the_working_ones(self):
         working = self.configure(smtp={**self.SMTP, "username": "u", "password": "right"})
@@ -162,6 +239,22 @@ class EmailSettingTests(unittest.TestCase):
         path.write_text(json.dumps({key: value for key, value in created.items() if key != "staff_proxy"}))
         self.configure()
         self.assertEqual(json.loads(path.read_text()), created)
+
+    def test_a_running_app_does_not_see_the_settings_of_a_new_installation_early(self):
+        app, new = desktop_setup.APP / "app.json", {"hostname": self.HOST, "email": "disabled"}
+        desktop_setup.configure(new)
+        desktop_setup.update_app(share={"public_origin": "x"})
+        self.assertFalse(app.exists())
+        # Setup stopped here and runs again. It keeps the settings that it already has.
+        desktop_setup.configure(new)
+        self.assertFalse(app.exists())
+        desktop_setup.publish_app_settings()
+        published = json.loads(app.read_text())
+        self.assertEqual((published["share"], published["expected_hostname"]), ({"public_origin": "x"}, self.HOST))
+        # An installation that is complete changes in place.
+        desktop_setup.update_app(plan={})
+        self.assertEqual(json.loads(app.read_text()), {**published, "plan": {}})
+        self.assertEqual([path.name for path in desktop_setup.APP.glob("app.json*")], ["app.json"])
 
     def test_no_listener_is_on_the_address_that_tailscale_opens(self):
         # Tailscale passes each port of a userspace device to 127.0.0.1.
@@ -196,6 +289,40 @@ class EmailSettingTests(unittest.TestCase):
         self.configure()
         self.assertEqual(json.loads(app_config.read_text()), custom)
 
+    def test_convert_is_on_in_new_and_earlier_stacks_and_stays_off_when_turned_off(self):
+        app_config = desktop_setup.APP / "app.json"
+        self.configure(email="disabled")
+        created = json.loads(app_config.read_text())
+        self.assertEqual(created["convert"], {"module_dir": "/opt/linchpin/convert"})
+        app_config.write_text(json.dumps({key: value for key, value in created.items() if key != "convert"}))
+        self.configure()
+        self.assertEqual(json.loads(app_config.read_text()), created)
+        app_config.write_text(json.dumps({**created, "convert": None}))
+        self.configure()
+        self.assertIsNone(json.loads(app_config.read_text())["convert"])
+
+
+class EnrolTests(unittest.TestCase):
+    def test_the_request_does_not_use_the_name_of_python_that_cloudflare_refuses(self):
+        seen = []
+
+        class Licensing(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append((self.path, self.headers["User-Agent"], body))
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Licensing)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        desktop_setup.enrol(f"http://127.0.0.1:{server.server_port}", "deployment", "secret")
+        self.assertEqual(seen, [("/v1/firm/enrol", "linchpin-setup",
+                                 {"deployment": "deployment", "credential": "secret"})])
+
 
 class ShareAndSignTests(unittest.TestCase):
     HOST = "node-share.example.ts.net"
@@ -205,14 +332,15 @@ class ShareAndSignTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        for name in ("AUTH", "APP", "SETUP", "SHARE", "SHARE_STATE"):
+        for name in ("AUTH", "MAIL", "APP", "SETUP", "SHARE", "SHARE_STATE", "PLUGINS", "PLUGINS_STATE", "DRAFT"):
             directory = Path(self._tmp.name) / name
             directory.mkdir()
             self.patch(name, directory)
         self.app_config = desktop_setup.APP / "app.json"
         self.app_config.write_text(json.dumps({"listen": "x", "sign": {"module_dir": "/m", "state_dir": "/s"}}))
         (desktop_setup.APP / "auth-installation-id").write_text("lpa_test")
-        self.auth(email_delivery="disabled")
+        (desktop_setup.APP / "ca.pem").write_text("ca")
+        self.mail("disabled")
         self.patch("renew_certificate", mock.Mock())
         self.minted = []
         run = mock.patch.object(desktop_setup.subprocess, "run", side_effect=self.run_command)
@@ -226,8 +354,8 @@ class ShareAndSignTests(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def auth(self, **settings):
-        (desktop_setup.AUTH / "auth.json").write_text(json.dumps(settings))
+    def mail(self, setting):
+        (desktop_setup.MAIL / "mail.json").write_text(json.dumps(setting))
 
     def run_command(self, command, **_):
         if "credential" in command:
@@ -239,8 +367,197 @@ class ShareAndSignTests(unittest.TestCase):
 
     def sign(self, **environment):
         with mock.patch.dict(desktop_setup.os.environ, environment), mock.patch("builtins.print") as shown:
-            desktop_setup.configure_sign()
+            desktop_setup.configure_hosted()
         return str(shown.mock_calls)
+
+    def plugins(self, **environment):
+        with mock.patch.dict(desktop_setup.os.environ, environment):
+            desktop_setup.configure_plugins()
+        return json.loads((desktop_setup.PLUGINS / "plugins.json").read_text())
+
+    def test_the_plugin_services_work_without_share_and_a_repeated_run_changes_nothing(self):
+        plugins = self.plugins()
+        draft = json.loads((desktop_setup.DRAFT / "draft.json").read_text())
+        app = self.app()
+        self.assertEqual(plugins["receipt_keys"], {})
+        self.assertEqual(app["plugins"]["origin"], f"http://{plugins['listen']}")
+        self.assertEqual(draft["plugins_origin"], f"http://{plugins['listen']}")
+        self.assertEqual(app["draft"]["origin"], f"http://{draft['listen']}")
+        self.assertEqual(plugins["deployment_id"], desktop_setup.identifiers()["deployment_id"])
+        self.assertNotEqual(plugins["product_installation_id"], draft["product_installation_id"])
+        self.assertEqual((desktop_setup.PLUGINS / "draft-access.credential").read_text(),
+                         (desktop_setup.DRAFT / "draft-access.credential").read_text())
+        # Auth accepts a credential only for its own audience and installation.
+        minted = [(command[command.index("--audience") + 1], command[command.index("--product-installation-id") + 1])
+                  for command in self.minted]
+        self.assertEqual(sorted(minted), sorted(
+            [(f"linchpin:plugins:{role}", owner) for role in ("management", "staff")
+             for owner in ("lpa_test", plugins["product_installation_id"])]
+            + [("linchpin:draft:staff", owner) for owner in ("lpa_test", draft["product_installation_id"])]))
+        files = {path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}
+        self.plugins()
+        self.assertEqual({path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}, files)
+
+    def test_setup_installs_the_draft_package_of_the_image(self):
+        shipped, installed = (Path(self._tmp.name) / name for name in ("shipped", "installed"))
+        shipped.mkdir()
+        installed.mkdir()
+        self.patch("SHIPPED_PACKAGE", shipped)
+        self.patch("DRAFT_PACKAGE", installed)
+        (installed / "manifest.json").write_text("by hand")
+        self.plugins()
+        self.assertEqual((installed / "manifest.json").read_text(), "by hand")
+        for name in ("manifest.json", "manifest.sig"):
+            (shipped / name).write_text(f"new {name}")
+        self.plugins()
+        self.assertEqual({path.name: path.read_text() for path in installed.iterdir()},
+                         {"manifest.json": "new manifest.json", "manifest.sig": "new manifest.sig"})
+
+    def test_the_vault_key_is_apart_from_the_plugin_data(self):
+        self.assertTrue(self.plugins()["vault_key_file"].startswith("/instance/vault-key/"))
+
+    def test_a_later_run_adds_keys_and_keeps_the_backends_of_the_operator(self):
+        path = desktop_setup.PLUGINS / "plugins.json"
+        backends = {"firm.canlii": {"destination": "https://x.invalid/v2/action", "credential_file": "/c"}}
+        path.write_text(json.dumps({**self.plugins(), "backends": backends}))
+        key = "A" * 42 + "E"
+        wanted = self.plugins(LINCHPIN_LICENCE_KEYS=f"lm1-a:{key}, lm1-b:{key}")
+        self.assertEqual((wanted["receipt_keys"], wanted["backends"]), ({"lm1-a": key, "lm1-b": key}, backends))
+        self.assertEqual(self.plugins(), wanted)
+        for wrong in ("lm1-a", f":{key}", "lm1-a:AAAA", f"lm1-a:{key}=", "lm1-a:" + "!" * 43):
+            with self.assertRaises(SystemExit):
+                self.plugins(LINCHPIN_LICENCE_KEYS=wrong)
+        self.assertEqual(json.loads(path.read_text()), wanted)
+
+    def test_an_earlier_stack_gets_the_canlii_backend_beside_the_other_backends(self):
+        path = desktop_setup.PLUGINS / "plugins.json"
+        other = {"firm.other": {"destination": "https://x.invalid/v2/action", "credential_file": "/c"}}
+        earlier = {key: value for key, value in self.plugins().items() if key != "canlii_key_mount"}
+        path.write_text(json.dumps({**earlier, "backends": other}))
+        plugins = self.plugins()
+        backend = plugins["backends"].pop("firm.canlii")
+        self.assertEqual((plugins["backends"], plugins["canlii_key_mount"]), (other, "/instance/canlii-key"))
+        self.assertEqual(backend, {"destination": "https://canlii-proxy:8443/v2/action",
+                                   "credential_file": "/instance/config/canlii/token", "ca_file": "/instance/config/ca.pem"})
+        self.assertRegex((desktop_setup.PLUGINS / "canlii/token").read_text(), "^[0-9a-f]{64}$")
+        desktop_setup.renew_certificate.assert_called_with(desktop_setup.PLUGINS / "canlii-tls", "canlii", "canlii-proxy")
+
+    def test_legalx_is_in_the_settings_only_while_its_file_is_in_the_stack(self):
+        without = self.plugins()
+        self.assertNotIn("firm.legalx", without["backends"])
+        self.assertFalse((desktop_setup.PLUGINS / "legalx").exists())
+        plugins = self.plugins(LINCHPIN_LEGALX="on")
+        self.assertEqual(plugins["backends"], {**without["backends"], "firm.legalx": {
+            "destination": "https://legalx-proxy:8443/v2/action",
+            "credential_file": "/instance/config/legalx/token", "ca_file": "/instance/config/ca.pem"}})
+        self.assertEqual(plugins["key_mounts"], {"firm.legalx": "/instance/legalx-key"})
+        token = (desktop_setup.PLUGINS / "legalx/token").read_text()
+        self.assertRegex(token, "^[0-9a-f]{64}$")
+        self.assertNotEqual(token, (desktop_setup.PLUGINS / "canlii/token").read_text())
+        desktop_setup.renew_certificate.assert_called_with(desktop_setup.PLUGINS / "legalx-tls", "legalx", "legalx-proxy")
+        self.assertEqual(self.plugins(LINCHPIN_LEGALX="on"), plugins)
+        # The plugin service does not start if a key folder is not in the stack.
+        self.assertEqual(self.plugins(), {**without, "key_mounts": {}})
+
+    def test_setup_keeps_a_legalx_backend_of_the_operator(self):
+        path = desktop_setup.PLUGINS / "plugins.json"
+        own = {"firm.legalx": {"destination": "https://x.invalid/v2/action", "credential_file": "/c"}}
+        path.write_text(json.dumps({**self.plugins(), "backends": own, "key_mounts": {"firm.legalx": "/other"}}))
+        for environment in ({}, {"LINCHPIN_LEGALX": "on"}):
+            plugins = self.plugins(**environment)
+            self.assertEqual((plugins["backends"]["firm.legalx"], plugins["key_mounts"]), (own["firm.legalx"], {"firm.legalx": "/other"}))
+
+    def test_a_later_run_keeps_the_draft_settings_of_the_operator(self):
+        self.plugins()
+        path = desktop_setup.DRAFT / "draft.json"
+        wanted = {**json.loads(path.read_text()), "state_dir": "/instance/state/other"}
+        path.write_text(json.dumps(wanted))
+        self.plugins()
+        self.assertEqual(json.loads(path.read_text()), wanted)
+
+    def test_an_earlier_stack_gets_the_new_product_identifiers(self):
+        earlier = {"deployment_id": "d", "share_installation_id": "s", "sign_installation_id": "g"}
+        (desktop_setup.SETUP / "deployment.json").write_text(json.dumps(earlier))
+        ids = desktop_setup.identifiers()
+        self.assertEqual({**ids, **earlier}, ids)
+        self.assertEqual(ids, desktop_setup.identifiers())
+
+    def test_plugins_need_only_the_licensing_address(self):
+        self.plugins()
+        key = "A" * 43 + "="
+        self.sign(LINCHPIN_LICENCE_ORIGIN="https://licence.example.invalid", LINCHPIN_CATALOGUE_KEYS=f"c1:{key}")
+        self.assertEqual(self.app()["licence"]["deployment_id"], desktop_setup.identifiers()["deployment_id"])
+        self.assertEqual(self.app()["plugins"]["catalogue"],
+                         {"url": "https://licence.example.invalid/v1/plugins/catalogue", "keys": {"c1": key}})
+        self.assertNotIn("firm_origin", self.app()["sign"])
+
+    def share(self, **environment):
+        with mock.patch.dict(desktop_setup.os.environ, environment):
+            desktop_setup.configure_share(self.HOST)
+        return json.loads((desktop_setup.SHARE / "plan.json").read_text())
+
+    def test_first_setup_writes_share_keys_from_env(self):
+        key = "A" * 42 + "E"
+        plan = self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{key}")
+        self.assertEqual(plan["keys"], {"lp2-a": key})
+        self.assertEqual(plan["deployment_id"], desktop_setup.identifiers()["deployment_id"])
+
+    def test_second_run_repairs_empty_keys(self):
+        self.assertEqual(self.share(LINCHPIN_LICENCE_KEYS="")["keys"], {})
+        key = "A" * 42 + "E"
+        self.assertEqual(self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{key}")["keys"], {"lp2-a": key})
+
+    def test_later_run_without_keys_keeps_saved_keys(self):
+        key = "A" * 42 + "E"
+        self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{key}")
+        self.assertEqual(self.share(LINCHPIN_LICENCE_KEYS="")["keys"], {"lp2-a": key})
+
+    def test_malformed_key_stops_before_any_change(self):
+        key = "A" * 42 + "E"
+        self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{key}")
+        files = {path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}
+        with self.assertRaises(SystemExit):
+            self.share(LINCHPIN_LICENCE_KEYS="lp2-a:AAAA")
+        self.assertEqual({path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}, files)
+
+    def test_both_licence_key_types_go_to_share(self):
+        key = "A" * 42 + "E"
+        plan = self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{key}, lm1-a:{key}")
+        self.assertEqual(plan["keys"], {"lp2-a": key, "lm1-a": key})
+
+    def test_keys_that_share_refuses_are_refused_by_both_services(self):
+        # "+" and "/" are not base64url. "B" leaves bits set after the last byte.
+        for wrong in ("+" + "A" * 42, "/" + "A" * 42, "A" * 42 + "B"):
+            for configure in (self.plugins, self.share):
+                with self.subTest(key=wrong, service=configure.__name__), self.assertRaises(SystemExit):
+                    configure(LINCHPIN_LICENCE_KEYS=f"lp2-a:{wrong}")
+
+    def test_a_new_value_keeps_the_other_saved_keys(self):
+        first, second = "A" * 42 + "E", "A" * 42 + "I"
+        self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{first}, lm1-a:{first}")
+        plan = self.share(LINCHPIN_LICENCE_KEYS=f"lp2-a:{second}, lp2-b:{second}")
+        self.assertEqual(plan["keys"], {"lp2-a": second, "lm1-a": first, "lp2-b": second})
+
+    def test_a_damaged_plan_file_stops_setup_and_stays(self):
+        path = desktop_setup.SHARE / "plan.json"
+        for damaged in (b"{", b"\xff", b"[]", b'{"keys": []}', b"{}"):
+            for value in ("", "lp2-a:" + "A" * 42 + "E"):
+                path.write_bytes(damaged)
+                with self.subTest(file=damaged, value=value):
+                    with self.assertRaises(SystemExit) as caught:
+                        self.share(LINCHPIN_LICENCE_KEYS=value)
+                    self.assertIn("plan.json", str(caught.exception))
+                    self.assertEqual(path.read_bytes(), damaged)
+
+    def test_guided_setup_refuses_a_wrong_key_before_any_change(self):
+        files = {path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}
+        with mock.patch.dict(desktop_setup.os.environ, {"LINCHPIN_LICENCE_KEYS": "lp2-a:AAAA"}), \
+             mock.patch("builtins.input", side_effect=AssertionError("asked a question")), \
+             mock.patch.object(desktop_setup, "confirm_new", side_effect=AssertionError("started setup")), \
+             self.assertRaises(SystemExit) as caught:
+            desktop_setup.guide()
+        self.assertIn("LINCHPIN_LICENCE_KEYS", str(caught.exception))
+        self.assertEqual({path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}, files)
 
     def test_a_repeated_run_changes_nothing(self):
         desktop_setup.configure_share(self.HOST)
@@ -297,10 +614,9 @@ class ShareAndSignTests(unittest.TestCase):
         shown = self.sign(**self.HOSTED)
         self.assertIn(self.app()["licence"]["deployment_id"], shown)
         self.assertNotIn(self.enrol.call_args.args[2], shown)
-        self.assertNotIn("mail", self.app()["sign"])
-        self.auth(email_delivery={"smtp": {"host": "smtp.example.invalid"}})
-        self.sign(**self.HOSTED)
-        self.assertEqual(self.app()["sign"]["mail"], {"smtp": {"host": "smtp.example.invalid"}})
+        self.assertIn("cannot send invitations", shown)
+        self.mail({"smtp": {"host": "smtp.example.invalid"}})
+        self.assertNotIn("cannot send invitations", self.sign(**self.HOSTED))
         first, second = self.enrol.call_args_list
         self.assertEqual(first, second)
 
@@ -321,6 +637,30 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(settings["smtp"], {
             "host": "smtp.example.invalid", "port": 587, "tls": "starttls",
             "from": "auth@example.invalid", "username": "auth", "password": 'p@ss"w\\ord'})
+
+    def test_setup_does_not_start_again_beside_the_data_of_an_earlier_stack(self):
+        with tempfile.TemporaryDirectory() as directory:
+            auth, state = Path(directory) / "auth", Path(directory) / "state"
+            auth.mkdir()
+            state.mkdir()
+            with mock.patch.multiple(desktop_setup, AUTH=auth, STATE=state), mock.patch("builtins.print") as shown:
+                for answer in ("", "n"):
+                    with mock.patch("builtins.input", return_value=answer), self.assertRaises(SystemExit):
+                        desktop_setup.confirm_new()
+                self.assertIn("Move the data of an earlier setup", str(shown.mock_calls))
+                with mock.patch("builtins.input", return_value="y"):
+                    desktop_setup.confirm_new()
+                (auth / "auth.json").write_text("{}")
+                with mock.patch("builtins.input", side_effect=AssertionError):
+                    desktop_setup.confirm_new()
+
+    def test_setup_runs_only_as_the_owner_of_the_folder(self):
+        with tempfile.NamedTemporaryFile() as script, mock.patch.object(desktop_setup, "__file__", script.name):
+            owner = os.stat(script.name).st_uid
+            for user in (0, owner + 1):
+                with mock.patch.object(desktop_setup, "UID", user), self.assertRaises(SystemExit) as caught:
+                    desktop_setup.main()
+                self.assertIn("RUN_UID", str(caught.exception))
 
     def test_mail_settings_change_only_on_request(self):
         current = {"host": "old.invalid", "port": 587, "from": "a@example.invalid", "password_file": "/secret"}
@@ -350,6 +690,86 @@ class PromptTests(unittest.TestCase):
             self.assertEqual(desktop_setup.wait_for_tailnet(), "node.example.ts.net")
         self.assertIn("https://login.example.invalid/a", str(shown.mock_calls))
 
+    def wait(self, seconds, waiting, **options):
+        """Wait on a simulated clock. The device answers WAITING, and is ready after SECONDS. Return each message with its time."""
+        clock, messages = [0], []
+        ready = {"BackendState": "Running", "CertDomains": ["node.example.ts.net"], "Self": {"CapMap": {"funnel": None}}}
+
+        def sleep(duration):
+            clock[0] += duration
+        with mock.patch.object(desktop_setup, "tailnet_status", side_effect=lambda _: ready if clock[0] >= seconds else waiting), \
+             mock.patch.object(desktop_setup.time, "sleep", sleep), \
+             mock.patch.object(desktop_setup.time, "monotonic", lambda: clock[0]), \
+             mock.patch("builtins.print", side_effect=lambda text, **_: messages.append((clock[0], text))):
+            desktop_setup.wait_for_tailnet(**options)
+        return messages
+
+    def test_a_long_wait_repeats_the_link(self):
+        login = {"BackendState": "NeedsLogin", "AuthURL": "https://login.example.invalid/a"}
+        first, *later = self.wait(100, login)
+        self.assertNotIn("Still waiting", first[1])
+        self.assertEqual([time for time, _ in later], [30, 60, 90])
+        for _, text in later:
+            self.assertIn("Still waiting", text)
+            self.assertIn(login["AuthURL"], text)
+        self.assertEqual(len(self.wait(20, login)), 1)
+
+    def test_a_device_that_does_not_answer_is_not_silent(self):
+        for _, text in (messages := self.wait(40, None)):
+            self.assertIn("Still waiting", text)
+        self.assertEqual(len(messages), 1)
+
+    def test_only_the_public_device_has_a_second_link(self):
+        login = {"BackendState": "NeedsLogin", "AuthURL": "https://login.example.invalid/a"}
+        self.assertIn("second, different link", self.wait(10, login, public=True)[0][1])
+        self.assertNotIn("second, different link", self.wait(10, login)[0][1])
+
+
+class StepTests(unittest.TestCase):
+    """The steps that a person sees. The work of each step has its own tests."""
+
+    HOST = "node-share.example.ts.net"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        for name in ("AUTH", "MAIL", "APP"):
+            folder = Path(directory.name) / name
+            folder.mkdir()
+            patch = mock.patch.object(desktop_setup, name, folder)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def run_guide(self, *devices):
+        shown = []
+        with mock.patch.multiple(desktop_setup, confirm_new=mock.DEFAULT, configure=mock.DEFAULT, configure_plugins=mock.DEFAULT,
+                                 configure_share=mock.DEFAULT, configure_hosted=mock.DEFAULT) as work, \
+             mock.patch.object(desktop_setup, "wait_for_tailnet", side_effect=devices), \
+             mock.patch("builtins.input", side_effect=lambda question: "" if "[y/N]" in question else "synthetic"), \
+             mock.patch("builtins.print", side_effect=lambda text="", **_: shown.extend(str(text).splitlines())), \
+             mock.patch.object(desktop_setup.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="https://link.invalid")):
+            desktop_setup.guide()
+        return shown, work
+
+    def test_a_new_installation_shows_four_steps_and_the_end_of_each(self):
+        shown, _ = self.run_guide("node.example.ts.net", self.HOST)
+        self.assertEqual([line[:11] for line in shown if line.startswith("Step ") or line == "Done."],
+                         [part for step in range(1, 5) for part in (f"Step {step} of 4", "Done.")])
+
+    def test_share_left_for_later_is_not_shown_as_done(self):
+        shown, work = self.run_guide("node.example.ts.net", KeyboardInterrupt)
+        steps = [line[:11] for line in shown if line.startswith("Step ") or line == "Done."]
+        self.assertEqual(steps[2:4], ["Step 2 of 4", "Step 3 of 4"])
+        work["configure_share"].assert_not_called()
+        work["configure"].assert_called_once()
+
+    def test_a_repeated_run_does_not_show_the_steps_of_a_new_installation(self):
+        (desktop_setup.AUTH / "auth.json").write_text("{}")
+        (desktop_setup.APP / "auth-installation-id").write_text("lpa_test")
+        shown, _ = self.run_guide("node.example.ts.net", self.HOST)
+        self.assertNotIn("Step ", "\n".join(shown))
+        self.assertNotIn("dministrator", "\n".join(shown))
+
 
 class StartHereTests(unittest.TestCase):
     def test_a_person_can_type_each_command(self):
@@ -357,7 +777,7 @@ class StartHereTests(unittest.TestCase):
         commands = [line.split() for line in text.splitlines() if line.startswith(" " * 7)]
         self.assertTrue(commands)
         for command in commands:
-            self.assertIn(command[0], ("docker", "gh"))
+            self.assertIn(command[0], ("sh", "docker", "sudo", "gh"))
 
 
 if __name__ == "__main__":

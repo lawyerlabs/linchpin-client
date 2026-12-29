@@ -3,9 +3,22 @@
 Status: Built, not released. Linux acceptance verified the CLI, including the
 scanned-PDF position fix after the pin update. MCP was not built.
 
-There is no customer browser workflow for conversion yet. The existing
+The staff app has Convert for typed PDF and Word files, with its screens. It is
+on in a stack that the guided setup makes. Elsewhere, a `convert` block in the app configuration turns it on (see
+[`deploy/app`](../../deploy/app/README.md)). It does not read scans. Its limits are in the
+[browser specification](../specs/staff-browser-conversion.md#first-part-typed-files-ocr-off).
+
 `convert-cli` is an engineering and verification tool, not a supported way
 for customers to access Linchpin.
+
+## What staff can do
+
+- Choose one PDF or Word file, wait, and cancel.
+- See each page of a PDF beside its text. A Word file shows its text only.
+- Go to the pages to check, with one button.
+- Copy one page or all text, or download it as Markdown. Each output says that it is
+  not redacted, and has a mark for each page that was not read.
+- Use another app in the same tab. The text stays until the person closes the tab, reloads it or signs out.
 
 ## What the engine can do
 
@@ -18,6 +31,10 @@ for customers to access Linchpin.
   confidence value for recognised text. The default Markdown output has no
   per-page detail; it adds one note when any text came from recognition,
   saying the output is approximate.
+- **Rebuild tables from scans.** A table in a scan becomes an HTML table.
+- **Name the pages to check.** A note tells you that lines were not read, that
+  text is not clear or can be handwritten, that one image can hold two pages, or
+  that the text is in columns.
 - **Convert offline.** The CLI uses local files and caller-supplied models in the acceptance run.
   This does not establish where a future browser workflow will process files.
 - **Know when conversion fails.** If a file cannot be read, the tool gives a
@@ -27,24 +44,20 @@ for customers to access Linchpin.
 
 - **The output is not redacted.** It contains everything in the document,
   including names and account numbers. The tool states this on every result.
-- **Check text from scans.** On synthetic test documents, recognised text had
-  a similarity of about 0.95 to the source text (a character-sequence score,
-  not a word-accuracy rate). Errors occurred: "March" was read as "MarCh", and
-  `$4,250.00` was read as `$4.250.00`. Check names, dates and amounts against
-  the original. Real scans have not been measured.
+- **Check text from scans.** On 18 real typed or printed historic pages, 7.2% of
+  the checked characters were wrong. Images that hold two pages had 19.9%. Modern
+  leases, court forms and office scans are not measured yet. Check names, dates
+  and amounts against the original.
+- **Handwriting is not read.** The page gets a note.
+- **Some scans give no text.** A PDF can hold JBIG2 or JPEG 2000 images, and some
+  office scanners make them. They are not decoded. The page gets a note.
 - **One file at a time.** No batch conversion.
-- **Tables from scans become lines of text.** Rows and columns are not rebuilt.
-  The spike found no table on any scanned fixture; table rebuilding is out of
-  scope for v1 (OCR spike evidence, "Score").
-- **Text from scans comes out as one paragraph.** The words and their order are
-  right, but line breaks and headings are lost.
-- **The text-recognition model files must be supplied.** The tool never
-  downloads them.
+- **The text-recognition files must be supplied.** These are the ONNX Runtime
+  library and the Indra Tiny models. The tool never downloads them. The Linchpin
+  release does not contain them yet.
 - **Windows text recognition is unverified at run time.** The `linchpin-libs`
-  Windows CI job compiles the `ocr` feature (`cargo check -p doc-convert
-  --features ocr` on `windows-latest`), and it passes. No Windows run has read a
-  scan. The earlier spike could not cross-compile for Windows from Linux; CI
-  replaced that check.
+  Windows CI job builds the `ocr` feature and runs the tests that need no models.
+  No Windows run has read a scan.
 
 ## Records
 
@@ -53,6 +66,7 @@ for customers to access Linchpin.
 - Acceptance: [v1 acceptance run](../../investigations/doc-convert-acceptance-v1/EVIDENCE.md)
 - Windows CI: `lawyerlabs/linchpin-libs` workflow `ci.yml`, job "Windows (check,
   test)"; passed on PRs #4–#7.
+- Engine choice: [OCR engine comparison](../../investigations/ocr-engine-comparison/EVIDENCE.md)
 - Spike evidence: [OCR spike](../../investigations/doc-convert-ocr-spike/EVIDENCE.md),
   [M0 spike progress](../progress/doc-convert-ocr-m0-spike.md)
 - Progress: [linchpin-libs pin](../progress/linchpin-libs-pin.md),
@@ -65,6 +79,6 @@ for customers to access Linchpin.
 
 1. Fix the misleading `convert-cli` message for an image without `--ocr`
    (acceptance finding B).
-2. Run text recognition on Windows and record the result.
-3. Define a browser workflow on the firm's Tailscale-only staff workspace
-   before offering conversion to customers.
+2. Pass the [gates of ADR 0020](../adr/linchpin/0020-local-document-conversion.md#gates-before-release)
+   before staff get text recognition.
+3. Decide when to turn Convert on in a release.

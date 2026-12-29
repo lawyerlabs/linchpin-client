@@ -25,7 +25,55 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  editor:
+    # The Draft editor, from the commit in deploy/compose/draft-editor.rev. The same files serve both images.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      TRUNK_VERSION: 0.22.3
+      TRUNK_SHA256: 755255661b7742c87dcf7f966d71c5b0b36cc45ab937305f3a5d297c46f5e797
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the editor commit
+        id: editor
+        run: echo "rev=$(tr -d '[:space:]' < deploy/compose/draft-editor.rev)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lawyerlabs/linchpin-draft
+          ref: ${{ steps.editor.outputs.rev }}
+          path: linchpin-draft
+          persist-credentials: false
+      - name: Read the language data commit
+        id: i18n
+        run: echo "rev=$(tr -d '[:space:]' < linchpin-draft/craft-i18n.rev)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: storytold/craft-i18n
+          ref: ${{ steps.i18n.outputs.rev }}
+          path: craft-i18n
+          persist-credentials: false
+      - name: Install Rust and trunk
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
+          echo "RUSTUP_TOOLCHAIN=1.100.1" >> "$GITHUB_ENV"
+          curl -fsSL -o "$RUNNER_TEMP/trunk.tar.gz" "https://github.com/trunk-rs/trunk/releases/download/v$TRUNK_VERSION/trunk-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$TRUNK_SHA256  $RUNNER_TEMP/trunk.tar.gz" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/tools"
+          tar -xzf "$RUNNER_TEMP/trunk.tar.gz" -C "$RUNNER_TEMP/tools" trunk
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - name: Build the editor
+        run: CRAFT_I18N_DIR="$GITHUB_WORKSPACE/craft-i18n" linchpin-draft/linchpin/web/bundle.sh "$RUNNER_TEMP/editor"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: draft-editor
+          path: ${{ runner.temp }}/editor
+          if-no-files-found: error
+          retention-days: 7
+
   build:
+    needs: editor
     strategy:
       fail-fast: false
       matrix:
@@ -42,11 +90,20 @@ jobs:
           persist-credentials: false
       - name: Test the setup scripts
         run: python3 -m unittest discover -s deploy/compose/tests
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: draft-editor
+          path: ${{ runner.temp }}/draft-editor
       - name: Build the image
         run: |
           docker build -f deploy/compose/Dockerfile.desktop -t "$IMAGE" \
+            --build-context "draft-editor=$RUNNER_TEMP/draft-editor" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+      - name: Check that the image has the editor and the signed Draft package
+        run: |
+          docker run --rm --entrypoint sh "$IMAGE" -c \
+            'test -s /opt/linchpin/draft-package/manifest.sig && cd /opt/linchpin/draft-editor && sha256sum --check --quiet SHA256SUMS'
       - name: Install the download in real containers
         run: |
           python3 deploy/compose/make-pilot-zip.py test "$IMAGE" "$RUNNER_TEMP/pilot.zip"
@@ -74,7 +131,7 @@ jobs:
       id-token: write # the signature
       attestations: write
     env:
-      IMAGE: ghcr.io/lawyerlabs/linchpin-pilot/staff
+      IMAGE: ghcr.io/lawyerlabs/linchpin-client
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -112,7 +169,7 @@ jobs:
       - name: Make the download
         run: |
           python3 deploy/compose/make-pilot-zip.py "$VERSION" "$IMAGE@${{ steps.image.outputs.digest }}" \
-            "linchpin-staff-$VERSION.zip"
+            "linchpin-client-$VERSION.zip"
       - name: Sign the image
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -122,11 +179,11 @@ jobs:
       - name: Sign the download
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: linchpin-staff-${{ env.VERSION }}.zip
+          subject-path: linchpin-client-${{ env.VERSION }}.zip
       - name: Make the draft release
         run: |
-          gh release create "$GITHUB_REF_NAME" "linchpin-staff-$VERSION.zip" --draft --prerelease --verify-tag \
-            --title "Linchpin staff app pilot $VERSION" \
+          gh release create "$GITHUB_REF_NAME" "linchpin-client-$VERSION.zip" --draft --prerelease --verify-tag \
+            --title "Linchpin client pilot $VERSION" \
             --notes "Pilot for Windows, Mac and Linux with Docker. Test data only. Unzip the download and open START-HERE.txt."
       - name: Sign out of the registry
         if: always()

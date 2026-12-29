@@ -1,5 +1,8 @@
 # Tech spec: structured extraction from firm documents
 
+**Note (2026-12-26):** The graph code is merged ([PR #90](https://github.com/lawyerlabs/linchpin-client/pull/90)).
+"Under review" below is history. The evaluation gates stay open.
+
 Status: **Proposed; evaluation and implementation gates remain open.** The graph implementation is under review; no release or quality qualification is established by this document. The [evaluation](ontology-anything-evaluation.md) is a design reference only; do not copy its referenced product's code or adopt it as a dependency.
 
 ## Goal and scope
