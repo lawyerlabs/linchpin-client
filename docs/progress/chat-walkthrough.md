@@ -1,0 +1,1 @@
+The development catalogue has a synthetic two-question walkthrough with a Draft panel, interruption, denial and suggested wording. All sample content is invented. It sends no user text and invokes no model.
