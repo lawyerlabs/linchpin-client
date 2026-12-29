@@ -58,6 +58,7 @@ pub enum AssistantMode {
 pub struct AssistantState {
     pub mode: AssistantMode,
     tokens: Mutex<HashMap<String, Binding>>,
+    pub(crate) label: String,
 }
 
 #[derive(Clone)]
@@ -78,11 +79,11 @@ struct SourceNotice {
 
 impl AssistantState {
     pub fn disabled() -> Arc<Self> {
-        Arc::new(Self { mode: AssistantMode::Disabled, tokens: Mutex::new(HashMap::new()) })
+        Arc::new(Self { label: "Disabled".into(), mode: AssistantMode::Disabled, tokens: Mutex::new(HashMap::new()) })
     }
 
     pub fn mock() -> Arc<Self> {
-        Arc::new(Self { mode: AssistantMode::Mock, tokens: Mutex::new(HashMap::new()) })
+        Arc::new(Self { label: "Synthetic sample".into(), mode: AssistantMode::Mock, tokens: Mutex::new(HashMap::new()) })
     }
 
     /// Loopback mode only for a literal loopback IP base URL with a
@@ -91,7 +92,18 @@ impl AssistantState {
     /// endpoint as a literal loopback IP over plain HTTP.
     pub fn loopback(base_url: &str, model: &str) -> Option<Arc<Self>> {
         let client = OpenAiClient::new(base_url, model, ClientConfig { read_timeout: MODEL_TIMEOUT, ..ClientConfig::default() }).ok()?;
-        Some(Arc::new(Self { mode: AssistantMode::Loopback { client: Arc::new(client) }, tokens: Mutex::new(HashMap::new()) }))
+        // Runtime identifiers can be paths or URLs. Display only short model names.
+        let label = if model.len() <= 64
+            && model.starts_with(|c: char| c.is_ascii_alphabetic())
+            && model.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+            && !model.starts_with("sk-")
+            && !model.contains("..")
+        {
+            model
+        } else {
+            "Local model"
+        };
+        Some(Arc::new(Self { label: label.into(), mode: AssistantMode::Loopback { client: Arc::new(client) }, tokens: Mutex::new(HashMap::new()) }))
     }
 }
 
@@ -320,7 +332,7 @@ pub async fn preflight(State(state): State<AppState>, headers: HeaderMap, body: 
             "workflow_version": 1,
             "preflight_token": token,
             "policy_revision": POLICY_REVISION,
-            "model_label": "glimmer-multi (firm server)",
+            "model_label": assistant.label,
             "processing_host_label": "Firm processing host",
             "limits": {"max_sources": linchpin_assistant::MAX_SOURCES, "max_question_chars": linchpin_assistant::MAX_QUESTION_CHARS},
             "sources": sources,

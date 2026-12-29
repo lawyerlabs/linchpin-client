@@ -257,6 +257,7 @@ async fn loopback_preflight_passes_entitlement_gate_with_chat_grant() {
     .await;
     assert_eq!(s, StatusCode::OK, "{body}");
     let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["model_label"], "test-model");
     assert!(v["preflight_token"].as_str().is_some_and(|t| !t.is_empty()));
 }
 
