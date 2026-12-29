@@ -294,6 +294,8 @@ async fn navigation_tag_requires_authorized_session_and_changes_with_cookie() {
 
 #[tokio::test]
 async fn missing_session_gets_401() {
+    let (empty, _) = req(true, "/app/", Some(HOST), Some("__Host-auth-session=")).await;
+    assert_eq!(empty, StatusCode::UNAUTHORIZED);
     let (s, _) = req(true, "/app/", Some(HOST), None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 }

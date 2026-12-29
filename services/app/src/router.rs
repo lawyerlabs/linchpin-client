@@ -448,7 +448,7 @@ pub(crate) fn session_cookie(headers: &HeaderMap) -> Option<String> {
                 if found.is_some() {
                     return None;
                 } // duplicate — reject
-                if value.len() > 256 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+                if value.is_empty() || value.len() > 256 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return None;
                 }
                 found = Some(value.to_owned());
