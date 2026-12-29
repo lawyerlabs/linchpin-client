@@ -51,4 +51,36 @@ CHAT_DOCUMENT=sample-id python3 scripts/test-chat-skills-browser.py 4691 /tmp/ch
 
 Replace sample-id with the printed ID. The test opens a fresh browser context for each width, creates temporary TLS material and directs the test hostname to the local fixture. Screenshots and accessibility snapshots include synthetic content only. A placeholder editor verifies panel placement and focus, not document editing.
 
-The modules are represented by static samples. No live document, connector, calendar, ledger, staff transcript, signing session or project is read. The complete sample is visible before sending. A new scope creates a fresh conversation. Never substitute live resource text in the synthetic instruction prefix. Real evidence must use a separate untrusted message role, with resource grants and independent checks at disclosure.
+The modules are represented by static samples. No live document, connector, calendar, ledger, staff transcript, signing session or project is read. The complete sample is visible before sending. A new scope creates a fresh conversation. Real resources still require independent grants, version checks and renewed authorization at disclosure.
+
+## Local model selection
+
+The default is the configured loopback model. The isolated pilot can also
+read a JSON array of approved loopback configurations from
+`LINCHPIN_CHAT_LOCAL_MODELS` at startup. Each entry has the same `base_url`
+and `model` fields as the existing loopback configuration. Use only short,
+distinct public model names. Every entry is available to every licensed
+pilot user. Never put secrets in this setting. A duplicate label, invalid
+entry or non-loopback address disables the pilot panel. Restart to revoke or
+replace entries. The administrator test continues to test only the default.
+
+Switching models clears the thread, draft and source selection. Review the
+new model and sample before sending. A failed request never changes route.
+To exercise switching without a second running model, add an entry named
+`alternate` pointing to an unused loopback port on the synthetic test host.
+Pass `--model-switch` to the browser walkthrough. The test switches back to
+the recording fake before any subsequent send.
+
+## Session and transport checks
+
+The shared session receives trusted instructions separately from ordered
+evidence. The user message contains the question and numbered excerpts.
+Source identifiers and revision locators stay with the host. The pilot's
+synthetic template counts UTF-8 bytes and delimiters and reserves 8192 units
+for output. This does not qualify a real tokenizer or a model context limit.
+
+The adapter requests optional usage and requires an explicit stop before
+the stream terminator. Verify both behaviours before adopting a runtime.
+The pilot tests malformed and incomplete responses and concurrent retries.
+The catalogue-enabled library tests also exercise one synthetic read-only
+MCP operation with a recording host. Live tools are disabled.

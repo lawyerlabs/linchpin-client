@@ -58,3 +58,23 @@ adds title, pin and archive columns in one transaction. To roll back, stop
 the pilot and restore the pre-upgrade file under the same retention policy.
 Older binaries cannot insert into the expanded table. Restoring an old file
 loses later edits and may restore deletions, so prefer discarding test data.
+
+## Projects and reopening
+
+Give a copy a private project name to group it with copies under that name in
+the same account. Open a project from a matching list. Its filtered view
+includes archived copies. Removing the last membership removes the group.
+No project name grants access, creates a matter or becomes part of a prompt.
+
+New copies record a fingerprint of the synthetic sample ID, label and exact
+passages. **Open fresh chat with this sample** checks the current account,
+grant, expiry, copy revision and sample fingerprint. It clears the current
+temporary chat and draft and displays the saved transcript read-only on the
+opening response. The conversation starts at revision zero. Older copies
+without a fingerprint remain read-only. There is no automatic replay.
+
+Use a single pilot router per disposable file. One private operation can run
+at a time. Reopen the list if a copy changed in another tab. Stale actions
+cannot update or delete a newer revision. Explicitly saving after deletion
+creates a new copy. The migration adds project, provenance and revision
+columns alongside the management fields described above.
