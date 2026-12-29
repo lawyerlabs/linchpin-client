@@ -1,6 +1,40 @@
 # Tech spec: single-file conversion in the staff browser
 
-Status: **Proposed; browser workflow not implemented or qualified.** [ADR 0020](../adr/linchpin/0020-local-document-conversion.md) describes the conversion engine; the [Linux acceptance record](../../investigations/doc-convert-acceptance-v1/EVIDENCE.md) covers synthetic CLI and OCR checks, not a deployed browser flow. The [staff browser access ADR](../adr/linchpin/0014-staff-browser-access.md) defines the private staff-origin boundary. This spec records the proposed first browser slice without changing those decisions.
+Status: **Proposed. The host part for typed PDF and Word files is built, and is off by default. There is no screen, no OCR and no qualified deployment.** See [First part](#first-part-typed-files-ocr-off). [ADR 0020](../adr/linchpin/0020-local-document-conversion.md) describes the conversion engine; the [Linux acceptance record](../../investigations/doc-convert-acceptance-v1/EVIDENCE.md) covers synthetic CLI and OCR checks, not a deployed browser flow. The [staff browser access ADR](../adr/linchpin/0014-staff-browser-access.md) defines the private staff-origin boundary. This spec records the proposed first browser slice without changing those decisions.
+
+## First part: typed files, OCR off
+
+This part is `services/app/src/convert.rs` and `services/app/src/router/convert.rs`. Where it differs from the text below, this section applies to it.
+
+**Request.** `POST /app/convert/api/files` has one file as its body. The answer to the same request is the text, as JSON. The host gives a result no address, so a result cannot be asked for again, by any session. The browser makes the copy and the download from that answer. This replaces steps 4 and 5 below for the download. The file name does not leave the browser.
+
+**Access.** Any signed-in staff member, as for Recordings. The route needs the staff host name, the exact origin and a session. It checks the session again before it sends the text.
+
+**Isolation.** Each file gets one child process of the same binary. The child has no environment. It sets its limits before it reads the file, and then cannot open a file or a socket. A supported host is Linux.
+
+**Storage and deletion.** The host writes no document, text or temporary file to disk. The file and the text are in the memory of two processes for the time of the request. The end of the request frees them, also after an error, a time-out or a cancel. If the person closes the page or cancels, the child is killed. If the app itself crashes, a child that is in work ends at its processor limit at the latest. There is nothing to clean at the next start. Memory is not overwritten, and the host can have swap: this is not a promise of secure deletion.
+
+**Log.** One line for each conversion: the file type or the reason for a refusal, the count of pages, if it is complete, and the time. It has no person, file name or text. The output of the child for errors is discarded, because it can quote the document.
+
+| Limit | Value | At the limit |
+|---|---|---|
+| File size | 32 MB, counted during the upload | `too_large` |
+| Pages | 200 | `too_many_pages` |
+| Text of one result | 8 MB | `text_too_long` |
+| Memory of one child | 512 MB of address space | `too_complex` |
+| Processor time of one child | 30 seconds | `too_complex` |
+| Time of one child | 40 seconds | `timed_out` |
+| Upload time | 5 minutes | `upload_timed_out` |
+| Files on the host at the same time | 4, uploads included | `busy`, before the upload is read |
+| Conversions at the same time | 2 | The next file waits for 15 seconds, then `busy` |
+
+The most memory for documents is thus about 4 × 32 MB in the app and 2 × 512 MB in the children. The answers of the children add up to 2 × 24 MB.
+
+Measured on 2026-12-28 on one Linux x86-64 development computer, with a release build and synthetic files: 200 dense typed pages took 1.3 seconds and 40 MB. A Word file with 4 million characters took 0.3 seconds and 45 MB. The largest use was 121 MB, for a 28 MB file of scans. Measure again on each supported host.
+
+**Pages without typed text.** They have the state `not_read`, and a mark stands in their place in the text. A file that has only such pages gets `no_typed_text`, never an empty result. A PNG or JPEG file gets `picture`.
+
+**Not in this part:** the screens, OCR, a setting for administrators, and the release files. OCR needs more time than one request can wait behind a proxy, so it needs a different answer format.
 
 ## Outcome and scope
 

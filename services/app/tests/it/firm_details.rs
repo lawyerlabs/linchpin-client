@@ -32,6 +32,7 @@ fn state(bridge: Arc<dyn Exchange>, store: Option<Arc<FirmSettingsStore>>) -> Ap
         capture: None,
         plugins: None,
         draft: None,
+        convert: None,
     }
 }
 

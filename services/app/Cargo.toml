@@ -32,6 +32,9 @@ linchpin-share-workflow = { path = "../../crates/share-workflow" }
 linchpin-assistant = { path = "../../ee/crates/assistant" }
 linchpin-draft-contract = { path = "../../ee/crates/draft-contract" }
 linchpin-guard = { workspace = true }
+# Without its `ocr` feature: Convert does not read scans yet (ADR 0020).
+doc-convert = { workspace = true }
+rustix = { version = "1.1.6", features = ["process"] }
 linchpin-sealed-store = { workspace = true }
 # The one manifest parser: the review page reads a manifest with the rules the plugin service uses.
 linchpin-plugin-contract = { workspace = true }
@@ -48,7 +51,7 @@ sha2 = { workspace = true }
 flate2 = "1"
 base64 = { workspace = true }
 getrandom = { workspace = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "process", "io-util", "sync", "time"] }
 ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier"] }
 zeroize = { workspace = true }
 

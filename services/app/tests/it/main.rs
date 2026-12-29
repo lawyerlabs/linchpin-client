@@ -15,6 +15,7 @@ use tower::ServiceExt;
 
 mod assistant;
 mod capture;
+mod convert;
 mod draft;
 mod firm_details;
 mod plugin_pages;
@@ -72,6 +73,7 @@ fn make_staff_state() -> AppState {
         capture: None,
         plugins: None,
         draft: None,
+        convert: None,
     }
 }
 
@@ -96,6 +98,7 @@ fn make_staff_state_with_plan(plan: Arc<dyn PlanExchange>) -> AppState {
         capture: None,
         plugins: None,
         draft: None,
+        convert: None,
     }
 }
 
@@ -120,6 +123,7 @@ fn make_state(accept: bool) -> AppState {
         capture: None,
         plugins: None,
         draft: None,
+        convert: None,
     }
 }
 
@@ -144,6 +148,7 @@ fn make_state_with_plan(accept: bool, plan: Arc<dyn PlanExchange>) -> AppState {
         capture: None,
         plugins: None,
         draft: None,
+        convert: None,
     }
 }
 
@@ -952,6 +957,7 @@ fn counting_state(is_admin: bool, tls_calls: Arc<std::sync::atomic::AtomicUsize>
         capture: None,
         plugins: None,
         draft: None,
+        convert: None,
     }
 }
 
@@ -990,6 +996,7 @@ fn counting_identity_state(is_admin: bool, calls: Arc<std::sync::atomic::AtomicU
         capture: None,
         plugins: None,
         draft: None,
+        convert: None,
     }
 }
 #[tokio::test]
@@ -1242,6 +1249,7 @@ fn share_state(auth: Option<AuthError>, answer: Result<Reply, ForwardError>, wit
         capture: None,
         plugins: None,
         draft: None,
+        convert: None,
     };
     (state, up)
 }
@@ -1835,6 +1843,7 @@ fn lic_state(lic: Arc<dyn LicenceAuthority>, plan: Arc<dyn PlanExchange>) -> App
         capture: None,
         plugins: None,
         draft: None,
+        convert: None,
     }
 }
 
@@ -2051,6 +2060,7 @@ mod firm_name {
             capture: None,
             plugins: None,
             draft: None,
+            convert: None,
         }
     }
 
@@ -2541,6 +2551,7 @@ mod sign_relay {
             capture: None,
             plugins: None,
             draft: None,
+            convert: None,
         };
         (app, auth, firm)
     }
@@ -3157,6 +3168,7 @@ mod destination_shell {
             capture: None,
             plugins: None,
             draft: None,
+            convert: None,
         }
     }
 

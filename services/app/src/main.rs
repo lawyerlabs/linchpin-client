@@ -92,6 +92,14 @@ fn build_assistant(config: &Config) -> Result<Option<std::sync::Arc<linchpin_app
 }
 
 fn main() -> ExitCode {
+    // A Convert child sets its limits before anything else runs.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == linchpin_app::convert::CHILD_ARG) {
+        return linchpin_app::convert::child_main();
+    }
+    serve()
+}
+
+fn serve() -> ExitCode {
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(log::LevelFilter::Info);
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
@@ -314,6 +322,7 @@ fn main() -> ExitCode {
         assistant,
         plugins,
         draft,
+        convert: config.convert.then(|| Arc::new(linchpin_app::convert::Convert::current())),
     };
 
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime").block_on(async move {

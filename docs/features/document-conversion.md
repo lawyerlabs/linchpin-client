@@ -3,7 +3,13 @@
 Status: Built, not released. Linux acceptance verified the CLI, including the
 scanned-PDF position fix after the pin update. MCP was not built.
 
-There is no customer browser workflow for conversion yet. The existing
+The staff app has the host part of Convert for typed PDF and Word files. It is
+off by default (`"convert": true` in the app configuration turns it on), and it
+does not read scans. Its limits are in the
+[browser specification](../specs/staff-browser-conversion.md#first-part-typed-files-ocr-off).
+
+There is no customer browser workflow for conversion yet, because there is no
+screen. The existing
 `convert-cli` is an engineering and verification tool, not a supported way
 for customers to access Linchpin.
 
@@ -68,5 +74,4 @@ for customers to access Linchpin.
    (acceptance finding B).
 2. Pass the [gates of ADR 0020](../adr/linchpin/0020-local-document-conversion.md#gates-before-release)
    before staff get text recognition.
-3. Define a browser workflow on the firm's Tailscale-only staff workspace
-   before offering conversion to customers.
+3. Build the Convert screens on the host part.

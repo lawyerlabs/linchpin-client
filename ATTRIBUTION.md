@@ -25,7 +25,7 @@ listed in `crates/share-workflow/src/lib.rs` and the product specification.
 | Dependency shipped by `auth-server` | Provenance | Licence / use |
 | --- | --- | --- |
 | `psl` 2.1.278 and `psl-types` 2.0.11 | Unmodified crates from https://crates.io/crates/psl and https://crates.io/crates/psl-types; versions locked in `Cargo.lock`. | MIT OR Apache-2.0; reject public-suffix RP IDs at startup. |
-| `rustix` 1.1.6 | Unmodified crate from https://crates.io/crates/rustix; version locked in `Cargo.lock`. | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT; safe effective-UID checks. |
+| `rustix` 1.1.6 | Unmodified crate from https://crates.io/crates/rustix; version locked in `Cargo.lock`. | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT; safe effective-UID checks, and the resource limits of child processes. |
 | `hmac` 0.13.0 | Unmodified crate from https://crates.io/crates/hmac; version locked in `Cargo.lock`. | MIT OR Apache-2.0; keyed hashing of login codes and CSRF values. |
 | `sha2` 0.11.1 | Unmodified crate from https://crates.io/crates/sha2; version locked in `Cargo.lock`. | MIT OR Apache-2.0; SHA-256 digests for session bearer and CSRF storage. |
 | `zeroize` 1.9.1 | Unmodified crate from https://crates.io/crates/zeroize; version locked in `Cargo.lock`. | MIT OR Apache-2.0; zeroizes the HMAC key when the store drops. |
