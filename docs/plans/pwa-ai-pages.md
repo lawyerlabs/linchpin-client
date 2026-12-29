@@ -1,32 +1,45 @@
-# Plan: AI activity, AI providers and AI models in the Linchpin PWA
+# Plan: AI administration in the Linchpin PWA
 
-Status: **Draft for operator review.** Date: 2026-12-24. Design only. It
-approves no code, provider, credential, image or client data.
+Status: **Draft for operator review.** Written 2026-12-24. Checked against `dev`
+at `a58aec8` on 2026-12-29. Design only. It approves no code, provider,
+credential, image or client data.
 
 Delivers the AI rows of [ADR 0023](../adr/linchpin/0023-single-admin-console.md)
 and refines T4 and T5 of the [admin console plan](single-admin-console.md).
 Each ticket is one PR to `dev`.
 
-On 2026-12-24 the operator decided that Linchpin has no native desktop apps.
-`apps/admin` is deleted before these pages exist, so T7 no longer waits for T4.
-Until ticket A1 merges, no Linchpin interface shows AI administration. Native
-code is cited at commit `3799ac0`, because the paths leave `dev`.
+The browser application is the only staff app
+([ADR 0028](../adr/linchpin/0028-browser-only-staff-app.md)). `apps/admin` is
+deleted, so no Linchpin interface shows AI administration today. Native code is
+cited at commit `3799ac0`, because the paths are no longer on `dev`.
 
 ## Summary
 
-- Native Admin never managed AI for a real firm. Its three pages are readers.
-  They show live data only in tests. The normal launch shows "unavailable".
+- Native Admin never managed AI for a real firm. Its three pages were readers.
+  They showed live data only in tests.
 - The Go AI service is not deployed. ADR 0023 decision 5 retires its console.
 - Auth already has the AI permissions. Nothing uses them yet.
-- `services/app` can already call one model on a loopback address.
-- So build in two phases. **Phase A** adds the three pages and a real test of the
+- `services/app` can already call one model on a loopback address. Linchpin does
+  not include a model runtime, so a standard installation has no model to show.
+- So build in two phases. **Phase A** adds one AI page and a real test of the
   local model. It needs no new service. **Phase B** adds provider keys, model
   policy and an activity record. It starts only if the operator approves a
   cloud provider (decision 1).
 
-## 1. What native Admin does today
+### Changed on 2026-12-29
 
-Sources: [`ai_activity.rs`][n-act] (client and wire types), [`ui.rs`][n-ui]
+- Ticket A0 is done: the native Admin app and its CI probe are removed.
+- The PRs that A1 waited for (#267 to #269 and #272 to #274) are merged.
+- Phase A has one page, not three. `DESIGN.md` now says: "Do not show a page that
+  has no content yet." Providers and Activity have no content before phase B.
+- AI is in the **Tools** group of Settings. The old rail list is gone.
+- A2 no longer changes Auth. Only a browser session can get an AI token now.
+- Decision 7 is new: when to build phase A.
+
+## 1. What native Admin did
+
+This is history. It shows what phase B must cover. Sources:
+[`ai_activity.rs`][n-act] (client and wire types), [`ui.rs`][n-ui]
 (pages), [`tests/it/main.rs`][n-test], [`ai_activity_probe.rs`][n-probe].
 
 | | AI activity | AI providers | AI models |
@@ -38,19 +51,19 @@ Sources: [`ai_activity.rs`][n-act] (client and wire types), [`ui.rs`][n-ui]
 | Actions | Load, Retry | Load | Load, Retry, "Simulate model test" |
 | Cannot do | See who acted, prompts, cost or real runs | Add, replace, test or remove a key | Approve, grant or assign a model |
 
-**The model test** is part of the models page, not a separate page. It sends
-`model_id` to `POST /v1/admin/ai/model-tests`. The client refuses any host that
-is not a literal loopback IP. The button shows only when the host supplies a test
-and both the reader and the loaded data are synthetic. The results are:
+**The model test** was part of the models page, not a separate page. It sent
+`model_id` to `POST /v1/admin/ai/model-tests`. The client refused any host that
+was not a literal loopback IP. The button showed only when the host supplied a
+test and both the reader and the loaded data were synthetic. The results were:
 completion, access only, failed, target unavailable, and stale result.
 
-**States.** Each page separates: not connected, ready, loading, loaded, empty,
+**States.** Each page separated: not connected, ready, loading, loaded, empty,
 sign-in required, denied, unavailable, not reachable, and response not verified.
-A notice marks synthetic data.
+A notice marked synthetic data.
 
-**Permissions.** The client sends one bearer credential for each request. The
-service decides. The normal launch supplies no reader, so the pages stay
-unavailable even after sign-in. The `--fixture` launch shows sample activity.
+**Permissions.** The client sent one bearer credential for each request. The
+service decided. The normal launch supplied no reader, so the pages stayed
+unavailable even after sign-in.
 
 **Safeguards to keep:**
 
@@ -61,9 +74,7 @@ unavailable even after sign-in. The `--fixture` launch shows sample activity.
 - A session change clears the data and drops late results.
 - Status changes are announced. Focus returns to the action.
 
-**Tests.** Six native tests cover the activity page, the activity and model wire
-types, and the fixed origin. The provider page, the loaded models page and the model test are
-covered only by the probe in section 2.4.
+The native tests and the CI probe went with the app.
 
 ## 2. What exists, and what is missing
 
@@ -97,13 +108,17 @@ as HTML forms behind the console's own passkey session.
 
 | Item | Verified state on `dev` |
 |---|---|
-| AI pages | None. External Plugins lists "OpenAI, OpenRouter" and says that there is no page for it yet (`router/plugins.rs`, `integrations`). |
+| AI pages | None. No Settings page names an AI provider or model. |
+| Settings | `ADMIN_PLACES` in `router.rs` has three groups: Firm, Tools and Plan. The open rail and app-wide Search read it. `settings_items` and `settings_directory` make the Settings page, with a status for each row. |
+| Page parts | `router/ui.rs` and `router/icons.rs` have the shared buttons, messages, tables and states. The catalogue tests refuse a class that is not in the catalogue and a look that the owner did not approve. |
 | Admin check | `admin_gate` in `router.rs`. Missing session 401, staff 403, Auth down 503. |
 | Auth permissions | T3 is done. `linchpin:ai:management` has `ai.activity.read`, `ai.provider.read`, `ai.provider.connect`, `ai.provider.disconnect`, `ai.model.read`, `ai.model.update` and `ai.model.test`. Administrators only. See the [staff operation contract](../../linchpin/contracts/firm-apps/staff-operations.md). |
-| Auth client | No AI admission client. `PlanAdmission` and `PluginAdmission` in `crates/auth-client/src/admission.rs` are the patterns. |
-| Local model | `assistant.loopback` in `config.rs` sets one address and one model. `assistant.rs` calls it through `OpenAiClient`. The address must be a literal loopback IP. No credential is used. |
+| Auth tokens | Auth issues a delegated token only from a live browser session. One session can have 32 live AI tokens. Auth refuses the next one until a token expires, after 5 minutes at most. |
+| Auth client | No AI admission client. `PluginAdmission` in `crates/auth-client/src/admission.rs` is the nearest pattern. All clients share one check of the reply, `Decision::answers`. |
+| Local model | `assistant.loopback` in `config.rs` sets one address and one model. `assistant.rs` calls it through `OpenAiClient`, off the server threads, with a 60-second read limit. The address must be a literal loopback IP. No credential is used. |
 | Entitlement | A real assistant run needs a verified `chat` module grant. If not, it makes no model call. |
-| Service pattern | External Plugins: session exchange, loopback HTTP, bounded reply, key form with no read-back, one-use confirmation, audit export. |
+| Assistant sources | Built-in synthetic sources only. No firm document reaches a model. There is no chat screen. |
+| Service pattern | The Manage plugins pages: session exchange, loopback HTTP, bounded reply, key form with no read-back, one-use confirmation, audit export. |
 | Rust AI core | `ee/crates/assistant` answers questions from sources. It has no provider store, model policy, admission or activity record. |
 
 ### 2.3 Gaps
@@ -115,68 +130,62 @@ as HTML forms behind the console's own passkey session.
 | Provider keys | The PWA has no safe owner for an AI key. Only the Go store has one. |
 | Tenancy | One stack serves one firm. Auth's firm key is always `firm`, so a service must also check the Auth and product installation IDs. The Go shared handlers do not do this themselves. |
 | Audit | Auth records that a session got a delegated token. It does not record the audience or the AI operation. The Go store records an actor, but the read API omits it. Real assistant runs leave no record. |
-| Native tokens | Auth still issues the AI audience to a native device. Plugin audiences are already browser-only. |
 | Policy | Current AI intent is [local model only, no cloud](../intent/chat-surface.md). ADR 0023 leaves a cloud provider to a separate decision. **No approved use for an OpenAI or OpenRouter key exists today.** |
 | Label | The assistant preflight always says `glimmer-multi (firm server)`, even if another model is configured. Fix this in its own PR. |
 
 **Not verified:** a running deployment, a real local model in the firm stack, and
-any provider. Compose services share a network namespace, so a model must also
-join it to be on loopback. No Compose file has a model service.
+any provider. It was not checked that a firm can get a `chat` grant. Compose
+services share a network namespace, so a model must also join it to be on
+loopback. No Compose file has a model service, and the development setup writes
+no `assistant` block.
 
 ### 2.4 The CI check
 
-`ai-workflows.yml` builds `linchpin-admin --example ai_activity_probe`. Then two
-Go tests start a temporary TLS server and run the probe against it.
-
-It proves that:
-
-- the Rust client and the Go handlers agree on the three reads and the test;
-- the client refuses an untrusted certificate, a redirect, an oversized reply
-  and an unknown field, and ignores a proxy setting;
-- denied, expired, revoked and other-firm credentials show no data;
-- the native pages render the reply, and clear it when the session changes.
-
-It does not prove Auth integration, provider access, deployment or anything
-about the PWA. All identities and models are synthetic.
+Commit `944149e` removed the native app and its probe from `ai-workflows.yml`.
+The job now runs only the Go format check and the two Go modules with `-race`.
+No test now joins a Rust client to the Go handlers. That is acceptable, because
+no program mounts those handlers.
 
 **Replacement:**
 
-1. **Now:** remove the Rust setup, the probe build and the probe run, and the
-   `apps/admin`, theme and workspace path filters. Keep the Go format and test
-   steps. The Go tests skip the probe when its flag is absent, so they still
-   cover the handlers. This must land before, or with, the native deletion. If
-   not, the job fails.
-2. **Phase A:** PWA integration tests in `services/app/tests/it`. The existing
+1. **Phase A:** PWA integration tests in `services/app/tests/it`. The existing
    Rust apps workflow runs them.
-3. **Phase B:** one test that drives the PWA routes against the real Rust AI
-   service in the same process. `plugin_full_run.rs` is the pattern. It
-   replaces the cross-language check. No example binary is needed.
+2. **Phase B:** one test that drives the PWA routes against the real Rust AI
+   service in the same process. `plugin_full_run.rs` is the pattern. No example
+   binary is needed.
 
 ## 3. Recommended design
 
 ### 3.1 Place and routes
 
-Add one **AI** entry below Settings in the rail, after External Plugins. The
-three pages use an in-page `nav`, as External Plugins does. Add AI to the
-Settings directory and the setup checklist.
+Add one **AI** entry to the **Tools** group of Settings, after Manage plugins.
+Add it to `ADMIN_PLACES`, so that the rail and Search show it, and to
+`settings_items` and `settings_directory`, so that the Settings page shows it. Its status is "Local model configured", "Test mode" or
+"Not configured".
+
+Phase A has one page. In phase B, that page links to Providers and Activity,
+because they then have content.
 
 | Route | Page | Phase |
 |---|---|---|
-| `GET /app/admin/ai` | Models (first page) | A |
-| `POST /app/admin/ai/models/test` | Test the model | A |
-| `GET /app/admin/ai/providers` | Providers | A |
-| `GET /app/admin/ai/activity` | Activity | A |
+| `GET /app/admin/ai` | AI: the local model | A |
+| `POST /app/admin/ai/test` | Test the model | A |
+| `GET /app/admin/ai/providers` | Providers | B |
+| `GET /app/admin/ai/activity` | Activity | B |
 | `POST /app/admin/ai/providers/{provider}/key` | Save or replace a key | B |
 | `POST /app/admin/ai/providers/{provider}/disconnect[/confirm]` | Disconnect | B |
 | `POST /app/admin/ai/models/{action}` | Approve, revoke, grant, assign | B |
 
 Settings pages have no left or right panel ([panel placement](../../DESIGN.md#panel-placement)).
-Do not add an Assistant tab or a placeholder. The pages are not in the phone
-bar. They are below Settings.
+Do not add an Assistant tab or a placeholder. On a phone, the page is in the
+Settings list.
+
+Use the shared parts for each button, message, table and state. Phase A needs no
+new style rule, so it needs no new approved look.
 
 ### 3.2 Access
 
-- Only a firm administrator can open the pages. Every route calls `admin_gate`
+- Only a firm administrator can open an AI page. Every route calls `admin_gate`
   first. A staff member gets the existing "Administrators only" page.
 - Each `POST` needs the exact `Origin`, a body limit and a strict form.
 - An operation that calls a model or the AI service also needs an Auth
@@ -224,17 +233,26 @@ covers the need without a callback route.
 Pages are server-rendered. A `GET` reads the current state, so there is no
 "Load" button. The pages work without JavaScript.
 
+**Phase A: the AI page**
+
+| State | Text |
+|---|---|
+| Not configured | "No AI model is configured on this server." |
+| Synthetic mode | "Test mode. Answers are samples. No model is used." No test button. |
+| Configured | The model name, "Address on this server", and "Not tested on this page". Test button. |
+| No `chat` module | "Your plan does not include the Assistant." No test button. |
+| Plan cannot be read | "Linchpin cannot check your plan now. Try again later." No test button. |
+
+In each state, the page also says: "Linchpin does not connect to cloud AI
+providers. It does not keep a record of AI activity." This text replaces the two
+empty pages.
+
+**Phase B**
+
 | Page | State | Text |
 |---|---|---|
-| Models | Not configured | "No AI model is configured on this server." |
-| Models | Synthetic mode | "Test mode. Answers are samples. No model is used." No test button. |
-| Models | Configured | Model name, "Address on this server", and "Not tested on this page". Test button. |
-| Models | No `chat` module | "Your plan does not include the Assistant." No test button. |
-| Models | Plan cannot be read | "Linchpin cannot check your plan now. Try again later." No test button. |
-| Providers | Phase A | "Linchpin does not connect to cloud AI providers. There is no key to manage." |
-| Providers | Phase B, service down | "The AI service cannot be reached. Nothing was changed." |
-| Activity | Phase A | "Linchpin does not record AI activity yet." |
-| Activity | Phase B, no records | "No AI activity is recorded." |
+| Providers | Service down | "The AI service cannot be reached. Nothing was changed." |
+| Activity | No records | "No AI activity is recorded." |
 
 - Never show a failed or missing read as an empty list.
 - "Configured" is not "working". Only a completed test can say that the model
@@ -242,6 +260,8 @@ Pages are server-rendered. A `GET` reads the current state, so there is no
   not repeat the claim.
 - A loopback address does not prove that data stays in the firm. The page must
   not claim that.
+- Do not show the model's address. Identifiers are only on **System**, under
+  "Technical details".
 - Show synthetic service data with a visible notice. In a production
   configuration, refuse it.
 
@@ -254,7 +274,7 @@ Pages are server-rendered. A `GET` reads the current state, so there is no
 - It applies the assistant's rules: `chat` grant first, then the fail-closed
   guard, then one call.
 - One test runs at a time. A second request gets "A test is already running."
-- It runs off the async threads and has a time limit.
+- It runs off the async threads, as assistant runs do, and has a time limit.
 - Results are: the model answered, not reachable, no answer in time, answer not
   valid, answer too large, and test not allowed. The page does not show the
   model's text. It says that the test does not measure answer quality.
@@ -262,14 +282,14 @@ Pages are server-rendered. A `GET` reads the current state, so there is no
 
 ### 3.6 Accessibility
 
-- One `h1` for each page, a named `nav` with `aria-current`, and tables with
-  header cells. Times are UTC and readable.
+- One `h1` for each page, and tables with header cells. Times are readable and
+  name their time zone.
 - Results use `role="status"`. Refusals use `role="alert"`. No state uses colour
   alone.
 - The test button's name includes the model name.
 - All actions work by keyboard, at 390 px width and at 200% zoom.
-- After a `POST`, the page has the result near the heading. While a test runs,
-  the browser shows its normal page load. No new script is needed.
+- After a `POST`, the page has the result in a message below the header. While a
+  test runs, the browser shows its normal page load. No new script is needed.
 - Use the existing `data-guard` form protection for the key form.
 
 ## 4. Pull requests
@@ -280,43 +300,39 @@ progress fragment.
 
 ### Phase A
 
-**A0. Remove the native probe from CI.**
-- Files: `.github/workflows/ai-workflows.yml` only (rule 17).
-- Depends on: nothing. Land it before, or with, the native deletion. If that
-  PR already does this, skip A0.
-- Accept: the job builds no Rust. Both Go modules still run with `-race`. The PR
-  lists the coverage that ends.
+**A0. Remove the native probe from CI. Done** in `944149e` on 2026-12-24.
 
-**A1. Add the three pages, read-only.**
-- Files: new `services/app/src/router/ai.rs`; `router.rs` (route, rail,
-  directory); `router/plugins.rs` (link instead of "There is no page"); a small
-  read accessor in `assistant.rs`; new `services/app/tests/it/ai.rs`; the parity
-  row in `single-admin-console.md`.
-- Depends on: #267, #268, #269 and #272 to #274. They change the rail and
-  Settings lists in the same file. #272 also searches the Settings list, so AI
-  must be in it.
-- Accept: no page calls a model or a provider. Text matches section 3.4.
-- Tests: administrator allowed; staff, missing session and Auth outage refused
-  on every route; each configuration state; model name escaped; no address,
-  path or credential in the HTML; exactly one current rail link.
+**A1. Add the AI page, read-only.**
+- Files: new `services/app/src/router/ai.rs`; `router.rs` (route,
+  `ADMIN_PLACES`, `settings_items`, `settings_directory`); a small read accessor
+  in `assistant.rs`; new `services/app/tests/it/ai.rs`; the parity row in
+  `single-admin-console.md`.
+- Depends on: decision 7. No open PR blocks it.
+- Accept: the page calls no model and no provider. Text matches section 3.4. The
+  catalogue tests pass with no change to `approved-look.txt`.
+- Tests: administrator allowed; staff, missing session and Auth outage refused;
+  each configuration state; model name escaped; no address, path or credential in
+  the HTML; exactly one current rail link; Search finds AI for an administrator
+  and not for staff.
 
 **A2. Add the AI admission client. S**
-- Files: `crates/auth-client/src/admission.rs`;
-  `services/auth/src/store/admission.rs` and its tests (make the AI audience
-  browser-only); `staff-operations.md`.
-- Depends on: nothing. Can run in parallel with A1.
-- Accept: the client checks audience, installation, issuer, operation, phase and
-  target, as `PluginAdmission` does. A slow or malformed answer is a refusal.
-- Tests: allow, deny, wrong installation, wrong audience, timeout; a native
-  device cannot get an AI token; a staff member is refused.
+- Files: `crates/auth-client/src/admission.rs` and its tests.
+- Depends on: nothing. Can run in parallel with A1. Merge it with or just before
+  A3, so that no unused client stays on `dev`.
+- Accept: the client uses the shared reply check, as `PluginAdmission` does. The
+  target type is `ai_installation`. A slow or malformed answer is a refusal. Auth
+  does not change.
+- Tests: allow, deny, wrong installation, wrong audience, timeout. Auth's own
+  tests already refuse staff and unknown operations.
 
 **A3. Add the model test. S**
 - Files: `router/ai.rs`, `assistant.rs`, `config.rs`, `main.rs`, `tests/it/ai.rs`,
   `deploy/app/README.md` (AI credential and installation ID), and the
   development setup in `deploy/compose/dev-setup.py`.
-- Depends on: A1, A2, and decision 2.
+- Depends on: A1, A2, and decision 2. A2 can be in the same PR.
 - Accept: section 3.5. If the AI credential is not configured, the page says so
-  and has no test button.
+  and has no test button. If Auth refuses one more token, the page says to try
+  again in 5 minutes.
 - Tests, with a loopback fake model: exactly one call with the fixed text; zero
   calls for staff, a wrong origin, a denied admission, a missing `chat` grant, an
   unreadable plan and an extra field; no result after a session ends during the
@@ -349,11 +365,11 @@ progress fragment.
 - Tests: a marker key is absent from replies, logs, errors and plain state files;
   a revoked session cannot save; a failed write reports no success.
 
-**B4. Connect the Providers and Activity pages. S**
+**B4. Add the Providers and Activity pages. S**
 - Files: `router/ai.rs`, new `services/app/src/ai.rs`, `config.rs`, `main.rs`,
   tests, and the full-run test from section 2.4.
 - Depends on: B3.
-- Tests: every row of section 3.4; wrong origin; a used confirmation; an
+- Tests: every phase B row of section 3.4; wrong origin; a used confirmation; an
   oversized reply; an unknown field; a lost reply says "unknown", not "failed";
   the marker key never returns to the browser.
 
@@ -384,11 +400,10 @@ progress fragment.
 ### Order
 
 ```text
-A0 → native deletion
-#267–#274 → A1 ─┐
-A2 ─────────────┴→ A3 ─→ C1  (no cloud provider)
-                    └──→ B1 → B2 → B3 → B4 → B5 → C1
-                                        └→ B6
+Decision 7 → A1 ─┐
+A2 ──────────────┴→ A3 ─→ C1  (no cloud provider)
+                     └──→ B1 → B2 → B3 → B4 → B5 → C1
+                                         └→ B6
 ```
 
 ## 5. Operator decisions
@@ -401,6 +416,7 @@ A2 ─────────────┴→ A3 ─→ C1  (no cloud provide
 | 4 | When does the Go service go? | **After A3,** if decision 1 is "not now". Until then it stays a test fixture. It must not be deployed. ADR 0023 decision 5 waits for the Rust AI core, so an earlier removal needs a short amendment. |
 | 5 | Must Linchpin keep a record of AI runs? | **Yes, before real client data.** Keep only the time, person, workflow, model, result and duration. Never keep text or file names. Decide the owner and the retention period. Phase A says that no record exists. |
 | 6 | Does the model test need the paid `chat` module? | **Yes.** It keeps one rule: no grant, no model call. |
+| 7 | When does phase A start? | **When Linchpin has a supported local model runtime.** Until then, each standard installation shows only "No AI model is configured on this server." The [AI surface page](../features/ai-surface.md) lists the choice of runtime as open. Start A1 earlier only if a pilot firm runs its own model. |
 
 ## 6. Risks and scope
 
@@ -410,8 +426,6 @@ A2 ─────────────┴→ A3 ─→ C1  (no cloud provide
 | The model test becomes a way to send any text. | Fixed text, no text box, strict form, one test at a time. |
 | A provider key leaks through a page, a log or a backup. | One owner, encryption, no read-back, marker-key tests. Phase B only. |
 | An administrator loses access during a test. | A new Auth check before the result is shown. |
-| The rail PRs change the same code. | A1 starts after they merge. |
-| Native deletion ends test coverage before the PWA has its own. | A0 records the gap. The Go tests stay until C1. |
 | Two services own AI policy. | The application owns none. B5 removes its test when the service has one. |
 | A new container and image role add cost for little use. | Phase B needs an approved use first. |
 
@@ -423,10 +437,10 @@ access, moving native or Go state, and any use of client data.
 
 ## Related work
 
-On 2026-12-24, no open PR or issue in this repository adds these pages. Issues #155
+On 2026-12-29, no other open PR in this repository adds these pages. Issues #155
 to #158 are extraction work and do not overlap. #156 still names `apps/admin` and
-needs a new home. #136 (merged) added the assistant
-endpoints that phase A reuses.
+needs a new home. #136 (merged) added the assistant endpoints that phase A
+reuses.
 
 [n-act]: https://github.com/lawyerlabs/linchpin-client/blob/3799ac02de07d315a086a49bd4c491ad10f1339d/apps/admin/src/ai_activity.rs
 [n-ui]: https://github.com/lawyerlabs/linchpin-client/blob/3799ac02de07d315a086a49bd4c491ad10f1339d/apps/admin/src/ui.rs#L798-L1086
