@@ -2,6 +2,8 @@
 (function () {
   /* The same conditions as in shell.css. A phone on its side is low, not narrow. */
   var COMPACT_QUERY = '(max-width: 1100px)';
+  // Below this width, an item with a panel on each side has too little room between them.
+  var CROWDED_QUERY = '(max-width: 1400px)';
   var NARROW_QUERY = '(max-width: 700px), (max-width: 950px) and (max-height: 500px)';
   // Every button of this file. The class is one of the shared looks in shell.css; DESIGN.md says when to use each.
   function makeButton(look, words) {
@@ -365,7 +367,7 @@
         }
         setters.set(panel, setOpen);
         panelSetters.set(panel, setOpen);
-        setOpen(setup ? !narrow.matches && !(toolsFirst && compact.matches) : toolsFirst, false, true);
+        setOpen(setup ? !narrow.matches && !(toolsFirst && matchMedia(CROWDED_QUERY).matches) : toolsFirst, false, true);
         toggle.addEventListener('click', function () { setOpen(panel.hidden, true); });
         opener.addEventListener('click', function () { setOpen(true, true); });
       });

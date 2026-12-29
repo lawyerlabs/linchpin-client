@@ -163,7 +163,8 @@ as the person left it, on every page, for the session.
 - A phone header uses short names: Setup, Fields, Save draft and Review. The two panel buttons are quiet.
 - On a phone, a panel closes after a person adds a field, so that they see the new field.
 - Tools on the right start closed. A panel that is part of the item, such as the text in Convert, starts open. On a
-  phone it comes before the item, and a button in it shows the item.
+  phone it comes before the item, and a button in it shows the item. Up to 1400 px wide, the left panel then starts
+  closed, so that the item has room.
 
 ### Where an item goes
 

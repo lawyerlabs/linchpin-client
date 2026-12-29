@@ -154,6 +154,7 @@ def front(folder, app, auth):
         do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = go
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Front)
+    server.handle_error = lambda *_: None  # The browser stops a request when a person cancels.
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(folder / "front.pem", folder / "front-key.pem")
     server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
@@ -416,6 +417,20 @@ def it_works_on_a_phone(walk):
     walk.page.reload()
 
 
+def the_original_page_has_room(walk):
+    path = walk.file("room.pdf", pdf([(lease(1), False), (lease(2), False)]))
+    for width, least in ((1101, 300), (1200, 360), (1440, 440)):
+        walk.page.set_viewport_size({"width": width, "height": 900})
+        walk.page.reload()
+        walk.convert(path)
+        expect(walk.at("text")).to_be_visible(timeout=60_000)
+        walk.picture_is_drawn()
+        room = walk.at("original").bounding_box()["width"]
+        assert room >= least, f"at {width} px, the original page has only {room} px"
+        walk.new_file("pdf", leave=True)
+    walk.page.reload()
+
+
 def the_keyboard_is_enough(walk):
     walk.at("input").set_input_files(walk.file("keys.pdf", pdf([(lease(1), False), (lease(2), False)])))
     for key, target in (("Tab", "go"),):
@@ -460,7 +475,7 @@ def a_signed_out_person_gets_no_text(walk):
 
 STEPS = (a_person_finds_convert_in_the_menu, a_complete_pdf_gives_its_text, an_incomplete_pdf_says_what_is_missing,
          the_result_stays_while_the_person_uses_another_app, a_new_file_asks_before_it_removes_text, a_word_file_shows_only_its_text,
-         the_largest_files_work, each_failure_says_what_to_do, a_person_can_cancel, it_works_on_a_phone, the_keyboard_is_enough,
+         the_largest_files_work, each_failure_says_what_to_do, a_person_can_cancel, it_works_on_a_phone, the_original_page_has_room, the_keyboard_is_enough,
          a_signed_out_person_gets_no_text)
 
 

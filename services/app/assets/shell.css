@@ -601,11 +601,12 @@ ol.setup-steps .setup-step > summary::before { counter-increment: step; content:
 #sign-lifecycle { white-space: pre-line; }
 
 /* Convert (ADR 0020). The text panel is wider than the others: people read a page of text in it. */
-#convert-pdf > .product-grid:has(> .product-tools:not([hidden])) { --tools-width: minmax(16rem, min(25rem, 40vw)); }
+#convert-pdf > .product-grid:has(> .product-tools:not([hidden])) { --tools-width: minmax(16rem, min(25rem, 32vw)); }
+/* The rows of the list are short, so the original page gets the room. */
+#convert-pdf > .product-grid:has(> .product-workspace:not([hidden])) { --workspace-width: 14rem; }
 #convert-start .product-preview-content { max-width: 48rem; }
 #convert-start .sign-drop-zone { min-height: 14rem; }
-#convert-start  progress { width: 100%; margin-block: 16px; }
-#convert-start progress { accent-color: var(--accent-strong); }
+#convert-start progress { width: 100%; margin-block: 16px; accent-color: var(--accent-strong); }
 /* With a file chosen, the zone shrinks to a strip so the file can still be replaced. */
 #convert-choose:has(#convert-file:not([hidden])) .sign-drop-zone { min-height: 0; padding: 8px; }
 #convert-start h2:focus, #convert-problem:focus { outline: none; }
