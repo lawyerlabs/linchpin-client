@@ -76,6 +76,11 @@ licence, notices, and provenance; do not infer permission for third-party code.
 All other rules, including the allowlist for third-party dependencies and the
 rules for code outside `ee/`, continue to apply.
 
+## Screens and plugins
+
+Before you change a screen of the staff app or of a plugin, read "Panel placement"
+in `DESIGN.md`. For a plugin, also read its "Plugins" and "Plugin pages" sections.
+
 ## Linchpin shared libraries
 
 The operator has designated `lawyerlabs/linchpin-libs` as the home for reusable

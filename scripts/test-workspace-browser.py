@@ -30,6 +30,8 @@ class State:
     broken_boot = False
     plugin_requests = ()
     tools = False
+    # The answer of the app about the plugins of this person. None is a fault.
+    plugin_apps = '["sign"]'
     items = False
     sign_page = False
     module = None
@@ -39,11 +41,11 @@ class State:
 # The real markup of the right strip is in router.rs; the shell needs these parts of it.
 TOOLS = ("<section class='tool-panel' id='tool-record' aria-label='Record' hidden><div class='product-panel-heading'>"
          "<h2 tabindex='-1'>Record</h2></div><p data-status></p></section><aside class='tool-strip' hidden>"
-         "<button type='button' class='strip-toggle' aria-label='Open tools'></button><ul class='strip-app-tools'><li><button type='button' "
+         "<ul class='strip-app-tools'><li><button type='button' "
          "class='strip-button' aria-controls='tool-record'><span>Record</span></button></li></ul><div class='strip-item-tools'></div></aside>")
 ITEM = ("<div class='product-grid'><section class='product-preview'></section><section class='product-panel product-tools' "
         "data-product-tabs='item'><h2>Tools</h2><details open data-product-tab><summary>Fields</summary>Kind</details>"
-        "<details data-product-tab><summary>Plugins</summary><p><a href='/app/plugins?app=sign' target='_blank' "
+        "<details data-product-tab data-plugin-app='sign'><summary>Plugins</summary><p><a href='/app/plugins?app=sign' target='_blank' "
         "rel='noopener noreferrer'>Plugins for Sign (opens in a new tab)</a></p></details></section></div>")
 
 
@@ -134,9 +136,12 @@ def serve(state):
                                   "return () => { delete document.body.dataset.captureBusy; }; };", "text/javascript")
             if self.path == "/app/sw.js":
                 return self.reply(200, "// The worker's own behaviour is not under test.", "text/javascript")
-            if state.sign_page and self.path == "/app/sign/boot.js":
-                return self.reply(200, SIGN_BOOT, "text/javascript")
-            if state.module and self.path == "/app/share/boot.js":
+            if state.tools and self.path == "/app/sign/sign.js":
+                start = SIGN_BOOT if state.sign_page else "document.getElementById('sign-booted').textContent += 'booted';"
+                return self.reply(200, "export default () => {" + start + "};", "text/javascript")
+            if state.tools and self.path == "/app/sign/worker-client.js":
+                return self.reply(200, "export {};", "text/javascript")
+            if (state.tools and self.path == "/app/sign/boot.js") or (state.module and self.path == "/app/share/boot.js"):
                 return self.reply(200, (ROOT / "services/app/assets/module-boot.js").read_text(), "text/javascript")
             if state.module and self.path == "/app/share/share.js":
                 ready = "export default () => { document.getElementById('share-needs-js').hidden = true; };"
@@ -146,6 +151,8 @@ def serve(state):
                     if state.broken_boot:
                         return self.reply(503, "", "text/javascript")
                     return self.reply(200, f"document.getElementById('{app}-booted').textContent += 'booted';", "text/javascript")
+            if self.path == "/app/plugins/api/apps":
+                return self.reply(200 if state.plugin_apps else 503, state.plugin_apps or "", "application/json")
             if self.path.startswith("/app/plugins"):
                 state.plugin_requests += ((self.path, self.headers.get("Referer")),)
                 return self.reply(200, "<!doctype html><h1>Plugins for Sign</h1>")
@@ -394,6 +401,27 @@ def right_strip(page, origin, state):
     assert page.locator("#tool-record").is_visible() and page.locator(".product-tools").is_hidden()
     fields.click()
     assert page.locator("#tool-record").is_hidden() and page.locator(".product-tools").is_visible()
+    # Closing Record brings back the view that it closed, and the focus stays on Record.
+    tool, tools = page.locator("#tool-record"), page.locator(".product-tools")
+    page.locator(".strip-item-tools").get_by_role("button", name="Plugins").click()
+    for close in (record.click, tool.get_by_role("button", name="Close Record").click, lambda: page.keyboard.press("Escape")):
+        record.click()
+        assert tool.is_visible() and tools.is_hidden()
+        close()
+        assert tool.is_hidden() and tools.get_by_role("heading", name="Plugins").is_visible()
+        assert record.evaluate("e => e === document.activeElement")
+    # A panel that was closed before stays closed.
+    tools.get_by_role("button", name="Close Tools").click()
+    record.click()
+    record.click()
+    assert tool.is_hidden() and tools.is_hidden()
+    # A new page does not get the old panel.
+    fields.click()
+    record.click()
+    go(page, "Settings")
+    go(page, "Sign")
+    record.click()
+    assert tool.is_hidden() and tools.is_hidden()
     assert page.evaluate("!dispatchEvent(new Event('beforeunload', {cancelable: true}))"), "leaving asks first"
     # New work needs a page load, which would end the recording.
     page.get_by_role("link", name="New request").click()
@@ -530,11 +558,62 @@ def an_open_panel_has_one_close_control(page, origin, state):
     page.get_by_role("button", name="Close Tools").click()
     fields = page.get_by_role("button", name="Fields", exact=True)
     before = fields.bounding_box()
-    page.get_by_role("button", name="Open tools").click()
+    # The icon in the strip opens the closed panel. The strip has no second control for it.
+    fields.click()
     assert page.locator(".product-tools").is_visible()
-    assert page.get_by_role("button", name="Open tools").count() == 0
+    assert page.locator(".product-tools h2").evaluate("e => e === document.activeElement && e.innerText === 'Fields'")
+    assert page.locator(".product-tools [role=tab]:visible").count() == 0, "the strip has the views already"
     assert page.get_by_role("button", name="Close Tools").count() == 1
     assert fields.bounding_box()["y"] == before["y"], "the icons of the strip must not move"
+
+
+def plugins_show_only_where_one_works(page, origin, state):
+    state.tools = True
+    names = lambda: page.locator(".strip-item-tools button:visible").all_inner_texts()
+    for apps, shown in (('["sign", "draft"]', ["Fields", "Plugins"]), ('["draft"]', ["Fields"]), (None, ["Fields"])):
+        state.plugin_apps = apps
+        for width in (1366, 390):
+            page.set_viewport_size({"width": width, "height": 800})
+            with page.expect_response("**/app/plugins/api/apps"):
+                page.goto(origin + "/app/sign")
+            page.add_style_tag(url="/app/shell.css")
+            page.wait_for_timeout(100)
+            if width == 1366:
+                assert names() == shown, apps
+                # A switch without a page load asks too, and the answer stays when the person comes back.
+                page.goto(origin + "/app/")
+                with page.expect_response("**/app/plugins/api/apps"):
+                    go(page, "Sign")
+                page.wait_for_timeout(100)
+                assert names() == shown, apps
+                go(page, "Home")
+                go(page, "Sign")
+                assert names() == shown, apps
+            else:
+                page.locator(".product-panel-open").click()
+                tabs = page.get_by_role("tab")
+                # One view is not a choice, so then there is no row of tabs.
+                assert tabs.all_inner_texts() == (shown if len(shown) > 1 else []), apps
+
+
+def the_rail_has_its_own_handle(page, origin, state):
+    sign_at(page, origin, state, 1366, 768)
+    handle, rail = page.locator(".rail-toggle"), page.locator(".app-rail")
+    for start in ("open", "closed"):
+        page.locator(f".app-rail[data-rail={start}]").wait_for()
+        left, top, right, bottom = box(handle)
+        assert left < box(rail)[2] < right and top < 768 / 2 < bottom, start
+        assert page.evaluate("([x, y]) => document.elementFromPoint(x, y).closest('button')?.className", [right - 3, 384]) == "rail-toggle", "no panel covers it"
+        panels = page.locator(".close-button path").evaluate_all("all => all.map(e => e.getAttribute('d'))")
+        assert panels and handle.locator("path").get_attribute("d") not in panels, "the rail does not look like a panel"
+        handle.click()
+    # The rail scrolls in a low window, and the handle does not go with it.
+    page.set_viewport_size({"width": 1366, "height": 520})
+    page.locator(".app-rail li").first.evaluate("e => { e.style.minHeight = '900px'; }")
+    before = box(handle)
+    rail.evaluate("e => e.scrollTo(0, 300)")
+    assert rail.evaluate("e => e.scrollTop") > 0 and box(handle) == before
+    page.evaluate("sessionStorage.removeItem('linchpin-rail')")
 
 
 def the_whole_row_opens_the_item(page, origin, state):
@@ -554,7 +633,7 @@ CASES = [unfinished_work_is_visible, new_work_asks_first, each_start_page, searc
          the_bar_stays_as_the_person_left_it, the_phone_bar_has_five_places,
          plugins_learn_nothing, a_published_share_keeps_its_tools, rail_starts_closed_on_a_tablet, the_header_shows_its_title,
          a_phone_on_its_side_is_a_phone, a_new_field_shows_on_a_phone, names_in_the_bar_fit_with_large_text,
-         an_open_panel_has_one_close_control, the_whole_row_opens_the_item]
+         an_open_panel_has_one_close_control, plugins_show_only_where_one_works, the_rail_has_its_own_handle, the_whole_row_opens_the_item]
 
 
 def main():

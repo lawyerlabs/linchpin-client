@@ -17,6 +17,15 @@ function failed() {
   note.replaceChildren(name + ' could not start. Check your connection, then reload the page. ', reload);
 }
 
+// Plugins shows only if this person has a plugin that works in this app. The question names no document,
+// and the workspace does not wait for it. After a fault, Plugins stays hidden.
+async function offerPlugins() {
+  const tab = document.querySelector(`[role=tab][data-plugin-app="${app}"]`);
+  if (!tab) return;
+  const reply = await fetch('/app/plugins/api/apps', { credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+  if (reply.ok) tab.hidden = !(await reply.json()).includes(app);
+}
+
 try {
   const [module, worker] = await Promise.all([
     import(`/app/${app}/${app}.js`),
@@ -30,3 +39,4 @@ try {
   // A workspace switch in the shell shows its own message.
   throw error;
 }
+offerPlugins().catch(() => {});

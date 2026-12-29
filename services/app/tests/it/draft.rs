@@ -437,6 +437,8 @@ async fn the_menu_shows_draft_only_to_people_who_can_use_it() {
     let asked = desk.calls("/owners").len();
     desk.get("/app/profile").await.says(200, link);
     assert_eq!(desk.calls("/owners").len(), asked);
+    // The ID of a plugin has a dot, and its page still has the whole menu.
+    assert!(desk.get("/app/plugins/firm.demo").await.text().contains(link));
     // A Draft page asks again and corrects the menu.
     desk.world().plugin = NO_ACCESS;
     assert_eq!(desk.get("/app/draft").await.status, StatusCode::FORBIDDEN);

@@ -199,7 +199,8 @@ Ask these questions in order. Stop at the first yes.
   app's areas and views are below it as text, one click away. Do not give them
   icons. Settings places show only in the open rail, because the Settings page
   lists them.
-- One icon beside the logo opens and closes the rail. It has the name Menu for a screen reader.
+- A handle with an arrow, halfway down the edge of the rail, opens and closes it. Only the rail has a handle, so nobody
+  takes it for the control of a panel. It has the name Menu for a screen reader.
 - The phone bar has five places: Home, Sign, Share, Record and More. More opens the full rail.
 - Home is first, and app-wide Search is directly below it. Settings and Profile
   are at the bottom. Home also starts with the search box, because the phone bar has no place for Search.
@@ -218,12 +219,52 @@ The designer of a plugin chooses one placement:
 | Inside another app | It helps with the open item of Sign, Share or Draft |
 | No button | It works by itself, for example on new files |
 
+- Sign and Share show **Plugins** only to a person who has a plugin for that app. The page asks after it opens, so a slow
+  plugin service cannot delay it.
 - A form plugin stays on the Plugins page. It does not get a place in the rail.
 - A placement gives no access. An administrator still gives access to each person.
 - A plugin with no button works only after an administrator approves its files, its times and its destination.
 - Today the manifest has Plugins, Sign, Share and Draft. The other placements come with the first plugin that needs them.
 - **Plugins** is the list that a person can use. **Manage plugins** is the Settings page of the administrator.
   **External Plugins** is only the name of the licence module.
+
+### Plugin pages
+
+There are two kinds of plugin page. Linchpin draws the page of a **form plugin** from its manifest. An **`app` plugin**
+draws its own pages, and uses the shell of the staff app. "Panel placement" applies to both.
+
+What an `app` plugin puts in each region:
+
+| Region | Contents | Not here |
+| --- | --- | --- |
+| Rail | The apps, in the same order as in the staff app, then the areas and views of the plugin below its name | Actions |
+| Left panel | Setup that stays the same when another item opens. Most plugins have none | Links to other areas |
+| Workspace | A list, or one item. The header has the name, the way back to the list and one main action | A second copy of a control from a panel |
+| Right panel | The fields, files and actions of the open item. Each view has a short name and its own icon | Tools on a list page, or a tool that does not work |
+
+What each state shows:
+
+| State | What the person sees |
+| --- | --- |
+| First item of a session | The right panel is closed, and its strip shows one icon for each view |
+| Next item | The panel is as the person left it |
+| Empty | What is missing, and what makes it appear |
+| Read only | The values without controls that cannot work, and the reason |
+| Refused change | The panel opens at the view with the problem. The message is beside the form, and the typed values stay |
+| Service not available | A message in the place of the content. The rail still works |
+
+What each `app` plugin page needs:
+
+- **The shared files:** `/app/shell.css` and `/app/shell.js`. Do not copy them. Use the theme tokens for each colour and size.
+- **The regions:** `.app-rail`, `#main` and `.product-grid`, with the class names of the staff app.
+- **The strip:** a page with a right panel also has `.tool-strip` with `.strip-item-tools`, after `#main`. Without it, a
+  desktop has no control that opens the panel. Copy the markup of `tool_strip` in `services/app/src/router.rs`.
+- **No scripts:** each form works without them.
+- **Print:** hide the rail, the panels and the strips.
+
+Before a release, look at a list, an item and a refused change on a desktop, a tablet and a phone, in light and dark.
+Open and close each panel with the keyboard. Test with each shell that a supported staff app can have, because a firm can
+update the plugin and the staff app at different times.
 
 ### Apps
 
@@ -251,8 +292,11 @@ The designer of a plugin chooses one placement:
   open task or document, such as Fields, are below it. Show a tool only when it
   works.
 - **No content means no panel.** Do not fill a side for symmetry.
-- **An open panel has one close control,** in its title row. The strip shows its own control only when the panel is
-  closed.
+- **An open panel has one close control,** the panel icon in its title row. A strip has no control of its own: each of
+  its icons opens its view, and closes the panel when that view is open.
+- **Closing an app-wide tool brings back the panel that it closed.** Another page or another panel does not.
+- **The right panel has no row of tabs beside its strip,** because the strip already has each view. The title is the name
+  of the open view. A phone has no strip, so there the panel shows the tabs.
 - **A panel beside an open item has the panel ground.** Beside a list, it has the canvas ground.
 - **A collapsed side panel leaves an icon strip.** Each icon opens its tab. The
   [staff workspace prototype](linchpin/plans/prototypes/current/staff-web-workspace.html)

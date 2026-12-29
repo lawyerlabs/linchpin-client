@@ -217,7 +217,7 @@ fn parts() -> Vec<Part> {
         ),
         part(
             "Workspace panels",
-            "An open panel has one close control. Open the Sign and Share screens to see them.",
+            "An open panel has one close control. The icons of its strip open a closed one. Open the Sign and Share screens to see them.",
             &[
                 "product-grid", "page-grid", "product-panel", "product-panel-heading", "product-panel-open", "product-preview",
                 "product-preview-content", "product-signed-in", "product-strip", "product-tablist", "product-taskbar", "product-taskbar-panels",
@@ -228,7 +228,7 @@ fn parts() -> Vec<Part> {
         part(
             "Tool strip",
             "The tools of the app and of the open item. It is on the right of this page.",
-            &["tool-strip", "tool-panel", "strip-app-tools", "strip-button", "strip-item-tools", "strip-toggle", "strip-toggle-off"],
+            &["tool-strip", "tool-panel", "strip-app-tools", "strip-button", "strip-item-tools"],
             String::new(),
         ),
         part(

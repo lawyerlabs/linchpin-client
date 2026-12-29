@@ -92,6 +92,7 @@
         var button = makeButton('product-tab');
         var panel = document.createElement('div');
         button.id = id + '-tab';
+        if (section.dataset.pluginApp) { button.dataset.pluginApp = section.dataset.pluginApp; button.hidden = true; }
         var label = summary.textContent;
         var text = document.createElement('span');
         text.className = 'rail-label';
@@ -110,11 +111,13 @@
         panels.push(panel);
         button.addEventListener('click', function () { select(i, false); });
         button.addEventListener('keydown', function (event) {
-          var target = {ArrowLeft: (i + buttons.length - 1) % buttons.length,
-                        ArrowRight: (i + 1) % buttons.length, Home: 0, End: buttons.length - 1}[event.key];
+          var shown = buttons.filter(function (other) { return !other.hidden; });
+          var at = shown.indexOf(button);
+          var target = {ArrowLeft: (at + shown.length - 1) % shown.length,
+                        ArrowRight: (at + 1) % shown.length, Home: 0, End: shown.length - 1}[event.key];
           if (target === undefined) { return; }
           event.preventDefault();
-          select(target, true);
+          select(buttons.indexOf(shown[target]), true);
         });
         return button;
       });
@@ -132,6 +135,8 @@
   // First-party glyph geometry from the approved workspace prototype.
   var railGlyphs = {
     panel: 'M3 4h18v16H3zM9 4v16',
+    closeRail: 'M14 6l-6 6 6 6',
+    openRail: 'M10 6l6 6-6 6',
     panelRight: 'M3 4h18v16H3zM15 4v16',
     more: 'M4 6h16M4 12h16M4 18h16',
     close: 'M5 5l14 14M19 5 5 19',
@@ -195,17 +200,12 @@
     if (!strip) { return null; }
     var compact = matchMedia(COMPACT_QUERY);
     var narrow = matchMedia(NARROW_QUERY);
-    var toggle = strip.querySelector('.strip-toggle');
     var itemGroup = strip.querySelector('.strip-item-tools');
     var panels = Array.from(document.querySelectorAll('.tool-panel'));
-    var last;
-    function shown() { return Array.from(strip.querySelectorAll('.strip-button')).find(function (b) { return b.getAttribute('aria-expanded') === 'true'; }); }
+    // The panels of the page that the open tool closed. They come back when the person closes that tool.
+    var displaced = [];
     function sync() {
-      var open = shown();
-      var first = strip.querySelector('.strip-button');
-      last = open || (last && last.isConnected ? last : first);
-      toggle.classList.toggle('strip-toggle-off', !!open);
-      strip.hidden = !first;
+      strip.hidden = !strip.querySelector('.strip-button:not([hidden])');
       syncInert();
     }
     function setTool(panel, open, focus) {
@@ -213,7 +213,7 @@
       if (open) {
         panels.forEach(function (other) { if (other !== panel && !other.hidden) { setTool(other, false, false); } });
         document.querySelectorAll('#main .product-panel' + (compact.matches ? '' : '.product-tools')).forEach(function (other) {
-          if (!other.hidden && panelSetters.has(other)) { panelSetters.get(other)(false, false, true); }
+          if (!other.hidden && panelSetters.has(other)) { panelSetters.get(other)(false, false, true); displaced.push(other); }
         });
       }
       panel.hidden = !open;
@@ -221,19 +221,27 @@
       sync();
       if (focus) { (open ? panel.querySelector('h2') : button).focus(); }
     }
-    function closeTools() { panels.forEach(function (panel) { if (!panel.hidden) { setTool(panel, false, false); } }); }
+    // Another panel or page takes the place of the tool, so nothing comes back.
+    function closeTools() {
+      displaced = [];
+      panels.forEach(function (panel) { if (!panel.hidden) { setTool(panel, false, false); } });
+    }
+    function dismiss(panel) {
+      var back = displaced;
+      displaced = [];
+      setTool(panel, false, true);
+      back.forEach(function (other) { panelSetters.get(other)(true, false); });
+    }
     panels.forEach(function (panel) {
       var button = strip.querySelector('[aria-controls="' + panel.id + '"]');
       var close = makeButton('close-button');
       railIcon(close, railGlyphs.panelRight);
       railLabel(close, 'Close ' + panel.getAttribute('aria-label'));
       panel.querySelector('.product-panel-heading').append(close);
-      close.addEventListener('click', function () { setTool(panel, false, true); });
-      button.addEventListener('click', function () { setTool(panel, panel.hidden, true); });
-      panel.addEventListener('keydown', function (event) { if (event.key === 'Escape') { setTool(panel, false, true); } });
+      close.addEventListener('click', function () { dismiss(panel); });
+      button.addEventListener('click', function () { if (panel.hidden) { setTool(panel, true, true); } else { dismiss(panel); } });
+      panel.addEventListener('keydown', function (event) { if (event.key === 'Escape') { dismiss(panel); } });
     });
-    // An open panel has its own close control in its title row, so this one only opens.
-    toggle.addEventListener('click', function () { last.click(); });
     // On a phone a tool covers the page, so choosing a destination must show it.
     function showPage() { if (narrow.matches) { closeTools(); } }
     document.querySelector('.app-rail').addEventListener('click', showPage);
@@ -254,6 +262,7 @@
       showPage: showPage,
       open: function (panel) { if (panel.hidden) { setTool(panel, true, false); } },
       showItemTools: function (root) {
+        displaced = [];
         var tools = root.querySelector('.product-tools');
         itemGroup.replaceChildren(...(tools && !tools.closest('section[hidden]:not(.product-panel)') && itemButtons.get(tools) || []));
         sync();
@@ -282,12 +291,17 @@
         var group = panel.querySelector('[data-product-tabs]') || panel;
         var tabs = Array.from(group.querySelectorAll('[role="tab"]'));
         if (!tabs.length) { return; }
-        // One view is not a choice: the heading names it, and there is no tab row.
-        var single = tabs.length === 1;
-        if (single) {
-          tabs[0].parentElement.hidden = true;
-          heading.tabIndex = -1;
-          if (!setup) { heading.textContent = tabs[0].textContent; }
+        var groupName = heading.textContent;
+        heading.tabIndex = -1;
+        function selectedIndex() { return Math.max(0, tabs.findIndex(function (tab) { return tab.getAttribute('aria-selected') === 'true'; })); }
+        function shownTabs() { return tabs.filter(function (tab) { return !tab.hidden; }); }
+        // One view is not a choice, so the heading names it. The right strip stays beside its open panel
+        // and already has each view, so only a phone, which has no strip, shows a row of tabs for them.
+        function arrangeTabs() {
+          var row = shownTabs().length > 1 && (setup || !toolStrip || narrow.matches);
+          tabs[0].parentElement.hidden = !row;
+          if (!setup) { heading.textContent = row ? groupName : tabs[selectedIndex()].textContent; }
+          return row;
         }
         body.id = group.dataset.productTabs + '-body';
         body.append(...Array.from(panel.children).filter(function (child) { return child !== heading; }));
@@ -309,7 +323,7 @@
             tab.click();
             setOpen(!showing, true);
           });
-          new MutationObserver(syncIcons).observe(tab, {attributes: true, attributeFilter: ['aria-selected']});
+          new MutationObserver(syncIcons).observe(tab, {attributes: true, attributeFilter: ['aria-selected', 'hidden']});
           return icon;
         });
         var strip;
@@ -318,19 +332,16 @@
           strip.className = 'product-strip';
           strip.setAttribute('role', 'group');
           strip.setAttribute('aria-label', name);
-          var expand = makeButton('strip-toggle');
-          railIcon(expand, railGlyphs.panel);
-          railLabel(expand, 'Open ' + name);
-          expand.setAttribute('aria-controls', body.id);
-          expand.setAttribute('aria-expanded', 'false');
-          expand.addEventListener('click', function () { setOpen(true, true); });
-          strip.append(expand, ...icons);
+          strip.append(...icons);
           panel.before(strip);
         } else {
           itemButtons.set(panel, icons);
         }
         function syncIcons() {
+          arrangeTabs();
+          opener.hidden = !panel.hidden || !shownTabs().length;
           icons.forEach(function (icon, i) {
+            icon.hidden = tabs[i].hidden;
             icon.setAttribute('aria-expanded', String(!panel.hidden && tabs[i].getAttribute('aria-selected') === 'true'));
           });
           if (toolStrip) { toolStrip.sync(); }
@@ -352,7 +363,6 @@
           }
           if (open && !adapting && toolStrip && (!setup || compact.matches)) { toolStrip.closeTools(); }
           panel.hidden = !open;
-          opener.hidden = open;
           if (strip) { strip.hidden = open; }
           syncIcons();
           panel.dataset.collapsed = open ? 'no' : 'yes';
@@ -360,13 +370,14 @@
             bar.hidden = !Array.from(bar.children).some(function (child) { return !child.hidden; });
           }
           if (focus) {
-            var selected = Math.max(0, tabs.findIndex(function (tab) { return tab.getAttribute('aria-selected') === 'true'; }));
-            (open ? (single ? heading : tabs[selected]) : narrow.matches ? opener : icons[selected]).focus();
+            var selected = selectedIndex();
+            (open ? (arrangeTabs() ? tabs[selected] : heading) : narrow.matches ? opener : icons[selected]).focus();
           }
         }
         setters.set(panel, setOpen);
         panelSetters.set(panel, setOpen);
         setOpen(setup ? !narrow.matches && !(toolsFirst && matchMedia(CROWDED_QUERY).matches) : toolsFirst, false, true);
+        narrow.addEventListener('change', syncIcons);
         toggle.addEventListener('click', function () { setOpen(panel.hidden, true); });
         opener.addEventListener('click', function () { setOpen(true, true); });
       });
@@ -411,7 +422,7 @@
       toggle.setAttribute('aria-expanded', String(open));
       // The phone bar shows some places already, so its button opens the rest and has a visible name.
       toggle.querySelector('.rail-label').textContent = narrow.matches ? 'More' : 'Menu';
-      toggle.querySelector('path').setAttribute('d', !narrow.matches ? railGlyphs.panel : open ? railGlyphs.close : railGlyphs.more);
+      toggle.querySelector('path').setAttribute('d', !narrow.matches ? (open ? railGlyphs.closeRail : railGlyphs.openRail) : open ? railGlyphs.close : railGlyphs.more);
       toggle.title = narrow.matches ? '' : open ? 'Close menu' : 'Open menu';
       syncInert();
     }

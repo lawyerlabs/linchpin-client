@@ -728,9 +728,12 @@ fn workspaces() -> AppState {
 }
 
 /// The Plugins section of a Sign or Share page.
+const APPS: &str = "/app/plugins/api/apps";
+
 fn entry(body: &str) -> Option<&str> {
     let (_, tools) = body.split_once("product-tools\"")?;
-    let (_, section) = tools.split_once("<details data-product-tab><summary>Plugins</summary>")?;
+    let (_, section) = tools.split_once("<details data-product-tab data-plugin-app=\"")?;
+    let (_, section) = section.split_once("\"><summary>Plugins</summary>")?;
     section.split_once("</details>").map(|(section, _)| section)
 }
 
@@ -785,6 +788,10 @@ async fn an_app_lists_only_the_plugins_that_declare_it() {
             assert_eq!(seen.body.contains(&format!("<a href=\"{PAGE}\">")), declared, "{apps:?} {name}");
             assert_eq!(seen.body.contains(&format!("You cannot use any plugins for {name} yet.")), !declared, "{apps:?} {name}");
         }
+        // The shell script shows the entry only for these apps.
+        let mut declared: Vec<_> = apps.to_vec();
+        declared.sort_unstable();
+        assert_eq!(serde_json::from_str::<Vec<String>>(&desk.get(APPS).await.body).unwrap(), declared);
         assert!(desk.get("/app/plugins").await.body.contains(&format!("<a href=\"{PAGE}\">")), "{apps:?}");
         assert!(desk.backend.requests().is_empty());
     }
@@ -802,6 +809,9 @@ async fn staff_without_access_do_not_see_the_plugin_in_an_app() {
         }
         assert!(desk.get(list).await.body.contains(&format!("You cannot use any plugins for {name} yet.")));
     }
+    assert_eq!(desk.get(APPS).await.body, "[]");
+    // A fault is not an empty list.
+    assert_eq!(send(with_forward(Arc::new(Down)), "GET", APPS, "", None).await.status, StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test]

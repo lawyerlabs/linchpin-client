@@ -2348,7 +2348,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
             update_now = Button::soft("Update now").id("update-now"),
             menu = Button::frame(
                 "rail-toggle",
-                "<svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M3 4h18v16H3zM9 4v16\"/></svg><span class=\"rail-label\">Menu</span>"
+                "<svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M14 6l-6 6 6 6\"/></svg><span class=\"rail-label\">Menu</span>"
             )
             .hidden()
         ),
@@ -2373,13 +2373,8 @@ fn tool_strip(record: bool) -> String {
         ("", String::new())
     };
     let button = if button.is_empty() { button } else { format!("<li>{button}</li>") };
-    let toggle =
-        Button::frame("product-rail-icon strip-toggle", "<svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M3 4h18v16H3zM15 4v16\"/></svg>")
-            .named("Open tools")
-            .attr("title", "Open tools");
     format!(
         "{panel}<aside class=\"tool-strip\" aria-label=\"Tools\" hidden>\
-         {toggle}\
          <ul class=\"strip-app-tools\">{button}</ul><div class=\"strip-item-tools\" role=\"group\" aria-label=\"Tools for the open item\"></div></aside>"
     )
 }

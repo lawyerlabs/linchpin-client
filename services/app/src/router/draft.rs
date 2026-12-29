@@ -84,8 +84,9 @@ pub(super) async fn menu(State(s): State<AppState>, request: Request, next: Next
 async fn shown_in_menu(s: &AppState, path: &str, headers: &HeaderMap) -> bool {
     /// A slow Draft service must not hold the other pages.
     const WAIT: Duration = Duration::from_secs(2);
-    // Files, API answers and the Draft pages do not need the menu check.
-    let is_page = path.starts_with("/app") && !path.contains('.') && !path.contains("/api/") && !path.starts_with(HOME);
+    // Files, API answers and the Draft pages do not need the menu check. A dot marks a file, but not in the ID of a plugin.
+    let plugin = path.starts_with("/app/plugins/") || path.starts_with("/app/admin/plugins/");
+    let is_page = path.starts_with("/app") && (plugin || !path.contains('.')) && !path.contains("/api/") && !path.starts_with(HOME);
     let Some(draft) = s.draft.as_ref().filter(|_| is_page && host_ok(headers, &s.expected_hostname)) else { return false };
     let Some(session) = session_cookie(headers) else { return false };
     let tag = session_tag(&session);
