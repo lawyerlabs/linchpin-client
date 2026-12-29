@@ -6,7 +6,7 @@
 
 ## What you need
 
-- Docker Engine and Docker Compose on Linux, or inside WSL on Windows. Docker must use the containerd image store. To check it, run `docker info`. The driver type must be `io.containerd.snapshotter.v1`.
+- Docker Engine 28.1 or later and Docker Compose on Linux, or inside WSL on Windows. Docker must use the containerd image store. To check it, run `docker info`. The driver type must be `io.containerd.snapshotter.v1`.
 - An x86-64 computer.
 - A stack folder of the [guided setup](DESKTOP.md) or of the [test stack](DEV.md).
 - A signed release file.
@@ -105,6 +105,56 @@ If only the tool was stopped, Docker Compose can still run. Then `recover` repor
 Do not change the project name or the data folders before you run `recover`. If they changed, `recover` stops before it changes data. Put the previous values back and run it again.
 
 If the power loss was during the first installation, `recover` restores the data from setup and reports that no release is installed. Then run `install` again.
+
+## Apps
+
+Finance and the Register are apps. The signed release does not have them. A firm with a licence downloads them separately, and the tool installs them. Each app is its own Compose project, so an installation restarts no Linchpin service.
+
+You need a stack of the [guided setup](DESKTOP.md) with an installed and healthy release, and a licence that includes the app. If an older version of setup made the stack, run setup again first. Run the tool as the owner of the stack folder.
+
+1. Download the app and the packages that it needs. The download folder must not be in the stack folder:
+
+   ```sh
+   linchpin-stack app-download <stack folder> <download folder> finance
+   ```
+
+2. Read the package. Make sure that the name and the version are correct:
+
+   ```sh
+   linchpin-stack app-show <download folder> finance
+   ```
+
+3. Install it. The last line of step 2 shows the exact text for `--approve`:
+
+   ```sh
+   linchpin-stack app-install <stack folder> <download folder> --approve "linchpin.finance 1.0.0"
+   ```
+
+4. In the staff app, an administrator approves and enables Finance in **Settings** > **Manage plugins**.
+
+The Register installs with Finance, because Finance needs it. To update an app, do the same steps.
+
+> **Warning:** The app stops during an update. If you update the Register, Finance stops too.
+
+The tool checks the signature of the package and the digest of the image. It copies the data of the app, and starts the new version. If the new version is not healthy, the tool restores the data and starts the previous version. It refuses a package that is older than the last accepted one, a withdrawn package, and a package for another Linchpin release.
+
+| Command | Result |
+|---|---|
+| `linchpin-stack app-list <stack folder>` | Shows the installed apps |
+| `linchpin-stack app-remove <stack folder> finance` | Removes the containers of the app. The data stays in `data/apps/`. The Register also goes if no other app needs it. |
+
+The commands `check`, `start`, `stop`, `update` and `recover` include the installed apps. A release update is refused if an installed app does not support the new release.
+
+An app has no way to the internet. It can reach only the Linchpin services that its package names, through one gate for each app. The network has no address of the computer itself, so an app cannot reach the other programs there.
+
+### Maintenance of an app
+
+Give a maintenance command of an app to its own Compose project. Do not use `up` or `down` there: the tool controls the services.
+
+```sh
+cd <stack folder>/.release/apps/finance
+docker compose --project-name <project name>-finance --file compose.json ps
+```
 
 ## Limits
 

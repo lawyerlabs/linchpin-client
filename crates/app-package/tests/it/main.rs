@@ -1,5 +1,7 @@
 //! The shared vectors: the licensing service reads the same file.
 
+mod download;
+
 use linchpin_app_package::{Error, HOST_CONTRACT, Key, MAX_ENVELOPE_BYTES, Package, PackageId, State, verify_with};
 use serde::Deserialize;
 

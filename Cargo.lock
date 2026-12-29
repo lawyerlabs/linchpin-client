@@ -4860,6 +4860,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "tempfile",
+ "ureq",
 ]
 
 [[package]]
@@ -5041,10 +5043,12 @@ dependencies = [
  "egui",
  "egui_kittest",
  "getrandom 0.3.4",
+ "linchpin-app-package",
  "linchpin-sendmail",
  "linchpin-theme",
  "linchpin-windows-store",
  "log",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2 0.11.3",

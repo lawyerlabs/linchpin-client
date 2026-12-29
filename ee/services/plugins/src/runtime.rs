@@ -196,7 +196,13 @@ impl Boundary for Runtime {
     fn app(&self, app: AppPlugin) -> Option<AppState> {
         let loaded = self.apps.iter().find(|loaded| loaded.app == app)?;
         let (receipt, expires_at) = loaded.receipt.state_and_expiry();
-        Some(AppState { shipped: loaded.shipped.clone(), available: loaded.available, receipt, expires_at, credential: loaded.credential })
+        Some(AppState {
+            shipped: load_shipped(&loaded.manifest_file, &loaded.signature_file),
+            available: loaded.available,
+            receipt,
+            expires_at,
+            credential: loaded.credential,
+        })
     }
 
     fn destination(&self, package: &str) -> Option<&str> {
@@ -309,7 +315,7 @@ fn read_hex_credential(path: &Path) -> Outcome<[u8; 32]> {
     Ok(out)
 }
 
-/// Invalid shipped bytes mean that the app is unavailable, not a startup failure.
+/// Invalid bytes are the same as an absent manifest: the app does not open.
 fn load_shipped(manifest_file: &Path, signature_file: &Path) -> Option<(Vec<u8>, [u8; 64])> {
     let mut manifest = Vec::new();
     File::open(manifest_file).ok()?.take(32 * 1024 + 1).read_to_end(&mut manifest).ok()?;
@@ -323,7 +329,9 @@ fn load_shipped(manifest_file: &Path, signature_file: &Path) -> Option<(Vec<u8>,
 struct LoadedApp {
     app: AppPlugin,
     receipt: ReceiptFile,
-    shipped: Option<(Vec<u8>, [u8; 64])>,
+    /// `linchpin-stack` can replace these files while the service runs, so each use reads them.
+    manifest_file: PathBuf,
+    signature_file: PathBuf,
     credential: Option<[u8; 32]>,
     available: bool,
 }
@@ -379,10 +387,16 @@ fn load_app(app: AppPlugin, config: &Config, receipt_keys: &BTreeMap<String, [u8
             }
         }
     }
-    let shipped = load_shipped(&own.manifest_file, &own.signature_file);
-    if shipped.is_none() {
-        fault("manifest or signature not valid");
+    if load_shipped(&own.manifest_file, &own.signature_file).is_none() {
+        eprintln!("{} has no manifest on this server", app.name());
     }
     let receipt = ReceiptFile::with_module(own.receipt_file.clone(), config.deployment_id.clone(), receipt_keys.clone(), module);
-    Some(LoadedApp { app, receipt, shipped, credential: credential.filter(|_| available), available })
+    Some(LoadedApp {
+        app,
+        receipt,
+        manifest_file: own.manifest_file.clone(),
+        signature_file: own.signature_file.clone(),
+        credential: credential.filter(|_| available),
+        available,
+    })
 }

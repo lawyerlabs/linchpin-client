@@ -26,7 +26,7 @@ use linchpin_plugin_contract::{
 };
 use receipt::ReceiptState;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 use store::{ActiveInstall, Confirmation, Store};
 
 pub const WIRE_LIMIT: usize = 64 * 1024;
@@ -83,7 +83,7 @@ pub trait Boundary: Send + Sync + 'static {
 /// An app plugin that is configured on this server.
 #[derive(Clone)]
 pub struct AppState {
-    /// Shipped manifest bytes and signature.
+    /// The manifest and its signature, as they are now. `None`: the server does not have the package.
     pub shipped: Option<(Vec<u8>, [u8; 64])>,
     /// False when a file or credential is missing or used twice.
     pub available: bool,
@@ -100,6 +100,8 @@ pub struct Service {
     vault: FileKeyVault,
     key_lock: std::sync::Mutex<()>,
     app_keys: Vec<[u8; 32]>,
+    /// The digest of each app manifest that the store has. An installation adds a manifest while this service runs.
+    recorded: std::sync::Mutex<BTreeMap<&'static str, String>>,
 }
 
 impl Service {
@@ -164,16 +166,10 @@ impl Service {
                 vault.unproject(package)?;
             }
         }
-        let service = Self { store, boundary: Box::new(boundary), vault, key_lock: std::sync::Mutex::new(()), app_keys };
+        let service =
+            Self { store, boundary: Box::new(boundary), vault, key_lock: std::sync::Mutex::new(()), app_keys, recorded: std::sync::Mutex::default() };
         for app in AppPlugin::ALL {
-            let package = app.package_id();
-            if let Some((_, raw, digest)) = service.verified_app_manifest(app) {
-                // An app has no keys. Deleting on every start retries a delete that failed before.
-                let recorded = service.store.record_shipped(package, &digest, &raw).and_then(|()| service.vault.delete_package(package));
-                if let Err(error) = recorded {
-                    eprintln!("record_shipped failed for {package}: {error:?}");
-                }
-            } else if service.boundary.app(app).is_some_and(|state| state.shipped.is_some()) {
+            if service.verified_app_manifest(app).is_none() && service.boundary.app(app).is_some_and(|state| state.shipped.is_some()) {
                 eprintln!("{} unavailable: no trusted key verifies the manifest", app.name());
             }
         }
@@ -205,11 +201,30 @@ impl Service {
             return None;
         }
         let digest = sha256_hex(&raw);
+        self.record_manifest(app.package_id(), &digest, &raw);
         Some((manifest, raw, digest))
     }
 
+    /// Record a manifest when it is new to this process.
+    fn record_manifest(&self, package: &'static str, digest: &str, raw: &[u8]) {
+        let Ok(mut recorded) = self.recorded.lock() else { return };
+        if recorded.get(package).is_some_and(|known| known == digest) {
+            return;
+        }
+        // An app has no keys. Deleting on every start retries a delete that failed before.
+        match self.store.record_shipped(package, digest, raw).and_then(|()| self.vault.delete_package(package)) {
+            Ok(()) => drop(recorded.insert(package, digest.to_owned())),
+            Err(error) => eprintln!("record_shipped failed for {package}: {error:?}"),
+        }
+    }
+
+    /// Finance is a separate download, and the download needs its licence. Thus the licence comes first.
+    fn awaits_package(&self, app: AppPlugin) -> bool {
+        app != AppPlugin::Draft && self.boundary.app(app).is_some_and(|state| state.available && state.shipped.is_none())
+    }
+
     /// An app is usable only when configured, available, and a trusted key
-    /// verifies the shipped manifest. Otherwise receipt routes stay refused.
+    /// verifies the shipped manifest.
     fn app_usable(&self, app: AppPlugin) -> bool {
         self.boundary.app(app).is_some_and(|state| state.available) && self.verified_app_manifest(app).is_some()
     }
@@ -242,14 +257,19 @@ impl Service {
             .into_iter()
             .filter_map(|app| {
                 let state = self.boundary.app(app)?;
+                let absent = self.awaits_package(app);
                 let activation = match state.receipt {
-                    _ if !self.app_usable(app) => "unavailable",
+                    _ if !absent && !self.app_usable(app) => "unavailable",
                     ReceiptState::Current => "active",
                     ReceiptState::Missing => "not_activated",
                     ReceiptState::Expired => "expired",
                     ReceiptState::Unverifiable => "unavailable",
                 };
-                Some(json!({"package": app.package_id(), "activation": activation}))
+                let mut entry = json!({"package": app.package_id(), "activation": activation});
+                if absent {
+                    entry["absent"] = json!(true);
+                }
+                Some(entry)
             })
             .collect();
         Ok(json!({"activation": activation, "packages": self.store.inventory()?, "apps": apps}))
@@ -310,7 +330,7 @@ impl Service {
 
     fn app_receipt_access(&self, bearer: &str, app: AppPlugin) -> Outcome<()> {
         self.manage(bearer, false)?;
-        if self.app_usable(app) { Ok(()) } else { Err(Failure::Unavailable) }
+        if self.app_usable(app) || self.awaits_package(app) { Ok(()) } else { Err(Failure::Unavailable) }
     }
 
     /// The caller is the service of the app. It must first check the staff session with Auth.

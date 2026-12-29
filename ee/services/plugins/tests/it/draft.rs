@@ -735,3 +735,53 @@ async fn finance_is_an_app_with_its_own_manifest_and_licence() {
     assert_eq!(f.call("POST", list, CRED_HEX, "{}").await.1, json!({"staff": []}));
     assert_ne!(f.call("POST", &format!("{package}/{digest}/enable"), ADMIN, "").await.0, 204);
 }
+
+/// Finance comes as a separate download. Its licence comes first, and its manifest while this service runs.
+#[tokio::test]
+async fn finance_takes_a_licence_before_its_package_and_opens_without_a_restart() {
+    let f = draft_fixture();
+    let finance = "linchpin.finance";
+    let raw = json!({"schema":2,"type":"app","id":finance,"version":"1.0.0","label":"Finance","app":"finance"}).to_string().into_bytes();
+    let digest = linchpin_plugin_contract::sha256_hex(&raw);
+    *f.flags.draft_shipped.lock().unwrap() = Some((raw.clone(), sign(&f.key, &raw)));
+    f.flags.finance.store(true, SeqCst);
+    let absent = |absent: bool| f.flags.package_absent.store(absent, SeqCst);
+    let inventory = async || f.call("GET", MANAGE, ADMIN, "").await.1;
+    let receipt = "/management/v1/apps/finance/receipt";
+    let access = async || f.call("POST", "/service/v1/apps/finance/access", CRED_HEX, &json!({"staff": STAFF}).to_string()).await.1["access"].clone();
+
+    absent(true);
+    f.flags.draft_receipt_mode.store(0, SeqCst);
+    assert_eq!(f.call("GET", receipt, ADMIN, "").await.0, 204);
+    assert_eq!(inventory().await["apps"], json!([{"package": finance, "activation": "not_activated", "absent": true}]));
+    f.flags.draft_receipt_mode.store(1, SeqCst);
+    assert_eq!(inventory().await["apps"], json!([{"package": finance, "activation": "active", "absent": true}]));
+    let package = format!("/management/v1/packages/{finance}");
+    let approval = json!({"schema":1,"type":"app","package_id":finance,"manifest_sha256":digest}).to_string();
+    assert_eq!(f.call("PUT", &format!("{package}/{digest}/approval"), ADMIN, &approval).await.0, 404);
+    // A wrong configuration is still refused.
+    f.flags.draft_available.store(false, SeqCst);
+    assert_eq!(f.call("GET", receipt, ADMIN, "").await.0, 503);
+    f.flags.draft_available.store(true, SeqCst);
+
+    absent(false);
+    assert_eq!(f.call("PUT", &format!("{package}/{digest}/approval"), ADMIN, &approval).await.0, 204);
+    assert_eq!(f.call("POST", &format!("{package}/{digest}/enable"), ADMIN, "").await.0, 204);
+    assert_eq!(f.call("PUT", &format!("{package}/access/{STAFF}"), ADMIN, r#"{"allow":true}"#).await.0, 204);
+    assert_eq!(access().await, true);
+    assert_eq!(inventory().await["apps"], json!([{"package": finance, "activation": "active"}]));
+
+    // A removal and a second installation of the same version keep the approval and the access.
+    absent(true);
+    assert_eq!(access().await, false);
+    absent(false);
+    assert_eq!(access().await, true);
+    let shipped = inventory().await["packages"].as_array().unwrap().iter().filter(|entry| entry["package"] == finance).count();
+    assert_eq!(shipped, 1);
+
+    // Draft comes with Linchpin, so it has no licence without its package.
+    f.flags.finance.store(false, SeqCst);
+    absent(true);
+    assert_eq!(f.call("GET", "/management/v1/apps/draft/receipt", ADMIN, "").await.0, 503);
+    assert_eq!(inventory().await["apps"], json!([{"package": DRAFT, "activation": "unavailable"}]));
+}

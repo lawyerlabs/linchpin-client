@@ -101,3 +101,28 @@ key.
 
 `windows-pilot-5a362ce126c2` is synthetic and compiled only under `windows-pilot`. The
 production build gate rejects it.
+
+## App package key
+
+An app package is the separate download of an app, for example Finance. It has its own key and signature domain,
+`linchpin-app-package-v1`. A signature of a release or of an app manifest is not valid for a package.
+The format is in [app-package-v1](../../linchpin/contracts/firm-apps/app-package-v1.md).
+
+| Item | Rule |
+|---|---|
+| Id | `app-package-<yyyymmdd>-<first 4 bytes of sha256(public key), hex>` |
+| Private key | Owner's Bitwarden only. Never in GitHub, CI, a firm stack or a repository. |
+| Public key | `KEYS` in `crates/app-package`, and the key list of the licensing service. No setting of a firm can change it. |
+
+There is no key in `KEYS` yet, so no released program accepts a package. The owner makes the key.
+
+**Sign.** The owner signs by hand. The seed does not show, and it does not enter the shell history:
+
+    (read -rs LINCHPIN_RELEASE_SIGNING_KEY; export LINCHPIN_RELEASE_SIGNING_KEY; \
+      release-signer -app-package -key-id <key id> package.json > finance.json)
+
+**Rotate.** Add the new public key to `KEYS` and to the licensing service. Ship a release, and wait until the firms
+have it. Then sign with the new key, and remove the old key in a later release.
+
+**Leak.** Remove the public key from the licensing service. It then gives no package with that key. Ship a release
+without the key. The new tool can still remove or update an app that the old key signed.

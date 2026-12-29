@@ -441,3 +441,27 @@ This replaces Decision 8. Where this record gives a task to the setup app, the t
 - The release signature does not cover this image. The digest in `.env` selects it.
 - The operator updates it separately from the stack.
 - A server needs a registry account with read access to download it.
+
+## Amendment for lawyerlabs/linchpin-ops#137: apps with a separate download
+
+**Status:** Proposed. **Date:** 2026-12-29.
+
+### Decision
+
+1. The signed release does not have Finance or the Register. Each one is a signed package with its own key, and
+   `linchpin-stack` installs it.
+2. Each app is its own Compose project. A package names only its image, command, data folders, memory and the
+   Linchpin services that it calls. `linchpin-stack` writes the remaining settings, so a package cannot select a
+   mount, a port, a network or a right.
+3. The apps share one `internal` network with one Linchpin service, `app-gate`. Each app has its own gate. A gate
+   passes only the connections that the package names.
+4. The guided setup makes the network, the settings and the folders in advance. An installation thus restarts no
+   Linchpin service.
+5. A release update checks that each installed app supports the new release before a service stops.
+
+### Consequences
+
+- An app that fails to update goes back to its previous version and data, together with the apps that need it.
+- The guided backup does not have the data of the apps.
+- The network has the `isolated` gateway mode, so an app cannot reach a program of the computer. This needs Docker
+  Engine 28. `linchpin-stack` already needs 28.1 to read one platform of an image.

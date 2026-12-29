@@ -64,6 +64,7 @@ func main() {
 	bad("revision zero", finance, `"revision":7`, `"revision":0`)
 	bad("a connection that is not permitted", register, `"connections":[]`, `"connections":["auth"]`)
 	bad("an unknown connection", finance, `"auth",`, `"auth","share",`)
+	bad("a connection that is not named", finance, `"auth","plugins"`, `"auth"`)
 	bad("connections in another order", finance, `"auth","plugins"`, `"plugins","auth"`)
 	bad("the register connection without the requirement", finance, `{"id":"linchpin.register","revision":2}`, ``)
 	bad("a requirement of itself", finance, `{"id":"linchpin.register"`, `{"id":"linchpin.finance"`)

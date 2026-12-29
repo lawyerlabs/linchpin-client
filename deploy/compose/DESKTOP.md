@@ -12,7 +12,7 @@ link.
 
 You need:
 
-- Linux: Docker Engine. Windows: WSL, with Docker Engine in it or Docker Desktop.
+- Linux: Docker Engine 28.1 or later. Windows: WSL, with that Docker Engine in it or Docker Desktop.
   Mac: Docker Desktop. Mac is not tested.
 - Docker Compose 2.24.4 or newer.
 - Git.
@@ -178,6 +178,12 @@ administrator activates them.
 4. In **Settings**, open **Manage plugins** and enter the activation code.
 
 Setup puts the signed Draft package from the image in `data/draft-package/`.
+
+### Add Finance
+
+Finance and the Register are separate signed downloads. They are not in the release or in this setup.
+[Apps](RELEASE.md#apps) shows how to install them. Setup makes their network, settings and folders,
+also if the firm never installs them. The service `app-gate` is the only way between Linchpin and an app.
 
 ### Use the CanLII plugin
 
@@ -398,7 +404,7 @@ docker compose exec edge tailscale --socket=/run/linchpin-tailscale/tailscaled.s
 docker compose exec share-edge tailscale --socket=/run/linchpin-tailscale/tailscaled.sock serve status
 ```
 
-The services `net`, `edge`, `auth`, `app`, `plugins`, `draft`, `share-edge`,
+The services `net`, `edge`, `auth`, `app`, `plugins`, `draft`, `app-gate`, `share-edge`,
 `share` and `share-manage` must be up. The second command must show `/` and `/app/` on the staff address,
 with no Funnel. The third command must show `Funnel on`, and only `/s/`,
 `/v1/shares/` and `/assets/`. The stack opens no ports on this computer.
@@ -441,6 +447,9 @@ docker compose up -d
 - Saved plugin keys are included, but they are encrypted. The key that opens them,
   `data/plugins-vault-key/plugin-vault.key`, is not included. After a restore on another computer,
   an administrator saves each plugin key again.
+- **Warning:** The data of an app (Finance and the Register, in `data/apps/`) is not included. Use the backup of
+  the app itself. After a restore, run setup, install the release, and then
+  [install the app](RELEASE.md#apps) again.
 - The file is an `age` file that holds a tar archive. The `age` tool can also open it.
 
 `docker compose run --rm restore` restores the newest file in `backups/` into an installation

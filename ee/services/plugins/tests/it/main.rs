@@ -56,6 +56,8 @@ struct Flags {
     draft_receipt_mode: AtomicUsize,
     /// The app under test is Finance, not Draft.
     finance: AtomicBool,
+    /// The app is configured, and its package is not on the server.
+    package_absent: AtomicBool,
     /// Shipped draft manifest (raw, signature) injected by tests.
     draft_shipped: Mutex<Option<(Vec<u8>, [u8; 64])>>,
     draft_credential: Mutex<[u8; 32]>,
@@ -137,7 +139,7 @@ impl Boundary for Synthetic {
             _ => ReceiptState::Unverifiable,
         };
         Some(AppState {
-            shipped: Some(shipped),
+            shipped: (!self.0.package_absent.load(SeqCst)).then_some(shipped),
             available: self.0.draft_available.load(SeqCst),
             receipt,
             // 2027-02-01T00:00:00Z: the receipt is valid until the end of January.

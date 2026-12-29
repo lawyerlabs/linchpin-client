@@ -49,7 +49,7 @@ One JSON object with exactly these members. None can be absent.
 | `memory_mb` | The memory limit, from 64 to 4096 |
 
 - The lists `requires`, `connections` and `folders` are in order and have no repeats.
-- A package can name only the connections that its ID permits. A package that calls the Register also requires it.
+- A package must name each connection that its ID has, because the gates pass all of them. A package that calls the Register also requires it.
 - A package cannot name a host path, a port, a network, a user, a right or a secret. The installer sets these.
 
 ## Host contract 1
@@ -61,7 +61,7 @@ number while an app needs the old one.
 - The container has no root user, no capabilities, read-only files, a memory disk at `/tmp`, and `TZ`.
 - `/instance/config` is read-only. It has the settings of the app: `finance.json` or `register.json`.
 - `/instance/state` is the only folder that the app can change. It stays after a removal.
-- The app has its own network, with no route to the internet. Only the services in `connections`, and the staff app, are
+- The app has one network, with no route to the internet or to the computer itself. Only the services in `connections`, and the staff app, are
   on it. Relays bring each one to a loopback address, so each program continues to use only loopback addresses.
 
 | Address in the container | Service |

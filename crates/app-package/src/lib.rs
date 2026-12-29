@@ -9,6 +9,8 @@ use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 use sha2::{Digest as _, Sha256};
 
+pub mod download;
+
 const DOMAIN: &[u8] = b"linchpin-app-package-v1\0";
 pub const MAX_ENVELOPE_BYTES: usize = 64 * 1024;
 const MAX_MANIFEST_BYTES: usize = 32 * 1024;
@@ -220,11 +222,26 @@ pub fn verify(raw: &[u8]) -> Result<Package, Error> {
     verify_with(raw, KEYS)
 }
 
-pub fn verify_with(raw: &[u8], keys: &[Key]) -> Result<Package, Error> {
+/// Read a package that this computer verified when it accepted it, from a folder that nobody else can
+/// change. A key that Linchpin removed later must not stop the removal or the update of an app.
+pub fn read_accepted(raw: &[u8]) -> Result<Package, Error> {
+    package(envelope(raw)?.package.get().as_bytes())
+}
+
+fn envelope(raw: &[u8]) -> Result<Envelope<'_>, Error> {
     if raw.len() > MAX_ENVELOPE_BYTES {
         return Err(Error::TooLarge);
     }
-    let envelope: Envelope<'_> = serde_json::from_slice(raw).map_err(|_| Error::Envelope)?;
+    serde_json::from_slice(raw).map_err(|_| Error::Envelope)
+}
+
+fn package(signed: &[u8]) -> Result<Package, Error> {
+    let wire: Wire = serde_json::from_slice(signed).map_err(|_| Error::Package)?;
+    wire.check().ok_or(Error::Package)
+}
+
+pub fn verify_with(raw: &[u8], keys: &[Key]) -> Result<Package, Error> {
+    let envelope = envelope(raw)?;
     let (_, key) = keys.iter().find(|(id, _)| *id == envelope.key_id).ok_or(Error::UnknownKey)?;
     let key = VerifyingKey::from_bytes(key).map_err(|_| Error::Signature)?;
     let signature = STANDARD.decode(envelope.signature).map_err(|_| Error::Signature)?;
@@ -232,8 +249,7 @@ pub fn verify_with(raw: &[u8], keys: &[Key]) -> Result<Package, Error> {
     // The exact bytes, not a normalized copy.
     let signed = envelope.package.get().as_bytes();
     key.verify_strict(&[DOMAIN, signed].concat(), &signature).map_err(|_| Error::Signature)?;
-    let wire: Wire = serde_json::from_slice(signed).map_err(|_| Error::Package)?;
-    wire.check().ok_or(Error::Package)
+    package(signed)
 }
 
 impl Wire {
@@ -250,8 +266,8 @@ impl Wire {
             && self.app.as_ref().is_none_or(App::valid)
             && requires.is_sorted_by(|one, next| one.0 < next.0)
             && requires.iter().all(|(other, lowest)| *other != id && revision(*lowest))
-            && self.connections.is_sorted_by(|one, next| one < next)
-            && self.connections.iter().all(|connection| id.connections().contains(connection))
+            // The gates pass all connections of the ID, so the package must name all of them.
+            && self.connections == id.connections()
             // A package that calls the Register must also require it, and nothing else can be required.
             && self.connections.contains(&Connection::Register) == requires.iter().any(|(other, _)| *other == PackageId::Register)
             && requires.iter().all(|(other, _)| *other == PackageId::Register)
