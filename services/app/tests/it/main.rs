@@ -602,7 +602,7 @@ async fn sign_configured_serves_workspace_and_module() {
         ("/app/sign/boot.js", "text/javascript"),
         ("/app/sign/sign_bg.wasm", "application/wasm"),
         ("/app/sign/worker-client.js", "text/javascript"),
-        ("/app/sign/sign-worker.js", "text/javascript"),
+        ("/app/sign/page-worker.js", "text/javascript"),
     ] {
         let r = routes(state()).oneshot(Request::builder().uri(path).header(header::HOST, HOST).body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(r.status(), StatusCode::OK, "{path}");
@@ -611,7 +611,7 @@ async fn sign_configured_serves_workspace_and_module() {
     let r =
         routes(state()).oneshot(Request::builder().uri("/app/sign/boot.js").header(header::HOST, HOST).body(Body::empty()).unwrap()).await.unwrap();
     let boot = String::from_utf8(axum::body::to_bytes(r.into_body(), 65536).await.unwrap().to_vec()).unwrap();
-    assert!(boot.contains("/app/sign/worker-client.js") && boot.contains("globalThis.signWorker"));
+    assert!(boot.contains("worker-client.js") && boot.contains("globalThis[app + 'Worker']"));
     // Unconfigured: no module, wrong host refused.
     let r = routes(make_state(true))
         .oneshot(Request::builder().uri("/app/sign/sign.js").header(header::HOST, HOST).body(Body::empty()).unwrap())

@@ -33,6 +33,8 @@
 //! | `GET /app/draft` | session | Draft list (ADR 0026) |
 //! | `POST /app/draft/*` | session | Draft pages for one item; IDs are in the form, never in the address |
 //! | `POST /app/draft/api/{call}` | session | Calls of the editor page script |
+//! | `GET /app/convert` | session | The Convert workspace |
+//! | `GET /app/convert/{boot.js,worker-client.js,page-worker.js,convert.js,convert_bg.wasm}` | — | Convert module (404 when unconfigured) |
 //! | `POST /app/convert/api/files` | session | One file in, its text out; the host keeps nothing (ADR 0020) |
 //! | `GET /app/draft/{page.js,form.js,editor/*}` | — | Editor script and program files (404 when unconfigured) |
 
@@ -327,7 +329,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/app/sign/sign.js", get(sign_asset))
         .route("/app/sign/sign_bg.wasm", get(sign_asset))
         .route("/app/sign/worker-client.js", get(sign_asset))
-        .route("/app/sign/sign-worker.js", get(sign_asset))
+        .route("/app/sign/page-worker.js", get(sign_asset))
         .route("/app/sign/api/destination", get(sign::destination))
         .route("/app/sign/api/defaults", get(sign::defaults))
         .route("/app/sign/api/drafts", get(sign::list).post(sign::create))
@@ -570,6 +572,9 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
     if shell.draft {
         tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/draft\"><strong>Draft a court document</strong><span>Fill in the details, then write in the editor</span></a></li>");
     }
+    if shell.convert {
+        tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/convert\"><strong>Convert a file to text</strong><span>Get the text from a PDF or Word file</span></a></li>");
+    }
     if shell.capture {
         tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/capture\" data-open-tool=\"record\"><strong>Record a meeting</strong><span>Record, transcribe and find what was said</span></a></li>");
     }
@@ -664,8 +669,9 @@ async fn sign_frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
 const SIGN_WORKSPACE: &str = include_str!("../assets/sign-workspace.html");
 
 const MODULE_BOOT_JS: &str = include_str!("../assets/module-boot.js");
-const SIGN_WORKER_CLIENT: &str = include_str!("../sign-module/app/sign/worker-client.js");
-const SIGN_WORKER: &str = include_str!("../sign-module/sign-worker.js");
+/// The page drawing of Sign and Convert, away from the page's own thread.
+const PAGE_WORKER_CLIENT: &str = include_str!("../assets/page-worker-client.js");
+const PAGE_WORKER: &str = include_str!("../assets/page-worker.js");
 
 const JAVASCRIPT: &str = "text/javascript; charset=utf-8";
 
@@ -698,8 +704,8 @@ async fn sign_asset(State(s): State<AppState>, headers: HeaderMap, uri: axum::ht
     let Some(sign) = &s.sign else { return missing(&Shell::guest()) };
     let script = match uri.path() {
         "/app/sign/boot.js" => MODULE_BOOT_JS,
-        "/app/sign/worker-client.js" => SIGN_WORKER_CLIENT,
-        "/app/sign/sign-worker.js" => SIGN_WORKER,
+        "/app/sign/worker-client.js" => PAGE_WORKER_CLIENT,
+        "/app/sign/page-worker.js" => PAGE_WORKER,
         "/app/sign/sign.js" => return module_file(&headers, JAVASCRIPT, &sign.files.js),
         _ => return module_file(&headers, "application/wasm", &sign.files.wasm),
     };
@@ -1148,6 +1154,8 @@ struct Shell {
     /// This person can use Draft.
     draft: bool,
     capture: bool,
+    /// This server can change files to text.
+    convert: bool,
     /// The page's session tag. The browser may keep unfinished work only on a page that has one.
     tag: Option<String>,
 }
@@ -1163,6 +1171,7 @@ impl Shell {
             records: false,
             draft: false,
             capture: false,
+            convert: false,
             tag: None,
         }
     }
@@ -1177,6 +1186,7 @@ impl Shell {
             records: s.sign.as_ref().is_some_and(|sign| sign.records.is_some()),
             draft: draft::in_menu(),
             capture: s.capture.is_some(),
+            convert: s.convert.is_some(),
             tag: None,
         }
     }
@@ -2279,6 +2289,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
             "sign" => r#"<path d="m4 20 2-6L17 3l4 4L10 18zM14 6l4 4"/>"#,
             "share" => r#"<path d="m8 12 8-5m-8 5 8 5"/><circle cx="5" cy="12" r="3"/><circle cx="19" cy="5" r="3"/><circle cx="19" cy="19" r="3"/>"#,
             "draft" => r#"<path d="M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6"/>"#,
+            "convert" => r#"<path d="M11 3H4v18h11v-5M11 3l4 4v2M11 3v4h4M9 12.5h12m-3.5-3.5 3.5 3.5-3.5 3.5"/>"#,
             "capture" => r#"<path d="M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1"/>"#,
             "plugins" => r#"<path d="M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3"/>"#,
             "settings" => r#"<circle cx="12" cy="12" r="3"/><path d="M10 3h4l1 3 3 1 3 3v4l-3 3-3 1-1 3h-4l-1-3-3-1-3-3v-4l3-3 3-1z"/>"#,
@@ -2321,7 +2332,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <div class=\"staff-shell\"{tag}>\
              <nav class=\"app-rail\" aria-label=\"Linchpin apps\" data-rail=\"open\"><div class=\"rail-head\"><img class=\"brand\" src=\"/app/linchpin-favicon.svg\" alt=\"\" aria-hidden=\"true\">\
              {firm_label}{menu}</div>\
-             <ul>{}{}{}{}{}{}{}</ul><ul class=\"rail-account\">{}{}</ul></nav>\
+             <ul>{}{}{}{}{}{}{}{}</ul><ul class=\"rail-account\">{}{}</ul></nav>\
              <main id=\"main\" class=\"product-main\" tabindex=\"-1\">{body}</main>{tools}\
              </div></body></html>",
             link("home", "/app/", "Home", ""),
@@ -2329,6 +2340,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
             link("sign", "/app/sign", "Sign", &sign_places),
             link("share", "/app/share", "Share", &share_places),
             if shell.draft { link("draft", "/app/draft", "Draft", "") } else { String::new() },
+            if shell.convert { link("convert", "/app/convert", "Convert", "") } else { String::new() },
             if shell.capture { link("capture", "/app/capture", "Recordings", "") } else { String::new() },
             if shell.plugins { link("plugins", "/app/plugins", "Plugins", "") } else { String::new() },
             link("settings", "/app/settings", "Settings", &sections),

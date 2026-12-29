@@ -162,6 +162,8 @@ as the person left it, on every page, for the session.
 - When the header is narrow, the title has its own row and the buttons go below it.
 - A phone header uses short names: Setup, Fields, Save draft and Review. The two panel buttons are quiet.
 - On a phone, a panel closes after a person adds a field, so that they see the new field.
+- Tools on the right start closed. A panel that is part of the item, such as the text in Convert, starts open. On a
+  phone it comes before the item, and a button in it shows the item.
 
 ### Where an item goes
 
@@ -218,6 +220,7 @@ The designer of a plugin chooses one placement:
 | Sign | New request, Drafts, Filed records | Tabs: Request (title, message, recipients, order) and Document (pages) | PDF | Field type, assigned recipient, selected field |
 | Share | New share, Sent | One panel without tabs: files, message, link settings | File preview | None |
 | Draft (proposed) | Documents | Documents in the task, and the details they share: court file, parties, lawyer | Editor | Details for this document, such as the deponent |
+| Convert | None | Pages, each with its state | The original page. A Word file has only its text | The text of the open page |
 | Recordings | None | None | The list of recordings; a transcript with playback replaces it | Record is an app-wide tool, with its consent |
 | Settings | Sections | None | Form | None |
 | Bookkeeping (example of a larger app) | Areas, with saved views below each | None | Bill or invoice | Fields and files |

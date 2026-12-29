@@ -1,6 +1,6 @@
-//! The browser half: wires the `/app/sign` page to [`crate::render`] and [`crate::placement`].
+//! The browser half: wires the `/app/sign` page to the page drawing and to [`crate::placement`].
 //!
-//! A dedicated worker keeps the parsed document open between page flips (`PageCache`)
+//! A dedicated worker (`linchpin-pdf-pages`) keeps the parsed document open between page flips (`PageCache`)
 //! and stores up to 4 rendered pages in an LRU cache. The page only paints returned pixels.
 //!
 //! Fields are DOM overlay elements in `sign-overlay`, each with a `data-field-id` attribute
@@ -16,27 +16,22 @@ mod workspace;
 
 use crate::placement::{FieldKind, PlacedField, STEP_NORMAL, STEP_SHIFT, pointer_delta_percent};
 use crate::recipient::{self, MAX_RECIPIENTS, RecipError};
-use crate::render::{self, RenderError};
+use linchpin_pdf_pages::client::{self, Worker};
+use linchpin_pdf_pages::render::RenderError;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
-use wasm_bindgen::{Clamped, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     CanvasRenderingContext2d, Document, Element, Event, EventTarget, HtmlButtonElement, HtmlCanvasElement, HtmlElement, HtmlInputElement,
-    HtmlSelectElement, ImageData, KeyboardEvent, MouseEvent, PointerEvent,
+    HtmlSelectElement, KeyboardEvent, MouseEvent, PointerEvent,
 };
 
-#[wasm_bindgen(js_namespace = signWorker)]
-extern "C" {
-    #[wasm_bindgen(js_name = open)]
-    fn worker_open_request(bytes: &js_sys::Uint8Array) -> js_sys::Promise;
-    #[wasm_bindgen(js_name = render)]
-    fn worker_render_request(index: usize, width_px: u32) -> js_sys::Promise;
-    #[wasm_bindgen(js_name = reset)]
-    fn worker_reset_request();
-}
+/// Draws the pages of the open PDF. `module-boot.js` makes this global.
+pub(super) const WORKER: Worker = Worker::named("signWorker");
+/// Signing refuses larger PDFs (`maxPDFBytes`), so the page refuses them before it opens them.
+pub(super) const MAX_PDF_BYTES: u32 = 10 * 1024 * 1024;
 
 // ── Recipients ────────────────────────────────────────────────────────────────
 
@@ -184,65 +179,6 @@ fn listen_mouse(target: &EventTarget, event: &str, f: impl FnMut(MouseEvent) + '
 
 async fn yield_once() {
     let _ = JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED)).await;
-}
-
-fn worker_error(value: &JsValue) -> RenderError {
-    match js_sys::Reflect::get(value, &JsValue::from_str("error")).ok().and_then(|value| value.as_string()).as_deref() {
-        Some("Encrypted") => RenderError::Encrypted,
-        Some("TooLarge") => RenderError::TooLarge,
-        Some("NoPages") => RenderError::NoPages,
-        Some("InvalidPage") => RenderError::InvalidPage,
-        Some("PageOutOfRange") => RenderError::PageOutOfRange,
-        Some("PageTooLarge") => RenderError::PageTooLarge,
-        Some("Backend") => RenderError::Backend,
-        _ => RenderError::Unreadable,
-    }
-}
-
-fn worker_number(value: &JsValue, name: &str) -> Result<f64, RenderError> {
-    js_sys::Reflect::get(value, &JsValue::from_str(name)).ok().and_then(|value| value.as_f64()).ok_or(RenderError::Backend)
-}
-
-pub(super) async fn worker_open(bytes: js_sys::Uint8Array) -> Result<usize, RenderError> {
-    let value = JsFuture::from(worker_open_request(&bytes)).await.map_err(|_| RenderError::Backend)?;
-    if js_sys::Reflect::get(&value, &JsValue::from_str("ok")).ok().and_then(|value| value.as_bool()) != Some(true) {
-        return Err(worker_error(&value));
-    }
-    let page_count = worker_number(&value, "page_count")?;
-    if !page_count.is_finite() || page_count < 1.0 || page_count > usize::MAX as f64 {
-        return Err(RenderError::Backend);
-    }
-    Ok(page_count as usize)
-}
-
-pub(super) fn worker_reset() {
-    worker_reset_request();
-}
-
-async fn worker_render(index: usize, width_px: u32) -> Result<render::Page, RenderError> {
-    let value = JsFuture::from(worker_render_request(index, width_px)).await.map_err(|_| RenderError::Backend)?;
-    if js_sys::Reflect::get(&value, &JsValue::from_str("ok")).ok().and_then(|value| value.as_bool()) != Some(true) {
-        return Err(worker_error(&value));
-    }
-    let rgba = js_sys::Reflect::get(&value, &JsValue::from_str("rgba"))
-        .ok()
-        .map(|value| js_sys::Uint8Array::new(&value).to_vec())
-        .ok_or(RenderError::Backend)?;
-    let width = worker_number(&value, "width")?;
-    let height = worker_number(&value, "height")?;
-    let width_pt = worker_number(&value, "width_pt")?;
-    let height_pt = worker_number(&value, "height_pt")?;
-    if !width.is_finite()
-        || !height.is_finite()
-        || width < 1.0
-        || height < 1.0
-        || width > u32::MAX as f64
-        || height > u32::MAX as f64
-        || rgba.len() != width as usize * height as usize * 4
-    {
-        return Err(RenderError::Backend);
-    }
-    Ok(render::Page { width: width as u32, height: height as u32, rgba, width_pt: width_pt as f32, height_pt: height_pt as f32 })
 }
 
 /// Set an element's position/size via CSSOM (not `setAttribute("style",…)`) so the
@@ -473,8 +409,8 @@ impl Page {
     /// PDF and go with it, so ask first. In every other case the open PDF stays.
     fn accept_choice(&self) -> Option<web_sys::File> {
         let file = self.file.files().and_then(|f| f.get(0))?;
-        if file.size() > render::MAX_PDF_BYTES as f64 {
-            self.not_replaced(&RenderError::TooLarge.to_string());
+        if file.size() > f64::from(MAX_PDF_BYTES) {
+            self.not_replaced("This PDF is over 10 MiB, the largest file Sign can send.");
             return None;
         }
         let question = match self.state.borrow().fields.len() {
@@ -529,7 +465,7 @@ impl Page {
         if self.render_gen.get() != token {
             return;
         }
-        let opened = worker_open(js_sys::Uint8Array::new(&buffer)).await;
+        let opened = WORKER.open(js_sys::Uint8Array::new(&buffer), MAX_PDF_BYTES).await;
         if self.render_gen.get() != token {
             return;
         }
@@ -549,7 +485,7 @@ impl Page {
         let token = self.render_gen.get();
         let kept = self.kept.borrow().as_ref().map(|(open, _)| open.bytes.clone());
         if let Some(bytes) = kept {
-            let reopened = worker_open(js_sys::Uint8Array::from(bytes.as_slice())).await;
+            let reopened = WORKER.open(js_sys::Uint8Array::from(bytes.as_slice()), MAX_PDF_BYTES).await;
             if self.render_gen.get() != token {
                 return;
             }
@@ -637,7 +573,7 @@ impl Page {
             let css_w = self.viewer.client_width().max(320) as f64;
             (o.index, o.page_count, (css_w * ratio) as u32)
         };
-        let result = worker_render(index, width_px).await;
+        let result = WORKER.render(index, width_px).await;
         if self.render_gen.get() != token {
             return;
         }
@@ -647,7 +583,7 @@ impl Page {
                 if self.render_gen.get() != token {
                     return;
                 }
-                let painted = self.paint(&page);
+                let painted = client::paint(&self.canvas, &page);
                 if painted.is_err() {
                     return self.page_failed(index, page_count, "This page could not be shown.");
                 }
@@ -795,14 +731,6 @@ impl Page {
                 canvas.set_height(0);
             }
         }
-    }
-
-    fn paint(&self, page: &render::Page) -> Result<(), JsValue> {
-        self.canvas.set_width(page.width);
-        self.canvas.set_height(page.height);
-        let ctx: CanvasRenderingContext2d = self.canvas.get_context("2d")?.ok_or(JsValue::NULL)?.dyn_into()?;
-        let data = ImageData::new_with_u8_clamped_array_and_sh(Clamped(&page.rgba), page.width, page.height)?;
-        ctx.put_image_data(&data, 0.0, 0.0)
     }
 
     // ── Recipients ────────────────────────────────────────────────────────────

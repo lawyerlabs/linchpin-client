@@ -240,6 +240,12 @@ fn parts() -> Vec<Part> {
             ],
             String::new(),
         ),
+        part(
+            "Document text",
+            "The text of a document, with its own line breaks. It wraps and never runs. Open the Convert screens to see it in place.",
+            &["document-text"],
+            "<div class=\"document-text\">## 4. Rent\n\nThe tenant pays 2,150.00 dollars on the first day of each month.</div>".to_owned(),
+        ),
         part("Question dialog", "The shell script makes it before unfinished work would go.", &["ask-dialog"], String::new()),
         part(
             "Home, search and recordings",
@@ -264,12 +270,23 @@ fn parts() -> Vec<Part> {
 fn shell() -> Shell {
     let mut shell = Shell::guest();
     shell.firm = FirmName::Set("Example Law".to_owned());
-    (shell.share, shell.sign, shell.drafts, shell.records, shell.draft, shell.capture, shell.plugins) = (true, true, true, true, true, true, true);
+    (shell.share, shell.sign, shell.drafts, shell.records) = (true, true, true, true);
+    (shell.draft, shell.capture, shell.convert, shell.plugins) = (true, true, true, true);
     shell.tag = Some("catalog".to_owned());
     shell
 }
 
-const SCREENS: [(&str, &str); 4] = [("parts", "All parts"), ("sign", "Sign workspace"), ("share", "Share workspace"), ("plugin", "Manage a plugin")];
+const SCREENS: [(&str, &str); 9] = [
+    ("parts", "All parts"),
+    ("sign", "Sign workspace"),
+    ("share", "Share workspace"),
+    ("convert", "Convert: choose a file"),
+    ("convert-waiting", "Convert: wait"),
+    ("convert-problem", "Convert: no text"),
+    ("convert-pdf", "Convert: PDF result"),
+    ("convert-word", "Convert: Word result"),
+    ("plugin", "Manage a plugin"),
+];
 
 /// A page of the app with the real frame. The modules of Sign and Share do not run here, so their pages start open.
 fn screen(name: &str) -> Option<Response> {
@@ -291,11 +308,12 @@ fn screen(name: &str) -> Option<Response> {
         }
         "sign" => ("sign", SIGN_WORKSPACE.replace("id=\"sign-workspace\" hidden", "id=\"sign-workspace\"")),
         "share" => ("share", share_compose("https://share.example.invalid", "").replace("id=\"share-compose\" hidden", "id=\"share-compose\"")),
+        "convert" | "convert-waiting" | "convert-problem" | "convert-pdf" | "convert-word" => ("convert", super::convert::example(name)),
         "plugin" => ("/app/admin/plugins", super::plugins::example()),
         _ => return None,
     };
     // Without its module, the note that a page needs JavaScript would stay.
-    let main = ["sign", "share"].iter().fold(main, |main, app| main.replace(&format!("id=\"{app}-needs-js\""), "hidden"));
+    let main = ["sign", "share", "convert"].iter().fold(main, |main, app| main.replace(&format!("id=\"{app}-needs-js\""), "hidden"));
     Some(page(StatusCode::OK, "Component catalog", current, &shell(), &main))
 }
 

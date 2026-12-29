@@ -8,7 +8,7 @@ import subprocess
 
 GROUPS = {
     "share": ["linchpin-share-workflow", "linchpin-share-server", "linchpin-share-client", "linchpin-share-cli", "linchpin-share-viewer"],
-    "linchpin-web": ["linchpin-web", "linchpin-web-share-module", "linchpin-auth-client", "linchpin-app-sign-module", "linchpin-sealed-store"],
+    "linchpin-web": ["linchpin-web", "linchpin-web-share-module", "linchpin-auth-client", "linchpin-app-sign-module", "linchpin-app-convert-module", "linchpin-pdf-pages", "linchpin-sealed-store"],
     "mcp": ["linchpin-mcp-http-transport", "linchpin-mcp-admission", "linchpin-canlii-plugin", "capture-mcp"],
     "plugins": ["linchpin-plugins-service"],
     "draft": ["linchpin-draft-service"],

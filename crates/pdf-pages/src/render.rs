@@ -1,4 +1,4 @@
-//! Open a PDF and rasterize one page. Uses Signing's 10 MiB upload limit.
+//! Open a PDF and rasterize one page. The caller sets the largest file.
 //!
 //! [`PageCache`] holds a parsed document and an LRU cache of rendered pages (bound: 4 entries) so
 //! flipping between nearby pages does not re-render. The cache key is `(page_index, width_px)`.
@@ -12,8 +12,6 @@ use craft_pdf::{
 // prevented by the lifetime constraint (RenderCache borrows the parsed pages).
 use std::sync::Arc;
 
-/// Signing refuses larger PDFs (`maxPDFBytes`), so the page refuses them before parsing.
-pub const MAX_PDF_BYTES: usize = 10 * 1024 * 1024;
 /// Widest raster the page asks for, in device pixels; keeps one page under ~16 MiB of RGBA.
 pub const MAX_WIDTH_PX: u32 = 2048;
 /// Maximum number of rendered pages held in the LRU cache per open document.
@@ -36,7 +34,7 @@ impl std::fmt::Display for RenderError {
         f.write_str(match self {
             Self::Encrypted => "This PDF is encrypted. Remove the password and choose it again.",
             Self::Unreadable => "This PDF could not be read.",
-            Self::TooLarge => "This PDF is over 10 MiB, the largest file Sign can send.",
+            Self::TooLarge => "This PDF is too large to open here.",
             Self::NoPages => "This PDF has no pages.",
             Self::InvalidPage => "This page has no usable size.",
             Self::PageOutOfRange => "That page does not exist.",
@@ -91,12 +89,12 @@ pub struct PageCache {
 }
 
 impl PageCache {
-    /// Parse `bytes` and return an open document ready to render.
-    pub fn open(bytes: Arc<Vec<u8>>) -> Result<Self, RenderError> {
-        if bytes.len() > MAX_PDF_BYTES {
+    /// Parse `bytes`, at most `max_bytes`, and return an open document ready to render.
+    pub fn open(bytes: Arc<Vec<u8>>, max_bytes: usize) -> Result<Self, RenderError> {
+        if bytes.len() > max_bytes {
             return Err(RenderError::TooLarge);
         }
-        let options = pdf::OpenOptions { max_input_bytes: MAX_PDF_BYTES, ..Default::default() };
+        let options = pdf::OpenOptions { max_input_bytes: max_bytes, ..Default::default() };
         let parsed = pdf::open_with_options(bytes, None, &options).map_err(|e| match e {
             pdf::OpenError::InputLimit { .. } | pdf::OpenError::Allocation => RenderError::TooLarge,
             pdf::OpenError::Load(pdf::syntax::LoadPdfError::Decryption(_)) => RenderError::Encrypted,
@@ -160,33 +158,15 @@ impl PageCache {
     }
 }
 
-/// Parse `bytes` and return its page count.
-/// Used by the WASM `dom` module after the size check; `PageCache::open` does the real work there.
-pub fn page_count(bytes: &Arc<Vec<u8>>) -> Result<usize, RenderError> {
-    if bytes.len() > MAX_PDF_BYTES {
-        return Err(RenderError::TooLarge);
-    }
-    let options = pdf::OpenOptions { max_input_bytes: MAX_PDF_BYTES, ..Default::default() };
-    let parsed = pdf::open_with_options(bytes.clone(), None, &options).map_err(|e| match e {
-        pdf::OpenError::InputLimit { .. } | pdf::OpenError::Allocation => RenderError::TooLarge,
-        pdf::OpenError::Load(pdf::syntax::LoadPdfError::Decryption(_)) => RenderError::Encrypted,
-        pdf::OpenError::Load(_) => RenderError::Unreadable,
-        pdf::OpenError::BackendPanic => RenderError::Backend,
-    })?;
-    let n = parsed.pages().len();
-    if n == 0 { Err(RenderError::NoPages) } else { Ok(n) }
-}
-
-/// Render page `index` (0-based) at `width_px` device pixels wide, capped at [`MAX_WIDTH_PX`].
-/// Convenience wrapper; callers that render many pages should use [`PageCache`] instead.
-pub fn render_page(bytes: &Arc<Vec<u8>>, index: usize, width_px: u32) -> Result<Page, RenderError> {
-    let mut cache = PageCache::open(bytes.clone())?;
-    cache.render(index, width_px)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LIMIT: usize = 1024 * 1024;
+
+    fn open(bytes: Arc<Vec<u8>>) -> Result<PageCache, RenderError> {
+        PageCache::open(bytes, LIMIT)
+    }
 
     /// A one-page US Letter PDF with a black square, built with correct xref offsets.
     fn letter_pdf() -> Arc<Vec<u8>> {
@@ -214,9 +194,7 @@ mod tests {
 
     #[test]
     fn renders_page_at_requested_width_with_page_aspect() -> Result<(), Box<dyn std::error::Error>> {
-        let pdf = letter_pdf();
-        assert_eq!(page_count(&pdf), Ok(1));
-        let page = render_page(&pdf, 0, 612)?;
+        let page = open(letter_pdf())?.render(0, 612)?;
         assert_eq!(page.width, 612);
         assert!(page.height > page.width, "portrait page renders taller than wide");
         assert_eq!(page.rgba.len(), (page.width * page.height * 4) as usize);
@@ -227,23 +205,23 @@ mod tests {
 
     #[test]
     fn width_is_capped() -> Result<(), Box<dyn std::error::Error>> {
-        let page = render_page(&letter_pdf(), 0, 100_000)?;
+        let page = open(letter_pdf())?.render(0, 100_000)?;
         assert!(page.width <= MAX_WIDTH_PX);
         Ok(())
     }
 
     #[test]
-    fn refuses_bad_input_with_specific_errors() {
-        let pdf = letter_pdf();
-        assert_eq!(render_page(&pdf, 1, 612).err(), Some(RenderError::PageOutOfRange));
-        assert!(matches!(page_count(&Arc::new(b"not a pdf".to_vec())), Err(RenderError::Unreadable)));
-        assert_eq!(page_count(&Arc::new(vec![b' '; MAX_PDF_BYTES + 1])), Err(RenderError::TooLarge));
+    fn refuses_bad_input_with_specific_errors() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(open(letter_pdf())?.render(1, 612).err(), Some(RenderError::PageOutOfRange));
+        assert_eq!(open(Arc::new(b"not a pdf".to_vec())).err(), Some(RenderError::Unreadable));
+        assert_eq!(open(Arc::new(vec![b' '; LIMIT + 1])).err(), Some(RenderError::TooLarge));
+        Ok(())
     }
 
     #[test]
     fn page_cache_hits_on_second_render() -> Result<(), Box<dyn std::error::Error>> {
         let pdf = letter_pdf();
-        let mut cache = PageCache::open(pdf)?;
+        let mut cache = open(pdf)?;
         assert_eq!(cache.page_count, 1);
         let p1 = cache.render(0, 300)?;
         // Second render of same page+width must come from the LRU — same dimensions.
@@ -256,7 +234,7 @@ mod tests {
     #[test]
     fn page_cache_evicts_when_full() -> Result<(), Box<dyn std::error::Error>> {
         let pdf = letter_pdf();
-        let mut cache = PageCache::open(pdf)?;
+        let mut cache = open(pdf)?;
         // Fill cache beyond capacity using different widths.
         for w in 100..=(100 + CACHE_CAPACITY as u32) {
             cache.render(0, w)?;
@@ -269,7 +247,7 @@ mod tests {
     #[test]
     fn page_dims_are_recorded() -> Result<(), Box<dyn std::error::Error>> {
         let pdf = letter_pdf();
-        let cache = PageCache::open(pdf)?;
+        let cache = open(pdf)?;
         let d = &cache.page_dims[0];
         // US Letter is 612 × 792 pt.
         assert!((d.width_pt - 612.0).abs() < 1.0);

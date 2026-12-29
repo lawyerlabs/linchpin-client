@@ -19,7 +19,8 @@ The browser warns about the loss, but staff cannot predict it.
 1. The shell may start in-memory switching on any signed-in Staff Web page.
 2. It may keep unfinished work for Share and Sign only. It does not keep forms
    on Settings, Profile or admin pages. The current block on leaving a changed
-   form stays.
+   form stays. *Amendment of 2026-12-28, proposed: also for Convert. See
+   [Convert](#amendment-proposed-convert).*
 3. It may start the Share module as well as the Sign module after a switch. It
    uses only their existing same-origin boot paths. It does not run scripts from
    a fetched page.
@@ -41,6 +42,20 @@ reload. Do not relax the content security policy. Sign's saved drafts and
 recovery do not change. Another app needs its own decision before the shell
 keeps its work.
 
+## Amendment (proposed): Convert
+
+**Status:** Proposed on 2026-12-28. The operator accepts it by the merge of the change that contains it.
+
+The shell also keeps an unfinished Convert in the tab, with the same rules as Share and Sign. Unfinished means that the
+host still reads the file, or that the person has not copied or downloaded all of the text.
+
+- **Why:** the host does not keep the text (ADR 0020). Without this rule, a person who opens another app loses the text
+  and must convert the file again.
+- **What the tab holds:** the file, its text and the open page, in memory only. Sign-out, a session change, a reload or
+  a closed tab clears them. A person who comes back must pass the same session check as in Decision 5.
+- **The alternative:** the shell asks before it leaves Convert, and then the text is gone. This keeps a client document
+  in memory for less time, but Convert then acts differently from Sign and Share.
+
 ## Alternatives and consequences
 
 - **Keep the Share-first rule:** no change, but staff lose work for a reason
@@ -59,4 +74,5 @@ Browser regression tests must cover:
 - Session replacement, sign-out and revocation while work is kept.
 - A lost connection during a switch.
 - Independent Share and Sign reviews.
+- For Convert: a return to kept text, and sign-out while text is kept.
 - Keyboard focus after a switch, and a safe update or reload.
