@@ -343,6 +343,47 @@ mod tests {
     }
 
     #[test]
+    fn shorter_retention_survives_a_restart_and_expired_backup_rows_are_purged() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut archive = Archive { path: file.path().into(), days: 7 };
+        for (id, text) in [("recent", "recent sample"), ("aged", "aged sample"), ("expired", "expired backup sample")] {
+            archive.run("firm", "staff", Action::Save(id.into(), text.into(), "[]".into()), "").unwrap();
+        }
+        let conn = archive.open().unwrap();
+        conn.execute("UPDATE chat_copies SET saved=saved-3*86400, expires=expires-3*86400 WHERE id='aged'", []).unwrap();
+        drop(conn);
+
+        archive.days = 2;
+        let active = archive.run("firm", "staff", Action::List, "").unwrap();
+        assert!(active.contains("recent sample"));
+        assert!(!active.contains("aged sample"));
+
+        archive.days = 7;
+        let conn = archive.open().unwrap();
+        let lifetime: i64 = conn.query_row("SELECT expires-saved FROM chat_copies WHERE id='recent'", [], |row| row.get(0)).unwrap();
+        assert_eq!(lifetime, 2 * 86400);
+        conn.execute("UPDATE chat_copies SET expires=unixepoch()-60 WHERE id='expired'", []).unwrap();
+        drop(conn);
+
+        let restored_file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::copy(file.path(), restored_file.path()).unwrap();
+        let mut restored = Archive { path: restored_file.path().into(), days: 0 };
+        assert!(restored.run("firm", "staff", Action::List, "").is_err());
+        assert!(restored.run("firm", "staff", Action::Save("new".into(), "new sample".into(), "[]".into()), "").is_err());
+        // The configured cleanup task calls open even when retention is disabled.
+        let conn = restored.open().unwrap();
+        let remaining: Vec<String> =
+            conn.prepare("SELECT id FROM chat_copies").unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(remaining, ["recent"]);
+        drop(conn);
+
+        restored.days = 7;
+        let active = restored.run("firm", "staff", Action::List, "").unwrap();
+        assert!(active.contains("recent sample"));
+        assert!(!active.contains("aged sample") && !active.contains("expired backup sample"));
+    }
+
+    #[test]
     fn management_rejects_bad_identifiers_and_unbounded_text() {
         let action = format!("rename-{}", "a".repeat(32));
         assert!(matches!(Action::from_form(&action, "Title".into()), Ok(Action::Rename(_, _))));
