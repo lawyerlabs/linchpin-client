@@ -88,7 +88,8 @@ that is not in the catalog, and for a look that is not approved.
 - Put short fields that belong together in one row, such as a name, a number and an email. When the space is narrow,
   they go one below the other. A long field, such as an address, has its own line.
 - A form has one save for all of its fields. A normal save has no confirmation page.
-- A setup step opens in place, with its fields and one label: Done, Not set up or Needs attention.
+- A setup step opens in place, with its fields and one label: Done, Not set up or Needs attention. A long panel uses the
+  same part for its groups. There, a group without required fields shows a count or Optional.
 
 ### Rows, lists and status
 
@@ -220,7 +221,7 @@ The designer of a plugin chooses one placement:
 | --- | --- | --- | --- | --- |
 | Sign | New request, Drafts, Filed records | Tabs: Request (title, message, recipients, order) and Document (pages) | PDF | Field type, assigned recipient, selected field |
 | Share | New share, Sent | One panel without tabs: files, message, link settings | File preview | None |
-| Draft (proposed) | Documents | Documents in the task, and the details they share: court file, parties, lawyer | Editor | Details for this document, such as the deponent |
+| Draft (proposed) | Documents | Tabs: Case (its documents, parties, court and lawyers, each in a group that opens in place) and Outline | Editor | To finish (missing values, other fields and suggested paragraphs), Versions, Research |
 | Convert | None | Pages, each with its state | The original page. A Word file has only its text | The text of the open page |
 | Recordings | None | None | The list of recordings; a transcript with playback replaces it | Record is an app-wide tool, with its consent |
 | Settings | Sections | None | Form | None |
@@ -255,5 +256,5 @@ The designer of a plugin chooses one placement:
 - **The left panel has at most two tabs:** one for setup, and one for pages,
   files or documents.
 
-[ADR 0026](docs/adr/linchpin/0026-draft-app-plugin.md) puts all of a document's
-fields in Draft's right panel. It governs Draft until an amendment is approved.
+[ADR 0026](docs/adr/linchpin/0026-draft-app-plugin.md), decisions 6 and 9, governs the
+panels of Draft and how a document gets its case.
