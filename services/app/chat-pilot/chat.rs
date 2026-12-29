@@ -125,6 +125,7 @@ struct Thread {
     reuse_notice: bool,
     input_bytes: usize,
     answer_bytes: usize,
+    last_usage: Option<linchpin_llm::Usage>,
     searches: usize,
     matches: Option<Vec<usize>>,
     draft: String,
@@ -161,6 +162,7 @@ impl Thread {
             reuse_notice: false,
             input_bytes: 0,
             answer_bytes: 0,
+            last_usage: None,
             searches: 0,
             matches: None,
             draft: String::new(),
@@ -560,6 +562,7 @@ impl Thread {
                 self.active = Some(Active { question: input.question.clone(), run: request.run });
                 self.omitted = request.omitted;
                 self.status = Status::Pending;
+                self.last_usage = None;
                 self.requests.insert(input.request);
                 self.nonce = next;
                 self.draft.clear();
@@ -688,8 +691,14 @@ impl Thread {
         } else {
             String::new()
         };
+        let usage = match self.last_usage {
+            Some(report) => {
+                format!("Last request · provider reported {} input tokens and {} output tokens.", report.input_tokens, report.output_tokens)
+            }
+            None => "No provider token report for the current request.".to_owned(),
+        };
         let history = format!(
-            "<p>{} completed · {} omitted on the last send</p><details><summary>Temporary usage</summary><p>{} of {MAX_REQUESTS} sends reserved · {} input bytes prepared · {} answer bytes accepted · Sample searches · {}. No price estimate.</p></details>",
+            "<p>{} completed · {} omitted on the last send</p><details><summary>Temporary usage</summary><p>{} of {MAX_REQUESTS} sends reserved · {} input bytes prepared · {} answer bytes accepted · Sample searches · {}. {usage} No price estimate.</p></details>",
             self.history.turns().count(),
             self.omitted,
             self.requests.len(),
@@ -740,19 +749,19 @@ async fn dispatch(s: AppState, headers: HeaderMap, store: Store, key: Key, id: S
             return None;
         }
         let mut bytes = 0usize;
-        let result = client.complete(&job.request.messages, &mut |chunk| {
+        let result = client.complete_with_usage(&job.request.messages, &mut |chunk| {
             bytes = bytes.saturating_add(chunk.len());
             if bytes > 8192 || cancel.requested() { std::ops::ControlFlow::Break(()) } else { std::ops::ControlFlow::Continue(()) }
         });
         if bytes > 8192 {
-            return Some(Ok(String::new()));
+            return Some(Ok(linchpin_llm::Completion { text: String::new(), usage: None }));
         }
         Some(result)
     });
     let (status, reply) = match tokio::time::timeout(Duration::from_secs(60), worker).await {
         Err(_) => (Status::Timeout, None),
-        Ok(Ok(Some(Ok(text)))) => match skill.review(text, &sample.sources()) {
-            Ok(checked) => (Status::Complete, Some(checked.text)),
+        Ok(Ok(Some(Ok(reply)))) => match skill.review(reply.text, &sample.sources()) {
+            Ok(checked) => (Status::Complete, Some(linchpin_llm::Completion { text: checked.text, usage: reply.usage })),
             Err(_) => (Status::Invalid, None),
         },
         Ok(Ok(Some(Err(e)))) if e.kind == linchpin_llm::ProviderErrorKind::Timeout => (Status::Timeout, None),
@@ -774,13 +783,14 @@ async fn dispatch(s: AppState, headers: HeaderMap, store: Store, key: Key, id: S
         {
             thread.draft = active.question;
         }
-        let accepted = reply.as_ref().map_or(0, String::len);
+        let accepted = reply.as_ref().map_or(0, |reply| reply.text.len());
+        let reported = reply.as_ref().and_then(|reply| reply.usage);
         thread.status = if thread
             .history
             .finish(
                 run,
                 match reply {
-                    Some(text) => RunOutcome::Completed(linchpin_llm::Completion { text, usage: None }),
+                    Some(reply) => RunOutcome::Completed(reply),
                     None if matches!(status, Status::Invalid) => RunOutcome::Refused,
                     None => RunOutcome::Failed,
                 },
@@ -793,6 +803,7 @@ async fn dispatch(s: AppState, headers: HeaderMap, store: Store, key: Key, id: S
         };
         if matches!(thread.status, Status::Complete) {
             thread.answer_bytes += accepted;
+            thread.last_usage = reported;
             thread.feedback = None;
         }
     }

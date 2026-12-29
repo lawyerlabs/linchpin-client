@@ -71,9 +71,13 @@ async fn fixture_with_state(
                     "/explain" => "The review period follows delivery of the report [1].",
                     _ => "30 days [1]",
                 };
+                let usage =
+                    if question == "notice" { "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":91,\"completion_tokens\":4}}\n\n" } else { "" };
                 (
                     [(header::CONTENT_TYPE, "text/event-stream")],
-                    format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{answer}\"}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n"),
+                    format!(
+                        "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{answer}\"}},\"finish_reason\":\"stop\"}}]}}\n\n{usage}data: [DONE]\n\n"
+                    ),
                 )
             }
         }),
@@ -136,6 +140,7 @@ async fn two_sends_across_views() {
     assert!(ask(&app, PANEL, "", 200).await.contains(">clause</textarea>"));
     ask(&app, PANEL, &fields(&panel, "send", "clause"), 200).await;
     let done = wait(&app, "2 completed").await;
+    assert!(done.contains("No provider token report") && !done.contains("91 input tokens"));
     ask(&app, PANEL, &fields(&panel, "reuse-1", ""), 409).await;
     ask(&app, PANEL, &fields(&done, "reuse-3", ""), 400).await;
     let preserved = ask(&app, PANEL, &fields(&done, "reuse-1", "unsent"), 200).await;
@@ -325,6 +330,7 @@ async fn feedback_is_temporary_and_bound_to_the_last_answer() {
     assert!(marked.contains(">clause</textarea>"));
     ask(&app, SEND, &fields(&marked, "send", "clause"), 200).await;
     let done = wait(&app, "2 completed").await;
+    assert!(done.contains("No provider token report") && !done.contains("91 input tokens"));
     assert!(done.contains("Last answer · No feedback yet"));
     ask(&app, SEND, &feedback, 409).await;
     let log = calls.lock().unwrap();
@@ -347,6 +353,8 @@ async fn sample_search_and_usage_do_not_resend() {
     ask(&app, SEND, &send, 200).await;
     wait(&app, "Answer ready").await;
     let replay = ask(&app, SEND, &send, 200).await;
+    assert!(replay.contains("provider reported 91 input tokens and 4 output tokens"));
+    assert_eq!(calls.lock().unwrap()[0]["stream_options"]["include_usage"], true);
     assert!(replay.contains("1 of 32 sends reserved") && replay.contains("11 answer bytes accepted") && replay.contains("Sample searches · 1"));
     assert_eq!(calls.lock().unwrap().len(), 1);
 }
