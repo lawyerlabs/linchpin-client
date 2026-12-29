@@ -5,7 +5,7 @@ use super::{
     session_tag, utterance,
 };
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
-use std::{path::PathBuf, time::Duration};
+use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 
 #[derive(Clone)]
 pub(super) struct Archive {
@@ -19,6 +19,8 @@ pub(super) enum Action {
     List,
     ListArchived,
     Search(String),
+    ListProject(String),
+    SetProject(String, Option<String>),
     Rename(String, String),
     Pin(String, bool),
     Archive(String, bool),
@@ -37,16 +39,17 @@ impl Action {
     }
 
     pub(super) fn is_management(action: &str) -> bool {
-        matches!(action, "search-copies" | "active-copies" | "archived-copies")
-            || action
-                .split_once('-')
-                .is_some_and(|(verb, _)| matches!(verb, "rename" | "pin" | "unpin" | "archive" | "unarchive" | "delete" | "resume"))
+        matches!(action, "search-copies" | "active-copies" | "archived-copies" | "project-copies")
+            || action.split_once('-').is_some_and(|(verb, _)| {
+                matches!(verb, "rename" | "pin" | "unpin" | "archive" | "unarchive" | "delete" | "resume" | "group" | "ungroup")
+            })
     }
 
     pub(super) fn from_form(action: &str, value: String) -> Result<Self, Code> {
         let valid_text = |limit| !value.trim().is_empty() && value.len() <= limit && !value.chars().any(char::is_control);
         match action {
             "search-copies" if valid_text(128) => return Ok(Self::Search(value)),
+            "project-copies" if valid_text(120) => return Ok(Self::ListProject(value)),
             "active-copies" => return Ok(Self::List),
             "archived-copies" => return Ok(Self::ListArchived),
             _ => {}
@@ -64,6 +67,8 @@ impl Action {
             "unarchive" => Ok(Self::Archive(id, false)),
             "delete" => Ok(Self::Delete(id)),
             "resume" => Ok(Self::Resume(id)),
+            "group" if valid_text(120) => Ok(Self::SetProject(id, Some(value))),
+            "ungroup" => Ok(Self::SetProject(id, None)),
             _ => Err(Code::BAD_REQUEST),
         }
     }
@@ -111,7 +116,7 @@ impl Archive {
             "CREATE TABLE IF NOT EXISTS chat_copies (
             firm TEXT NOT NULL, owner TEXT NOT NULL, id TEXT NOT NULL,
             sample TEXT NOT NULL, turns TEXT NOT NULL, saved INTEGER NOT NULL, expires INTEGER NOT NULL,
-            title TEXT, pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, provenance TEXT,
+            title TEXT, pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, provenance TEXT, project_name TEXT,
             PRIMARY KEY(firm,owner,id));",
         )?;
         // The original snapshot table has only the seven required fields.
@@ -128,6 +133,11 @@ impl Archive {
             tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('chat_copies') WHERE name='provenance')", [], |row| row.get(0))?;
         if !has_provenance {
             tx.execute("ALTER TABLE chat_copies ADD COLUMN provenance TEXT", [])?;
+        }
+        let has_project: bool =
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('chat_copies') WHERE name='project_name')", [], |row| row.get(0))?;
+        if !has_project {
+            tx.execute("ALTER TABLE chat_copies ADD COLUMN project_name TEXT", [])?;
         }
         if self.days > 0 {
             tx.execute("UPDATE chat_copies SET expires=saved+?1 WHERE expires>saved+?1", [i64::from(self.days) * 86400])?;
@@ -223,27 +233,44 @@ impl Archive {
                 Ok(update_notice(changed, if archive { "Private copy archived." } else { "Private copy restored to active copies." }))
             }
             Action::Resume(_) => Err(rusqlite::Error::InvalidQuery),
-            Action::List => Self::list(&db, firm, owner, Some(false), None, controls),
-            Action::ListArchived => Self::list(&db, firm, owner, Some(true), None, controls),
-            Action::Search(query) => Self::list(&db, firm, owner, None, Some(&query), controls),
+            Action::SetProject(id, project) => {
+                let changed = db.execute(
+                    "UPDATE chat_copies SET project_name=?4 WHERE firm=?1 AND owner=?2 AND id=?3 AND expires>unixepoch()",
+                    params![firm, owner, id, project],
+                )?;
+                Ok(update_notice(changed, if project.is_some() { "Private copy added to project." } else { "Private copy removed from project." }))
+            }
+            Action::List => Self::list(&db, firm, owner, Some(false), None, None, controls),
+            Action::ListArchived => Self::list(&db, firm, owner, Some(true), None, None, controls),
+            Action::Search(query) => Self::list(&db, firm, owner, None, Some(&query), None, controls),
+            Action::ListProject(project) => Self::list(&db, firm, owner, None, None, Some(&project), controls),
         }
     }
 
-    fn list(db: &Connection, firm: &str, owner: &str, archived: Option<bool>, query: Option<&str>, controls: &str) -> rusqlite::Result<String> {
+    fn list(
+        db: &Connection,
+        firm: &str,
+        owner: &str,
+        archived: Option<bool>,
+        query: Option<&str>,
+        project: Option<&str>,
+        controls: &str,
+    ) -> rusqlite::Result<String> {
         let mut stmt = db.prepare(
-            "SELECT id,sample,turns,datetime(expires,'unixepoch'),title,pinned,archived,provenance FROM chat_copies
-            WHERE firm=?1 AND owner=?2 AND expires>unixepoch() AND (?3 IS NULL OR archived=?3)
+            "SELECT id,sample,turns,datetime(expires,'unixepoch'),title,pinned,archived,provenance,project_name FROM chat_copies
+            WHERE firm=?1 AND owner=?2 AND expires>unixepoch() AND (?3 IS NULL OR archived=?3) AND (?4 IS NULL OR project_name=?4)
             ORDER BY pinned DESC, saved DESC, id LIMIT 10",
         )?;
-        let mut rows = stmt.query(params![firm, owner, archived])?;
+        let mut rows = stmt.query(params![firm, owner, archived, project])?;
         let search = Button::main("Search private copies").sends("action", "search-copies");
         let active = Button::quiet("Active copies").sends("action", "active-copies").attr("formnovalidate", "");
         let archives = Button::quiet("Archived copies").sends("action", "archived-copies").attr("formnovalidate", "");
         let query_value = html_escape(query.unwrap_or(""));
-        let heading = match archived {
-            Some(true) => "Archived private copies",
-            Some(false) => "Active private copies",
-            None => "Private copy search results",
+        let heading = match (project, archived) {
+            (Some(name), _) => format!("Private project · {}", html_escape(name)),
+            (_, Some(true)) => "Archived private copies".into(),
+            (_, Some(false)) => "Active private copies".into(),
+            _ => "Private copy search results".into(),
         };
         let mut html = format!(
             r#"<h2>{heading}</h2><form method="post" action="/app/chat/panel">{controls}
@@ -251,6 +278,7 @@ impl Archive {
         );
         let term = query.map(str::to_lowercase);
         let mut shown = false;
+        let mut projects = BTreeSet::new();
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
             let sample: String = row.get(1)?;
@@ -261,9 +289,11 @@ impl Archive {
             let pinned: bool = row.get(5)?;
             let archived: bool = row.get(6)?;
             let provenance: Option<String> = row.get(7)?;
+            let group: Option<String> = row.get(8)?;
             if let Some(term) = &term
                 && !title.to_lowercase().contains(term)
                 && !sample.to_lowercase().contains(term)
+                && !group.as_ref().is_some_and(|name| name.to_lowercase().contains(term))
                 && !turns.iter().any(|(q, a)| q.to_lowercase().contains(term) || a.to_lowercase().contains(term))
             {
                 continue;
@@ -302,10 +332,31 @@ impl Archive {
             } else {
                 "<p>Read-only copy. The original sample version was not saved.</p>".into()
             };
+            if let Some(name) = &group {
+                projects.insert(name.clone());
+            }
+            let group_value = html_escape(group.as_deref().unwrap_or(""));
+            let set_group = Button::soft("Set project").sends("action", &format!("group-{id}"));
+            let clear_group = if group.is_some() {
+                Button::quiet("Remove from project").sends("action", &format!("ungroup-{id}")).attr("formnovalidate", "").to_string()
+            } else {
+                String::new()
+            };
             let edit_title = if renamed.is_some() { title.as_str() } else { "" };
             html.push_str(&format!(
-                r#"<form method="post" action="/app/chat/panel">{controls}<label>New title <input name="question" maxlength="120" value="{edit_title}" required></label>{rename} {pin} {archive} {delete}{resume}</form></details>"#
+                r#"<form method="post" action="/app/chat/panel">{controls}<label>New title <input name="question" maxlength="120" value="{edit_title}" required></label>{rename} {pin} {archive} {delete}{resume}</form>
+                <form method="post" action="/app/chat/panel">{controls}<label>Private project name <input name="question" maxlength="120" value="{group_value}" required></label>{set_group} {clear_group}</form></details>"#
             ));
+        }
+        if project.is_none() && !projects.is_empty() {
+            html.push_str("<h3>Projects in these results</h3>");
+            for name in projects {
+                let button = Button::quiet(&format!("Open project {name}")).sends("action", "project-copies");
+                let name = html_escape(&name);
+                html.push_str(&format!(
+                    r#"<form method="post" action="/app/chat/panel">{controls}<input type="hidden" name="question" value="{name}">{button}</form>"#
+                ));
+            }
         }
         if !shown {
             html.push_str(if query.is_some() { "<p>No matching private copies.</p>" } else { "<p>No private copies.</p>" });
@@ -474,6 +525,34 @@ mod tests {
         assert!(list.contains("Read-only copy") && !list.contains("resume-"));
         conn.execute("UPDATE chat_copies SET expires=unixepoch()", []).unwrap();
         assert!(matches!(reopen("firm", "staff", &id), Outcome::Fragment(text) if !text.contains("Question")));
+    }
+
+    #[test]
+    fn project_groups_follow_copy_ownership_and_expiry() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let db = Archive { path: file.path().into(), days: 2 };
+        let run = |action| db.run("firm", "staff", action, "").unwrap();
+        let group = "Review <Sample>";
+        for (id, label) in [("one", "First copy"), ("two", "Second copy"), ("three", "Ungrouped copy")] {
+            run(Action::Save(id.into(), label.into(), "[]".into(), None));
+        }
+        let assign = |id: &str| Action::SetProject(id.into(), Some(group.into()));
+        run(assign("one"));
+        run(assign("two"));
+        assert!(run(Action::List).contains("Open project Review &lt;Sample&gt;"));
+        let project = || Action::ListProject(group.into());
+        let grouped = run(project());
+        assert!(grouped.contains("First copy") && grouped.contains("Second copy") && !grouped.contains("Ungrouped copy"));
+        assert!(run(Action::Search("review".into())).contains("First copy"));
+        for (firm, owner) in [("other", "staff"), ("firm", "other")] {
+            assert!(!db.run(firm, owner, project(), "").unwrap().contains("First copy"));
+            assert!(db.run(firm, owner, assign("three"), "").unwrap().contains("unavailable"));
+        }
+        run(Action::SetProject("one".into(), None));
+        assert!(!run(project()).contains("First copy"));
+        db.open().unwrap().execute("UPDATE chat_copies SET expires=unixepoch() WHERE id='two'", []).unwrap();
+        assert!(!run(project()).contains("Second copy"));
+        assert!(!run(Action::List).contains("Open project"));
     }
 
     #[test]
