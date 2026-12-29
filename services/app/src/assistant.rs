@@ -52,7 +52,7 @@ const MODEL_TIMEOUT: Duration = Duration::from_secs(60);
 pub enum AssistantMode {
     Disabled,
     Mock,
-    Loopback { client: Arc<OpenAiClient> },
+    Loopback { client: Arc<OpenAiClient>, model: String },
 }
 
 pub struct AssistantState {
@@ -101,9 +101,9 @@ impl AssistantState {
         {
             model
         } else {
-            "Local model"
+            "Name hidden"
         };
-        Some(Arc::new(Self { label: label.into(), mode: AssistantMode::Loopback { client: Arc::new(client) }, tokens: Mutex::new(HashMap::new()) }))
+        Some(Arc::new(Self { label: label.into(), mode: AssistantMode::Loopback { client: Arc::new(client), model: label.to_owned() }, tokens: Mutex::new(HashMap::new()) }))
     }
 }
 
@@ -227,11 +227,13 @@ pub(crate) async fn assistant_entitled(state: &AppState, assistant: &AssistantSt
     if !matches!(assistant.mode, AssistantMode::Loopback { .. }) {
         return true;
     }
-    let Some(plan) = state.plan.clone() else { return false };
-    match tokio::task::spawn_blocking(move || plan.read(PlanProduct::Share, session)).await {
-        Ok(Ok(snapshot)) => snapshot.has_module(ModuleId::Chat),
-        _ => false,
-    }
+    chat_grant(state, session).await == Some(true)
+}
+
+pub(crate) async fn chat_grant(state: &AppState, session: Secret) -> Option<bool> {
+    let plan = state.plan.clone()?;
+    let snapshot = tokio::task::spawn_blocking(move || plan.read(PlanProduct::Share, session)).await.ok()?.ok()?;
+    Some(snapshot.has_module(ModuleId::Chat))
 }
 
 /// The checks both assistant endpoints start with. Returns the assistant and the signed-in user ID.
@@ -396,7 +398,7 @@ pub async fn runs(State(state): State<AppState>, headers: HeaderMap, body: Bytes
         AssistantMode::Disabled => reason_response("not_entitled"),
         AssistantMode::Mock => mock_run(question, &resolved, &binding),
         // The model call blocks for up to its read timeout, so it must not hold a server thread.
-        AssistantMode::Loopback { client } => {
+        AssistantMode::Loopback { client, .. } => {
             let (client, question) = (client.clone(), question.to_owned());
             tokio::task::spawn_blocking(move || loopback_run(&client, &question, &resolved, &binding))
                 .await

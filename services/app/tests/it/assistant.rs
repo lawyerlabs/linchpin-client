@@ -182,7 +182,7 @@ fn loopback_mode_requires_literal_loopback_host() {
     assert!(AssistantState::loopback("http://[::1]:8096", "test-model").is_some());
 }
 
-fn plan_stub_with_chat(chat: bool) -> Arc<dyn PlanExchange> {
+pub(super) fn plan_stub_with_chat(chat: bool) -> Arc<dyn PlanExchange> {
     struct Stub {
         chat: bool,
     }

@@ -62,6 +62,7 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use ui::{Button, Message, field};
 
+mod ai;
 mod capture;
 #[cfg(any(test, feature = "catalog"))]
 pub mod catalog;
@@ -311,6 +312,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/app/admin/signing", get(admin_signing))
         .route("/app/admin/sharing", get(admin_sharing))
         .route("/app/admin/email", get(admin_email))
+        .route("/app/admin/ai", get(ai::settings))
         .route("/app/admin/system", get(admin_system))
         // Specific licence routes BEFORE the {product} wildcard.
         .route("/app/admin/licence/code", post(licence_code).layer(DefaultBodyLimit::max(8192)))
@@ -1282,6 +1284,7 @@ const ADMIN_PLACES: [(&str, &[(&str, &str)]); 3] = [
             ("/app/admin/recording", "Recording"),
             ("/app/admin/email", "Email"),
             ("/app/admin/plugins", "Manage plugins"),
+            ("/app/admin/ai", "AI"),
         ],
     ),
     ("Plan", &[("/app/admin/plan", "Plan and usage"), ("/app/admin/system", "System")]),
@@ -2044,6 +2047,7 @@ struct SettingsItems {
     recording: SettingsItem,
     email: SettingsItem,
     plugins: SettingsItem,
+    ai: SettingsItem,
     plan: SettingsItem,
     system: SettingsItem,
 }
@@ -2071,6 +2075,7 @@ fn settings_items(s: &AppState, firm: &FirmName) -> SettingsItems {
         ),
         recording: ("/app/admin/recording", "Recording", pick(s.capture.is_some(), "Record configured", "Record not configured")),
         email: ("/app/admin/email", "Email", pick(s.mail_on(), "Firm mail configured", "Firm mail not configured")),
+        ai: ("/app/admin/ai", "AI", "Local model settings"),
         plugins: ("/app/admin/plugins", "Manage plugins", pick(s.plugins.is_some(), "Open to see status", "Not configured")),
         // Plan reads without a licence show a placeholder, so both are necessary.
         plan: ("/app/admin/plan", "Plan and usage", pick(s.plan.is_some() && s.licence.is_some(), "Plan configured", "Plan not configured")),
@@ -2099,7 +2104,7 @@ fn settings_directory(s: &AppState, firm: &FirmName) -> String {
          <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2>{}</section>\
          <section class=\"card\" aria-labelledby=\"h-settings-plan\"><h2 id=\"h-settings-plan\">Plan and operations</h2>{}</section>",
         list(&[items.firm, items.people]),
-        list(&[items.signing, items.sharing, items.recording, items.email, items.plugins]),
+        list(&[items.signing, items.sharing, items.recording, items.email, items.plugins, items.ai]),
         list(&[items.plan, items.system]),
     )
 }

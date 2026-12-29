@@ -427,7 +427,7 @@ impl Thread {
 }
 
 async fn dispatch(s: AppState, headers: HeaderMap, store: Store, key: Key, id: String, job: Job) {
-    let Some(AssistantMode::Loopback { client }) = s.assistant.as_ref().map(|a| &a.mode) else { return };
+    let Some(AssistantMode::Loopback { client, .. }) = s.assistant.as_ref().map(|a| &a.mode) else { return };
     let client = client.clone();
     let run = job.request.run;
     let cancel = job.cancel.clone();

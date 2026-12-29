@@ -13,6 +13,7 @@ use linchpin_auth_client::{Error as AuthError, MailStatus, Result as AuthResult,
 use std::sync::Arc;
 use tower::ServiceExt;
 
+mod ai;
 mod assistant;
 mod capture;
 mod convert;
@@ -804,7 +805,7 @@ async fn admin_settings_directory_groups_all_destinations() {
         ("<h2 id=\"h-settings-firm\">Firm and access</h2>", &["/app/admin/firm", "/app/admin/people"]),
         (
             "<h2 id=\"h-settings-tools\">Tools and integrations</h2>",
-            &["/app/admin/signing", "/app/admin/sharing", "/app/admin/recording", "/app/admin/email", "/app/admin/plugins"],
+            &["/app/admin/signing", "/app/admin/sharing", "/app/admin/recording", "/app/admin/email", "/app/admin/plugins", "/app/admin/ai"],
         ),
         ("<h2 id=\"h-settings-plan\">Plan and operations</h2>", &["/app/admin/plan", "/app/admin/system"]),
     ];
@@ -861,7 +862,7 @@ async fn admin_settings_directory_groups_all_destinations() {
 #[tokio::test]
 async fn admin_sections_require_admin() {
     let cookie = format!("__Host-auth-session={SESSION}");
-    let paths = ["/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/system"];
+    let paths = ["/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/ai", "/app/admin/system"];
     for path in paths {
         let r = routes(make_state(true))
             .oneshot(Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
@@ -1018,7 +1019,7 @@ async fn settings_and_admin_each_exchange_once() {
 #[tokio::test]
 async fn admin_sections_denied_requests_do_not_read_tls() {
     let cookie = format!("__Host-auth-session={SESSION}");
-    for path in ["/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/system"] {
+    for path in ["/app/admin/signing", "/app/admin/sharing", "/app/admin/email", "/app/admin/ai", "/app/admin/system"] {
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let r = routes(counting_state(false, calls.clone()))
             .oneshot(Request::builder().uri(path).header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap())
