@@ -248,6 +248,19 @@ impl Fixture {
         self.call("POST", &format!("{MANAGE}/{PACKAGE}/{digest}/enable"), ADMIN, "", None).await.0
     }
 
+    async fn revoke(&self, digest: &str) -> u16 {
+        self.call("DELETE", &format!("{MANAGE}/{PACKAGE}/{digest}/approval"), ADMIN, "", None).await.0
+    }
+
+    async fn audit_decisions(&self) -> Vec<String> {
+        self.call("GET", "/management/v1/audit", ADMIN, "", None).await.1["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| event["decision"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
     async fn grant(&self, allow: bool) -> u16 {
         self.call("PUT", &format!("{MANAGE}/{PACKAGE}/access/{STAFF}"), ADMIN, &json!({"allow":allow}).to_string(), None).await.0
     }
@@ -875,6 +888,94 @@ async fn disable_and_uninstall_work_after_expiry() {
     assert_eq!(key_files(&f.db).len(), 1);
     assert_eq!(f.call("POST", &format!("{MANAGE}/{PACKAGE}/uninstall"), ADMIN, "", None).await.0, 204);
     assert!(key_files(&f.db).is_empty());
+}
+
+#[tokio::test]
+async fn revoke_disables_in_use_version_and_blocks_enable_until_reapproved() {
+    let f = Fixture::new();
+    let (digest, approval) = f.staged_ready(false).await;
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 200);
+    assert_eq!(f.revoke(&digest).await, 204);
+    // In use: disabled in the same transaction, so staff calls stop at once.
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 403);
+    assert_eq!(f.enable(&digest).await, 404);
+    let detail = f.call("GET", &format!("{MANAGE}/{PACKAGE}/{digest}"), ADMIN, "", None).await.1;
+    assert_eq!(detail["state"], "disabled");
+    assert_eq!(detail["approval_current"], false);
+    assert_eq!(f.approve(&digest, &approval).await, 204);
+    assert_eq!(f.enable(&digest).await, 204);
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 200);
+    assert!(f.audit_decisions().await.iter().any(|d| d == "approval_revoked"));
+}
+
+#[tokio::test]
+async fn revoke_unknown_non_admin_and_second_revoke() {
+    let f = Fixture::new();
+    f.flags.active.store(true, SeqCst);
+    let (digest, approval) = f.stage(false, false).await;
+    assert_eq!(f.approve(&digest, &approval).await, 204);
+    assert_eq!(f.call("DELETE", &format!("{MANAGE}/{PACKAGE}/{}/approval", "0".repeat(64)), ADMIN, "", None).await.0, 404);
+    assert_eq!(f.call("DELETE", &format!("{MANAGE}/{PACKAGE}/{digest}/approval"), STAFF_TOKEN, "", None).await.0, 403);
+    assert_eq!(f.revoke(&digest).await, 204);
+    assert_eq!(f.revoke(&digest).await, 204);
+    assert_eq!(f.audit_decisions().await.iter().filter(|d| *d == "approval_revoked").count(), 1);
+    // A revoked (empty) approval no longer shows as approved.
+    let inventory = f.call("GET", MANAGE, ADMIN, "", None).await.1;
+    assert_eq!(inventory["packages"][0]["state"], "uploaded");
+    assert_eq!(f.enable(&digest).await, 404);
+}
+
+#[tokio::test]
+async fn rollback_to_a_revoked_version_is_refused_and_current_stays() {
+    let f = Fixture::new();
+    let (current, _) = f.staged_ready(false).await;
+    let (next, next_approval) = f.stage(false, true).await;
+    assert_eq!(f.approve(&next, &next_approval).await, 204);
+    assert_eq!(f.enable(&next).await, 204);
+    assert_eq!(f.revoke(&current).await, 204);
+    assert_eq!(f.enable(&current).await, 404);
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 200);
+}
+
+#[tokio::test]
+async fn revoke_works_after_expiry_and_survives_a_restart() {
+    let f = Fixture::new();
+    let (digest, _) = f.staged_ready(false).await;
+    f.flags.active.store(false, SeqCst);
+    assert_eq!(f.revoke(&digest).await, 204);
+    let reopened = routes(Arc::new(Service::open(&f.db, Synthetic(f.flags.clone())).unwrap()));
+    let reply = reopened
+        .oneshot(
+            Request::builder()
+                .uri(format!("{MANAGE}/{PACKAGE}/{digest}"))
+                .header("authorization", format!("Bearer {ADMIN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let data = to_bytes(reply.into_body(), 1024 * 1024).await.unwrap();
+    let detail: Value = serde_json::from_slice(&data).unwrap();
+    assert_eq!(detail["approval_current"], false);
+}
+
+#[tokio::test]
+async fn revoke_during_a_staff_call_discards_the_result() {
+    let f = Fixture::new();
+    let (digest, _) = f.staged_ready(false).await;
+    // The revoke's store effect (empty approval, disable, epoch bump) lands
+    // between dispatch and disclosure, as the before_disclosure hook allows.
+    let db = f.db.clone();
+    *f.flags.before_disclosure.lock().unwrap() = Some(Box::new(move |_| {
+        let conn = rusqlite::Connection::open(db).unwrap();
+        conn.execute("UPDATE approvals SET approval=X'' WHERE package=?1 AND digest=?2", rusqlite::params![PACKAGE, digest]).unwrap();
+        conn.execute("UPDATE installs SET state='disabled', epoch=epoch+1 WHERE package=?1 AND digest=?2", rusqlite::params![PACKAGE, digest])
+            .unwrap();
+        Ok(())
+    }));
+    let (status, answer) = f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await;
+    assert_eq!(status, 403);
+    assert!(!answer.to_string().contains("Synthetic case"));
 }
 
 #[tokio::test]

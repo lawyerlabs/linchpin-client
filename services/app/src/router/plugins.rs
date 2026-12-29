@@ -213,6 +213,8 @@ pub fn routes() -> Router<AppState> {
         .route("/app/admin/plugins/packages/{package}/versions/{digest}", get(review))
         .route("/app/admin/plugins/packages/{package}/versions/{digest}/install", post(install).layer(DefaultBodyLimit::max(INSTALL_LIMIT)))
         .route("/app/admin/plugins/packages/{package}/versions/{digest}/enable", post(enable).layer(small()))
+        .route("/app/admin/plugins/packages/{package}/versions/{digest}/revoke", post(revoke_confirm).layer(small()))
+        .route("/app/admin/plugins/packages/{package}/versions/{digest}/revoke/confirm", post(revoke).layer(small()))
         .route("/app/admin/plugins/packages/{package}/disable", post(disable).layer(small()))
         .route("/app/admin/plugins/packages/{package}/uninstall", post(uninstall_confirm).layer(small()))
         .route("/app/admin/plugins/packages/{package}/uninstall/confirm", post(uninstall).layer(small()))
@@ -335,7 +337,7 @@ impl Admin {
     async fn send(&self, op: Op, method: Method, path: String, body: Vec<u8>) -> Result<Vec<u8>, Fail> {
         let request = json_request(method, &path, body);
         let installs = self.plugins.not_activated.installs();
-        let changes_package = matches!(op, Op::Enable | Op::Disable | Op::Uninstall);
+        let changes_package = matches!(op, Op::Enable | Op::Disable | Op::Uninstall | Op::RevokeApproval);
         let reply = deliver(&self.exchange, &self.plugins.forward, &self.session, request).await;
         if changes_package {
             self.plugins.not_activated.package_changed();
@@ -510,6 +512,7 @@ enum Op {
     Approve,
     Enable,
     Disable,
+    RevokeApproval,
     Uninstall,
     Access,
     SaveKey,
@@ -573,6 +576,7 @@ impl Op {
                 match self {
                     Self::SaveKey | Self::DeleteKey => "That key was not found, or the package is not installed.",
                     Self::Disable | Self::Uninstall | Self::Access => "That package is not installed.",
+                    Self::RevokeApproval => "That version was not found.",
                     _ => "That package was not found.",
                 },
             ),
@@ -1564,11 +1568,16 @@ async fn review_body(admin: &Admin, package: &str, digest: &str, review: &Review
         }
     };
     let package_link = if detail.state.installed() && !detail.uninstall_pending { installed_link(package) } else { String::new() };
+    let revoke = if detail.approval_current {
+        button_form(&format!("{PACKAGES}/{package}/versions/{digest}/revoke"), "", Button::soft("Revoke approval"))
+    } else {
+        String::new()
+    };
     format!(
         "{}<section class=\"card\" aria-labelledby=\"h-review\"><h2 id=\"h-review\">{}</h2>\
          <p>{source}</p>\
          <dl><dt>State</dt><dd>{state} {approval}</dd><dt>Version</dt><dd>{}</dd><dt>Package</dt><dd>{package}</dd>\
-         <dt>Digest</dt><dd><code>{digest}</code></dd>{about}{next}{package_link}</section>",
+         <dt>Digest</dt><dd><code>{digest}</code></dd>{about}{next}{revoke}{package_link}</section>",
         review.notice(),
         html_escape(detail.manifest.label()),
         html_escape(detail.manifest.version()),
@@ -1864,6 +1873,9 @@ fn package_actions(entry: &Entry, licence: Activation, detail: Option<&Detail>, 
     } else if licence == Activation::Active && !pending && current {
         actions += &change(&format!("versions/{digest}/enable"), Button::main("Enable this version"));
     }
+    if current {
+        actions += &change(&format!("versions/{digest}/revoke"), Button::soft("Revoke approval"));
+    }
     actions += &change("uninstall", Button::danger("Uninstall"));
     if !is_draft(package) || detail.is_some() {
         actions += &format!("<a href=\"{PACKAGES}/{package}/versions/{digest}\">Review this version</a>");
@@ -2058,6 +2070,40 @@ async fn uninstall(State(s): State<AppState>, headers: HeaderMap, Path(package):
         format!("Uninstalled {package}. Its saved keys and staff access were deleted.")
     };
     Ok(admin.show(&format!("{message_2}<p><a href=\"{HOME}\">See the installed plugins</a></p>", message_2 = Message::info(&message))))
+}
+
+fn revoke_target(package: &str, digest: &str) -> String {
+    format!("{package}:{digest}")
+}
+
+async fn revoke_confirm(State(s): State<AppState>, headers: HeaderMap, Path((package, digest)): Path<(String, String)>) -> Page {
+    let admin = Admin::open(&s, headers, "Revoke approval", true).await?;
+    admin.require(valid_id(&package) && valid_digest(&digest))?;
+    let question = format!(
+        "Revoke approval of {package}, version {digest}? This version cannot be enabled until an administrator approves it again. If it is in use, it is disabled now. Keys and staff access are kept."
+    );
+    confirm_page(
+        &admin,
+        "plugin-revoke-approval",
+        &revoke_target(&package, &digest),
+        &question,
+        &format!("{PACKAGES}/{package}/versions/{digest}/revoke/confirm"),
+        "Revoke approval",
+        &package,
+    )
+}
+
+async fn revoke(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path((package, digest)): Path<(String, String)>,
+    form: Submitted<ConfirmForm>,
+) -> Page {
+    let admin = Admin::open(&s, headers, "Revoke approval", true).await?;
+    admin.require(valid_id(&package) && valid_digest(&digest))?;
+    admin.spend(admin.form(form)?.confirm.as_deref(), "plugin-revoke-approval", &revoke_target(&package, &digest))?;
+    admin.or_stop(admin.send(Op::RevokeApproval, Method::Delete, format!("{SERVICE}/{package}/{digest}/approval"), vec![]).await)?;
+    Ok(done(&admin, &package, "Approval revoked. This version cannot be enabled until it is approved again. Keys and staff access are kept.").await)
 }
 
 #[derive(Deserialize)]
