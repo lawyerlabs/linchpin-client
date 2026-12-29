@@ -40,11 +40,29 @@ async fn render(s: AppState, headers: HeaderMap, run: bool) -> Response {
             Some(false) => "<p>Your plan does not include the Assistant.</p>".to_owned(),
             Some(true) => {
                 let name = html_escape(model);
-                let mut details = format!("<p>{name}</p><p>Address on this server</p>");
+                let mut details = format!("<p>{name}</p><p>Local model configured.</p>");
                 if let Some(state) = s.assistant.clone().filter(|a| a.test.is_some()) {
                     if run {
                         let session = Secret::from_string(token.clone());
-                        let outcome = state.test_model(session, user).await;
+                        let outcome = state.test_model(session, user.clone()).await;
+                        let (current, actor) = match admin_gate(&s, &headers).await {
+                            Ok(identity) => identity,
+                            Err(response) => return *response,
+                        };
+                        if actor != user || current != token {
+                            return super::admin_only();
+                        }
+                        match chat_grant(&s, Secret::from_string(current)).await {
+                            Some(true) => {}
+                            Some(false) => return super::admin_only(),
+                            None => {
+                                return super::bare(
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    "AI",
+                                    "<h1>AI unavailable</h1><p>Cannot check your plan. Try again later.</p>",
+                                );
+                            }
+                        }
                         let (result, message) = feedback(outcome);
                         code = result;
                         notice = message.focused().to_string();
@@ -53,7 +71,7 @@ async fn render(s: AppState, headers: HeaderMap, run: bool) -> Response {
                     }
                     let button = Button::main(&format!("Test model {name}")).submit();
                     details.push_str(&format!(
-                        r#"<form method="post" action="/app/admin/ai/test">{button}</form><p>This test does not measure answer quality.</p>"#
+                        r#"<form method="post" action="/app/admin/ai/test">{button}</form><p>The test checks permission and sends fixed text. It does not measure answer quality.</p>"#
                     ));
                 } else {
                     details.push_str("<p>Not tested on this page</p><p>The AI management credential is not configured.</p>");
@@ -67,7 +85,7 @@ async fn render(s: AppState, headers: HeaderMap, run: bool) -> Response {
         notice = Message::bad("Test not allowed.").focused().to_string();
     }
     let main = format!(
-        "<h1>AI</h1>{notice}<h2>Local model</h2>{status}<p>Linchpin does not connect to cloud AI providers. It does not keep a record of AI activity.</p>"
+        "<h1>AI</h1>{notice}<h2>Local model</h2>{status}<p>Cloud AI connections are not available in this app. No AI activity record is available.</p>"
     );
     let shell = Shell::read(&s).await.signed_in(&token);
     navigation(page(code, "AI", "/app/admin/ai", &shell, &main), &headers, &session_tag(&token))

@@ -133,7 +133,10 @@ async fn model_test_enforces_access_and_never_returns_text() {
         s
     };
     let s = state(None);
-    assert!(read(s.clone(), false).await.1.contains("Test model sample"));
+    let settings = read(s.clone(), false).await.1;
+    assert!(settings.contains("Local model configured.") && settings.contains("Not tested on this page"));
+    assert!(settings.contains("checks permission and sends fixed text") && settings.contains("Test model sample"));
+    assert!(!settings.contains("The model answered."));
     let mut staff = make_staff_state();
     staff.assistant = s.assistant.clone();
     staff.plan = s.plan.clone();
@@ -146,6 +149,42 @@ async fn model_test_enforces_access_and_never_returns_text() {
     }
     assert_eq!(post(s.clone(), "https://wrong.invalid", "").await.0, StatusCode::FORBIDDEN);
     assert_eq!(post(s.clone(), &origin, "prompt=bad").await.0, StatusCode::BAD_REQUEST);
+    for (uri, host, cookie, origins, kinds, expected) in [
+        ("/app/admin/ai/test?retry=1", HOST, true, vec![origin.as_str()], vec!["application/x-www-form-urlencoded"], StatusCode::BAD_REQUEST),
+        (
+            "/app/admin/ai/test",
+            "wrong.invalid",
+            true,
+            vec![origin.as_str()],
+            vec!["application/x-www-form-urlencoded"],
+            StatusCode::MISDIRECTED_REQUEST,
+        ),
+        ("/app/admin/ai/test", HOST, false, vec![origin.as_str()], vec!["application/x-www-form-urlencoded"], StatusCode::UNAUTHORIZED),
+        ("/app/admin/ai/test", HOST, true, vec![], vec!["application/x-www-form-urlencoded"], StatusCode::FORBIDDEN),
+        ("/app/admin/ai/test", HOST, true, vec![origin.as_str(), origin.as_str()], vec!["application/x-www-form-urlencoded"], StatusCode::FORBIDDEN),
+        ("/app/admin/ai/test", HOST, true, vec![origin.as_str()], vec!["application/json"], StatusCode::BAD_REQUEST),
+        (
+            "/app/admin/ai/test",
+            HOST,
+            true,
+            vec![origin.as_str()],
+            vec!["application/x-www-form-urlencoded", "application/x-www-form-urlencoded"],
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let mut request = Request::post(uri).header(header::HOST, host);
+        if cookie {
+            request = request.header(header::COOKIE, format!("__Host-auth-session={SESSION}"));
+        }
+        for value in origins {
+            request = request.header(header::ORIGIN, value);
+        }
+        for value in kinds {
+            request = request.header(header::CONTENT_TYPE, value);
+        }
+        let response = routes(s.clone()).oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), expected, "{uri} {host}");
+    }
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let first = s.clone();
     let task = tokio::spawn(async move { post(first, &format!("https://{HOST}"), "").await });
@@ -170,4 +209,83 @@ async fn model_test_enforces_access_and_never_returns_text() {
     let (status, html) = post(state(None), &origin, "").await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert!(html.contains("The model is not reachable."));
+}
+
+#[tokio::test]
+async fn test_result_requires_current_admin_and_chat_grant() {
+    use std::sync::atomic::AtomicBool;
+    use tokio::sync::Notify;
+
+    struct Plan(Arc<AtomicUsize>);
+    impl PlanExchange for Plan {
+        fn read(&self, product: PlanProduct, session: Secret) -> Result<PlanSnapshot, PlanBridgeError> {
+            match self.0.load(Ordering::SeqCst) {
+                0 => Err(PlanBridgeError::Unavailable),
+                1 => assistant::plan_stub_with_chat(true).read(product, session),
+                _ => assistant::plan_stub_with_chat(false).read(product, session),
+            }
+        }
+        fn activate(&self, _: PlanProduct, _: Secret, _: &str) -> Result<PlanSnapshot, PlanBridgeError> {
+            Err(PlanBridgeError::Unavailable)
+        }
+        fn admit_activation(&self, _: PlanProduct, _: Secret) -> Result<(), PlanBridgeError> {
+            Err(PlanBridgeError::Unavailable)
+        }
+    }
+    struct Admin(Arc<AtomicBool>);
+    impl Exchange for Admin {
+        fn exchange(&self, _: Secret) -> AuthResult<()> {
+            if self.0.load(Ordering::SeqCst) { Ok(()) } else { Err(AuthError::Rejected) }
+        }
+        fn exchange_identity(&self, _: Secret) -> AuthResult<(String, bool)> {
+            if self.0.load(Ordering::SeqCst) { Ok((ADMIN_ID.to_owned(), true)) } else { Err(AuthError::Rejected) }
+        }
+    }
+
+    for scenario in ["revoked", "signed-out", "plan-offline"] {
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let fake = {
+            let (started, release) = (started.clone(), release.clone());
+            axum::Router::new().route(
+                "/v1/chat/completions",
+                axum::routing::post(move || {
+                    let (started, release) = (started.clone(), release.clone());
+                    async move {
+                        started.notify_one();
+                        release.notified().await;
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"private-marker\"}}]}\n\ndata: [DONE]\n\n"
+                    }
+                }),
+            )
+        };
+        let server = tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+        let allowed = Arc::new(AtomicUsize::new(1));
+        let admin = Arc::new(AtomicBool::new(true));
+        let mut state = make_state(true);
+        state.plan = Some(Arc::new(Plan(allowed.clone())));
+        state.bridge = Arc::new(Admin(admin.clone()));
+        state.assistant = AssistantState::configured(&url, "sample", Some(Box::new(Access(None))));
+        let run = tokio::spawn(async move { post(state, &format!("https://{HOST}"), "").await });
+        tokio::time::timeout(std::time::Duration::from_secs(5), started.notified()).await.unwrap();
+        match scenario {
+            "revoked" => allowed.store(2, Ordering::SeqCst),
+            "plan-offline" => allowed.store(0, Ordering::SeqCst),
+            _ => admin.store(false, Ordering::SeqCst),
+        }
+        release.notify_one();
+        let (status, html) = run.await.unwrap();
+        assert_eq!(
+            status,
+            match scenario {
+                "revoked" => StatusCode::FORBIDDEN,
+                "plan-offline" => StatusCode::SERVICE_UNAVAILABLE,
+                _ => StatusCode::UNAUTHORIZED,
+            }
+        );
+        assert!(!html.contains("The model answered.") && !html.contains("private-marker"));
+        server.abort();
+    }
 }
