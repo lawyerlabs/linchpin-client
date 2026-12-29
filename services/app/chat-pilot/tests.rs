@@ -122,6 +122,11 @@ async fn two_sends_across_views() {
     assert!(ask(&app, PANEL, "", 200).await.contains(">clause</textarea>"));
     ask(&app, PANEL, &fields(&panel, "send", "clause"), 200).await;
     let done = wait(&app, "2 completed").await;
+    ask(&app, HOME, &fields(&panel, "review-1", ""), 409).await;
+    ask(&app, HOME, &fields(&done, "review-3", ""), 400).await;
+    ask(&app, HOME, &fields(&done, "review-1", "forged"), 400).await;
+    let review = ask(&app, HOME, &fields(&done, "review-1", ""), 200).await;
+    assert!(review.contains("30 days [1]") && review.contains("Synthetic evidence") && review.contains("readonly"));
     ask(&app, PANEL, &fields(&done, "reset", ""), 200).await;
     ask(&app, SEND, &send, 410).await;
     let log = calls.lock().unwrap();

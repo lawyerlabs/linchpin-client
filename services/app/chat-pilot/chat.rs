@@ -229,7 +229,7 @@ async fn change(
         return Code::FORBIDDEN.into_response();
     }
     if uri.path() == HOME
-        && let Some(number) = input.action.strip_prefix("view-")
+        && let Some((kind @ ("view" | "review"), number)) = input.action.split_once('-')
     {
         let key = match admitted_key(&s, &store, &headers, false).await {
             Ok(key) => key,
@@ -238,7 +238,7 @@ async fn change(
         let Some(index) = number.parse::<usize>().ok().and_then(|n| n.checked_sub(1)) else {
             return Code::BAD_REQUEST.into_response();
         };
-        let (title, text) = {
+        let body = {
             let Ok(all) = store.threads.lock() else { return Code::SERVICE_UNAVAILABLE.into_response() };
             let Some(thread) = all.get(&key).filter(|t| t.expires > Instant::now() && t.id == input.thread) else {
                 return Code::GONE.into_response();
@@ -249,14 +249,27 @@ async fn change(
             if input.request != thread.nonce || input.revision != thread.history.revision() {
                 return Code::CONFLICT.into_response();
             }
-            let Some(passage) = thread.sample.passages.get(index) else { return Code::BAD_REQUEST.into_response() };
-            *passage
+            if kind == "review" {
+                let Some(turn) = thread.history.turns().nth(index) else { return Code::BAD_REQUEST.into_response() };
+                let mut body = format!(
+                    r#"<h1>Review answer {}</h1><p>Generated text. Check against the selected excerpts before copying. No document has changed.</p>
+                    <label>Answer to copy<textarea readonly rows="10">{}</textarea></label><h2>Synthetic evidence</h2>"#,
+                    index + 1,
+                    html_escape(&turn.answer)
+                );
+                for (i, (title, text)) in thread.sample.passages.iter().enumerate() {
+                    body.push_str(&format!("<h3>[{}] {}</h3><blockquote>{}</blockquote>", i + 1, html_escape(title), html_escape(text)));
+                }
+                body
+            } else {
+                let Some((title, text)) = thread.sample.passages.get(index) else { return Code::BAD_REQUEST.into_response() };
+                format!(
+                    "<h1>{}</h1><p>Synthetic source</p><blockquote>{}</blockquote><p>Close this tab to return to your question.</p>",
+                    html_escape(title),
+                    html_escape(text)
+                )
+            }
         };
-        let body = format!(
-            "<h1>{}</h1><p>Synthetic source</p><blockquote>{}</blockquote><p>Close this tab to return to your question.</p>",
-            html_escape(title),
-            html_escape(text)
-        );
         return chat_page(&s, &headers, &key, &body).await;
     }
     handle(s, store, headers, Some(input)).await
@@ -538,7 +551,7 @@ impl Thread {
     fn render(&self, label: &str, archive: Option<&Archive>, saved: &str) -> String {
         let mut turns = String::new();
         let mut compared = false;
-        for turn in self.history.turns() {
+        for (position, turn) in self.history.turns().enumerate() {
             turns.push_str(&utterance("You", &turn.question));
             let answer = utterance("Assistant", &turn.answer);
             match Skill::from_question(&turn.question) {
@@ -550,6 +563,9 @@ impl Thread {
                     "<details open><summary>Proposal for review</summary>{answer}<p>No document was changed. Check the text before copying it.</p></details>")),
                 _ => turns.push_str(&answer)
             }
+            let number = position + 1;
+            let review = Button::quiet(&format!("Review answer {number} in new tab")).sends("action", &format!("review-{number}"));
+            turns.push_str(&format!(r#"<form method="post" action="{HOME}" target="_blank" rel="noopener">{}<input type="hidden" name="source" value="{}">{review}</form>"#, self.controls(), self.sample.id));
             for (index, (title, _)) in self.sample.passages.iter().enumerate() {
                 let number = index + 1;
                 if turn.answer.contains(&format!("[{number}]")) {

@@ -162,6 +162,15 @@ with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
         expect(panel.get_by_role("link", name="Open match [1]")).to_be_visible()
         send(panel, "How much notice is required?", "30 days [1]")
         open_source(page, panel)
+        with page.expect_popup() as popup:
+            panel.get_by_role("button", name="Review answer 1 in new tab").click()
+        review = popup.value
+        expect(review.get_by_label("Answer to copy")).to_have_value("30 days [1]")
+        expect(review.get_by_role("heading", name="Synthetic evidence")).to_be_visible()
+        review.screenshot(path=args.evidence / f"review-{width}.png", full_page=True)
+        assert review.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        review.close()
+        expect(panel.get_by_role("textbox", name="Question")).to_have_value("Return to this question")
         send(panel, "Which clause says that?", "Clause 12 requires written notice [1].")
         open_source(page, panel)
         panel.locator('a[href="#passage-1"]').last.click()
