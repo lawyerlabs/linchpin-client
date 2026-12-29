@@ -97,6 +97,25 @@ impl Store {
         Ok(())
     }
 
+    /// Empties the approval bytes, keeping the row so `installs` foreign keys stay valid.
+    /// A ready install of this digest is disabled in the same transaction. A second
+    /// revoke of an already-empty approval is a no-op with no audit event.
+    pub(crate) fn revoke(&self, actor: &str, package: &str, digest: &str) -> Outcome<()> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current: Option<Vec<u8>> =
+            tx.query_row("SELECT approval FROM approvals WHERE package=?1 AND digest=?2", params![package, digest], |row| row.get(0)).optional()?;
+        let Some(current) = current else { return Err(Failure::NotFound) };
+        if current.is_empty() {
+            return Ok(());
+        }
+        tx.execute("UPDATE approvals SET approval=X'' WHERE package=?1 AND digest=?2", params![package, digest])?;
+        tx.execute("UPDATE installs SET state='disabled', epoch=epoch+1 WHERE package=?1 AND digest=?2 AND state='ready'", params![package, digest])?;
+        audit(&tx, actor, package, Some(digest), "approval_revoked")?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn approval(&self, package: &str, digest: &str) -> Outcome<Vec<u8>> {
         self.connection()?
             .query_row("SELECT approval FROM approvals WHERE package=?1 AND digest=?2", params![package, digest], |row| row.get(0))
@@ -261,7 +280,7 @@ impl Store {
         let conn = self.connection()?;
         let mut query = conn.prepare(
             "SELECT p.package, p.digest,
-            CASE WHEN i.state IS NOT NULL THEN i.state WHEN a.digest IS NOT NULL THEN 'approved' ELSE 'uploaded' END
+            CASE WHEN i.state IS NOT NULL THEN i.state WHEN a.digest IS NOT NULL AND length(a.approval) > 0 THEN 'approved' ELSE 'uploaded' END
             FROM packages p LEFT JOIN approvals a USING (package, digest)
             LEFT JOIN installs i ON i.package=p.package AND i.digest=p.digest ORDER BY p.package, p.digest",
         )?;
@@ -284,8 +303,11 @@ impl Store {
             .ok_or(Failure::NotFound)?;
         let state: Option<String> =
             conn.query_row("SELECT state FROM installs WHERE package=?1 AND digest=?2", params![package, digest], |row| row.get(0)).optional()?;
-        let approved: bool =
-            conn.query_row("SELECT EXISTS (SELECT 1 FROM approvals WHERE package=?1 AND digest=?2)", params![package, digest], |row| row.get(0))?;
+        let approved: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM approvals WHERE package=?1 AND digest=?2 AND length(approval) > 0)",
+            params![package, digest],
+            |row| row.get(0),
+        )?;
         let state = match state {
             Some(state) => state,
             None if approved => "approved".to_owned(),

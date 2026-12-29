@@ -416,6 +416,25 @@ impl Service {
         self.store.approve(&actor, package, digest, approval)
     }
 
+    fn revoke(&self, bearer: &str, package: &str, digest: &str) -> Outcome<()> {
+        // Allowed after licence expiry, like disable and uninstall.
+        let actor = self.manage(bearer, false)?;
+        if Self::is_draft(package) {
+            let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
+            if actor != self.manage(bearer, false)? {
+                return Err(Failure::Denied);
+            }
+            let (_, _, shipped) = self.verified_draft_manifest().ok_or(Failure::NotReady)?;
+            if digest != shipped {
+                return Err(Failure::NotFound);
+            }
+            return self.store.revoke(&actor, package, digest);
+        }
+        // Unknown version: 404 before any state change.
+        self.store.manifest(package, digest)?;
+        self.store.revoke(&actor, package, digest)
+    }
+
     fn enable(&self, bearer: &str, package: &str, digest: &str) -> Outcome<()> {
         let actor = if Self::is_draft(package) { self.manage(bearer, false)? } else { self.manage_module(bearer, Some(Self::module_for(package)))? };
         if Self::is_draft(package) {

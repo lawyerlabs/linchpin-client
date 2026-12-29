@@ -21,7 +21,7 @@ pub fn routes(service: Arc<Service>) -> Router {
         .route("/management/v1/packages/{package}/{digest}", get(package_detail))
         .route("/management/v1/packages/{package}/access", get(access_list))
         .route("/management/v1/audit", get(audit_list))
-        .route("/management/v1/packages/{package}/{digest}/approval", put(approve))
+        .route("/management/v1/packages/{package}/{digest}/approval", put(approve).delete(revoke))
         .route("/management/v1/packages/{package}/{digest}/enable", post(enable))
         .route("/management/v1/packages/{package}/disable", post(disable))
         .route("/management/v1/packages/{package}/uninstall", post(uninstall))
@@ -180,6 +180,10 @@ async fn approve(State(service): State<Arc<Service>>, Path((package, digest)): P
     let (parts, stream) = req.into_parts();
     let data = body(&parts.headers, stream).await;
     response(move || service.approve(&bearer(&parts.headers)?, &package, &digest, &data?).map(|()| change())).await
+}
+
+async fn revoke(State(service): State<Arc<Service>>, Path((package, digest)): Path<(String, String)>, headers: HeaderMap) -> Response {
+    response(move || service.revoke(&bearer(&headers)?, &package, &digest).map(|()| change())).await
 }
 
 async fn enable(State(service): State<Arc<Service>>, Path((package, digest)): Path<(String, String)>, headers: HeaderMap) -> Response {
