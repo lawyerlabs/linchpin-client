@@ -109,6 +109,11 @@ def free_port():
         return probe.getsockname()[1]
 
 
+def one_line(words):
+    """A line break here would start another header."""
+    return words.replace("\r", "").replace("\n", "")
+
+
 def front(folder, app, auth):
     """HTTPS for the browser: `/app/` goes to the app and all else to Auth."""
     class Front(BaseHTTPRequestHandler):
@@ -141,7 +146,7 @@ def front(folder, app, auth):
                 self.send_response_only(answer.status)
                 for name, value in answer.getheaders():
                     if name.lower() not in ("transfer-encoding", "content-length", "connection"):
-                        self.send_header(name, value)
+                        self.send_header(one_line(name), one_line(value))
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 if self.command != "HEAD":
@@ -156,6 +161,7 @@ def front(folder, app, auth):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Front)
     server.handle_error = lambda *_: None  # The browser stops a request when a person cancels.
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(folder / "front.pem", folder / "front-key.pem")
     server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     threading.Thread(target=server.serve_forever, daemon=True).start()
