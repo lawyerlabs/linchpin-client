@@ -182,7 +182,7 @@ textarea { width: 100%; min-height: 6rem; }
 /* Integrated staff product surface, shared by Sign and Share. */
 body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); color: var(--text-normal); }
 .staff-shell:has(.product-grid) { flex-wrap: nowrap; align-content: stretch; }
-.staff-shell main.product-main:where(:has(.product-grid)) { padding: 0; }
+.staff-shell main.product-main:has(.product-grid) { padding: 0; }
 /* The taskbar title is the page h1 while the workspace shows; display:none also removes the outer h1 from the accessibility tree. */
 .product-main:has(:is(#share-compose, #sign-workspace, #convert-app):not([hidden])) > h1 { display: none; }
 .product-panel { background: var(--surface-panel); border: 0; border-radius: var(--radius-panel); padding: 12px 20px; }
