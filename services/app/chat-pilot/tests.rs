@@ -353,7 +353,12 @@ async fn private_copies_require_explicit_action_and_firm_expiry() {
     let view = ask(&app, PANEL, &fields(&cleared, "copies", ""), 200).await;
     assert!(view.contains("30 days [1]") && !view.contains("draft-only-marker-7"));
     let id = view.split_once("value=\"delete-").unwrap().1.split('"').next().unwrap();
-    let deleted = ask(&app, PANEL, &fields(&view, &format!("delete-{id}"), ""), 200).await;
+    let fresh = ask(&app, PANEL, &fields(&view, &format!("resume-{id}"), ""), 200).await;
+    assert!(fresh.contains("Read-only saved transcript") && fresh.contains("0 completed"));
+    ask(&app, PANEL, &fields(&view, "send", "stale"), 410).await;
+    let next = ask(&app, PANEL, "", 200).await;
+    assert!(!next.contains("30 days [1]"));
+    let deleted = ask(&app, PANEL, &fields(&next, &format!("delete-{id}"), ""), 200).await;
     assert!(ask(&app, PANEL, &fields(&deleted, "copies", ""), 200).await.contains("No private copies."));
     assert_eq!(calls.lock().unwrap().len(), 1);
 }

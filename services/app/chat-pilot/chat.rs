@@ -20,7 +20,7 @@ use linchpin_chat::{Attempt, Outcome as RunOutcome, Phase, Session, Stop, TokenB
 use linchpin_guard::Pipeline;
 use linchpin_html::conversation::{composer, utterance};
 use samples::{AGREEMENT, SAMPLES, Sample};
-use saved::{Action, Archive};
+use saved::{Action, Archive, Outcome};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
@@ -336,7 +336,7 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, form: Option<Send
         Ok(mut all) => action(&mut all),
         Err(_) => return Code::SERVICE_UNAVAILABLE.into_response(),
     };
-    let (id, mut body, work, reset, private) = match result {
+    let (mut id, mut body, work, mut reset, private) = match result {
         Ok(result) => result,
         Err(code) => {
             return refusal(
@@ -359,17 +359,28 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, form: Option<Send
         let Some(db) = store.archive.clone() else { return Code::FORBIDDEN.into_response() };
         let firm = s.auth_installation_id.clone();
         let owner = key.1.clone();
-        let result = tokio::task::spawn_blocking(move || db.run(&firm, &owner, op, &controls)).await;
+        let result = tokio::task::spawn_blocking(move || db.perform(&firm, &owner, op, &controls)).await;
         if authorize(&s, &headers).await.as_ref() != Ok(&key) {
             store.discard(&key, &id);
             return Code::FORBIDDEN.into_response();
         }
-        let Ok(Ok(fragment)) = result else {
+        let Ok(Ok(outcome)) = result else {
             return refusal(true, Code::SERVICE_UNAVAILABLE, "<h1>Private copies unavailable</h1><a href='/app/chat/panel'>Return to Chat</a>");
         };
-        let Ok(all) = store.threads.lock() else { return Code::SERVICE_UNAVAILABLE.into_response() };
-        let Some(thread) = all.get(&key).filter(|t| t.id == id && t.nonce == nonce && t.expires > Instant::now()) else {
+        let Ok(mut all) = store.threads.lock() else { return Code::SERVICE_UNAVAILABLE.into_response() };
+        let Some(thread) = all.get_mut(&key).filter(|t| t.id == id && t.nonce == nonce && t.expires > Instant::now()) else {
             return Code::CONFLICT.into_response();
+        };
+        let fragment = match outcome {
+            Outcome::Fragment(html) => html,
+            Outcome::Resume { sample, transcript } => {
+                let Ok(mut fresh) = Thread::new() else { return Code::SERVICE_UNAVAILABLE.into_response() };
+                fresh.sample = sample;
+                *thread = fresh;
+                id = thread.id.clone();
+                reset = true;
+                transcript
+            }
         };
         body = thread.render(assistant.label(), store.archive.as_ref(), &fragment);
     }

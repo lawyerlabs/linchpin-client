@@ -1,5 +1,9 @@
 //! Private copies of completed synthetic turns. This database belongs to one firm.
-use super::{Button, Code, Thread, html_escape, utterance};
+use super::{
+    Button, Code, Thread, html_escape,
+    samples::{SAMPLES, Sample},
+    session_tag, utterance,
+};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use std::{path::PathBuf, time::Duration};
 
@@ -10,7 +14,8 @@ pub(super) struct Archive {
 }
 
 pub(super) enum Action {
-    Save(String, String, String),
+    Save(String, String, String, Option<String>),
+    Resume(String),
     List,
     ListArchived,
     Search(String),
@@ -27,12 +32,15 @@ impl Action {
             return Err(Code::CONFLICT);
         }
         let text = serde_json::to_string(&turns).map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
-        Ok(Self::Save(thread.id.clone(), thread.sample.label.to_owned(), text))
+        let provenance = sample_provenance(thread.sample).map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+        Ok(Self::Save(thread.id.clone(), thread.sample.label.to_owned(), text, Some(provenance)))
     }
 
     pub(super) fn is_management(action: &str) -> bool {
         matches!(action, "search-copies" | "active-copies" | "archived-copies")
-            || action.split_once('-').is_some_and(|(verb, _)| matches!(verb, "rename" | "pin" | "unpin" | "archive" | "unarchive" | "delete"))
+            || action
+                .split_once('-')
+                .is_some_and(|(verb, _)| matches!(verb, "rename" | "pin" | "unpin" | "archive" | "unarchive" | "delete" | "resume"))
     }
 
     pub(super) fn from_form(action: &str, value: String) -> Result<Self, Code> {
@@ -55,9 +63,20 @@ impl Action {
             "archive" => Ok(Self::Archive(id, true)),
             "unarchive" => Ok(Self::Archive(id, false)),
             "delete" => Ok(Self::Delete(id)),
+            "resume" => Ok(Self::Resume(id)),
             _ => Err(Code::BAD_REQUEST),
         }
     }
+}
+
+pub(super) enum Outcome {
+    Fragment(String),
+    Resume { sample: &'static Sample, transcript: String },
+}
+
+fn sample_provenance(sample: &Sample) -> rusqlite::Result<String> {
+    let evidence = serde_json::to_string(&(sample.id, sample.label, sample.passages)).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    Ok(session_tag(&evidence))
 }
 
 impl Archive {
@@ -92,7 +111,7 @@ impl Archive {
             "CREATE TABLE IF NOT EXISTS chat_copies (
             firm TEXT NOT NULL, owner TEXT NOT NULL, id TEXT NOT NULL,
             sample TEXT NOT NULL, turns TEXT NOT NULL, saved INTEGER NOT NULL, expires INTEGER NOT NULL,
-            title TEXT, pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
+            title TEXT, pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, provenance TEXT,
             PRIMARY KEY(firm,owner,id));",
         )?;
         // The original snapshot table has only the seven required fields.
@@ -104,6 +123,11 @@ impl Archive {
                 ALTER TABLE chat_copies ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
                 ALTER TABLE chat_copies ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;",
             )?;
+        }
+        let has_provenance: bool =
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('chat_copies') WHERE name='provenance')", [], |row| row.get(0))?;
+        if !has_provenance {
+            tx.execute("ALTER TABLE chat_copies ADD COLUMN provenance TEXT", [])?;
         }
         if self.days > 0 {
             tx.execute("UPDATE chat_copies SET expires=saved+?1 WHERE expires>saved+?1", [i64::from(self.days) * 86400])?;
@@ -122,18 +146,50 @@ impl Archive {
         )
     }
 
+    pub(super) fn perform(&self, firm: &str, owner: &str, action: Action, controls: &str) -> rusqlite::Result<Outcome> {
+        let Action::Resume(id) = action else { return self.run(firm, owner, action, controls).map(Outcome::Fragment) };
+        if firm.is_empty() || owner.is_empty() || self.days == 0 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let db = self.open()?;
+        let unavailable = || Outcome::Fragment("<p role=\"status\">This copy cannot be reopened with its original sample.</p>".into());
+        let mut stmt = db.prepare(
+            "SELECT provenance,turns FROM chat_copies
+             WHERE firm=?1 AND owner=?2 AND id=?3 AND expires>unixepoch() AND provenance IS NOT NULL",
+        )?;
+        let mut rows = stmt.query(params![firm, owner, id])?;
+        let Some(row) = rows.next()? else { return Ok(unavailable()) };
+        let provenance: String = row.get(0)?;
+        let mut sample = None;
+        for candidate in SAMPLES {
+            if sample_provenance(candidate)? == provenance {
+                sample = Some(candidate);
+                break;
+            }
+        }
+        let Some(sample) = sample else { return Ok(unavailable()) };
+        let turns: Vec<(String, String)> = serde_json::from_str(&row.get::<_, String>(1)?).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut transcript = "<p role=\"status\">Fresh chat opened with the original sample. Saved messages stay out of new requests.</p><details open><summary>Read-only saved transcript</summary>".to_owned();
+        for (question, answer) in turns {
+            transcript.push_str(&utterance("You", &question));
+            transcript.push_str(&utterance("Assistant", &answer));
+        }
+        transcript.push_str("</details>");
+        Ok(Outcome::Resume { sample, transcript })
+    }
+
     pub(super) fn run(&self, firm: &str, owner: &str, action: Action, controls: &str) -> rusqlite::Result<String> {
         if firm.is_empty() || owner.is_empty() || self.days == 0 {
             return Err(rusqlite::Error::InvalidQuery);
         }
         let db = self.open()?;
         match action {
-            Action::Save(id, sample, turns) => {
+            Action::Save(id, sample, turns, provenance) => {
                 let changed = db.execute(
-                    "INSERT INTO chat_copies (firm,owner,id,sample,turns,saved,expires) SELECT ?1,?2,?3,?4,?5,unixepoch(),unixepoch()+?6
+                    "INSERT INTO chat_copies (firm,owner,id,sample,turns,saved,expires,provenance) SELECT ?1,?2,?3,?4,?5,unixepoch(),unixepoch()+?6,?7
                     WHERE (SELECT count(*) FROM chat_copies WHERE firm=?1 AND owner=?2 AND id<>?3 AND expires>unixepoch())<10
-                    ON CONFLICT(firm,owner,id) DO UPDATE SET turns=excluded.turns, sample=excluded.sample",
-                    params![firm, owner, id, sample, turns, i64::from(self.days) * 86400],
+                    ON CONFLICT(firm,owner,id) DO UPDATE SET turns=excluded.turns, sample=excluded.sample WHERE chat_copies.provenance IS excluded.provenance",
+                    params![firm, owner, id, sample, turns, i64::from(self.days) * 86400, provenance],
                 )?;
                 if changed == 0 {
                     return Ok("<p role=\"status\">Ten copies already saved. Delete one before saving another.</p>".into());
@@ -166,6 +222,7 @@ impl Archive {
                 )?;
                 Ok(update_notice(changed, if archive { "Private copy archived." } else { "Private copy restored to active copies." }))
             }
+            Action::Resume(_) => Err(rusqlite::Error::InvalidQuery),
             Action::List => Self::list(&db, firm, owner, Some(false), None, controls),
             Action::ListArchived => Self::list(&db, firm, owner, Some(true), None, controls),
             Action::Search(query) => Self::list(&db, firm, owner, None, Some(&query), controls),
@@ -174,7 +231,7 @@ impl Archive {
 
     fn list(db: &Connection, firm: &str, owner: &str, archived: Option<bool>, query: Option<&str>, controls: &str) -> rusqlite::Result<String> {
         let mut stmt = db.prepare(
-            "SELECT id,sample,turns,datetime(expires,'unixepoch'),title,pinned,archived FROM chat_copies
+            "SELECT id,sample,turns,datetime(expires,'unixepoch'),title,pinned,archived,provenance FROM chat_copies
             WHERE firm=?1 AND owner=?2 AND expires>unixepoch() AND (?3 IS NULL OR archived=?3)
             ORDER BY pinned DESC, saved DESC, id LIMIT 10",
         )?;
@@ -203,6 +260,7 @@ impl Archive {
             let title = renamed.as_deref().unwrap_or(&sample);
             let pinned: bool = row.get(5)?;
             let archived: bool = row.get(6)?;
+            let provenance: Option<String> = row.get(7)?;
             if let Some(term) = &term
                 && !title.to_lowercase().contains(term)
                 && !sample.to_lowercase().contains(term)
@@ -236,9 +294,17 @@ impl Archive {
                 Button::quiet(label).sends("action", &format!("{action}-{id}")).attr("formnovalidate", "").to_string()
             };
             let delete = Button::quiet("Delete private copy").sends("action", &format!("delete-{id}")).attr("formnovalidate", "");
+            let resume = if provenance.is_some() {
+                format!(
+                    "<p>Opening a fresh chat replaces the current temporary chat and unsent question. Your copy stays saved.</p>{}",
+                    Button::soft("Open fresh chat with this sample").sends("action", &format!("resume-{id}")).attr("formnovalidate", "")
+                )
+            } else {
+                "<p>Read-only copy. The original sample version was not saved.</p>".into()
+            };
             let edit_title = if renamed.is_some() { title.as_str() } else { "" };
             html.push_str(&format!(
-                r#"<form method="post" action="/app/chat/panel">{controls}<label>New title <input name="question" maxlength="120" value="{edit_title}" required></label>{rename} {pin} {archive} {delete}</form></details>"#
+                r#"<form method="post" action="/app/chat/panel">{controls}<label>New title <input name="question" maxlength="120" value="{edit_title}" required></label>{rename} {pin} {archive} {delete}{resume}</form></details>"#
             ));
         }
         if !shown {
@@ -260,7 +326,7 @@ mod tests {
     fn copies_require_a_policy_and_stay_private_until_expiry() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let mut db = Archive { path: file.path().into(), days: 0 };
-        let save = || Action::Save("one".into(), "Sample".into(), r#"[["isolated question marker","<script>"]]"#.into());
+        let save = || Action::Save("one".into(), "Sample".into(), r#"[["isolated question marker","<script>"]]"#.into(), None);
         assert!(db.run("firm", "staff", save(), "").is_err());
         db.days = 2;
         db.run("firm", "staff", save(), "").unwrap();
@@ -300,7 +366,7 @@ mod tests {
         let db = Archive { path: file.path().into(), days: 2 };
         let run = |action| db.run("firm", "staff", action, "").unwrap();
         assert!(run(Action::List).contains("Original sample"));
-        run(Action::Save("two".into(), "Second sample".into(), "[]".into()));
+        run(Action::Save("two".into(), "Second sample".into(), "[]".into(), None));
         let rename = || Action::Rename("one".into(), "Changed <title>".into());
         for (firm, owner) in [("other", "staff"), ("firm", "other")] {
             assert!(db.run(firm, owner, rename(), "").unwrap().contains("unavailable"));
@@ -317,7 +383,7 @@ mod tests {
         assert!(!run(Action::Search("RÉPONSE".into())).contains("Second sample"));
         run(Action::Archive("one".into(), false));
         assert!(run(Action::List).contains("Changed &lt;title&gt; · Pinned"));
-        run(Action::Save("one".into(), "Updated sample".into(), r#"[["private question","Réponse"]]"#.into()));
+        run(Action::Save("one".into(), "Updated sample".into(), r#"[["private question","Réponse"]]"#.into(), None));
         let conn = db.open().unwrap();
         let left: i64 = conn.query_row("SELECT expires-unixepoch() FROM chat_copies WHERE id='one'", [], |row| row.get(0)).unwrap();
         assert!(left <= 120);
@@ -332,7 +398,7 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         let db = Archive { path: file.path().into(), days: 2 };
         let run = |action| db.run("firm", "staff", action, "").unwrap();
-        let save = |id: usize| Action::Save(id.to_string(), "Sample".into(), "[]".into());
+        let save = |id: usize| Action::Save(id.to_string(), "Sample".into(), "[]".into(), None);
         for id in 0..10 {
             run(save(id));
             run(Action::Archive(id.to_string(), true));
@@ -347,7 +413,7 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         let mut archive = Archive { path: file.path().into(), days: 7 };
         for (id, text) in [("recent", "recent sample"), ("aged", "aged sample"), ("expired", "expired backup sample")] {
-            archive.run("firm", "staff", Action::Save(id.into(), text.into(), "[]".into()), "").unwrap();
+            archive.run("firm", "staff", Action::Save(id.into(), text.into(), "[]".into(), None), "").unwrap();
         }
         let conn = archive.open().unwrap();
         conn.execute("UPDATE chat_copies SET saved=saved-3*86400, expires=expires-3*86400 WHERE id='aged'", []).unwrap();
@@ -369,7 +435,7 @@ mod tests {
         std::fs::copy(file.path(), restored_file.path()).unwrap();
         let mut restored = Archive { path: restored_file.path().into(), days: 0 };
         assert!(restored.run("firm", "staff", Action::List, "").is_err());
-        assert!(restored.run("firm", "staff", Action::Save("new".into(), "new sample".into(), "[]".into()), "").is_err());
+        assert!(restored.run("firm", "staff", Action::Save("new".into(), "new sample".into(), "[]".into(), None), "").is_err());
         // The configured cleanup task calls open even when retention is disabled.
         let conn = restored.open().unwrap();
         let remaining: Vec<String> =
@@ -381,6 +447,33 @@ mod tests {
         let active = restored.run("firm", "staff", Action::List, "").unwrap();
         assert!(active.contains("recent sample"));
         assert!(!active.contains("aged sample") && !active.contains("expired backup sample"));
+    }
+
+    #[test]
+    fn reopening_requires_current_provenance_and_only_returns_a_read_only_transcript() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let db = Archive { path: file.path().into(), days: 2 };
+        let id = "a".repeat(32);
+        let turns = r#"[["Question","<answer>"]]"#;
+        let sample = &SAMPLES[1];
+        let provenance = sample_provenance(sample).unwrap();
+        db.run("firm", "staff", Action::Save(id.clone(), sample.label.into(), turns.into(), Some(provenance)), "").unwrap();
+        let reopen = |firm, owner, id: &str| db.perform(firm, owner, Action::Resume(id.into()), "").unwrap();
+        let Outcome::Resume { sample: resumed, transcript } = reopen("firm", "staff", &id) else { panic!("versioned copy should open") };
+        assert_eq!(resumed.id, sample.id);
+        assert!(transcript.contains("Read-only saved transcript") && transcript.contains("&lt;answer&gt;"));
+        for (firm, owner) in [("other", "staff"), ("firm", "other")] {
+            assert!(matches!(reopen(firm, owner, &id), Outcome::Fragment(text) if !text.contains("Question")));
+        }
+        let conn = db.open().unwrap();
+        conn.execute("UPDATE chat_copies SET provenance='stale'", []).unwrap();
+        assert!(matches!(reopen("firm", "staff", &id), Outcome::Fragment(text) if !text.contains("Question")));
+        conn.execute("UPDATE chat_copies SET provenance=NULL", []).unwrap();
+        assert!(matches!(reopen("firm", "staff", &id), Outcome::Fragment(text) if !text.contains("Question")));
+        let list = db.run("firm", "staff", Action::List, "").unwrap();
+        assert!(list.contains("Read-only copy") && !list.contains("resume-"));
+        conn.execute("UPDATE chat_copies SET expires=unixepoch()", []).unwrap();
+        assert!(matches!(reopen("firm", "staff", &id), Outcome::Fragment(text) if !text.contains("Question")));
     }
 
     #[test]
