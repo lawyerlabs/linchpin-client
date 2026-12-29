@@ -3603,7 +3603,7 @@ mod people {
         let (_, body) = send(app(Some(true)), call("GET", "/app/admin/people", "", None)).await;
         assert!(body.contains("Invited") && !body.contains("Invite failed"));
         // The first visit of the person ends the invitation.
-        store.complete_invite(UID).unwrap();
+        store.record_visit(UID).unwrap();
         let (_, body) = send(app(Some(true)), call("GET", "/app/admin/people", "", None)).await;
         assert!(!body.contains("Invited"));
         // The box is off: no message and no state.
@@ -3635,6 +3635,44 @@ mod people {
         let app = AppState { firm_settings: Some(store.clone()), ..make_state(true) };
         assert_eq!(send(app, call("GET", "/app/", "", None)).await.0, StatusCode::OK);
         assert_eq!(store.read().unwrap().member_invites.iter().map(|i| i.user_id.as_str()).collect::<Vec<_>>(), [UID]);
+    }
+
+    /// The caller of these pages is the member itself, so a visit to Home is a visit of that member.
+    #[tokio::test]
+    async fn an_invitation_to_a_person_who_uses_linchpin_does_not_change_the_state() {
+        struct Caller;
+        impl Exchange for Caller {
+            fn exchange(&self, _: Secret) -> AuthResult<()> {
+                Ok(())
+            }
+            fn exchange_identity(&self, _: Secret) -> AuthResult<(String, bool)> {
+                Ok((UID.to_owned(), true))
+            }
+        }
+        let member = format!("/app/admin/people/{UID}");
+        // With an invitation before the first visit, and without one.
+        for invited_before in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(linchpin_app::firm_settings::FirmSettingsStore::open(&dir.path().join("firm")).unwrap());
+            if invited_before {
+                store.record_invite(UID, true).unwrap();
+            }
+            let fake = Arc::new(Fake::default());
+            let app = |takes| AppState {
+                bridge: Arc::new(Caller),
+                mail: Some(mail(dir.path(), takes)),
+                firm_settings: Some(store.clone()),
+                ..state(true, &fake)
+            };
+            assert_eq!(send(app(true), call("GET", "/app/", "", None)).await.0, StatusCode::OK);
+            for takes in [true, false] {
+                assert_eq!(send(app(takes), call("POST", &format!("{member}/invite"), "", None)).await.0, StatusCode::SEE_OTHER);
+                let (_, people) = send(app(takes), call("GET", "/app/admin/people", "", None)).await;
+                assert!(people.contains("Active") && !people.contains("Invited") && !people.contains("Invite failed"), "{people}");
+                let (_, record) = send(app(takes), call("GET", &member, "", None)).await;
+                assert!(record.contains("Send invitation") && !record.contains("Send again"), "{record}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -4703,6 +4741,51 @@ mod people {
         let staff = state_with_share(false, &fake, share);
         assert!(!home(staff).await.contains("Setup:"));
         assert_eq!(fake.calls().len(), calls, "a staff member's Home reads no list of people");
+    }
+
+    #[tokio::test]
+    async fn home_and_get_started_agree_about_email() {
+        /// An administrator session, with this worker state, last failure and last success.
+        struct Mail(bool, Option<i64>, Option<i64>);
+        impl Exchange for Mail {
+            fn exchange(&self, _: Secret) -> AuthResult<()> {
+                Ok(())
+            }
+            fn exchange_identity(&self, _: Secret) -> AuthResult<(String, bool)> {
+                Ok((ADMIN_ID.to_owned(), true))
+            }
+            fn mail_status(&self) -> AuthResult<MailStatus> {
+                let Self(worker_running, last_failure_at, last_success_at) = *self;
+                Ok(MailStatus { worker_running, failed: 0, last_failure_at, last_success_at, last_failure_kind: None })
+            }
+        }
+        let fake = Arc::new(Fake { extra_member: Mutex::new(true), ..Default::default() });
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(linchpin_app::firm_settings::FirmSettingsStore::open(&dir.path().join("firm")).unwrap());
+        set_firm_name(&store, "Synthetic Law");
+        store.update(|settings| linchpin_app::firm_settings::FirmSettings { firm_address: Some("1 Main St".into()), ..settings }).unwrap();
+        for (status, done) in [
+            (Mail(true, None, None), true),
+            (Mail(true, Some(1), Some(2)), true),
+            (Mail(true, Some(2), Some(1)), false),
+            (Mail(true, Some(1), None), false),
+            (Mail(false, None, Some(1)), false),
+        ] {
+            let app = AppState {
+                bridge: Arc::new(status),
+                firm_settings: Some(store.clone()),
+                mail: Some(mail(dir.path(), true)),
+                ..state_with_share(true, &fake, Arc::new(FakeShare::default()))
+            };
+            let (_, home) = send(app.clone(), call("GET", "/app/", "", None)).await;
+            let (_, start) = send(app, call("GET", "/app/admin/onboarding", "", None)).await;
+            if done {
+                assert!(start.contains("4 of 4 steps done") && !home.contains("Setup:"), "{home}");
+            } else {
+                assert!(start.contains("3 of 4 steps done"), "{start}");
+                assert!(home.contains("Setup: 3 of 4 done. Next: <a href=\"/app/admin/email\">Email</a>"), "{home}");
+            }
+        }
     }
 
     #[tokio::test]

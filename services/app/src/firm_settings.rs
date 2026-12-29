@@ -110,6 +110,9 @@ pub struct FirmSettings {
     /// Members who have an invitation and have not opened the app.
     #[serde(default)]
     pub member_invites: Vec<MemberInvite>,
+    /// Opaque user ids of the members who opened the app. They have no entry in `member_invites`.
+    #[serde(default)]
+    pub members_opened: Vec<String>,
 }
 
 /// Maximum number of lawyers on the roster.
@@ -357,24 +360,32 @@ impl FirmSettingsStore {
         self.commit(next)
     }
 
-    /// Records whether the mail server took the last invitation to this member.
+    /// Records whether the mail server took the last invitation to this member. A member who
+    /// opened the app waits for no invitation, so for them this writes nothing.
     pub fn record_invite(&self, user_id: &str, sent: bool) -> Result<(), SettingsError> {
         let _guard = self.write.lock().map_err(|_| SettingsError::Io("settings lock poisoned".to_owned()))?;
         let mut next = self.read()?;
+        if next.members_opened.iter().any(|id| id == user_id) {
+            return Ok(());
+        }
         next.member_invites.retain(|invite| invite.user_id != user_id);
         next.member_invites.push(MemberInvite { user_id: user_id.to_owned(), sent, at: system_now()? });
         self.commit(next).map(drop)
     }
 
-    /// The member opened the app, so the invitation is complete.
-    pub fn complete_invite(&self, user_id: &str) -> Result<(), SettingsError> {
-        let waits = |settings: &FirmSettings| settings.member_invites.iter().any(|invite| invite.user_id == user_id);
-        if !waits(&self.read()?) {
+    /// The member opened the app. The first visit ends an invitation, and a later visit writes nothing.
+    pub fn record_visit(&self, user_id: &str) -> Result<(), SettingsError> {
+        let opened = |settings: &FirmSettings| settings.members_opened.iter().any(|id| id == user_id);
+        if opened(&self.read()?) {
             return Ok(());
         }
         let _guard = self.write.lock().map_err(|_| SettingsError::Io("settings lock poisoned".to_owned()))?;
         let mut next = self.read()?;
+        if opened(&next) {
+            return Ok(());
+        }
         next.member_invites.retain(|invite| invite.user_id != user_id);
+        next.members_opened.push(user_id.to_owned());
         self.commit(next).map(drop)
     }
 
@@ -1168,11 +1179,17 @@ mod tests {
         store.record_invite("ada", true).unwrap();
         let invites = store.read().unwrap().member_invites;
         assert_eq!(invites.iter().map(|i| (i.user_id.as_str(), i.sent)).collect::<Vec<_>>(), [("bo", true), ("ada", true)]);
-        store.complete_invite("bo").unwrap();
+        store.record_visit("bo").unwrap();
+        // A member who has no invitation is recorded too.
+        store.record_visit("cy").unwrap();
         let before = fs::read(&store.path).unwrap();
-        store.complete_invite("bo").unwrap();
+        store.record_visit("bo").unwrap();
         assert_eq!(fs::read(&store.path).unwrap(), before, "a later visit writes nothing");
         assert_eq!(store.read().unwrap().member_invites.len(), 1);
+        for id in ["bo", "cy"] {
+            store.record_invite(id, false).unwrap();
+        }
+        assert_eq!(fs::read(&store.path).unwrap(), before, "a person who uses Linchpin does not wait for an invitation");
         fs::remove_dir_all(dir).ok();
     }
 

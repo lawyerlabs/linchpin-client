@@ -8,7 +8,7 @@
 - The form carries each value as the page showed it. If another administrator changed the details, the save stops with 409. The page then shows the current details with the changes that the person typed, and a second save writes them.
 - A new person gets an email invitation, unless the administrator clears the box. It says where and how to sign in, and has no link that signs a person in and no secret. The person must already be on the firm's Tailscale network.
 - **People** shows Invited, Active, Invite failed or Disabled. The first visit to Home ends "Invited". The page of a person has **Send again** and the text to copy, also when email is off.
-- "Active" means that no invitation waits. It is also the state of a person who was added without an invitation and has not signed in yet.
+- "Active" means that no invitation waits. It is also the state of a person who was added without an invitation and has not signed in yet. An invitation to a person who opened Home before does not change it: see [setup-status.md](setup-status.md).
 - The firm settings record has a new optional list, `member_invites`. A record from an earlier release opens without a change. An earlier release also opens the new record, and drops the list at its next save.
 - Home and **Get started** count the same steps: the firm step is done when the firm has a name and an address.
 

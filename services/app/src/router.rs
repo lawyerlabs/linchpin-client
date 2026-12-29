@@ -531,7 +531,7 @@ async fn setup_next(s: &AppState, firm: &FirmName, token: &str) -> String {
     let items = settings_items(s, firm);
     let steps = [
         (items.firm, onboarding::firm_done(s).await),
-        (items.email, Some(s.mail_on())),
+        (items.email, Some(onboarding::email_done(s).await)),
         (items.people, people.map(|people| people.iter().filter(|person| person.active).count() > 1)),
         (items.sharing, Some(s.share_management.is_some())),
     ];
@@ -546,8 +546,8 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
         Err(r) => return *r,
     };
     if let Some(store) = s.firm_settings.clone() {
-        // The first visit completes an invitation. A failure only leaves the old status in People.
-        let _ = tokio::task::spawn_blocking(move || store.complete_invite(&user)).await;
+        // The first visit ends an invitation. A failure only leaves the old status in People.
+        let _ = tokio::task::spawn_blocking(move || store.record_visit(&user)).await;
     }
     let shell = Shell::read(&s).await.signed_in(&token);
     let mut tasks = String::new();
