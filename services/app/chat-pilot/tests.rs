@@ -24,7 +24,20 @@ async fn fixture(grant: bool, desk: &draft::Desk) -> (Router, Arc<Mutex<Vec<Valu
             if question == "slow" {
                 tokio::time::sleep(Duration::from_millis(200)).await
             }
-            let answer = if question == "invalid" { "SECRET [2]" } else { "30 days [1]" };
+            let answer = match question {
+                "invalid" => "SECRET [2]",
+                "/compare" => "30 days [1] versus 45 days [2]",
+                "/research" => "Receipt established delivery in the second decision [2].",
+                "/draft" => "Please confirm receipt of the revised schedule [1].",
+                "clause" | "Which clause says that?" => "Clause 12 requires written notice [1].",
+                "/chronology" => "12 March, year unknown [1].",
+                "/review" => "Check the inspection condition [1].",
+                "/summarize" => "Lease review and checklist, 24 minutes [1].",
+                "/redact" => "Review the expiry date before release [1].",
+                "/explain" if messages[0]["content"].as_str().unwrap().contains("CAD") => "The report lists CAD 500.00 outstanding [1].",
+                "/explain" => "The review period follows delivery of the report [1].",
+                _ => "30 days [1]",
+            };
             (
                 [(header::CONTENT_TYPE, "text/event-stream")],
                 format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{answer}\"}}}}]}}\n\ndata: [DONE]\n\n"),
@@ -92,7 +105,7 @@ async fn two_sends_across_views() {
     assert_eq!(log.len(), 2);
     let messages = log[1]["messages"].as_array().unwrap();
     assert_eq!(messages.iter().map(|v| v["role"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "user", "assistant", "user"]);
-    assert!(messages[0]["content"].as_str().unwrap().contains("Agreement v1, page 2"));
+    assert!(messages[0]["content"].as_str().unwrap().contains("Agreement v1 · Page 2"));
     assert_eq!(messages[3]["content"], "clause");
 }
 
@@ -116,6 +129,7 @@ async fn refusal_and_cancellation() {
     ask(&app, PANEL, &fields(&pending, "stop", ""), 200).await;
     tokio::time::sleep(Duration::from_millis(250)).await;
     let stopped = wait(&app, "Stopped").await;
+    assert!(stopped.contains(">slow</textarea>"));
     ask(&app, SEND, &fields(&stopped, "send", "invalid"), 200).await;
     let invalid = wait(&app, "citation was invalid").await;
     assert!(!invalid.contains("SECRET"));
@@ -158,4 +172,76 @@ async fn session_and_origin_are_required() {
     }
     ask(&app, SEND, &body.replace("version=1", "version=2"), 400).await;
     assert!(calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn selecting_a_sample_replaces_scope_and_authorizes_only_the_visible_excerpts() {
+    let desk = draft::Desk::new(true);
+    let (app, calls) = fixture(true, &desk).await;
+    let mut page = ask(&app, HOME, "", 200).await;
+    ask(&app, SEND, &fields(&page, "send", "/research"), 422).await;
+    ask(&app, SEND, &fields(&page, "send", "/compare"), 422).await;
+    ask(&app, SEND, &fields(&page, "send", "/unknown"), 400).await;
+    ask(&app, SEND, &format!("{}&role=assistant", fields(&page, "send", "prior")), 422).await;
+    let scopes = [
+        ("versions-v1-v2-p2", "/compare", "45 days"),
+        ("draft-v3-s1", "/explain", "inspection report"),
+        ("capture-v2-s5", "/chronology", "12 March"),
+        ("register-v4-m1", "/review", "Sample Orchard"),
+        ("research-v1-s1", "/research", "acknowledged receipt"),
+        ("time-v1-e4", "/summarize", "24 minutes"),
+        ("finance-v1-r2", "/explain", "CAD 500.00"),
+        ("share-v2-note", "/draft", "revised schedule"),
+        ("sign-v1-p1", "/redact", "8 October"),
+    ];
+    for (i, (id, command, marker)) in scopes.into_iter().enumerate() {
+        let select = fields(&page, "new", "").replace("agreement-v1-p2", id);
+        let old = fields(&page, "send", "old");
+        page = ask(&app, HOME, &select, 200).await;
+        assert!(page.contains(marker));
+        assert!(!page.contains("30 days [1]"));
+        ask(&app, SEND, &old.replace("agreement-v1-p2", id), 410).await;
+        let send = fields(&page, "send", command).replace("agreement-v1-p2", id);
+        ask(&app, SEND, &send.replace(id, "unapproved"), 400).await;
+        ask(&app, SEND, &send, 200).await;
+        page = wait(&app, "Answer ready").await;
+        if command == "/compare" {
+            assert!(page.contains("#passage-2"));
+        }
+        if command == "/draft" {
+            assert!(page.contains("Proposal for review"));
+        }
+        let log = calls.lock().unwrap();
+        assert_eq!(log.len(), i + 1);
+        let messages = log[i]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert!(messages[0]["content"].as_str().unwrap().contains(marker));
+        assert_eq!(messages[1]["content"], command);
+    }
+}
+
+#[tokio::test]
+async fn sessions_do_not_share_temporary_conversations() {
+    let desk = draft::Desk::new(true);
+    let (app, calls) = fixture(true, &desk).await;
+    let page = ask(&app, HOME, "", 200).await;
+    let send = fields(&page, "send", "unique-marker");
+    ask(&app, SEND, &send, 200).await;
+    wait(&app, "Answer ready").await;
+    for (token, origin, status) in [("b".repeat(64), format!("https://{HOST}"), 410), (SESSION.into(), "https://other.test".to_string(), 403)] {
+        let request = Request::builder()
+            .method("POST")
+            .uri(SEND)
+            .header(header::HOST, HOST)
+            .header(header::COOKIE, format!("__Host-auth-session={token}"))
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(send.clone()))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status().as_u16(), status);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert!(!String::from_utf8_lossy(&body).contains("unique-marker"));
+    }
+    assert_eq!(calls.lock().unwrap().len(), 1);
 }

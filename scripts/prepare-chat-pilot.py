@@ -69,6 +69,8 @@ change(
     "let pilot_shell = chat::placements(shell, current);\n    let shell = pilot_shell.as_ref().unwrap_or(shell);\n    let sections = if current.starts_with",
 )
 shutil.copy2(root / app / "chat-pilot/chat.rs", root / app / "src/router/chat.rs")
+(root / app / "src/router/chat").mkdir(exist_ok=True)
+shutil.copy2(root / app / "chat-pilot/samples.rs", root / app / "src/router/chat/samples.rs")
 shutil.copy2(root / app / "chat-pilot/tests.rs", root / app / "tests/it/chat.rs")
 change(app + "tests/it/main.rs", "mod assistant;", "mod assistant;\nmod chat;")
 change(app + "tests/it/draft.rs", "struct Desk {", "pub(super) struct Desk {")

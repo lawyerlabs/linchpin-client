@@ -4,7 +4,7 @@
 
 The staff catalogue provides a simulated walkthrough. Run `scripts/catalog.sh` and open `/view/light/chat` or `/view/dark/chat`. The catalogue does not call a model.
 
-For the authenticated integration tests, use the local linchpin-libs checkout containing the chat, guard, LLM and staff UI changes (tested at 42ccf0b) and a fresh destination. Start in the client worktree with the normal Rust cache populated.
+For the authenticated integration tests, use the local linchpin-libs checkout containing the chat, guard, LLM and staff UI changes (including the shared transport fix at 3fb9111) and a fresh destination. Start in the client worktree with the normal Rust cache populated.
 
 ```sh
 scripts/prepare-chat-pilot.py ../linchpin-libs ../chat-test
@@ -24,7 +24,7 @@ The recording fake runs on loopback. The integration fixture supplies synthetic 
 
 ## Boundaries
 
-One in-memory thread per authenticated session and actor expires 15 minutes after creation. A reset discards the thread. The host requires a verified Chat grant, the configured loopback mode and the fixed synthetic agreement. Requests use a same-origin POST with server-generated thread and request identifiers. The host rejects additional fields and never accepts browser history, document text or destination overrides. An identical retry returns current state. A changed retry conflicts. A valid send reserves one writer. Four worker slots limit concurrent calls even if cancellation is waiting for the upstream socket.
+One in-memory thread per authenticated session and actor expires 15 minutes after creation. A reset discards the thread. The host requires a verified Chat grant, the configured loopback mode and one immutable synthetic sample per thread. Requests use a same-origin POST with server-generated thread and request identifiers. The host rejects additional fields and never accepts browser history, document text or destination overrides. An identical retry returns current state. A changed retry conflicts. A valid send reserves one writer. Four worker slots limit concurrent calls even if cancellation is waiting for the upstream socket.
 
 The host retains at most eight complete exchanges within 32 KiB, permits 32 sends per thread, and limits a question to 2048 UTF-8 bytes and an answer to 8192 bytes. It buffers answers until the source reference and entitlement are checked. A valid reference alone cannot establish factual support. No tools, automatic edits, provider fallback, paid traffic or durable records are enabled.
 
@@ -37,3 +37,18 @@ The isolated app integration suite passed 378 tests with four existing ignored c
 Chromium automation at widths 1620, 900 and 390 sent a question by keyboard, checked the answer, opened the Draft Assistant, sent a follow-up, closed the panel, checked focus and returned to clear Chat. The stub editor script returned HTTP 406. Only the shell and conversation were exercised. The separate catalogue walkthrough included stop and retry. Neither browser automation nor accessibility snapshots establish human screen-reader usability.
 
 Still unqualified are real model accuracy, live licensing, revocation during a live run, telemetry inspection, multiple temporary threads, real document sources, real editor interaction and immediate remote logout eviction. Check the separate AI administration branch for overlapping AssistantState changes before integration.
+
+
+## Comparing and reviewing samples
+
+Choose the Documents sample and Start new chat. The old scope and thread become unavailable. Send /compare and open each reference. Only a comparison citing both versions is admitted. The Research sample has two invented decisions and makes no connector request. Try /research there. The other commands are /summarize, /chronology, /review, /draft, /explain and /redact. Drafting and redaction produce proposals for review. All eight are v1 instructions over synthetic passages. The scripted test provider does not assess answer quality.
+
+Run the test binary from the prepared tree with CHAT_BROWSER_PORT set to a free loopback port, --exact chat::draft_editor --nocapture. Supply the printed synthetic sample ID as CHAT_DOCUMENT when running the browser check. For example, with the local Playwright and pypdf packages installed and the server on port 4691, run:
+
+```sh
+CHAT_DOCUMENT=sample-id python3 scripts/test-chat-skills-browser.py 4691 /tmp/chat-evidence
+```
+
+Replace sample-id with the printed ID. The test opens a fresh browser context for each width, creates temporary TLS material and directs the test hostname to the local fixture. Screenshots and accessibility snapshots include synthetic content only. A placeholder editor verifies panel placement and focus, not document editing.
+
+The modules are represented by static samples. No live document, connector, calendar, ledger, staff transcript, signing session or project is read. The complete sample is visible before sending. A new scope creates a fresh conversation. Never substitute live resource text in the synthetic instruction prefix. Real evidence must use a separate untrusted message role, with resource grants and independent checks at disclosure.
