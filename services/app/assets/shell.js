@@ -204,6 +204,24 @@
     var panels = Array.from(document.querySelectorAll('.tool-panel'));
     // The panels of the page that the open tool closed. They come back when the person closes that tool.
     var displaced = [];
+    var opener;
+    var clockSelector = 'time[data-elapsed-seconds]';
+    var runningClock = clockSelector + '[data-running="true"]';
+    var clocks = new WeakMap();
+    function updateClocks() {
+      var now = performance.now();
+      [strip].concat(panels).forEach(function (root) {
+        root.querySelectorAll(runningClock).forEach(function (clock) {
+          var elapsed = Number(clock.dataset.elapsedSeconds);
+          if (!Number.isSafeInteger(elapsed) || elapsed < 0) { return; }
+          if (!clocks.has(clock)) { clocks.set(clock, now); }
+          var seconds = elapsed + Math.floor((now - clocks.get(clock)) / 1000);
+          var value = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+            .map(function (part) { return String(part).padStart(2, '0'); }).join(':');
+          if (clock.textContent !== value) { clock.textContent = value; }
+        });
+      });
+    }
     function sync() {
       strip.hidden = !strip.querySelector('.strip-button:not([hidden])');
       syncInert();
@@ -218,8 +236,10 @@
       }
       panel.hidden = !open;
       button.setAttribute('aria-expanded', String(open));
+      var launch = document.querySelector('.rail-tools [aria-controls="' + panel.id + '"]');
+      if (launch) { launch.setAttribute('aria-expanded', String(open)); }
       sync();
-      if (focus) { (open ? panel.querySelector('h2') : button).focus(); }
+      if (focus) { panel.querySelector('h2').focus(); }
     }
     // Another panel or page takes the place of the tool, so nothing comes back.
     function closeTools() {
@@ -229,38 +249,107 @@
     function dismiss(panel) {
       var back = displaced;
       displaced = [];
-      setTool(panel, false, true);
+      setTool(panel, false, false);
       back.forEach(function (other) { panelSetters.get(other)(true, false); });
+      var launch = document.querySelector('.rail-tools [aria-controls="' + panel.id + '"]');
+      if (launch && narrow.matches && railState) {
+        railState.open();
+        launch.focus();
+      } else {
+        var button = strip.querySelector('[aria-controls="' + panel.id + '"]');
+        (opener && opener.isConnected && opener.getClientRects().length ? opener : button).focus();
+      }
+      opener = null;
     }
-    panels.forEach(function (panel) {
+    function mountPanel(panel) {
       var button = strip.querySelector('[aria-controls="' + panel.id + '"]');
       var close = makeButton('close-button');
       railIcon(close, railGlyphs.panelRight);
       railLabel(close, 'Close ' + panel.getAttribute('aria-label'));
       panel.querySelector('.product-panel-heading').append(close);
       close.addEventListener('click', function () { dismiss(panel); });
-      button.addEventListener('click', function () { if (panel.hidden) { setTool(panel, true, true); } else { dismiss(panel); } });
-      panel.addEventListener('keydown', function (event) { if (event.key === 'Escape') { dismiss(panel); } });
-    });
+      button.addEventListener('click', function () {
+        if (panel.hidden) { opener = button; setTool(panel, true, true); } else { dismiss(panel); }
+      });
+      panel.addEventListener('keydown', function (event) {
+        if (event.key !== 'Escape') { return; }
+        event.stopPropagation();
+        dismiss(panel);
+      });
+      panel.addEventListener('click', function (event) { if (event.target.closest('a[href]')) { showPage(); } });
+    }
+    panels.forEach(mountPanel);
     // On a phone a tool covers the page, so choosing a destination must show it.
     function showPage() { if (narrow.matches) { closeTools(); } }
-    document.querySelector('.app-rail').addEventListener('click', showPage);
-    panels.forEach(function (panel) {
-      panel.addEventListener('click', function (event) { if (event.target.closest('a[href]')) { showPage(); } });
-    });
-    document.addEventListener('click', function (event) {
-      var opener = event.target.closest('[data-open-tool]');
-      var panel = opener && document.getElementById('tool-' + opener.dataset.openTool);
-      if (!panel) { return; }
-      event.preventDefault();
+    document.querySelector('.app-rail').addEventListener('click', function (event) {
+      if (event.target.closest('a[href], .rail-toggle')) { showPage(); }
+      var launch = event.target.closest('.rail-tool');
+      if (!launch) { return; }
+      var panel = document.getElementById(launch.getAttribute('aria-controls'));
+      if (!panels.includes(panel)) { return; }
+      railState.close();
       setTool(panel, true, true);
     });
+    document.addEventListener('click', function (event) {
+      var launch = event.target.closest('[data-open-tool]');
+      var panel = launch && document.getElementById('tool-' + launch.dataset.openTool);
+      if (!panels.includes(panel)) { return; }
+      event.preventDefault();
+      opener = launch;
+      setTool(panel, true, true);
+    });
+    var clockTimer;
+    function startClocks() {
+      var running = [strip].concat(panels).some(function (root) { return root.querySelector(runningClock); });
+      if (running) {
+        if (!clockTimer) { clockTimer = setInterval(updateClocks, 250); }
+        updateClocks();
+      } else {
+        clearInterval(clockTimer);
+        clockTimer = undefined;
+      }
+    }
+    function refreshClocks(current, next) {
+      var updates = Array.from(next.querySelectorAll(clockSelector));
+      current.querySelectorAll(clockSelector).forEach(function (clock) {
+        var update = updates.shift();
+        if (update) { clock.replaceWith(document.importNode(update, true)); } else { clock.remove(); }
+      });
+    }
+    startClocks();
     narrow.addEventListener('change', syncInert);
     return {
       sync: sync,
       closeTools: closeTools,
       showPage: showPage,
       open: function (panel) { if (panel.hidden) { setTool(panel, true, false); } },
+      refreshAppTools: function (view) {
+        var group = strip.querySelector('.strip-app-tools');
+        var next = Array.from(view.querySelectorAll('.staff-shell > .tool-strip .strip-desktop-tool'));
+        var ids = new Set(next.map(function (item) { return item.firstElementChild.getAttribute('aria-controls'); }));
+        panels = panels.filter(function (panel) {
+          if (panel.id === 'tool-record' || ids.has(panel.id)) { return true; }
+          group.querySelector('[aria-controls="' + panel.id + '"]').closest('li').remove();
+          panel.remove();
+          return false;
+        });
+        next.forEach(function (item) {
+          var id = item.firstElementChild.getAttribute('aria-controls');
+          var existing = panels.find(function (panel) { return panel.id === id; });
+          if (existing) {
+            refreshClocks(group.querySelector('[aria-controls="' + id + '"]'), item);
+            refreshClocks(existing, view.getElementById(id));
+            document.querySelector('.rail-tools [aria-controls="' + id + '"]').setAttribute('aria-expanded', String(!existing.hidden));
+            return;
+          }
+          var panel = document.importNode(view.getElementById(id), true);
+          strip.before(panel);
+          group.append(document.importNode(item, true));
+          panels.push(panel);
+          mountPanel(panel);
+        });
+        startClocks();
+      },
       showItemTools: function (root) {
         displaced = [];
         var tools = root.querySelector('.product-tools');
@@ -439,7 +528,7 @@
       if (narrow.matches) { return; }
       try { sessionStorage.setItem(key, open ? 'open' : 'closed'); } catch (_) { /* The default stays. */ }
     });
-    return {settle: settle, close: function () {
+    return {settle: settle, open: function () { set(true); }, close: function () {
       if (narrow.matches && rail.dataset.rail === 'open') { set(false); toggle.focus(); }
     }};
   }
@@ -946,13 +1035,16 @@
         main = replacement;
         retained.delete(path);
         if (!saved) { productTabs(main); productPanels(main); signContext(main); convertContext(main); shareFiles(main); }
-        if (toolStrip) { toolStrip.showItemTools(main); }
         transcripts(main);
         swapped = true;
         current = path;
         document.title = view.title;
         rail.replaceChildren(...Array.from(nextRail.children).map(function (child) { return document.importNode(child, true); }));
         railState = setupRail();
+        if (toolStrip) {
+          toolStrip.refreshAppTools(view);
+          toolStrip.showItemTools(main);
+        }
         if (push && path !== location.pathname) { history.pushState(null, '', path); }
         if (boot) {
           try { await import(path + '/boot.js'); }

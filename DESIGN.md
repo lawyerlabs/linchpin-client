@@ -210,7 +210,7 @@ Ask these questions in order. Stop at the first yes.
 
 ### Plugins
 
-The designer of a plugin chooses one placement:
+Choose a placement for each distinct plugin entry:
 
 | Placement | Use it when |
 | --- | --- |
@@ -223,6 +223,7 @@ The designer of a plugin chooses one placement:
   plugin service cannot delay it.
 - A form plugin stays on the Plugins page. It does not get a place in the rail.
 - A placement gives no access. An administrator still gives access to each person.
+- On a phone, app-wide plugin tools open from More. Record keeps its place in the bottom bar.
 - A plugin with no button works only after an administrator approves its files, its times and its destination.
 - Today the manifest has Plugins, Sign, Share and Draft. The other placements come with the first plugin that needs them.
 - **Plugins** is the list that a person can use. **Manage plugins** is the Settings page of the administrator.

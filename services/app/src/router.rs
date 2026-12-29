@@ -1154,6 +1154,9 @@ struct Shell {
     /// This person can use Draft.
     draft: bool,
     capture: bool,
+    /// In-process first-party tools the staff admission layer has made available.
+    app_tools: Vec<AppTool>,
+    app_destinations: Vec<AppDestination>,
     /// This server can change files to text.
     convert: bool,
     /// The page's session tag. The browser may keep unfinished work only on a page that has one.
@@ -1171,6 +1174,8 @@ impl Shell {
             records: false,
             draft: false,
             capture: false,
+            app_tools: Vec::new(),
+            app_destinations: Vec::new(),
             convert: false,
             tag: None,
         }
@@ -1186,6 +1191,8 @@ impl Shell {
             records: s.sign.as_ref().is_some_and(|sign| sign.records.is_some()),
             draft: draft::in_menu(),
             capture: s.capture.is_some(),
+            app_tools: Vec::new(),
+            app_destinations: Vec::new(),
             convert: s.convert.is_some(),
             tag: None,
         }
@@ -2291,7 +2298,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
             "draft" => r#"<path d="M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6"/>"#,
             "convert" => r#"<path d="M11 3H4v18h11v-5M11 3l4 4v2M11 3v4h4M9 12.5h12m-3.5-3.5 3.5 3.5-3.5 3.5"/>"#,
             "capture" => r#"<path d="M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1"/>"#,
-            "plugins" => r#"<path d="M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3"/>"#,
+            "first-party-app" | "plugins" => r#"<path d="M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3"/>"#,
             "settings" => r#"<circle cx="12" cy="12" r="3"/><path d="M10 3h4l1 3 3 1 3 3v4l-3 3-3 1-1 3h-4l-1-3-3-1-3-3v-4l3-3 3-1z"/>"#,
             _ => r#"<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>"#,
         };
@@ -2307,10 +2314,23 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
         FirmName::Unavailable => "<p class=\"firm-name\">Firm name unavailable</p>".to_owned(),
     };
     let tag = shell.tag.as_ref().map(|tag| format!(" data-session-tag=\"{tag}\"")).unwrap_or_default();
+    let app_destinations: String = shell
+        .draft
+        .then_some(&DRAFT_DESTINATION)
+        .into_iter()
+        .chain(shell.app_destinations.iter().filter(|_| shell.tag.is_some()))
+        .map(|app| link(app.id, app.href, &html_escape(app.label), ""))
+        .collect();
+    let app_tools = if shell.tag.is_some() { shell.app_tools.as_slice() } else { &[] };
+    let mut more_tools = String::new();
+    if !app_tools.is_empty() {
+        let buttons: String = app_tools.iter().map(AppTool::more_button).collect();
+        more_tools = format!("<ul class=\"rail-tools\" aria-label=\"Tools\">{buttons}</ul>");
+    }
     let tools = match current {
-        _ if shell.tag.is_some() => tool_strip(shell.capture),
+        _ if shell.tag.is_some() => tool_strip(shell.capture, app_tools),
         // The Draft editor loads as its own page, so it has only the tools of the document.
-        "draft-item" => tool_strip(false),
+        "draft-item" => tool_strip(false, &[]),
         _ => String::new(),
     };
     let body = if main.contains("class=\"product-grid") { main.to_owned() } else { product_grid(main) };
@@ -2332,14 +2352,14 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <div class=\"staff-shell\"{tag}>\
              <nav class=\"app-rail\" aria-label=\"Linchpin apps\" data-rail=\"open\"><div class=\"rail-head\"><img class=\"brand\" src=\"/app/linchpin-favicon.svg\" alt=\"\" aria-hidden=\"true\">\
              {firm_label}{menu}</div>\
-             <ul>{}{}{}{}{}{}{}{}</ul><ul class=\"rail-account\">{}{}</ul></nav>\
+             <ul>{}{}{}{}{}{}{}{}</ul>{more_tools}<ul class=\"rail-account\">{}{}</ul></nav>\
              <main id=\"main\" class=\"product-main\" tabindex=\"-1\">{body}</main>{tools}\
              </div></body></html>",
             link("home", "/app/", "Home", ""),
             link("search", "/app/search", "Search", ""),
             link("sign", "/app/sign", "Sign", &sign_places),
             link("share", "/app/share", "Share", &share_places),
-            if shell.draft { link("draft", "/app/draft", "Draft", "") } else { String::new() },
+            app_destinations,
             if shell.convert { link("convert", "/app/convert", "Convert", "") } else { String::new() },
             if shell.capture { link("capture", "/app/capture", "Recordings", "") } else { String::new() },
             if shell.plugins { link("plugins", "/app/plugins", "Plugins", "") } else { String::new() },
@@ -2355,27 +2375,67 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
     )
 }
 
+/// A staff destination admitted by the host, with a fixed same-origin route.
+#[derive(Clone)]
+struct AppDestination {
+    id: &'static str,
+    href: &'static str,
+    label: &'static str,
+}
+
+const DRAFT_DESTINATION: AppDestination = AppDestination { id: "draft", href: "/app/draft", label: "Draft" };
+
+/// App tools are compiled into the host. Never fill these fields from a manifest or an
+/// upstream response. The owning route must independently check access on every request.
+#[derive(Clone)]
+struct AppTool {
+    id: &'static str,
+    label: &'static str,
+    glyph: &'static str,
+    panel: &'static str,
+    status: &'static str,
+    phone_bar: bool,
+}
+
+const RECORD_TOOL: AppTool = AppTool {
+    id: "record",
+    label: "Record",
+    glyph: r#"<path d="M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6"/>"#,
+    panel: include_str!("../assets/record-tool.html"),
+    status: "",
+    phone_bar: true,
+};
+
+impl AppTool {
+    fn button(&self, class: &'static str, status: &str) -> String {
+        Button::frame(
+            class,
+            &format!("<svg aria-hidden=\"true\" viewBox=\"0 0 24 24\">{}</svg><span>{}</span>{status}", self.glyph, html_escape(self.label)),
+        )
+        .attr("aria-controls", &format!("tool-{}", self.id))
+        .attr("aria-expanded", "false")
+        .to_string()
+    }
+
+    fn more_button(&self) -> String {
+        format!("<li>{}</li>", self.button("rail-tool", ""))
+    }
+
+    fn strip_button(&self) -> String {
+        let placement = if self.phone_bar { "strip-phone-tool" } else { "strip-desktop-tool" };
+        format!("<li class=\"{placement}\">{}</li>", self.button("product-rail-icon strip-button", self.status))
+    }
+}
+
 /// The right strip and its app-wide tools. They are outside `<main>`, so they stay when the
 /// browser changes the page. The script adds the open item's tools below the separator.
-fn tool_strip(record: bool) -> String {
-    let (panel, button) = if record {
-        (
-            include_str!("../assets/record-tool.html"),
-            Button::frame(
-                "product-rail-icon strip-button",
-                "<svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6\"/></svg><span>Record</span>",
-            )
-            .attr("aria-controls", "tool-record")
-            .attr("aria-expanded", "false")
-            .to_string(),
-        )
-    } else {
-        ("", String::new())
-    };
-    let button = if button.is_empty() { button } else { format!("<li>{button}</li>") };
+fn tool_strip(record: bool, app_tools: &[AppTool]) -> String {
+    let tools = record.then_some(&RECORD_TOOL).into_iter().chain(app_tools);
+    let panels: String = tools.clone().map(|tool| tool.panel).collect();
+    let buttons: String = tools.map(AppTool::strip_button).collect();
     format!(
-        "{panel}<aside class=\"tool-strip\" aria-label=\"Tools\" hidden>\
-         <ul class=\"strip-app-tools\">{button}</ul><div class=\"strip-item-tools\" role=\"group\" aria-label=\"Tools for the open item\"></div></aside>"
+        "{panels}<aside class=\"tool-strip\" aria-label=\"Tools\" hidden>\
+         <ul class=\"strip-app-tools\">{buttons}</ul><div class=\"strip-item-tools\" role=\"group\" aria-label=\"Tools for the open item\"></div></aside>"
     )
 }
 
@@ -2418,4 +2478,41 @@ fn disconnected() -> Response {
         "Disconnected",
         "<h1>Cannot reach sign-in</h1><p>Linchpin cannot check your session. Check your connection, then try again. You are not signed out.</p><p><a href=\"\">Try again</a></p>",
     )
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn admitted_app_placements_require_a_signed_in_shell() {
+        let mut shell = Shell::guest();
+        shell.capture = true;
+        shell.app_destinations.push(AppDestination { id: "first-party-app", href: "/app/example", label: "Example & notes" });
+        shell.app_tools.push(AppTool {
+            id: "example",
+            label: "Example tool",
+            glyph: r#"<path d="M3 4h18v16H3z"/>"#,
+            panel: r#"<section class="tool-panel" id="tool-example" aria-label="Example tool" hidden><div class="product-panel-heading"><h2 tabindex="-1">Example tool</h2></div></section>"#,
+            status: r#"<time data-elapsed-seconds="12" data-running="true">00:00:12</time>"#,
+            phone_bar: false,
+        });
+
+        async fn rendered(shell: &Shell) -> String {
+            let response = page(StatusCode::OK, "Example", "/app/example", shell, "<h1>Example</h1>");
+            String::from_utf8(axum::body::to_bytes(response.into_body(), 128_000).await.unwrap().to_vec()).unwrap()
+        }
+
+        let anonymous = rendered(&shell).await;
+        assert!(!anonymous.contains("Example &amp; notes"));
+        assert!(!anonymous.contains("tool-example"));
+
+        let signed_in = rendered(&shell.signed_in("synthetic-session")).await;
+        assert!(signed_in.contains(r#"<a href="/app/example" aria-current="page">"#));
+        assert!(signed_in.contains("Example &amp; notes"));
+        assert_eq!(signed_in.matches(r#"aria-controls="tool-example""#).count(), 2);
+        assert_eq!(signed_in.matches(r#"id="tool-example""#).count(), 1);
+        assert_eq!(signed_in.matches(r#"aria-controls="tool-record""#).count(), 1);
+        assert!(signed_in.contains(r#"data-elapsed-seconds="12" data-running="true""#));
+    }
 }
