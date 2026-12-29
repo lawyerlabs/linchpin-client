@@ -177,8 +177,7 @@ administrator activates them.
 3. Run `docker compose restart app plugins`.
 4. In **Settings**, open **Manage plugins** and enter the activation code.
 
-Draft also needs its signed package. Put `manifest.json` and `manifest.sig` in
-`data/draft-package/`, then run `docker compose restart plugins`.
+Setup puts the signed Draft package from the image in `data/draft-package/`.
 
 ### Use the CanLII plugin
 
@@ -460,8 +459,10 @@ not start on half-restored data. If you ran `docker compose up -d`, run `docker 
 - Sign can send to one signer, or to several signers at the same time. Signing in
   sequence needs a paid Sign plan. Sign reads it from the licensing service.
 - Share uses the Free plan until `LINCHPIN_LICENCE_KEYS` gives it an `lp2-` key and a paid receipt is presented. See [Use a paid Share plan](#use-a-paid-share-plan).
-- Draft has no editor in the image from this repository. Staff can change the
-  details of a document and download the Word file.
+- An image that you build from source has no Draft editor. Staff can change the
+  details of a document and download the Word file. To add the editor, see
+  [Draft editor](../../docs/operations/dev-images.md#draft-editor). The staff
+  pilot image includes it.
 - There is no published release. The first setup builds an image from source. When a signed
   release is available, [install it with `linchpin-stack`](RELEASE.md#prepare-the-guided-setup).
 - One checkout runs one stack. For a second stack, use a second checkout with

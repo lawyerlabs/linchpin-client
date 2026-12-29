@@ -43,6 +43,10 @@ RUN CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=readonly go build -trimpath -o 
     && mkdir /notices && cp /usr/local/go/LICENSE /notices/GO-STANDARD-LIBRARY.txt \
     && for file in licenses/*.txt; do cp "$file" "/notices/GO-LIBRARY-$(basename "$file")"; done
 
+# The Draft editor comes from lawyerlabs/linchpin-draft. Give its bundle with
+# `--build-context draft-editor=FOLDER`. Without it, this stage is empty and the app has no editor.
+FROM scratch AS draft-editor
+
 FROM ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates openssl python3     && rm -rf /var/lib/apt/lists/*
 COPY LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md /opt/linchpin/notices/
@@ -55,3 +59,5 @@ COPY --from=build /src/target/release/auth-server /src/target/release/linchpin-a
 COPY --from=backup /linchpin-backup /opt/linchpin/bin/
 COPY --from=backup /notices/ /opt/linchpin/notices/
 COPY --from=build /modules/ /opt/linchpin/
+COPY --from=draft-editor / /opt/linchpin/draft-editor/
+COPY ee/services/plugins/draft-package/ /opt/linchpin/draft-package/

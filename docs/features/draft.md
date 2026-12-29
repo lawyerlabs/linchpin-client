@@ -1,6 +1,6 @@
 # Draft
 
-Status: Built, not released. Last updated 2026-12-26.
+Status: Built, not released. Last updated 2026-12-28.
 
 ## What a customer can do
 
@@ -17,8 +17,9 @@ Status: Built, not released. Last updated 2026-12-26.
 
 - **Off until an administrator turns it on.** It needs its own licence, a
   signed package and an administrator's approval.
-- **No editor in the images from this repository.** Staff can change the
-  details of a document and download the Word file.
+- **Editor in the staff pilot image.** The pilot build adds it. Published
+  pilots up to `0.1.0-pilot.5` do not have it. The dev and firm-stack images do
+  not have it.
 - **No lawyer has reviewed the documents.** Check each document before use.
   Their appearance in Word was not checked.
 - **The factum is not included.**
@@ -37,5 +38,5 @@ Status: Built, not released. Last updated 2026-12-26.
 ## Next
 
 1. Have a lawyer review the documents.
-2. Put the editor in the released image.
-3. Ship Draft in a named release.
+2. Ship Draft in the next staff pilot, and test it there.
+3. Put the editor in the firm-stack images.

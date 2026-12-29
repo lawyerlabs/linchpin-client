@@ -143,7 +143,7 @@ impl Once {
     }
 }
 
-/// The editor bundle (`linchpin/web/bundle.sh` in linchpinDocs), checked once at start.
+/// The editor bundle (`linchpin/web/bundle.sh` in linchpin-draft), checked once at start.
 pub struct EditorFiles {
     pub js: String,
     pub wasm: String,

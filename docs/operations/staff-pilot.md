@@ -20,7 +20,7 @@ An owner does these steps. The workflow publishes nothing before step 2.
 
 1. Promote the change to `main`.
 2. Push a tag on `main`, for example `staff-v0.1.0-pilot.2`.
-3. The workflow builds both images and installs the download in real containers. Then it waits for approval.
+3. The workflow builds the Draft editor from the commit in `deploy/compose/draft-editor.rev`. It builds both images and installs the download in real containers. Then it waits for approval.
 4. Approve the `staff-pilot` deployment. The workflow publishes the image, signs the image and the download, and makes a draft release.
 5. For the first version, make the package `linchpin-client` public in its GitHub settings. New packages are private, and then firms cannot download the image.
 6. Install the draft download on a computer with a real Tailscale account and a passkey. Then publish the release.
@@ -32,6 +32,7 @@ A published version never changes. To correct it, publish a new version.
 `deploy/compose/tests/rehearse_browser.py` installs a download in real containers and uses it in Chromium. It covers sign-in, passkeys, recovery, People, Firm and Share. The Tailscale devices, passkeys, email and data are synthetic, so step 6 above is still necessary. No workflow runs it yet. It needs Docker, openssl, Chromium and Python Playwright.
 
 ```sh
+# Add --build-context draft-editor=FOLDER to include the editor (dev-images.md).
 docker build -f deploy/compose/Dockerfile.desktop -t local/linchpin-staff:test .
 python3 deploy/compose/make-pilot-zip.py test local/linchpin-staff:test pilot.zip
 python3 deploy/compose/tests/rehearse_browser.py pilot.zip --chromium /usr/bin/google-chrome --evidence evidence
@@ -45,6 +46,8 @@ The image has these files in `/opt/linchpin/notices`:
 - `RUST-LIBRARIES-<name>.txt` for each program and browser module (`auth-server`, `linchpin-app`, `share-server`, `plugins-service`, `draft-service`, `share-module`, `sign-module`, `share-viewer`): each library, its version, source address and licence text.
 - `GO-STANDARD-LIBRARY.txt` and `GO-LIBRARY-*.txt`: the licences of the backup program.
 - `RUST-STANDARD-LIBRARY.html`, and the licence of the Geist font.
+
+The Draft editor has its own notices in `/opt/linchpin/draft-editor/licences`.
 
 Ubuntu keeps the licences of its own packages in `/usr/share/doc`.
 
