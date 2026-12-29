@@ -108,6 +108,7 @@ struct Thread {
     requests: HashMap<String, (u64, String)>,
     active: Option<Active>,
     status: Status,
+    feedback: Option<&'static str>,
     draft: String,
     omitted: u64,
 }
@@ -145,6 +146,7 @@ impl Thread {
             requests: HashMap::new(),
             active: None,
             status: Status::Empty,
+            feedback: None,
             draft: String::new(),
             omitted: 0,
         })
@@ -332,6 +334,14 @@ impl Thread {
             return Err(Code::CONFLICT);
         }
         match input.action.as_str() {
+            "useful" | "citation" | "incomplete" if self.active.is_none() && self.history.revision() > 0 => {
+                self.feedback = Some(match input.action.as_str() {
+                    "useful" => "Helpful",
+                    "citation" => "Citation needs checking",
+                    _ => "Incomplete",
+                });
+                self.draft = input.question;
+            }
             "new" => {
                 let sample = SAMPLES.iter().find(|sample| sample.id == input.source).ok_or(Code::BAD_REQUEST)?;
                 *self = Self::new()?;
@@ -375,10 +385,15 @@ impl Thread {
 
     fn render(&self, panel: bool, label: &str) -> String {
         let mut turns = String::new();
+        let mut compared = false;
         for turn in self.history.turns() {
             turns.push_str(&utterance("You", &turn.question));
             let answer = utterance("Assistant", &turn.answer);
             match Skill::from_question(&turn.question) {
+                Ok(Skill::Compare) => {
+                    compared = true;
+                    turns.push_str(&answer);
+                }
                 Ok(Skill::Draft | Skill::Redact) => turns.push_str(&format!(
                     "<details open><summary>Proposal for review</summary>{answer}<p>No document was changed. Check the text before copying it.</p></details>")),
                 _ => turns.push_str(&answer)
@@ -389,6 +404,11 @@ impl Thread {
                     turns.push_str(&format!(r##"<p><a href="#passage-{number}">[{number}] {title}</a></p>"##));
                 }
             }
+        }
+        if compared && let [(first, before), (second, after)] = self.sample.passages {
+            use super::ui::{Column, table};
+            turns.push_str(r#"<h3 id="comparison">Compare original wording</h3>"#);
+            turns.push_str(&table("comparison", &[Column::Name(first), Column::Detail(second)], [vec![html_escape(before), html_escape(after)]]));
         }
         if let Some(active) = &self.active {
             turns.push_str(&utterance("You", &active.question));
@@ -450,13 +470,24 @@ impl Thread {
         let skills = format!(
             "<details><summary>Skills · v{version}</summary><p>Start your question with /summarize, /chronology, /review, /draft, /explain or /redact. Use /compare with Documents and /research with the fictional decisions. Review every proposal. Redaction suggestions cannot guarantee anonymity.</p></details>"
         );
+        let feedback = if self.active.is_none() && self.history.revision() > 0 {
+            let reason = self.feedback.unwrap_or("No feedback yet");
+            format!(
+                "<details><summary>Last answer · {reason}</summary><p>Feedback expires with this chat and stays out of model requests.</p><div class=\"product-actions\">{} {} {}</div></details>",
+                Button::quiet("Helpful").sends("action", "useful"),
+                Button::quiet("Citation needs checking").sends("action", "citation"),
+                Button::quiet("Incomplete").sends("action", "incomplete")
+            )
+        } else {
+            String::new()
+        };
         let history = format!("<p>{} completed · {} omitted on the last send</p>", self.history.turns().count(), self.omitted);
         let references = passages.replace(" id=\"passage-", " id=\"source-");
         let body = format!(
             r#"<div role="status">{status}</div>{turns}{passages}
         {scope}{history}{skills}<form action="{action}" method="post" autocomplete="off">
         {controls}<label><input type="checkbox" name="source" value="{source}" checked required> Include the selected sample</label>
-        {field}<div class="product-actions">{buttons} {keep} {reset}</div></form><p>This temporary chat expires after 15 minutes. Clearing it removes the conversation and any unsent question.</p>"#
+        {field}<div class="product-actions">{buttons} {keep} {reset}</div>{feedback}</form><p>This temporary chat expires after 15 minutes. Clearing it removes the conversation and any unsent question.</p>"#
         );
         if panel {
             return format!("{body}{choose}");
@@ -530,5 +561,8 @@ async fn dispatch(s: AppState, headers: HeaderMap, store: Store, key: Key, id: S
             thread.draft = active.question;
         }
         thread.status = if thread.history.finish(run, reply).is_ok() { status } else { Status::Invalid };
+        if matches!(thread.status, Status::Complete) {
+            thread.feedback = None;
+        }
     }
 }

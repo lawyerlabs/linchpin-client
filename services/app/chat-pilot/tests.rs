@@ -207,6 +207,8 @@ async fn selecting_a_sample_replaces_scope_and_authorizes_only_the_visible_excer
         page = wait(&app, "Answer ready").await;
         if command == "/compare" {
             assert!(page.contains("#passage-2"));
+            let table = page.split_once("Compare original wording").unwrap().1.split_once("</table>").unwrap().0;
+            assert!(table.contains("30 days") && table.contains("45 days"));
         }
         if command == "/draft" {
             assert!(page.contains("Proposal for review"));
@@ -244,4 +246,25 @@ async fn sessions_do_not_share_temporary_conversations() {
         assert!(!String::from_utf8_lossy(&body).contains("unique-marker"));
     }
     assert_eq!(calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn feedback_is_temporary_and_bound_to_the_last_answer() {
+    let desk = draft::Desk::new(true);
+    let (app, calls) = fixture(true, &desk).await;
+    let page = ask(&app, HOME, "", 200).await;
+    ask(&app, SEND, &fields(&page, "useful", ""), 400).await;
+    ask(&app, SEND, &fields(&page, "send", "notice"), 200).await;
+    let answer = wait(&app, "Answer ready").await;
+    let feedback = fields(&answer, "citation", "clause");
+    let marked = ask(&app, PANEL, &feedback, 200).await;
+    assert!(marked.contains("Last answer · Citation needs checking"));
+    assert!(marked.contains(">clause</textarea>"));
+    ask(&app, SEND, &fields(&marked, "send", "clause"), 200).await;
+    let done = wait(&app, "2 completed").await;
+    assert!(done.contains("Last answer · No feedback yet"));
+    ask(&app, SEND, &feedback, 409).await;
+    let log = calls.lock().unwrap();
+    assert_eq!(log.len(), 2);
+    assert!(!log[1].to_string().contains("Citation needs checking"));
 }
