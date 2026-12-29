@@ -5,6 +5,7 @@ backup, delete the installation and restore it. Last, move the data of an earlie
 Usage: rehearse_pilot_zip.py ZIP. It needs Docker, and removes its containers and data.
 """
 
+import ipaddress
 import os
 from pathlib import Path
 import pty
@@ -408,6 +409,20 @@ def token(text):
     return match[1] if match else sys.exit("no sign-in link was printed")
 
 
+def free_range():
+    """A free network range, as setup.sh selects one. Other stacks on this computer can use the usual range."""
+    networks = subprocess.run(["docker", "network", "ls", "-q"], check=True, capture_output=True, text=True).stdout.split()
+    listed = subprocess.run(["docker", "network", "inspect", "--format", "{{range .IPAM.Config}}{{println .Subnet}}{{end}}", *networks],
+                            check=True, capture_output=True, text=True).stdout.split()
+    used = [ipaddress.ip_network(subnet) for subnet in listed if ":" not in subnet]
+    # The process number makes two rehearsals at the same time start at different ranges.
+    for step in range(200):
+        candidate = f"10.{20 + (os.getpid() + step) % 200}.7"
+        if not any(ipaddress.ip_network(f"{candidate}.0/24").overlaps(subnet) for subnet in used):
+            return candidate
+    sys.exit("no free network range")
+
+
 def unpack(download, directory, project, overlay=OVERLAY):
     """Unzip the download into an empty directory, with synthetic devices and a project of its own."""
     with zipfile.ZipFile(download) as archive:
@@ -418,6 +433,7 @@ def unpack(download, directory, project, overlay=OVERLAY):
     settings = re.sub(r"(?m)^RUN_UID=.*$", f"RUN_UID={os.getuid()}", settings)
     settings = re.sub(r"(?m)^RUN_GID=.*$", f"RUN_GID={os.getgid()}", settings)
     settings = re.sub(r"(?m)^(COMPOSE_FILE=.*)$", r"\1:rehearsal.yaml", settings)
+    settings = settings.rstrip() + f"\nSHARE_NETWORK={free_range()}\n"
     (stack / ".env").write_text(settings)
     (stack / "rehearsal.yaml").write_text(overlay)
     (stack / "device.py").write_text(DEVICE)
