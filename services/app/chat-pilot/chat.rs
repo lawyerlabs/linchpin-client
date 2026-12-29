@@ -109,6 +109,10 @@ struct Thread {
     active: Option<Active>,
     status: Status,
     feedback: Option<&'static str>,
+    input_bytes: usize,
+    answer_bytes: usize,
+    searches: usize,
+    matches: Option<Vec<usize>>,
     draft: String,
     omitted: u64,
 }
@@ -147,6 +151,10 @@ impl Thread {
             active: None,
             status: Status::Empty,
             feedback: None,
+            input_bytes: 0,
+            answer_bytes: 0,
+            searches: 0,
+            matches: None,
             draft: String::new(),
             omitted: 0,
         })
@@ -327,13 +335,30 @@ impl Thread {
             return if input.revision == *revision && session_tag(&input.question) == *text { Ok(None) } else { Err(Code::CONFLICT) };
         }
         if matches!(input.action.as_str(), "refresh" | "keep") && input.request == self.nonce && input.revision <= self.history.revision() {
+            self.matches = None;
             self.draft = input.question;
             return Ok(None);
         }
         if input.revision != self.history.revision() || input.request != self.nonce {
             return Err(Code::CONFLICT);
         }
+        self.matches = None;
         match input.action.as_str() {
+            "find" if !input.question.is_empty() && input.question.len() <= 128 => {
+                let term = input.question.to_lowercase();
+                self.matches = Some(
+                    self.sample
+                        .passages
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (_, text))| text.to_lowercase().contains(&term))
+                        .map(|(i, _)| i + 1)
+                        .take(10)
+                        .collect(),
+                );
+                self.searches = self.searches.saturating_add(1);
+                self.draft = input.question;
+            }
             "useful" | "citation" | "incomplete" if self.active.is_none() && self.history.revision() > 0 => {
                 self.feedback = Some(match input.action.as_str() {
                     "useful" => "Helpful",
@@ -369,6 +394,14 @@ impl Thread {
                 let prefix = self.sample.prefix(skill).ok_or(Code::UNPROCESSABLE_ENTITY)?;
                 let guard = Pipeline::builder().max_len(BUDGET).build();
                 let request = self.history.start(input.revision, &prefix, &input.question, &guard).map_err(|_| Code::BAD_REQUEST)?;
+                use linchpin_llm::Message as Role;
+                self.input_bytes += request
+                    .messages
+                    .iter()
+                    .map(|m| match m {
+                        Role::System(text) | Role::User(text) | Role::Assistant(text) | Role::Tool { text, .. } => text.len(),
+                    })
+                    .sum::<usize>();
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.active = Some(Active { question: input.question.clone(), run: request.run, cancel: cancel.clone() });
                 self.omitted = request.omitted;
@@ -454,7 +487,7 @@ impl Thread {
             ));
         }
         let scope =
-            format!("<p>Synthetic only · Local runtime · {label}</p><p>{title}. No skipped pages, live modules, tools or open Draft text.</p>");
+            format!("<p>Synthetic only · Local runtime · {label}</p><p>{title}. No skipped pages, live modules, model tools or open Draft text.</p>");
         let controls = format!(
             r#"<input type="hidden" name="version" value="1"><input type="hidden" name="thread" value="{}">
             <input type="hidden" name="revision" value="{}"><input type="hidden" name="request" value="{}">"#,
@@ -481,13 +514,33 @@ impl Thread {
         } else {
             String::new()
         };
-        let history = format!("<p>{} completed · {} omitted on the last send</p>", self.history.turns().count(), self.omitted);
+        let history = format!(
+            "<p>{} completed · {} omitted on the last send</p><details><summary>Temporary usage</summary><p>{} of {MAX_REQUESTS} sends reserved · {} input bytes prepared · {} answer bytes accepted · Sample searches · {}. No price estimate.</p></details>",
+            self.history.turns().count(),
+            self.omitted,
+            self.requests.len(),
+            self.input_bytes,
+            self.answer_bytes,
+            self.searches
+        );
+        let find = Button::soft("Find in sample").sends("action", "find");
+        let mut results = String::new();
+        if let Some(matches) = &self.matches {
+            results.push_str("<p role=\"status\">Sample search only. No model call.");
+            if matches.is_empty() {
+                results.push_str(" No match.");
+            }
+            for n in matches {
+                results.push_str(&format!(r##" <a href="#passage-{n}">Open match [{n}]</a>"##));
+            }
+            results.push_str("</p>");
+        }
         let references = passages.replace(" id=\"passage-", " id=\"source-");
         let body = format!(
             r#"<div role="status">{status}</div>{turns}{passages}
         {scope}{history}{skills}<form action="{action}" method="post" autocomplete="off">
         {controls}<label><input type="checkbox" name="source" value="{source}" checked required> Include the selected sample</label>
-        {field}<div class="product-actions">{buttons} {keep} {reset}</div>{feedback}</form><p>This temporary chat expires after 15 minutes. Clearing it removes the conversation and any unsent question.</p>"#
+        {field}<div class="product-actions">{buttons} {keep} {reset}</div><p>{find} Search the question text locally, up to 128 bytes.</p>{results}{feedback}</form><p>This temporary chat expires after 15 minutes. Clearing it removes the conversation and any unsent question.</p>"#
         );
         if panel {
             return format!("{body}{choose}");
@@ -560,8 +613,10 @@ async fn dispatch(s: AppState, headers: HeaderMap, store: Store, key: Key, id: S
         {
             thread.draft = active.question;
         }
+        let accepted = reply.as_ref().map_or(0, String::len);
         thread.status = if thread.history.finish(run, reply).is_ok() { status } else { Status::Invalid };
         if matches!(thread.status, Status::Complete) {
+            thread.answer_bytes += accepted;
             thread.feedback = None;
         }
     }

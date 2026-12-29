@@ -268,3 +268,22 @@ async fn feedback_is_temporary_and_bound_to_the_last_answer() {
     assert_eq!(log.len(), 2);
     assert!(!log[1].to_string().contains("Citation needs checking"));
 }
+
+#[tokio::test]
+async fn sample_search_and_usage_do_not_resend() {
+    let desk = draft::Desk::new(true);
+    let (app, calls) = fixture(true, &desk).await;
+    let page = ask(&app, HOME, "", 200).await;
+    let query = fields(&page, "find", "NOTICE");
+    let result = ask(&app, PANEL, &query, 200).await;
+    assert!(result.contains("Open match [1]") && result.contains("0 of 32 sends reserved"));
+    ask(&app, SEND, &query.replace("agreement-v1-p2", "sign-v1-p1"), 400).await;
+    ask(&app, SEND, &fields(&page, "find", &"a".repeat(129)), 400).await;
+    assert!(calls.lock().unwrap().is_empty());
+    let send = fields(&page, "send", "notice");
+    ask(&app, SEND, &send, 200).await;
+    wait(&app, "Answer ready").await;
+    let replay = ask(&app, SEND, &send, 200).await;
+    assert!(replay.contains("1 of 32 sends reserved") && replay.contains("11 answer bytes accepted") && replay.contains("Sample searches · 1"));
+    assert_eq!(calls.lock().unwrap().len(), 1);
+}

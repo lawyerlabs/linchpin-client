@@ -4,7 +4,7 @@
 
 The staff catalogue provides a simulated walkthrough. Run `scripts/catalog.sh` and open `/view/light/chat` or `/view/dark/chat`. The catalogue does not call a model.
 
-For the authenticated integration tests, use the local linchpin-libs checkout containing the chat, guard, LLM and staff UI changes (including the shared transport fix at 3fb9111) and a fresh destination. Start in the client worktree with the normal Rust cache populated.
+For the authenticated integration tests, use the local linchpin-libs checkout containing the chat, guard, LLM and staff UI changes (tested at 115365a) and a fresh destination. Start in the client worktree with the normal Rust cache populated.
 
 ```sh
 scripts/prepare-chat-pilot.py ../linchpin-libs ../chat-test
@@ -26,17 +26,17 @@ The recording fake runs on loopback. The integration fixture supplies synthetic 
 
 One in-memory thread per authenticated session and actor expires 15 minutes after creation. A reset discards the thread. The host requires a verified Chat grant, the configured loopback mode and one immutable synthetic sample per thread. Requests use a same-origin POST with server-generated thread and request identifiers. The host rejects additional fields and never accepts browser history, document text or destination overrides. An identical retry returns current state. A changed retry conflicts. A valid send reserves one writer. Four worker slots limit concurrent calls even if cancellation is waiting for the upstream socket.
 
-The host retains at most eight complete exchanges within 32 KiB, permits 32 sends per thread, and limits a question to 2048 UTF-8 bytes and an answer to 8192 bytes. It buffers answers until the source reference and entitlement are checked. A valid reference alone cannot establish factual support. No tools, automatic edits, provider fallback, paid traffic or durable records are enabled.
+The host retains at most eight complete exchanges within 32 KiB, permits 32 sends per thread, and limits a question to 2048 UTF-8 bytes and an answer to 8192 bytes. It buffers answers until the source reference and entitlement are checked. A valid reference alone cannot establish factual support. No model tools, automatic edits, provider fallback, paid traffic or durable records are enabled.
 
 Auth owns sign-out. The pilot drops state on observed access loss, reset or expiry. Immediate eviction on remote logout still needs an Auth signal. A closed or idle tab can retain previously rendered HTML. Cancellation suppresses late answers and requests upstream termination at the next chunk. Review retention, resource revocation, browser caches, logging and real editor integration before allowing any real data. This experiment does not amend the current intent or authorize production access.
 
 ## Local verification
 
-The isolated app integration suite passed 378 tests with four existing ignored cases for Capture, the Draft browser server and live licensing. The recording fake received two ordered calls across two views. Tests also covered replay, changed requests, source tampering, forged history, conflicting sends, stop, invalid citations, reset, required sessions, origin and missing grants. The eight catalogue tests passed.
+The initial isolated app integration suite passed 378 tests with four existing ignored cases for Capture, the Draft browser server and live licensing. The recording fake received two ordered calls across two views. Tests also covered replay, changed requests, source tampering, forged history, conflicting sends, stop, invalid citations, reset, required sessions, origin and missing grants. The eight catalogue tests passed.
 
 Chromium automation at widths 1620, 900 and 390 sent a question by keyboard, checked the answer, opened the Draft Assistant, sent a follow-up, closed the panel, checked focus and returned to clear Chat. The stub editor script returned HTTP 406. Only the shell and conversation were exercised. The separate catalogue walkthrough included stop and retry. Neither browser automation nor accessibility snapshots establish human screen-reader usability.
 
-Still unqualified are real model accuracy, live licensing, revocation during a live run, telemetry inspection, multiple temporary threads, real document sources, real editor interaction and immediate remote logout eviction. Check the separate AI administration branch for overlapping AssistantState changes before integration.
+Still unqualified are real model accuracy, live licensing, revocation during a live run, telemetry inspection, multiple temporary threads, real document sources, real editor interaction and immediate remote logout eviction. The administrator admission and fixed model test require separate security review before merge.
 
 
 ## Comparing and reviewing samples
