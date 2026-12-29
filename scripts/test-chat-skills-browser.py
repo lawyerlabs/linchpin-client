@@ -107,6 +107,35 @@ def manage_private_copy(page, panel, width):
 
     click("View private copies")
     row = open_copy(title)
+    project = f"Case & <Evidence> {width}"
+    row.get_by_label("Private project name", exact=True).fill(project)
+    row.get_by_role("button", name="Set project", exact=True).click()
+    notice("Private copy added to project.")
+
+    click("View private copies")
+    click(f"Open project {project}")
+    expect(panel.get_by_role("heading", name=f"Private project · {project}")).to_be_visible()
+    row = open_copy(title)
+    capture(page, f"project-{width}")
+    row.get_by_role("button", name="Remove from project", exact=True).click()
+    notice("Private copy removed from project.")
+    click("View private copies")
+    expect(panel.get_by_role("button", name=f"Open project {project}")).to_have_count(0)
+
+    row = open_copy(title)
+    row.get_by_role("button", name="Open fresh chat with this sample", exact=True).click()
+    notice("Fresh chat opened with the original sample. Saved messages stay out of new requests.")
+    expect(panel.get_by_text("Read-only saved transcript", exact=True)).to_be_visible()
+    expect(panel.get_by_text("0 completed", exact=False)).to_be_visible()
+    expect(panel.get_by_role("textbox", name="Question")).to_have_value("")
+    expected_sample = "versions-v1-v2-p2" if width == 1550 else "agreement-v1-p2"
+    expect(panel.get_by_label("Sample for new chat")).to_have_value(expected_sample)
+    panel.get_by_text("Temporary usage", exact=True).click()
+    expect(panel.get_by_text("0 of 32 sends reserved", exact=False)).to_be_visible()
+    capture(page, f"resumed-{width}")
+
+    click("View private copies")
+    row = open_copy(title)
     row.get_by_role("button", name="Pin", exact=True).click()
     notice("Private copy pinned.")
     click("View private copies")

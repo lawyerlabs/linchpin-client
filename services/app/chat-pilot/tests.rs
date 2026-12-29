@@ -44,6 +44,19 @@ async fn fixture_with_state(
                 if question == "slow" {
                     tokio::time::sleep(Duration::from_millis(200)).await
                 }
+                let interrupted_tail = match question {
+                    "unfinished-stream" => Some(""),
+                    "malformed-stream" => Some("data: {not-json}\n\ndata: [DONE]\n\n"),
+                    _ => None,
+                };
+                if let Some(tail) = interrupted_tail {
+                    return (
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        format!(
+                            "data: {{\"choices\":[{{\"delta\":{{\"content\":\"partial-reply-marker [1]\"}},\"finish_reason\":null}}]}}\n\n{tail}"
+                        ),
+                    );
+                }
                 let answer = match question {
                     "invalid" => "SECRET [2]",
                     "/compare" => "30 days [1] versus 45 days [2]",
@@ -565,5 +578,61 @@ async fn a_late_reply_for_a_replaced_actor_preserves_the_current_actors_composer
     let retained = ask(&app, PANEL, "", 200).await;
     assert!(retained.contains("current-actor-draft-marker"));
     assert!(!retained.contains("expired-actor-question-marker") && !retained.contains("30 days [1]"));
+    assert_eq!(calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn interrupted_streams_never_enter_a_follow_up() {
+    let desk = draft::Desk::new(true);
+    let (app, calls) = fixture(true, &desk).await;
+    let mut page = ask(&app, PANEL, "", 200).await;
+
+    for question in ["unfinished-stream", "malformed-stream"] {
+        let request = fields(&page, "send", question);
+        ask(&app, SEND, &request, 200).await;
+        page = wait(&app, "The model could not complete the request.").await;
+        assert!(page.contains("0 completed"));
+        assert!(!page.contains("partial-reply-marker"));
+        let replay = ask(&app, SEND, &request, 200).await;
+        assert!(replay.contains("The model could not complete the request."));
+        assert!(!replay.contains("partial-reply-marker"));
+    }
+
+    let follow_up = fields(&page, "send", "after-stream-failure");
+    ask(&app, SEND, &follow_up, 200).await;
+    let answer = wait(&app, "Answer ready").await;
+    assert!(answer.contains("1 completed"));
+    assert!(!answer.contains("partial-reply-marker"));
+
+    let log = calls.lock().unwrap();
+    assert_eq!(log.len(), 3);
+    let messages = log[2]["messages"].as_array().unwrap();
+    assert_eq!(messages.iter().map(|m| m["role"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "user"]);
+    let outbound = log[2].to_string();
+    for marker in ["partial-reply-marker", "unfinished-stream", "malformed-stream"] {
+        assert!(!outbound.contains(marker));
+    }
+}
+
+#[tokio::test]
+async fn concurrent_identical_sends_dispatch_once() {
+    let desk = draft::Desk::new(true);
+    let reply = Arc::new(tokio::sync::Notify::new());
+    let (app, calls) = fixture_with_plan(assistant::plan_stub_with_chat(true), &desk, Some(reply.clone())).await;
+    let page = ask(&app, PANEL, "", 200).await;
+    let request = fields(&page, "send", "concurrent-request-marker");
+
+    let (first, duplicate) = tokio::join!(ask(&app, SEND, &request, 200), ask(&app, PANEL, &request, 200));
+    for response in [first, duplicate] {
+        assert!(response.contains("1 of 32 sends reserved"));
+        assert!(response.contains("0 completed"));
+    }
+
+    reply.notify_one();
+    let done = wait(&app, "Answer ready").await;
+    assert!(done.contains("1 completed"));
+    let replay = ask(&app, SEND, &request, 200).await;
+    assert!(replay.contains("1 completed"));
+    assert!(replay.contains("1 of 32 sends reserved"));
     assert_eq!(calls.lock().unwrap().len(), 1);
 }
