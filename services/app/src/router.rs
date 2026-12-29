@@ -2311,7 +2311,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <title>{title} — Linchpin</title>\
              <link rel=\"icon\" href=\"/app/linchpin-favicon.svg\" type=\"image/svg+xml\">\
              <link rel=\"manifest\" href=\"/app/manifest.webmanifest\">\
-             <meta name=\"theme-color\" content=\"#f3f5f8\">\
+             <meta name=\"theme-color\" content=\"#f4f6f8\">\
              <meta name=\"theme-color\" content=\"#14181d\" media=\"(prefers-color-scheme: dark)\">\
              <link rel=\"stylesheet\" href=\"/app/shell.css\">\
              <script src=\"/app/shell.js\" defer></script></head><body>\
