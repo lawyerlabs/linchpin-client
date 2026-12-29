@@ -54,7 +54,7 @@ change(
     "[dependencies]\n"
     + dependency("linchpin-chat")
     + "\n"
-    + dependency("linchpin-staff-ui"),
+    + dependency("linchpin-html"),
 )
 router = app + "src/router.rs"
 change(router, "mod capture;", "mod capture;\nmod chat;")

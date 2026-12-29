@@ -17,7 +17,7 @@ use linchpin_assistant::Skill;
 use linchpin_auth_client::Secret;
 use linchpin_chat::Conversation;
 use linchpin_guard::Pipeline;
-use linchpin_staff_ui::conversation::{composer, utterance};
+use linchpin_html::conversation::{composer, utterance};
 use samples::{AGREEMENT, SAMPLES, Sample};
 use std::{
     collections::HashMap,
@@ -470,7 +470,7 @@ impl Thread {
         let keep = Button::soft(if panel { "Open full chat" } else { "Keep question" }).sends("action", "keep");
         let keep = if panel { keep.attr("formaction", HOME).attr("formtarget", "_blank") } else { keep };
         let reset = Button::quiet("Clear chat").sends("action", "reset").attr("formnovalidate", "");
-        let field = composer("Question", &self.draft, MAX_INPUT);
+        let field = composer("question", "Question", &self.draft, MAX_INPUT, 3);
         let title = self.sample.label;
         let source = self.sample.id;
         let version = Skill::VERSION;

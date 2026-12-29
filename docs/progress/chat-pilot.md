@@ -4,7 +4,7 @@
 
 The staff catalogue provides a simulated walkthrough. Run `scripts/catalog.sh` and open `/view/light/chat` or `/view/dark/chat`. The catalogue does not call a model.
 
-For the authenticated integration tests, use the local linchpin-libs checkout containing the chat, guard, LLM and staff UI changes (tested at 115365a) and a fresh destination. Start in the client worktree with the normal Rust cache populated.
+For the authenticated integration tests, use the local linchpin-libs checkout containing the chat, guard, LLM and unstyled HTML changes (tested at 3fc0ce4) and a fresh destination. Start in the client worktree with the normal Rust cache populated.
 
 ```sh
 scripts/prepare-chat-pilot.py ../linchpin-libs ../chat-test
