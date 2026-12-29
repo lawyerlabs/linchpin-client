@@ -32,6 +32,11 @@ PR.
 Decision 7 now says what Apply does when a paragraph that staff own lost the marker
 of a field. The operator accepts this amendment by approving its PR.
 
+**Amended a seventh time:** 2026-12-29, on the operator's instruction. Staff now start
+with the document, not with a saved proceeding. Decision 6 now links a document to a
+case. Decision 9 now gives the panels new contents and moves Apply out of the header.
+Not built. The operator accepts this amendment by approving its PR.
+
 **Date:** 2026-12-22
 
 **Issue:** lawyerlabs/linchpin-ops#80, part of lawyerlabs/linchpin-ops#79
@@ -177,14 +182,35 @@ client can also open the owner's other client files. Draft therefore cannot appl
 an ethical screen between matters. The link page must state this before an
 administrator confirms a link. Access by matter needs a later decision.
 
-### 6. Saved proceedings
+### 6. Cases
 
-- A proceeding holds the court, court location, file number, parties and
-  lawyers. Staff can save one and use it to create any document in decision 1.
-- A new document copies the values. A later change to the proceeding does not
-  change existing documents.
-- A proceeding does not group documents and does not control access to them.
-- The same encryption, backup and audit rules apply to proceedings and drafts.
+The pages say **case**. The service, its operations and its audit events keep the name
+`proceeding`.
+
+- A case holds the court, court location, file number, parties and lawyers.
+- **Staff start with the document.** They choose its type, and the editor opens. There
+  is no page for details or review before the editor. A document can have no case, and
+  its missing values stay marked in the text.
+- A document has at most one case. The service stores that link. The case and the
+  document have the same owner.
+- Staff can choose, make or change the case while the document is open. Draft offers
+  only the cases of a type that the document allows. For a new case, the document sets
+  the type if it allows only one. Otherwise, staff choose it.
+- The document copies the values of its case. To choose or change the case is an Apply,
+  with all the rules of decision 7.
+- **A change to a case never changes another document by itself.** Reason: that document
+  can be served or filed already. When staff open such a document, the page says that
+  the case changed. Staff can see each old and new value, then apply them or keep the
+  old ones. If they keep them, the page does not ask again until the next change.
+- A case groups documents. It gives no access. The panel lists only the documents that
+  this person can open under decision 5.
+- To delete a case does not delete its documents. They keep their values and have no
+  case.
+- Documents from before this amendment have no case. Draft does not guess one. Staff can
+  choose it.
+- The same encryption, backup and audit rules apply to cases and drafts. An audit event
+  records each new or changed link.
+- A case is not a matter. Draft has no matters. They need a later decision.
 
 ### 7. Documents, versions and limits
 
@@ -309,17 +335,31 @@ This narrows ADR 0014 decision 5 for one page.
   accepted this for now. All tasks outside the canvas must work with only a
   keyboard.
 - If the editor cannot start, the page says so and still offers the Word file.
-- Two side panels hold the document's fields. Both are server-rendered HTML, and
-  staff can close each one.
-  - **Left, shared details:** the values that a saved proceeding supplies: court,
-    court location, file number, parties and lawyers.
-  - **Right, document details:** the other fields of this document, its answers and
-    its suggested paragraphs.
-- The left panel changes only the open document. It says so, because decision 6
-  copies the proceeding's values into each document.
-- One **Apply** command, in the page header, applies both panels as one revision.
-  If a value is refused, the page names the field and the panel, and opens that
+- There are two side panels. Both are server-rendered HTML, and staff can close each one.
+  - **Left, setup:** two tabs. **Case** has the name of the case and these groups:
+    Documents, Parties, Court, Our lawyer and Others to serve. Without a case, it lets
+    staff find or make one. **Outline** has the headings.
+  - **Right, the open document:** **To finish** has the missing values, the other fields,
+    the answers and the suggested paragraphs, with their full text. **Versions** and
+    **Research** are beside it. The panel starts closed.
+- A group opens in place, as a step of the firm setup does. Its row shows a state or a
+  count while it is closed: Done, Not set up, Needs attention, Optional or, for example,
+  1 of 3. **Done** means only that the required fields have values.
+- A new case and a saved case use the same groups, with one **Save case** for all of them.
+  If a value is refused, the group with that value opens.
+- **Save case** changes the case and the open document. Decision 6 says what happens to
+  the other documents of the case.
+- **Save** is the main action in the page header. It saves the text.
+- **Apply** shows only when a value is changed and is not in the document. It is in one
+  message below the header, with **Discard**. It applies both panels as one revision.
+  If staff save the text before they apply, the page says that the details are not in the
+  document. If a value is refused, the page names the field and the panel, and opens that
   panel. If staff close a panel, its unsaved values stay.
+- The document list has a group for each case, and one for documents without a case. Staff
+  can also see one list without groups. A search opens each group that has a result.
+- The document list says how many required values are missing, or **Fields filled in**.
+  It never says that a document is complete. Reason: Draft cannot check what staff write.
+- The page fits the width of the window when it opens, if the editor can do this.
 - After Apply, the editor opens the new revision. **Known limit:** this clears the
   Undo history and the cursor position. Updates while staff type are not in the
   first release.
@@ -398,6 +438,10 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 - **Update fields while staff type.** Deferred. The editor has no command to set
   ordinary text in every field with the same tag.
 - **Access by matter.** Deferred by the operator to a later release.
+- **Start with a saved proceeding.** This was the first design. Rejected on 2026-12-29:
+  staff went through five pages before the editor, and saw the same values three times.
+- **Update every document when its case changes.** Rejected. A served or filed document
+  must not change without a person who decides it.
 - **Use only Word on the desktop.** Rejected. It leaves copies of client files on
   staff computers and does not reuse case details.
 - **Use an HTML editor.** Rejected. Court documents need Word layout, numbering
@@ -427,8 +471,9 @@ Draft can receive real client data only after all of these pass:
 4. A marker-text test finds no client data in browser storage, caches, URLs,
    logs, errors or audit events.
 5. Opening and editing cause no request to another origin.
-6. One saved proceeding fills every document. A later change to it does
-   not change them.
+6. One case fills every document that staff link to it. A later change to it does not
+   change another document until staff apply it there. The case panel never shows a
+   document that the person cannot open.
 7. Downloaded Word files open in Microsoft Word without a repair message, and
    the content matches.
 8. A second-tab save, a full disk, a stopped service and a damaged file never
